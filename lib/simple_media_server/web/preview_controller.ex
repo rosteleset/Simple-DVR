@@ -50,6 +50,13 @@ defmodule SimpleMediaServer.Web.PreviewController do
   end
 
   defp latest_preview_path(dvr_root, camera_name) do
+    case latest_preview_path_from_index(dvr_root, camera_name) do
+      {:ok, _preview_path} = ok -> ok
+      {:error, _reason} -> latest_preview_path_from_filesystem(dvr_root, camera_name)
+    end
+  end
+
+  defp latest_preview_path_from_index(dvr_root, camera_name) do
     camera_name
     |> SegmentIndex.snapshot()
     |> Map.fetch!(:entries)
@@ -65,6 +72,56 @@ defmodule SimpleMediaServer.Web.PreviewController do
   catch
     :exit, _reason ->
       {:error, :preview_not_found}
+  end
+
+  defp latest_preview_path_from_filesystem(dvr_root, camera_name) do
+    camera_path = Path.join(dvr_root, camera_name)
+
+    if File.dir?(camera_path) do
+      camera_path
+      |> descending_ls()
+      |> Enum.reduce_while({:error, :preview_not_found}, fn day_dir, _acc ->
+        day_path = Path.join(camera_path, day_dir)
+
+        if File.dir?(day_path) do
+          case latest_preview_in_day(day_path) do
+            {:ok, _preview_path} = ok -> {:halt, ok}
+            :error -> {:cont, {:error, :preview_not_found}}
+          end
+        else
+          {:cont, {:error, :preview_not_found}}
+        end
+      end)
+    else
+      {:error, :preview_not_found}
+    end
+  end
+
+  defp latest_preview_in_day(day_path) do
+    day_path
+    |> descending_ls()
+    |> Enum.reduce_while(:error, fn hour_dir, _acc ->
+      hour_path = Path.join(day_path, hour_dir)
+
+      if File.dir?(hour_path) do
+        case latest_preview_in_dir(hour_path) do
+          {:ok, _preview_path} = ok -> {:halt, ok}
+          :error -> {:cont, :error}
+        end
+      else
+        {:cont, :error}
+      end
+    end)
+  end
+
+  defp latest_preview_in_dir(preview_dir) do
+    preview_dir
+    |> list_preview_candidates()
+    |> Enum.max_by(fn {minute_key, _path} -> minute_key end, fn -> nil end)
+    |> case do
+      nil -> :error
+      {_minute_key, preview_path} -> {:ok, preview_path}
+    end
   end
 
   defp preview_parts_from_unix(unix) do
@@ -158,6 +215,13 @@ defmodule SimpleMediaServer.Web.PreviewController do
 
       {:error, _reason} ->
         []
+    end
+  end
+
+  defp descending_ls(path) do
+    case File.ls(path) do
+      {:ok, entries} -> Enum.sort(entries, :desc)
+      {:error, _reason} -> []
     end
   end
 
