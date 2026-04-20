@@ -3,8 +3,12 @@ defmodule SimpleMediaServer.Web.PreviewController do
 
   import Plug.Conn
 
+  alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.DVR.Timestamps
+
+  @preview_filename_regex ~r/^(\d{8}_\d{4})_preview\.mp4$/
+  @preview_fallback_window_minutes 10
 
   def show(conn, camera_name, year, month, day, hour, minute, resource) do
     with {:ok, config, _camera} <- fetch_camera_config(camera_name),
@@ -16,26 +20,86 @@ defmodule SimpleMediaServer.Web.PreviewController do
          {minute, ""} <- Integer.parse(minute),
          {:ok, preview_parts} <-
            Timestamps.preview_local_from_utc_parts(year, month, day, hour, minute, second) do
-      preview_path =
-        Path.join([
-          config.dvr_root,
-          camera_name,
-          preview_parts.day_dir,
-          preview_parts.hour_dir,
-          "#{preview_parts.minute_key}_preview.mp4"
-        ])
+      case resolve_preview_path(config.dvr_root, camera_name, preview_parts) do
+        {:ok, preview_path} ->
+          conn
+          |> put_resp_content_type("video/mp4")
+          |> send_file(200, preview_path)
 
-      if File.exists?(preview_path) do
-        conn
-        |> put_resp_content_type("video/mp4")
-        |> send_file(200, preview_path)
-      else
-        send_resp(conn, 404, "Preview not found")
+        :error ->
+          send_resp(conn, 404, "Preview not found")
       end
     else
       :error -> send_resp(conn, 404, "Camera not found")
       {:error, _reason} -> send_resp(conn, 404, "Preview not found")
       _other -> send_resp(conn, 404, "Preview not found")
+    end
+  end
+
+  def latest(conn, camera_name) do
+    with {:ok, config, _camera} <- fetch_camera_config(camera_name),
+         {:ok, preview_path} <- latest_preview_path(config.dvr_root, camera_name) do
+      conn
+      |> put_resp_content_type("video/mp4")
+      |> send_file(200, preview_path)
+    else
+      :error -> send_resp(conn, 404, "Camera not found")
+      {:error, _reason} -> send_resp(conn, 404, "Preview not found")
+      _other -> send_resp(conn, 404, "Preview not found")
+    end
+  end
+
+  defp latest_preview_path(dvr_root, camera_name) do
+    camera_name
+    |> SegmentIndex.snapshot()
+    |> Map.fetch!(:entries)
+    |> Enum.reverse()
+    |> Enum.reduce_while({:error, :preview_not_found}, fn %{unix: unix}, _acc ->
+      preview_parts = preview_parts_from_unix(unix)
+
+      case resolve_preview_path(dvr_root, camera_name, preview_parts) do
+        {:ok, preview_path} -> {:halt, {:ok, preview_path}}
+        :error -> {:cont, {:error, :preview_not_found}}
+      end
+    end)
+  catch
+    :exit, _reason ->
+      {:error, :preview_not_found}
+  end
+
+  defp preview_parts_from_unix(unix) do
+    datetime = DateTime.from_unix!(unix)
+
+    {:ok, preview_parts} =
+      Timestamps.preview_local_from_utc_parts(
+        datetime.year,
+        datetime.month,
+        datetime.day,
+        datetime.hour,
+        datetime.minute,
+        datetime.second
+      )
+
+    preview_parts
+  end
+
+  defp resolve_preview_path(dvr_root, camera_name, preview_parts) do
+    preview_dir =
+      Path.join([
+        dvr_root,
+        camera_name,
+        preview_parts.day_dir,
+        preview_parts.hour_dir
+      ])
+
+    preview_path = Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4")
+
+    cond do
+      File.exists?(preview_path) ->
+        {:ok, preview_path}
+
+      true ->
+        nearest_preview_path(preview_dir, preview_parts.minute_key)
     end
   end
 
@@ -57,5 +121,49 @@ defmodule SimpleMediaServer.Web.PreviewController do
       _other ->
         {:error, :bad_preview_resource}
     end
+  end
+
+  defp nearest_preview_path(preview_dir, requested_minute_key) do
+    requested_minute = requested_minute(requested_minute_key)
+
+    preview_dir
+    |> list_preview_candidates()
+    |> Enum.min_by(
+      fn {minute_key, _path} -> abs(requested_minute(minute_key) - requested_minute) end,
+      fn -> nil end
+    )
+    |> case do
+      nil ->
+        :error
+
+      {minute_key, preview_path} ->
+        if abs(requested_minute(minute_key) - requested_minute) <=
+             @preview_fallback_window_minutes do
+          {:ok, preview_path}
+        else
+          :error
+        end
+    end
+  end
+
+  defp list_preview_candidates(preview_dir) do
+    case File.ls(preview_dir) do
+      {:ok, entries} ->
+        Enum.reduce(entries, [], fn entry, acc ->
+          case Regex.run(@preview_filename_regex, entry, capture: :all_but_first) do
+            [minute_key] -> [{minute_key, Path.join(preview_dir, entry)} | acc]
+            _other -> acc
+          end
+        end)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp requested_minute(minute_key) do
+    minute_key
+    |> String.slice(-2, 2)
+    |> String.to_integer()
   end
 end

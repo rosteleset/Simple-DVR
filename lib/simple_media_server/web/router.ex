@@ -56,6 +56,10 @@ defmodule SimpleMediaServer.Web.Router do
     StatusController.show(conn, camera)
   end
 
+  get "/:camera/preview.mp4" do
+    PreviewController.latest(conn, camera)
+  end
+
   get "/:camera/:year/:month/:day/:hour/:minute/:resource" do
     PreviewController.show(conn, camera, year, month, day, hour, minute, resource)
   end

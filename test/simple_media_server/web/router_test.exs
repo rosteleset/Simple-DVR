@@ -47,7 +47,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
       File.rm_rf!(dvr_root)
     end)
 
-    {:ok, camera_name: camera.name}
+    {:ok, camera_name: camera.name, dvr_root: dvr_root}
   end
 
   test "serves live playlist", %{camera_name: camera_name} do
@@ -85,6 +85,23 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
   test "serves preview file", %{camera_name: camera_name} do
     conn = conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "preview"
+  end
+
+  test "serves latest preview alias", %{camera_name: camera_name, dvr_root: dvr_root} do
+    latest_preview_dir = Path.join([dvr_root, camera_name, "2024-02-28", "10"])
+    File.write!(Path.join(latest_preview_dir, "20240228_1000_preview.mp4"), "preview")
+
+    conn = conn(:get, "/#{camera_name}/preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "preview"
+  end
+
+  test "falls back to nearby preview in the same hour", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/2024/02/28/10/07/00-preview.mp4") |> Router.call([])
 
     assert conn.status == 200
     assert conn.resp_body == "preview"
