@@ -34,6 +34,15 @@ defmodule SimpleMediaServer.Previews.Generator do
     end
   end
 
+  def format_duration_arg(value) when is_integer(value), do: Integer.to_string(value)
+
+  def format_duration_arg(value) when is_float(value) do
+    value
+    |> :erlang.float_to_binary(decimals: 6)
+    |> String.trim_trailing("0")
+    |> String.trim_trailing(".")
+  end
+
   defp run_preview_ffmpeg(preview_duration, init_path, segment_path, preview_path) do
     case System.find_executable("ffmpeg") do
       nil ->
@@ -52,7 +61,7 @@ defmodule SimpleMediaServer.Previews.Generator do
           "-c",
           "copy",
           "-t",
-          duration_to_string(preview_duration),
+          format_duration_arg(preview_duration),
           "-an",
           "-movflags",
           "+faststart",
@@ -69,9 +78,4 @@ defmodule SimpleMediaServer.Previews.Generator do
         end
     end
   end
-
-  defp duration_to_string(value) when is_integer(value), do: Integer.to_string(value)
-
-  defp duration_to_string(value) when is_float(value),
-    do: :erlang.float_to_binary(value, [:compact])
 end

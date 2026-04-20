@@ -3,6 +3,7 @@ defmodule SimpleMediaServer do
 
   @default_port 3000
   @default_segment_index_refresh_ms 5_000
+  @default_segment_index_full_refresh_ms 300_000
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
@@ -27,6 +28,15 @@ defmodule SimpleMediaServer do
         :simple_media_server,
         :segment_index_refresh_ms,
         @default_segment_index_refresh_ms
+      )
+  end
+
+  def segment_index_full_refresh_ms do
+    env_int("SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_FULL_REFRESH_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :segment_index_full_refresh_ms,
+        @default_segment_index_full_refresh_ms
       )
   end
 
