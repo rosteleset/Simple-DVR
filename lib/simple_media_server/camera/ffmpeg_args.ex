@@ -4,7 +4,8 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
 
-  def build(%Config{} = config, %Camera{} = camera) do
+  def build(%Config{} = config, %Camera{} = camera, init_filename)
+      when is_binary(init_filename) do
     output_dir = Path.join(config.dvr_root, camera.name)
     segment_duration = number_to_string(config.segment_duration)
 
@@ -14,7 +15,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
       |> Kernel.++(camera.ffmpeg_input_args)
       |> Kernel.++(["-i", camera.source, "-map", "0:v:0", "-c:v", "copy"])
       |> add_audio_args(camera)
-      |> add_output_args(config, camera, output_dir, segment_duration)
+      |> add_output_args(config, camera, output_dir, segment_duration, init_filename)
 
     {:ok, args}
   end
@@ -40,14 +41,15 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
          %Config{} = _config,
          %Camera{} = camera,
          output_dir,
-         segment_duration
+         segment_duration,
+         init_filename
        ) do
     common_hls_segment_path = "#{output_dir}/%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s"
 
     if camera.rtmp_push_url do
       tee_outputs =
         [
-          "[f=hls:onfail=ignore:hls_time=#{segment_duration}:hls_segment_type=fmp4:hls_playlist_type=event:strftime=1:strftime_mkdir=1:hls_segment_filename=#{common_hls_segment_path}]#{output_dir}/index.m3u8",
+          "[f=hls:onfail=ignore:hls_time=#{segment_duration}:hls_segment_type=fmp4:hls_playlist_type=event:hls_fmp4_init_filename=#{init_filename}:strftime=1:strftime_mkdir=1:hls_segment_filename=#{common_hls_segment_path}]#{output_dir}/index.m3u8",
           "[f=flv:onfail=ignore]#{camera.rtmp_push_url}"
         ]
         |> Enum.join("|")
@@ -64,6 +66,8 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
           "fmp4",
           "-hls_playlist_type",
           "event",
+          "-hls_fmp4_init_filename",
+          init_filename,
           "-strftime",
           "1",
           "-strftime_mkdir",

@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   alias SimpleMediaServer.Camera.FFmpegArgs
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.Names
 
   @signal_poll_ms 100
@@ -42,32 +43,43 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         {:noreply, schedule_restart(%{state | config: config})}
 
       ffmpeg ->
-        {:ok, args} = FFmpegArgs.build(config, state.camera)
+        start_unix = System.system_time(:second)
 
-        Logger.info("Starting ffmpeg for #{state.camera.name}")
-        Logger.info("Args: #{Enum.join(args, " ")}")
+        with {:ok, %{init_filename: init_filename}} <-
+               InitMap.start_epoch(config.dvr_root, state.camera.name, start_unix),
+             {:ok, args} <- FFmpegArgs.build(config, state.camera, init_filename) do
+          Logger.info("Starting ffmpeg for #{state.camera.name}")
+          Logger.info("Args: #{Enum.join(args, " ")}")
 
-        port =
-          Port.open(
-            {:spawn_executable, ffmpeg},
-            [:binary, :exit_status, :use_stdio, :stderr_to_stdout, args: args]
-          )
+          port =
+            Port.open(
+              {:spawn_executable, ffmpeg},
+              [:binary, :exit_status, :use_stdio, :stderr_to_stdout, args: args]
+            )
 
-        os_pid =
-          case Port.info(port, :os_pid) do
-            {:os_pid, pid} -> pid
-            _other -> nil
-          end
+          os_pid =
+            case Port.info(port, :os_pid) do
+              {:os_pid, pid} -> pid
+              _other -> nil
+            end
 
-        {:noreply,
-         %{
-           state
-           | config: config,
-             port: port,
-             os_pid: os_pid,
-             restart_timer: nil,
-             last_args: args
-         }}
+          {:noreply,
+           %{
+             state
+             | config: config,
+               port: port,
+               os_pid: os_pid,
+               restart_timer: nil,
+               last_args: args
+           }}
+        else
+          {:error, reason} ->
+            Logger.error(
+              "failed to prepare ffmpeg init epoch for #{state.camera.name}: #{inspect(reason)}"
+            )
+
+            {:noreply, schedule_restart(%{state | config: config})}
+        end
     end
   end
 

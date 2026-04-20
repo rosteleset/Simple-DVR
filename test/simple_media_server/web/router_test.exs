@@ -64,6 +64,31 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
+  test "serves live playlist with init map discontinuity", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    File.write!(Path.join([dvr_root, camera_name, "init-legacy.mp4"]), "legacy-init")
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    File.write!(
+      Path.join([dvr_root, camera_name, "init_map.json"]),
+      Jason.encode!([
+        %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
+      ])
+    )
+
+    conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init-legacy.mp4")
+    assert conn.resp_body =~ "#EXT-X-DISCONTINUITY"
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+  end
+
   test "serves head for live playlist", %{camera_name: camera_name} do
     conn = conn(:head, "/#{camera_name}/live.m3u8") |> Router.call([])
 
@@ -100,6 +125,31 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body == "preview"
+  end
+
+  test "serves archive playlist with init map discontinuity", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    File.write!(Path.join([dvr_root, camera_name, "init-legacy.mp4"]), "legacy-init")
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    File.write!(
+      Path.join([dvr_root, camera_name, "init_map.json"]),
+      Jason.encode!([
+        %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
+      ])
+    )
+
+    conn = conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init-legacy.mp4")
+    assert conn.resp_body =~ "#EXT-X-DISCONTINUITY"
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
   test "serves ranged preview response", %{camera_name: camera_name} do

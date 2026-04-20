@@ -1,0 +1,660 @@
+# Elixir Architecture
+
+This document describes the current Elixir implementation of `SimpleMediaServer`: runtime architecture, process topology, storage model, module responsibilities, and the purpose of each function.
+
+The implementation is intentionally simple:
+
+- `ffmpeg` does ingest, transmuxing to fragmented MP4 HLS, optional RTMP tee output, preview extraction, and MP4 export.
+- Elixir does process supervision, configuration loading, DVR indexing, HLS playlist synthesis, HTTP serving, preview lookup, and retention cleanup.
+- The filesystem under `dvr_root` is the primary source of truth. There is no database.
+- Node.js is not part of this runtime.
+
+## Runtime Overview
+
+At boot the application loads config, creates shared supervisors, starts the HTTP server, and then starts one camera subtree per configured camera.
+
+Each camera subtree has two long-lived processes:
+
+- `SimpleMediaServer.Camera.FFmpegRunner`: owns the `ffmpeg` OS process for that camera.
+- `SimpleMediaServer.DVR.SegmentIndex`: scans DVR files and keeps an in-memory index of segments and contiguous archive ranges.
+
+Supporting background processes:
+
+- `SimpleMediaServer.Previews.Scheduler`: periodically asks for latest preview generation for each camera.
+- `SimpleMediaServer.Retention.Scheduler`: periodically deletes expired DVR data.
+- `Bandit` + `Plug.Router`: serves live playlists, archive playlists, previews, status, and static DVR files.
+
+## Supervision Tree
+
+Top-level supervision tree:
+
+```text
+SimpleMediaServer.Supervisor
+├─ SimpleMediaServer.Config.Store
+├─ Registry (SimpleMediaServer.Registry)
+├─ DynamicSupervisor (SimpleMediaServer.CameraDynamicSupervisor)
+├─ Task.Supervisor (SimpleMediaServer.ArchiveTaskSupervisor)
+├─ Task.Supervisor (SimpleMediaServer.PreviewTaskSupervisor)
+├─ SimpleMediaServer.Boot
+├─ SimpleMediaServer.Retention.Scheduler
+├─ SimpleMediaServer.Previews.Scheduler
+└─ Bandit -> SimpleMediaServer.Web.Router
+```
+
+Per-camera subtree started dynamically by `SimpleMediaServer.Boot`:
+
+```text
+SimpleMediaServer.Camera.Supervisor(<camera>)
+├─ SimpleMediaServer.Camera.FFmpegRunner
+└─ SimpleMediaServer.DVR.SegmentIndex
+```
+
+Important consequences:
+
+- A crash in one camera process does not affect other cameras.
+- `FFmpegRunner` and `SegmentIndex` restart independently because the camera supervisor uses `:one_for_one`.
+- `SegmentIndex` is intentionally separate from `ffmpeg`: archive browsing can continue even if ingest temporarily restarts.
+
+## Filesystem Contract
+
+For each camera, files live under:
+
+```text
+<dvr_root>/<camera>/
+```
+
+Important files:
+
+- `index.m3u8`: event playlist written by `ffmpeg`.
+- `init.mp4`: current init segment path, implemented as a symlink to the current epoch file.
+- `init-<from>.mp4`: versioned init segment for one DVR epoch.
+- `init_map.json`: mapping from Unix-time ranges to versioned `init-*.mp4`.
+- `YYYY-MM-DD/HH/YYYYMMDD_HHMMSS.m4s`: DVR media segments.
+- `YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4`: minute-level preview MP4.
+
+The `init_map.json` file is critical for old archive playback after restarts. When `ffmpeg` restarts and creates a new init segment, Elixir starts a new epoch and keeps the previous init file mapped to older segment time ranges.
+
+## Data Flow
+
+### 1. Boot and camera startup
+
+1. `SimpleMediaServer.Application` starts shared infrastructure.
+2. `SimpleMediaServer.Boot` reads `Config.Store`, creates camera directories, and starts one dynamic camera supervisor per camera.
+3. `SimpleMediaServer.Camera.FFmpegRunner` starts `ffmpeg`.
+4. Before `ffmpeg` is launched, `SimpleMediaServer.DVR.InitMap.start_epoch/3` allocates a new epoch-specific init file and updates `init_map.json`.
+
+### 2. Recording path
+
+1. `ffmpeg` reads the camera source.
+2. `ffmpeg` writes fMP4 HLS segments into the DVR tree and updates `index.m3u8`.
+3. `SegmentIndex` periodically scans segment files and keeps:
+   - ordered segment entries
+   - last entry
+   - contiguous recording ranges
+4. Live and archive playlists are not served directly from `ffmpeg`'s playlist. Elixir synthesizes playlists from the indexed segment list and the init-map.
+
+### 3. Live HLS request
+
+1. Client requests `/:camera/live.m3u8` or one of its aliases.
+2. `LiveController.show/2` takes the tail of indexed entries according to `live_window`.
+3. For each segment it asks `InitMap.init_uri_for_segment/3` which init file should be used.
+4. `PlaylistBuilder.build_entries/4` emits HLS with `#EXT-X-MAP` and `#EXT-X-DISCONTINUITY` when the init file changes across epochs.
+
+### 4. Archive HLS request
+
+1. Client requests `/:camera/dvr.m3u8?start=...&end=...` or `/:camera/index-<from>-<duration>.fmp4.m3u8`.
+2. `ArchiveController` filters indexed entries by Unix time.
+3. For each selected segment it resolves the matching init file from `init_map.json`.
+4. `PlaylistBuilder` emits a VOD playlist with one or more `#EXT-X-MAP` sections.
+
+### 5. Preview request
+
+1. `Previews.Scheduler` periodically asks `Previews.Generator` to make a preview from the latest segment.
+2. `Generator` concatenates `init` + segment through `ffmpeg` and writes a tiny MP4.
+3. `PreviewController` serves the exact preview if it exists or the nearest preview within a fallback window.
+
+### 6. Retention cleanup
+
+1. `Retention.Scheduler` periodically reloads config from disk.
+2. `Retention.Cleaner` removes whole expired day/hour directories based on local time boundaries and `retention_days`.
+
+## Architectural Notes
+
+- The DVR index is memory-backed and rebuilt from the filesystem. Nothing in the index is authoritative beyond what is present on disk.
+- `Config.Store` is a snapshot loaded at application start. Most runtime code reads from that snapshot. Only `Retention.Scheduler` explicitly reloads the config file on each tick.
+- Live/archive HLS generation is decoupled from `ffmpeg`'s own playlist format. That lets Elixir add correct `init` switching logic across restarts.
+- Preview generation depends on the correct init file for the segment's epoch, so preview correctness and archive correctness rely on the same `InitMap` contract.
+
+## Module Reference
+
+### `SimpleMediaServer.MixProject`
+
+Purpose: Mix project definition, application entrypoint, and dependency declaration.
+
+Functions:
+
+- `project/0`: returns Mix project metadata such as app name, version, Elixir requirement, and dependency list.
+- `application/0`: declares OTP application startup and points OTP to `SimpleMediaServer.Application`.
+- `deps/0` (private): returns external runtime dependencies: `bandit`, `plug`, and `jason`.
+
+### `SimpleMediaServer`
+
+Purpose: small central helper module for environment-driven runtime settings.
+
+Functions:
+
+- `app_port/0`: returns the HTTP port. Priority order is `PORT` env var, then application config, then the default `3000`.
+- `archive_base_url/0`: returns loopback base URL used by archive export `ffmpeg` jobs.
+- `config_path/0`: returns the config file path. `SIMPLE_MEDIA_SERVER_CONFIG_PATH` overrides application config and defaults to `config.json` in the current working directory.
+- `segment_index_refresh_ms/0`: returns incremental index refresh interval, with env override support.
+- `segment_index_full_refresh_ms/0`: returns full rescan interval, with env override support.
+- `env_int/1` (private): parses an integer environment variable and returns `nil` on absence or invalid input.
+- `env_path/1` (private): returns a non-empty string environment variable or `nil`.
+
+### `SimpleMediaServer.Application`
+
+Purpose: starts the top-level supervision tree.
+
+Functions:
+
+- `start/2`: starts shared OTP children, optionally runtime workers, and the top-level supervisor.
+- `runtime_children/0` (private): conditionally adds runtime processes when `:start_runtime` is enabled; this is useful for tests that only need some services.
+
+### `SimpleMediaServer.Boot`
+
+Purpose: boot-time worker that creates DVR directories and starts one camera subtree per configured camera.
+
+Functions:
+
+- `start_link/1`: starts the boot GenServer.
+- `init/1`: schedules asynchronous boot work by sending itself `:boot`.
+- `handle_info/2` for `:boot`: creates the DVR root directory, creates per-camera directories, starts each camera supervisor through `Camera.Manager`, and logs completion.
+
+### `SimpleMediaServer.Names`
+
+Purpose: centralizes registry-based names for per-camera processes.
+
+Functions:
+
+- `camera_supervisor/1`: returns a `Registry` via-tuple for one camera supervisor.
+- `ffmpeg_runner/1`: returns a `Registry` via-tuple for one camera's `FFmpegRunner`.
+- `segment_index/1`: returns a `Registry` via-tuple for one camera's `SegmentIndex`.
+
+### `SimpleMediaServer.Config`
+
+Purpose: defines the runtime config struct and helper accessors.
+
+Important structs:
+
+- `SimpleMediaServer.Config`: global runtime settings such as DVR root, segment duration, live window, scheduler intervals, and camera list.
+- `SimpleMediaServer.Config.Camera`: per-camera settings such as source URL, retention policy, audio behavior, extra ffmpeg args, and optional RTMP push target.
+
+Functions:
+
+- `fetch_camera/2`: looks up a camera by name inside a loaded config struct.
+- `camera_names/1`: extracts the list of configured camera names.
+
+### `SimpleMediaServer.Config.Loader`
+
+Purpose: reads `config.json`, validates/coerces values, and builds `Config` structs.
+
+Functions:
+
+- `load/1`: reads JSON from disk, decodes it, validates it, and returns `{:ok, config}` or `{:error, reason}`.
+- `load!/1`: same as `load/1`, but raises on error.
+- `build_config/1` (private): converts a decoded JSON object into `%Config{}` with defaults.
+- `build_cameras/1` (private): validates the `cameras` array, builds each camera, and annotates errors with the failing index.
+- `build_camera/1` (private): converts one raw camera map into `%Config.Camera{}` and enforces required `name` and `source`.
+- `source_value/1` (private): supports both `source` and legacy `rtsp` keys.
+- `required_string/2` (private): returns a required string or `nil` after trimming.
+- `optional_string/2` (private): returns a non-empty trimmed string or `nil`.
+- `string_value/3` (private): returns a string from config or the provided default.
+- `string_list_value/2` (private): normalizes an array of string arguments by trimming and removing empty entries.
+- `integer_value/3` (private): reads an integer-like setting and truncates floats when necessary.
+- `float_value/3` (private): reads numeric settings that are semantically floats.
+- `number_value/3` (private): reads an integer or float without forcing one representation.
+- `optional_number/2` (private): reads optional numeric settings such as `retentionDays`.
+
+### `SimpleMediaServer.Config.Store`
+
+Purpose: keeps the startup config in memory behind a GenServer API.
+
+Functions:
+
+- `start_link/1`: starts the config store.
+- `get/0`: returns the full config snapshot.
+- `cameras/0`: returns the configured camera list.
+- `fetch_camera/1`: looks up one camera by name using the stored config snapshot.
+- `init/1`: loads config from disk at process startup using `Loader.load!/1`.
+- `handle_call/3` for `:get`: replies with the full config.
+- `handle_call/3` for `:cameras`: replies with `config.cameras`.
+- `handle_call/3` for `{:fetch_camera, name}`: replies with `Config.fetch_camera/2`.
+
+### `SimpleMediaServer.Camera.Manager`
+
+Purpose: thin helper that ensures a dynamic camera subtree exists.
+
+Functions:
+
+- `ensure_started/1`: starts `Camera.Supervisor` under the shared `DynamicSupervisor` and treats already-started/already-present as success.
+
+### `SimpleMediaServer.Camera.Supervisor`
+
+Purpose: per-camera supervisor that owns ingest and indexing.
+
+Functions:
+
+- `start_link/1`: starts the per-camera supervisor under a registry-based name.
+- `init/1`: declares children for that camera: `FFmpegRunner` and `SegmentIndex`.
+
+### `SimpleMediaServer.Camera.FFmpegArgs`
+
+Purpose: translates config into the concrete `ffmpeg` CLI used for ingest.
+
+Functions:
+
+- `build/3`: builds the full ffmpeg argument list for one camera and one init filename.
+- `maybe_add_rtsp_transport/2` (private): prepends `-rtsp_transport tcp` for RTSP/RTSPS sources.
+- `add_audio_args/2` (private, custom audio clause): injects explicit `audioArgs` when configured.
+- `add_audio_args/2` (private, disabled audio clause): injects `-an` when audio is disabled.
+- `add_audio_args/2` (private, default clause): copies audio with `-c:a copy` when nothing special is configured.
+- `add_output_args/6` (private): appends either plain HLS output arguments or a tee output that writes HLS and RTMP simultaneously.
+- `rtsp_source?/1` (private): detects RTSP-like URLs.
+- `number_to_string/1` (private, integer clause): stringifies integer durations.
+- `number_to_string/1` (private, float clause): stringifies float durations without scientific notation.
+
+Operational note:
+
+- The current implementation always uses fragmented MP4 HLS and injects `-hls_fmp4_init_filename <epoch-init-file>`.
+- If `rtmp_push_url` is present, output switches to `tee` so the same ffmpeg process writes DVR HLS and pushes RTMP.
+
+### `SimpleMediaServer.Camera.FFmpegRunner`
+
+Purpose: long-lived GenServer that owns one `ffmpeg` OS process, restarts it on failure, and performs clean shutdown.
+
+State fields:
+
+- `camera`: camera config.
+- `config`: current config snapshot from `Store`.
+- `port`: Elixir `Port` for the ffmpeg process.
+- `os_pid`: OS pid for direct signal delivery.
+- `restart_timer`: pending restart timer reference.
+- `last_args`: last command-line args used to start ffmpeg.
+
+Functions:
+
+- `start_link/1`: starts the runner under its registry name.
+- `init/1`: enables `trap_exit`, schedules `:start_ffmpeg`, and initializes state.
+- `handle_info/2` for `:start_ffmpeg`: refreshes config, verifies `ffmpeg` is installed, starts a new init epoch through `InitMap.start_epoch/3`, builds args, opens the port, and stores port/pid metadata. On failure it schedules a restart.
+- `handle_info/2` for `{port, {:data, _data}}`: discards ffmpeg stdout/stderr data while keeping the port alive.
+- `handle_info/2` for `{port, {:exit_status, status}}`: logs exit, clears port state, and schedules restart.
+- `handle_info/2` for `{:EXIT, port, _reason}`: handles linked port exit notification and clears port state.
+- `terminate/2`: stops ffmpeg when the GenServer is shutting down.
+- `schedule_restart/1` (private): cancels any existing restart timer and schedules another `:start_ffmpeg`.
+- `stop_ffmpeg/1` (private, nil-port clause): no-op when nothing is running.
+- `stop_ffmpeg/1` (private, active-port clause): sends `SIGTERM`, waits, escalates to `SIGKILL` if needed, and closes the port.
+- `wait_for_exit/2` (private, timeout exhausted clause): stops polling when timeout reaches zero.
+- `wait_for_exit/2` (private, polling clause): sleeps and polls until the port disappears or timeout expires.
+- `close_port/1` (private): safely closes the port if it still exists.
+- `port_alive?/1` (private): checks whether the `Port` is still valid, guarding against `:badarg`.
+
+### `SimpleMediaServer.DVR.RangeBuilder`
+
+Purpose: converts an ordered list of segment entries into contiguous recording ranges.
+
+Functions:
+
+- `from_entries/2` for `[]`: returns `nil` when there are no segments.
+- `from_entries/2` for entries: groups adjacent segments into ranges and starts a new range when the gap is greater than `segment_duration * 1.5`.
+
+### `SimpleMediaServer.DVR.SegmentIndex`
+
+Purpose: per-camera GenServer that indexes DVR segments from the filesystem and exposes fast in-memory snapshots.
+
+What it stores:
+
+- full ordered segment list
+- total segment count
+- latest segment entry
+- contiguous recording ranges
+- split of historical data vs recent hour buckets
+
+Why the split exists:
+
+- old data changes rarely and can be kept as historical state
+- only the current and previous hour are rescanned frequently
+- this makes periodic refresh much cheaper than rescanning the full tree every few seconds
+
+Functions:
+
+- `start_link/1`: starts the per-camera index server.
+- `snapshot/1`: returns `%{entries, ranges, total_count}` for one camera.
+- `latest_entry/1`: returns the latest indexed segment entry or `nil`.
+- `init/1`: builds initial state, computes camera path and refresh settings, and schedules the first refresh.
+- `handle_call/3` for `:snapshot`: returns the current index snapshot.
+- `handle_call/3` for `:latest_entry`: returns `state.latest_entry`.
+- `handle_info/2` for `:refresh` when `refresh_in_progress` is true: drops duplicate refresh triggers while a background task is already working.
+- `handle_info/2` for `:refresh`: spawns a background task that performs either full or incremental refresh and sends back `{:refresh_complete, refresh}`.
+- `handle_info/2` for `{:refresh_complete, refresh}`: applies refreshed data to state, schedules the next refresh, and clears `refresh_in_progress`.
+- `full_refresh_due?/2` (private, initial clause): forces the first refresh to be full.
+- `full_refresh_due?/2` (private, normal clause): checks whether the full-refresh interval elapsed.
+- `perform_full_refresh/2` (private): scans the full camera tree, splits recent vs historical hour buckets, builds historical ranges, and packages refresh data.
+- `perform_incremental_refresh/2` (private): rescans only current and previous hour directories.
+- `apply_full_refresh/2` (private): replaces historical and recent state with freshly scanned data and recomputes combined outputs.
+- `apply_incremental_refresh/2` (private): rolls recently dropped hours into historical storage, merges ranges, and applies newly scanned recent hours.
+- `combine_entries_and_ranges/4` (private): joins historical entries and recent hour entries into one ordered snapshot and computes derived totals.
+- `latest_entry/2` (private, recent clause): prefers the last recent entry when recent data exists.
+- `latest_entry/2` (private, historical clause): falls back to the last historical entry.
+- `merge_ranges/3` (private, nil-base clause): computes ranges from scratch when no base ranges exist.
+- `merge_ranges/3` (private, empty-recent clause): keeps old ranges unchanged when there are no new entries.
+- `merge_ranges/3` (private, merge clause): merges historical ranges with recent ranges and joins the boundary if the gap is small enough.
+- `scan_all_hour_entries/1` (private): scans the full `<camera>/<day>/<hour>` tree and indexes every valid segment file.
+- `scan_recent_hour_entries/2` (private): scans only selected recent hour keys.
+- `split_hour_entries/2` (private): partitions hour maps into selected recent buckets and the remaining historical buckets.
+- `flatten_hour_entries/1` (private): converts a `%{hour_key => entries}` map into one globally ordered entry list.
+- `put_hour_entries/2` (private, empty clause): removes an hour key if that directory has no valid segments.
+- `put_hour_entries/2` (private, populated clause): stores scanned entries for one hour key.
+- `scan_hour_dir/3` (private): scans one hour directory, parses `.m4s` names into Unix time, and returns `{hour_key, entries}`.
+- `recent_hour_keys/0` (private): returns the current and previous local hour keys used by incremental scanning.
+- `hour_key/1` (private): formats a `NaiveDateTime` as `YYYY-MM-DD/HH`.
+- `safe_ls/1` (private): safely lists and sorts directory entries.
+- `schedule_refresh/1` (private): schedules the next `:refresh` message.
+
+### `SimpleMediaServer.DVR.Timestamps`
+
+Purpose: central timestamp parsing and local/UTC conversions used by DVR indexing, preview lookup, and archive requests.
+
+Functions:
+
+- `parse_segment_filename/1`: parses `YYYYMMDD_HHMMSS.m4s` filenames and converts local wall-clock time to Unix time.
+- `parse_request_time/1`: parses either an ISO8601 offset datetime or a naive local datetime string into Unix time.
+- `local_naive_to_unix/1`: interprets a naive datetime as local time and converts it to Unix time using the host timezone rules.
+- `preview_local_from_utc_parts/6`: converts UTC date/time parts to local preview directory components and minute key.
+- `parse_offset_datetime/1` (private): parses ISO8601 datetimes with explicit timezone offsets.
+- `parse_local_naive_datetime/1` (private): parses ISO8601 naive datetimes and treats them as local time.
+- `naive_from_compact/2` (private): parses compact `YYYYMMDD` + `HHMMSS` strings into a `NaiveDateTime`.
+- `universal_to_unix/1` (private): converts Erlang UTC datetime tuples to Unix seconds.
+- `pad/2` (private): zero-pads numeric date/time components.
+
+### `SimpleMediaServer.DVR.PlaylistBuilder`
+
+Purpose: builds live and VOD HLS playlists from pre-resolved segment entries.
+
+Functions:
+
+- `build/5`: convenience wrapper that takes a camera name and relative segment paths and assumes a single default `init.mp4`.
+- `build_entries/4`: builds a playlist from entries that already contain both `segment_uri` and `init_uri`.
+- `maybe_append_mode/3` (private, live clause): appends `#EXT-X-MEDIA-SEQUENCE` for live playlists.
+- `maybe_append_mode/3` (private, vod/default clause): appends `#EXT-X-PLAYLIST-TYPE:VOD`.
+- `maybe_append_endlist/2` (private, live clause): omits `#EXT-X-ENDLIST` for live playlists.
+- `maybe_append_endlist/2` (private, vod/default clause): appends `#EXT-X-ENDLIST`.
+- `build_entry_lines/2` (private, empty clause): returns no body lines when there are no entries.
+- `build_entry_lines/2` (private, populated clause): emits `#EXT-X-MAP`, optional `#EXT-X-DISCONTINUITY`, `#EXTINF`, and segment URIs.
+- `map_line/1` (private): formats one `#EXT-X-MAP` line.
+- `target_duration/1` (private, integer clause): stringifies integer target duration.
+- `target_duration/1` (private, float clause): stringifies float target duration.
+- `extinf_duration/1` (private): formats segment duration with three decimal places for `#EXTINF`.
+
+Important behavior:
+
+- When adjacent segments use different `init_uri`, `build_entries/4` inserts `#EXT-X-DISCONTINUITY` and a new `#EXT-X-MAP`.
+- This is the key mechanism that keeps archive playback working across `ffmpeg` restarts.
+
+### `SimpleMediaServer.DVR.InitMap`
+
+Purpose: manages epoch-based init segments for DVR playback across restarts.
+
+Persistent contract:
+
+- `init.mp4` always points to the current init file.
+- `init-<from>.mp4` is immutable and tied to one recording epoch.
+- `init_map.json` stores ranges:
+  - `from`: inclusive start Unix second
+  - `to`: inclusive end Unix second, or omitted for the active epoch
+  - `init`: filename of the epoch init file
+
+Functions:
+
+- `init_uri_for_segment/3`: resolves the correct HTTP init URI for a segment time, falling back to `/dvr/<camera>/init.mp4` if no map is available.
+- `init_path_for_segment/3`: resolves the correct filesystem init path for a segment time, with the same fallback behavior.
+- `default_init_uri/1`: returns the current-init URI `/dvr/<camera>/init.mp4`.
+- `default_init_path/2`: returns the filesystem path to the current `init.mp4`.
+- `epoch_filename/1`: formats a Unix start time as `init-<from>.mp4`.
+- `load/2`: loads and decorates `init_map.json` with derived URI/path fields.
+- `bootstrap_legacy_epoch/2`: migrates a legacy single-init camera directory by copying `init.mp4` to a versioned init file tied to the earliest known segment.
+- `start_epoch/3`: creates or advances the active epoch, persists the new map, and repoints `init.mp4` to the new epoch file.
+- `init_file_for_segment/3` (private): finds which persisted init file covers a segment Unix timestamp.
+- `load_or_default/2` (private): loads persisted ranges or returns `[]` when the map does not exist yet.
+- `load_persisted_ranges/2` (private): reads and validates `init_map.json`, then sorts ranges descending by `from`.
+- `decode_persisted_range/1` (private, valid-map clause): validates one JSON range record and converts it to the internal map form.
+- `decode_persisted_range/1` (private, fallback clause): drops invalid range records.
+- `decorate_range/3` (private): adds `init_uri` and `init_path` fields to a persisted range.
+- `next_epoch_from/2` (private, empty clause): uses the requested start time when no previous epoch exists.
+- `next_epoch_from/2` (private, existing clause): guarantees monotonic epoch starts by bumping the timestamp if needed.
+- `roll_ranges_forward/3` (private): closes the previous open range, removes any duplicate start, appends the new active epoch, and sorts descending.
+- `write_persisted_ranges/3` (private): atomically writes `init_map.json` through a temporary file.
+- `point_current_init/3` (private): repoints `init.mp4` to the current epoch file using a symlink.
+- `earliest_segment_unix/1` (private): scans existing segment files and finds the earliest known Unix timestamp.
+- `copy_if_missing/2` (private): copies a file only when the target does not already exist.
+- `matches_unix?/2` (private, open-range clause): checks membership in an active range with no end.
+- `matches_unix?/2` (private, closed-range clause): checks membership in a closed persisted range.
+- `decode_to/1` (private, integer clause): accepts an integer `to` value.
+- `decode_to/1` (private, fallback clause): normalizes missing or invalid `to` values to `nil`.
+- `init_map_path/2` (private): returns the path to `init_map.json`.
+- `camera_path/2` (private): returns the base camera directory.
+- `init_uri/2` (private): formats `/dvr/<camera>/<init-file>`.
+- `init_path/3` (private): returns the absolute filesystem path of a specific init file.
+- `safe_init_filename?/1` (private): rejects unsafe filenames with path traversal semantics.
+
+### `SimpleMediaServer.Archive.Export`
+
+Purpose: exports an archive interval into a downloadable MP4 using `ffmpeg`.
+
+Functions:
+
+- `create/4`: builds a temporary MP4 by pointing `ffmpeg` at the application's own archive HLS playlist URL, remuxes with `-c copy`, and returns the temp file path.
+
+Operational note:
+
+- Export uses HTTP loopback to the same server instead of reimplementing MP4 assembly in Elixir.
+
+### `SimpleMediaServer.Previews.Generator`
+
+Purpose: generates small MP4 previews from the latest segment of a camera.
+
+Functions:
+
+- `generate/1`: finds the latest indexed segment, derives the preview filename/path, resolves the correct epoch init file, and runs preview generation if the preview does not already exist.
+- `format_duration_arg/1` (integer clause): stringifies integer preview durations.
+- `format_duration_arg/1` (float clause): stringifies float preview durations while trimming redundant trailing zeroes.
+- `preview_ffmpeg_args/4`: builds the ffmpeg CLI used to generate a preview MP4 from `concat:init|segment`.
+- `run_preview_ffmpeg/4` (private): executes `ffmpeg`, logs failures, and returns `:ok` or `:error`.
+
+Important behavior:
+
+- Preview generation is intentionally idempotent per minute because it skips work when the preview file already exists.
+- It also skips work when the expected init file is missing, preventing corrupt previews after restarts.
+
+### `SimpleMediaServer.Previews.Scheduler`
+
+Purpose: periodic trigger for preview generation tasks.
+
+Functions:
+
+- `start_link/1`: starts the scheduler GenServer.
+- `init/1`: reads config and schedules the first preview tick.
+- `handle_info/2` for `:tick`: starts one background preview task per configured camera and schedules the next tick.
+- `schedule_tick/1` (private): schedules the next tick in milliseconds.
+
+### `SimpleMediaServer.Retention.Cleaner`
+
+Purpose: deletes old DVR directories according to per-camera retention settings.
+
+Functions:
+
+- `cleanup/2`: iterates cameras and applies retention cleanup for each valid `%Camera{}`.
+- `cleanup_camera/3` (private, guard clause): no-op when `retention_days` is missing, non-numeric, or negative.
+- `cleanup_camera/3` (private, normal clause): computes retention window in milliseconds and scans the camera directory.
+- `cleanup_day/4` (private): removes an entire day directory if its end is older than retention; otherwise scans its hour subdirectories.
+- `cleanup_hour/5` (private): removes an hour directory when its end time is older than retention.
+- `day_end_ms/1` (private): converts `YYYY-MM-DD` into the local end-of-day timestamp in milliseconds.
+- `hour_end_ms/2` (private): converts `YYYY-MM-DD` + `HH` into the local end-of-hour timestamp in milliseconds.
+- `safe_ls/1` (private): safely lists directory entries or returns `[]` on error.
+
+### `SimpleMediaServer.Retention.Scheduler`
+
+Purpose: periodic trigger for retention cleanup.
+
+Functions:
+
+- `start_link/1`: starts the scheduler GenServer.
+- `init/1`: schedules the first cleanup tick using the stored config.
+- `handle_info/2` for `:tick`: reloads config from disk if possible, runs cleanup, then schedules the next tick.
+- `schedule_tick/1` (private): schedules the next tick in minutes.
+
+Operational note:
+
+- This module is the only place that explicitly reloads the config file during runtime.
+
+### `SimpleMediaServer.Web.Router`
+
+Purpose: the HTTP surface of the application, implemented with `Plug.Router`.
+
+Routes:
+
+- `GET /dvr/*path_parts`: serves raw files from `dvr_root` with path traversal protection.
+- `GET /:camera/dvr.m3u8`: archive playlist by query parameters.
+- `GET /:camera/recording_status.json`: contiguous recording ranges.
+- `GET /:camera/preview.mp4`: latest preview.
+- `GET /:camera/:year/:month/:day/:hour/:minute/:resource`: preview by timestamp.
+- `GET /:camera/:resource`: live playlist aliases, archive-by-resource playlist, or archive MP4 export.
+
+Functions:
+
+- `inside_root?/2` (private): ensures the requested static DVR path stays inside `dvr_root`.
+
+### `SimpleMediaServer.Web.ControllerHelpers`
+
+Purpose: small shared HTTP helpers.
+
+Functions:
+
+- `fetch_camera/1`: validates that a camera exists and returns `{config, camera}` context for controllers.
+- `send_json/3`: JSON-encodes a body, sets content type, and sends the response.
+
+### `SimpleMediaServer.Web.LiveController`
+
+Purpose: serves the synthetic live HLS playlist for one camera.
+
+Functions:
+
+- `show/2`: fetches the camera config, takes the last `live_window` indexed entries, resolves per-segment init URIs through `InitMap`, builds the live playlist, and returns it with `no-cache`.
+
+### `SimpleMediaServer.Web.ArchiveController`
+
+Purpose: serves archive playlists and on-demand MP4 exports.
+
+Functions:
+
+- `playlist_from_query/3`: parses `start` and `end` from query params and delegates to archive playlist generation.
+- `playlist_from_resource/3`: parses `index-<from>-<duration>.fmp4.m3u8` style resource names and delegates to archive playlist generation.
+- `export_mp4/3`: parses `archive-<from>-<duration>.mp4` resource names and delegates to MP4 export.
+- `playlist/4` (private): filters indexed entries by time, resolves init URIs for each segment, builds a VOD playlist, and sends it.
+- `do_export_mp4/4` (private): runs `Archive.Export.create/4` in a supervised async task, streams the resulting file to the client, and deletes the temp file shortly afterward.
+
+Implementation detail:
+
+- Archive selection uses inclusive bounds on segment Unix timestamps.
+- Archive playlists can span multiple init epochs because each selected segment carries its own `init_uri`.
+
+### `SimpleMediaServer.Web.PreviewController`
+
+Purpose: serves preview MP4s, including byte-range responses for media players.
+
+Functions:
+
+- `show/8`: resolves a timestamped preview request, converts request UTC path parts into local preview directory parts, and serves the exact or nearest preview.
+- `latest/2`: serves the most recent preview for a camera.
+- `latest_preview_path/2` (private): prefers index-based lookup and falls back to filesystem scanning.
+- `latest_preview_path_from_index/2` (private): walks indexed segments backwards and resolves the first preview file that exists.
+- `latest_preview_path_from_filesystem/2` (private): scans day directories in reverse order when index lookup does not find a preview.
+- `latest_preview_in_day/1` (private): scans hour directories in reverse order inside one day.
+- `latest_preview_in_dir/1` (private): picks the lexicographically latest preview candidate inside one hour directory.
+- `preview_parts_from_unix/1` (private): converts a segment Unix timestamp to preview day/hour/minute components.
+- `resolve_preview_path/3` (private): tries the exact preview path first, then falls back to the nearest preview in the same directory.
+- `fetch_camera_config/1` (private): wraps `ControllerHelpers.fetch_camera/1` for local use.
+- `parse_preview_resource/1` (private): parses `<ss>-preview.mp4` and extracts requested seconds.
+- `nearest_preview_path/2` (private): picks the closest preview minute within the fallback window.
+- `list_preview_candidates/1` (private): lists preview files and extracts their minute keys.
+- `descending_ls/1` (private): safely lists directory entries sorted descending.
+- `requested_minute/1` (private): extracts the minute part from a preview minute key.
+- `serve_preview/2` (private): stats the file, sets headers, and dispatches either full or partial file serving.
+- `send_preview_file/3` (private): serves the whole preview or a byte range, or returns `416` for invalid ranges.
+- `preview_range/2` (private): reads the request `Range` header and decides whether to serve full or partial content.
+- `parse_range_header/2` (private, bytes clause): parses `Range: bytes=...`.
+- `parse_range_header/2` (private, fallback clause): rejects unsupported range syntaxes.
+- `build_range/3` (private, empty clause): rejects an empty range specification.
+- `build_range/3` (private, suffix clause): handles `bytes=-N` suffix requests.
+- `build_range/3` (private, open-ended clause): handles `bytes=N-` requests.
+- `build_range/3` (private, bounded clause): handles `bytes=N-M` requests.
+
+Important behavior:
+
+- The controller serves `video/mp4` with `accept-ranges: bytes`.
+- Preview lookup is resilient: it can answer from the in-memory index or by scanning the filesystem directly.
+
+### `SimpleMediaServer.Web.StatusController`
+
+Purpose: returns recording ranges for one camera in the JSON shape expected by clients.
+
+Functions:
+
+- `show/2`: validates the camera, fetches indexed ranges from `SegmentIndex`, returns `404` when there are no ranges, otherwise returns JSON with `stream` and `ranges`.
+
+## Common Developer Scenarios
+
+### If you need to change ingest behavior
+
+Start here:
+
+- `SimpleMediaServer.Camera.FFmpegArgs`
+- `SimpleMediaServer.Camera.FFmpegRunner`
+- `SimpleMediaServer.DVR.InitMap`
+
+Reason:
+
+- `FFmpegArgs` defines the exact CLI.
+- `FFmpegRunner` defines process lifecycle and restart behavior.
+- `InitMap` defines how restarts affect long-term DVR playback.
+
+### If you need to change archive playback behavior
+
+Start here:
+
+- `SimpleMediaServer.DVR.SegmentIndex`
+- `SimpleMediaServer.DVR.PlaylistBuilder`
+- `SimpleMediaServer.DVR.InitMap`
+- `SimpleMediaServer.Web.ArchiveController`
+
+### If you need to change previews
+
+Start here:
+
+- `SimpleMediaServer.Previews.Generator`
+- `SimpleMediaServer.Previews.Scheduler`
+- `SimpleMediaServer.Web.PreviewController`
+
+### If you need to change retention policy
+
+Start here:
+
+- `SimpleMediaServer.Retention.Cleaner`
+- `SimpleMediaServer.Retention.Scheduler`
+- `SimpleMediaServer.DVR.Timestamps`
+
+## Known Constraints
+
+- Most config is not hot-reloaded. In practice, camera topology and most runtime parameters still require an application restart.
+- Segment timestamps are derived from local wall-clock time encoded in filenames, so host timezone configuration matters.
+- Preview generation and archive playback both depend on correct `init_map.json` maintenance.
+- The HTTP layer is intentionally thin. Most behavior lives in filesystem conventions and GenServer state rather than a separate domain layer.

@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   import Plug.Conn
 
   alias SimpleMediaServer.Archive.Export
+  alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.PlaylistBuilder
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.Timestamps
@@ -64,15 +65,21 @@ defmodule SimpleMediaServer.Web.ArchiveController do
       {:ok, config, _camera} ->
         snapshot = SegmentIndex.snapshot(camera_name)
 
-        selected_segments =
+        selected_entries =
           snapshot.entries
           |> Enum.filter(fn %{unix: unix} -> unix >= start_unix and unix <= end_unix end)
-          |> Enum.map(& &1.relative)
+
+        playlist_entries =
+          Enum.map(selected_entries, fn %{relative: relative, unix: unix} ->
+            %{
+              segment_uri: "/dvr/#{camera_name}/#{relative}",
+              init_uri: InitMap.init_uri_for_segment(config.dvr_root, camera_name, unix)
+            }
+          end)
 
         playlist =
-          PlaylistBuilder.build(
-            camera_name,
-            selected_segments,
+          PlaylistBuilder.build_entries(
+            playlist_entries,
             :vod,
             config.segment_duration
           )

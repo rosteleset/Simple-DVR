@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Previews.Generator do
   require Logger
 
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.SegmentIndex
 
   def generate(camera_name) when is_binary(camera_name) do
@@ -13,13 +14,13 @@ defmodule SimpleMediaServer.Previews.Generator do
       nil ->
         :ok
 
-      %{relative: relative, full_path: full_path} ->
+      %{relative: relative, full_path: full_path, unix: unix} ->
         base_name = Path.basename(relative, ".m4s")
         minute_key = String.slice(base_name, 0, 13)
         preview_name = "#{minute_key}_preview.mp4"
         camera_path = Path.join(config.dvr_root, camera_name)
         preview_path = Path.join([camera_path, Path.dirname(relative), preview_name])
-        init_path = Path.join(camera_path, "init.mp4")
+        init_path = InitMap.init_path_for_segment(config.dvr_root, camera_name, unix)
 
         cond do
           File.exists?(preview_path) ->
