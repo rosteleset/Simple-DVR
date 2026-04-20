@@ -43,6 +43,36 @@ defmodule SimpleMediaServer.Previews.Generator do
     |> String.trim_trailing(".")
   end
 
+  def preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path) do
+    [
+      "-nostdin",
+      "-threads",
+      "1",
+      "-loglevel",
+      "error",
+      "-i",
+      "concat:#{init_path}|#{segment_path}",
+      "-an",
+      "-t",
+      format_duration_arg(preview_duration),
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-profile:v",
+      "baseline",
+      "-level",
+      "3.1",
+      "-pix_fmt",
+      "yuv420p",
+      "-tag:v",
+      "avc1",
+      "-movflags",
+      "+faststart",
+      preview_path
+    ]
+  end
+
   defp run_preview_ffmpeg(preview_duration, init_path, segment_path, preview_path) do
     case System.find_executable("ffmpeg") do
       nil ->
@@ -50,23 +80,7 @@ defmodule SimpleMediaServer.Previews.Generator do
         :error
 
       ffmpeg ->
-        args = [
-          "-nostdin",
-          "-threads",
-          "1",
-          "-loglevel",
-          "error",
-          "-i",
-          "concat:#{init_path}|#{segment_path}",
-          "-c",
-          "copy",
-          "-t",
-          format_duration_arg(preview_duration),
-          "-an",
-          "-movflags",
-          "+faststart",
-          preview_path
-        ]
+        args = preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path)
 
         case System.cmd(ffmpeg, args, stderr_to_stdout: true) do
           {_output, 0} ->

@@ -8,4 +8,42 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
     assert Generator.format_duration_arg(1.25) == "1.25"
     assert Generator.format_duration_arg(2.0) == "2"
   end
+
+  test "builds preview ffmpeg args for h264 compatibility" do
+    args =
+      Generator.preview_ffmpeg_args(
+        0.2,
+        "/var/dvr/cam2/init.mp4",
+        "/var/dvr/cam2/2026-04-20/18/20260420_1831.m4s",
+        "/var/dvr/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+      )
+
+    assert args == [
+             "-nostdin",
+             "-threads",
+             "1",
+             "-loglevel",
+             "error",
+             "-i",
+             "concat:/var/dvr/cam2/init.mp4|/var/dvr/cam2/2026-04-20/18/20260420_1831.m4s",
+             "-an",
+             "-t",
+             "0.2",
+             "-c:v",
+             "libx264",
+             "-preset",
+             "ultrafast",
+             "-profile:v",
+             "baseline",
+             "-level",
+             "3.1",
+             "-pix_fmt",
+             "yuv420p",
+             "-tag:v",
+             "avc1",
+             "-movflags",
+             "+faststart",
+             "/var/dvr/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+           ]
+  end
 end
