@@ -88,6 +88,8 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body == "preview"
+    assert get_resp_header(conn, "content-type") == ["video/mp4"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
   end
 
   test "serves latest preview alias", %{camera_name: camera_name, dvr_root: dvr_root} do
@@ -98,6 +100,20 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body == "preview"
+  end
+
+  test "serves ranged preview response", %{camera_name: camera_name} do
+    conn =
+      conn(:get, "/#{camera_name}/preview.mp4")
+      |> put_req_header("range", "bytes=0-2")
+      |> Router.call([])
+
+    assert conn.status == 206
+    assert conn.resp_body == "pre"
+    assert get_resp_header(conn, "content-type") == ["video/mp4"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
+    assert get_resp_header(conn, "content-range") == ["bytes 0-2/7"]
+    assert get_resp_header(conn, "content-length") == ["3"]
   end
 
   test "falls back to nearby preview in the same hour", %{camera_name: camera_name} do

@@ -22,9 +22,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
            Timestamps.preview_local_from_utc_parts(year, month, day, hour, minute, second) do
       case resolve_preview_path(config.dvr_root, camera_name, preview_parts) do
         {:ok, preview_path} ->
-          conn
-          |> put_resp_content_type("video/mp4")
-          |> send_file(200, preview_path)
+          serve_preview(conn, preview_path)
 
         :error ->
           send_resp(conn, 404, "Preview not found")
@@ -39,9 +37,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
   def latest(conn, camera_name) do
     with {:ok, config, _camera} <- fetch_camera_config(camera_name),
          {:ok, preview_path} <- latest_preview_path(config.dvr_root, camera_name) do
-      conn
-      |> put_resp_content_type("video/mp4")
-      |> send_file(200, preview_path)
+      serve_preview(conn, preview_path)
     else
       :error -> send_resp(conn, 404, "Camera not found")
       {:error, _reason} -> send_resp(conn, 404, "Preview not found")
@@ -229,5 +225,91 @@ defmodule SimpleMediaServer.Web.PreviewController do
     minute_key
     |> String.slice(-2, 2)
     |> String.to_integer()
+  end
+
+  defp serve_preview(conn, preview_path) do
+    with {:ok, %{size: size}} <- File.stat(preview_path) do
+      conn
+      |> put_resp_header("accept-ranges", "bytes")
+      |> put_resp_header("content-type", "video/mp4")
+      |> send_preview_file(preview_path, size)
+    else
+      {:error, _reason} -> send_resp(conn, 404, "Preview not found")
+    end
+  end
+
+  defp send_preview_file(conn, preview_path, size) do
+    case preview_range(conn, size) do
+      :full ->
+        send_file(conn, 200, preview_path)
+
+      {:ok, offset, length, content_range} ->
+        conn
+        |> put_resp_header("content-range", content_range)
+        |> put_resp_header("content-length", Integer.to_string(length))
+        |> send_file(206, preview_path, offset, length)
+
+      :invalid ->
+        conn
+        |> put_resp_header("content-range", "bytes */#{size}")
+        |> send_resp(416, "")
+    end
+  end
+
+  defp preview_range(conn, size) do
+    case get_req_header(conn, "range") do
+      [] ->
+        :full
+
+      [range_header | _rest] ->
+        parse_range_header(range_header, size)
+    end
+  end
+
+  defp parse_range_header("bytes=" <> spec, size) do
+    case String.split(spec, "-", parts: 2) do
+      [start_part, end_part] ->
+        build_range(start_part, end_part, size)
+
+      _other ->
+        :invalid
+    end
+  end
+
+  defp parse_range_header(_other, _size), do: :invalid
+
+  defp build_range("", "", _size), do: :invalid
+
+  defp build_range("", end_part, size) do
+    with {suffix_length, ""} <- Integer.parse(end_part),
+         true <- suffix_length > 0 do
+      length = min(suffix_length, size)
+      offset = size - length
+      {:ok, offset, length, "bytes #{offset}-#{size - 1}/#{size}"}
+    else
+      _other -> :invalid
+    end
+  end
+
+  defp build_range(start_part, "", size) do
+    with {offset, ""} <- Integer.parse(start_part),
+         true <- offset < size do
+      length = size - offset
+      {:ok, offset, length, "bytes #{offset}-#{size - 1}/#{size}"}
+    else
+      _other -> :invalid
+    end
+  end
+
+  defp build_range(start_part, end_part, size) do
+    with {offset, ""} <- Integer.parse(start_part),
+         {requested_end, ""} <- Integer.parse(end_part),
+         true <- offset <= requested_end and offset < size do
+      final_end = min(requested_end, size - 1)
+      length = final_end - offset + 1
+      {:ok, offset, length, "bytes #{offset}-#{final_end}/#{size}"}
+    else
+      _other -> :invalid
+    end
   end
 end
