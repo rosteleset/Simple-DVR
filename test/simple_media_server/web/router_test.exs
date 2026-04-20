@@ -63,6 +63,16 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
+  test "serves head for live playlist", %{camera_name: camera_name} do
+    conn = conn(:head, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert get_resp_header(conn, "content-type") == [
+             "application/vnd.apple.mpegurl; charset=utf-8"
+           ]
+  end
+
   test "returns recording ranges json", %{camera_name: camera_name} do
     conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
 

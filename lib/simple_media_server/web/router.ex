@@ -20,6 +20,7 @@ defmodule SimpleMediaServer.Web.Router do
                 ])
 
   plug(Plug.Logger)
+  plug(Plug.Head)
   plug(:match)
   plug(:dispatch)
 
