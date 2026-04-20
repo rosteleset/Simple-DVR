@@ -32,7 +32,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       refresh_interval_ms: SimpleMediaServer.segment_index_refresh_ms(),
       entries: [],
       ranges: nil,
-      last_refreshed_ms: 0
+      last_refreshed_ms: 0,
+      refresh_in_progress: false
     }
 
     send(self(), :refresh)
@@ -51,26 +52,41 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_info(:refresh, state) do
-    state = refresh(state)
-    schedule_refresh(state.refresh_interval_ms)
+  def handle_info(:refresh, %{refresh_in_progress: true} = state) do
     {:noreply, state}
   end
 
-  defp refresh(state) do
-    camera_path = Path.join(state.dvr_root, state.camera.name)
+  @impl true
+  def handle_info(:refresh, state) do
+    parent = self()
+    current_state = state
 
-    entries =
-      camera_path
-      |> scan_entries()
-      |> Enum.sort_by(& &1.relative)
+    Task.start(fn ->
+      entries =
+        current_state.dvr_root
+        |> Path.join(current_state.camera.name)
+        |> scan_entries()
+        |> Enum.sort_by(& &1.relative)
 
+      send(parent, {:refresh_complete, entries})
+    end)
+
+    {:noreply, %{state | refresh_in_progress: true}}
+  end
+
+  @impl true
+  def handle_info({:refresh_complete, entries}, state) do
     %{
       state
       | entries: entries,
         ranges: RangeBuilder.from_entries(entries, state.segment_duration),
-        last_refreshed_ms: System.monotonic_time(:millisecond)
+        last_refreshed_ms: System.monotonic_time(:millisecond),
+        refresh_in_progress: false
     }
+    |> then(fn next_state ->
+      schedule_refresh(next_state.refresh_interval_ms)
+      {:noreply, next_state}
+    end)
   end
 
   defp scan_entries(camera_path) do
