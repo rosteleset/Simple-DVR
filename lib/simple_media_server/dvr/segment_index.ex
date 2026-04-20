@@ -35,22 +35,18 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       last_refreshed_ms: 0
     }
 
-    state = refresh(state)
-    schedule_refresh(state.refresh_interval_ms)
+    send(self(), :refresh)
     {:ok, state}
   end
 
   @impl true
   def handle_call(:snapshot, _from, state) do
-    state = maybe_refresh(state)
-
     {:reply, %{entries: state.entries, ranges: state.ranges, total_count: length(state.entries)},
      state}
   end
 
   @impl true
   def handle_call(:latest_entry, _from, state) do
-    state = maybe_refresh(state)
     {:reply, List.last(state.entries), state}
   end
 
@@ -59,16 +55,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     state = refresh(state)
     schedule_refresh(state.refresh_interval_ms)
     {:noreply, state}
-  end
-
-  defp maybe_refresh(state) do
-    now = System.monotonic_time(:millisecond)
-
-    if now - state.last_refreshed_ms >= state.refresh_interval_ms do
-      refresh(state)
-    else
-      state
-    end
   end
 
   defp refresh(state) do

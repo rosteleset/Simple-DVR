@@ -88,6 +88,11 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   @impl true
+  def handle_info({:EXIT, port, _reason}, %{port: port} = state) do
+    {:noreply, %{state | port: nil, os_pid: nil}}
+  end
+
+  @impl true
   def terminate(_reason, state) do
     stop_ffmpeg(state)
     :ok

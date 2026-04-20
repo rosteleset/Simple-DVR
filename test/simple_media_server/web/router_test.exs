@@ -40,6 +40,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
     File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4"), "preview")
 
     pid = start_supervised!({SegmentIndex, camera})
+    wait_for_entries(camera.name, 2)
 
     on_exit(fn ->
       if Process.alive?(pid), do: GenServer.stop(pid)
@@ -87,5 +88,20 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body == "preview"
+  end
+
+  defp wait_for_entries(camera_name, min_count, attempts \\ 50)
+
+  defp wait_for_entries(_camera_name, _min_count, 0), do: :ok
+
+  defp wait_for_entries(camera_name, min_count, attempts) do
+    snapshot = SegmentIndex.snapshot(camera_name)
+
+    if snapshot.total_count >= min_count do
+      :ok
+    else
+      Process.sleep(20)
+      wait_for_entries(camera_name, min_count, attempts - 1)
+    end
   end
 end
