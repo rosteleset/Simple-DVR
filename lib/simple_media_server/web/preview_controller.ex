@@ -53,18 +53,18 @@ defmodule SimpleMediaServer.Web.PreviewController do
   end
 
   defp latest_preview_path_from_index(dvr_root, camera_name) do
-    camera_name
-    |> SegmentIndex.snapshot()
-    |> Map.fetch!(:entries)
-    |> Enum.reverse()
-    |> Enum.reduce_while({:error, :preview_not_found}, fn %{unix: unix}, _acc ->
-      preview_parts = preview_parts_from_unix(unix)
+    case SegmentIndex.latest_entry(camera_name) do
+      nil ->
+        {:error, :preview_not_found}
 
-      case resolve_preview_path(dvr_root, camera_name, preview_parts) do
-        {:ok, preview_path} -> {:halt, {:ok, preview_path}}
-        :error -> {:cont, {:error, :preview_not_found}}
-      end
-    end)
+      %{unix: unix} ->
+        preview_parts = preview_parts_from_unix(unix)
+
+        case resolve_preview_path(dvr_root, camera_name, preview_parts) do
+          {:ok, _preview_path} = ok -> ok
+          :error -> {:error, :preview_not_found}
+        end
+    end
   catch
     :exit, _reason ->
       {:error, :preview_not_found}

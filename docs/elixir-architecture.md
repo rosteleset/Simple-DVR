@@ -311,11 +311,12 @@ Functions:
 
 ### `SimpleMediaServer.DVR.SegmentIndex`
 
-Purpose: per-camera GenServer that indexes DVR segments from the filesystem and exposes fast in-memory snapshots.
+Purpose: per-camera GenServer that indexes DVR segments from the filesystem and exposes fast in-memory query APIs for hot HTTP paths.
 
 What it stores:
 
 - full ordered segment list
+- tuple copy of the ordered segment list for efficient slicing and binary search
 - total segment count
 - latest segment entry
 - contiguous recording ranges
@@ -330,11 +331,17 @@ Why the split exists:
 Functions:
 
 - `start_link/1`: starts the per-camera index server.
-- `snapshot/1`: returns `%{entries, ranges, total_count}` for one camera.
+- `snapshot/1`: returns `%{entries, ranges, total_count}` for one camera; this is still available but no longer used on the hottest HTTP paths.
+- `live_entries/2`: returns `%{entries, total_count}` for the requested live window without exposing the full segment list.
+- `entries_in_range/3`: returns only the indexed entries whose segment Unix timestamps fall inside the inclusive `[from, to]` archive range.
 - `latest_entry/1`: returns the latest indexed segment entry or `nil`.
+- `ranges/1`: returns the current contiguous recording ranges without copying the full segment list.
 - `init/1`: builds initial state, computes camera path and refresh settings, and schedules the first refresh.
 - `handle_call/3` for `:snapshot`: returns the current index snapshot.
+- `handle_call/3` for `{:live_entries, window}`: slices the latest `window` entries from the tuple-backed in-memory index and returns them together with `total_count`.
+- `handle_call/3` for `{:entries_in_range, from, to}`: uses binary-search bounds over the tuple-backed index and returns only the matching range.
 - `handle_call/3` for `:latest_entry`: returns `state.latest_entry`.
+- `handle_call/3` for `:ranges`: returns `state.ranges`.
 - `handle_info/2` for `:refresh` when `refresh_in_progress` is true: drops duplicate refresh triggers while a background task is already working.
 - `handle_info/2` for `:refresh`: spawns a background task that performs either full or incremental refresh and sends back `{:refresh_complete, refresh}`.
 - `handle_info/2` for `{:refresh_complete, refresh}`: applies refreshed data to state, schedules the next refresh, and clears `refresh_in_progress`.
@@ -344,7 +351,7 @@ Functions:
 - `perform_incremental_refresh/2` (private): rescans only current and previous hour directories.
 - `apply_full_refresh/2` (private): replaces historical and recent state with freshly scanned data and recomputes combined outputs.
 - `apply_incremental_refresh/2` (private): rolls recently dropped hours into historical storage, merges ranges, and applies newly scanned recent hours.
-- `combine_entries_and_ranges/4` (private): joins historical entries and recent hour entries into one ordered snapshot and computes derived totals.
+- `combine_entries_and_ranges/4` (private): joins historical entries and recent hour entries into one ordered snapshot, materializes both list and tuple representations, and computes derived totals.
 - `latest_entry/2` (private, recent clause): prefers the last recent entry when recent data exists.
 - `latest_entry/2` (private, historical clause): falls back to the last historical entry.
 - `merge_ranges/3` (private, nil-base clause): computes ranges from scratch when no base ranges exist.
@@ -357,10 +364,23 @@ Functions:
 - `put_hour_entries/2` (private, empty clause): removes an hour key if that directory has no valid segments.
 - `put_hour_entries/2` (private, populated clause): stores scanned entries for one hour key.
 - `scan_hour_dir/3` (private): scans one hour directory, parses `.m4s` names into Unix time, and returns `{hour_key, entries}`.
+- `scan_hour_entries/3` (private): scans and sorts valid segment entries inside one hour directory.
 - `recent_hour_keys/0` (private): returns the current and previous local hour keys used by incremental scanning.
 - `hour_key/1` (private): formats a `NaiveDateTime` as `YYYY-MM-DD/HH`.
 - `safe_ls/1` (private): safely lists and sorts directory entries.
+- `take_last_entries/3` (private): slices the latest `N` entries from the tuple-backed index.
+- `entries_in_range/4` (private): computes the archive slice using lower/upper binary-search bounds.
+- `tuple_slice/3` (private): converts a tuple slice back into a list.
+- `do_tuple_slice/4` (private): builds one tuple slice iteratively.
+- `lower_bound/3` and `do_lower_bound/4` (private): find the first entry whose Unix timestamp is greater than or equal to the target.
+- `upper_bound/3` and `do_upper_bound/4` (private): find the first entry whose Unix timestamp is strictly greater than the target.
 - `schedule_refresh/1` (private): schedules the next `:refresh` message.
+
+Important behavior:
+
+- Live playlist generation no longer copies the full index into controller processes just to keep the trailing window.
+- Archive playlist generation no longer linearly filters the whole segment list on every request; it uses binary-search bounds over the already ordered in-memory tuple.
+- `snapshot/1` remains useful for diagnostics and tests, but targeted APIs are the intended path for request handlers.
 
 ### `SimpleMediaServer.DVR.Timestamps`
 
@@ -380,18 +400,20 @@ Functions:
 
 ### `SimpleMediaServer.DVR.PlaylistBuilder`
 
-Purpose: builds live and VOD HLS playlists from pre-resolved segment entries.
+Purpose: builds live and VOD HLS playlists from pre-resolved segment entries using linear iodata assembly.
 
 Functions:
 
 - `build/5`: convenience wrapper that takes a camera name and relative segment paths and assumes a single default `init.mp4`.
 - `build_entries/4`: builds a playlist from entries that already contain both `segment_uri` and `init_uri`.
-- `maybe_append_mode/3` (private, live clause): appends `#EXT-X-MEDIA-SEQUENCE` for live playlists.
-- `maybe_append_mode/3` (private, vod/default clause): appends `#EXT-X-PLAYLIST-TYPE:VOD`.
-- `maybe_append_endlist/2` (private, live clause): omits `#EXT-X-ENDLIST` for live playlists.
-- `maybe_append_endlist/2` (private, vod/default clause): appends `#EXT-X-ENDLIST`.
+- `mode_line/2` (private, live clause): emits `#EXT-X-MEDIA-SEQUENCE` for live playlists.
+- `mode_line/2` (private, vod/default clause): emits `#EXT-X-PLAYLIST-TYPE:VOD`.
+- `endlist_line/1` (private, live clause): omits `#EXT-X-ENDLIST` for live playlists.
+- `endlist_line/1` (private, vod/default clause): emits `#EXT-X-ENDLIST`.
 - `build_entry_lines/2` (private, empty clause): returns no body lines when there are no entries.
-- `build_entry_lines/2` (private, populated clause): emits `#EXT-X-MAP`, optional `#EXT-X-DISCONTINUITY`, `#EXTINF`, and segment URIs.
+- `build_entry_lines/2` (private, populated clause): builds entry chunks via prepend-and-reverse instead of repeated list concatenation.
+- `prepend_init_chunks/3` (private): emits the first `#EXT-X-MAP` or a `#EXT-X-DISCONTINUITY` plus a new `#EXT-X-MAP` when the init file changes.
+- `prepend_entry_chunks/3` (private): emits `#EXTINF` and the segment URI for one entry.
 - `map_line/1` (private): formats one `#EXT-X-MAP` line.
 - `target_duration/1` (private, integer clause): stringifies integer target duration.
 - `target_duration/1` (private, float clause): stringifies float target duration.
@@ -399,7 +421,8 @@ Functions:
 
 Important behavior:
 
-- When adjacent segments use different `init_uri`, `build_entries/4` inserts `#EXT-X-DISCONTINUITY` and a new `#EXT-X-MAP`.
+- `build_entries/4` assembles the playlist as iodata and converts it to a binary only once at the end, avoiding quadratic list growth on long archive playlists.
+- When adjacent segments use different `init_uri`, `build_entries/4` inserts `#EXT-X-DISCONTINUITY` before the new `#EXT-X-MAP`.
 - This is the key mechanism that keeps archive playback working across `ffmpeg` restarts.
 
 ### `SimpleMediaServer.DVR.InitMap`
@@ -417,7 +440,10 @@ Persistent contract:
 
 Functions:
 
+- `resolver/2`: returns a request-scoped resolver that preloads the persisted init ranges for one camera.
+- `init_uri_for_segment/2`: resolves the correct HTTP init URI for a segment time using a preloaded resolver.
 - `init_uri_for_segment/3`: resolves the correct HTTP init URI for a segment time, falling back to `/dvr/<camera>/init.mp4` if no map is available.
+- `init_path_for_segment/2`: resolves the correct filesystem init path for a segment time using a preloaded resolver.
 - `init_path_for_segment/3`: resolves the correct filesystem init path for a segment time, with the same fallback behavior.
 - `default_init_uri/1`: returns the current-init URI `/dvr/<camera>/init.mp4`.
 - `default_init_path/2`: returns the filesystem path to the current `init.mp4`.
@@ -425,9 +451,10 @@ Functions:
 - `load/2`: loads and decorates `init_map.json` with derived URI/path fields.
 - `bootstrap_legacy_epoch/2`: migrates a legacy single-init camera directory by copying `init.mp4` to a versioned init file tied to the earliest known segment.
 - `start_epoch/3`: creates or advances the active epoch, persists the new map, and repoints `init.mp4` to the new epoch file.
-- `init_file_for_segment/3` (private): finds which persisted init file covers a segment Unix timestamp.
+- `init_file_for_segment/2` (private): finds which persisted init file covers a segment Unix timestamp inside an already loaded range list.
 - `load_or_default/2` (private): loads persisted ranges or returns `[]` when the map does not exist yet.
-- `load_persisted_ranges/2` (private): reads and validates `init_map.json`, then sorts ranges descending by `from`.
+- `load_persisted_ranges/2` (private): reads and validates `init_map.json`, but first checks an ETS cache keyed by file path and file version metadata.
+- `load_persisted_ranges_from_disk/1` (private): reads and decodes the JSON file when the cache is cold or stale.
 - `decode_persisted_range/1` (private, valid-map clause): validates one JSON range record and converts it to the internal map form.
 - `decode_persisted_range/1` (private, fallback clause): drops invalid range records.
 - `decorate_range/3` (private): adds `init_uri` and `init_path` fields to a persisted range.
@@ -446,7 +473,17 @@ Functions:
 - `camera_path/2` (private): returns the base camera directory.
 - `init_uri/2` (private): formats `/dvr/<camera>/<init-file>`.
 - `init_path/3` (private): returns the absolute filesystem path of a specific init file.
+- `persisted_ranges_or_empty/2` (private): resolves persisted ranges and normalizes any error to `[]` for request-scoped resolvers.
+- `cache_persisted_ranges/2` (private): refreshes the ETS cache after a successful write.
+- `ensure_cache_table/0` (private): lazily creates the ETS cache table with `read_concurrency`.
+- `cache_version/1` (private): derives a cache version tuple from file metadata.
 - `safe_init_filename?/1` (private): rejects unsafe filenames with path traversal semantics.
+
+Important behavior:
+
+- Request handlers can load one resolver per camera request and reuse it across every segment in the generated playlist.
+- `init_map.json` is also cached in ETS across requests, so repeated lookups no longer re-read and re-decode the file for every segment.
+- Successful writes refresh the ETS cache immediately, so epoch changes remain visible without waiting for a later cache miss.
 
 ### `SimpleMediaServer.Archive.Export`
 
@@ -533,7 +570,15 @@ Routes:
 
 Functions:
 
+- `maybe_log_request/2` (private): skips access logging for configured hot media paths and delegates other requests to `Plug.Logger`.
+- `hot_media_request?/1` (private): identifies `/dvr/*`, live playlist aliases, and archive playlist resources that should bypass request logging.
+- `dvr_cache_control/1` (private): returns `immutable` cache headers for `.m4s` and versioned `init-<ts>.mp4` files, while keeping mutable files like `init.mp4` uncached.
 - `inside_root?/2` (private): ensures the requested static DVR path stays inside `dvr_root`.
+
+Important behavior:
+
+- Hot media paths no longer go through `Plug.Logger`, which reduces access-log volume for HLS and DVR traffic.
+- The application itself marks immutable segment files and versioned init files as cacheable for one year; if nginx serves `/dvr/` directly, nginx headers still take precedence.
 
 ### `SimpleMediaServer.Web.ControllerHelpers`
 
@@ -550,7 +595,7 @@ Purpose: serves the synthetic live HLS playlist for one camera.
 
 Functions:
 
-- `show/2`: fetches the camera config, takes the last `live_window` indexed entries, resolves per-segment init URIs through `InitMap`, builds the live playlist, and returns it with `no-cache`.
+- `show/2`: fetches the camera config, asks `SegmentIndex.live_entries/2` for the live window, resolves per-segment init URIs through one shared `InitMap` resolver, builds the live playlist, and returns it with `no-cache`.
 
 ### `SimpleMediaServer.Web.ArchiveController`
 
@@ -561,12 +606,13 @@ Functions:
 - `playlist_from_query/3`: parses `start` and `end` from query params and delegates to archive playlist generation.
 - `playlist_from_resource/3`: parses `index-<from>-<duration>.fmp4.m3u8` style resource names and delegates to archive playlist generation.
 - `export_mp4/3`: parses `archive-<from>-<duration>.mp4` resource names and delegates to MP4 export.
-- `playlist/4` (private): filters indexed entries by time, resolves init URIs for each segment, builds a VOD playlist, and sends it.
+- `playlist/4` (private): asks `SegmentIndex.entries_in_range/3` for the exact archive interval, resolves init URIs through one shared `InitMap` resolver, builds a VOD playlist, and sends it.
 - `do_export_mp4/4` (private): runs `Archive.Export.create/4` in a supervised async task, streams the resulting file to the client, and deletes the temp file shortly afterward.
 
 Implementation detail:
 
 - Archive selection uses inclusive bounds on segment Unix timestamps.
+- Archive requests no longer fetch or linearly filter the full in-memory segment snapshot.
 - Archive playlists can span multiple init epochs because each selected segment carries its own `init_uri`.
 
 ### `SimpleMediaServer.Web.PreviewController`
@@ -578,7 +624,7 @@ Functions:
 - `show/8`: resolves a timestamped preview request, converts request UTC path parts into local preview directory parts, and serves the exact or nearest preview.
 - `latest/2`: serves the most recent preview for a camera.
 - `latest_preview_path/2` (private): prefers index-based lookup and falls back to filesystem scanning.
-- `latest_preview_path_from_index/2` (private): walks indexed segments backwards and resolves the first preview file that exists.
+- `latest_preview_path_from_index/2` (private): checks the latest indexed segment first and resolves the matching preview path.
 - `latest_preview_path_from_filesystem/2` (private): scans day directories in reverse order when index lookup does not find a preview.
 - `latest_preview_in_day/1` (private): scans hour directories in reverse order inside one day.
 - `latest_preview_in_dir/1` (private): picks the lexicographically latest preview candidate inside one hour directory.
@@ -611,7 +657,7 @@ Purpose: returns recording ranges for one camera in the JSON shape expected by c
 
 Functions:
 
-- `show/2`: validates the camera, fetches indexed ranges from `SegmentIndex`, returns `404` when there are no ranges, otherwise returns JSON with `stream` and `ranges`.
+- `show/2`: validates the camera, fetches indexed ranges from `SegmentIndex.ranges/1`, returns `404` when there are no ranges, otherwise returns JSON with `stream` and `ranges`.
 
 ## Common Developer Scenarios
 

@@ -3,21 +3,44 @@ defmodule SimpleMediaServer.DVR.InitMap do
 
   alias SimpleMediaServer.DVR.Timestamps
 
+  @cache_table :simple_media_server_init_map_cache
   @current_init_filename "init.mp4"
   @init_map_filename "init_map.json"
 
-  def init_uri_for_segment(dvr_root, camera_name, unix) when is_binary(camera_name) do
-    case init_file_for_segment(dvr_root, camera_name, unix) do
+  def resolver(dvr_root, camera_name) when is_binary(camera_name) do
+    %{
+      dvr_root: dvr_root,
+      camera_name: camera_name,
+      ranges: persisted_ranges_or_empty(dvr_root, camera_name)
+    }
+  end
+
+  def init_uri_for_segment(%{camera_name: camera_name, ranges: ranges}, unix)
+      when is_integer(unix) and unix >= 0 do
+    case init_file_for_segment(ranges, unix) do
       nil -> default_init_uri(camera_name)
       init_file -> init_uri(camera_name, init_file)
     end
   end
 
-  def init_path_for_segment(dvr_root, camera_name, unix) when is_binary(camera_name) do
-    case init_file_for_segment(dvr_root, camera_name, unix) do
+  def init_uri_for_segment(dvr_root, camera_name, unix) when is_binary(camera_name) do
+    dvr_root
+    |> resolver(camera_name)
+    |> init_uri_for_segment(unix)
+  end
+
+  def init_path_for_segment(%{dvr_root: dvr_root, camera_name: camera_name, ranges: ranges}, unix)
+      when is_integer(unix) and unix >= 0 do
+    case init_file_for_segment(ranges, unix) do
       nil -> default_init_path(dvr_root, camera_name)
       init_file -> init_path(dvr_root, camera_name, init_file)
     end
+  end
+
+  def init_path_for_segment(dvr_root, camera_name, unix) when is_binary(camera_name) do
+    dvr_root
+    |> resolver(camera_name)
+    |> init_path_for_segment(unix)
   end
 
   def default_init_uri(camera_name), do: init_uri(camera_name, @current_init_filename)
@@ -88,9 +111,8 @@ defmodule SimpleMediaServer.DVR.InitMap do
     end
   end
 
-  defp init_file_for_segment(dvr_root, camera_name, unix) do
-    with {:ok, persisted_ranges} <- load_persisted_ranges(dvr_root, camera_name),
-         %{init: init_file} <- Enum.find(persisted_ranges, &matches_unix?(&1, unix)) do
+  defp init_file_for_segment(ranges, unix) when is_list(ranges) do
+    with %{init: init_file} <- Enum.find(ranges, &matches_unix?(&1, unix)) do
       init_file
     else
       _other -> nil
@@ -108,6 +130,31 @@ defmodule SimpleMediaServer.DVR.InitMap do
   defp load_persisted_ranges(dvr_root, camera_name) do
     path = init_map_path(dvr_root, camera_name)
 
+    ensure_cache_table()
+
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{} = stat} ->
+        version = cache_version(stat)
+
+        case :ets.lookup(@cache_table, path) do
+          [{^path, ^version, result}] ->
+            result
+
+          _other ->
+            result = load_persisted_ranges_from_disk(path)
+            :ets.insert(@cache_table, {path, version, result})
+            result
+        end
+
+      {:error, :enoent} ->
+        {:error, :enoent}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp load_persisted_ranges_from_disk(path) do
     with {:ok, body} <- File.read(path),
          {:ok, decoded} <- Jason.decode(body),
          true <- is_list(decoded) do
@@ -185,6 +232,7 @@ defmodule SimpleMediaServer.DVR.InitMap do
     with :ok <- File.mkdir_p(camera_path),
          :ok <- File.write(tmp_path, payload),
          :ok <- File.rename(tmp_path, path) do
+      cache_persisted_ranges(path, {:ok, ranges})
       :ok
     else
       {:error, _reason} = error ->
@@ -251,6 +299,46 @@ defmodule SimpleMediaServer.DVR.InitMap do
 
   defp init_path(dvr_root, camera_name, init_file) do
     Path.join([dvr_root, camera_name, init_file])
+  end
+
+  defp persisted_ranges_or_empty(dvr_root, camera_name) do
+    case load_persisted_ranges(dvr_root, camera_name) do
+      {:ok, ranges} -> ranges
+      _other -> []
+    end
+  end
+
+  defp cache_persisted_ranges(path, result) do
+    ensure_cache_table()
+
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{} = stat} ->
+        :ets.insert(@cache_table, {path, cache_version(stat), result})
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp ensure_cache_table do
+    case :ets.whereis(@cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@cache_table, [:named_table, :public, read_concurrency: true])
+        rescue
+          ArgumentError -> @cache_table
+        end
+
+      _tid ->
+        @cache_table
+    end
+
+    :ok
+  end
+
+  defp cache_version(%File.Stat{mtime: mtime, ctime: ctime, size: size, inode: inode}) do
+    {mtime, ctime, size, inode}
   end
 
   defp safe_init_filename?(value) do

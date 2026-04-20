@@ -18,8 +18,9 @@ defmodule SimpleMediaServer.Web.Router do
                   "index.fmp4.m3u8",
                   "video.fmp4.m3u8"
                 ])
+  @immutable_cache_control "public, max-age=31536000, immutable"
 
-  plug(Plug.Logger)
+  plug(:maybe_log_request)
   plug(Plug.Head)
   plug(:match)
   plug(:dispatch)
@@ -39,7 +40,7 @@ defmodule SimpleMediaServer.Web.Router do
 
       File.regular?(full_path) ->
         conn
-        |> put_resp_header("cache-control", "no-cache")
+        |> put_resp_header("cache-control", dvr_cache_control(full_path))
         |> send_file(200, full_path)
 
       true ->
@@ -86,5 +87,37 @@ defmodule SimpleMediaServer.Web.Router do
 
   defp inside_root?(full_path, expanded_root) do
     full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
+  end
+
+  defp maybe_log_request(conn, _opts) do
+    if hot_media_request?(conn) do
+      conn
+    else
+      Plug.Logger.call(conn, Plug.Logger.init([]))
+    end
+  end
+
+  defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
+
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, resource]}) do
+    MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-")
+  end
+
+  defp hot_media_request?(_conn), do: false
+
+  defp dvr_cache_control(full_path) do
+    basename = Path.basename(full_path)
+
+    cond do
+      String.ends_with?(basename, ".m4s") ->
+        @immutable_cache_control
+
+      String.match?(basename, ~r/^init-\d+\.mp4$/) ->
+        @immutable_cache_control
+
+      true ->
+        "no-cache"
+    end
   end
 end

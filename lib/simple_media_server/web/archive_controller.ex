@@ -63,17 +63,14 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   defp playlist(conn, camera_name, start_unix, end_unix) do
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, config, _camera} ->
-        snapshot = SegmentIndex.snapshot(camera_name)
-
-        selected_entries =
-          snapshot.entries
-          |> Enum.filter(fn %{unix: unix} -> unix >= start_unix and unix <= end_unix end)
+        selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
+        init_resolver = InitMap.resolver(config.dvr_root, camera_name)
 
         playlist_entries =
           Enum.map(selected_entries, fn %{relative: relative, unix: unix} ->
             %{
               segment_uri: "/dvr/#{camera_name}/#{relative}",
-              init_uri: InitMap.init_uri_for_segment(config.dvr_root, camera_name, unix)
+              init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
             }
           end)
 

@@ -15,12 +15,13 @@ defmodule SimpleMediaServer.Previews.Generator do
         :ok
 
       %{relative: relative, full_path: full_path, unix: unix} ->
+        init_resolver = InitMap.resolver(config.dvr_root, camera_name)
         base_name = Path.basename(relative, ".m4s")
         minute_key = String.slice(base_name, 0, 13)
         preview_name = "#{minute_key}_preview.mp4"
         camera_path = Path.join(config.dvr_root, camera_name)
         preview_path = Path.join([camera_path, Path.dirname(relative), preview_name])
-        init_path = InitMap.init_path_for_segment(config.dvr_root, camera_name, unix)
+        init_path = InitMap.init_path_for_segment(init_resolver, unix)
 
         cond do
           File.exists?(preview_path) ->

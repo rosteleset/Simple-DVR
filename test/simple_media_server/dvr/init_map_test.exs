@@ -38,6 +38,31 @@ defmodule SimpleMediaServer.DVR.InitMapTest do
     File.rm_rf!(dvr_root)
   end
 
+  test "resolver reuses a loaded init map across segment lookups" do
+    dvr_root =
+      Path.join(System.tmp_dir!(), "sms_init_map_resolver_#{System.unique_integer([:positive])}")
+
+    camera_dir = Path.join(dvr_root, "cam1")
+    File.mkdir_p!(camera_dir)
+
+    File.write!(
+      Path.join(camera_dir, "init_map.json"),
+      Jason.encode!([
+        %{"from" => 10, "to" => 19, "init" => "init-legacy.mp4"},
+        %{"from" => 20, "init" => "init-20.mp4"}
+      ])
+    )
+
+    resolver = InitMap.resolver(dvr_root, "cam1")
+
+    assert InitMap.init_uri_for_segment(resolver, 15) == "/dvr/cam1/init-legacy.mp4"
+
+    assert InitMap.init_path_for_segment(resolver, 25) ==
+             Path.join([dvr_root, "cam1", "init-20.mp4"])
+
+    File.rm_rf!(dvr_root)
+  end
+
   test "ignores unsafe init filenames" do
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_init_map_safe_#{System.unique_integer([:positive])}")

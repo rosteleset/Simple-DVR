@@ -173,6 +173,34 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body == "preview"
   end
 
+  test "serves immutable cache headers for immutable dvr assets", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    versioned_init = "init-1709114400.mp4"
+    File.write!(Path.join([dvr_root, camera_name, versioned_init]), "init")
+
+    segment_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> Router.call([])
+
+    assert get_resp_header(segment_conn, "cache-control") == [
+             "public, max-age=31536000, immutable"
+           ]
+
+    versioned_init_conn = conn(:get, "/dvr/#{camera_name}/#{versioned_init}") |> Router.call([])
+
+    assert get_resp_header(versioned_init_conn, "cache-control") == [
+             "public, max-age=31536000, immutable"
+           ]
+  end
+
+  test "keeps mutable current init uncached", %{camera_name: camera_name} do
+    conn = conn(:get, "/dvr/#{camera_name}/init.mp4") |> Router.call([])
+
+    assert get_resp_header(conn, "cache-control") == ["no-cache"]
+  end
+
   defp wait_for_entries(camera_name, min_count, attempts \\ 50)
 
   defp wait_for_entries(_camera_name, _min_count, 0), do: :ok

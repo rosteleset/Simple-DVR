@@ -311,11 +311,12 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 ### `SimpleMediaServer.DVR.SegmentIndex`
 
-Назначение: GenServer уровня одной камеры, который индексирует DVR-сегменты из файловой системы и предоставляет быстрые in-memory snapshots.
+Назначение: GenServer уровня одной камеры, который индексирует DVR-сегменты из файловой системы и предоставляет быстрые in-memory query API для hot HTTP paths.
 
 Что он хранит:
 
 - полный упорядоченный список сегментов
+- tuple-копию упорядоченного списка для эффективного slicing и binary search
 - общее количество сегментов
 - последний сегмент
 - непрерывные диапазоны записи
@@ -330,11 +331,17 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 Функции:
 
 - `start_link/1`: запускает index server для камеры.
-- `snapshot/1`: возвращает `%{entries, ranges, total_count}` для указанной камеры.
+- `snapshot/1`: возвращает `%{entries, ranges, total_count}` для указанной камеры; API сохранён, но больше не используется на самых горячих HTTP paths.
+- `live_entries/2`: возвращает `%{entries, total_count}` для requested live window, не раскрывая наружу весь список сегментов.
+- `entries_in_range/3`: возвращает только те индексированные entries, чьи Unix timestamp попадают во включительный archive interval `[from, to]`.
 - `latest_entry/1`: возвращает последний индексированный сегмент или `nil`.
+- `ranges/1`: возвращает текущие непрерывные диапазоны записи без копирования полного segment list.
 - `init/1`: собирает начальный state, вычисляет camera path и настройки refresh, затем планирует первый refresh.
 - `handle_call/3` для `:snapshot`: возвращает текущий snapshot индекса.
+- `handle_call/3` для `{:live_entries, window}`: вырезает последние `window` entries из tuple-backed in-memory index и возвращает их вместе с `total_count`.
+- `handle_call/3` для `{:entries_in_range, from, to}`: использует binary-search bounds поверх tuple-backed index и возвращает только matching range.
 - `handle_call/3` для `:latest_entry`: возвращает `state.latest_entry`.
+- `handle_call/3` для `:ranges`: возвращает `state.ranges`.
 - `handle_info/2` для `:refresh`, когда `refresh_in_progress` равен true: отбрасывает дублирующие refresh-trigger сообщения, пока background task уже выполняется.
 - `handle_info/2` для `:refresh`: запускает background task, который делает либо full refresh, либо incremental refresh, а затем присылает `{:refresh_complete, refresh}`.
 - `handle_info/2` для `{:refresh_complete, refresh}`: применяет обновлённые данные к state, планирует следующий refresh и сбрасывает `refresh_in_progress`.
@@ -344,7 +351,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `perform_incremental_refresh/2` (private): пересканирует только директории текущего и предыдущего часа.
 - `apply_full_refresh/2` (private): полностью заменяет historical и recent state свежепросканированными данными и пересчитывает объединённые производные структуры.
 - `apply_incremental_refresh/2` (private): перекладывает выпавшие recent-часы в historical storage, сливает ranges и применяет заново просканированные recent-часы.
-- `combine_entries_and_ranges/4` (private): объединяет historical entries и recent hour entries в один упорядоченный snapshot и вычисляет производные totals.
+- `combine_entries_and_ranges/4` (private): объединяет historical entries и recent hour entries в один упорядоченный snapshot, материализует и list-, и tuple-представление, затем вычисляет производные totals.
 - `latest_entry/2` (private, recent clause): предпочитает последний recent entry, если recent data существует.
 - `latest_entry/2` (private, historical clause): иначе берёт последний historical entry.
 - `merge_ranges/3` (private, nil-base clause): вычисляет ranges с нуля, если базовых ranges ещё нет.
@@ -357,10 +364,23 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `put_hour_entries/2` (private, empty clause): удаляет hour key, если в директории нет валидных сегментов.
 - `put_hour_entries/2` (private, populated clause): сохраняет просканированные записи для одного hour key.
 - `scan_hour_dir/3` (private): сканирует одну hour directory, парсит имена `.m4s` в Unix-time и возвращает `{hour_key, entries}`.
+- `scan_hour_entries/3` (private): сканирует и сортирует валидные segment entries внутри одной hour directory.
 - `recent_hour_keys/0` (private): возвращает ключи текущего и предыдущего локального часа, которые используются при incremental scanning.
 - `hour_key/1` (private): форматирует `NaiveDateTime` как `YYYY-MM-DD/HH`.
 - `safe_ls/1` (private): безопасно читает и сортирует содержимое директории.
+- `take_last_entries/3` (private): вырезает последние `N` entries из tuple-backed index.
+- `entries_in_range/4` (private): вычисляет archive slice через lower/upper binary-search bounds.
+- `tuple_slice/3` (private): превращает slice tuple обратно в список.
+- `do_tuple_slice/4` (private): итеративно собирает один tuple slice.
+- `lower_bound/3` и `do_lower_bound/4` (private): находят первую запись, чей Unix timestamp больше либо равен target.
+- `upper_bound/3` и `do_upper_bound/4` (private): находят первую запись, чей Unix timestamp строго больше target.
 - `schedule_refresh/1` (private): планирует следующее сообщение `:refresh`.
+
+Важное поведение:
+
+- Генерация live playlist больше не копирует в controller весь индекс только ради хвостового окна.
+- Генерация archive playlist больше не делает линейный filter по всему segment list на каждый request; вместо этого используются binary-search bounds поверх уже отсортированного tuple в памяти.
+- `snapshot/1` остаётся полезным для диагностики и тестов, но для request handlers целевыми считаются именно специализированные query API.
 
 ### `SimpleMediaServer.DVR.Timestamps`
 
@@ -380,18 +400,20 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 ### `SimpleMediaServer.DVR.PlaylistBuilder`
 
-Назначение: строит live и VOD HLS-плейлисты из заранее подготовленных segment entries.
+Назначение: строит live и VOD HLS-плейлисты из заранее подготовленных segment entries через линейную iodata-сборку.
 
 Функции:
 
 - `build/5`: convenience wrapper, который принимает имя камеры и относительные пути сегментов и предполагает один default `init.mp4`.
 - `build_entries/4`: строит плейлист из записей, в которых уже есть и `segment_uri`, и `init_uri`.
-- `maybe_append_mode/3` (private, live clause): добавляет `#EXT-X-MEDIA-SEQUENCE` для live-плейлистов.
-- `maybe_append_mode/3` (private, vod/default clause): добавляет `#EXT-X-PLAYLIST-TYPE:VOD`.
-- `maybe_append_endlist/2` (private, live clause): не добавляет `#EXT-X-ENDLIST` для live-плейлистов.
-- `maybe_append_endlist/2` (private, vod/default clause): добавляет `#EXT-X-ENDLIST`.
+- `mode_line/2` (private, live clause): формирует `#EXT-X-MEDIA-SEQUENCE` для live-плейлистов.
+- `mode_line/2` (private, vod/default clause): формирует `#EXT-X-PLAYLIST-TYPE:VOD`.
+- `endlist_line/1` (private, live clause): не добавляет `#EXT-X-ENDLIST` для live-плейлистов.
+- `endlist_line/1` (private, vod/default clause): формирует `#EXT-X-ENDLIST`.
 - `build_entry_lines/2` (private, empty clause): не создаёт body lines, если entries нет.
-- `build_entry_lines/2` (private, populated clause): формирует `#EXT-X-MAP`, опциональный `#EXT-X-DISCONTINUITY`, `#EXTINF` и URI сегментов.
+- `build_entry_lines/2` (private, populated clause): собирает chunks через prepend-and-reverse вместо повторной конкатенации списков.
+- `prepend_init_chunks/3` (private): формирует первый `#EXT-X-MAP` либо пару `#EXT-X-DISCONTINUITY` + новый `#EXT-X-MAP`, если init-file сменился.
+- `prepend_entry_chunks/3` (private): формирует `#EXTINF` и URI сегмента для одной записи.
 - `map_line/1` (private): форматирует одну строку `#EXT-X-MAP`.
 - `target_duration/1` (private, integer clause): превращает integer target duration в строку.
 - `target_duration/1` (private, float clause): превращает float target duration в строку.
@@ -399,7 +421,8 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Важное поведение:
 
-- Когда соседние сегменты используют разные `init_uri`, `build_entries/4` вставляет `#EXT-X-DISCONTINUITY` и новый `#EXT-X-MAP`.
+- `build_entries/4` собирает плейлист как iodata и превращает его в binary только один раз в самом конце, избегая квадратичного роста списков на длинных archive playlists.
+- Когда соседние сегменты используют разные `init_uri`, `build_entries/4` вставляет `#EXT-X-DISCONTINUITY` перед новым `#EXT-X-MAP`.
 - Именно этот механизм сохраняет работоспособность archive playback после рестартов `ffmpeg`.
 
 ### `SimpleMediaServer.DVR.InitMap`
@@ -417,7 +440,10 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Функции:
 
+- `resolver/2`: возвращает request-scoped resolver, который заранее загружает persisted ranges для одной камеры.
+- `init_uri_for_segment/2`: определяет корректный HTTP init URI для времени сегмента, используя уже загруженный resolver.
 - `init_uri_for_segment/3`: определяет корректный HTTP init URI для времени сегмента, а если map недоступен, fallback-ится к `/dvr/<camera>/init.mp4`.
+- `init_path_for_segment/2`: определяет корректный filesystem init path для времени сегмента, используя уже загруженный resolver.
 - `init_path_for_segment/3`: определяет корректный filesystem init path для времени сегмента, с тем же fallback-поведением.
 - `default_init_uri/1`: возвращает URI текущего init-файла `/dvr/<camera>/init.mp4`.
 - `default_init_path/2`: возвращает filesystem path текущего `init.mp4`.
@@ -425,9 +451,10 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `load/2`: загружает и декорирует `init_map.json` производными URI/path fields.
 - `bootstrap_legacy_epoch/2`: мигрирует legacy camera directory с одним init-файлом, копируя `init.mp4` в versioned init file, связанный с самым ранним известным сегментом.
 - `start_epoch/3`: создаёт или продвигает активную эпоху, сохраняет новый map и перепривязывает `init.mp4` к новому epoch file.
-- `init_file_for_segment/3` (private): ищет, какой persisted init-file покрывает Unix-time конкретного сегмента.
+- `init_file_for_segment/2` (private): ищет, какой persisted init-file покрывает Unix-time конкретного сегмента внутри уже загруженного списка ranges.
 - `load_or_default/2` (private): загружает persisted ranges или возвращает `[]`, если map ещё не существует.
-- `load_persisted_ranges/2` (private): читает и валидирует `init_map.json`, затем сортирует ranges по `from` в порядке убывания.
+- `load_persisted_ranges/2` (private): читает и валидирует `init_map.json`, но сначала проверяет ETS-cache по пути файла и version metadata.
+- `load_persisted_ranges_from_disk/1` (private): читает и декодирует JSON-файл, когда cache пуст или устарел.
 - `decode_persisted_range/1` (private, valid-map clause): валидирует одну JSON range record и переводит её во внутренний формат.
 - `decode_persisted_range/1` (private, fallback clause): отбрасывает невалидные range records.
 - `decorate_range/3` (private): добавляет к persisted range поля `init_uri` и `init_path`.
@@ -446,7 +473,17 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `camera_path/2` (private): возвращает базовую директорию камеры.
 - `init_uri/2` (private): форматирует `/dvr/<camera>/<init-file>`.
 - `init_path/3` (private): возвращает абсолютный filesystem path конкретного init-файла.
+- `persisted_ranges_or_empty/2` (private): загружает persisted ranges и нормализует любые ошибки в `[]` для request-scoped resolver.
+- `cache_persisted_ranges/2` (private): обновляет ETS-cache после успешной записи.
+- `ensure_cache_table/0` (private): лениво создаёт ETS cache table с `read_concurrency`.
+- `cache_version/1` (private): вычисляет cache version tuple из file metadata.
 - `safe_init_filename?/1` (private): отклоняет небезопасные имена файлов с семантикой path traversal.
+
+Важное поведение:
+
+- Request handlers могут загрузить один resolver на всю обработку camera request и переиспользовать его для каждого сегмента в генерируемом playlist.
+- `init_map.json` также кешируется в ETS между запросами, поэтому повторные lookup больше не перечитывают и не декодируют файл заново для каждого сегмента.
+- Успешные записи сразу обновляют ETS-cache, поэтому смена epoch становится видна без ожидания следующего cache miss.
 
 ### `SimpleMediaServer.Archive.Export`
 
@@ -533,7 +570,15 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Функции:
 
+- `maybe_log_request/2` (private): пропускает access logging для настроенных hot media paths и делегирует остальные запросы в `Plug.Logger`.
+- `hot_media_request?/1` (private): распознаёт `/dvr/*`, alias live playlist и archive playlist resources, которые должны обходить request logging.
+- `dvr_cache_control/1` (private): возвращает `immutable` cache headers для `.m4s` и versioned `init-<ts>.mp4`, оставляя mutable файлы вроде `init.mp4` без кеширования.
 - `inside_root?/2` (private): гарантирует, что запрошенный статический DVR path остаётся внутри `dvr_root`.
+
+Важное поведение:
+
+- Hot media paths больше не проходят через `Plug.Logger`, что снижает объём access-log traffic для HLS и DVR.
+- Само приложение помечает immutable segment files и versioned init-files как cacheable на год; если `/dvr/` напрямую отдаёт nginx, его headers по-прежнему имеют приоритет.
 
 ### `SimpleMediaServer.Web.ControllerHelpers`
 
@@ -550,7 +595,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Функции:
 
-- `show/2`: получает config камеры, берёт последние `live_window` индексированных entries, определяет per-segment init URI через `InitMap`, строит live playlist и возвращает его с `no-cache`.
+- `show/2`: получает config камеры, запрашивает live window через `SegmentIndex.live_entries/2`, определяет per-segment init URI через один общий `InitMap` resolver, строит live playlist и возвращает его с `no-cache`.
 
 ### `SimpleMediaServer.Web.ArchiveController`
 
@@ -561,12 +606,13 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `playlist_from_query/3`: парсит `start` и `end` из query params и делегирует генерацию archive playlist.
 - `playlist_from_resource/3`: парсит resource-имена вида `index-<from>-<duration>.fmp4.m3u8` и делегирует генерацию archive playlist.
 - `export_mp4/3`: парсит resource-имена вида `archive-<from>-<duration>.mp4` и делегирует MP4 export.
-- `playlist/4` (private): фильтрует индексированные сегменты по времени, определяет init URI для каждого сегмента, строит VOD playlist и отправляет его клиенту.
+- `playlist/4` (private): запрашивает точный archive interval через `SegmentIndex.entries_in_range/3`, определяет init URI через один общий `InitMap` resolver, строит VOD playlist и отправляет его клиенту.
 - `do_export_mp4/4` (private): запускает `Archive.Export.create/4` в supervised async task, стримит результат клиенту и вскоре после этого удаляет временный файл.
 
 Деталь реализации:
 
 - Для archive selection используются включительные границы по Unix timestamp сегмента.
+- Archive requests больше не запрашивают и не фильтруют линейно полный in-memory snapshot сегментов.
 - Archive playlists могут пересекать несколько init-эпох, потому что каждый выбранный сегмент несёт свой `init_uri`.
 
 ### `SimpleMediaServer.Web.PreviewController`
@@ -578,7 +624,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `show/8`: разрешает timestamped preview request, переводит UTC parts из запроса в локальные components preview directory и отдаёт точное либо ближайшее превью.
 - `latest/2`: отдаёт самое свежее превью для камеры.
 - `latest_preview_path/2` (private): предпочитает lookup по индексу и fallback-ится к сканированию файловой системы.
-- `latest_preview_path_from_index/2` (private): проходит по индексированным сегментам в обратном порядке и находит первый существующий preview-файл.
+- `latest_preview_path_from_index/2` (private): сначала проверяет самый свежий индексированный сегмент и пытается определить соответствующий preview path.
 - `latest_preview_path_from_filesystem/2` (private): сканирует day directories в обратном порядке, если lookup по индексу не нашёл превью.
 - `latest_preview_in_day/1` (private): сканирует hour directories в обратном порядке внутри одного дня.
 - `latest_preview_in_dir/1` (private): выбирает лексикографически самый поздний preview candidate внутри одной hour directory.
@@ -611,7 +657,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Функции:
 
-- `show/2`: валидирует камеру, получает ranges из `SegmentIndex`, возвращает `404`, если диапазонов нет, иначе отдаёт JSON со `stream` и `ranges`.
+- `show/2`: валидирует камеру, получает ranges через `SegmentIndex.ranges/1`, возвращает `404`, если диапазонов нет, иначе отдаёт JSON со `stream` и `ranges`.
 
 ## Частые сценарии для разработчика
 

@@ -20,8 +20,23 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     GenServer.call(Names.segment_index(camera_name), :snapshot)
   end
 
+  def live_entries(camera_name, window)
+      when is_binary(camera_name) and is_integer(window) and window >= 0 do
+    GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+  end
+
+  def entries_in_range(camera_name, from_unix, to_unix)
+      when is_binary(camera_name) and is_integer(from_unix) and from_unix >= 0 and
+             is_integer(to_unix) and to_unix >= 0 do
+    GenServer.call(Names.segment_index(camera_name), {:entries_in_range, from_unix, to_unix})
+  end
+
   def latest_entry(camera_name) when is_binary(camera_name) do
     GenServer.call(Names.segment_index(camera_name), :latest_entry)
+  end
+
+  def ranges(camera_name) when is_binary(camera_name) do
+    GenServer.call(Names.segment_index(camera_name), :ranges)
   end
 
   @impl true
@@ -41,6 +56,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       recent_hour_entries: %{},
       recent_hour_keys: [],
       entries: [],
+      entries_tuple: {},
       total_count: 0,
       latest_entry: nil,
       ranges: nil,
@@ -59,8 +75,24 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_call({:live_entries, window}, _from, state) do
+    entries = take_last_entries(state.entries_tuple, state.total_count, window)
+    {:reply, %{entries: entries, total_count: state.total_count}, state}
+  end
+
+  @impl true
+  def handle_call({:entries_in_range, from_unix, to_unix}, _from, state) do
+    {:reply, entries_in_range(state.entries_tuple, state.total_count, from_unix, to_unix), state}
+  end
+
+  @impl true
   def handle_call(:latest_entry, _from, state) do
     {:reply, state.latest_entry, state}
+  end
+
+  @impl true
+  def handle_call(:ranges, _from, state) do
+    {:reply, state.ranges, state}
   end
 
   @impl true
@@ -155,6 +187,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         recent_hour_entries: data.recent_hour_entries,
         recent_hour_keys: data.recent_hour_keys,
         entries: combined.entries,
+        entries_tuple: combined.entries_tuple,
         total_count: combined.total_count,
         latest_entry: combined.latest_entry,
         ranges: combined.ranges,
@@ -188,6 +221,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         recent_hour_entries: data.recent_hour_entries,
         recent_hour_keys: data.recent_hour_keys,
         entries: combined.entries,
+        entries_tuple: combined.entries_tuple,
         total_count: combined.total_count,
         latest_entry: combined.latest_entry,
         ranges: combined.ranges
@@ -205,6 +239,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     %{
       entries: entries,
+      entries_tuple: List.to_tuple(entries),
       total_count: length(entries),
       latest_entry: latest_entry(historical_entries, recent_entries),
       ranges: merge_ranges(historical_ranges, recent_entries, segment_duration)
@@ -317,26 +352,30 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     entries =
       if File.dir?(hour_path) do
-        hour_path
-        |> safe_ls()
-        |> Enum.reduce([], fn filename, acc ->
-          full_path = Path.join(hour_path, filename)
-
-          case {File.regular?(full_path), Timestamps.parse_segment_filename(filename)} do
-            {true, {:ok, unix}} ->
-              relative = Path.join([day_name, hour_name, filename])
-              [%{relative: relative, full_path: full_path, unix: unix} | acc]
-
-            _other ->
-              acc
-          end
-        end)
-        |> Enum.sort_by(& &1.relative)
+        scan_hour_entries(hour_path, day_name, hour_name)
       else
         []
       end
 
     {hour_key, entries}
+  end
+
+  defp scan_hour_entries(hour_path, day_name, hour_name) do
+    hour_path
+    |> safe_ls()
+    |> Enum.reduce([], fn filename, acc ->
+      full_path = Path.join(hour_path, filename)
+
+      case {File.regular?(full_path), Timestamps.parse_segment_filename(filename)} do
+        {true, {:ok, unix}} ->
+          relative = Path.join([day_name, hour_name, filename])
+          [%{relative: relative, full_path: full_path, unix: unix} | acc]
+
+        _other ->
+          acc
+      end
+    end)
+    |> Enum.sort_by(& &1.relative)
   end
 
   defp recent_hour_keys do
@@ -366,6 +405,68 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     case File.ls(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
+    end
+  end
+
+  defp take_last_entries(_entries_tuple, _total_count, 0), do: []
+  defp take_last_entries(_entries_tuple, 0, _window), do: []
+
+  defp take_last_entries(entries_tuple, total_count, window) do
+    start_index = max(total_count - window, 0)
+    tuple_slice(entries_tuple, start_index, total_count - start_index)
+  end
+
+  defp entries_in_range(_entries_tuple, 0, _from_unix, _to_unix), do: []
+
+  defp entries_in_range(entries_tuple, total_count, from_unix, to_unix) do
+    start_index = lower_bound(entries_tuple, total_count, from_unix)
+    end_index = upper_bound(entries_tuple, total_count, to_unix)
+    tuple_slice(entries_tuple, start_index, end_index - start_index)
+  end
+
+  defp tuple_slice(_entries_tuple, _start_index, count) when count <= 0, do: []
+
+  defp tuple_slice(entries_tuple, start_index, count) do
+    do_tuple_slice(entries_tuple, start_index, start_index + count - 1, [])
+  end
+
+  defp do_tuple_slice(_entries_tuple, index, last_index, acc) when index > last_index do
+    Enum.reverse(acc)
+  end
+
+  defp do_tuple_slice(entries_tuple, index, last_index, acc) do
+    do_tuple_slice(entries_tuple, index + 1, last_index, [elem(entries_tuple, index) | acc])
+  end
+
+  defp lower_bound(entries_tuple, total_count, target_unix) do
+    do_lower_bound(entries_tuple, 0, total_count, target_unix)
+  end
+
+  defp do_lower_bound(_entries_tuple, left, right, _target_unix) when left >= right, do: left
+
+  defp do_lower_bound(entries_tuple, left, right, target_unix) do
+    mid = div(left + right, 2)
+
+    if entries_tuple |> elem(mid) |> Map.fetch!(:unix) < target_unix do
+      do_lower_bound(entries_tuple, mid + 1, right, target_unix)
+    else
+      do_lower_bound(entries_tuple, left, mid, target_unix)
+    end
+  end
+
+  defp upper_bound(entries_tuple, total_count, target_unix) do
+    do_upper_bound(entries_tuple, 0, total_count, target_unix)
+  end
+
+  defp do_upper_bound(_entries_tuple, left, right, _target_unix) when left >= right, do: left
+
+  defp do_upper_bound(entries_tuple, left, right, target_unix) do
+    mid = div(left + right, 2)
+
+    if entries_tuple |> elem(mid) |> Map.fetch!(:unix) <= target_unix do
+      do_upper_bound(entries_tuple, mid + 1, right, target_unix)
+    else
+      do_upper_bound(entries_tuple, left, mid, target_unix)
     end
   end
 

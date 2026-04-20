@@ -11,15 +11,15 @@ defmodule SimpleMediaServer.Web.LiveController do
   def show(conn, camera_name) do
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, config, _camera} ->
-        snapshot = SegmentIndex.snapshot(camera_name)
-        live_entries = Enum.take(snapshot.entries, -config.live_window)
-        media_sequence = snapshot.total_count - length(live_entries)
+        live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
+        init_resolver = InitMap.resolver(config.dvr_root, camera_name)
+        media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
 
         playlist_entries =
-          Enum.map(live_entries, fn %{relative: relative, unix: unix} ->
+          Enum.map(live_snapshot.entries, fn %{relative: relative, unix: unix} ->
             %{
               segment_uri: "/dvr/#{camera_name}/#{relative}",
-              init_uri: InitMap.init_uri_for_segment(config.dvr_root, camera_name, unix)
+              init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
             }
           end)
 

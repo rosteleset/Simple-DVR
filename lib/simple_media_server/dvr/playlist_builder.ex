@@ -13,60 +13,55 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
   end
 
   def build_entries(entries, mode, segment_duration, media_sequence \\ 0) do
-    header =
-      """
-      #EXTM3U
-      #EXT-X-VERSION:7
-      #EXT-X-TARGETDURATION:#{target_duration(segment_duration)}
-      """
-      |> maybe_append_mode(mode, media_sequence)
-
-    body =
-      entries
-      |> build_entry_lines(segment_duration)
-      |> Enum.join("\n")
-      |> maybe_append_endlist(mode)
-
-    header <> "\n" <> body
+    IO.iodata_to_binary([
+      "#EXTM3U\n",
+      "#EXT-X-VERSION:7\n",
+      "#EXT-X-TARGETDURATION:",
+      target_duration(segment_duration),
+      "\n",
+      mode_line(mode, media_sequence),
+      build_entry_lines(entries, segment_duration),
+      endlist_line(mode)
+    ])
   end
 
-  defp maybe_append_mode(header, :live, media_sequence) do
-    header <> "#EXT-X-MEDIA-SEQUENCE:#{media_sequence}\n"
-  end
+  defp mode_line(:live, media_sequence),
+    do: ["#EXT-X-MEDIA-SEQUENCE:", Integer.to_string(media_sequence), "\n"]
 
-  defp maybe_append_mode(header, _mode, _media_sequence) do
-    header <> "#EXT-X-PLAYLIST-TYPE:VOD\n"
-  end
+  defp mode_line(_mode, _media_sequence), do: "#EXT-X-PLAYLIST-TYPE:VOD\n"
 
-  defp maybe_append_endlist(body, :live), do: body
-  defp maybe_append_endlist(body, _mode), do: body <> "\n#EXT-X-ENDLIST"
+  defp endlist_line(:live), do: []
+  defp endlist_line(_mode), do: "#EXT-X-ENDLIST"
 
   defp build_entry_lines([], _segment_duration), do: []
 
   defp build_entry_lines(entries, segment_duration) do
-    {lines, _previous_init_uri} =
+    {chunks, _previous_init_uri} =
       Enum.reduce(entries, {[], nil}, fn entry, {acc, previous_init_uri} ->
-        init_lines =
-          cond do
-            previous_init_uri == nil ->
-              [map_line(entry.init_uri)]
+        acc =
+          acc
+          |> prepend_init_chunks(previous_init_uri, entry.init_uri)
+          |> prepend_entry_chunks(entry.segment_uri, segment_duration)
 
-            previous_init_uri == entry.init_uri ->
-              []
-
-            true ->
-              ["#EXT-X-DISCONTINUITY", map_line(entry.init_uri)]
-          end
-
-        entry_lines = [
-          "#EXTINF:#{extinf_duration(segment_duration)},",
-          entry.segment_uri
-        ]
-
-        {acc ++ init_lines ++ entry_lines, entry.init_uri}
+        {acc, entry.init_uri}
       end)
 
-    lines
+    Enum.reverse(chunks)
+  end
+
+  defp prepend_init_chunks(acc, nil, init_uri), do: [[map_line(init_uri), "\n"] | acc]
+  defp prepend_init_chunks(acc, init_uri, init_uri), do: acc
+
+  defp prepend_init_chunks(acc, _previous_init_uri, init_uri) do
+    [[map_line(init_uri), "\n"], ["#EXT-X-DISCONTINUITY\n"] | acc]
+  end
+
+  defp prepend_entry_chunks(acc, segment_uri, segment_duration) do
+    [
+      [segment_uri, "\n"],
+      ["#EXTINF:", extinf_duration(segment_duration), ",\n"]
+      | acc
+    ]
   end
 
   defp map_line(init_uri), do: ~s(#EXT-X-MAP:URI="#{init_uri}")

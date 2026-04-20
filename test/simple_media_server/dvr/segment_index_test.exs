@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.Timestamps
 
   setup do
     refresh_ms = Application.get_env(:simple_media_server, :segment_index_refresh_ms)
@@ -85,6 +86,43 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     assert Enum.all?(snapshot.entries, fn entry ->
              not String.ends_with?(entry.relative, Path.basename(historical_path))
            end)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "serves targeted live and range queries without exposing the full snapshot", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    previous_hour = local_hour_dir(-3_600)
+    current_hour = local_hour_dir(0)
+
+    write_segment(dvr_root, camera.name, previous_hour, 0)
+    current_a = write_segment(dvr_root, camera.name, current_hour, 0)
+    current_b = write_segment(dvr_root, camera.name, current_hour, 4)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 3)
+
+    live_snapshot = SegmentIndex.live_entries(camera.name, 2)
+
+    assert live_snapshot.total_count == 3
+
+    assert Enum.map(live_snapshot.entries, &Path.basename(&1.relative)) == [
+             Path.basename(current_a),
+             Path.basename(current_b)
+           ]
+
+    {:ok, start_unix} = Timestamps.parse_segment_filename(Path.basename(current_a))
+    {:ok, end_unix} = Timestamps.parse_segment_filename(Path.basename(current_b))
+
+    assert Enum.map(
+             SegmentIndex.entries_in_range(camera.name, start_unix, end_unix),
+             &Path.basename(&1.relative)
+           ) == [
+             Path.basename(current_a),
+             Path.basename(current_b)
+           ]
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
