@@ -1,5 +1,7 @@
 # Elixir Architecture
 
+Russian version: [elixir-architecture.ru.md](./elixir-architecture.ru.md)
+
 This document describes the current Elixir implementation of `SimpleMediaServer`: runtime architecture, process topology, storage model, module responsibilities, and the purpose of each function.
 
 The implementation is intentionally simple:
