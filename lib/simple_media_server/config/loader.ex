@@ -1,0 +1,159 @@
+defmodule SimpleMediaServer.Config.Loader do
+  @moduledoc false
+
+  alias SimpleMediaServer.Config
+  alias SimpleMediaServer.Config.Camera
+
+  def load(path \\ SimpleMediaServer.config_path()) do
+    with {:ok, raw} <- File.read(path),
+         {:ok, decoded} <- Jason.decode(raw),
+         {:ok, config} <- build_config(decoded) do
+      {:ok, config}
+    else
+      {:error, _reason} = error -> error
+      other -> {:error, other}
+    end
+  end
+
+  def load!(path \\ SimpleMediaServer.config_path()) do
+    case load(path) do
+      {:ok, config} -> config
+      {:error, reason} -> raise "failed to load config #{path}: #{inspect(reason)}"
+    end
+  end
+
+  defp build_config(%{} = raw) do
+    with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])) do
+      {:ok,
+       %Config{
+         dvr_root: string_value(raw, "dvrRoot", "/var/dvr"),
+         ffmpeg_restart_delay_ms: integer_value(raw, "ffmpegRestartDelayMs", 5_000),
+         camera_stop_timeout_ms: integer_value(raw, "cameraStopTimeoutMs", 3_000),
+         preview_duration: float_value(raw, "previewDuration", 0.2),
+         preview_check_interval: integer_value(raw, "previewCheckInterval", 15_000),
+         segment_duration: number_value(raw, "segmentDuration", 4),
+         live_window: integer_value(raw, "liveWindow", 6),
+         cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
+         cameras: cameras
+       }}
+    end
+  end
+
+  defp build_config(_raw), do: {:error, :invalid_config_format}
+
+  defp build_cameras(cameras) when is_list(cameras) do
+    cameras
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {camera, index}, {:ok, acc} ->
+      case build_camera(camera) do
+        {:ok, built} -> {:cont, {:ok, [built | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_camera, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, built} -> {:ok, Enum.reverse(built)}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_cameras(_other), do: {:error, :invalid_cameras}
+
+  defp build_camera(%{} = raw) do
+    name = required_string(raw, "name")
+    source = source_value(raw)
+
+    cond do
+      is_nil(name) ->
+        {:error, :missing_name}
+
+      is_nil(source) ->
+        {:error, :missing_source}
+
+      true ->
+        {:ok,
+         %Camera{
+           name: name,
+           source: source,
+           retention_days: optional_number(raw, "retentionDays"),
+           disable_audio: Map.get(raw, "disableAudio", false) == true,
+           audio_args: string_list_value(raw, "audioArgs"),
+           ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
+           ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
+           rtmp_push_url: optional_string(raw, "rtmpPushUrl")
+         }}
+    end
+  end
+
+  defp build_camera(_raw), do: {:error, :invalid_camera_format}
+
+  defp source_value(raw) do
+    optional_string(raw, "source") || optional_string(raw, "rtsp")
+  end
+
+  defp required_string(raw, key) do
+    case optional_string(raw, key) do
+      nil -> nil
+      value -> value
+    end
+  end
+
+  defp optional_string(raw, key) do
+    case Map.get(raw, key) do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: nil, else: trimmed
+
+      _other ->
+        nil
+    end
+  end
+
+  defp string_value(raw, key, default) do
+    optional_string(raw, key) || default
+  end
+
+  defp string_list_value(raw, key) do
+    case Map.get(raw, key) do
+      list when is_list(list) ->
+        list
+        |> Enum.filter(&is_binary/1)
+        |> Enum.map(&String.trim/1)
+        |> Enum.reject(&(&1 == ""))
+
+      _other ->
+        []
+    end
+  end
+
+  defp integer_value(raw, key, default) do
+    case Map.get(raw, key) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> trunc(value)
+      _other -> default
+    end
+  end
+
+  defp float_value(raw, key, default) do
+    case Map.get(raw, key) do
+      value when is_integer(value) -> value / 1
+      value when is_float(value) -> value
+      _other -> default
+    end
+  end
+
+  defp number_value(raw, key, default) do
+    case Map.get(raw, key) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> value
+      _other -> default
+    end
+  end
+
+  defp optional_number(raw, key) do
+    case Map.get(raw, key) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> value
+      _other -> nil
+    end
+  end
+end

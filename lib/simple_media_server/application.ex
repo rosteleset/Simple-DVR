@@ -1,0 +1,38 @@
+defmodule SimpleMediaServer.Application do
+  @moduledoc false
+
+  use Application
+
+  @impl true
+  def start(_type, _args) do
+    base_children = [
+      {SimpleMediaServer.Config.Store, []},
+      {Registry, keys: :unique, name: SimpleMediaServer.Registry},
+      {DynamicSupervisor,
+       strategy: :one_for_one, name: SimpleMediaServer.CameraDynamicSupervisor},
+      {Task.Supervisor, name: SimpleMediaServer.ArchiveTaskSupervisor},
+      {Task.Supervisor, name: SimpleMediaServer.PreviewTaskSupervisor}
+    ]
+
+    children = base_children ++ runtime_children()
+
+    opts = [strategy: :one_for_one, name: SimpleMediaServer.Supervisor]
+    Supervisor.start_link(children, opts)
+  end
+
+  defp runtime_children do
+    if Application.get_env(:simple_media_server, :start_runtime, true) do
+      [
+        {SimpleMediaServer.Boot, []},
+        {SimpleMediaServer.Retention.Scheduler, []},
+        {SimpleMediaServer.Previews.Scheduler, []},
+        {Bandit,
+         plug: {SimpleMediaServer.Web.Router, []},
+         scheme: :http,
+         options: [port: SimpleMediaServer.app_port()]}
+      ]
+    else
+      []
+    end
+  end
+end

@@ -1,0 +1,77 @@
+defmodule SimpleMediaServer.Previews.Generator do
+  @moduledoc false
+
+  require Logger
+
+  alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.SegmentIndex
+
+  def generate(camera_name) when is_binary(camera_name) do
+    config = Store.get()
+
+    case SegmentIndex.latest_entry(camera_name) do
+      nil ->
+        :ok
+
+      %{relative: relative, full_path: full_path} ->
+        base_name = Path.basename(relative, ".m4s")
+        minute_key = String.slice(base_name, 0, 13)
+        preview_name = "#{minute_key}_preview.mp4"
+        camera_path = Path.join(config.dvr_root, camera_name)
+        preview_path = Path.join([camera_path, Path.dirname(relative), preview_name])
+        init_path = Path.join(camera_path, "init.mp4")
+
+        cond do
+          File.exists?(preview_path) ->
+            :ok
+
+          not File.exists?(init_path) ->
+            :ok
+
+          true ->
+            run_preview_ffmpeg(config.preview_duration, init_path, full_path, preview_path)
+        end
+    end
+  end
+
+  defp run_preview_ffmpeg(preview_duration, init_path, segment_path, preview_path) do
+    case System.find_executable("ffmpeg") do
+      nil ->
+        Logger.error("ffmpeg executable not found while generating preview")
+        :error
+
+      ffmpeg ->
+        args = [
+          "-nostdin",
+          "-threads",
+          "1",
+          "-loglevel",
+          "error",
+          "-i",
+          "concat:#{init_path}|#{segment_path}",
+          "-c",
+          "copy",
+          "-t",
+          duration_to_string(preview_duration),
+          "-an",
+          "-movflags",
+          "+faststart",
+          preview_path
+        ]
+
+        case System.cmd(ffmpeg, args, stderr_to_stdout: true) do
+          {_output, 0} ->
+            :ok
+
+          {output, status} ->
+            Logger.error("preview ffmpeg failed (#{status}): #{String.trim(output)}")
+            :error
+        end
+    end
+  end
+
+  defp duration_to_string(value) when is_integer(value), do: Integer.to_string(value)
+
+  defp duration_to_string(value) when is_float(value),
+    do: :erlang.float_to_binary(value, [:compact])
+end

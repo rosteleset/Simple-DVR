@@ -57,6 +57,9 @@ sudo -u www-data -g www-data node server.js
 
 Полный howto по связке `Simple-DVR + SRS + nginx` с WebRTC/WHEP: [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
 
+Elixir-реализация сервиса: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
+План миграции и архитектурный blueprint: [ELIXIR-MIGRATION.ru.md](./ELIXIR-MIGRATION.ru.md).
+
 ## Конфигурация
 
 См. [config.example.json](./config.example.json).

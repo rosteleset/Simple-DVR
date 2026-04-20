@@ -57,6 +57,9 @@ For full API and deployment details, see [INSTALL.md](./INSTALL.md).
 
 For a complete production setup of `Simple-DVR + SRS + nginx` with WebRTC/WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 
+For the Elixir implementation, see [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md).
+For the migration blueprint, see [ELIXIR-MIGRATION.ru.md](./ELIXIR-MIGRATION.ru.md).
+
 ## Configuration
 
 See [config.example.json](./config.example.json).

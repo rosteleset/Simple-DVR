@@ -1,0 +1,81 @@
+defmodule SimpleMediaServer.Web.RouterTest do
+  use ExUnit.Case, async: false
+
+  import Plug.Conn
+  import Plug.Test
+
+  alias SimpleMediaServer.Config
+  alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Web.Router
+
+  setup do
+    dvr_root = Path.join(System.tmp_dir!(), "sms_router_#{System.unique_integer([:positive])}")
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", retention_days: 1}
+
+    config = %Config{
+      dvr_root: dvr_root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera]
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    segment_dir = Path.join([dvr_root, camera.name, "2024-02-28", "10"])
+    File.mkdir_p!(segment_dir)
+    File.write!(Path.join([dvr_root, camera.name, "init.mp4"]), "init")
+    File.write!(Path.join(segment_dir, "20240228_100000.m4s"), "segment-a")
+    File.write!(Path.join(segment_dir, "20240228_100004.m4s"), "segment-b")
+
+    {:ok, preview_parts} = Timestamps.preview_local_from_utc_parts(2024, 2, 28, 10, 0, 0)
+
+    preview_dir =
+      Path.join([dvr_root, camera.name, preview_parts.day_dir, preview_parts.hour_dir])
+
+    File.mkdir_p!(preview_dir)
+    File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4"), "preview")
+
+    pid = start_supervised!({SegmentIndex, camera})
+
+    on_exit(fn ->
+      if Process.alive?(pid), do: GenServer.stop(pid)
+      File.rm_rf!(dvr_root)
+    end)
+
+    {:ok, camera_name: camera.name}
+  end
+
+  test "serves live playlist", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert get_resp_header(conn, "content-type") == [
+             "application/vnd.apple.mpegurl; charset=utf-8"
+           ]
+
+    assert conn.resp_body =~ "#EXTM3U"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+  end
+
+  test "returns recording ranges json", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert [%{"stream" => ^camera_name, "ranges" => [%{"from" => _, "duration" => _}]}] =
+             Jason.decode!(conn.resp_body)
+  end
+
+  test "serves preview file", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "preview"
+  end
+end

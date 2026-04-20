@@ -1,2 +1,9 @@
 config.json
 .github
+_build
+cover
+deps
+doc
+erl_crash.dump
+*.ez
+simple_media_server-*.tar

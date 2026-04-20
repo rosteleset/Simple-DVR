@@ -1,0 +1,7 @@
+{
+  "dvrRoot": "/tmp/simple-media-server-test",
+  "segmentDuration": 4,
+  "liveWindow": 6,
+  "cleanupIntervalMinutes": 5,
+  "cameras": []
+}
