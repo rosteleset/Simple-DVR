@@ -29,7 +29,7 @@ defmodule SimpleMediaServer.Application do
         {Bandit,
          plug: {SimpleMediaServer.Web.Router, []},
          scheme: :http,
-         options: [port: SimpleMediaServer.app_port()]}
+         port: SimpleMediaServer.app_port()}
       ]
     else
       []
