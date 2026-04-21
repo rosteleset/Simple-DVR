@@ -313,9 +313,11 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `handle_info/2` для `:start_ffmpeg`: обновляет конфиг, проверяет наличие `ffmpeg`, открывает новую init-эпоху через `InitMap.start_epoch/3`, строит args, открывает port и сохраняет port/pid metadata. При ошибке планирует restart.
 - `handle_info/2` для `{port, {:data, _data}}`: отбрасывает stdout/stderr от `ffmpeg`, сохраняя port живым.
 - `handle_info/2` для `{port, {:exit_status, status}}`: логирует выход, очищает состояние port и планирует restart.
-- `handle_info/2` для `{:EXIT, port, _reason}`: обрабатывает linked port exit notification и очищает состояние port.
+- `handle_info/2` для `{:EXIT, port, reason}`: обрабатывает linked port exit notification, очищает состояние port и тоже планирует restart.
+- `handle_info/2` для stale port exit messages: игнорирует поздние exit-сообщения от уже заменённого port.
 - `terminate/2`: останавливает `ffmpeg`, когда GenServer завершается.
 - `schedule_restart/1` (private): отменяет существующий restart timer, если он был, и планирует новый `:start_ffmpeg`.
+- `restart_after_exit/2` (private): общий путь обработки завершения ffmpeg для `exit_status` и linked `EXIT`.
 - `stop_ffmpeg/1` (private, nil-port clause): ничего не делает, если процесс не запущен.
 - `stop_ffmpeg/1` (private, active-port clause): отправляет `SIGTERM`, ждёт завершения, при необходимости эскалирует до `SIGKILL` и закрывает port.
 - `wait_for_exit/2` (private, timeout exhausted clause): прекращает polling, когда timeout дошёл до нуля.

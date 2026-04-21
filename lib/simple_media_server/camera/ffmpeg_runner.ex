@@ -90,18 +90,22 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   @impl true
   def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
-    Logger.warning("#{state.camera.name} ffmpeg exited (#{status}), restarting...")
-
-    {:noreply,
-     state
-     |> Map.put(:port, nil)
-     |> Map.put(:os_pid, nil)
-     |> schedule_restart()}
+    {:noreply, restart_after_exit(state, "exit status #{status}")}
   end
 
   @impl true
-  def handle_info({:EXIT, port, _reason}, %{port: port} = state) do
-    {:noreply, %{state | port: nil, os_pid: nil}}
+  def handle_info({_port, {:exit_status, _status}}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({:EXIT, port, reason}, %{port: port} = state) do
+    {:noreply, restart_after_exit(state, "port exit #{inspect(reason)}")}
+  end
+
+  @impl true
+  def handle_info({:EXIT, _port, _reason}, state) do
+    {:noreply, state}
   end
 
   @impl true
@@ -115,6 +119,15 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
     timer = Process.send_after(self(), :start_ffmpeg, state.config.ffmpeg_restart_delay_ms)
     %{state | restart_timer: timer}
+  end
+
+  defp restart_after_exit(state, reason) do
+    Logger.warning("#{state.camera.name} ffmpeg exited (#{reason}), restarting...")
+
+    state
+    |> Map.put(:port, nil)
+    |> Map.put(:os_pid, nil)
+    |> schedule_restart()
   end
 
   defp stop_ffmpeg(%{port: nil}), do: :ok

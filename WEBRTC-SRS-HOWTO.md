@@ -112,7 +112,8 @@ rtc_server {
     candidate demo.example.net;
 }
 
-vhost __defaultVhost__ {
+# ffmpeg publishes to rtmp://127.0.0.1/live/<camera>, so SRS sees vhost=127.0.0.1.
+vhost 127.0.0.1 {
     rtc {
         enabled on;
         rtmp_to_rtc on;

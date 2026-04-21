@@ -313,9 +313,11 @@ Functions:
 - `handle_info/2` for `:start_ffmpeg`: refreshes config, verifies `ffmpeg` is installed, starts a new init epoch through `InitMap.start_epoch/3`, builds args, opens the port, and stores port/pid metadata. On failure it schedules a restart.
 - `handle_info/2` for `{port, {:data, _data}}`: discards ffmpeg stdout/stderr data while keeping the port alive.
 - `handle_info/2` for `{port, {:exit_status, status}}`: logs exit, clears port state, and schedules restart.
-- `handle_info/2` for `{:EXIT, port, _reason}`: handles linked port exit notification and clears port state.
+- `handle_info/2` for `{:EXIT, port, reason}`: handles linked port exit notification, clears port state, and also schedules restart.
+- `handle_info/2` for stale port exit messages: ignores late exit notifications from an already replaced port.
 - `terminate/2`: stops ffmpeg when the GenServer is shutting down.
 - `schedule_restart/1` (private): cancels any existing restart timer and schedules another `:start_ffmpeg`.
+- `restart_after_exit/2` (private): shared ffmpeg-exit handling path for both `exit_status` and linked `EXIT`.
 - `stop_ffmpeg/1` (private, nil-port clause): no-op when nothing is running.
 - `stop_ffmpeg/1` (private, active-port clause): sends `SIGTERM`, waits, escalates to `SIGKILL` if needed, and closes the port.
 - `wait_for_exit/2` (private, timeout exhausted clause): stops polling when timeout reaches zero.
