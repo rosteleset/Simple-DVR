@@ -9,7 +9,6 @@ The implementation is intentionally simple:
 - `ffmpeg` does ingest, transmuxing to fragmented MP4 HLS, optional RTMP tee output, preview extraction, and MP4 export.
 - Elixir does process supervision, configuration loading, DVR indexing, HLS playlist synthesis, HTTP serving, preview lookup, and retention cleanup.
 - The filesystem under `dvr_root` is the primary source of truth. There is no database.
-- Node.js is not part of this runtime.
 
 ## Runtime Overview
 
@@ -358,7 +357,6 @@ How it is updated:
 Functions:
 
 - `start_link/1`: starts the per-camera index server.
-- `snapshot/1`: returns `%{entries, ranges, total_count}` for one camera; this is still available but no longer used on the hottest HTTP paths.
 - `live_entries/2`: returns `%{entries, total_count}` for the requested live window without exposing the full segment list.
 - `entries_in_range/3`: returns only the indexed entries whose segment Unix timestamps fall inside the inclusive `[from, to]` archive range.
 - `latest_entry/1`: returns the latest indexed segment entry or `nil`.
@@ -367,7 +365,6 @@ Functions:
 - `watcher_available/1`: disables polling fallback when a filesystem watcher is active.
 - `watcher_unavailable/2`: enables polling fallback when the watcher cannot start or stops.
 - `init/1`: builds initial state, computes camera path and refresh settings, and schedules the first refresh.
-- `handle_call/3` for `:snapshot`: returns the current index snapshot.
 - `handle_call/3` for `{:live_entries, window}`: slices the latest `window` entries from the tuple-backed in-memory index and returns them together with `total_count`.
 - `handle_call/3` for `{:entries_in_range, from, to}`: uses binary-search bounds over the tuple-backed index and returns only the matching range.
 - `handle_call/3` for `:latest_entry`: returns `state.latest_entry`.
@@ -454,7 +451,7 @@ Important behavior:
 
 - Live playlist generation no longer copies the full index into controller processes just to keep the trailing window.
 - Archive playlist generation no longer linearly filters the whole segment list on every request; it uses binary-search bounds over the already ordered in-memory tuple.
-- `snapshot/1` remains useful for diagnostics and tests, but targeted APIs are the intended path for request handlers.
+- `SegmentIndex` intentionally no longer exposes a public API that returns the full segment list; request handlers use targeted APIs to avoid copying long archives between processes.
 
 ### `SimpleMediaServer.DVR.Timestamps`
 

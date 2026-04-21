@@ -1,47 +1,50 @@
 # Simple DVR
 
-Легковесный DVR-сервис на Node.js + FFmpeg для:
+Легковесный DVR-сервис на Elixir + FFmpeg для:
 
 - live HLS-стриминга камер и других URL-источников видео;
 - просмотра архива по диапазону времени;
 - выгрузки архива в MP4;
-- автоматической очистки старых записей по `retentionDays`.
+- автоматической очистки старых записей по `retentionDays`;
+- опциональной публикации RTMP в SRS/WebRTC с сохранением DVR-записи.
 
 Репозиторий: `https://github.com/rosteleset/Simple-DVR.git`
 
 ## Что делает сервис
 
-- Запускает по одному `ffmpeg` процессу на каждую камеру из `config.json`.
+- Запускает и супервизит по одному `ffmpeg` процессу на каждую камеру из `config.json`.
 - Сохраняет сегменты в `/var/dvr/<camera>/YYYY-MM-DD/HH/*.m4s`.
-- Опционально зеркалит поток камеры в RTMP, сохраняя DVR-запись.
+- Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики.
-- Запускает очистку в отдельном worker-потоке (`cleanup-worker.js`).
+- Выполняет retention cleanup внутри Elixir supervision tree.
 
 ## Быстрый старт
 
-1. Скопируйте шаблон конфига:
+1. Установите Elixir/Erlang и media tools. Production-детали описаны в [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
+
+2. Скопируйте шаблон конфига:
 
 ```bash
 cp config.example.json config.json
 ```
 
-2. Обновите URL источников в поле `source` и параметры камер в `config.json`.
+3. Обновите URL источников в поле `source` и параметры камер в `config.json`.
 
-3. Установите зависимости:
-
-```bash
-npm init -y
-npm install express
-```
-
-4. Запустите:
+4. Установите Mix-зависимости и прогоните тесты:
 
 ```bash
-sudo -u www-data -g www-data node server.js
+mix deps.get
+mix test
 ```
 
-Если используется стандартный `/var/dvr`, это не даст создать DVR-файлы с владельцем `root:root`.
+5. Запустите локально:
+
+```bash
+mix run --no-halt
+```
+
+Если используется стандартный `/var/dvr`, запускайте сервис от пользователя, который должен владеть DVR-файлами.
 
 ## Основные эндпоинты
 
@@ -51,14 +54,11 @@ sudo -u www-data -g www-data node server.js
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
-- `GET /dvr/...` прямой доступ к DVR-файлам через nginx alias
+- `GET /dvr/...` прямой доступ к DVR-файлам
 
-Полные детали API и развертывания: [INSTALL.ru.md](./INSTALL.ru.md).
+Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
 
 Полный howto по связке `Simple-DVR + SRS + nginx` с WebRTC/WHEP: [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
-
-Elixir-реализация сервиса: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
-План миграции и архитектурный blueprint: [ELIXIR-MIGRATION.ru.md](./ELIXIR-MIGRATION.ru.md).
 
 ## Конфигурация
 
@@ -71,12 +71,11 @@ Elixir-реализация сервиса: [INSTALL-ELIXIR.ru.md](./INSTALL-ELI
 - `liveWindow`: размер live-окна (в сегментах)
 - `cleanupIntervalMinutes`: интервал запуска очистки
 - `cameras[]`: список камер (`name`, `source`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
-- `source`: входной URL или путь к потоку камеры; legacy `rtsp` все еще поддерживается для обратной совместимости
+- `source`: входной URL или путь к потоку камеры
 - `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста; для RTMP-пуша в SRS/WebRTC используйте именно набор из install-примера
 - `rtmpPushUrl`: необязательный RTMP endpoint; если используется для SRS/WebRTC, соответствующие `ffmpegArgs` обязательны и не являются просто тюнингом
-- `disableAudio`: устаревший fallback; если `audioArgs` не задан, то `true` -> `-an`, иначе аудио по умолчанию `-c:a copy`
 
 Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
 
@@ -85,7 +84,7 @@ Elixir-реализация сервиса: [INSTALL-ELIXIR.ru.md](./INSTALL-ELI
 Если запускаете как сервис, проверьте:
 
 - `WorkingDirectory` указывает на реальную директорию проекта.
-- `ExecStart` указывает на реальный путь к `server.js`.
+- `ExecStart` указывает на release executable в `_build/prod/rel/simple_media_server/bin/simple_media_server`.
 
 ## Лицензия
 

@@ -9,7 +9,6 @@ English version: [elixir-architecture.md](./elixir-architecture.md)
 - `ffmpeg` отвечает за ingest, remux/transmux в fragmented MP4 HLS, опциональный RTMP tee output, генерацию превью и экспорт MP4.
 - Elixir отвечает за supervision процессов, загрузку конфигурации, индексацию DVR, синтез HLS-плейлистов, HTTP-выдачу, поиск превью и очистку по retention.
 - Файловая система под `dvr_root` является основным источником истины. Базы данных нет.
-- Node.js в этом рантайме не используется.
 
 ## Обзор рантайма
 
@@ -358,7 +357,6 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 Функции:
 
 - `start_link/1`: запускает index server для камеры.
-- `snapshot/1`: возвращает `%{entries, ranges, total_count}` для указанной камеры; API сохранён, но больше не используется на самых горячих HTTP paths.
 - `live_entries/2`: возвращает `%{entries, total_count}` для requested live window, не раскрывая наружу весь список сегментов.
 - `entries_in_range/3`: возвращает только те индексированные entries, чьи Unix timestamp попадают во включительный archive interval `[from, to]`.
 - `latest_entry/1`: возвращает последний индексированный сегмент или `nil`.
@@ -367,7 +365,6 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `watcher_available/1`: выключает polling fallback, когда filesystem watcher активен.
 - `watcher_unavailable/2`: включает polling fallback, если watcher не смог стартовать или остановился.
 - `init/1`: собирает начальный state, вычисляет camera path и настройки refresh, затем планирует первый refresh.
-- `handle_call/3` для `:snapshot`: возвращает текущий snapshot индекса.
 - `handle_call/3` для `{:live_entries, window}`: вырезает последние `window` entries из tuple-backed in-memory index и возвращает их вместе с `total_count`.
 - `handle_call/3` для `{:entries_in_range, from, to}`: использует binary-search bounds поверх tuple-backed index и возвращает только matching range.
 - `handle_call/3` для `:latest_entry`: возвращает `state.latest_entry`.
@@ -454,7 +451,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - Генерация live playlist больше не копирует в controller весь индекс только ради хвостового окна.
 - Генерация archive playlist больше не делает линейный filter по всему segment list на каждый request; вместо этого используются binary-search bounds поверх уже отсортированного tuple в памяти.
-- `snapshot/1` остаётся полезным для диагностики и тестов, но для request handlers целевыми считаются именно специализированные query API.
+- `SegmentIndex` теперь намеренно не раскрывает публичный API, который возвращает полный segment list; request handlers используют специализированные API, чтобы не копировать длинные архивы между процессами.
 
 ### `SimpleMediaServer.DVR.Timestamps`
 

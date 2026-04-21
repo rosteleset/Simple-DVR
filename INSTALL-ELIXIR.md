@@ -1,13 +1,13 @@
-# Elixir Installation and Runtime
+# Installation and Runtime
 
 ## Overview
 
-This repository now includes an Elixir implementation that replaces the Node.js control layer while keeping:
+Simple DVR is an Elixir service that keeps:
 
 - `ffmpeg` as the media engine
-- the same `config.json`
-- the same DVR file layout
-- compatible HTTP endpoints
+- `config.json` based configuration
+- the DVR file layout under `dvrRoot`
+- HTTP endpoints for live, archive, preview, export, and status
 - optional `SRS` and `nginx` integration
 
 ## Requirements

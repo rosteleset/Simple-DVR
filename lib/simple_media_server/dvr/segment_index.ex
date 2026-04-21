@@ -18,10 +18,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     GenServer.start_link(__MODULE__, camera, name: Names.segment_index(camera.name))
   end
 
-  def snapshot(camera_name) when is_binary(camera_name) do
-    GenServer.call(Names.segment_index(camera_name), :snapshot)
-  end
-
   def live_entries(camera_name, window)
       when is_binary(camera_name) and is_integer(window) and window >= 0 do
     GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
@@ -94,12 +90,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     send(self(), :refresh)
     {:ok, state}
-  end
-
-  @impl true
-  def handle_call(:snapshot, _from, state) do
-    {:reply, %{entries: state.entries, ranges: state.ranges, total_count: state.total_count},
-     state}
   end
 
   @impl true
@@ -206,7 +196,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       now_ms = System.monotonic_time(:millisecond)
 
       refresh =
-        if full_refresh_required?(current_state, now_ms) do
+        if full_refresh_due?(current_state, now_ms) do
           Profiling.span(
             "dvr.segment_index.full_refresh",
             %{camera: current_state.camera.name},
@@ -436,12 +426,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp apply_reconcile_result(state, _work, _unexpected), do: state
-
-  defp full_refresh_required?(%{polling_enabled: false}, _now_ms), do: true
-
-  defp full_refresh_required?(state, now_ms) do
-    full_refresh_due?(state, now_ms)
-  end
 
   defp full_refresh_due?(%{last_full_refresh_ms: 0}, _now_ms), do: true
 

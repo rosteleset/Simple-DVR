@@ -1,16 +1,16 @@
-# Установка и запуск Elixir-версии
+# Установка и запуск
 
 ## Что это
 
-В репозитории есть Elixir-реализация сервиса, которая заменяет Node.js-слой, но сохраняет:
+Simple DVR — Elixir-сервис, который использует:
 
 - `ffmpeg` как media engine
-- текущий `config.json`
-- файловую структуру DVR
-- совместимые HTTP endpoint
+- конфигурацию через `config.json`
+- файловую структуру DVR под `dvrRoot`
+- HTTP endpoint для live, archive, preview, export и status
 - возможность использовать `SRS` и `nginx`
 
-Основная точка входа теперь находится в `mix`-проекте `simple_media_server`.
+Основная точка входа находится в `mix`-проекте `simple_media_server`.
 
 ## Требования
 

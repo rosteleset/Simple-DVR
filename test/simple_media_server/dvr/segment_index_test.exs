@@ -99,7 +99,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     wait_for_total_count(camera.name, 2)
     Process.sleep(25)
 
-    assert SegmentIndex.snapshot(camera.name).total_count == 2
+    assert total_count(camera.name) == 2
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -121,7 +121,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
 
     {:ok, pid} = SegmentIndex.start_link(camera)
 
-    assert SegmentIndex.snapshot(camera.name).total_count == 1
+    assert total_count(camera.name) == 1
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -142,9 +142,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     File.rm!(historical_path)
     wait_for_total_count(camera.name, 1, 80)
 
-    snapshot = SegmentIndex.snapshot(camera.name)
+    entries = SegmentIndex.entries_in_range(camera.name, 0, 9_999_999_999)
 
-    assert Enum.all?(snapshot.entries, fn entry ->
+    assert Enum.all?(entries, fn entry ->
              not String.ends_with?(entry.relative, Path.basename(historical_path))
            end)
 
@@ -195,7 +195,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
   end
 
   defp wait_for_total_count(camera_name, expected_count, attempts) do
-    snapshot = SegmentIndex.snapshot(camera_name)
+    snapshot = SegmentIndex.live_entries(camera_name, 0)
 
     if snapshot.total_count == expected_count do
       :ok
@@ -203,6 +203,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
       Process.sleep(25)
       wait_for_total_count(camera_name, expected_count, attempts - 1)
     end
+  end
+
+  defp total_count(camera_name) do
+    camera_name
+    |> SegmentIndex.live_entries(0)
+    |> Map.fetch!(:total_count)
   end
 
   defp wait_for_snapshot(camera_path, camera_name, dvr_root, attempts \\ 40)

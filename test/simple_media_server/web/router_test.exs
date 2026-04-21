@@ -206,7 +206,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
   defp wait_for_entries(_camera_name, _min_count, 0), do: :ok
 
   defp wait_for_entries(camera_name, min_count, attempts) do
-    snapshot = SegmentIndex.snapshot(camera_name)
+    snapshot = SegmentIndex.live_entries(camera_name, 0)
 
     if snapshot.total_count >= min_count do
       :ok
