@@ -5,14 +5,25 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.Timestamps
 
   setup do
     refresh_ms = Application.get_env(:simple_media_server, :segment_index_refresh_ms)
     full_refresh_ms = Application.get_env(:simple_media_server, :segment_index_full_refresh_ms)
+    event_driven = Application.get_env(:simple_media_server, :segment_index_event_driven)
+
+    reconcile_pause_ms =
+      Application.get_env(:simple_media_server, :segment_index_reconcile_pause_ms)
+
+    snapshot_flush_segments =
+      Application.get_env(:simple_media_server, :segment_index_snapshot_flush_segments)
 
     Application.put_env(:simple_media_server, :segment_index_refresh_ms, 50)
     Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 120)
+    Application.put_env(:simple_media_server, :segment_index_event_driven, true)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_pause_ms, 1)
+    Application.put_env(:simple_media_server, :segment_index_snapshot_flush_segments, 1)
 
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_segment_index_#{System.unique_integer([:positive])}")
@@ -38,13 +49,16 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     on_exit(fn ->
       restore_app_env(:segment_index_refresh_ms, refresh_ms)
       restore_app_env(:segment_index_full_refresh_ms, full_refresh_ms)
+      restore_app_env(:segment_index_event_driven, event_driven)
+      restore_app_env(:segment_index_reconcile_pause_ms, reconcile_pause_ms)
+      restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
       File.rm_rf!(dvr_root)
     end)
 
     {:ok, dvr_root: dvr_root, camera: camera}
   end
 
-  test "picks up new segments from the active hour without a full rescan", %{
+  test "picks up new segments from file-system events without a recent-hour rescan", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -55,12 +69,59 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 1)
 
-    write_segment(dvr_root, camera.name, current_hour, 4)
+    new_segment_path = write_segment(dvr_root, camera.name, current_hour, 4)
+    SegmentIndex.segment_created(camera.name, new_segment_path)
     wait_for_total_count(camera.name, 2)
 
     latest_entry = SegmentIndex.latest_entry(camera.name)
 
     assert latest_entry.relative =~ "/#{segment_filename(current_hour, 4)}"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "ignores duplicate segment events", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = local_hour_dir(0)
+
+    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+
+    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 4)
+    SegmentIndex.segment_created(camera.name, second_segment_path)
+    SegmentIndex.segment_created(camera.name, second_segment_path)
+    SegmentIndex.segment_created(camera.name, first_segment_path)
+
+    wait_for_total_count(camera.name, 2)
+    Process.sleep(25)
+
+    assert SegmentIndex.snapshot(camera.name).total_count == 2
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "loads a persisted snapshot before filesystem reconciliation", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = local_hour_dir(0)
+    segment_path = write_segment(dvr_root, camera.name, current_hour, 0)
+    camera_path = Path.join(dvr_root, camera.name)
+
+    {:ok, pid} = SegmentIndex.start_link(camera)
+    wait_for_total_count(camera.name, 1)
+    wait_for_snapshot(camera_path, camera.name, dvr_root)
+    if Process.alive?(pid), do: GenServer.stop(pid)
+
+    File.rm!(segment_path)
+
+    {:ok, pid} = SegmentIndex.start_link(camera)
+
+    assert SegmentIndex.snapshot(camera.name).total_count == 1
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -141,6 +202,23 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     else
       Process.sleep(25)
       wait_for_total_count(camera_name, expected_count, attempts - 1)
+    end
+  end
+
+  defp wait_for_snapshot(camera_path, camera_name, dvr_root, attempts \\ 40)
+
+  defp wait_for_snapshot(_camera_path, _camera_name, _dvr_root, 0) do
+    flunk("segment index snapshot was not persisted in time")
+  end
+
+  defp wait_for_snapshot(camera_path, camera_name, dvr_root, attempts) do
+    case SegmentIndexSnapshot.load(camera_path, camera_name, dvr_root, 4) do
+      {:ok, %{entries: [_entry | _rest]}} ->
+        :ok
+
+      _other ->
+        Process.sleep(25)
+        wait_for_snapshot(camera_path, camera_name, dvr_root, attempts - 1)
     end
   end
 

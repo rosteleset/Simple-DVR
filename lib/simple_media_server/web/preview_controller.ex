@@ -4,8 +4,9 @@ defmodule SimpleMediaServer.Web.PreviewController do
   import Plug.Conn
 
   alias SimpleMediaServer.DVR.SegmentIndex
-  alias SimpleMediaServer.Web.ControllerHelpers
+  alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Web.ControllerHelpers
 
   @preview_filename_regex ~r/^(\d{8}_\d{4})_preview\.mp4$/
   @preview_fallback_window_minutes 10
@@ -35,14 +36,16 @@ defmodule SimpleMediaServer.Web.PreviewController do
   end
 
   def latest(conn, camera_name) do
-    with {:ok, config, _camera} <- fetch_camera_config(camera_name),
-         {:ok, preview_path} <- latest_preview_path(config.dvr_root, camera_name) do
-      serve_preview(conn, preview_path)
-    else
-      :error -> send_resp(conn, 404, "Camera not found")
-      {:error, _reason} -> send_resp(conn, 404, "Preview not found")
-      _other -> send_resp(conn, 404, "Preview not found")
-    end
+    Profiling.span("web.preview_controller.latest", %{camera: camera_name}, fn ->
+      with {:ok, config, _camera} <- fetch_camera_config(camera_name),
+           {:ok, preview_path} <- latest_preview_path(config.dvr_root, camera_name) do
+        serve_preview(conn, preview_path)
+      else
+        :error -> send_resp(conn, 404, "Camera not found")
+        {:error, _reason} -> send_resp(conn, 404, "Preview not found")
+        _other -> send_resp(conn, 404, "Preview not found")
+      end
+    end)
   end
 
   defp latest_preview_path(dvr_root, camera_name) do

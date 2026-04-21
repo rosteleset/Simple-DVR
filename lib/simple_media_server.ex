@@ -3,7 +3,13 @@ defmodule SimpleMediaServer do
 
   @default_port 3000
   @default_segment_index_refresh_ms 5_000
-  @default_segment_index_full_refresh_ms 300_000
+  @default_segment_index_full_refresh_ms 3_600_000
+  @default_profiling_enabled false
+  @default_profiling_log_threshold_ms 0
+  @default_segment_index_event_driven true
+  @default_segment_watcher_debounce_ms 250
+  @default_segment_index_reconcile_pause_ms 100
+  @default_segment_index_snapshot_flush_segments 100
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
@@ -40,6 +46,70 @@ defmodule SimpleMediaServer do
       )
   end
 
+  def profiling_enabled? do
+    case env_bool("SIMPLE_MEDIA_SERVER_PROFILING_ENABLED") do
+      nil ->
+        Application.get_env(
+          :simple_media_server,
+          :profiling_enabled,
+          @default_profiling_enabled
+        )
+
+      value ->
+        value
+    end
+  end
+
+  def profiling_log_threshold_ms do
+    env_int("SIMPLE_MEDIA_SERVER_PROFILING_LOG_THRESHOLD_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :profiling_log_threshold_ms,
+        @default_profiling_log_threshold_ms
+      )
+  end
+
+  def segment_index_event_driven? do
+    case env_bool("SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_EVENT_DRIVEN") do
+      nil ->
+        Application.get_env(
+          :simple_media_server,
+          :segment_index_event_driven,
+          @default_segment_index_event_driven
+        )
+
+      value ->
+        value
+    end
+  end
+
+  def segment_watcher_debounce_ms do
+    env_int("SIMPLE_MEDIA_SERVER_SEGMENT_WATCHER_DEBOUNCE_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :segment_watcher_debounce_ms,
+        @default_segment_watcher_debounce_ms
+      )
+  end
+
+  def segment_index_reconcile_pause_ms do
+    env_int("SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_PAUSE_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :segment_index_reconcile_pause_ms,
+        @default_segment_index_reconcile_pause_ms
+      )
+  end
+
+  def segment_index_snapshot_flush_segments do
+    env_int("SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_FLUSH_SEGMENTS") ||
+      Application.get_env(
+        :simple_media_server,
+        :segment_index_snapshot_flush_segments,
+        @default_segment_index_snapshot_flush_segments
+      )
+  end
+
   defp env_int(name) do
     case System.get_env(name) do
       nil ->
@@ -52,6 +122,29 @@ defmodule SimpleMediaServer do
         case Integer.parse(value) do
           {int, ""} -> int
           _ -> nil
+        end
+    end
+  end
+
+  defp env_bool(name) do
+    case System.get_env(name) do
+      nil ->
+        nil
+
+      "" ->
+        nil
+
+      value ->
+        case value |> String.trim() |> String.downcase() do
+          "1" -> true
+          "true" -> true
+          "yes" -> true
+          "on" -> true
+          "0" -> false
+          "false" -> false
+          "no" -> false
+          "off" -> false
+          _other -> nil
         end
     end
   end

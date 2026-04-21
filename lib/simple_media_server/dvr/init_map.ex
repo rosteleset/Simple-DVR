@@ -1,6 +1,7 @@
 defmodule SimpleMediaServer.DVR.InitMap do
   @moduledoc false
 
+  alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.DVR.Timestamps
 
   @cache_table :simple_media_server_init_map_cache
@@ -8,11 +9,13 @@ defmodule SimpleMediaServer.DVR.InitMap do
   @init_map_filename "init_map.json"
 
   def resolver(dvr_root, camera_name) when is_binary(camera_name) do
-    %{
-      dvr_root: dvr_root,
-      camera_name: camera_name,
-      ranges: persisted_ranges_or_empty(dvr_root, camera_name)
-    }
+    Profiling.span("dvr.init_map.resolver", %{camera: camera_name}, fn ->
+      %{
+        dvr_root: dvr_root,
+        camera_name: camera_name,
+        ranges: persisted_ranges_or_empty(dvr_root, camera_name)
+      }
+    end)
   end
 
   def init_uri_for_segment(%{camera_name: camera_name, ranges: ranges}, unix)
@@ -138,12 +141,22 @@ defmodule SimpleMediaServer.DVR.InitMap do
 
         case :ets.lookup(@cache_table, path) do
           [{^path, ^version, result}] ->
-            result
+            Profiling.span(
+              "dvr.init_map.load_persisted_ranges.cache_hit",
+              %{camera: camera_name, path: path},
+              fn -> result end
+            )
 
           _other ->
-            result = load_persisted_ranges_from_disk(path)
-            :ets.insert(@cache_table, {path, version, result})
-            result
+            Profiling.span(
+              "dvr.init_map.load_persisted_ranges.cache_miss",
+              %{camera: camera_name, path: path},
+              fn ->
+                result = load_persisted_ranges_from_disk(path)
+                :ets.insert(@cache_table, {path, version, result})
+                result
+              end
+            )
         end
 
       {:error, :enoent} ->
@@ -155,18 +168,24 @@ defmodule SimpleMediaServer.DVR.InitMap do
   end
 
   defp load_persisted_ranges_from_disk(path) do
-    with {:ok, body} <- File.read(path),
-         {:ok, decoded} <- Jason.decode(body),
-         true <- is_list(decoded) do
-      {:ok,
-       decoded
-       |> Enum.flat_map(&decode_persisted_range/1)
-       |> Enum.sort_by(& &1.from, :desc)}
-    else
-      false -> {:error, :invalid_init_map}
-      {:error, reason} -> {:error, reason}
-      _other -> {:error, :invalid_init_map}
-    end
+    Profiling.span("dvr.init_map.load_persisted_ranges_from_disk", %{path: path}, fn ->
+      with {:ok, body} <-
+             Profiling.span("dvr.init_map.file_read", %{path: path}, fn -> File.read(path) end),
+           {:ok, decoded} <-
+             Profiling.span("dvr.init_map.json_decode", %{path: path}, fn ->
+               Jason.decode(body)
+             end),
+           true <- is_list(decoded) do
+        {:ok,
+         decoded
+         |> Enum.flat_map(&decode_persisted_range/1)
+         |> Enum.sort_by(& &1.from, :desc)}
+      else
+        false -> {:error, :invalid_init_map}
+        {:error, reason} -> {:error, reason}
+        _other -> {:error, :invalid_init_map}
+      end
+    end)
   end
 
   defp decode_persisted_range(%{"from" => from, "init" => init_file} = raw)

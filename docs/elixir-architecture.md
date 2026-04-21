@@ -47,8 +47,9 @@ Per-camera subtree started dynamically by `SimpleMediaServer.Boot`:
 
 ```text
 SimpleMediaServer.Camera.Supervisor(<camera>)
-├─ SimpleMediaServer.Camera.FFmpegRunner
-└─ SimpleMediaServer.DVR.SegmentIndex
+├─ SimpleMediaServer.DVR.SegmentIndex
+├─ SimpleMediaServer.DVR.SegmentWatcher
+└─ SimpleMediaServer.Camera.FFmpegRunner
 ```
 
 Important consequences:
@@ -137,7 +138,7 @@ Functions:
 
 - `project/0`: returns Mix project metadata such as app name, version, Elixir requirement, and dependency list.
 - `application/0`: declares OTP application startup and points OTP to `SimpleMediaServer.Application`.
-- `deps/0` (private): returns external runtime dependencies: `bandit`, `plug`, and `jason`.
+- `deps/0` (private): returns external runtime dependencies: `bandit`, `file_system`, `plug`, and `jason`.
 
 ### `SimpleMediaServer`
 
@@ -149,9 +150,32 @@ Functions:
 - `archive_base_url/0`: returns loopback base URL used by archive export `ffmpeg` jobs.
 - `config_path/0`: returns the config file path. `SIMPLE_MEDIA_SERVER_CONFIG_PATH` overrides application config and defaults to `config.json` in the current working directory.
 - `segment_index_refresh_ms/0`: returns incremental index refresh interval, with env override support.
-- `segment_index_full_refresh_ms/0`: returns full rescan interval, with env override support.
+- `segment_index_full_refresh_ms/0`: returns full rescan interval, with env override support; default is one hour because normal updates are event-driven.
+- `profiling_enabled?/0`: enables span-level profiling logs through `SIMPLE_MEDIA_SERVER_PROFILING_ENABLED` or application config.
+- `profiling_log_threshold_ms/0`: suppresses short profiling spans below `SIMPLE_MEDIA_SERVER_PROFILING_LOG_THRESHOLD_MS`.
+- `segment_index_event_driven?/0`: controls whether `SegmentIndex` expects filesystem events instead of frequent recent-hour polling.
+- `segment_watcher_debounce_ms/0`: controls how long `SegmentWatcher` waits before handing a newly changed `.m4s` file to the index.
+- `segment_index_reconcile_pause_ms/0`: controls the pause between low-priority hour-directory reconciliation jobs.
+- `segment_index_snapshot_flush_segments/0`: controls how many newly indexed segment events can accumulate before the persisted index snapshot is flushed.
 - `env_int/1` (private): parses an integer environment variable and returns `nil` on absence or invalid input.
+- `env_bool/1` (private): parses common boolean environment variable values such as `true`, `false`, `1`, and `0`.
 - `env_path/1` (private): returns a non-empty string environment variable or `nil`.
+
+### `SimpleMediaServer.Profiling`
+
+Purpose: lightweight runtime instrumentation helper for hot paths.
+
+Functions:
+
+- `enabled?/0`: returns whether profiling logs are currently enabled.
+- `span/2`: measures a code block without extra metadata.
+- `span/3`: measures a code block, logs wall time and BEAM reductions, and appends supplied metadata to the log line.
+
+Notes:
+
+- Profiling is off by default.
+- When enabled, log lines look like `profile span=... elapsed_ms=... reductions=...`.
+- `reductions` are useful to separate BEAM CPU work from wall time spent in filesystem or external waits.
 
 ### `SimpleMediaServer.Application`
 
@@ -247,7 +271,7 @@ Purpose: per-camera supervisor that owns ingest and indexing.
 Functions:
 
 - `start_link/1`: starts the per-camera supervisor under a registry-based name.
-- `init/1`: declares children for that camera: `FFmpegRunner` and `SegmentIndex`.
+- `init/1`: declares children for that camera: `SegmentIndex`, `SegmentWatcher`, and `FFmpegRunner`, in that order so the index and watcher are ready before recording starts.
 
 ### `SimpleMediaServer.Camera.FFmpegArgs`
 
@@ -321,12 +345,15 @@ What it stores:
 - latest segment entry
 - contiguous recording ranges
 - split of historical data vs recent hour buckets
+- hour-directory metadata used to detect which archive hours changed since the last persisted snapshot
 
-Why the split exists:
+How it is updated:
 
-- old data changes rarely and can be kept as historical state
-- only the current and previous hour are rescanned frequently
-- this makes periodic refresh much cheaper than rescanning the full tree every few seconds
+- startup first tries to load `<dvr_root>/<camera>/.segment_index.term`, so a restart can serve the previous in-memory index without scanning every segment file
+- reconciliation refreshes list day/hour directories, compare stored hour metadata, and scan only changed or missing hour directories
+- reconciliation scans run one hour directory at a time in low-priority tasks, with a configurable pause between jobs
+- normal operation is event-driven: `SegmentWatcher` tells the index about one newly written `.m4s` file at a time
+- if the watcher backend is unavailable, the index falls back to the older recent-hour polling path
 
 Functions:
 
@@ -336,6 +363,9 @@ Functions:
 - `entries_in_range/3`: returns only the indexed entries whose segment Unix timestamps fall inside the inclusive `[from, to]` archive range.
 - `latest_entry/1`: returns the latest indexed segment entry or `nil`.
 - `ranges/1`: returns the current contiguous recording ranges without copying the full segment list.
+- `segment_created/2`: event API used by `SegmentWatcher` to add one new segment path without rescanning hour directories.
+- `watcher_available/1`: disables polling fallback when a filesystem watcher is active.
+- `watcher_unavailable/2`: enables polling fallback when the watcher cannot start or stops.
 - `init/1`: builds initial state, computes camera path and refresh settings, and schedules the first refresh.
 - `handle_call/3` for `:snapshot`: returns the current index snapshot.
 - `handle_call/3` for `{:live_entries, window}`: slices the latest `window` entries from the tuple-backed in-memory index and returns them together with `total_count`.
@@ -344,25 +374,69 @@ Functions:
 - `handle_call/3` for `:ranges`: returns `state.ranges`.
 - `handle_info/2` for `:refresh` when `refresh_in_progress` is true: drops duplicate refresh triggers while a background task is already working.
 - `handle_info/2` for `:refresh`: spawns a background task that performs either full or incremental refresh and sends back `{:refresh_complete, refresh}`.
-- `handle_info/2` for `{:refresh_complete, refresh}`: applies refreshed data to state, schedules the next refresh, and clears `refresh_in_progress`.
+- `handle_cast/2` for `{:segment_created, path}`: validates and indexes one new segment, or queues it while a refresh is running.
+- `handle_cast/2` for watcher availability messages: switches between event-driven mode and polling fallback.
+- `handle_info/2` for `{:refresh_complete, refresh}`: applies refreshed data to state, applies queued segment events, schedules the next refresh, and clears `refresh_in_progress`.
+- `handle_info/2` for `:reconcile_tick`: runs the next low-priority hour reconciliation job or finishes reconciliation and persists the snapshot.
+- `handle_info/2` for `{:reconcile_work_complete, work, result}`: applies one reconciled hour, applies queued segment events, and schedules the next reconciliation tick.
+- `load_snapshot/1` (private): restores the persisted segment list and hour metadata from `.segment_index.term` when possible.
+- `start_reconciliation/1` (private): builds the changed/missing hour queue and starts background reconciliation.
+- `reconciliation_queue/1` (private): lists hour directories and compares their metadata against the snapshot state.
+- `apply_reconcile_result/3` (private): replaces one hour bucket or removes it if the hour directory disappeared.
 - `full_refresh_due?/2` (private, initial clause): forces the first refresh to be full.
 - `full_refresh_due?/2` (private, normal clause): checks whether the full-refresh interval elapsed.
 - `perform_full_refresh/2` (private): scans the full camera tree, splits recent vs historical hour buckets, builds historical ranges, and packages refresh data.
 - `perform_incremental_refresh/2` (private): rescans only current and previous hour directories.
 - `apply_full_refresh/2` (private): replaces historical and recent state with freshly scanned data and recomputes combined outputs.
 - `apply_incremental_refresh/2` (private): rolls recently dropped hours into historical storage, merges ranges, and applies newly scanned recent hours.
+- `apply_segment_path/2` (private): validates one event path and adds the segment if it is new.
+- `rotate_recent_hours/1` (private): moves expired recent buckets into historical state when an event arrives after an hour boundary.
 - `combine_entries_and_ranges/4` (private): joins historical entries and recent hour entries into one ordered snapshot, materializes both list and tuple representations, and computes derived totals.
 - `latest_entry/2` (private, recent clause): prefers the last recent entry when recent data exists.
 - `latest_entry/2` (private, historical clause): falls back to the last historical entry.
 - `merge_ranges/3` (private, nil-base clause): computes ranges from scratch when no base ranges exist.
 - `merge_ranges/3` (private, empty-recent clause): keeps old ranges unchanged when there are no new entries.
 - `merge_ranges/3` (private, merge clause): merges historical ranges with recent ranges and joins the boundary if the gap is small enough.
-- `scan_all_hour_entries/1` (private): scans the full `<camera>/<day>/<hour>` tree and indexes every valid segment file.
-- `scan_recent_hour_entries/2` (private): scans only selected recent hour keys.
+- `scan_all_hour_entries/2` (private): scans the full `<camera>/<day>/<hour>` tree and indexes every valid segment file.
+- `scan_recent_hour_entries/3` (private): scans only selected recent hour keys.
 - `split_hour_entries/2` (private): partitions hour maps into selected recent buckets and the remaining historical buckets.
 - `flatten_hour_entries/1` (private): converts a `%{hour_key => entries}` map into one globally ordered entry list.
+- `list_hour_dirs/1` (private): lists only valid day/hour directories and captures directory metadata.
+- `persist_snapshot_async/1` (private): writes `.segment_index.term` from a low-priority task.
 - `put_hour_entries/2` (private, empty clause): removes an hour key if that directory has no valid segments.
 - `put_hour_entries/2` (private, populated clause): stores scanned entries for one hour key.
+
+### `SimpleMediaServer.DVR.SegmentIndexSnapshot`
+
+Purpose: persists and restores one camera's segment index so restart does not require an immediate full file scan.
+
+Functions:
+
+- `load/4`: reads `<camera_path>/.segment_index.term`, validates version/config identity, and returns decoded entries plus hour metadata.
+- `save/6`: writes the current entries and hour metadata atomically through a temporary file.
+- `path/1`: returns the snapshot path for one camera directory.
+- `decode/1` (private): safely decodes the Erlang external term.
+- `validate/4` (private): rejects snapshots from a different camera, DVR root, segment duration, or schema.
+- `encode_entries/1` (private): stores only stable relative paths and Unix timestamps.
+- `decode_entries/2` (private): restores full paths from the current camera path and sorts entries.
+
+### `SimpleMediaServer.DVR.SegmentWatcher`
+
+Purpose: per-camera filesystem event watcher that feeds new segment paths into `SegmentIndex`.
+
+Functions:
+
+- `start_link/1`: starts the watcher for one camera.
+- `init/1`: computes the camera DVR path and schedules watcher startup.
+- `handle_info/2` for `:start_watcher`: starts `FileSystem` recursively on the camera DVR path, subscribes to events, and notifies `SegmentIndex` that the watcher is available.
+- `handle_info/2` for file events: filters `.m4s` changes, ignores delete/move-away events, and debounces duplicate notifications for the same path.
+- `handle_info/2` for `{:segment_ready, path}`: calls `SegmentIndex.segment_created/2`.
+- `start_file_system/1` (private): starts the `file_system` backend and reports `:ignore`/errors as unavailable.
+
+Important behavior:
+
+- On Linux, `file_system` uses the inotify backend and requires the `inotifywait` executable from `inotify-tools`.
+- If the watcher cannot start or stops, `SegmentIndex` enables polling fallback so recording remains visible.
 - `scan_hour_dir/3` (private): scans one hour directory, parses `.m4s` names into Unix time, and returns `{hour_key, entries}`.
 - `scan_hour_entries/3` (private): scans and sorts valid segment entries inside one hour directory.
 - `recent_hour_keys/0` (private): returns the current and previous local hour keys used by incremental scanning.

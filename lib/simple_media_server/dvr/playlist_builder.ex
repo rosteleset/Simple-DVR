@@ -1,6 +1,8 @@
 defmodule SimpleMediaServer.DVR.PlaylistBuilder do
   @moduledoc false
 
+  alias SimpleMediaServer.Profiling
+
   def build(camera, segments, mode, segment_duration, media_sequence \\ 0) do
     init_uri = "/dvr/#{camera}/init.mp4"
 
@@ -13,16 +15,28 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
   end
 
   def build_entries(entries, mode, segment_duration, media_sequence \\ 0) do
-    IO.iodata_to_binary([
-      "#EXTM3U\n",
-      "#EXT-X-VERSION:7\n",
-      "#EXT-X-TARGETDURATION:",
-      target_duration(segment_duration),
-      "\n",
-      mode_line(mode, media_sequence),
-      build_entry_lines(entries, segment_duration),
-      endlist_line(mode)
-    ])
+    Profiling.span(
+      "dvr.playlist_builder.build_entries",
+      fn ->
+        %{
+          entries_count: length(entries),
+          media_sequence: media_sequence,
+          mode: mode
+        }
+      end,
+      fn ->
+        IO.iodata_to_binary([
+          "#EXTM3U\n",
+          "#EXT-X-VERSION:7\n",
+          "#EXT-X-TARGETDURATION:",
+          target_duration(segment_duration),
+          "\n",
+          mode_line(mode, media_sequence),
+          build_entry_lines(entries, segment_duration),
+          endlist_line(mode)
+        ])
+      end
+    )
   end
 
   defp mode_line(:live, media_sequence),
@@ -36,17 +50,23 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
   defp build_entry_lines([], _segment_duration), do: []
 
   defp build_entry_lines(entries, segment_duration) do
-    {chunks, _previous_init_uri} =
-      Enum.reduce(entries, {[], nil}, fn entry, {acc, previous_init_uri} ->
-        acc =
-          acc
-          |> prepend_init_chunks(previous_init_uri, entry.init_uri)
-          |> prepend_entry_chunks(entry.segment_uri, segment_duration)
+    Profiling.span(
+      "dvr.playlist_builder.build_entry_lines",
+      fn -> %{entries_count: length(entries)} end,
+      fn ->
+        {chunks, _previous_init_uri} =
+          Enum.reduce(entries, {[], nil}, fn entry, {acc, previous_init_uri} ->
+            acc =
+              acc
+              |> prepend_init_chunks(previous_init_uri, entry.init_uri)
+              |> prepend_entry_chunks(entry.segment_uri, segment_duration)
 
-        {acc, entry.init_uri}
-      end)
+            {acc, entry.init_uri}
+          end)
 
-    Enum.reverse(chunks)
+        Enum.reverse(chunks)
+      end
+    )
   end
 
   defp prepend_init_chunks(acc, nil, init_uri), do: [[map_line(init_uri), "\n"] | acc]

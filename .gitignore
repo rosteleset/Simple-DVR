@@ -7,3 +7,5 @@ doc
 erl_crash.dump
 *.ez
 simple_media_server-*.tar
+**/.segment_index.term
+**/.segment_index.term.tmp

@@ -47,8 +47,9 @@ SimpleMediaServer.Supervisor
 
 ```text
 SimpleMediaServer.Camera.Supervisor(<camera>)
-├─ SimpleMediaServer.Camera.FFmpegRunner
-└─ SimpleMediaServer.DVR.SegmentIndex
+├─ SimpleMediaServer.DVR.SegmentIndex
+├─ SimpleMediaServer.DVR.SegmentWatcher
+└─ SimpleMediaServer.Camera.FFmpegRunner
 ```
 
 Практические последствия:
@@ -137,7 +138,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - `project/0`: возвращает метаданные Mix-проекта, такие как имя приложения, версия, требуемая версия Elixir и список зависимостей.
 - `application/0`: объявляет запуск OTP application и указывает OTP на `SimpleMediaServer.Application`.
-- `deps/0` (private): возвращает внешние runtime-зависимости: `bandit`, `plug` и `jason`.
+- `deps/0` (private): возвращает внешние runtime-зависимости: `bandit`, `file_system`, `plug` и `jason`.
 
 ### `SimpleMediaServer`
 
@@ -149,9 +150,32 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `archive_base_url/0`: возвращает loopback base URL, который используют archive export `ffmpeg` jobs.
 - `config_path/0`: возвращает путь к конфигу. `SIMPLE_MEDIA_SERVER_CONFIG_PATH` имеет приоритет над application config, по умолчанию используется `config.json` в текущей рабочей директории.
 - `segment_index_refresh_ms/0`: возвращает интервал инкрементального обновления индекса с поддержкой env override.
-- `segment_index_full_refresh_ms/0`: возвращает интервал полного рескана с поддержкой env override.
+- `segment_index_full_refresh_ms/0`: возвращает интервал полного рескана с поддержкой env override; дефолт — один час, потому что обычные обновления теперь event-driven.
+- `profiling_enabled?/0`: включает profiling-логи спанов через `SIMPLE_MEDIA_SERVER_PROFILING_ENABLED` или application config.
+- `profiling_log_threshold_ms/0`: подавляет короткие profiling-span'ы ниже `SIMPLE_MEDIA_SERVER_PROFILING_LOG_THRESHOLD_MS`.
+- `segment_index_event_driven?/0`: управляет тем, ожидает ли `SegmentIndex` filesystem events вместо частого polling recent-hour директорий.
+- `segment_watcher_debounce_ms/0`: управляет задержкой, после которой `SegmentWatcher` передаёт новый изменённый `.m4s` файл в индекс.
+- `segment_index_reconcile_pause_ms/0`: задаёт паузу между low-priority задачами reconciliation по hour-директориям.
+- `segment_index_snapshot_flush_segments/0`: задаёт, сколько новых segment events можно накопить перед сбросом persisted snapshot индекса.
 - `env_int/1` (private): парсит integer environment variable и возвращает `nil`, если переменная отсутствует или невалидна.
+- `env_bool/1` (private): парсит типовые boolean environment variable значения вроде `true`, `false`, `1` и `0`.
 - `env_path/1` (private): возвращает непустую строковую environment variable или `nil`.
+
+### `SimpleMediaServer.Profiling`
+
+Назначение: лёгкий helper для runtime-инструментации hot paths.
+
+Функции:
+
+- `enabled?/0`: возвращает, включены ли сейчас profiling-логи.
+- `span/2`: измеряет блок кода без дополнительной metadata.
+- `span/3`: измеряет блок кода, пишет wall time и BEAM reductions, а также добавляет переданную metadata в лог-строку.
+
+Примечания:
+
+- Profiling по умолчанию выключен.
+- Включённые логи выглядят как `profile span=... elapsed_ms=... reductions=...`.
+- `reductions` помогают отличить CPU-работу внутри BEAM от wall time, потраченного на файловую систему или внешние ожидания.
 
 ### `SimpleMediaServer.Application`
 
@@ -247,7 +271,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 Функции:
 
 - `start_link/1`: запускает per-camera supervisor под registry-based именем.
-- `init/1`: объявляет children для этой камеры: `FFmpegRunner` и `SegmentIndex`.
+- `init/1`: объявляет children для этой камеры: `SegmentIndex`, `SegmentWatcher` и `FFmpegRunner`, именно в таком порядке, чтобы индекс и watcher были готовы до старта записи.
 
 ### `SimpleMediaServer.Camera.FFmpegArgs`
 
@@ -321,12 +345,15 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - последний сегмент
 - непрерывные диапазоны записи
 - разделение данных на historical part и recent hour buckets
+- metadata hour-директорий, по которой определяется, какие часы архива изменились после последнего persisted snapshot
 
-Зачем нужен этот split:
+Как он обновляется:
 
-- старые данные меняются редко и могут храниться как historical state
-- часто пересканировать нужно только текущий и предыдущий час
-- это делает периодическое обновление заметно дешевле, чем полный рескан всего дерева каждые несколько секунд
+- при старте сначала загружается `<dvr_root>/<camera>/.segment_index.term`, поэтому после restart можно сразу отдавать предыдущий in-memory index без скана каждого segment file
+- reconciliation refresh листит day/hour directories, сравнивает сохранённую metadata и сканирует только изменённые или исчезнувшие hour-директории
+- reconciliation выполняется по одной hour-директории за раз в low-priority tasks, с настраиваемой паузой между задачами
+- обычная работа event-driven: `SegmentWatcher` сообщает индексу об одном новом `.m4s` файле за раз
+- если watcher backend недоступен, индекс возвращается к старому recent-hour polling fallback
 
 Функции:
 
@@ -336,6 +363,9 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `entries_in_range/3`: возвращает только те индексированные entries, чьи Unix timestamp попадают во включительный archive interval `[from, to]`.
 - `latest_entry/1`: возвращает последний индексированный сегмент или `nil`.
 - `ranges/1`: возвращает текущие непрерывные диапазоны записи без копирования полного segment list.
+- `segment_created/2`: event API, через который `SegmentWatcher` добавляет один новый segment path без рескана hour directories.
+- `watcher_available/1`: выключает polling fallback, когда filesystem watcher активен.
+- `watcher_unavailable/2`: включает polling fallback, если watcher не смог стартовать или остановился.
 - `init/1`: собирает начальный state, вычисляет camera path и настройки refresh, затем планирует первый refresh.
 - `handle_call/3` для `:snapshot`: возвращает текущий snapshot индекса.
 - `handle_call/3` для `{:live_entries, window}`: вырезает последние `window` entries из tuple-backed in-memory index и возвращает их вместе с `total_count`.
@@ -344,25 +374,69 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `handle_call/3` для `:ranges`: возвращает `state.ranges`.
 - `handle_info/2` для `:refresh`, когда `refresh_in_progress` равен true: отбрасывает дублирующие refresh-trigger сообщения, пока background task уже выполняется.
 - `handle_info/2` для `:refresh`: запускает background task, который делает либо full refresh, либо incremental refresh, а затем присылает `{:refresh_complete, refresh}`.
-- `handle_info/2` для `{:refresh_complete, refresh}`: применяет обновлённые данные к state, планирует следующий refresh и сбрасывает `refresh_in_progress`.
+- `handle_cast/2` для `{:segment_created, path}`: валидирует и индексирует один новый сегмент либо ставит событие в очередь, если refresh уже выполняется.
+- `handle_cast/2` для сообщений о доступности watcher: переключает event-driven mode и polling fallback.
+- `handle_info/2` для `{:refresh_complete, refresh}`: применяет обновлённые данные к state, применяет накопленные segment events, планирует следующий refresh и сбрасывает `refresh_in_progress`.
+- `handle_info/2` для `:reconcile_tick`: запускает следующую low-priority задачу reconciliation по одному часу или завершает reconciliation и сохраняет snapshot.
+- `handle_info/2` для `{:reconcile_work_complete, work, result}`: применяет один сверенный час, применяет накопленные segment events и планирует следующий reconciliation tick.
+- `load_snapshot/1` (private): по возможности восстанавливает persisted segment list и hour metadata из `.segment_index.term`.
+- `start_reconciliation/1` (private): строит очередь изменённых/исчезнувших часов и запускает фоновую сверку.
+- `reconciliation_queue/1` (private): листит hour directories и сравнивает их metadata с состоянием snapshot.
+- `apply_reconcile_result/3` (private): заменяет один hour bucket или удаляет его, если hour directory исчезла.
 - `full_refresh_due?/2` (private, initial clause): заставляет первый refresh быть полным.
 - `full_refresh_due?/2` (private, normal clause): проверяет, истёк ли интервал полного обновления.
 - `perform_full_refresh/2` (private): сканирует всё дерево камеры, разделяет recent и historical hour buckets, строит historical ranges и упаковывает refresh data.
 - `perform_incremental_refresh/2` (private): пересканирует только директории текущего и предыдущего часа.
 - `apply_full_refresh/2` (private): полностью заменяет historical и recent state свежепросканированными данными и пересчитывает объединённые производные структуры.
 - `apply_incremental_refresh/2` (private): перекладывает выпавшие recent-часы в historical storage, сливает ranges и применяет заново просканированные recent-часы.
+- `apply_segment_path/2` (private): валидирует один path из события и добавляет сегмент, если он новый.
+- `rotate_recent_hours/1` (private): переносит устаревшие recent buckets в historical state, когда событие приходит после смены часа.
 - `combine_entries_and_ranges/4` (private): объединяет historical entries и recent hour entries в один упорядоченный snapshot, материализует и list-, и tuple-представление, затем вычисляет производные totals.
 - `latest_entry/2` (private, recent clause): предпочитает последний recent entry, если recent data существует.
 - `latest_entry/2` (private, historical clause): иначе берёт последний historical entry.
 - `merge_ranges/3` (private, nil-base clause): вычисляет ranges с нуля, если базовых ranges ещё нет.
 - `merge_ranges/3` (private, empty-recent clause): оставляет старые ranges без изменений, если новых entries нет.
 - `merge_ranges/3` (private, merge clause): сливает historical ranges и recent ranges, а на границе соединяет их, если разрыв достаточно мал.
-- `scan_all_hour_entries/1` (private): сканирует всё дерево `<camera>/<day>/<hour>` и индексирует все валидные segment files.
-- `scan_recent_hour_entries/2` (private): сканирует только выбранные recent hour keys.
+- `scan_all_hour_entries/2` (private): сканирует всё дерево `<camera>/<day>/<hour>` и индексирует все валидные segment files.
+- `scan_recent_hour_entries/3` (private): сканирует только выбранные recent hour keys.
 - `split_hour_entries/2` (private): разделяет hour map на выбранные recent buckets и оставшиеся historical buckets.
 - `flatten_hour_entries/1` (private): преобразует `%{hour_key => entries}` map в один глобально упорядоченный список записей.
+- `list_hour_dirs/1` (private): листит только валидные day/hour directories и снимает directory metadata.
+- `persist_snapshot_async/1` (private): пишет `.segment_index.term` из low-priority task.
 - `put_hour_entries/2` (private, empty clause): удаляет hour key, если в директории нет валидных сегментов.
 - `put_hour_entries/2` (private, populated clause): сохраняет просканированные записи для одного hour key.
+
+### `SimpleMediaServer.DVR.SegmentIndexSnapshot`
+
+Назначение: сохраняет и восстанавливает индекс сегментов одной камеры, чтобы restart не требовал немедленного полного file scan.
+
+Функции:
+
+- `load/4`: читает `<camera_path>/.segment_index.term`, валидирует версию/schema и идентичность config, возвращает decoded entries и hour metadata.
+- `save/6`: атомарно пишет текущие entries и hour metadata через temporary file.
+- `path/1`: возвращает путь к snapshot для директории одной камеры.
+- `decode/1` (private): безопасно декодирует Erlang external term.
+- `validate/4` (private): отбрасывает snapshot от другой камеры, DVR root, segment duration или schema.
+- `encode_entries/1` (private): сохраняет только стабильные relative paths и Unix timestamps.
+- `decode_entries/2` (private): восстанавливает full paths из текущего camera path и сортирует entries.
+
+### `SimpleMediaServer.DVR.SegmentWatcher`
+
+Назначение: filesystem event watcher уровня одной камеры, который передаёт новые segment paths в `SegmentIndex`.
+
+Функции:
+
+- `start_link/1`: запускает watcher для одной камеры.
+- `init/1`: вычисляет DVR path камеры и планирует старт watcher.
+- `handle_info/2` для `:start_watcher`: запускает `FileSystem` рекурсивно на DVR path камеры, подписывается на события и сообщает `SegmentIndex`, что watcher доступен.
+- `handle_info/2` для file events: фильтрует изменения `.m4s`, игнорирует delete/move-away events и debounce'ит повторные уведомления для одного path.
+- `handle_info/2` для `{:segment_ready, path}`: вызывает `SegmentIndex.segment_created/2`.
+- `start_file_system/1` (private): запускает backend `file_system` и превращает `:ignore`/ошибки в состояние unavailable.
+
+Важное поведение:
+
+- На Linux `file_system` использует inotify backend и требует executable `inotifywait` из пакета `inotify-tools`.
+- Если watcher не стартует или останавливается, `SegmentIndex` включает polling fallback, чтобы запись всё равно становилась видимой.
 - `scan_hour_dir/3` (private): сканирует одну hour directory, парсит имена `.m4s` в Unix-time и возвращает `{hour_key, entries}`.
 - `scan_hour_entries/3` (private): сканирует и сортирует валидные segment entries внутри одной hour directory.
 - `recent_hour_keys/0` (private): возвращает ключи текущего и предыдущего локального часа, которые используются при incremental scanning.

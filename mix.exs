@@ -21,6 +21,7 @@ defmodule SimpleMediaServer.MixProject do
   defp deps do
     [
       {:bandit, "~> 1.10"},
+      {:file_system, "~> 1.1"},
       {:plug, "~> 1.19"},
       {:jason, "~> 1.4"}
     ]

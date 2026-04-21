@@ -9,8 +9,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.RangeBuilder
+  alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.Names
+  alias SimpleMediaServer.Profiling
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera, name: Names.segment_index(camera.name))
@@ -39,30 +41,56 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     GenServer.call(Names.segment_index(camera_name), :ranges)
   end
 
+  def segment_created(camera_name, full_path)
+      when is_binary(camera_name) and is_binary(full_path) do
+    GenServer.cast(Names.segment_index(camera_name), {:segment_created, full_path})
+  end
+
+  def watcher_available(camera_name) when is_binary(camera_name) do
+    GenServer.cast(Names.segment_index(camera_name), :watcher_available)
+  end
+
+  def watcher_unavailable(camera_name, reason) when is_binary(camera_name) do
+    GenServer.cast(Names.segment_index(camera_name), {:watcher_unavailable, reason})
+  end
+
   @impl true
   def init(%Camera{} = camera) do
     config = Store.get()
     camera_path = Path.join(config.dvr_root, camera.name)
+    event_driven = SimpleMediaServer.segment_index_event_driven?()
 
-    state = %{
-      camera: camera,
-      camera_path: camera_path,
-      dvr_root: config.dvr_root,
-      segment_duration: config.segment_duration,
-      refresh_interval_ms: SimpleMediaServer.segment_index_refresh_ms(),
-      full_refresh_interval_ms: SimpleMediaServer.segment_index_full_refresh_ms(),
-      historical_entries: [],
-      historical_ranges: nil,
-      recent_hour_entries: %{},
-      recent_hour_keys: [],
-      entries: [],
-      entries_tuple: {},
-      total_count: 0,
-      latest_entry: nil,
-      ranges: nil,
-      last_full_refresh_ms: 0,
-      refresh_in_progress: false
-    }
+    state =
+      %{
+        camera: camera,
+        camera_path: camera_path,
+        dvr_root: config.dvr_root,
+        segment_duration: config.segment_duration,
+        refresh_interval_ms: SimpleMediaServer.segment_index_refresh_ms(),
+        full_refresh_interval_ms: SimpleMediaServer.segment_index_full_refresh_ms(),
+        event_driven: event_driven,
+        polling_enabled: not event_driven,
+        historical_entries: [],
+        historical_ranges: nil,
+        recent_hour_entries: %{},
+        recent_hour_keys: [],
+        entries: [],
+        entries_tuple: {},
+        segment_relatives: MapSet.new(),
+        pending_segment_paths: MapSet.new(),
+        hour_metadata: %{},
+        reconciliation_in_progress: false,
+        reconcile_queue: [],
+        reconcile_current: nil,
+        unsaved_segment_count: 0,
+        snapshot_loaded: false,
+        total_count: 0,
+        latest_entry: nil,
+        ranges: nil,
+        last_full_refresh_ms: 0,
+        refresh_in_progress: false
+      }
+      |> load_snapshot()
 
     send(self(), :refresh)
     {:ok, state}
@@ -76,13 +104,36 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_call({:live_entries, window}, _from, state) do
-    entries = take_last_entries(state.entries_tuple, state.total_count, window)
-    {:reply, %{entries: entries, total_count: state.total_count}, state}
+    reply =
+      Profiling.span(
+        "dvr.segment_index.live_entries",
+        %{camera: state.camera.name, total_count: state.total_count, window: window},
+        fn ->
+          entries = take_last_entries(state.entries_tuple, state.total_count, window)
+          %{entries: entries, total_count: state.total_count}
+        end
+      )
+
+    {:reply, reply, state}
   end
 
   @impl true
   def handle_call({:entries_in_range, from_unix, to_unix}, _from, state) do
-    {:reply, entries_in_range(state.entries_tuple, state.total_count, from_unix, to_unix), state}
+    reply =
+      Profiling.span(
+        "dvr.segment_index.entries_in_range",
+        %{
+          camera: state.camera.name,
+          from_unix: from_unix,
+          to_unix: to_unix,
+          total_count: state.total_count
+        },
+        fn ->
+          entries_in_range(state.entries_tuple, state.total_count, from_unix, to_unix)
+        end
+      )
+
+    {:reply, reply, state}
   end
 
   @impl true
@@ -96,8 +147,54 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_cast(:watcher_available, state) do
+    if state.event_driven do
+      {:noreply, %{state | polling_enabled: false}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_cast({:watcher_unavailable, _reason}, state) do
+    if state.event_driven do
+      schedule_refresh(state.refresh_interval_ms)
+      {:noreply, %{state | polling_enabled: true}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path}, %{refresh_in_progress: true} = state) do
+    {:noreply,
+     %{state | pending_segment_paths: MapSet.put(state.pending_segment_paths, full_path)}}
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path}, %{reconciliation_in_progress: true} = state) do
+    {:noreply,
+     %{state | pending_segment_paths: MapSet.put(state.pending_segment_paths, full_path)}}
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path}, state) do
+    {:noreply, apply_segment_path(state, full_path)}
+  end
+
+  @impl true
   def handle_info(:refresh, %{refresh_in_progress: true} = state) do
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{reconciliation_in_progress: true} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{polling_enabled: false} = state) do
+    {:noreply, start_reconciliation(state)}
   end
 
   @impl true
@@ -109,10 +206,18 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       now_ms = System.monotonic_time(:millisecond)
 
       refresh =
-        if full_refresh_due?(current_state, now_ms) do
-          perform_full_refresh(current_state, now_ms)
+        if full_refresh_required?(current_state, now_ms) do
+          Profiling.span(
+            "dvr.segment_index.full_refresh",
+            %{camera: current_state.camera.name},
+            fn -> perform_full_refresh(current_state, now_ms) end
+          )
         else
-          perform_incremental_refresh(current_state, now_ms)
+          Profiling.span(
+            "dvr.segment_index.incremental_refresh",
+            %{camera: current_state.camera.name},
+            fn -> perform_incremental_refresh(current_state, now_ms) end
+          )
         end
 
       send(parent, {:refresh_complete, refresh})
@@ -129,8 +234,213 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         {:incremental, data} -> apply_incremental_refresh(state, data)
       end
 
-    schedule_refresh(next_state.refresh_interval_ms)
+    next_state = apply_pending_segment_paths(next_state)
+
+    schedule_next_refresh(next_state)
     {:noreply, %{next_state | refresh_in_progress: false}}
+  end
+
+  @impl true
+  def handle_info(:reconcile_tick, %{reconcile_current: nil, reconcile_queue: []} = state) do
+    next_state =
+      state
+      |> Map.merge(%{
+        reconciliation_in_progress: false,
+        last_full_refresh_ms: System.monotonic_time(:millisecond)
+      })
+      |> persist_snapshot_async()
+
+    schedule_next_refresh(next_state)
+    {:noreply, next_state}
+  end
+
+  @impl true
+  def handle_info(
+        :reconcile_tick,
+        %{reconcile_current: nil, reconcile_queue: [work | rest]} = state
+      ) do
+    parent = self()
+    camera_name = state.camera.name
+    camera_path = state.camera_path
+
+    Task.start(fn ->
+      Process.flag(:priority, :low)
+
+      result =
+        Profiling.span(
+          "dvr.segment_index.reconcile_hour",
+          reconcile_work_metadata(camera_name, work),
+          fn -> perform_serial_reconcile_work(camera_name, camera_path, work) end
+        )
+
+      send(parent, {:reconcile_work_complete, work, result})
+    end)
+
+    {:noreply, %{state | reconcile_current: work, reconcile_queue: rest}}
+  end
+
+  @impl true
+  def handle_info(:reconcile_tick, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({:reconcile_work_complete, work, result}, %{reconcile_current: work} = state) do
+    next_state =
+      state
+      |> apply_reconcile_result(work, result)
+      |> apply_pending_segment_paths()
+      |> Map.put(:reconcile_current, nil)
+
+    Process.send_after(
+      self(),
+      :reconcile_tick,
+      SimpleMediaServer.segment_index_reconcile_pause_ms()
+    )
+
+    {:noreply, next_state}
+  end
+
+  @impl true
+  def handle_info({:reconcile_work_complete, _work, _result}, state) do
+    {:noreply, state}
+  end
+
+  defp load_snapshot(state) do
+    result =
+      Profiling.span(
+        "dvr.segment_index.snapshot_load",
+        %{camera: state.camera.name, path: state.camera_path},
+        fn ->
+          SegmentIndexSnapshot.load(
+            state.camera_path,
+            state.camera.name,
+            state.dvr_root,
+            state.segment_duration
+          )
+        end
+      )
+
+    case result do
+      {:ok, %{entries: entries, hour_metadata: hour_metadata}} ->
+        rebuild_from_entries(
+          %{
+            state
+            | hour_metadata: normalize_hour_metadata(hour_metadata),
+              snapshot_loaded: true,
+              last_full_refresh_ms: System.monotonic_time(:millisecond)
+          },
+          entries
+        )
+
+      :error ->
+        state
+    end
+  end
+
+  defp start_reconciliation(state) do
+    queue =
+      Profiling.span(
+        "dvr.segment_index.reconciliation_queue",
+        %{camera: state.camera.name, path: state.camera_path},
+        fn -> reconciliation_queue(state) end
+      )
+
+    case queue do
+      [] ->
+        next_state =
+          state
+          |> Map.put(:last_full_refresh_ms, System.monotonic_time(:millisecond))
+          |> persist_snapshot_if_needed()
+
+        schedule_next_refresh(next_state)
+        next_state
+
+      _work ->
+        send(self(), :reconcile_tick)
+
+        %{
+          state
+          | reconciliation_in_progress: true,
+            reconcile_queue: queue,
+            reconcile_current: nil
+        }
+    end
+  end
+
+  defp reconciliation_queue(state) do
+    hour_dirs = list_hour_dirs(state.camera_path)
+    current_hour_metadata = Map.new(hour_dirs, &{&1.hour_key, &1.metadata})
+
+    scan_work =
+      hour_dirs
+      |> Enum.filter(fn %{hour_key: hour_key, metadata: metadata} ->
+        Map.get(state.hour_metadata, hour_key) != metadata
+      end)
+      |> Enum.map(&{:scan, &1})
+
+    missing_work =
+      state.hour_metadata
+      |> Map.keys()
+      |> Enum.reject(&Map.has_key?(current_hour_metadata, &1))
+      |> Enum.sort()
+      |> Enum.map(&{:missing, &1})
+
+    scan_work ++ missing_work
+  end
+
+  defp reconcile_work_metadata(camera_name, {:scan, %{hour_key: hour_key, path: path}}) do
+    %{camera: camera_name, mode: "scan", hour: hour_key, path: path}
+  end
+
+  defp reconcile_work_metadata(camera_name, {:missing, hour_key}) do
+    %{camera: camera_name, mode: "missing", hour: hour_key}
+  end
+
+  defp perform_serial_reconcile_work(camera_name, camera_path, work) do
+    :global.trans(
+      {__MODULE__, :reconcile_work},
+      fn -> perform_reconcile_work(camera_name, camera_path, work) end,
+      [node()],
+      :infinity
+    )
+  end
+
+  defp perform_reconcile_work(camera_name, _camera_path, {:scan, hour_dir}) do
+    entries =
+      scan_hour_entries(
+        camera_name,
+        hour_dir.hour_key,
+        hour_dir.path,
+        hour_dir.day_name,
+        hour_dir.hour_name
+      )
+
+    {:ok, hour_dir.hour_key, entries, hour_dir.metadata}
+  end
+
+  defp perform_reconcile_work(_camera_name, _camera_path, {:missing, hour_key}) do
+    {:missing, hour_key}
+  end
+
+  defp apply_reconcile_result(state, _work, {:ok, hour_key, entries, metadata}) do
+    state
+    |> replace_hour_entries(hour_key, entries)
+    |> Map.update!(:hour_metadata, &Map.put(&1, hour_key, metadata))
+  end
+
+  defp apply_reconcile_result(state, _work, {:missing, hour_key}) do
+    state
+    |> replace_hour_entries(hour_key, [])
+    |> Map.update!(:hour_metadata, &Map.delete(&1, hour_key))
+  end
+
+  defp apply_reconcile_result(state, _work, _unexpected), do: state
+
+  defp full_refresh_required?(%{polling_enabled: false}, _now_ms), do: true
+
+  defp full_refresh_required?(state, now_ms) do
+    full_refresh_due?(state, now_ms)
   end
 
   defp full_refresh_due?(%{last_full_refresh_ms: 0}, _now_ms), do: true
@@ -141,13 +451,37 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp perform_full_refresh(state, now_ms) do
     recent_hour_keys = recent_hour_keys()
-    hour_entries = scan_all_hour_entries(state.camera_path)
+
+    hour_entries =
+      scan_all_hour_entries(state.camera.name, state.camera_path)
 
     {recent_hour_entries, historical_hour_entries} =
-      split_hour_entries(hour_entries, recent_hour_keys)
+      Profiling.span(
+        "dvr.segment_index.split_hour_entries",
+        %{camera: state.camera.name, recent_hour_count: length(recent_hour_keys)},
+        fn -> split_hour_entries(hour_entries, recent_hour_keys) end
+      )
 
-    historical_entries = flatten_hour_entries(historical_hour_entries)
-    historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
+    historical_entries =
+      Profiling.span(
+        "dvr.segment_index.flatten_historical_entries",
+        %{camera: state.camera.name},
+        fn ->
+          flatten_hour_entries(historical_hour_entries)
+        end
+      )
+
+    historical_ranges =
+      Profiling.span(
+        "dvr.segment_index.build_historical_ranges",
+        fn ->
+          %{
+            camera: state.camera.name,
+            historical_entries_count: length(historical_entries)
+          }
+        end,
+        fn -> RangeBuilder.from_entries(historical_entries, state.segment_duration) end
+      )
 
     {:full,
      %{
@@ -161,7 +495,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp perform_incremental_refresh(state, now_ms) do
     recent_hour_keys = recent_hour_keys()
-    recent_hour_entries = scan_recent_hour_entries(state.camera_path, recent_hour_keys)
+
+    recent_hour_entries =
+      scan_recent_hour_entries(state.camera.name, state.camera_path, recent_hour_keys)
 
     {:incremental,
      %{
@@ -173,11 +509,23 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp apply_full_refresh(state, data) do
     combined =
-      combine_entries_and_ranges(
-        data.historical_entries,
-        data.historical_ranges,
-        data.recent_hour_entries,
-        state.segment_duration
+      Profiling.span(
+        "dvr.segment_index.apply_full_refresh",
+        fn ->
+          %{
+            camera: state.camera.name,
+            historical_entries_count: length(data.historical_entries),
+            recent_hour_count: map_size(data.recent_hour_entries)
+          }
+        end,
+        fn ->
+          combine_entries_and_ranges(
+            data.historical_entries,
+            data.historical_ranges,
+            data.recent_hour_entries,
+            state.segment_duration
+          )
+        end
       )
 
     %{
@@ -186,32 +534,64 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         historical_ranges: data.historical_ranges,
         recent_hour_entries: data.recent_hour_entries,
         recent_hour_keys: data.recent_hour_keys,
+        hour_metadata: current_hour_metadata(state.camera_path),
         entries: combined.entries,
         entries_tuple: combined.entries_tuple,
+        segment_relatives: combined.segment_relatives,
         total_count: combined.total_count,
         latest_entry: combined.latest_entry,
         ranges: combined.ranges,
         last_full_refresh_ms: data.last_full_refresh_ms
     }
+    |> persist_snapshot_async()
   end
 
   defp apply_incremental_refresh(state, data) do
     dropped_hour_entries =
-      state.recent_hour_entries
-      |> Map.take(state.recent_hour_keys -- data.recent_hour_keys)
-      |> flatten_hour_entries()
+      Profiling.span(
+        "dvr.segment_index.flatten_dropped_hour_entries",
+        %{camera: state.camera.name},
+        fn ->
+          state.recent_hour_entries
+          |> Map.take(state.recent_hour_keys -- data.recent_hour_keys)
+          |> flatten_hour_entries()
+        end
+      )
 
     historical_entries = state.historical_entries ++ dropped_hour_entries
 
     historical_ranges =
-      merge_ranges(state.historical_ranges, dropped_hour_entries, state.segment_duration)
+      Profiling.span(
+        "dvr.segment_index.merge_historical_ranges",
+        fn ->
+          %{
+            camera: state.camera.name,
+            dropped_entries_count: length(dropped_hour_entries)
+          }
+        end,
+        fn ->
+          merge_ranges(state.historical_ranges, dropped_hour_entries, state.segment_duration)
+        end
+      )
 
     combined =
-      combine_entries_and_ranges(
-        historical_entries,
-        historical_ranges,
-        data.recent_hour_entries,
-        state.segment_duration
+      Profiling.span(
+        "dvr.segment_index.apply_incremental_refresh",
+        fn ->
+          %{
+            camera: state.camera.name,
+            historical_entries_count: length(historical_entries),
+            recent_hour_count: map_size(data.recent_hour_entries)
+          }
+        end,
+        fn ->
+          combine_entries_and_ranges(
+            historical_entries,
+            historical_ranges,
+            data.recent_hour_entries,
+            state.segment_duration
+          )
+        end
       )
 
     %{
@@ -222,10 +602,270 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         recent_hour_keys: data.recent_hour_keys,
         entries: combined.entries,
         entries_tuple: combined.entries_tuple,
+        segment_relatives: combined.segment_relatives,
         total_count: combined.total_count,
         latest_entry: combined.latest_entry,
         ranges: combined.ranges
     }
+  end
+
+  defp rebuild_from_entries(state, entries) do
+    recent_hour_keys = recent_hour_keys()
+    hour_entries = group_entries_by_hour(entries)
+
+    {recent_hour_entries, historical_hour_entries} =
+      split_hour_entries(hour_entries, recent_hour_keys)
+
+    historical_entries = flatten_hour_entries(historical_hour_entries)
+    historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
+
+    combined =
+      combine_entries_and_ranges(
+        historical_entries,
+        historical_ranges,
+        recent_hour_entries,
+        state.segment_duration
+      )
+
+    %{
+      state
+      | historical_entries: historical_entries,
+        historical_ranges: historical_ranges,
+        recent_hour_entries: recent_hour_entries,
+        recent_hour_keys: recent_hour_keys,
+        entries: combined.entries,
+        entries_tuple: combined.entries_tuple,
+        segment_relatives: combined.segment_relatives,
+        total_count: combined.total_count,
+        latest_entry: combined.latest_entry,
+        ranges: combined.ranges
+    }
+  end
+
+  defp replace_hour_entries(state, hour_key, entries) do
+    current_entries =
+      state.entries
+      |> Enum.reject(&(entry_hour_key(&1) == hour_key))
+      |> merge_sorted_entries(entries)
+
+    rebuild_from_entries(state, current_entries)
+  end
+
+  defp apply_pending_segment_paths(%{pending_segment_paths: pending_segment_paths} = state) do
+    pending_segment_paths
+    |> Enum.sort()
+    |> Enum.reduce(%{state | pending_segment_paths: MapSet.new()}, fn full_path, acc ->
+      apply_segment_path(acc, full_path)
+    end)
+  end
+
+  defp apply_segment_path(state, full_path) do
+    Profiling.span(
+      "dvr.segment_index.apply_segment_path",
+      %{camera: state.camera.name, path: full_path},
+      fn ->
+        case segment_entry_from_path(state.camera_path, full_path) do
+          {:ok, entry} -> add_segment_entry(state, entry)
+          :ignore -> state
+        end
+      end
+    )
+  end
+
+  defp add_segment_entry(state, %{relative: relative} = entry) do
+    if MapSet.member?(state.segment_relatives, relative) do
+      state
+    else
+      state
+      |> rotate_recent_hours()
+      |> put_segment_entry(entry)
+    end
+  end
+
+  defp rotate_recent_hours(state) do
+    recent_hour_keys = recent_hour_keys()
+
+    if recent_hour_keys == state.recent_hour_keys do
+      state
+    else
+      dropped_hour_entries =
+        state.recent_hour_entries
+        |> Map.take(state.recent_hour_keys -- recent_hour_keys)
+        |> flatten_hour_entries()
+
+      historical_entries = merge_sorted_entries(state.historical_entries, dropped_hour_entries)
+
+      historical_ranges =
+        merge_ranges(state.historical_ranges, dropped_hour_entries, state.segment_duration)
+
+      recent_hour_entries = Map.take(state.recent_hour_entries, recent_hour_keys)
+
+      combined =
+        combine_entries_and_ranges(
+          historical_entries,
+          historical_ranges,
+          recent_hour_entries,
+          state.segment_duration
+        )
+
+      %{
+        state
+        | historical_entries: historical_entries,
+          historical_ranges: historical_ranges,
+          recent_hour_entries: recent_hour_entries,
+          recent_hour_keys: recent_hour_keys,
+          entries: combined.entries,
+          entries_tuple: combined.entries_tuple,
+          segment_relatives: combined.segment_relatives,
+          total_count: combined.total_count,
+          latest_entry: combined.latest_entry,
+          ranges: combined.ranges
+      }
+    end
+  end
+
+  defp put_segment_entry(state, entry) do
+    hour_key = entry_hour_key(entry)
+
+    {historical_entries, historical_ranges, recent_hour_entries} =
+      if hour_key in state.recent_hour_keys do
+        recent_hour_entries =
+          Map.update(state.recent_hour_entries, hour_key, [entry], fn entries ->
+            insert_sorted_entry(entries, entry)
+          end)
+
+        {state.historical_entries, state.historical_ranges, recent_hour_entries}
+      else
+        historical_entries = insert_sorted_entry(state.historical_entries, entry)
+        historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
+
+        {historical_entries, historical_ranges, state.recent_hour_entries}
+      end
+
+    combined =
+      combine_entries_and_ranges(
+        historical_entries,
+        historical_ranges,
+        recent_hour_entries,
+        state.segment_duration
+      )
+
+    %{
+      state
+      | historical_entries: historical_entries,
+        historical_ranges: historical_ranges,
+        recent_hour_entries: recent_hour_entries,
+        entries: combined.entries,
+        entries_tuple: combined.entries_tuple,
+        segment_relatives: combined.segment_relatives,
+        total_count: combined.total_count,
+        latest_entry: combined.latest_entry,
+        ranges: combined.ranges
+    }
+    |> update_hour_metadata_for_entry(entry)
+    |> maybe_persist_snapshot()
+  end
+
+  defp segment_entry_from_path(camera_path, full_path) do
+    expanded_camera_path = Path.expand(camera_path)
+    expanded_full_path = Path.expand(full_path)
+
+    with true <- inside_root?(expanded_full_path, expanded_camera_path),
+         true <- File.regular?(expanded_full_path),
+         relative = Path.relative_to(expanded_full_path, expanded_camera_path),
+         [day_name, hour_name, filename] <- Path.split(relative),
+         true <- String.match?(day_name, @day_dir_regex),
+         true <- String.match?(hour_name, @hour_dir_regex),
+         {:ok, unix} <- Timestamps.parse_segment_filename(filename) do
+      {:ok, %{relative: relative, full_path: expanded_full_path, unix: unix}}
+    else
+      _other -> :ignore
+    end
+  end
+
+  defp inside_root?(full_path, expanded_root) do
+    full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
+  end
+
+  defp entry_hour_key(%{relative: relative}) do
+    case Path.split(relative) do
+      [day_name, hour_name | _rest] -> "#{day_name}/#{hour_name}"
+      _other -> nil
+    end
+  end
+
+  defp update_hour_metadata_for_entry(state, entry) do
+    case entry_hour_key(entry) do
+      nil ->
+        state
+
+      hour_key ->
+        case hour_metadata_for_key(state.camera_path, hour_key) do
+          {:ok, metadata} ->
+            %{state | hour_metadata: Map.put(state.hour_metadata, hour_key, metadata)}
+
+          :error ->
+            state
+        end
+    end
+  end
+
+  defp maybe_persist_snapshot(state) do
+    unsaved_segment_count = state.unsaved_segment_count + 1
+
+    if unsaved_segment_count >= snapshot_flush_segments() do
+      state
+      |> Map.put(:unsaved_segment_count, unsaved_segment_count)
+      |> persist_snapshot_async()
+    else
+      %{state | unsaved_segment_count: unsaved_segment_count}
+    end
+  end
+
+  defp persist_snapshot_async(state) do
+    camera_path = state.camera_path
+    camera_name = state.camera.name
+    dvr_root = state.dvr_root
+    segment_duration = state.segment_duration
+    entries = state.entries
+    hour_metadata = state.hour_metadata
+
+    Task.start(fn ->
+      Process.flag(:priority, :low)
+
+      Profiling.span(
+        "dvr.segment_index.snapshot_save",
+        %{
+          camera: camera_name,
+          path: SegmentIndexSnapshot.path(camera_path),
+          entries: length(entries)
+        },
+        fn ->
+          SegmentIndexSnapshot.save(
+            camera_path,
+            camera_name,
+            dvr_root,
+            segment_duration,
+            entries,
+            hour_metadata
+          )
+        end
+      )
+    end)
+
+    %{state | unsaved_segment_count: 0, snapshot_loaded: true}
+  end
+
+  defp persist_snapshot_if_needed(%{snapshot_loaded: true, unsaved_segment_count: 0} = state) do
+    state
+  end
+
+  defp persist_snapshot_if_needed(state) do
+    persist_snapshot_async(state)
+  end
+
+  defp snapshot_flush_segments do
+    max(SimpleMediaServer.segment_index_snapshot_flush_segments(), 1)
   end
 
   defp combine_entries_and_ranges(
@@ -240,6 +880,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       entries: entries,
       entries_tuple: List.to_tuple(entries),
+      segment_relatives: MapSet.new(entries, & &1.relative),
       total_count: length(entries),
       latest_entry: latest_entry(historical_entries, recent_entries),
       ranges: merge_ranges(historical_ranges, recent_entries, segment_duration)
@@ -284,44 +925,92 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end
   end
 
-  defp scan_all_hour_entries(camera_path) do
-    if File.dir?(camera_path) do
-      camera_path
-      |> safe_ls()
-      |> Enum.reduce(%{}, fn day_name, acc ->
-        day_path = Path.join(camera_path, day_name)
+  defp merge_sorted_entries(entries, []), do: entries
 
-        if File.dir?(day_path) and String.match?(day_name, @day_dir_regex) do
-          day_path
-          |> safe_ls()
-          |> Enum.reduce(acc, fn hour_name, day_acc ->
-            if File.dir?(Path.join(day_path, hour_name)) and
-                 String.match?(hour_name, @hour_dir_regex) do
-              put_hour_entries(day_acc, scan_hour_dir(camera_path, day_name, hour_name))
-            else
-              day_acc
-            end
-          end)
-        else
-          acc
-        end
-      end)
+  defp merge_sorted_entries(entries, new_entries) do
+    (entries ++ new_entries)
+    |> Enum.sort_by(& &1.relative)
+  end
+
+  defp insert_sorted_entry([], entry), do: [entry]
+
+  defp insert_sorted_entry(entries, entry) do
+    if List.last(entries).relative < entry.relative do
+      entries ++ [entry]
     else
-      %{}
+      do_insert_sorted_entry(entries, entry, [])
     end
   end
 
-  defp scan_recent_hour_entries(camera_path, recent_hour_keys) do
-    recent_hour_keys
-    |> Enum.reduce(%{}, fn hour_key, acc ->
-      case String.split(hour_key, "/", parts: 2) do
-        [day_name, hour_name] ->
-          put_hour_entries(acc, scan_hour_dir(camera_path, day_name, hour_name))
+  defp do_insert_sorted_entry([], entry, acc), do: Enum.reverse([entry | acc])
 
-        _other ->
-          acc
+  defp do_insert_sorted_entry([%{relative: relative} = head | tail], entry, acc) do
+    if entry.relative < relative do
+      Enum.reverse(acc, [entry, head | tail])
+    else
+      do_insert_sorted_entry(tail, entry, [head | acc])
+    end
+  end
+
+  defp scan_all_hour_entries(camera_name, camera_path) do
+    Profiling.span(
+      "dvr.segment_index.scan_all_hour_entries",
+      %{camera: camera_name, path: camera_path},
+      fn ->
+        if File.dir?(camera_path) do
+          camera_path
+          |> safe_ls()
+          |> Enum.reduce(%{}, fn day_name, acc ->
+            day_path = Path.join(camera_path, day_name)
+
+            if File.dir?(day_path) and String.match?(day_name, @day_dir_regex) do
+              day_path
+              |> safe_ls()
+              |> Enum.reduce(acc, fn hour_name, day_acc ->
+                if File.dir?(Path.join(day_path, hour_name)) and
+                     String.match?(hour_name, @hour_dir_regex) do
+                  put_hour_entries(
+                    day_acc,
+                    scan_hour_dir(camera_name, camera_path, day_name, hour_name)
+                  )
+                else
+                  day_acc
+                end
+              end)
+            else
+              acc
+            end
+          end)
+        else
+          %{}
+        end
       end
-    end)
+    )
+  end
+
+  defp scan_recent_hour_entries(camera_name, camera_path, recent_hour_keys) do
+    Profiling.span(
+      "dvr.segment_index.scan_recent_hour_entries",
+      fn ->
+        %{
+          camera: camera_name,
+          path: camera_path,
+          recent_hour_count: length(recent_hour_keys)
+        }
+      end,
+      fn ->
+        recent_hour_keys
+        |> Enum.reduce(%{}, fn hour_key, acc ->
+          case String.split(hour_key, "/", parts: 2) do
+            [day_name, hour_name] ->
+              put_hour_entries(acc, scan_hour_dir(camera_name, camera_path, day_name, hour_name))
+
+            _other ->
+              acc
+          end
+        end)
+      end
+    )
   end
 
   defp split_hour_entries(hour_entries, selected_keys) do
@@ -336,6 +1025,19 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end)
   end
 
+  defp group_entries_by_hour(entries) do
+    entries
+    |> Enum.reduce(%{}, fn entry, acc ->
+      case entry_hour_key(entry) do
+        nil -> acc
+        hour_key -> Map.update(acc, hour_key, [entry], &[entry | &1])
+      end
+    end)
+    |> Map.new(fn {hour_key, hour_entries} ->
+      {hour_key, Enum.sort_by(hour_entries, & &1.relative)}
+    end)
+  end
+
   defp flatten_hour_entries(hour_entries) do
     hour_entries
     |> Map.keys()
@@ -346,13 +1048,88 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp put_hour_entries(acc, {hour_key, []}), do: Map.delete(acc, hour_key)
   defp put_hour_entries(acc, {hour_key, entries}), do: Map.put(acc, hour_key, entries)
 
-  defp scan_hour_dir(camera_path, day_name, hour_name) do
+  defp list_hour_dirs(camera_path) do
+    if File.dir?(camera_path) do
+      camera_path
+      |> safe_ls()
+      |> Enum.flat_map(fn day_name ->
+        day_path = Path.join(camera_path, day_name)
+
+        with true <- String.match?(day_name, @day_dir_regex),
+             {:ok, %{type: :directory}} <- File.stat(day_path) do
+          day_path
+          |> safe_ls()
+          |> Enum.flat_map(fn hour_name ->
+            hour_path = Path.join(day_path, hour_name)
+
+            with true <- String.match?(hour_name, @hour_dir_regex),
+                 {:ok, %{type: :directory} = stat} <- File.stat(hour_path) do
+              [
+                %{
+                  day_name: day_name,
+                  hour_name: hour_name,
+                  hour_key: "#{day_name}/#{hour_name}",
+                  path: hour_path,
+                  metadata: hour_metadata_from_stat(stat)
+                }
+              ]
+            else
+              _other -> []
+            end
+          end)
+        else
+          _other -> []
+        end
+      end)
+      |> Enum.sort_by(& &1.hour_key)
+    else
+      []
+    end
+  end
+
+  defp current_hour_metadata(camera_path) do
+    camera_path
+    |> list_hour_dirs()
+    |> Map.new(&{&1.hour_key, &1.metadata})
+  end
+
+  defp hour_metadata_for_key(camera_path, hour_key) do
+    case String.split(hour_key, "/", parts: 2) do
+      [day_name, hour_name] ->
+        hour_path = Path.join([camera_path, day_name, hour_name])
+
+        case File.stat(hour_path) do
+          {:ok, %{type: :directory} = stat} -> {:ok, hour_metadata_from_stat(stat)}
+          _other -> :error
+        end
+
+      _other ->
+        :error
+    end
+  end
+
+  defp hour_metadata_from_stat(stat) do
+    %{mtime: stat.mtime, size: stat.size}
+  end
+
+  defp normalize_hour_metadata(hour_metadata) do
+    Enum.reduce(hour_metadata, %{}, fn
+      {hour_key, %{mtime: mtime, size: size} = metadata}, acc
+      when is_binary(hour_key) and is_tuple(mtime) and is_integer(size) ->
+        Map.put(acc, hour_key, metadata)
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp scan_hour_dir(camera_name, camera_path, day_name, hour_name) do
     hour_key = "#{day_name}/#{hour_name}"
     hour_path = Path.join([camera_path, day_name, hour_name])
 
     entries =
       if File.dir?(hour_path) do
-        scan_hour_entries(hour_path, day_name, hour_name)
+        scan_hour_entries(camera_name, hour_key, hour_path, day_name, hour_name)
       else
         []
       end
@@ -360,22 +1137,27 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     {hour_key, entries}
   end
 
-  defp scan_hour_entries(hour_path, day_name, hour_name) do
-    hour_path
-    |> safe_ls()
-    |> Enum.reduce([], fn filename, acc ->
-      full_path = Path.join(hour_path, filename)
+  defp scan_hour_entries(camera_name, hour_key, hour_path, day_name, hour_name) do
+    Profiling.span(
+      "dvr.segment_index.scan_hour_entries",
+      %{camera: camera_name, hour: hour_key, path: hour_path},
+      fn ->
+        hour_path
+        |> safe_ls()
+        |> Enum.reduce([], fn filename, acc ->
+          case Timestamps.parse_segment_filename(filename) do
+            {:ok, unix} ->
+              full_path = Path.join(hour_path, filename)
+              relative = Path.join([day_name, hour_name, filename])
+              [%{relative: relative, full_path: full_path, unix: unix} | acc]
 
-      case {File.regular?(full_path), Timestamps.parse_segment_filename(filename)} do
-        {true, {:ok, unix}} ->
-          relative = Path.join([day_name, hour_name, filename])
-          [%{relative: relative, full_path: full_path, unix: unix} | acc]
-
-        _other ->
-          acc
+            _other ->
+              acc
+          end
+        end)
+        |> Enum.sort_by(& &1.relative)
       end
-    end)
-    |> Enum.sort_by(& &1.relative)
+    )
   end
 
   defp recent_hour_keys do
@@ -468,6 +1250,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     else
       do_upper_bound(entries_tuple, left, mid, target_unix)
     end
+  end
+
+  defp schedule_next_refresh(%{polling_enabled: true} = state) do
+    schedule_refresh(state.refresh_interval_ms)
+  end
+
+  defp schedule_next_refresh(state) do
+    schedule_refresh(state.full_refresh_interval_ms)
   end
 
   defp schedule_refresh(interval_ms) do

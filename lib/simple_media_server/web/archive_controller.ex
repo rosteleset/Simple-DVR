@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   alias SimpleMediaServer.DVR.PlaylistBuilder
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
 
   def playlist_from_query(conn, camera_name, params) do
@@ -61,33 +62,39 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   end
 
   defp playlist(conn, camera_name, start_unix, end_unix) do
-    case ControllerHelpers.fetch_camera(camera_name) do
-      {:ok, config, _camera} ->
-        selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
-        init_resolver = InitMap.resolver(config.dvr_root, camera_name)
+    Profiling.span(
+      "web.archive_controller.playlist",
+      %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
+      fn ->
+        case ControllerHelpers.fetch_camera(camera_name) do
+          {:ok, config, _camera} ->
+            selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
+            init_resolver = InitMap.resolver(config.dvr_root, camera_name)
 
-        playlist_entries =
-          Enum.map(selected_entries, fn %{relative: relative, unix: unix} ->
-            %{
-              segment_uri: "/dvr/#{camera_name}/#{relative}",
-              init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
-            }
-          end)
+            playlist_entries =
+              Enum.map(selected_entries, fn %{relative: relative, unix: unix} ->
+                %{
+                  segment_uri: "/dvr/#{camera_name}/#{relative}",
+                  init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
+                }
+              end)
 
-        playlist =
-          PlaylistBuilder.build_entries(
-            playlist_entries,
-            :vod,
-            config.segment_duration
-          )
+            playlist =
+              PlaylistBuilder.build_entries(
+                playlist_entries,
+                :vod,
+                config.segment_duration
+              )
 
-        conn
-        |> put_resp_content_type("application/vnd.apple.mpegurl")
-        |> send_resp(200, playlist)
+            conn
+            |> put_resp_content_type("application/vnd.apple.mpegurl")
+            |> send_resp(200, playlist)
 
-      :error ->
-        send_resp(conn, 404, "Camera not found")
-    end
+          :error ->
+            send_resp(conn, 404, "Camera not found")
+        end
+      end
+    )
   end
 
   defp do_export_mp4(conn, camera_name, from, duration) do
