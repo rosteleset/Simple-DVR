@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Config do
             camera_stop_timeout_ms: 3_000,
             preview_duration: 0.2,
             preview_check_interval: 15_000,
+            preview_max_concurrency: 1,
             segment_duration: 4,
             live_window: 6,
             cleanup_interval_minutes: 5,

@@ -21,10 +21,19 @@ defmodule SimpleMediaServer.Previews.Scheduler do
   def handle_info(:tick, state) do
     config = Store.get()
 
-    Enum.each(config.cameras, fn camera ->
-      Task.Supervisor.start_child(SimpleMediaServer.PreviewTaskSupervisor, fn ->
-        Generator.generate(camera.name)
-      end)
+    Task.Supervisor.start_child(SimpleMediaServer.PreviewTaskSupervisor, fn ->
+      Process.flag(:priority, :low)
+
+      config.cameras
+      |> Task.async_stream(
+        fn camera ->
+          Process.flag(:priority, :low)
+          Generator.generate(camera.name)
+        end,
+        max_concurrency: max(config.preview_max_concurrency, 1),
+        timeout: :infinity
+      )
+      |> Stream.run()
     end)
 
     schedule_tick(config.preview_check_interval)

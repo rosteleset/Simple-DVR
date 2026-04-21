@@ -6,8 +6,15 @@ defmodule SimpleMediaServer.Previews.Generator do
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.Profiling
 
   def generate(camera_name) when is_binary(camera_name) do
+    Profiling.span("previews.generator.generate", %{camera: camera_name}, fn ->
+      do_generate(camera_name)
+    end)
+  end
+
+  defp do_generate(camera_name) do
     config = Store.get()
 
     case SegmentIndex.latest_entry(camera_name) do
@@ -84,14 +91,20 @@ defmodule SimpleMediaServer.Previews.Generator do
       ffmpeg ->
         args = preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path)
 
-        case System.cmd(ffmpeg, args, stderr_to_stdout: true) do
-          {_output, 0} ->
-            :ok
+        Profiling.span(
+          "previews.generator.ffmpeg",
+          %{segment_path: segment_path, preview_path: preview_path},
+          fn ->
+            case System.cmd(ffmpeg, args, stderr_to_stdout: true) do
+              {_output, 0} ->
+                :ok
 
-          {output, status} ->
-            Logger.error("preview ffmpeg failed (#{status}): #{String.trim(output)}")
-            :error
-        end
+              {output, status} ->
+                Logger.error("preview ffmpeg failed (#{status}): #{String.trim(output)}")
+                :error
+            end
+          end
+        )
     end
   end
 end
