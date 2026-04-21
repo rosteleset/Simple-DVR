@@ -6,7 +6,7 @@
 
 - `Simple-DVR` пишет архив HLS
 - `SRS` отдает live по WebRTC
-- `nginx` дает удобный endpoint вида `https://<host>:8443/<camera>/whep`
+- `nginx` дает удобный endpoint вида `https://<host>:8443/<camera>/whep/`
 
 Итог: один источник камеры, архив в `Simple-DVR` и live WebRTC через `SRS`.
 
@@ -18,9 +18,9 @@ Camera source
       -> HLS archive (/var/dvr/<camera>/...)
       -> RTMP publish -> SRS (rtmp://127.0.0.1/live/<camera>)
 SRS
-   -> WebRTC play (rtc/v1/play)
+   -> WebRTC WHEP play (rtc/v1/whep)
 nginx
-   -> proxy /<camera>/whep -> SRS rtc/v1/play
+   -> proxy /<camera>/whep/ -> SRS rtc/v1/whep
 ```
 
 ## Что нужно заранее
@@ -255,7 +255,7 @@ server {
         add_header Cache-Control no-cache;
     }
 
-    location ~ ^/(?<cam>[A-Za-z0-9_-]+)/whep$ {
+    location ~ ^/(?<cam>[A-Za-z0-9_-]+)/whep/?$ {
 
         if ($request_method = OPTIONS) {
             add_header Access-Control-Allow-Origin "*" always;
@@ -268,7 +268,7 @@ server {
 
         if ($request_method != POST) { return 405; }
 
-        rewrite ^/(?<cam>[A-Za-z0-9_-]+)/whep$ /rtc/v1/play/?app=live&stream=$cam break;
+        rewrite ^/(?<cam>[A-Za-z0-9_-]+)/whep/?$ /rtc/v1/whep/?app=live&stream=$cam break;
 
         proxy_pass http://127.0.0.1:1985;
         proxy_http_version 1.1;
@@ -303,8 +303,8 @@ sudo systemctl reload nginx
 Проверка маршрута:
 
 ```bash
-curl -k -i -X OPTIONS https://demo.example.net:8443/example-camera/whep
-curl -k -i https://demo.example.net:8443/example-camera/whep
+curl -k -i -X OPTIONS https://demo.example.net:8443/example-camera/whep/
+curl -k -i https://demo.example.net:8443/example-camera/whep/
 ```
 
 Ожидаемо:
@@ -312,7 +312,7 @@ curl -k -i https://demo.example.net:8443/example-camera/whep
 - `OPTIONS` -> `204`
 - `GET` -> `405`, это нормально
 
-Для реального воспроизведения нужен WebRTC-клиент, который делает `POST` с SDP offer на `/example-camera/whep`.
+Для реального воспроизведения нужен WebRTC-клиент, который делает `POST` с SDP offer на `/example-camera/whep/`.
 
 ## 5. Автозапуск и проверка после ребута
 
@@ -345,4 +345,4 @@ sudo find /opt/srs/trunk/objs -maxdepth 1 -type f -name '*.log' -delete
 
 ## 7. Примечание про "WHEP"
 
-Внешний URL `/.../whep` в этой схеме проксируется на SRS `rtc/v1/play` API. Практически это дает удобный WebRTC endpoint для веб-клиентов и кастомных интеграций, но это не строгий RFC WHEP-сервер в чистом виде.
+Внешний URL `/.../whep/` в этой схеме проксируется на SRS `rtc/v1/whep` API. Завершающий slash важен для SRS test player: его JavaScript валидирует URL по наличию подстроки `/whep/`.

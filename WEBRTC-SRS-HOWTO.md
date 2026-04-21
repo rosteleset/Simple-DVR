@@ -6,7 +6,7 @@ Run a working single-server setup with:
 
 - `Simple-DVR` writing HLS archive
 - `SRS` serving live over WebRTC
-- `nginx` exposing a convenient endpoint such as `https://<host>:8443/<camera>/whep`
+- `nginx` exposing a convenient endpoint such as `https://<host>:8443/<camera>/whep/`
 
 Result: one camera source, HLS archive in `Simple-DVR`, live WebRTC via `SRS`.
 
@@ -18,9 +18,9 @@ Camera source
       -> HLS archive (/var/dvr/<camera>/...)
       -> RTMP publish -> SRS (rtmp://127.0.0.1/live/<camera>)
 SRS
-   -> WebRTC play (rtc/v1/play)
+   -> WebRTC WHEP play (rtc/v1/whep)
 nginx
-   -> proxy /<camera>/whep -> SRS rtc/v1/play
+   -> proxy /<camera>/whep/ -> SRS rtc/v1/whep
 ```
 
 ## Prerequisites
@@ -255,7 +255,7 @@ server {
         add_header Cache-Control no-cache;
     }
 
-    location ~ ^/(?<cam>[A-Za-z0-9_-]+)/whep$ {
+    location ~ ^/(?<cam>[A-Za-z0-9_-]+)/whep/?$ {
 
         if ($request_method = OPTIONS) {
             add_header Access-Control-Allow-Origin "*" always;
@@ -268,7 +268,7 @@ server {
 
         if ($request_method != POST) { return 405; }
 
-        rewrite ^/(?<cam>[A-Za-z0-9_-]+)/whep$ /rtc/v1/play/?app=live&stream=$cam break;
+        rewrite ^/(?<cam>[A-Za-z0-9_-]+)/whep/?$ /rtc/v1/whep/?app=live&stream=$cam break;
 
         proxy_pass http://127.0.0.1:1985;
         proxy_http_version 1.1;
@@ -303,8 +303,8 @@ sudo systemctl reload nginx
 Route checks:
 
 ```bash
-curl -k -i -X OPTIONS https://demo.example.net:8443/example-camera/whep
-curl -k -i https://demo.example.net:8443/example-camera/whep
+curl -k -i -X OPTIONS https://demo.example.net:8443/example-camera/whep/
+curl -k -i https://demo.example.net:8443/example-camera/whep/
 ```
 
 Expected:
@@ -312,7 +312,7 @@ Expected:
 - `OPTIONS` -> `204`
 - `GET` -> `405`, which is normal
 
-Actual playback requires a WebRTC client that sends a `POST` SDP offer to `/example-camera/whep`.
+Actual playback requires a WebRTC client that sends a `POST` SDP offer to `/example-camera/whep/`.
 
 ## 5. Autostart and reboot checks
 
@@ -345,4 +345,4 @@ Do not remove:
 
 ## 7. Note about "WHEP"
 
-In this setup the external `/.../whep` URL proxies into the SRS `rtc/v1/play` API. In practice that gives a convenient WebRTC endpoint for web clients and custom integrations, but it is not a strict RFC WHEP server in the pure sense.
+In this setup the external `/.../whep/` URL proxies into the SRS `rtc/v1/whep` API. The trailing slash matters for the SRS test player: its JavaScript validates the URL by checking for the `/whep/` substring.
