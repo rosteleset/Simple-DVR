@@ -15,7 +15,8 @@ defmodule SimpleMediaServer.Camera.Supervisor do
     children = [
       {SimpleMediaServer.DVR.SegmentIndex, camera},
       {SimpleMediaServer.DVR.SegmentWatcher, camera},
-      {SimpleMediaServer.Camera.FFmpegRunner, camera}
+      {SimpleMediaServer.Camera.FFmpegRunner, camera},
+      {SimpleMediaServer.SRS.StreamMonitor, camera}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

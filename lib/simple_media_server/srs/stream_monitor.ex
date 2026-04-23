@@ -1,0 +1,133 @@
+defmodule SimpleMediaServer.SRS.StreamMonitor do
+  @moduledoc false
+
+  use GenServer
+
+  require Logger
+
+  alias SimpleMediaServer.Camera.FFmpegRunner
+  alias SimpleMediaServer.Config
+  alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.Names
+  alias SimpleMediaServer.SRS.Client
+
+  def start_link(%Camera{} = camera) do
+    config = Store.get()
+
+    if enabled?(config, camera) do
+      GenServer.start_link(__MODULE__, {camera, config},
+        name: Names.srs_stream_monitor(camera.name)
+      )
+    else
+      :ignore
+    end
+  end
+
+  @impl true
+  def init({%Camera{} = camera, %Config{} = config}) do
+    stream_name = Client.stream_name_from_rtmp_url(camera.rtmp_push_url) || camera.name
+
+    Logger.info(
+      "SRS stream monitor started for #{camera.name} as #{stream_name} via #{config.srs_api_url}"
+    )
+
+    timer = schedule_check(config.srs_stream_monitor_initial_delay_ms)
+
+    {:ok,
+     %{
+       camera: camera,
+       config: config,
+       stream_name: stream_name,
+       consecutive_missing: 0,
+       timer: timer
+     }}
+  end
+
+  @impl true
+  def handle_info(:check, state) do
+    config = Store.get()
+    state = %{state | config: config, timer: nil}
+
+    if enabled?(config, state.camera) do
+      check_stream(state)
+    else
+      Logger.info("SRS stream monitor stopped for #{state.camera.name}: disabled by config")
+      {:stop, :normal, state}
+    end
+  end
+
+  defp check_stream(state) do
+    case Client.stream_present?(
+           state.config.srs_api_url,
+           state.stream_name,
+           state.config.srs_stream_monitor_request_timeout_ms
+         ) do
+      {:ok, true} ->
+        if state.consecutive_missing > 0 do
+          Logger.info("SRS stream #{state.stream_name} recovered for #{state.camera.name}")
+        end
+
+        {:noreply, state |> Map.put(:consecutive_missing, 0) |> schedule_next()}
+
+      {:ok, false} ->
+        handle_missing_stream(state)
+
+      {:error, reason} ->
+        Logger.warning(
+          "SRS stream monitor check failed for #{state.camera.name}: #{inspect(reason)}"
+        )
+
+        {:noreply, schedule_next(state)}
+    end
+  end
+
+  defp handle_missing_stream(state) do
+    missing = state.consecutive_missing + 1
+    threshold = max(state.config.srs_stream_monitor_missing_threshold, 1)
+    state = %{state | consecutive_missing: missing}
+
+    if missing >= threshold do
+      reason =
+        "SRS stream #{state.stream_name} missing for #{missing} checks, restarting ffmpeg"
+
+      case FFmpegRunner.restart(state.camera.name, reason) do
+        :ok ->
+          Logger.warning("#{state.camera.name}: #{reason}")
+
+        {:error, restart_reason} ->
+          Logger.warning(
+            "#{state.camera.name}: failed to request ffmpeg restart: #{inspect(restart_reason)}"
+          )
+      end
+
+      {:noreply, state |> Map.put(:consecutive_missing, 0) |> schedule_restart_grace()}
+    else
+      Logger.warning(
+        "SRS stream #{state.stream_name} missing for #{state.camera.name} " <>
+          "(#{missing}/#{threshold})"
+      )
+
+      {:noreply, schedule_next(state)}
+    end
+  end
+
+  defp enabled?(%Config{srs_stream_monitor_enabled: true}, %Camera{rtmp_push_url: url})
+       when is_binary(url) do
+    String.trim(url) != ""
+  end
+
+  defp enabled?(_config, _camera), do: false
+
+  defp schedule_next(state) do
+    %{state | timer: schedule_check(state.config.srs_stream_monitor_interval_ms)}
+  end
+
+  defp schedule_restart_grace(state) do
+    %{state | timer: schedule_check(state.config.srs_stream_monitor_restart_grace_ms)}
+  end
+
+  defp schedule_check(delay_ms) do
+    Process.send_after(self(), :check, max(delay_ms, 1_000))
+  end
+end

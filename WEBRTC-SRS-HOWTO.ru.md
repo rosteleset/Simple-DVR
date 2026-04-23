@@ -150,6 +150,7 @@ curl -sS http://127.0.0.1:1985/api/v1/versions
 - legacy fallback на `rtsp`
 - `rtmpPushUrl`
 - `tee` вывод в `HLS + RTMP`
+- опциональный watchdog stream'ов SRS через `srsStreamMonitorEnabled`
 - явный `-map 0:v:0`
 
 ### Важные ffmpeg моменты
@@ -175,6 +176,13 @@ Tag [27][0][0][0] incompatible with output codec id '27' ([7][0][0][0])
   "segmentDuration": 4,
   "liveWindow": 6,
   "cleanupIntervalMinutes": 5,
+  "srsApiUrl": "http://127.0.0.1:1985",
+  "srsStreamMonitorEnabled": true,
+  "srsStreamMonitorInitialDelayMs": 30000,
+  "srsStreamMonitorIntervalMs": 15000,
+  "srsStreamMonitorMissingThreshold": 3,
+  "srsStreamMonitorRequestTimeoutMs": 2000,
+  "srsStreamMonitorRestartGraceMs": 30000,
   "cameras": [
     {
       "name": "example-camera",
@@ -192,6 +200,7 @@ Tag [27][0][0][0] incompatible with output codec id '27' ([7][0][0][0])
 
 - не дублируйте `-map 0:v:0` в `ffmpegArgs`, если он уже добавляется кодом
 - в этом сценарии `ffmpegArgs` выше не опциональны, а часть рабочего конфига
+- для SRS-инсталляций держите `srsStreamMonitorEnabled` включённым: если RTMP slave внутри ffmpeg `tee` отвалится после рестарта SRS, watchdog увидит пропавший stream в SRS API и перезапустит ffmpeg
 - запускать `simple-dvr` лучше от `www-data:www-data`, чтобы не получить `root:root` в `/var/dvr`
 
 Перезапуск и проверка:

@@ -12,6 +12,13 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "dvrRoot" => "/var/custom",
         "segmentDuration" => 6,
         "liveWindow" => 10,
+        "srsApiUrl" => "http://127.0.0.1:1985",
+        "srsStreamMonitorEnabled" => true,
+        "srsStreamMonitorInitialDelayMs" => 1_000,
+        "srsStreamMonitorIntervalMs" => 2_000,
+        "srsStreamMonitorMissingThreshold" => 2,
+        "srsStreamMonitorRequestTimeoutMs" => 500,
+        "srsStreamMonitorRestartGraceMs" => 3_000,
         "cameras" => [
           %{
             "name" => "cam1",
@@ -35,6 +42,13 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.dvr_root == "/var/custom"
     assert config.segment_duration == 6
     assert config.live_window == 10
+    assert config.srs_api_url == "http://127.0.0.1:1985"
+    assert config.srs_stream_monitor_enabled == true
+    assert config.srs_stream_monitor_initial_delay_ms == 1_000
+    assert config.srs_stream_monitor_interval_ms == 2_000
+    assert config.srs_stream_monitor_missing_threshold == 2
+    assert config.srs_stream_monitor_request_timeout_ms == 500
+    assert config.srs_stream_monitor_restart_grace_ms == 3_000
     assert Enum.at(config.cameras, 0).source == "rtsp://legacy-source"
     assert Enum.at(config.cameras, 0).disable_audio == true
     assert Enum.at(config.cameras, 1).audio_args == ["-an"]

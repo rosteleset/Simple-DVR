@@ -35,6 +35,17 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
+         srs_api_url: string_value(raw, "srsApiUrl", "http://127.0.0.1:1985"),
+         srs_stream_monitor_enabled: boolean_value(raw, "srsStreamMonitorEnabled", false),
+         srs_stream_monitor_initial_delay_ms:
+           integer_value(raw, "srsStreamMonitorInitialDelayMs", 30_000),
+         srs_stream_monitor_interval_ms: integer_value(raw, "srsStreamMonitorIntervalMs", 15_000),
+         srs_stream_monitor_missing_threshold:
+           integer_value(raw, "srsStreamMonitorMissingThreshold", 3),
+         srs_stream_monitor_request_timeout_ms:
+           integer_value(raw, "srsStreamMonitorRequestTimeoutMs", 2_000),
+         srs_stream_monitor_restart_grace_ms:
+           integer_value(raw, "srsStreamMonitorRestartGraceMs", 30_000),
          cameras: cameras
        }}
     end
@@ -130,6 +141,13 @@ defmodule SimpleMediaServer.Config.Loader do
     case Map.get(raw, key) do
       value when is_integer(value) -> value
       value when is_float(value) -> trunc(value)
+      _other -> default
+    end
+  end
+
+  defp boolean_value(raw, key, default) do
+    case Map.get(raw, key) do
+      value when is_boolean(value) -> value
       _other -> default
     end
   end

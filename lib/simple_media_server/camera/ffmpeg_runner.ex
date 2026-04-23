@@ -17,6 +17,13 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     GenServer.start_link(__MODULE__, camera, name: Names.ffmpeg_runner(camera.name))
   end
 
+  def restart(camera_name, reason) when is_binary(camera_name) do
+    case Registry.lookup(SimpleMediaServer.Registry, {:ffmpeg_runner, camera_name}) do
+      [{pid, _value}] -> GenServer.cast(pid, {:restart, reason})
+      [] -> {:error, :not_found}
+    end
+  end
+
   @impl true
   def init(%Camera{} = camera) do
     Process.flag(:trap_exit, true)
@@ -106,6 +113,24 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @impl true
   def handle_info({:EXIT, _port, _reason}, state) do
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_cast({:restart, reason}, state) do
+    Logger.warning("#{state.camera.name} ffmpeg restart requested: #{reason}")
+
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+    stop_ffmpeg(state)
+    send(self(), :start_ffmpeg)
+
+    {:noreply,
+     %{
+       state
+       | port: nil,
+         os_pid: nil,
+         restart_timer: nil
+     }}
   end
 
   @impl true

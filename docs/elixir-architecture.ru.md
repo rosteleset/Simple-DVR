@@ -203,6 +203,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - `camera_supervisor/1`: возвращает `Registry` via-tuple для supervisor процесса камеры.
 - `ffmpeg_runner/1`: возвращает `Registry` via-tuple для `FFmpegRunner` конкретной камеры.
+- `srs_stream_monitor/1`: возвращает `Registry` via-tuple для SRS stream monitor конкретной камеры.
 - `segment_index/1`: возвращает `Registry` via-tuple для `SegmentIndex` конкретной камеры.
 
 ### `SimpleMediaServer.Config`
@@ -211,7 +212,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Важные структуры:
 
-- `SimpleMediaServer.Config`: глобальные runtime-настройки, такие как DVR root, segment duration, live window, интервалы планировщиков и список камер.
+- `SimpleMediaServer.Config`: глобальные runtime-настройки, такие как DVR root, segment duration, live window, интервалы планировщиков, опциональные настройки SRS watchdog и список камер.
 - `SimpleMediaServer.Config.Camera`: настройки конкретной камеры, такие как source URL, retention policy, поведение аудио, дополнительные ffmpeg args и опциональный RTMP push target.
 
 Функции:
@@ -236,6 +237,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `string_value/3` (private): возвращает строку из конфига или переданный default.
 - `string_list_value/2` (private): нормализует массив строковых аргументов, обрезая пробелы и выбрасывая пустые элементы.
 - `integer_value/3` (private): читает integer-like setting и при необходимости truncates float.
+- `boolean_value/3` (private): читает boolean feature flags, например `srsStreamMonitorEnabled`.
 - `float_value/3` (private): читает numeric settings, которые семантически должны быть float.
 - `number_value/3` (private): читает integer или float без принудительного приведения к одному формату.
 - `optional_number/2` (private): читает optional numeric settings вроде `retentionDays`.
@@ -270,7 +272,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 Функции:
 
 - `start_link/1`: запускает per-camera supervisor под registry-based именем.
-- `init/1`: объявляет children для этой камеры: `SegmentIndex`, `SegmentWatcher` и `FFmpegRunner`, именно в таком порядке, чтобы индекс и watcher были готовы до старта записи.
+- `init/1`: объявляет children для этой камеры: `SegmentIndex`, `SegmentWatcher`, `FFmpegRunner` и опциональный `SRS.StreamMonitor`, именно в таком порядке, чтобы индекс и watcher были готовы до старта записи, а watchdog стартовал после ingest.
 
 ### `SimpleMediaServer.Camera.FFmpegArgs`
 
@@ -309,12 +311,14 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 Функции:
 
 - `start_link/1`: запускает runner под его registry-именем.
+- `restart/2`: ищет runner по имени камеры и просит его перезапустить ffmpeg process.
 - `init/1`: включает `trap_exit`, планирует `:start_ffmpeg` и инициализирует state.
 - `handle_info/2` для `:start_ffmpeg`: обновляет конфиг, проверяет наличие `ffmpeg`, открывает новую init-эпоху через `InitMap.start_epoch/3`, строит args, открывает port и сохраняет port/pid metadata. При ошибке планирует restart.
 - `handle_info/2` для `{port, {:data, _data}}`: отбрасывает stdout/stderr от `ffmpeg`, сохраняя port живым.
 - `handle_info/2` для `{port, {:exit_status, status}}`: логирует выход, очищает состояние port и планирует restart.
 - `handle_info/2` для `{:EXIT, port, reason}`: обрабатывает linked port exit notification, очищает состояние port и тоже планирует restart.
 - `handle_info/2` для stale port exit messages: игнорирует поздние exit-сообщения от уже заменённого port.
+- `handle_cast/2` для `{:restart, reason}`: останавливает текущий ffmpeg process и сразу запускает новый, используется SRS watchdog.
 - `terminate/2`: останавливает `ffmpeg`, когда GenServer завершается.
 - `schedule_restart/1` (private): отменяет существующий restart timer, если он был, и планирует новый `:start_ffmpeg`.
 - `restart_after_exit/2` (private): общий путь обработки завершения ffmpeg для `exit_status` и linked `EXIT`.
@@ -324,6 +328,30 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `wait_for_exit/2` (private, polling clause): спит и опрашивает состояние, пока port не исчезнет или пока не истечёт timeout.
 - `close_port/1` (private): безопасно закрывает port, если он всё ещё существует.
 - `port_alive?/1` (private): проверяет, валиден ли ещё `Port`, с защитой от `:badarg`.
+
+### `SimpleMediaServer.SRS.Client`
+
+Назначение: минимальный HTTP API клиент SRS для stream watchdog.
+
+Функции:
+
+- `stream_present?/3`: читает `/api/v1/streams/` из `srsApiUrl`, декодирует JSON, проверяет код ответа SRS и ищет нужный stream name.
+- `stream_present_in_response?/2`: чистый helper, который проверяет уже декодированный SRS streams response.
+- `stream_name_from_rtmp_url/1`: извлекает имя stream из стандартного `rtmp://host/app/stream` URL.
+
+### `SimpleMediaServer.SRS.StreamMonitor`
+
+Назначение: опциональный per-camera watchdog для SRS/WebRTC инсталляций, где `ffmpeg` пишет HLS и RTMP через один `tee` output.
+
+Поведение:
+
+- запускается только когда `srsStreamMonitorEnabled` равен true и у камеры есть `rtmpPushUrl`
+- ждёт `srsStreamMonitorInitialDelayMs` перед первой проверкой, затем опрашивает SRS каждые `srsStreamMonitorIntervalMs`
+- ошибки SRS API считает инфраструктурной проблемой и не перезапускает ffmpeg на этих проверках
+- после `srsStreamMonitorMissingThreshold` последовательных проверок без stream вызывает `FFmpegRunner.restart/2`
+- после запроса restart ждёт `srsStreamMonitorRestartGraceMs` перед следующей проверкой
+
+Это закрывает конкретный сценарий: SRS перезапустился, RTMP slave внутри ffmpeg `tee` умер, HLS-запись продолжается, но в SRS больше нет publisher.
 
 ### `SimpleMediaServer.DVR.RangeBuilder`
 

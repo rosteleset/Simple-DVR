@@ -203,6 +203,7 @@ Functions:
 
 - `camera_supervisor/1`: returns a `Registry` via-tuple for one camera supervisor.
 - `ffmpeg_runner/1`: returns a `Registry` via-tuple for one camera's `FFmpegRunner`.
+- `srs_stream_monitor/1`: returns a `Registry` via-tuple for one camera's SRS stream monitor.
 - `segment_index/1`: returns a `Registry` via-tuple for one camera's `SegmentIndex`.
 
 ### `SimpleMediaServer.Config`
@@ -211,7 +212,7 @@ Purpose: defines the runtime config struct and helper accessors.
 
 Important structs:
 
-- `SimpleMediaServer.Config`: global runtime settings such as DVR root, segment duration, live window, scheduler intervals, and camera list.
+- `SimpleMediaServer.Config`: global runtime settings such as DVR root, segment duration, live window, scheduler intervals, optional SRS watchdog settings, and camera list.
 - `SimpleMediaServer.Config.Camera`: per-camera settings such as source URL, retention policy, audio behavior, extra ffmpeg args, and optional RTMP push target.
 
 Functions:
@@ -236,6 +237,7 @@ Functions:
 - `string_value/3` (private): returns a string from config or the provided default.
 - `string_list_value/2` (private): normalizes an array of string arguments by trimming and removing empty entries.
 - `integer_value/3` (private): reads an integer-like setting and truncates floats when necessary.
+- `boolean_value/3` (private): reads boolean feature flags such as `srsStreamMonitorEnabled`.
 - `float_value/3` (private): reads numeric settings that are semantically floats.
 - `number_value/3` (private): reads an integer or float without forcing one representation.
 - `optional_number/2` (private): reads optional numeric settings such as `retentionDays`.
@@ -270,7 +272,7 @@ Purpose: per-camera supervisor that owns ingest and indexing.
 Functions:
 
 - `start_link/1`: starts the per-camera supervisor under a registry-based name.
-- `init/1`: declares children for that camera: `SegmentIndex`, `SegmentWatcher`, and `FFmpegRunner`, in that order so the index and watcher are ready before recording starts.
+- `init/1`: declares children for that camera: `SegmentIndex`, `SegmentWatcher`, `FFmpegRunner`, and optional `SRS.StreamMonitor`, in that order so the index and watcher are ready before recording starts and the watchdog starts after ingest.
 
 ### `SimpleMediaServer.Camera.FFmpegArgs`
 
@@ -309,12 +311,14 @@ State fields:
 Functions:
 
 - `start_link/1`: starts the runner under its registry name.
+- `restart/2`: finds a runner by camera name and asks it to restart its ffmpeg process.
 - `init/1`: enables `trap_exit`, schedules `:start_ffmpeg`, and initializes state.
 - `handle_info/2` for `:start_ffmpeg`: refreshes config, verifies `ffmpeg` is installed, starts a new init epoch through `InitMap.start_epoch/3`, builds args, opens the port, and stores port/pid metadata. On failure it schedules a restart.
 - `handle_info/2` for `{port, {:data, _data}}`: discards ffmpeg stdout/stderr data while keeping the port alive.
 - `handle_info/2` for `{port, {:exit_status, status}}`: logs exit, clears port state, and schedules restart.
 - `handle_info/2` for `{:EXIT, port, reason}`: handles linked port exit notification, clears port state, and also schedules restart.
 - `handle_info/2` for stale port exit messages: ignores late exit notifications from an already replaced port.
+- `handle_cast/2` for `{:restart, reason}`: stops the current ffmpeg process and immediately starts a fresh one, used by the SRS watchdog.
 - `terminate/2`: stops ffmpeg when the GenServer is shutting down.
 - `schedule_restart/1` (private): cancels any existing restart timer and schedules another `:start_ffmpeg`.
 - `restart_after_exit/2` (private): shared ffmpeg-exit handling path for both `exit_status` and linked `EXIT`.
@@ -324,6 +328,30 @@ Functions:
 - `wait_for_exit/2` (private, polling clause): sleeps and polls until the port disappears or timeout expires.
 - `close_port/1` (private): safely closes the port if it still exists.
 - `port_alive?/1` (private): checks whether the `Port` is still valid, guarding against `:badarg`.
+
+### `SimpleMediaServer.SRS.Client`
+
+Purpose: tiny SRS HTTP API client used by the stream watchdog.
+
+Functions:
+
+- `stream_present?/3`: fetches `/api/v1/streams/` from `srsApiUrl`, decodes the JSON response, validates the SRS response code, and checks whether the target stream name exists.
+- `stream_present_in_response?/2`: pure helper that checks a decoded SRS streams response.
+- `stream_name_from_rtmp_url/1`: derives the stream name from a standard `rtmp://host/app/stream` URL.
+
+### `SimpleMediaServer.SRS.StreamMonitor`
+
+Purpose: optional per-camera watchdog for SRS/WebRTC deployments where `ffmpeg` writes HLS and RTMP through one `tee` output.
+
+Behavior:
+
+- starts only when `srsStreamMonitorEnabled` is true and the camera has `rtmpPushUrl`
+- waits `srsStreamMonitorInitialDelayMs` before the first check, then polls SRS every `srsStreamMonitorIntervalMs`
+- treats SRS API failures as infrastructure problems and does not restart ffmpeg on those checks
+- after `srsStreamMonitorMissingThreshold` consecutive checks without the stream, calls `FFmpegRunner.restart/2`
+- after requesting a restart, waits `srsStreamMonitorRestartGraceMs` before checking again
+
+This specifically covers the failure mode where SRS restarts, the RTMP slave inside ffmpeg `tee` dies, HLS recording continues, but SRS no longer has a publisher.
 
 ### `SimpleMediaServer.DVR.RangeBuilder`
 

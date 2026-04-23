@@ -12,6 +12,13 @@ defmodule SimpleMediaServer.Config do
             segment_duration: 4,
             live_window: 6,
             cleanup_interval_minutes: 5,
+            srs_api_url: "http://127.0.0.1:1985",
+            srs_stream_monitor_enabled: false,
+            srs_stream_monitor_initial_delay_ms: 30_000,
+            srs_stream_monitor_interval_ms: 15_000,
+            srs_stream_monitor_missing_threshold: 3,
+            srs_stream_monitor_request_timeout_ms: 2_000,
+            srs_stream_monitor_restart_grace_ms: 30_000,
             cameras: []
 
   defmodule Camera do

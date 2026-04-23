@@ -150,6 +150,7 @@ The current code in this repository already supports:
 - legacy fallback to `rtsp`
 - `rtmpPushUrl`
 - `tee` output for `HLS + RTMP`
+- optional SRS stream watchdog through `srsStreamMonitorEnabled`
 - explicit `-map 0:v:0`
 
 ### Important ffmpeg details
@@ -175,6 +176,13 @@ Tag [27][0][0][0] incompatible with output codec id '27' ([7][0][0][0])
   "segmentDuration": 4,
   "liveWindow": 6,
   "cleanupIntervalMinutes": 5,
+  "srsApiUrl": "http://127.0.0.1:1985",
+  "srsStreamMonitorEnabled": true,
+  "srsStreamMonitorInitialDelayMs": 30000,
+  "srsStreamMonitorIntervalMs": 15000,
+  "srsStreamMonitorMissingThreshold": 3,
+  "srsStreamMonitorRequestTimeoutMs": 2000,
+  "srsStreamMonitorRestartGraceMs": 30000,
   "cameras": [
     {
       "name": "example-camera",
@@ -192,6 +200,7 @@ Important:
 
 - do not duplicate `-map 0:v:0` inside `ffmpegArgs` if the code already adds it
 - in this SRS/WebRTC setup the `ffmpegArgs` above are part of the working config, not optional tuning
+- keep `srsStreamMonitorEnabled` enabled for SRS deployments: if the RTMP slave in ffmpeg `tee` drops after an SRS restart, the watchdog detects the missing stream in SRS API and restarts ffmpeg
 - prefer running `simple-dvr` as `www-data:www-data` to avoid `root:root` files inside `/var/dvr`
 
 Restart and verify:

@@ -3,6 +3,13 @@
   "segmentDuration": 4,
   "liveWindow": 6,
   "cleanupIntervalMinutes": 5,
+  "srsApiUrl": "http://127.0.0.1:1985",
+  "srsStreamMonitorEnabled": false,
+  "srsStreamMonitorInitialDelayMs": 30000,
+  "srsStreamMonitorIntervalMs": 15000,
+  "srsStreamMonitorMissingThreshold": 3,
+  "srsStreamMonitorRequestTimeoutMs": 2000,
+  "srsStreamMonitorRestartGraceMs": 30000,
   "cameras": [
     {
       "name": "cam1",
