@@ -96,7 +96,7 @@ defmodule SimpleMediaServer.Camera.FFprobe do
     task =
       Task.async(fn ->
         try do
-          {:ok, System.cmd(ffprobe, args, stderr_to_stdout: true)}
+          {:ok, run_with_stderr_capture(ffprobe, args)}
         rescue
           error -> {:error, Exception.message(error)}
         catch
@@ -113,7 +113,7 @@ defmodule SimpleMediaServer.Camera.FFprobe do
   defp result_from_command({:ok, {output, 0}}, %Camera{} = camera, args, timeout_ms) do
     case Jason.decode(output) do
       {:ok, decoded} when is_map(decoded) ->
-        ok_result(camera, args, decoded, timeout_ms)
+        ok_result(camera, args, decoded, "", timeout_ms)
 
       {:error, reason} ->
         error_result(camera, args, %{
@@ -125,10 +125,36 @@ defmodule SimpleMediaServer.Camera.FFprobe do
     end
   end
 
+  defp result_from_command({:ok, {output, stderr, 0}}, %Camera{} = camera, args, timeout_ms) do
+    case Jason.decode(output) do
+      {:ok, decoded} when is_map(decoded) ->
+        ok_result(camera, args, decoded, stderr, timeout_ms)
+
+      {:error, reason} ->
+        error_result(camera, args, %{
+          error: "failed to decode ffprobe JSON: #{Exception.message(reason)}",
+          output: truncate_output(output),
+          stderr: truncate_output(stderr),
+          exitStatus: 0,
+          timeoutMs: timeout_ms
+        })
+    end
+  end
+
   defp result_from_command({:ok, {output, status}}, %Camera{} = camera, args, timeout_ms) do
     error_result(camera, args, %{
       error: "ffprobe exited with status #{status}",
       output: truncate_output(output),
+      exitStatus: status,
+      timeoutMs: timeout_ms
+    })
+  end
+
+  defp result_from_command({:ok, {output, stderr, status}}, %Camera{} = camera, args, timeout_ms) do
+    error_result(camera, args, %{
+      error: "ffprobe exited with status #{status}",
+      output: truncate_output(output),
+      stderr: truncate_output(stderr),
       exitStatus: status,
       timeoutMs: timeout_ms
     })
@@ -152,8 +178,8 @@ defmodule SimpleMediaServer.Camera.FFprobe do
     })
   end
 
-  defp ok_result(%Camera{} = camera, args, decoded, timeout_ms) do
-    %{
+  defp ok_result(%Camera{} = camera, args, decoded, stderr, timeout_ms) do
+    result = %{
       status: "ok",
       timestamp: timestamp(),
       source: camera.source,
@@ -165,6 +191,12 @@ defmodule SimpleMediaServer.Camera.FFprobe do
       chapters: Map.get(decoded, "chapters", []),
       format: Map.get(decoded, "format", %{})
     }
+
+    if stderr == "" do
+      result
+    else
+      Map.put(result, :stderr, truncate_output(stderr))
+    end
   end
 
   defp error_result(%Camera{} = camera, args, fields) do
@@ -216,6 +248,39 @@ defmodule SimpleMediaServer.Camera.FFprobe do
 
       :error ->
         false
+    end
+  end
+
+  defp run_with_stderr_capture(ffprobe, args) do
+    stderr_path =
+      Path.join(
+        System.tmp_dir!(),
+        "simple_media_server_ffprobe_#{System.unique_integer([:positive])}.stderr"
+      )
+
+    try do
+      {output, status} =
+        System.cmd(
+          "sh",
+          [
+            "-c",
+            "err=$1; shift; \"$@\" 2>\"$err\"",
+            "simple-media-server-ffprobe",
+            stderr_path,
+            ffprobe | args
+          ],
+          stderr_to_stdout: false
+        )
+
+      stderr =
+        case File.read(stderr_path) do
+          {:ok, data} -> data
+          {:error, _reason} -> ""
+        end
+
+      {output, stderr, status}
+    after
+      File.rm(stderr_path)
     end
   end
 

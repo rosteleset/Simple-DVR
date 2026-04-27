@@ -95,9 +95,11 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   def handle_call({:complete, camera_name, source, ffmpeg_input_args, info}, _from, state) do
     entry = Map.get(state, camera_name, %{})
 
-    if same_probe?(entry, source, ffmpeg_input_args) do
+    if entry == %{} or same_probe?(entry, source, ffmpeg_input_args) do
       next_entry =
         entry
+        |> Map.put(:source, source)
+        |> Map.put(:ffmpeg_input_args, ffmpeg_input_args)
         |> Map.put(:info, info)
         |> Map.put(:running, false)
         |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
