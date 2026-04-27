@@ -177,6 +177,11 @@
     }
   }
 
+  function initialPage() {
+    const page = (window.location.hash || "").replace(/^#/, "");
+    return Object.prototype.hasOwnProperty.call(els.pages, page) ? page : "main";
+  }
+
   function apiHeaders(extra = {}) {
     const headers = { accept: "application/json", ...extra };
     const currentToken = token();
@@ -2347,6 +2352,10 @@
   function switchPage(name) {
     if (!els.pages[name]) return;
     state.activePage = name;
+    if (window.history && window.history.replaceState) {
+      const hash = name === "main" ? "" : `#${name}`;
+      window.history.replaceState({}, document.title, `${window.location.pathname}${window.location.search}${hash}`);
+    }
     els.topNavItems.forEach((item) => item.classList.toggle("is-active", item.dataset.page === name));
     Object.entries(els.pages).forEach(([pageName, page]) => {
       page.classList.toggle("is-active", pageName === name);
@@ -2397,6 +2406,7 @@
   setButtons(null);
   setPlayerActive(false);
   setTimelineControlButtons(false);
+  switchPage(initialPage());
   guarded(async () => {
     await loadServerConfig();
     await loadStreams(false);

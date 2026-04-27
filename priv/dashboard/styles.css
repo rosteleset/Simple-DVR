@@ -94,10 +94,31 @@ label {
   color: var(--muted);
 }
 
-.topnav a {
-  color: var(--accent);
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.topnav-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
   font-weight: 650;
+  padding: 6px 11px;
   text-decoration: none;
+}
+
+.topnav-item:hover,
+.topnav-item.is-active {
+  border-color: var(--accent);
+  background: #e5f3f5;
 }
 
 .input-row,
@@ -315,6 +336,14 @@ tr:last-child td {
 }
 
 @media (max-width: 760px) {
+  .topnav {
+    align-items: stretch;
+  }
+
+  .topnav-item {
+    flex: 1 1 120px;
+  }
+
   .status-strip {
     align-items: stretch;
     flex-direction: column;

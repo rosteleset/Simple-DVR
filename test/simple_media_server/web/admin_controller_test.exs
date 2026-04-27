@@ -127,6 +127,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "srsViewerClients"
     assert js_conn.resp_body =~ "activePage"
     assert js_conn.resp_body =~ "switchPage"
+    assert js_conn.resp_body =~ "initialPage"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -171,6 +172,11 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "/dashboard/app.js"
     assert conn.resp_body =~ "/dashboard/styles.css"
     assert conn.resp_body =~ "/admin"
+    assert conn.resp_body =~ "Main"
+    assert conn.resp_body =~ "Dashboard"
+    assert conn.resp_body =~ "/admin#logs"
+    assert conn.resp_body =~ "/admin#clients"
+    assert conn.resp_body =~ "/admin#settings"
   end
 
   test "serves server dashboard assets" do
@@ -187,5 +193,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".metric-grid"
     assert css_conn.resp_body =~ ".bar-row"
+    assert css_conn.resp_body =~ ".topnav-item"
+    assert css_conn.resp_body =~ ".topnav-item.is-active"
   end
 end

@@ -12,8 +12,12 @@
         <h1>Server Dashboard</h1>
         <p>Состояние сервера Simple DVR</p>
       </div>
-      <nav class="topnav">
-        <a href="/admin">Администрирование</a>
+      <nav class="topnav" aria-label="Разделы админки">
+        <a class="topnav-item" href="/admin">Main</a>
+        <a class="topnav-item is-active" href="/dashboard">Dashboard</a>
+        <a class="topnav-item" href="/admin#logs">Logs</a>
+        <a class="topnav-item" href="/admin#clients">Clients</a>
+        <a class="topnav-item" href="/admin#settings">Settings</a>
       </nav>
       <form class="token-form" id="token-form">
         <label for="token-input">Management token</label>
