@@ -377,7 +377,7 @@ Functions:
 - `restart/2`: finds a runner by camera name and asks it to restart its ffmpeg process.
 - `init/1`: enables `trap_exit`, schedules `:start_ffmpeg` only for enabled cameras, and initializes state.
 - `handle_call/3` for `:status`: returns the runner status map used by `Camera.Manager`.
-- `handle_info/2` for `:start_ffmpeg`: refreshes config, no-ops when recording is disabled, verifies `ffmpeg` is installed, starts a new init epoch through `InitMap.start_epoch/3`, builds args, opens the port, and stores port/pid metadata. On failure it schedules a restart.
+- `handle_info/2` for `:start_ffmpeg`: refreshes config, no-ops when recording is disabled, verifies `ffmpeg` is installed, starts a new init epoch through `InitMap.start_epoch/3`, builds args, opens the port, stores port/pid metadata, and starts `ffprobe` asynchronously, storing its result through `FFprobeStore`. `ffprobe` failures do not block `ffmpeg` startup; ffmpeg preparation failures schedule a restart.
 - `handle_info/2` for `{port, {:data, _data}}`: discards ffmpeg stdout/stderr data while keeping the port alive.
 - `handle_info/2` for `{port, {:exit_status, status}}`: logs exit, clears port state, and schedules restart.
 - `handle_info/2` for `{:EXIT, port, reason}`: handles linked port exit notification, clears port state, and also schedules restart.
@@ -740,6 +740,7 @@ Routes:
 - `GET /admin/:asset`: serves the panel JavaScript and CSS assets.
 - `GET /api/streams`: list stream config and runtime state.
 - `GET /api/streams/:name`: show one stream.
+- `GET /api/streams/:name/ffprobe`: return the selected stream's last saved `ffprobe` information.
 - `POST /api/streams`: add a stream and start its camera subtree.
 - `PUT /api/streams/:name` and `PATCH /api/streams/:name`: modify a stream and restart its camera subtree.
 - `POST /api/streams/:name/start`: set `enabled: true` and restart the stream.
@@ -805,6 +806,7 @@ Functions:
 
 - `index/1`: returns all stream status maps.
 - `show/2`: returns one stream status map.
+- `ffprobe/2`: returns one stream's last saved `ffprobe` information.
 - `create/1`: reads a JSON camera object and calls `Streams.add/1`.
 - `update/2`: reads a JSON patch object and calls `Streams.modify/2`.
 - `delete/2`: calls `Streams.delete/1`.

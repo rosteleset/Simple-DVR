@@ -70,6 +70,7 @@
     panels: {
       monitor: document.getElementById("tab-monitor"),
       logs: document.getElementById("tab-logs"),
+      ffprobe: document.getElementById("tab-ffprobe"),
       manage: document.getElementById("tab-manage")
     },
     player: document.getElementById("player"),
@@ -88,6 +89,8 @@
     refreshLogs: document.getElementById("refresh-logs"),
     autoRefreshLogs: document.getElementById("auto-refresh-logs"),
     ffmpegLogs: document.getElementById("ffmpeg-logs"),
+    refreshFfprobe: document.getElementById("refresh-ffprobe"),
+    ffprobeInfo: document.getElementById("ffprobe-info"),
     form: document.getElementById("stream-form"),
     name: document.getElementById("stream-name"),
     source: document.getElementById("stream-source"),
@@ -240,6 +243,9 @@
     }
     if (state.activeTab === "logs" && els.autoRefreshLogs.checked) {
       await loadLogs();
+    }
+    if (state.activeTab === "ffprobe") {
+      await loadFfprobe();
     }
   }
 
@@ -423,6 +429,7 @@
     renderTimeline();
     await loadRanges();
     if (state.activeTab === "logs") await loadLogs();
+    if (state.activeTab === "ffprobe") await loadFfprobe();
   }
 
   function quickActionButton(label, action, className = "") {
@@ -541,6 +548,7 @@
       setButtons(null);
       renderApiLinksIfOpen(null);
       renderLogs(null);
+      renderFfprobe(null);
       return;
     }
     addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
@@ -593,6 +601,7 @@
     els.playArchiveHls.disabled = !hasSelection;
     els.buildMp4Link.disabled = !hasSelection;
     els.refreshRanges.disabled = !hasSelection;
+    els.refreshFfprobe.disabled = !hasSelection;
   }
 
   function webRtcAvailable(stream) {
@@ -1101,6 +1110,7 @@
           apiItem("Массовые операции", "POST", "/api/streams/bulk"),
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
           apiItem("Логи FFmpeg", "GET", `/api/streams/${name}/logs`),
+          apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
           apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
           apiItem("Запустить поток", "POST", `/api/streams/${name}/start`),
@@ -1235,10 +1245,156 @@
     els.ffmpegLogs.appendChild(empty);
   }
 
+  async function loadFfprobe() {
+    const stream = selectedStream();
+    if (!stream) {
+      renderFfprobe(null);
+      return;
+    }
+
+    const selectedName = stream.name;
+    const data = await api(`/api/streams/${encodeURIComponent(selectedName)}/ffprobe`);
+    if (state.selectedName !== selectedName) return;
+    renderFfprobe(data.ffprobe || null);
+  }
+
+  function renderFfprobe(info) {
+    els.ffprobeInfo.innerHTML = "";
+    if (!info) {
+      renderFfprobeEmpty("Ffprobe ещё не запускался для выбранного потока");
+      return;
+    }
+
+    const summary = document.createElement("div");
+    summary.className = "ffprobe-summary";
+    const format = info.format || {};
+    [
+      ["Статус", info.status || "-"],
+      ["Время", info.timestamp ? new Date(info.timestamp).toLocaleString() : "-"],
+      ["Source", info.source || "-"],
+      ["Format", format.format_name || "-"],
+      ["Длительность", formatProbeDuration(format.duration)],
+      ["Bitrate", formatProbeBitrate(format.bit_rate)]
+    ].forEach(([label, value]) => summary.appendChild(ffprobeMetric(label, value)));
+    els.ffprobeInfo.appendChild(summary);
+
+    if (info.status === "error") {
+      const error = document.createElement("div");
+      error.className = "ffprobe-error";
+      error.textContent = info.error || "ffprobe failed";
+      els.ffprobeInfo.appendChild(error);
+      if (info.output) els.ffprobeInfo.appendChild(ffprobePre(info.output));
+    }
+
+    const streams = Array.isArray(info.streams) ? info.streams : [];
+    if (streams.length > 0) {
+      els.ffprobeInfo.appendChild(ffprobeStreamsTable(streams));
+    } else if (info.status !== "error") {
+      renderFfprobeEmpty("Ffprobe не вернул stream entries");
+    }
+
+    els.ffprobeInfo.appendChild(ffprobePre(JSON.stringify(info, null, 2), "ffprobe-json"));
+  }
+
+  function ffprobeMetric(label, value) {
+    const item = document.createElement("div");
+    item.className = "ffprobe-metric";
+
+    const metricValue = document.createElement("span");
+    metricValue.className = "ffprobe-metric-value";
+    metricValue.textContent = value == null || value === "" ? "-" : String(value);
+    item.appendChild(metricValue);
+
+    const metricLabel = document.createElement("span");
+    metricLabel.className = "ffprobe-metric-label";
+    metricLabel.textContent = label;
+    item.appendChild(metricLabel);
+
+    return item;
+  }
+
+  function ffprobeStreamsTable(streams) {
+    const table = document.createElement("table");
+    table.className = "ffprobe-streams";
+
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    ["#", "Тип", "Codec", "Profile", "Параметры", "FPS", "Bitrate"].forEach((label) => {
+      const th = document.createElement("th");
+      th.textContent = label;
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const stream of streams) {
+      const row = document.createElement("tr");
+      [
+        stream.index,
+        stream.codec_type,
+        stream.codec_name,
+        stream.profile,
+        ffprobeStreamParams(stream),
+        stream.avg_frame_rate && stream.avg_frame_rate !== "0/0" ? stream.avg_frame_rate : "",
+        formatProbeBitrate(stream.bit_rate)
+      ].forEach((value) => {
+        const cell = document.createElement("td");
+        cell.textContent = value == null || value === "" ? "-" : String(value);
+        row.appendChild(cell);
+      });
+      tbody.appendChild(row);
+    }
+    table.appendChild(tbody);
+    return table;
+  }
+
+  function ffprobeStreamParams(stream) {
+    if (stream.codec_type === "video") {
+      return [resolutionText(stream), stream.pix_fmt].filter(Boolean).join(" ");
+    }
+    if (stream.codec_type === "audio") {
+      return [stream.sample_rate ? `${stream.sample_rate} Hz` : "", stream.channels ? `${stream.channels} ch` : ""]
+        .filter(Boolean)
+        .join(" ");
+    }
+    return stream.codec_tag_string || "";
+  }
+
+  function ffprobePre(value, className = "") {
+    const pre = document.createElement("pre");
+    pre.className = `ffprobe-pre${className ? ` ${className}` : ""}`;
+    pre.textContent = value || "";
+    return pre;
+  }
+
+  function renderFfprobeEmpty(message) {
+    const empty = document.createElement("div");
+    empty.className = "stream-empty";
+    empty.textContent = message;
+    els.ffprobeInfo.appendChild(empty);
+  }
+
   function formatLogTime(value) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "--:--:--";
     return date.toLocaleTimeString();
+  }
+
+  function formatProbeDuration(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return "-";
+    if (number >= 3600) return `${(number / 3600).toFixed(2)} h`;
+    if (number >= 60) return `${(number / 60).toFixed(2)} min`;
+    return `${number.toFixed(2)} s`;
+  }
+
+  function formatProbeBitrate(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return "-";
+    if (number >= 1000000) return `${(number / 1000000).toFixed(2)} Mbps`;
+    if (number >= 1000) return `${Math.round(number / 1000)} Kbps`;
+    return `${number} bps`;
   }
 
   function updateMp4Link() {
@@ -1372,6 +1528,7 @@
     els.streamList.addEventListener("keydown", handleStreamListKeydown);
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
+    els.refreshFfprobe.addEventListener("click", () => guarded(loadFfprobe));
     els.apiHelp.addEventListener("toggle", () => {
       if (els.apiHelp.open) renderApiLinks(selectedStream());
     });
@@ -1516,6 +1673,7 @@
       panel.classList.toggle("is-active", panelName === name);
     });
     if (name === "logs") guarded(loadLogs);
+    if (name === "ffprobe") guarded(loadFfprobe);
   }
 
   async function guarded(fn) {

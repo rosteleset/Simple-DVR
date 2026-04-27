@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   alias SimpleMediaServer.Camera.FFmpegArgs
   alias SimpleMediaServer.Camera.FFmpegLogStore
+  alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
@@ -139,6 +140,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
               {:os_pid, pid} -> pid
               _other -> nil
             end
+
+          FFprobe.start_async(state.camera)
 
           {:noreply,
            %{

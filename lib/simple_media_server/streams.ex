@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Streams do
 
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Camera.FFmpegLogStore
+  alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
@@ -43,6 +44,13 @@ defmodule SimpleMediaServer.Streams do
     end
   end
 
+  def ffprobe(name) when is_binary(name) do
+    case Store.fetch_camera(name) do
+      {:ok, _camera} -> {:ok, %{name: name, ffprobe: FFprobeStore.get(name)}}
+      :error -> {:error, :not_found}
+    end
+  end
+
   def bulk(%{"action" => action, "names" => names}) when is_binary(action) and is_list(names) do
     with {:ok, normalized_action} <- normalize_bulk_action(action),
          {:ok, normalized_names} <- normalize_bulk_names(names) do
@@ -79,6 +87,7 @@ defmodule SimpleMediaServer.Streams do
   def delete(name) when is_binary(name) do
     with {:ok, camera} <- Store.delete_camera(name),
          :ok <- Manager.stop(name) do
+      :ok = FFprobeStore.clear(name)
       {:ok, %{name: camera.name, deleted: true}}
     end
   end

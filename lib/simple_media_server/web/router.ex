@@ -58,6 +58,10 @@ defmodule SimpleMediaServer.Web.Router do
     StreamController.logs(conn, name)
   end
 
+  get "/api/streams/:name/ffprobe" do
+    StreamController.ffprobe(conn, name)
+  end
+
   post "/api/streams/bulk" do
     StreamController.bulk(conn)
   end

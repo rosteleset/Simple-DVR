@@ -109,6 +109,7 @@
         <div class="tabs" role="tablist">
           <button class="tab is-active" type="button" data-tab="monitor">Мониторинг</button>
           <button class="tab" type="button" data-tab="logs">Логи</button>
+          <button class="tab" type="button" data-tab="ffprobe">Ffprobe инфо</button>
           <button class="tab" type="button" data-tab="manage">Управление</button>
         </div>
 
@@ -165,6 +166,16 @@
               </div>
             </div>
             <div class="ffmpeg-logs" id="ffmpeg-logs"></div>
+          </section>
+        </section>
+
+        <section class="tab-panel" id="tab-ffprobe">
+          <section class="panel">
+            <div class="section-head">
+              <h3>Ffprobe инфо</h3>
+              <button id="refresh-ffprobe" type="button">Обновить</button>
+            </div>
+            <div class="ffprobe-info" id="ffprobe-info"></div>
           </section>
         </section>
 

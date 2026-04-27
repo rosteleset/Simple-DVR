@@ -709,6 +709,99 @@ video {
   color: #ff9a92;
 }
 
+.ffprobe-info {
+  display: grid;
+  gap: 12px;
+}
+
+.ffprobe-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ffprobe-metric {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  padding: 10px;
+}
+
+.ffprobe-metric-value,
+.ffprobe-metric-label {
+  display: block;
+}
+
+.ffprobe-metric-value {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ffprobe-metric-label {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ffprobe-error {
+  border: 1px solid rgba(179, 38, 30, 0.32);
+  border-radius: 7px;
+  background: #fff5f4;
+  color: var(--danger);
+  padding: 10px;
+}
+
+.ffprobe-streams {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.ffprobe-streams th,
+.ffprobe-streams td {
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.ffprobe-streams th {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ffprobe-streams td {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.ffprobe-streams tr:last-child td {
+  border-bottom: 0;
+}
+
+.ffprobe-pre {
+  max-height: 42vh;
+  margin: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #111;
+  color: #d7dde1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 10px;
+  white-space: pre-wrap;
+}
+
 @media (min-width: 1101px) {
   .layout {
     align-items: start;

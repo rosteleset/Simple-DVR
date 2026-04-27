@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Camera.FFmpegLogStore
+  alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
@@ -51,6 +52,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     :ok = Manager.ensure_started(camera)
 
     on_exit(fn ->
+      Manager.stop(camera.name)
+
       for camera <- Store.cameras() do
         Manager.stop(camera.name)
       end
@@ -60,7 +63,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       restore_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
       restore_app_env(:management_token, old_management_token)
       restore_app_env(:management_allow_remote, old_management_allow_remote)
-      File.rm_rf!(dvr_root)
+      rm_rf_with_retries!(dvr_root)
       File.rm(config_path)
     end)
 
@@ -98,6 +101,34 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert name == camera.name
     assert message == "sample ffmpeg error"
+  end
+
+  test "returns stream ffprobe info", %{camera: camera} do
+    empty_conn = conn(:get, "/api/streams/#{camera.name}/ffprobe") |> Router.call([])
+
+    assert empty_conn.status == 200
+    assert %{"name" => name, "ffprobe" => nil} = Jason.decode!(empty_conn.resp_body)
+    assert name == camera.name
+
+    :ok =
+      FFprobeStore.put(camera.name, %{
+        status: "ok",
+        source: camera.source,
+        streams: [%{"codec_type" => "video", "codec_name" => "h264"}],
+        format: %{"format_name" => "rtsp"}
+      })
+
+    conn = conn(:get, "/api/streams/#{camera.name}/ffprobe") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "name" => ^name,
+             "ffprobe" => %{
+               "status" => "ok",
+               "streams" => [%{"codec_type" => "video", "codec_name" => "h264"}]
+             }
+           } = Jason.decode!(conn.resp_body)
   end
 
   test "runs bulk stream actions", %{camera: camera} do
@@ -348,4 +379,16 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
   defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
+
+  defp rm_rf_with_retries!(path, attempts \\ 5)
+
+  defp rm_rf_with_retries!(path, 1), do: File.rm_rf!(path)
+
+  defp rm_rf_with_retries!(path, attempts) do
+    File.rm_rf!(path)
+  rescue
+    File.Error ->
+      Process.sleep(25)
+      rm_rf_with_retries!(path, attempts - 1)
+  end
 end

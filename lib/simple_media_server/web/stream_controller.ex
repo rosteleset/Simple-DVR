@@ -26,6 +26,13 @@ defmodule SimpleMediaServer.Web.StreamController do
     end
   end
 
+  def ffprobe(conn, name) do
+    case Streams.ffprobe(name) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def bulk(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, result} <- Streams.bulk(body) do

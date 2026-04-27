@@ -63,6 +63,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
+- `GET /api/streams/:name/ffprobe`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `PUT /api/streams/:name` or `PATCH /api/streams/:name`
@@ -108,6 +109,7 @@ The panel can:
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
 - add, modify, start, stop, and delete streams through the management API
 - show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
+- show the last saved `ffprobe` stream information in the `Ffprobe info` tab
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the SRS/nginx WHEP endpoint; if the SRS stream name differs from the camera name, the panel uses `srsStreamName`
@@ -148,6 +150,7 @@ curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \

@@ -8,13 +8,15 @@ defmodule SimpleMediaServer.Application do
     base_children = [
       {SimpleMediaServer.Config.Store, []},
       {SimpleMediaServer.Camera.FFmpegLogStore, []},
+      {SimpleMediaServer.Camera.FFprobeStore, []},
       {Registry, keys: :unique, name: SimpleMediaServer.Registry},
       {DynamicSupervisor,
        strategy: :one_for_one, name: SimpleMediaServer.SegmentIndexDynamicSupervisor},
       {DynamicSupervisor,
        strategy: :one_for_one, name: SimpleMediaServer.CameraDynamicSupervisor},
       {Task.Supervisor, name: SimpleMediaServer.ArchiveTaskSupervisor},
-      {Task.Supervisor, name: SimpleMediaServer.PreviewTaskSupervisor}
+      {Task.Supervisor, name: SimpleMediaServer.PreviewTaskSupervisor},
+      {Task.Supervisor, name: SimpleMediaServer.FFprobeTaskSupervisor}
     ]
 
     children = base_children ++ runtime_children()

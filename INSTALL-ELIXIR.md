@@ -99,6 +99,7 @@ Runtime management endpoints:
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
+- `GET /api/streams/:name/ffprobe`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `PUT /api/streams/:name`
@@ -139,6 +140,7 @@ curl -X PATCH http://127.0.0.1:3000/api/streams/cam3 \
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \
@@ -182,6 +184,7 @@ The panel also reads monitoring and playback endpoints:
 - stream responses include `srsStreamName` and, when SRS API is reachable, `srs` publish stats for `rtmpPushUrl` streams; the admin panel uses `srsStreamName` for WHEP URLs
 - `POST /api/streams/bulk` for selected-stream bulk start/stop/enable/disable/delete operations
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
+- `GET /api/streams/:name/ffprobe` for the last saved `ffprobe` information; the probe runs when ffmpeg starts, and probe failures do not block stream startup
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback
 - `POST /:camera/whep/` for live WebRTC playback when the SRS/nginx WHEP proxy is configured

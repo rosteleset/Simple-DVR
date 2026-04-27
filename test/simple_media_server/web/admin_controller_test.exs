@@ -25,6 +25,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "На странице"
     assert conn.resp_body =~ "API методы выбранного потока"
     assert conn.resp_body =~ "FFmpeg logs"
+    assert conn.resp_body =~ "Ffprobe инфо"
   end
 
   test "serves admin assets" do
@@ -42,6 +43,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "copyToClipboard"
     assert js_conn.resp_body =~ "/logs?limit=300"
     assert js_conn.resp_body =~ "renderLogs"
+    assert js_conn.resp_body =~ "/ffprobe"
+    assert js_conn.resp_body =~ "loadFfprobe"
+    assert js_conn.resp_body =~ "renderFfprobe"
     assert js_conn.resp_body =~ "ADMIN_REFRESH_MS = 10000"
     assert js_conn.resp_body =~ "/api/streams/bulk"
     assert js_conn.resp_body =~ "bulkAction"
@@ -71,6 +75,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".timeline"
     assert css_conn.resp_body =~ ".api-row"
     assert css_conn.resp_body =~ ".ffmpeg-logs"
+    assert css_conn.resp_body =~ ".ffprobe-info"
+    assert css_conn.resp_body =~ ".ffprobe-streams"
     assert css_conn.resp_body =~ ".bulk-toolbar"
     assert css_conn.resp_body =~ ".stream-quick-actions"
     assert css_conn.resp_body =~ ".stream-summary-grid"

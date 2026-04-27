@@ -306,6 +306,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - `list/0`: возвращает status maps всех настроенных потоков.
 - `fetch/1`: возвращает status map одного потока или `:not_found`.
+- `ffprobe/1`: возвращает последнюю сохранённую информацию `ffprobe` для потока или `nil`, если probe ещё не запускался.
 - `add/1`: валидирует полный camera payload, сохраняет его и запускает camera subtree.
 - `modify/2`: объединяет partial patch с существующей камерой, запрещает rename, сохраняет и перезапускает camera subtree.
 - `delete/1`: удаляет поток из конфига и останавливает camera subtree.
@@ -377,7 +378,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `restart/2`: ищет runner по имени камеры и просит его перезапустить ffmpeg process.
 - `init/1`: включает `trap_exit`, планирует `:start_ffmpeg` только для enabled-камер и инициализирует state.
 - `handle_call/3` для `:status`: возвращает status map runner'а для `Camera.Manager`.
-- `handle_info/2` для `:start_ffmpeg`: обновляет конфиг, ничего не делает при disabled-записи, проверяет наличие `ffmpeg`, открывает новую init-эпоху через `InitMap.start_epoch/3`, строит args, открывает port и сохраняет port/pid metadata. При ошибке планирует restart.
+- `handle_info/2` для `:start_ffmpeg`: обновляет конфиг, ничего не делает при disabled-записи, проверяет наличие `ffmpeg`, открывает новую init-эпоху через `InitMap.start_epoch/3`, строит args, открывает port, сохраняет port/pid metadata и асинхронно запускает `ffprobe`, сохраняя результат через `FFprobeStore`. Ошибка `ffprobe` не блокирует запуск `ffmpeg`; при ошибке подготовки ffmpeg планируется restart.
 - `handle_info/2` для `{port, {:data, _data}}`: отбрасывает stdout/stderr от `ffmpeg`, сохраняя port живым.
 - `handle_info/2` для `{port, {:exit_status, status}}`: логирует выход, очищает состояние port и планирует restart.
 - `handle_info/2` для `{:EXIT, port, reason}`: обрабатывает linked port exit notification, очищает состояние port и тоже планирует restart.
@@ -740,6 +741,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `GET /admin/:asset`: отдаёт JavaScript и CSS assets панели.
 - `GET /api/streams`: список stream config и runtime state.
 - `GET /api/streams/:name`: один поток.
+- `GET /api/streams/:name/ffprobe`: последняя сохранённая информация `ffprobe` выбранного потока.
 - `POST /api/streams`: добавить поток и запустить его camera subtree.
 - `PUT /api/streams/:name` и `PATCH /api/streams/:name`: изменить поток и перезапустить camera subtree.
 - `POST /api/streams/:name/start`: выставить `enabled: true` и перезапустить поток.
@@ -805,6 +807,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - `index/1`: возвращает status maps всех потоков.
 - `show/2`: возвращает status map одного потока.
+- `ffprobe/2`: возвращает последнюю сохранённую информацию `ffprobe` одного потока.
 - `create/1`: читает JSON camera object и вызывает `Streams.add/1`.
 - `update/2`: читает JSON patch object и вызывает `Streams.modify/2`.
 - `delete/2`: вызывает `Streams.delete/1`.
