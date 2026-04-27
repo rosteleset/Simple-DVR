@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.SRS.Client, as: SRSClient
   alias SimpleMediaServer.SRS.StreamName
 
   @camera_keys %{
@@ -22,13 +23,15 @@ defmodule SimpleMediaServer.Streams do
   }
 
   def list do
-    Store.cameras()
-    |> Enum.map(&stream_status/1)
+    config = Store.get()
+    srs_lookup = srs_lookup(config.cameras, config)
+
+    Enum.map(config.cameras, &stream_status(&1, srs_lookup))
   end
 
   def fetch(name) when is_binary(name) do
     case Store.fetch_camera(name) do
-      {:ok, camera} -> {:ok, stream_status(camera)}
+      {:ok, camera} -> {:ok, stream_status(camera, srs_lookup([camera], Store.get()))}
       :error -> {:error, :not_found}
     end
   end
@@ -84,7 +87,12 @@ defmodule SimpleMediaServer.Streams do
   def stop(name) when is_binary(name), do: set_enabled(name, false)
 
   def stream_status(%Camera{} = camera) do
+    stream_status(camera, :skip_srs)
+  end
+
+  defp stream_status(%Camera{} = camera, srs_lookup) do
     runtime = Manager.runtime_status(camera)
+    srs_stream_name = StreamName.from_rtmp_url(camera.rtmp_push_url)
 
     %{
       name: camera.name,
@@ -100,8 +108,43 @@ defmodule SimpleMediaServer.Streams do
       ffmpegInputArgs: camera.ffmpeg_input_args,
       ffmpegArgs: camera.ffmpeg_args,
       rtmpPushUrl: camera.rtmp_push_url,
-      srsStreamName: StreamName.from_rtmp_url(camera.rtmp_push_url)
+      srsStreamName: srs_stream_name,
+      srs: srs_status(srs_stream_name, srs_lookup)
     }
+  end
+
+  defp srs_lookup(cameras, config) do
+    if Enum.any?(cameras, &is_binary(&1.rtmp_push_url)) do
+      case SRSClient.list_streams(
+             config.srs_api_url,
+             config.srs_stream_monitor_request_timeout_ms
+           ) do
+        {:ok, streams} ->
+          {:ok, Map.new(streams, &{&1.name, &1})}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      :skip_srs
+    end
+  end
+
+  defp srs_status(nil, _lookup), do: nil
+  defp srs_status(_stream_name, :skip_srs), do: nil
+
+  defp srs_status(stream_name, {:ok, streams_by_name}) do
+    case Map.get(streams_by_name, stream_name) do
+      nil ->
+        %{streamName: stream_name, present: false}
+
+      stream ->
+        stream |> Map.delete(:name) |> Map.merge(%{streamName: stream_name, present: true})
+    end
+  end
+
+  defp srs_status(stream_name, {:error, reason}) do
+    %{streamName: stream_name, present: nil, error: inspect(reason)}
   end
 
   defp set_enabled(name, enabled) do

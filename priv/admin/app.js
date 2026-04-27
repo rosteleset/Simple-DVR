@@ -231,8 +231,10 @@
     const streamsChanged = previousSignature !== nextSignature;
     if (forceRender || streamsChanged || selectionChanged) {
       renderStreams();
-      renderSelected();
+    } else {
+      renderStreamSummary();
     }
+    renderSelected();
     if (refreshRanges) {
       await loadRanges({ forceRender: forceRender || selectionChanged });
     }
@@ -304,7 +306,12 @@
       ["Запущены", stats.running, "running"],
       ["Отключены", stats.disabled, "disabled"],
       ["Ожидают", stats.waiting, "waiting"],
-      ["Restart", stats.restarting, "restarting"]
+      ["Restart", stats.restarting, "restarting"],
+      ["SRS live", stats.srsActive, "srs"],
+      ["SRS нет", stats.srsMissing, "srs-missing"],
+      ["SRS clients", stats.srsClients, "srs"],
+      ["SRS in", formatKbps(stats.srsRecvKbps), "srs"],
+      ["SRS out", formatKbps(stats.srsSendKbps), "srs"]
     ];
 
     els.streamSummary.innerHTML = "";
@@ -321,13 +328,19 @@
 
   function streamStats() {
     const visible = filteredStreams();
+    const srsStreams = state.streams.map((stream) => stream.srs).filter(Boolean);
     return {
       total: state.streams.length,
       visible: visible.length,
       running: state.streams.filter((stream) => stream.running).length,
       disabled: state.streams.filter((stream) => !stream.enabled).length,
       waiting: state.streams.filter((stream) => stream.enabled && !stream.running).length,
-      restarting: state.streams.filter((stream) => stream.restarting).length
+      restarting: state.streams.filter((stream) => stream.restarting).length,
+      srsActive: srsStreams.filter((srs) => srs.present === true).length,
+      srsMissing: srsStreams.filter((srs) => srs.present === false).length,
+      srsClients: srsStreams.reduce((sum, srs) => sum + numberValue(srs.clients), 0),
+      srsRecvKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.recvKbps), 0),
+      srsSendKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.sendKbps), 0)
     };
   }
 
@@ -535,9 +548,30 @@
     addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
+    renderSrsPills(stream);
     fillForm(stream);
     setButtons(stream);
     renderApiLinksIfOpen(stream);
+  }
+
+  function renderSrsPills(stream) {
+    const srs = stream.srs;
+    if (!srs) return;
+
+    if (srs.present === true) {
+      addPill(`SRS live · ${numberValue(srs.clients)} clients`, true);
+      addPill(`SRS in ${formatKbps(srs.recvKbps)}`, true);
+      addPill(`SRS out ${formatKbps(srs.sendKbps)}`, true);
+
+      const video = srs.video || {};
+      if (video.codec || video.width || video.height) {
+        addPill([video.codec, resolutionText(video)].filter(Boolean).join(" "), true);
+      }
+    } else if (srs.present === false) {
+      addPill(`SRS missing · ${srs.streamName || stream.srsStreamName || stream.name}`, false);
+    } else {
+      addPill(`SRS unknown · ${srs.error || "API недоступен"}`, false);
+    }
   }
 
   function addPill(text, good) {
@@ -1254,6 +1288,23 @@
       hour: "2-digit",
       minute: "2-digit"
     });
+  }
+
+  function formatKbps(value) {
+    const kbps = numberValue(value);
+    if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`;
+    return `${kbps} Kbps`;
+  }
+
+  function numberValue(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : 0;
+  }
+
+  function resolutionText(video) {
+    const width = numberValue(video.width);
+    const height = numberValue(video.height);
+    return width > 0 && height > 0 ? `${width}x${height}` : "";
   }
 
   function escapeHtml(value) {

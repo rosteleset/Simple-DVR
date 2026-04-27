@@ -191,9 +191,9 @@ http://127.0.0.1:3000/dashboard
 Панель также использует endpoints мониторинга и воспроизведения:
 
 - `GET /api/streams` для config и runtime status потоков
-- сводные счетчики потоков считаются в браузере из `GET /api/streams`
+- сводные счетчики потоков, включая SRS live/client/bitrate stats, считаются в браузере из `GET /api/streams`
 - поиск и пагинация списка потоков выполняются в браузере по уже загруженному списку
-- stream responses включают `srsStreamName`, если задан `rtmpPushUrl`; admin panel использует его для WHEP URL
+- stream responses включают `srsStreamName` и, если SRS API доступен, `srs` publish stats для потоков с `rtmpPushUrl`; admin panel использует `srsStreamName` для WHEP URL
 - `POST /api/streams/bulk` для массового запуска/остановки/включения/отключения/удаления выбранных потоков
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива

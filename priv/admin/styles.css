@@ -219,6 +219,14 @@ label {
   border-color: rgba(180, 95, 6, 0.38);
 }
 
+.stream-stat.is-srs {
+  border-color: rgba(0, 124, 137, 0.32);
+}
+
+.stream-stat.is-srs-missing {
+  border-color: rgba(179, 38, 30, 0.32);
+}
+
 .stream-list {
   display: grid;
   gap: 8px;
@@ -699,6 +707,18 @@ video {
 
 .log-row.is-error .log-message {
   color: #ff9a92;
+}
+
+@media (min-width: 1101px) {
+  .layout {
+    align-items: start;
+  }
+
+  .workspace {
+    position: sticky;
+    top: 0;
+    max-height: 100vh;
+  }
 }
 
 .toast {

@@ -61,6 +61,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "renderApiLinksIfOpen"
     assert js_conn.resp_body =~ "handleStreamListClick"
     assert js_conn.resp_body =~ "document.hidden"
+    assert js_conn.resp_body =~ "renderSrsPills"
+    assert js_conn.resp_body =~ "formatKbps"
+    assert js_conn.resp_body =~ "srsActive"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -71,8 +74,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".stream-quick-actions"
     assert css_conn.resp_body =~ ".stream-summary-grid"
     assert css_conn.resp_body =~ ".stream-stat"
+    assert css_conn.resp_body =~ ".stream-stat.is-srs"
     assert css_conn.resp_body =~ ".pagination-row"
     assert css_conn.resp_body =~ ".page-size-label"
+    assert css_conn.resp_body =~ "position: sticky"
   end
 
   test "serves server dashboard shell" do
