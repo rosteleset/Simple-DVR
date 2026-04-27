@@ -89,9 +89,13 @@ It also serves:
 - `GET /admin`
 - `GET /admin/app.js`
 - `GET /admin/styles.css`
+- `GET /dashboard`
+- `GET /dashboard/app.js`
+- `GET /dashboard/styles.css`
 
-Runtime stream management endpoints:
+Runtime management endpoints:
 
+- `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `POST /api/streams`
@@ -107,7 +111,7 @@ That makes local loopback archive export work even without nginx, although nginx
 
 Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, and `rtmpPushUrl`.
 
-By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams` through nginx unless remote management is intentionally enabled.
+By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams` or `/api/system/status` through nginx unless remote management is intentionally enabled.
 
 Optional security settings:
 
@@ -149,13 +153,14 @@ The CLI uses `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`, or `htt
 
 ## Web admin panel
 
-The built-in browser panel is available at:
+The built-in browser panels are available at:
 
 ```text
 http://127.0.0.1:3000/admin
+http://127.0.0.1:3000/dashboard
 ```
 
-It is a static UI served from the Elixir app. It calls the same management endpoints as the CLI, so stream edits, start/stop, and deletion are protected by `SimpleMediaServer.Web.ManagementAuth`.
+They are static UIs served from the Elixir app. Stream edits, start/stop, deletion, and server-status reads are protected by `SimpleMediaServer.Web.ManagementAuth`.
 
 The panel also reads monitoring and playback endpoints:
 
@@ -168,13 +173,15 @@ The panel also reads monitoring and playback endpoints:
 
 For the currently selected stream, the panel also shows the supported playback/archive and management API URLs and can copy them as `METHOD URL`.
 
+The `/dashboard` page polls `GET /api/system/status` and shows CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage. Linux hosts expose the richest data through `/proc`; non-Linux hosts return the available fallback metrics.
+
 Security notes:
 
-- Local use through `http://127.0.0.1:3000/admin` follows the default local-only management policy.
+- Local use through `http://127.0.0.1:3000/admin` or `/dashboard` follows the default local-only management policy.
 - For production remote use, prefer an SSH tunnel to the local service port.
 - If you intentionally expose remote management through nginx, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
-- Do not expose `/api/streams*` tokenless.
-- To open the panel with a prefilled token, use `/admin?token=<token>`. The panel also accepts `management_token` and `managementToken`, saves the token to `sessionStorage`, and removes it from the address bar. Query-string tokens can still be logged by proxies before cleanup.
+- Do not expose `/api/streams*` or `/api/system/status` tokenless.
+- To open a panel with a prefilled token, use `/admin?token=<token>` or `/dashboard?token=<token>`. The panels also accept `management_token` and `managementToken`, save the token to `sessionStorage`, and remove it from the address bar. Query-string tokens can still be logged by proxies before cleanup.
 
 WebRTC note:
 
@@ -232,7 +239,7 @@ You can keep the current deployment shape:
 ## Config behavior
 
 - `SIMPLE_MEDIA_SERVER_CONFIG_PATH` changes the config file path
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*` with a bearer/header token
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*` and `/api/system/status` with a bearer/header token
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured but stops recording it

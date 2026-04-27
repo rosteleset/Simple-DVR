@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Simple DVR"
     assert conn.resp_body =~ "/admin/app.js"
     assert conn.resp_body =~ "WHEP base URL"
+    assert conn.resp_body =~ "/dashboard"
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
     assert conn.resp_body =~ "Поиск по имени или URL"
     assert conn.resp_body =~ "API методы выбранного потока"
@@ -37,5 +38,32 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
     assert css_conn.resp_body =~ ".api-row"
+  end
+
+  test "serves server dashboard shell" do
+    conn = conn(:get, "/dashboard") |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
+    assert conn.resp_body =~ "Server Dashboard"
+    assert conn.resp_body =~ "/dashboard/app.js"
+    assert conn.resp_body =~ "/dashboard/styles.css"
+    assert conn.resp_body =~ "/admin"
+  end
+
+  test "serves server dashboard assets" do
+    js_conn = conn(:get, "/dashboard/app.js") |> Router.call([])
+    css_conn = conn(:get, "/dashboard/styles.css") |> Router.call([])
+
+    assert js_conn.status == 200
+    assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
+    assert js_conn.resp_body =~ "/api/system/status"
+    assert js_conn.resp_body =~ "simple-dvr-token"
+    assert js_conn.resp_body =~ "renderCpu"
+
+    assert css_conn.status == 200
+    assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
+    assert css_conn.resp_body =~ ".metric-grid"
+    assert css_conn.resp_body =~ ".bar-row"
   end
 end

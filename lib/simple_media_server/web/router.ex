@@ -7,10 +7,12 @@ defmodule SimpleMediaServer.Web.Router do
 
   alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
+  alias SimpleMediaServer.Web.DashboardController
   alias SimpleMediaServer.Web.LiveController
   alias SimpleMediaServer.Web.PreviewController
   alias SimpleMediaServer.Web.StatusController
   alias SimpleMediaServer.Web.StreamController
+  alias SimpleMediaServer.Web.SystemController
 
   @live_aliases MapSet.new([
                   "live.m3u8",
@@ -34,6 +36,18 @@ defmodule SimpleMediaServer.Web.Router do
 
   get "/admin/:asset" do
     AdminController.asset(conn, asset)
+  end
+
+  get "/dashboard" do
+    DashboardController.index(conn)
+  end
+
+  get "/dashboard/:asset" do
+    DashboardController.asset(conn, asset)
+  end
+
+  get "/api/system/status" do
+    SystemController.show(conn)
   end
 
   get "/api/streams" do

@@ -1,0 +1,80 @@
+defmodule SimpleMediaServer.Web.SystemControllerTest do
+  use ExUnit.Case, async: false
+
+  import Plug.Conn
+  import Plug.Test
+
+  alias SimpleMediaServer.Web.Router
+
+  setup do
+    old_management_token = Application.get_env(:simple_media_server, :management_token)
+
+    old_management_allow_remote =
+      Application.get_env(:simple_media_server, :management_allow_remote)
+
+    old_management_token_env = System.get_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN")
+
+    old_management_allow_remote_env =
+      System.get_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE")
+
+    System.delete_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN")
+    System.delete_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE")
+    Application.delete_env(:simple_media_server, :management_token)
+    Application.delete_env(:simple_media_server, :management_allow_remote)
+
+    on_exit(fn ->
+      restore_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN", old_management_token_env)
+      restore_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
+      restore_app_env(:management_token, old_management_token)
+      restore_app_env(:management_allow_remote, old_management_allow_remote)
+    end)
+  end
+
+  test "serves system status snapshot" do
+    conn = conn(:get, "/api/system/status") |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "content-type") == ["application/json; charset=utf-8"]
+
+    body = Jason.decode!(conn.resp_body)
+    assert is_binary(body["collectedAt"])
+    assert is_map(body["host"])
+    assert is_integer(body["cpu"]["logicalCores"])
+    assert is_list(body["cpu"]["cores"])
+    assert is_map(body["memory"])
+    assert is_map(body["processes"]["summary"])
+    assert is_list(body["processes"]["samples"])
+    assert is_list(body["network"]["interfaces"])
+    assert is_list(body["disks"])
+  end
+
+  test "system status uses management auth" do
+    Application.put_env(:simple_media_server, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/status") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/status")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "rejects forwarded non-local system status requests" do
+    conn =
+      conn(:get, "/api/system/status")
+      |> Plug.Conn.put_req_header("x-forwarded-for", "203.0.113.10")
+      |> Router.call([])
+
+    assert conn.status == 403
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
+  defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
+end

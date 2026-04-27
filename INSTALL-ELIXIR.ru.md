@@ -103,9 +103,13 @@ http://127.0.0.1:3000/
 - `GET /admin`
 - `GET /admin/app.js`
 - `GET /admin/styles.css`
+- `GET /dashboard`
+- `GET /dashboard/app.js`
+- `GET /dashboard/styles.css`
 
-Endpoint для runtime-управления потоками:
+Endpoint для runtime-management:
 
+- `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `POST /api/streams`
@@ -121,7 +125,7 @@ Endpoint для runtime-управления потоками:
 
 Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`.
 
-По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams` через nginx, если remote-управление не включено осознанно.
+По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
 
 Опциональные настройки безопасности:
 
@@ -163,13 +167,14 @@ CLI использует `SIMPLE_MEDIA_SERVER_API_URL`, либо `http://127.0.0
 
 ## Web-панель администратора
 
-Встроенная browser-панель доступна по адресу:
+Встроенные browser-панели доступны по адресам:
 
 ```text
 http://127.0.0.1:3000/admin
+http://127.0.0.1:3000/dashboard
 ```
 
-Это статический UI, который отдаётся Elixir-приложением. Он вызывает те же management endpoints, что и CLI, поэтому изменение, запуск, остановка и удаление потоков защищены через `SimpleMediaServer.Web.ManagementAuth`.
+Это статические UI, которые отдаёт Elixir-приложение. Изменение, запуск, остановка, удаление потоков и чтение состояния сервера защищены через `SimpleMediaServer.Web.ManagementAuth`.
 
 Панель также использует endpoints мониторинга и воспроизведения:
 
@@ -182,13 +187,15 @@ http://127.0.0.1:3000/admin
 
 Для текущего выбранного потока панель также показывает поддерживаемые playback/archive и management API URL и копирует их в формате `METHOD URL`.
 
+Страница `/dashboard` опрашивает `GET /api/system/status` и показывает загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback.
+
 Заметки по безопасности:
 
-- Локальное использование через `http://127.0.0.1:3000/admin` работает в рамках стандартной local-only политики management API.
+- Локальное использование через `http://127.0.0.1:3000/admin` или `/dashboard` работает в рамках стандартной local-only политики management API.
 - Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
 - Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
-- Не публикуйте `/api/streams*` без токена.
-- Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>`. Панель также принимает `management_token` и `managementToken`, сохраняет токен в `sessionStorage` и убирает его из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
+- Не публикуйте `/api/streams*` или `/api/system/status` без токена.
+- Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>` или `/dashboard?token=<token>`. Панели также принимают `management_token` и `managementToken`, сохраняют токен в `sessionStorage` и убирают токен из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
 
 Заметка по WebRTC:
 
@@ -250,7 +257,7 @@ WantedBy=multi-user.target
 ## Важное поведение конфига
 
 - path к `config.json` можно менять через `SIMPLE_MEDIA_SERVER_CONFIG_PATH`
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*` bearer/header токеном
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*` и `/api/system/status` bearer/header токеном
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в конфиге, но останавливает запись

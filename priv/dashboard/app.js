@@ -1,0 +1,437 @@
+(() => {
+  const state = {
+    previous: null,
+    timer: null,
+    refreshMs: 2000
+  };
+
+  const els = {
+    tokenForm: document.getElementById("token-form"),
+    tokenInput: document.getElementById("token-input"),
+    clearToken: document.getElementById("clear-token"),
+    connectionStatus: document.getElementById("connection-status"),
+    updatedAt: document.getElementById("updated-at"),
+    refreshInterval: document.getElementById("refresh-interval"),
+    refreshNow: document.getElementById("refresh-now"),
+    hostSummary: document.getElementById("host-summary"),
+    cpuOverview: document.getElementById("cpu-overview"),
+    cpuCores: document.getElementById("cpu-cores"),
+    memoryOverview: document.getElementById("memory-overview"),
+    processSummary: document.getElementById("process-summary"),
+    processTable: document.getElementById("process-table"),
+    networkTable: document.getElementById("network-table"),
+    diskList: document.getElementById("disk-list"),
+    toast: document.getElementById("toast")
+  };
+
+  function token() {
+    return sessionStorage.getItem("simple-dvr-token") || "";
+  }
+
+  function applyQueryToken() {
+    const url = new URL(window.location.href);
+    const tokenKeys = ["token", "management_token", "managementToken"];
+    let queryToken = "";
+    let changed = false;
+
+    for (const key of tokenKeys) {
+      if (!url.searchParams.has(key)) continue;
+      queryToken = queryToken || url.searchParams.get(key) || "";
+      url.searchParams.delete(key);
+      changed = true;
+    }
+
+    if (queryToken) {
+      sessionStorage.setItem("simple-dvr-token", queryToken);
+    }
+    if (changed && window.history && window.history.replaceState) {
+      window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
+    }
+  }
+
+  function apiHeaders(extra = {}) {
+    const headers = { accept: "application/json", ...extra };
+    const currentToken = token();
+    if (currentToken) headers.authorization = `Bearer ${currentToken}`;
+    return headers;
+  }
+
+  async function api(path) {
+    const response = await fetch(path, { headers: apiHeaders() });
+    const text = await response.text();
+    let body = text;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch (_error) {
+      body = text;
+    }
+    if (!response.ok) {
+      const message = body && body.error ? body.error : `HTTP ${response.status}`;
+      throw new Error(message);
+    }
+    return body;
+  }
+
+  async function loadStatus() {
+    const snapshot = await api("/api/system/status");
+    render(snapshot, state.previous);
+    state.previous = snapshot;
+    els.connectionStatus.textContent = "online";
+    els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
+  }
+
+  function render(snapshot, previous) {
+    renderHost(snapshot.host);
+    renderCpu(snapshot.cpu, previous && previous.cpu);
+    renderMemory(snapshot.memory);
+    renderProcesses(snapshot.processes, snapshot.cpu, previous);
+    renderNetwork(snapshot.network, snapshot, previous);
+    renderDisks(snapshot.disks || []);
+  }
+
+  function renderHost(host) {
+    renderMetricGrid(els.hostSummary, [
+      { label: "Host", value: host.hostname || "-", detail: host.os || "-" },
+      { label: "Uptime", value: formatDuration(host.uptimeSeconds), detail: "system" },
+      { label: "BEAM uptime", value: formatDuration(host.beamUptimeSeconds), detail: "runtime" },
+      { label: "Elixir / OTP", value: `${host.elixirVersion || "-"} / ${host.otpRelease || "-"}`, detail: "release" }
+    ]);
+  }
+
+  function renderCpu(cpu, previousCpu) {
+    const aggregateUsage = cpuUsage(cpu.aggregate, previousCpu && previousCpu.aggregate);
+    const load = cpu.loadAverage;
+    const loadText = load
+      ? `${formatNumber(load.oneMinute)} / ${formatNumber(load.fiveMinute)} / ${formatNumber(load.fifteenMinute)}`
+      : "-";
+    const processText = load && load.runningProcesses != null ? `${load.runningProcesses}/${load.totalProcesses}` : "-";
+
+    renderMetricGrid(els.cpuOverview, [
+      { label: "CPU", value: formatPercent(aggregateUsage), detail: "загрузка" },
+      { label: "Ядра", value: cpu.logicalCores || cpu.cores.length || "-", detail: `${cpu.schedulersOnline || "-"} schedulers` },
+      { label: "Load avg", value: loadText, detail: "1 / 5 / 15 мин" },
+      { label: "Runnable", value: processText, detail: "processes" }
+    ]);
+
+    els.cpuCores.innerHTML = "";
+    for (const core of cpu.cores || []) {
+      const prevCore = previousCpu && (previousCpu.cores || []).find((item) => item.name === core.name);
+      els.cpuCores.appendChild(barRow(core.name, cpuUsage(core, prevCore)));
+    }
+  }
+
+  function renderMemory(memory) {
+    const usedPercent = percent(memory.usedBytes, memory.totalBytes);
+    const swapUsed = subtract(memory.swapTotalBytes, memory.swapFreeBytes);
+
+    renderMetricGrid(els.memoryOverview, [
+      {
+        label: "RAM",
+        value: formatPercent(usedPercent),
+        detail: `${formatBytes(memory.usedBytes)} / ${formatBytes(memory.totalBytes)}`,
+        bar: usedPercent
+      },
+      {
+        label: "Available",
+        value: formatBytes(memory.availableBytes),
+        detail: `free ${formatBytes(memory.freeBytes)}`
+      },
+      {
+        label: "Swap",
+        value: formatBytes(swapUsed),
+        detail: `${formatBytes(memory.swapTotalBytes)} total`,
+        bar: percent(swapUsed, memory.swapTotalBytes)
+      },
+      {
+        label: "BEAM",
+        value: formatBytes(memory.beamTotalBytes),
+        detail: `${formatBytes(memory.beamProcessBytes)} processes`
+      }
+    ]);
+  }
+
+  function renderProcesses(processes, cpu, previous) {
+    const summary = processes.summary || {};
+    renderMetricGrid(els.processSummary, [
+      { label: "Всего", value: summary.total || 0, detail: "processes" },
+      { label: "Running", value: summary.running || 0, detail: `sleeping ${summary.sleeping || 0}` },
+      { label: "Threads", value: summary.threads || 0, detail: "total" },
+      { label: "Zombie", value: summary.zombie || 0, detail: `D ${summary.diskSleep || 0}, T ${summary.stopped || 0}` }
+    ]);
+
+    const rows = topProcessRows(processes, cpu, previous).slice(0, 12);
+    els.processTable.innerHTML = "";
+
+    if (rows.length === 0) {
+      emptyRow(els.processTable, 6, "Нет данных по процессам");
+      return;
+    }
+
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.pid == null ? "-" : row.pid);
+      appendCell(tr, row.name || "-");
+      appendCell(tr, row.stateLabel || row.state || "-");
+      appendCell(tr, row.cpuPercent == null ? "-" : formatPercent(row.cpuPercent));
+      appendCell(tr, formatBytes(row.rssBytes));
+      appendCell(tr, row.threads == null ? "-" : row.threads);
+      els.processTable.appendChild(tr);
+    }
+  }
+
+  function topProcessRows(processes, cpu, previous) {
+    const samples = processes.samples || [];
+    if (!previous || !previous.processes || !previous.cpu || !cpu.aggregate || !previous.cpu.aggregate) {
+      return (processes.topMemory || samples).map((item) => ({ ...item, cpuPercent: null }));
+    }
+
+    const previousByPid = new Map((previous.processes.samples || []).map((item) => [item.pid, item]));
+    const totalDelta = cpu.aggregate.total - previous.cpu.aggregate.total;
+    const cores = cpu.logicalCores || (cpu.cores || []).length || 1;
+
+    return samples
+      .map((item) => {
+        const prev = previousByPid.get(item.pid);
+        const delta = prev ? item.cpuTimeJiffies - prev.cpuTimeJiffies : null;
+        const cpuPercent = delta != null && totalDelta > 0 ? Math.max((delta / totalDelta) * cores * 100, 0) : null;
+        return { ...item, cpuPercent };
+      })
+      .sort((left, right) => {
+        const cpuDiff = (right.cpuPercent || 0) - (left.cpuPercent || 0);
+        if (cpuDiff !== 0) return cpuDiff;
+        return (right.rssBytes || 0) - (left.rssBytes || 0);
+      });
+  }
+
+  function renderNetwork(network, snapshot, previous) {
+    const interfaces = network.interfaces || [];
+    const prevByName = new Map(((previous && previous.network && previous.network.interfaces) || []).map((item) => [item.name, item]));
+    const elapsed = elapsedSeconds(snapshot, previous);
+    els.networkTable.innerHTML = "";
+
+    if (interfaces.length === 0) {
+      emptyRow(els.networkTable, 4, "Нет данных по сети");
+      return;
+    }
+
+    for (const item of interfaces) {
+      const prev = prevByName.get(item.name);
+      const rxRate = prev && elapsed ? (item.rxBytes - prev.rxBytes) / elapsed : null;
+      const txRate = prev && elapsed ? (item.txBytes - prev.txBytes) / elapsed : null;
+      const tr = document.createElement("tr");
+      appendCell(tr, item.name);
+      appendCell(tr, `${formatBytes(item.rxBytes)} (${formatRate(rxRate)})`);
+      appendCell(tr, `${formatBytes(item.txBytes)} (${formatRate(txRate)})`);
+      appendCell(tr, `RX ${item.rxErrors || 0}/${item.rxDropped || 0}, TX ${item.txErrors || 0}/${item.txDropped || 0}`);
+      els.networkTable.appendChild(tr);
+    }
+  }
+
+  function renderDisks(disks) {
+    els.diskList.innerHTML = "";
+    if (disks.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "Нет данных по дискам";
+      els.diskList.appendChild(empty);
+      return;
+    }
+
+    for (const disk of disks) {
+      const usedPercent = disk.usedPercent != null ? disk.usedPercent : percent(disk.usedBytes, disk.totalBytes);
+      const row = document.createElement("div");
+      row.className = "disk-row";
+      row.appendChild(barRow(disk.path || disk.mount || "-", usedPercent));
+      const meta = document.createElement("div");
+      meta.className = "disk-meta";
+      meta.textContent = `${disk.mount || "-"} · ${disk.filesystem || "-"} · ${formatBytes(disk.usedBytes)} / ${formatBytes(disk.totalBytes)}`;
+      row.appendChild(meta);
+      els.diskList.appendChild(row);
+    }
+  }
+
+  function renderMetricGrid(container, items) {
+    container.innerHTML = "";
+    for (const item of items) {
+      const card = document.createElement("div");
+      card.className = "metric";
+
+      const label = document.createElement("span");
+      label.className = "metric-label";
+      label.textContent = item.label;
+      card.appendChild(label);
+
+      const value = document.createElement("strong");
+      value.textContent = item.value == null ? "-" : item.value;
+      card.appendChild(value);
+
+      const detail = document.createElement("span");
+      detail.className = "metric-detail";
+      detail.textContent = item.detail || "";
+      card.appendChild(detail);
+
+      if (item.bar != null) {
+        card.appendChild(progressBar(item.bar));
+      }
+
+      container.appendChild(card);
+    }
+  }
+
+  function barRow(label, value) {
+    const row = document.createElement("div");
+    row.className = "bar-row";
+
+    const name = document.createElement("span");
+    name.textContent = label;
+    row.appendChild(name);
+
+    row.appendChild(progressBar(value));
+
+    const text = document.createElement("strong");
+    text.textContent = formatPercent(value);
+    row.appendChild(text);
+
+    return row;
+  }
+
+  function progressBar(value) {
+    const outer = document.createElement("div");
+    outer.className = "progress";
+    const inner = document.createElement("div");
+    inner.style.width = `${clamp(value == null ? 0 : value, 0, 100)}%`;
+    outer.appendChild(inner);
+    return outer;
+  }
+
+  function appendCell(tr, text) {
+    const td = document.createElement("td");
+    td.textContent = text == null ? "-" : text;
+    tr.appendChild(td);
+  }
+
+  function emptyRow(tbody, colspan, message) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = colspan;
+    td.className = "empty-cell";
+    td.textContent = message;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  function cpuUsage(current, previous) {
+    if (!current || !previous) return null;
+    const totalDelta = current.total - previous.total;
+    const busyDelta = current.busy - previous.busy;
+    if (totalDelta <= 0) return null;
+    return clamp((busyDelta / totalDelta) * 100, 0, 100);
+  }
+
+  function percent(used, total) {
+    if (used == null || !total) return null;
+    return (used / total) * 100;
+  }
+
+  function subtract(left, right) {
+    if (left == null || right == null) return null;
+    return Math.max(left - right, 0);
+  }
+
+  function elapsedSeconds(current, previous) {
+    if (!current || !previous) return null;
+    const currentTime = Date.parse(current.collectedAt);
+    const previousTime = Date.parse(previous.collectedAt);
+    if (!Number.isFinite(currentTime) || !Number.isFinite(previousTime)) return null;
+    return Math.max((currentTime - previousTime) / 1000, 0.001);
+  }
+
+  function formatBytes(value) {
+    if (value == null || Number.isNaN(Number(value))) return "-";
+    const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+    let number = Number(value);
+    let unit = 0;
+    while (number >= 1024 && unit < units.length - 1) {
+      number /= 1024;
+      unit += 1;
+    }
+    return `${formatNumber(number)} ${units[unit]}`;
+  }
+
+  function formatRate(value) {
+    return value == null ? "-" : `${formatBytes(value)}/s`;
+  }
+
+  function formatPercent(value) {
+    return value == null ? "-" : `${formatNumber(value)}%`;
+  }
+
+  function formatNumber(value) {
+    if (value == null || Number.isNaN(Number(value))) return "-";
+    return Number(value).toLocaleString([], { maximumFractionDigits: 1 });
+  }
+
+  function formatDuration(seconds) {
+    if (seconds == null) return "-";
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (days > 0) return `${days}д ${hours}ч`;
+    if (hours > 0) return `${hours}ч ${minutes}м`;
+    return `${minutes}м`;
+  }
+
+  function formatDateTime(value) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString();
+  }
+
+  function clamp(value, min, max) {
+    return Math.min(Math.max(value, min), max);
+  }
+
+  function toast(message) {
+    els.toast.textContent = message;
+    els.toast.classList.add("is-visible");
+    window.clearTimeout(toast.timer);
+    toast.timer = window.setTimeout(() => els.toast.classList.remove("is-visible"), 3200);
+  }
+
+  async function guarded(fn) {
+    try {
+      await fn();
+    } catch (error) {
+      els.connectionStatus.textContent = "ошибка";
+      toast(error.message || String(error));
+    }
+  }
+
+  function restartTimer() {
+    window.clearInterval(state.timer);
+    state.timer = window.setInterval(() => guarded(loadStatus), state.refreshMs);
+  }
+
+  function wireEvents() {
+    applyQueryToken();
+    els.tokenInput.value = token();
+    els.tokenForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
+      await guarded(loadStatus);
+    });
+    els.clearToken.addEventListener("click", async () => {
+      sessionStorage.removeItem("simple-dvr-token");
+      els.tokenInput.value = "";
+      await guarded(loadStatus);
+    });
+    els.refreshNow.addEventListener("click", () => guarded(loadStatus));
+    els.refreshInterval.addEventListener("change", () => {
+      state.refreshMs = Number(els.refreshInterval.value) || 2000;
+      restartTimer();
+    });
+  }
+
+  wireEvents();
+  guarded(loadStatus);
+  restartTimer();
+})();

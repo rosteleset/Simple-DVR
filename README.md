@@ -58,6 +58,8 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` direct DVR file access
 - `GET /admin` built-in administration and monitoring panel
+- `GET /dashboard` built-in server state dashboard
+- `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `POST /api/streams`
@@ -107,9 +109,11 @@ The panel can:
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons
 
-The static `/admin` page is served by the application, but management operations still go through `/api/streams*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+The separate `/dashboard` page shows server state from `GET /api/system/status`: CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage.
 
-The panel can preload a token from `/admin?token=<token>`, `/admin?management_token=<token>`, or `/admin?managementToken=<token>`. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
+The static `/admin` and `/dashboard` pages are served by the application, but management and system-status data still go through `/api/streams*` or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+
+Both panels can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
 When the panel is opened through the Elixir port `3000`, WebRTC is not available on the same origin because WHEP is provided by the nginx/SRS endpoint. Set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
 

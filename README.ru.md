@@ -58,6 +58,8 @@ mix run --no-halt
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` прямой доступ к DVR-файлам
 - `GET /admin` встроенная панель администрирования и мониторинга
+- `GET /dashboard` встроенный dashboard состояния сервера
+- `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `POST /api/streams`
@@ -107,9 +109,11 @@ mix run --no-halt
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования
 
-Статическая страница `/admin` отдаётся приложением, но операции управления всё равно идут через `/api/streams*` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+Отдельная страница `/dashboard` показывает состояние сервера из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков.
 
-Панель может подхватить токен из `/admin?token=<token>`, `/admin?management_token=<token>` или `/admin?managementToken=<token>`. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
+Статические страницы `/admin` и `/dashboard` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*` или `/api/system/status` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+
+Обе панели могут подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
 
 Если панель открыта через Elixir-порт `3000`, WebRTC недоступен на том же origin, потому что WHEP отдаёт nginx/SRS endpoint. Укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
 

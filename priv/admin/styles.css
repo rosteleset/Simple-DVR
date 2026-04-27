@@ -103,6 +103,12 @@ label {
   line-height: 1.2;
 }
 
+.topnav a {
+  color: var(--accent);
+  font-weight: 650;
+  text-decoration: none;
+}
+
 .topbar p {
   margin-top: 4px;
   color: var(--muted);

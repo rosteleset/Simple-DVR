@@ -7,7 +7,8 @@ defmodule SimpleMediaServer.Web.ManagementAuth do
 
   def init(opts), do: opts
 
-  def call(%Plug.Conn{path_info: ["api", "streams" | _rest]} = conn, _opts) do
+  def call(%Plug.Conn{path_info: ["api", api_group | _rest]} = conn, _opts)
+      when api_group in ["streams", "system"] do
     cond do
       not remote_allowed?(conn) ->
         conn

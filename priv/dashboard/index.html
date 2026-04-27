@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Simple DVR Dashboard</title>
+    <link rel="stylesheet" href="/dashboard/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Server Dashboard</h1>
+        <p>Состояние сервера Simple DVR</p>
+      </div>
+      <nav class="topnav">
+        <a href="/admin">Администрирование</a>
+      </nav>
+      <form class="token-form" id="token-form">
+        <label for="token-input">Management token</label>
+        <div class="input-row">
+          <input id="token-input" type="password" autocomplete="off" />
+          <button type="submit">Применить</button>
+          <button type="button" id="clear-token">Сброс</button>
+        </div>
+      </form>
+    </header>
+
+    <main class="dashboard">
+      <section class="status-strip">
+        <div>
+          <span class="eyebrow">Статус</span>
+          <strong id="connection-status">загрузка</strong>
+        </div>
+        <div>
+          <span class="eyebrow">Обновлено</span>
+          <strong id="updated-at">-</strong>
+        </div>
+        <div class="refresh-controls">
+          <label for="refresh-interval">Интервал</label>
+          <select id="refresh-interval">
+            <option value="1000">1 сек</option>
+            <option value="2000" selected>2 сек</option>
+            <option value="5000">5 сек</option>
+            <option value="10000">10 сек</option>
+          </select>
+          <button id="refresh-now" type="button">Обновить</button>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Сервер</h2>
+        </div>
+        <div class="metric-grid" id="host-summary"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>CPU</h2>
+        </div>
+        <div class="metric-grid" id="cpu-overview"></div>
+        <div class="core-list" id="cpu-cores"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Память</h2>
+        </div>
+        <div class="metric-grid" id="memory-overview"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>Процессы</h2>
+        </div>
+        <div class="metric-grid" id="process-summary"></div>
+        <div class="table-shell">
+          <table>
+            <thead>
+              <tr>
+                <th>PID</th>
+                <th>Процесс</th>
+                <th>Состояние</th>
+                <th>CPU</th>
+                <th>RSS</th>
+                <th>Threads</th>
+              </tr>
+            </thead>
+            <tbody id="process-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section split">
+        <div>
+          <div class="section-head">
+            <h2>Сеть</h2>
+          </div>
+          <div class="table-shell">
+            <table>
+              <thead>
+                <tr>
+                  <th>Интерфейс</th>
+                  <th>RX</th>
+                  <th>TX</th>
+                  <th>Ошибки</th>
+                </tr>
+              </thead>
+              <tbody id="network-table"></tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <div class="section-head">
+            <h2>Диски</h2>
+          </div>
+          <div class="disk-list" id="disk-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" aria-live="polite"></div>
+    <script src="/dashboard/app.js"></script>
+  </body>
+</html>
