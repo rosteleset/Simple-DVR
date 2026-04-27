@@ -170,6 +170,54 @@ label {
   font-size: 16px;
 }
 
+.stream-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.stream-stat {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  padding: 8px;
+}
+
+.stream-stat-value {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 750;
+  line-height: 1;
+  text-overflow: ellipsis;
+}
+
+.stream-stat-label {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stream-stat.is-running {
+  border-color: rgba(15, 157, 88, 0.32);
+}
+
+.stream-stat.is-disabled {
+  border-color: rgba(102, 112, 121, 0.38);
+}
+
+.stream-stat.is-waiting,
+.stream-stat.is-restarting {
+  border-color: rgba(180, 95, 6, 0.38);
+}
+
 .stream-list {
   display: grid;
   gap: 8px;

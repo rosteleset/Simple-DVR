@@ -16,6 +16,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "/dashboard"
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
+    assert conn.resp_body =~ "Сводная статистика потоков"
     assert conn.resp_body =~ "Поиск по имени или URL"
     assert conn.resp_body =~ "bulk-toolbar"
     assert conn.resp_body =~ "Все видимые"
@@ -44,6 +45,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "HLS_BUFFER_CONFIG"
     assert js_conn.resp_body =~ "liveBackBufferLength"
     assert js_conn.resp_body =~ "releasePlayerMedia"
+    assert js_conn.resp_body =~ "renderStreamSummary"
+    assert js_conn.resp_body =~ "streamStats"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -52,6 +55,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".ffmpeg-logs"
     assert css_conn.resp_body =~ ".bulk-toolbar"
     assert css_conn.resp_body =~ ".stream-quick-actions"
+    assert css_conn.resp_body =~ ".stream-summary-grid"
+    assert css_conn.resp_body =~ ".stream-stat"
   end
 
   test "serves server dashboard shell" do

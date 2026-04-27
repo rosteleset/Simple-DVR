@@ -189,6 +189,7 @@ http://127.0.0.1:3000/dashboard
 Панель также использует endpoints мониторинга и воспроизведения:
 
 - `GET /api/streams` для config и runtime status потоков
+- сводные счетчики потоков считаются в браузере из `GET /api/streams`
 - `POST /api/streams/bulk` для массового запуска/остановки/включения/отключения/удаления выбранных потоков
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива

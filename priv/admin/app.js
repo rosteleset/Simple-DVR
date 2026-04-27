@@ -38,6 +38,7 @@
     clearWhepBase: document.getElementById("clear-whep-base"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
+    streamSummary: document.getElementById("stream-summary"),
     bulkCount: document.getElementById("bulk-count"),
     selectVisibleStreams: document.getElementById("select-visible-streams"),
     clearStreamSelection: document.getElementById("clear-stream-selection"),
@@ -178,6 +179,7 @@
 
   function renderStreams() {
     els.streamList.innerHTML = "";
+    renderStreamSummary();
     if (state.streams.length === 0) {
       renderStreamEmpty("Потоков нет");
       updateBulkToolbar();
@@ -233,6 +235,41 @@
       els.streamList.appendChild(item);
     }
     updateBulkToolbar();
+  }
+
+  function renderStreamSummary() {
+    const stats = streamStats();
+    const items = [
+      ["Всего", stats.total, "total"],
+      ["Показано", stats.visible, "visible"],
+      ["Запущены", stats.running, "running"],
+      ["Отключены", stats.disabled, "disabled"],
+      ["Ожидают", stats.waiting, "waiting"],
+      ["Restart", stats.restarting, "restarting"]
+    ];
+
+    els.streamSummary.innerHTML = "";
+    for (const [label, value, status] of items) {
+      const item = document.createElement("div");
+      item.className = `stream-stat is-${status}`;
+      item.innerHTML = `
+        <span class="stream-stat-value">${value}</span>
+        <span class="stream-stat-label">${label}</span>
+      `;
+      els.streamSummary.appendChild(item);
+    }
+  }
+
+  function streamStats() {
+    const visible = filteredStreams();
+    return {
+      total: state.streams.length,
+      visible: visible.length,
+      running: state.streams.filter((stream) => stream.running).length,
+      disabled: state.streams.filter((stream) => !stream.enabled).length,
+      waiting: state.streams.filter((stream) => stream.enabled && !stream.running).length,
+      restarting: state.streams.filter((stream) => stream.restarting).length
+    };
   }
 
   async function selectStream(name) {
