@@ -794,7 +794,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `/api/streams*` для управления потоками.
 - `/:camera/recording_status.json` для диапазонов архива.
 - `/:camera/live.m3u8` для live HLS.
-- `/:camera/whep/` для live WebRTC, если настроен SRS/nginx WHEP proxy.
+- `/:camera/whep/` для live WebRTC, если настроен SRS/nginx WHEP proxy. Оператор может переопределить WHEP origin в браузере, когда сама admin-панель открыта через порт `3000`.
 - `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>` и `/:camera/archive-:from-:duration.mp4` для archive playback/export.
 
 ### `SimpleMediaServer.Web.StreamController`

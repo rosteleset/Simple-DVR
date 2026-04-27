@@ -794,7 +794,7 @@ The panel uses:
 - `/api/streams*` for stream management.
 - `/:camera/recording_status.json` for archive ranges.
 - `/:camera/live.m3u8` for live HLS.
-- `/:camera/whep/` for live WebRTC when the SRS/nginx WHEP proxy is configured.
+- `/:camera/whep/` for live WebRTC when the SRS/nginx WHEP proxy is configured. Operators can override the WHEP origin in the browser when the admin panel itself is loaded through port `3000`.
 - `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>` and `/:camera/archive-:from-:duration.mp4` for archive playback/export.
 
 ### `SimpleMediaServer.Web.StreamController`

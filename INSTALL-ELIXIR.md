@@ -173,6 +173,12 @@ Security notes:
 - If you intentionally expose remote management through nginx, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
 - Do not expose `/api/streams*` tokenless.
 
+WebRTC note:
+
+- WHEP is served by the nginx/SRS endpoint, not by the Elixir port `3000`.
+- If operators open the panel through `http://127.0.0.1:3000/admin`, set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
+- Streams without `rtmpPushUrl` are not available through WebRTC.
+
 ## Production build
 
 ```bash

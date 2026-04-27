@@ -19,6 +19,9 @@
     tokenForm: document.getElementById("token-form"),
     tokenInput: document.getElementById("token-input"),
     clearToken: document.getElementById("clear-token"),
+    whepForm: document.getElementById("whep-form"),
+    whepBaseInput: document.getElementById("whep-base-input"),
+    clearWhepBase: document.getElementById("clear-whep-base"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
@@ -60,6 +63,10 @@
 
   function token() {
     return sessionStorage.getItem("simple-dvr-token") || "";
+  }
+
+  function whepBase() {
+    return sessionStorage.getItem("simple-dvr-whep-base") || "";
   }
 
   function apiHeaders(extra = {}) {
@@ -155,7 +162,7 @@
     els.statusPills.innerHTML = "";
     if (!stream) {
       fillForm(null);
-      setButtons(false);
+      setButtons(null);
       return;
     }
     addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
@@ -164,7 +171,7 @@
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
     fillForm(stream);
-    setButtons(true);
+    setButtons(stream);
   }
 
   function addPill(text, good) {
@@ -174,15 +181,22 @@
     els.statusPills.appendChild(pill);
   }
 
-  function setButtons(hasSelection) {
+  function setButtons(stream) {
+    const hasSelection = Boolean(stream);
     els.startStream.disabled = !hasSelection;
     els.stopStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
     els.playLiveHls.disabled = !hasSelection;
-    els.playLiveWebrtc.disabled = !hasSelection;
+    els.playLiveWebrtc.disabled = !webRtcAvailable(stream);
+    els.playLiveWebrtc.title =
+      hasSelection && !webRtcAvailable(stream) ? "WebRTC требует rtmpPushUrl/SRS для выбранного потока" : "";
     els.playArchiveHls.disabled = !hasSelection;
     els.buildMp4Link.disabled = !hasSelection;
     els.refreshRanges.disabled = !hasSelection;
+  }
+
+  function webRtcAvailable(stream) {
+    return Boolean(stream && stream.rtmpPushUrl);
   }
 
   function dotClass(stream) {
@@ -336,8 +350,12 @@
 
   async function playWebrtc() {
     const stream = requireStream();
+    if (!webRtcAvailable(stream)) {
+      throw new Error("WebRTC недоступен: у потока не задан rtmpPushUrl/SRS");
+    }
+    const url = whepUrl(stream);
     stopPlayback();
-    els.playerMeta.textContent = `Live WebRTC: /${stream.name}/whep/`;
+    els.playerMeta.textContent = `Live WebRTC: ${url}`;
     const pc = new RTCPeerConnection();
     state.pc = pc;
     const media = new MediaStream();
@@ -348,15 +366,40 @@
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await waitIceComplete(pc);
-    const response = await fetch(`/${encodeURIComponent(stream.name)}/whep/`, {
+    const response = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/sdp", accept: "application/sdp" },
       body: pc.localDescription.sdp
     });
-    if (!response.ok) throw new Error(`WHEP HTTP ${response.status}`);
+    if (!response.ok) {
+      throw new Error(whepError(response.status));
+    }
     const answer = await response.text();
     await pc.setRemoteDescription({ type: "answer", sdp: answer });
     await els.player.play().catch(() => {});
+  }
+
+  function whepUrl(stream) {
+    const path = `/${encodeURIComponent(stream.name)}/whep/`;
+    const base = normalizedWhepBase();
+    return base ? `${base}${path}` : path;
+  }
+
+  function normalizedWhepBase() {
+    const value = whepBase().trim();
+    if (!value) return "";
+    try {
+      return new URL(value).origin;
+    } catch (_error) {
+      throw new Error("Некорректный WHEP base URL");
+    }
+  }
+
+  function whepError(status) {
+    if (status === 404) {
+      return "WHEP HTTP 404: если панель открыта через порт 3000, задайте WHEP base URL на nginx/SRS endpoint";
+    }
+    return `WHEP HTTP ${status}`;
   }
 
   function waitIceComplete(pc) {
@@ -522,6 +565,7 @@
 
   function wireEvents() {
     els.tokenInput.value = token();
+    els.whepBaseInput.value = whepBase();
     els.tokenForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
@@ -531,6 +575,22 @@
       sessionStorage.removeItem("simple-dvr-token");
       els.tokenInput.value = "";
       await guarded(() => loadStreams(false));
+    });
+    els.whepForm.addEventListener("submit", (event) => guarded(() => {
+      event.preventDefault();
+      const value = els.whepBaseInput.value.trim();
+      if (value) {
+        new URL(value);
+        sessionStorage.setItem("simple-dvr-whep-base", value);
+      } else {
+        sessionStorage.removeItem("simple-dvr-whep-base");
+      }
+      toast("WHEP base URL сохранён");
+    }));
+    els.clearWhepBase.addEventListener("click", () => {
+      sessionStorage.removeItem("simple-dvr-whep-base");
+      els.whepBaseInput.value = "";
+      toast("WHEP base URL сброшен");
     });
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
@@ -644,7 +704,7 @@
   }
 
   wireEvents();
-  setButtons(false);
+  setButtons(null);
   guarded(() => loadStreams(false));
   state.refreshTimer = window.setInterval(() => guarded(() => loadStreams(true)), 5000);
 })();

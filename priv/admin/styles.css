@@ -108,11 +108,14 @@ label {
   color: var(--muted);
 }
 
-.token-form {
-  width: min(440px, 42vw);
+.header-settings {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(300px, 1fr);
+  gap: 12px;
+  width: min(760px, 58vw);
 }
 
-.token-row,
+.input-row,
 .button-row {
   display: flex;
   gap: 8px;
@@ -433,7 +436,8 @@ video {
     flex-direction: column;
   }
 
-  .token-form {
+  .header-settings {
+    grid-template-columns: 1fr;
     width: 100%;
   }
 

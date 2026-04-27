@@ -187,6 +187,12 @@ http://127.0.0.1:3000/admin
 - Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
 - Не публикуйте `/api/streams*` без токена.
 
+Заметка по WebRTC:
+
+- WHEP отдаёт nginx/SRS endpoint, а не Elixir-порт `3000`.
+- Если операторы открывают панель через `http://127.0.0.1:3000/admin`, укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
+- Потоки без `rtmpPushUrl` недоступны через WebRTC.
+
 ## Production-сборка
 
 Собрать release:

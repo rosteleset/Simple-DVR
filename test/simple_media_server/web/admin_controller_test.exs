@@ -13,6 +13,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     assert conn.resp_body =~ "Simple DVR"
     assert conn.resp_body =~ "/admin/app.js"
+    assert conn.resp_body =~ "WHEP base URL"
   end
 
   test "serves admin assets" do
@@ -22,6 +23,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.status == 200
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
     assert js_conn.resp_body =~ "api/streams"
+    assert js_conn.resp_body =~ "simple-dvr-whep-base"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
