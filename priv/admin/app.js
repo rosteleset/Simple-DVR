@@ -7,6 +7,7 @@
     timelineEnd: null,
     selectionStart: null,
     selectionEnd: null,
+    archiveSelectionStream: null,
     hls: null,
     pc: null,
     refreshTimer: null,
@@ -252,8 +253,13 @@
 
   async function loadRanges() {
     const stream = selectedStream();
+    const preserveSelection =
+      stream && state.archiveSelectionStream === stream.name && validSelection(state.selectionStart, state.selectionEnd);
+    const preservedStart = state.selectionStart;
+    const preservedEnd = state.selectionEnd;
     state.ranges = [];
     if (!stream) {
+      clearSelection();
       renderTimeline();
       return;
     }
@@ -263,30 +269,66 @@
     } catch (_error) {
       state.ranges = [];
     }
-    setDefaultSelection();
+    if (!updateTimelineBounds()) {
+      clearSelection();
+      renderTimeline();
+      return;
+    }
+    if (preserveSelection && selectionIntersectsRanges(preservedStart, preservedEnd)) {
+      state.selectionStart = preservedStart;
+      state.selectionEnd = preservedEnd;
+      state.archiveSelectionStream = stream.name;
+      updateMp4Link();
+    } else {
+      setDefaultSelection(stream.name);
+    }
     renderTimeline();
   }
 
-  function setDefaultSelection() {
+  function updateTimelineBounds() {
     if (state.ranges.length === 0) {
       state.timelineStart = null;
       state.timelineEnd = null;
-      state.selectionStart = null;
-      state.selectionEnd = null;
-      els.archiveStart.value = "";
-      els.archiveEnd.value = "";
-      return;
+      return false;
     }
     const starts = state.ranges.map((range) => range.from);
     const ends = state.ranges.map((range) => range.from + range.duration);
     state.timelineStart = Math.min(...starts);
     state.timelineEnd = Math.max(...ends);
+    return true;
+  }
+
+  function setDefaultSelection(streamName) {
     const last = state.ranges[state.ranges.length - 1];
     const end = last.from + last.duration;
     const start = Math.max(last.from, end - 900);
     state.selectionStart = start;
     state.selectionEnd = end;
+    state.archiveSelectionStream = streamName;
     syncFieldsFromSelection();
+  }
+
+  function clearSelection() {
+    state.timelineStart = null;
+    state.timelineEnd = null;
+    state.selectionStart = null;
+    state.selectionEnd = null;
+    state.archiveSelectionStream = null;
+    els.archiveStart.value = "";
+    els.archiveEnd.value = "";
+    updateMp4Link();
+  }
+
+  function validSelection(start, end) {
+    return start != null && end != null && end > start;
+  }
+
+  function selectionIntersectsRanges(start, end) {
+    return state.ranges.some((range) => {
+      const rangeStart = range.from;
+      const rangeEnd = range.from + range.duration;
+      return end > rangeStart && start < rangeEnd;
+    });
   }
 
   function renderTimeline() {
@@ -305,11 +347,15 @@
       els.timeline.appendChild(bar);
     }
     if (state.selectionStart && state.selectionEnd) {
+      const visibleStart = Math.max(state.selectionStart, state.timelineStart);
+      const visibleEnd = Math.min(state.selectionEnd, state.timelineEnd);
       const selection = document.createElement("div");
       selection.className = "selection";
-      selection.style.left = `${((state.selectionStart - state.timelineStart) / span) * 100}%`;
-      selection.style.width = `${Math.max(((state.selectionEnd - state.selectionStart) / span) * 100, 0.4)}%`;
-      els.timeline.appendChild(selection);
+      if (visibleEnd > visibleStart) {
+        selection.style.left = `${((visibleStart - state.timelineStart) / span) * 100}%`;
+        selection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.4)}%`;
+        els.timeline.appendChild(selection);
+      }
     }
     addTimelineLabel(state.timelineStart, "0%");
     addTimelineLabel(state.timelineEnd, "100%");
@@ -333,6 +379,7 @@
 
   function syncFieldsFromSelection() {
     if (!state.selectionStart || !state.selectionEnd) return;
+    state.archiveSelectionStream = state.selectedName;
     els.archiveStart.value = toDatetimeLocal(state.selectionStart);
     els.archiveEnd.value = toDatetimeLocal(state.selectionEnd);
     updateMp4Link();
@@ -344,6 +391,7 @@
     if (start && end && end > start) {
       state.selectionStart = start;
       state.selectionEnd = end;
+      state.archiveSelectionStream = state.selectedName;
       renderTimeline();
       updateMp4Link();
     }
