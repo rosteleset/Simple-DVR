@@ -325,10 +325,10 @@
     const stats = streamStats();
     const items = [
       { label: "Всего", value: stats.total, status: "total", filter: "all", title: "Показать все потоки" },
-      { label: "Показано", value: stats.visible, status: "visible", filter: "shown", title: "Сбросить фильтр по карточке" },
-      { label: "Запущены", value: stats.running, status: "running", filter: "running" },
+      { label: "Включены", value: stats.enabled, status: "enabled", filter: "enabled" },
       { label: "Отключены", value: stats.disabled, status: "disabled", filter: "disabled" },
-      { label: "Ожидают", value: stats.waiting, status: "waiting", filter: "waiting" },
+      { label: "Пишут архив", value: stats.archiveWriting, status: "archive", filter: "archive-writing" },
+      { label: "FFmpeg нет", value: stats.ffmpegFailed, status: "ffmpeg-failed", filter: "ffmpeg-failed" },
       { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting" },
       { label: "SRS live", value: stats.srsActive, status: "srs", filter: "srs-live" },
       { label: "SRS нет", value: stats.srsMissing, status: "srs-missing", filter: "srs-missing" },
@@ -355,15 +355,15 @@
   }
 
   function streamStats() {
-    const visible = filteredStreams();
-    const srsStreams = state.streams.map((stream) => stream.srs).filter(Boolean);
+    const searched = searchFilteredStreams();
+    const srsStreams = searched.map((stream) => stream.srs).filter(Boolean);
     return {
       total: state.streams.length,
-      visible: visible.length,
-      running: state.streams.filter((stream) => stream.running).length,
-      disabled: state.streams.filter((stream) => !stream.enabled).length,
-      waiting: state.streams.filter((stream) => stream.enabled && !stream.running).length,
-      restarting: state.streams.filter((stream) => stream.restarting).length,
+      enabled: searched.filter((stream) => stream.enabled).length,
+      disabled: searched.filter((stream) => !stream.enabled).length,
+      archiveWriting: searched.filter((stream) => stream.archiveStatus && stream.archiveStatus.writing).length,
+      ffmpegFailed: searched.filter((stream) => stream.enabled && !stream.running).length,
+      restarting: searched.filter((stream) => stream.restarting).length,
       srsActive: srsStreams.filter((srs) => srs.present === true).length,
       srsMissing: srsStreams.filter((srs) => srs.present === false).length,
       srsViewers: srsStreams.reduce((sum, srs) => sum + srsViewerClients(srs), 0),
@@ -374,7 +374,6 @@
 
   function summaryCardActive(filter) {
     if (filter === "all") return !state.summaryFilter && !state.streamFilter.trim();
-    if (filter === "shown") return !state.summaryFilter && Boolean(state.streamFilter.trim());
     return state.summaryFilter === filter;
   }
 
@@ -396,6 +395,9 @@
         stream.rtmpPushUrl || "",
         stream.srsStreamName || "",
         stream.srs ? stream.srs.present : "",
+        stream.archiveStatus ? (stream.archiveStatus.writing ? 1 : 0) : "",
+        stream.archiveStatus ? stream.archiveStatus.latestUnix || "" : "",
+        stream.archiveStatus ? stream.archiveStatus.lagSeconds || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.status || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.videoCodec || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.audioCodec || "" : "",
@@ -632,11 +634,13 @@
   function matchesSummaryFilter(stream, filter) {
     const srs = stream.srs || null;
     switch (filter) {
-      case "running":
-        return Boolean(stream.running);
+      case "enabled":
+        return Boolean(stream.enabled);
       case "disabled":
         return !stream.enabled;
-      case "waiting":
+      case "archive-writing":
+        return Boolean(stream.archiveStatus && stream.archiveStatus.writing);
+      case "ffmpeg-failed":
         return Boolean(stream.enabled && !stream.running);
       case "restarting":
         return Boolean(stream.restarting);
@@ -1737,8 +1741,6 @@
       state.summaryFilter = null;
       state.streamFilter = "";
       els.streamSearch.value = "";
-    } else if (filter === "shown") {
-      state.summaryFilter = null;
     } else {
       state.summaryFilter = state.summaryFilter === filter ? null : filter;
     }

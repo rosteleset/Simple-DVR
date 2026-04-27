@@ -223,7 +223,8 @@ button.stream-stat:hover,
   white-space: nowrap;
 }
 
-.stream-stat.is-running {
+.stream-stat.is-enabled,
+.stream-stat.is-archive {
   border-color: rgba(15, 157, 88, 0.32);
 }
 
@@ -231,9 +232,12 @@ button.stream-stat:hover,
   border-color: rgba(102, 112, 121, 0.38);
 }
 
-.stream-stat.is-waiting,
 .stream-stat.is-restarting {
   border-color: rgba(180, 95, 6, 0.38);
+}
+
+.stream-stat.is-ffmpeg-failed {
+  border-color: rgba(179, 38, 30, 0.32);
 }
 
 .stream-stat.is-srs {

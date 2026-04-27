@@ -80,11 +80,23 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["supervisorRunning"] == false
     assert Map.has_key?(stream, "ffprobeSummary")
 
+    assert %{
+             "writing" => false,
+             "latestUnix" => nil,
+             "lagSeconds" => nil,
+             "staleAfterSeconds" => 60
+           } = stream["archiveStatus"]
+
     show_conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
 
     assert show_conn.status == 200
 
-    assert %{"name" => name, "running" => false, "supervisorRunning" => false} =
+    assert %{
+             "name" => name,
+             "running" => false,
+             "supervisorRunning" => false,
+             "archiveStatus" => %{"writing" => false}
+           } =
              Jason.decode!(show_conn.resp_body)
 
     assert name == camera.name

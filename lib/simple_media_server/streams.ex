@@ -28,14 +28,16 @@ defmodule SimpleMediaServer.Streams do
     srs_lookup = srs_lookup(config.cameras, config)
     ffprobe_summaries = FFprobeStore.summaries(Enum.map(config.cameras, & &1.name))
 
-    Enum.map(config.cameras, &stream_status(&1, srs_lookup, ffprobe_summaries))
+    Enum.map(config.cameras, &stream_status(&1, config, srs_lookup, ffprobe_summaries))
   end
 
   def fetch(name) when is_binary(name) do
+    config = Store.get()
+
     case Store.fetch_camera(name) do
       {:ok, camera} ->
         {:ok,
-         stream_status(camera, srs_lookup([camera], Store.get()), %{
+         stream_status(camera, config, srs_lookup([camera], config), %{
            name => FFprobeStore.summary(name)
          })}
 
@@ -103,10 +105,12 @@ defmodule SimpleMediaServer.Streams do
   def stop(name) when is_binary(name), do: set_enabled(name, false)
 
   def stream_status(%Camera{} = camera) do
-    stream_status(camera, :skip_srs, %{camera.name => FFprobeStore.summary(camera.name)})
+    stream_status(camera, Store.get(), :skip_srs, %{
+      camera.name => FFprobeStore.summary(camera.name)
+    })
   end
 
-  defp stream_status(%Camera{} = camera, srs_lookup, ffprobe_summaries) do
+  defp stream_status(%Camera{} = camera, config, srs_lookup, ffprobe_summaries) do
     runtime = Manager.runtime_status(camera)
     srs_stream_name = StreamName.from_rtmp_url(camera.rtmp_push_url)
 
@@ -126,6 +130,7 @@ defmodule SimpleMediaServer.Streams do
       rtmpPushUrl: camera.rtmp_push_url,
       srsStreamName: srs_stream_name,
       srs: srs_status(srs_stream_name, srs_lookup),
+      archiveStatus: archive_status(camera, runtime, config),
       ffprobeSummary: Map.get(ffprobe_summaries, camera.name)
     }
   end
@@ -163,6 +168,44 @@ defmodule SimpleMediaServer.Streams do
   defp srs_status(stream_name, {:error, reason}) do
     %{streamName: stream_name, present: nil, error: inspect(reason)}
   end
+
+  defp archive_status(%Camera{} = camera, runtime, config) do
+    latest_unix =
+      camera.name
+      |> latest_archive_entry()
+      |> latest_entry_unix()
+
+    now_unix = System.system_time(:second)
+    lag_seconds = if latest_unix, do: max(now_unix - latest_unix, 0)
+    stale_after_seconds = archive_stale_after_seconds(config.segment_duration)
+
+    %{
+      writing:
+        runtime.running == true and is_integer(lag_seconds) and
+          lag_seconds <= stale_after_seconds,
+      latestUnix: latest_unix,
+      lagSeconds: lag_seconds,
+      staleAfterSeconds: stale_after_seconds
+    }
+  end
+
+  defp latest_archive_entry(camera_name) do
+    case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
+      [{pid, _value}] -> GenServer.call(pid, :latest_entry, 500)
+      [] -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp latest_entry_unix(%{unix: unix}) when is_integer(unix), do: unix
+  defp latest_entry_unix(_entry), do: nil
+
+  defp archive_stale_after_seconds(segment_duration) when is_number(segment_duration) do
+    max(60, ceil(segment_duration * 4))
+  end
+
+  defp archive_stale_after_seconds(_segment_duration), do: 60
 
   defp set_enabled(name, enabled) do
     with {:ok, camera} <- Store.set_camera_enabled(name, enabled),
