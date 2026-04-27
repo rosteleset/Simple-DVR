@@ -56,6 +56,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
        recording_enabled: recording_enabled,
        port: nil,
        os_pid: nil,
+       ffmpeg_started_at_unix: nil,
        restart_timer: nil,
        last_args: [],
        log_partial: ""
@@ -64,12 +65,18 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   @impl true
   def handle_call(:status, _from, state) do
+    running = port_alive?(state.port)
+    started_at_unix = if running, do: Map.get(state, :ffmpeg_started_at_unix)
+    uptime_seconds = ffmpeg_uptime_seconds(running, started_at_unix)
+
     {:reply,
      %{
        enabled: state.recording_enabled,
-       running: port_alive?(state.port),
+       running: running,
        restarting: not is_nil(state.restart_timer),
        os_pid: state.os_pid,
+       ffmpeg_started_at_unix: started_at_unix,
+       ffmpeg_uptime_seconds: uptime_seconds,
        last_args: state.last_args
      }, state}
   end
@@ -167,6 +174,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
              | config: config,
                port: port,
                os_pid: os_pid,
+               ffmpeg_started_at_unix: start_unix,
                restart_timer: nil,
                last_args: args,
                log_partial: ""
@@ -206,6 +214,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
          state
          | port: nil,
            os_pid: nil,
+           ffmpeg_started_at_unix: nil,
            restart_timer: nil
        }}
     else
@@ -238,9 +247,17 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     if port_alive?(state.port) do
       log_event(state.camera.name, :info, "ffmpeg health check stopped disabled runtime")
       stop_ffmpeg(state)
-      %{state | port: nil, os_pid: nil, restart_timer: nil, log_partial: ""}
+
+      %{
+        state
+        | port: nil,
+          os_pid: nil,
+          ffmpeg_started_at_unix: nil,
+          restart_timer: nil,
+          log_partial: ""
+      }
     else
-      %{state | port: nil, os_pid: nil, restart_timer: nil}
+      %{state | port: nil, os_pid: nil, ffmpeg_started_at_unix: nil, restart_timer: nil}
     end
   end
 
@@ -250,7 +267,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         state
 
       state.restart_timer ->
-        %{state | port: nil, os_pid: nil}
+        %{state | port: nil, os_pid: nil, ffmpeg_started_at_unix: nil}
 
       true ->
         log_event(
@@ -262,6 +279,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         state
         |> Map.put(:port, nil)
         |> Map.put(:os_pid, nil)
+        |> Map.put(:ffmpeg_started_at_unix, nil)
         |> Map.put(:log_partial, "")
         |> schedule_restart()
     end
@@ -275,6 +293,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       state
       |> Map.put(:port, nil)
       |> Map.put(:os_pid, nil)
+      |> Map.put(:ffmpeg_started_at_unix, nil)
       |> Map.put(:log_partial, "")
 
     if state.recording_enabled do
@@ -333,6 +352,12 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   catch
     :error, :badarg -> false
   end
+
+  defp ffmpeg_uptime_seconds(true, started_at_unix) when is_integer(started_at_unix) do
+    max(System.system_time(:second) - started_at_unix, 0)
+  end
+
+  defp ffmpeg_uptime_seconds(_running, _started_at_unix), do: nil
 
   defp refresh_runtime_state(state) do
     config = Store.get()

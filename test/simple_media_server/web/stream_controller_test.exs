@@ -81,6 +81,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["runtimeDesired"] == false
     assert stream["runtimeOverride"] == nil
     assert stream["supervisorRunning"] == false
+    assert stream["ffmpegStartedAtUnix"] == nil
+    assert stream["ffmpegUptimeSeconds"] == nil
     assert Map.has_key?(stream, "ffprobeSummary")
 
     assert %{
@@ -100,6 +102,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "runtimeDesired" => false,
              "runtimeOverride" => nil,
              "supervisorRunning" => false,
+             "ffmpegStartedAtUnix" => nil,
+             "ffmpegUptimeSeconds" => nil,
              "archiveStatus" => %{"writing" => false}
            } =
              Jason.decode!(show_conn.resp_body)

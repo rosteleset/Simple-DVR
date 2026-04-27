@@ -17,6 +17,30 @@ defmodule SimpleMediaServer.Camera.FFmpegRunnerTest do
     assert {:noreply, ^state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
   end
 
+  test "reports ffmpeg started time and uptime while port is alive" do
+    cat = System.find_executable("cat")
+    assert is_binary(cat)
+
+    started_at_unix = System.system_time(:second) - 65
+    port = Port.open({:spawn_executable, cat}, [:binary])
+
+    state = %{
+      recording_enabled: true,
+      port: port,
+      restart_timer: nil,
+      os_pid: 123,
+      ffmpeg_started_at_unix: started_at_unix,
+      last_args: []
+    }
+
+    assert {:reply, status, ^state} = FFmpegRunner.handle_call(:status, self(), state)
+    assert status.running == true
+    assert status.ffmpeg_started_at_unix == started_at_unix
+    assert status.ffmpeg_uptime_seconds >= 65
+
+    Port.close(port)
+  end
+
   test "health check schedules restart when desired ffmpeg process is missing" do
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", enabled: true}
     config = %Config{ffmpeg_restart_delay_ms: 5_000}

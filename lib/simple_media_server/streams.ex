@@ -197,6 +197,8 @@ defmodule SimpleMediaServer.Streams do
       runtimeOverride: runtime.runtime_override,
       supervisorRunning: runtime.supervisor_running,
       osPid: runtime.os_pid,
+      ffmpegStartedAtUnix: runtime.ffmpeg_started_at_unix,
+      ffmpegUptimeSeconds: runtime.ffmpeg_uptime_seconds,
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
       audioArgs: camera.audio_args,

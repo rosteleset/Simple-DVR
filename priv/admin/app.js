@@ -480,6 +480,8 @@
         stream.runtimeOverride || "",
         stream.supervisorRunning ? 1 : 0,
         stream.osPid || "",
+        stream.ffmpegStartedAtUnix || "",
+        stream.ffmpegUptimeSeconds || "",
         stream.retentionDays ?? "",
         stream.disableAudio ? 1 : 0,
         lines(stream.audioArgs),
@@ -584,6 +586,13 @@
   function streamTagSpecs(stream) {
     const summary = stream.ffprobeSummary || null;
     const specs = [];
+    if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
+      specs.push({
+        label: `ffmpeg ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`,
+        status: "good",
+        title: stream.ffmpegStartedAtUnix ? `started ${formatDateTime(stream.ffmpegStartedAtUnix)}` : ""
+      });
+    }
     if (summary && summary.status === "ok") {
       if (summary.videoCodec) specs.push({ label: `V ${summary.videoCodec}`, status: "media" });
       if (summary.audioCodec) specs.push({ label: `A ${summary.audioCodec}`, status: "media" });
@@ -793,6 +802,9 @@
     addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
     if (stream.runtimeOverride) addPill(`runtime ${stream.runtimeOverride}`, stream.runtimeDesired);
     addPill(stream.running ? "ffmpeg running" : "ffmpeg stopped", stream.running);
+    if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
+      addPill(`ffmpeg uptime ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`, true);
+    }
     addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
@@ -2120,6 +2132,12 @@
     const ms = numberValue(value);
     if (ms <= 0) return "";
     const seconds = Math.floor(ms / 1000);
+    return formatDurationSeconds(seconds);
+  }
+
+  function formatDurationSeconds(value) {
+    const seconds = Math.floor(numberValue(value));
+    if (seconds <= 0) return "0s";
     if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
     if (seconds >= 60) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
     return `${seconds}s`;

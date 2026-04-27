@@ -104,6 +104,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "archiveStatus"
     assert js_conn.resp_body =~ "runtimeDesired"
     assert js_conn.resp_body =~ "runtimeOverride"
+    assert js_conn.resp_body =~ "ffmpegUptimeSeconds"
+    assert js_conn.resp_body =~ "formatDurationSeconds"
     assert js_conn.resp_body =~ "archive-writing"
     assert js_conn.resp_body =~ "archive-not-writing"
     assert js_conn.resp_body =~ "archiveNotWriting"

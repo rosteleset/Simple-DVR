@@ -152,8 +152,18 @@ defmodule SimpleMediaServer.Camera.Manager do
 
     runner_status =
       case FFmpegRunner.status(camera.name) do
-        {:ok, status} -> status
-        {:error, _reason} -> %{running: false, restarting: false, os_pid: nil, last_args: []}
+        {:ok, status} ->
+          status
+
+        {:error, _reason} ->
+          %{
+            running: false,
+            restarting: false,
+            os_pid: nil,
+            ffmpeg_started_at_unix: nil,
+            ffmpeg_uptime_seconds: nil,
+            last_args: []
+          }
       end
 
     Map.merge(
