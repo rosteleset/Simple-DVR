@@ -195,6 +195,7 @@ http://127.0.0.1:3000/dashboard
 - `GET /api/streams` для config и runtime status потоков
 - stream responses включают `ffprobeSummary` с video codec, audio codec и bitrate из последнего сохранённого `ffprobe`; admin panel показывает эти значения тегами в списке потоков
 - сводные счетчики потоков, включая SRS live/viewer/bitrate stats, считаются в браузере из `GET /api/streams`
+- карточки сводных счетчиков кликабельны и фильтруют список потоков; `Всего` сбрасывает поиск и фильтр, `Показано` сбрасывает только фильтр по карточке
 - поиск и пагинация списка потоков выполняются в браузере по уже загруженному списку
 - stream responses включают `srsStreamName` и, если SRS API доступен, `srs` publish stats для потоков с `rtmpPushUrl`; admin panel использует `srsStreamName` для WHEP URL
 - `POST /api/streams/bulk` для массового запуска/остановки/включения/отключения/удаления выбранных потоков

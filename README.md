@@ -106,6 +106,7 @@ The panel can:
 
 - list streams with current `enabled`, `running`, supervisor, restart, PID, and SRS publish status from `GET /api/streams`
 - show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and estimated WebRTC readiness
+- filter the stream list by clicking aggregate summary cards
 - show aggregate stream counters for total, visible, running, disabled, waiting, restarting, and SRS live/viewer/bitrate stats
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
 - add, modify, start, stop, and delete streams through the management API

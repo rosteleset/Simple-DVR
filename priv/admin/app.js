@@ -28,6 +28,7 @@
     formDirty: false,
     lastFormKey: null,
     streamFilter: "",
+    summaryFilter: null,
     streamPage: 1,
     streamPageSize: loadStreamPageSize(),
     activeTab: "monitor",
@@ -323,23 +324,28 @@
   function renderStreamSummary() {
     const stats = streamStats();
     const items = [
-      ["Всего", stats.total, "total"],
-      ["Показано", stats.visible, "visible"],
-      ["Запущены", stats.running, "running"],
-      ["Отключены", stats.disabled, "disabled"],
-      ["Ожидают", stats.waiting, "waiting"],
-      ["Restart", stats.restarting, "restarting"],
-      ["SRS live", stats.srsActive, "srs"],
-      ["SRS нет", stats.srsMissing, "srs-missing"],
-      ["SRS viewers", stats.srsViewers, "srs"],
-      ["SRS in", formatKbps(stats.srsRecvKbps), "srs"],
-      ["SRS out", formatKbps(stats.srsSendKbps), "srs"]
+      { label: "Всего", value: stats.total, status: "total", filter: "all", title: "Показать все потоки" },
+      { label: "Показано", value: stats.visible, status: "visible", filter: "shown", title: "Сбросить фильтр по карточке" },
+      { label: "Запущены", value: stats.running, status: "running", filter: "running" },
+      { label: "Отключены", value: stats.disabled, status: "disabled", filter: "disabled" },
+      { label: "Ожидают", value: stats.waiting, status: "waiting", filter: "waiting" },
+      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting" },
+      { label: "SRS live", value: stats.srsActive, status: "srs", filter: "srs-live" },
+      { label: "SRS нет", value: stats.srsMissing, status: "srs-missing", filter: "srs-missing" },
+      { label: "SRS viewers", value: stats.srsViewers, status: "srs", filter: "srs-viewers" },
+      { label: "SRS in", value: formatKbps(stats.srsRecvKbps), status: "srs", filter: "srs-in" },
+      { label: "SRS out", value: formatKbps(stats.srsSendKbps), status: "srs", filter: "srs-out" }
     ];
 
     els.streamSummary.innerHTML = "";
-    for (const [label, value, status] of items) {
-      const item = document.createElement("div");
+    for (const { label, value, status, filter, title = "" } of items) {
+      const item = document.createElement("button");
+      item.type = "button";
       item.className = `stream-stat is-${status}`;
+      if (summaryCardActive(filter)) item.classList.add("is-active");
+      item.dataset.summaryFilter = filter;
+      item.setAttribute("aria-pressed", summaryCardActive(filter) ? "true" : "false");
+      if (title) item.title = title;
       item.innerHTML = `
         <span class="stream-stat-value">${value}</span>
         <span class="stream-stat-label">${label}</span>
@@ -364,6 +370,12 @@
       srsRecvKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.recvKbps), 0),
       srsSendKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.sendKbps), 0)
     };
+  }
+
+  function summaryCardActive(filter) {
+    if (filter === "all") return !state.summaryFilter && !state.streamFilter.trim();
+    if (filter === "shown") return !state.summaryFilter && Boolean(state.streamFilter.trim());
+    return state.summaryFilter === filter;
   }
 
   function streamsSignature(streams) {
@@ -599,6 +611,10 @@
   }
 
   function filteredStreams() {
+    return filterStreamsBySummary(searchFilteredStreams());
+  }
+
+  function searchFilteredStreams() {
     const query = state.streamFilter.trim().toLowerCase();
     if (!query) return state.streams;
     return state.streams.filter((stream) => {
@@ -606,6 +622,37 @@
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query));
     });
+  }
+
+  function filterStreamsBySummary(streams) {
+    if (!state.summaryFilter) return streams;
+    return streams.filter((stream) => matchesSummaryFilter(stream, state.summaryFilter));
+  }
+
+  function matchesSummaryFilter(stream, filter) {
+    const srs = stream.srs || null;
+    switch (filter) {
+      case "running":
+        return Boolean(stream.running);
+      case "disabled":
+        return !stream.enabled;
+      case "waiting":
+        return Boolean(stream.enabled && !stream.running);
+      case "restarting":
+        return Boolean(stream.restarting);
+      case "srs-live":
+        return Boolean(srs && srs.present === true);
+      case "srs-missing":
+        return Boolean(srs && srs.present === false);
+      case "srs-viewers":
+        return srsViewerClients(srs) > 0;
+      case "srs-in":
+        return Boolean(srs && numberValue(srs.recvKbps) > 0);
+      case "srs-out":
+        return Boolean(srs && numberValue(srs.sendKbps) > 0);
+      default:
+        return true;
+    }
   }
 
   function renderStreamEmpty(message) {
@@ -1591,6 +1638,7 @@
       state.streamPage = 1;
       renderStreams();
     });
+    els.streamSummary.addEventListener("click", handleStreamSummaryClick);
     els.firstStreamPage.addEventListener("click", () => setStreamPage(1));
     els.prevStreamPage.addEventListener("click", () => setStreamPage(state.streamPage - 1));
     els.nextStreamPage.addEventListener("click", () => setStreamPage(state.streamPage + 1));
@@ -1677,6 +1725,26 @@
       await loadStreams(false);
     }));
     wireTimelineDrag();
+  }
+
+  function handleStreamSummaryClick(event) {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest("[data-summary-filter]");
+    if (!button) return;
+    const filter = button.dataset.summaryFilter || "";
+
+    if (filter === "all") {
+      state.summaryFilter = null;
+      state.streamFilter = "";
+      els.streamSearch.value = "";
+    } else if (filter === "shown") {
+      state.summaryFilter = null;
+    } else {
+      state.summaryFilter = state.summaryFilter === filter ? null : filter;
+    }
+
+    state.streamPage = 1;
+    renderStreams();
   }
 
   function handleStreamListClick(event) {
