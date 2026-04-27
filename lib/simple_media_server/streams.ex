@@ -39,6 +39,19 @@ defmodule SimpleMediaServer.Streams do
     end
   end
 
+  def bulk(%{"action" => action, "names" => names}) when is_binary(action) and is_list(names) do
+    with {:ok, normalized_action} <- normalize_bulk_action(action),
+         {:ok, normalized_names} <- normalize_bulk_names(names) do
+      {:ok,
+       %{
+         action: normalized_action,
+         results: Enum.map(normalized_names, &bulk_one(normalized_action, &1))
+       }}
+    end
+  end
+
+  def bulk(_payload), do: {:error, :invalid_bulk_payload}
+
   def add(raw_camera) when is_map(raw_camera) do
     with {:ok, camera} <- build_camera(raw_camera),
          :ok <- validate_camera_name(camera.name),
@@ -95,6 +108,51 @@ defmodule SimpleMediaServer.Streams do
       {:ok, stream_status(camera)}
     end
   end
+
+  defp bulk_one(action, name) do
+    action
+    |> run_bulk_action(name)
+    |> case do
+      {:ok, result} -> %{name: name, status: "ok", result: result}
+      {:error, reason} -> %{name: name, status: "error", error: error_code(reason)}
+    end
+  end
+
+  defp run_bulk_action("start", name), do: start(name)
+  defp run_bulk_action("enable", name), do: start(name)
+  defp run_bulk_action("stop", name), do: stop(name)
+  defp run_bulk_action("disable", name), do: stop(name)
+  defp run_bulk_action("delete", name), do: delete(name)
+
+  defp normalize_bulk_action(action) do
+    action = String.trim(action)
+
+    if action in ["start", "stop", "enable", "disable", "delete"] do
+      {:ok, action}
+    else
+      {:error, :invalid_bulk_action}
+    end
+  end
+
+  defp normalize_bulk_names(names) do
+    normalized =
+      names
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+
+    if normalized == [] do
+      {:error, :empty_bulk_selection}
+    else
+      {:ok, normalized}
+    end
+  end
+
+  defp error_code(:not_found), do: "stream_not_found"
+  defp error_code(:invalid_camera_name), do: "invalid_stream_name"
+  defp error_code({:persist_failed, reason}), do: "config_persist_failed:#{inspect(reason)}"
+  defp error_code(reason), do: inspect(reason)
 
   defp fetch_camera_config(name) do
     case Store.fetch_camera(name) do

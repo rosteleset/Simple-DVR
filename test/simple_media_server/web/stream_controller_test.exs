@@ -97,6 +97,71 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert message == "sample ffmpeg error"
   end
 
+  test "runs bulk stream actions", %{camera: camera} do
+    start_conn =
+      conn(
+        :post,
+        "/api/streams/bulk",
+        Jason.encode!(%{"action" => "start", "names" => [camera.name, "missing_cam"]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert start_conn.status == 200
+    assert %{"action" => "start", "results" => results} = Jason.decode!(start_conn.resp_body)
+    assert Enum.any?(results, &(&1["name"] == camera.name and &1["status"] == "ok"))
+
+    assert Enum.any?(
+             results,
+             &(&1["name"] == "missing_cam" and &1["status"] == "error" and
+                 &1["error"] == "stream_not_found")
+           )
+
+    assert {:ok, %{enabled: true}} = Store.fetch_camera(camera.name)
+
+    disable_conn =
+      conn(
+        :post,
+        "/api/streams/bulk",
+        Jason.encode!(%{"action" => "disable", "names" => [camera.name]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert disable_conn.status == 200
+
+    assert %{"action" => "disable", "results" => [%{"status" => "ok"}]} =
+             Jason.decode!(disable_conn.resp_body)
+
+    assert {:ok, %{enabled: false}} = Store.fetch_camera(camera.name)
+  end
+
+  test "rejects invalid bulk stream actions" do
+    empty_conn =
+      conn(
+        :post,
+        "/api/streams/bulk",
+        Jason.encode!(%{"action" => "start", "names" => []})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert empty_conn.status == 400
+    assert %{"error" => "empty_bulk_selection"} = Jason.decode!(empty_conn.resp_body)
+
+    invalid_conn =
+      conn(
+        :post,
+        "/api/streams/bulk",
+        Jason.encode!(%{"action" => "restart", "names" => ["cam1"]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert invalid_conn.status == 422
+    assert %{"error" => "invalid_bulk_action"} = Jason.decode!(invalid_conn.resp_body)
+  end
+
   test "adds, modifies, starts, stops, and deletes a stream", %{config_path: config_path} do
     name = "hot_cam_#{System.unique_integer([:positive])}"
 

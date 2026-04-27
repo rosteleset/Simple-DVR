@@ -179,6 +179,40 @@ label {
   margin-bottom: 12px;
 }
 
+.bulk-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 10px;
+  box-shadow: var(--shadow);
+}
+
+.bulk-summary,
+.bulk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bulk-summary {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.bulk-row button {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
 .stream-empty {
   border: 1px dashed var(--line);
   border-radius: 7px;
@@ -189,7 +223,8 @@ label {
 
 .stream-item {
   display: grid;
-  gap: 6px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
   width: 100%;
   text-align: left;
   border: 1px solid var(--line);
@@ -199,8 +234,23 @@ label {
   box-shadow: var(--shadow);
 }
 
+.stream-item:hover {
+  border-color: var(--accent);
+}
+
 .stream-item.is-active {
   border-color: var(--accent);
+}
+
+.stream-select {
+  width: auto;
+  margin-top: 2px;
+}
+
+.stream-main {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
 }
 
 .stream-title {
@@ -218,6 +268,19 @@ label {
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.stream-quick-actions {
+  grid-column: 2;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mini-button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
 }
 
 .dot {

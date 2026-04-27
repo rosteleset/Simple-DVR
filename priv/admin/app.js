@@ -17,7 +17,8 @@
     formDirty: false,
     lastFormKey: null,
     streamFilter: "",
-    activeTab: "monitor"
+    activeTab: "monitor",
+    bulkSelection: new Set()
   };
 
   const els = {
@@ -29,6 +30,10 @@
     clearWhepBase: document.getElementById("clear-whep-base"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
+    bulkCount: document.getElementById("bulk-count"),
+    selectVisibleStreams: document.getElementById("select-visible-streams"),
+    clearStreamSelection: document.getElementById("clear-stream-selection"),
+    bulkActionButtons: document.querySelectorAll("[data-bulk-action]"),
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
@@ -149,6 +154,7 @@
   async function loadStreams(keepSelection = true) {
     const data = await api("/api/streams");
     state.streams = data.streams || [];
+    pruneBulkSelection();
     if (state.creatingNew) {
       state.selectedName = null;
     } else if (!keepSelection || !state.streams.some((stream) => stream.name === state.selectedName)) {
@@ -166,35 +172,162 @@
     els.streamList.innerHTML = "";
     if (state.streams.length === 0) {
       renderStreamEmpty("Потоков нет");
+      updateBulkToolbar();
       return;
     }
     const streams = filteredStreams();
     if (streams.length === 0) {
       renderStreamEmpty("Ничего не найдено");
+      updateBulkToolbar();
       return;
     }
     for (const stream of streams) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `stream-item${stream.name === state.selectedName ? " is-active" : ""}`;
-      button.innerHTML = `
+      const item = document.createElement("div");
+      item.className = `stream-item${stream.name === state.selectedName ? " is-active" : ""}`;
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "stream-select";
+      checkbox.checked = state.bulkSelection.has(stream.name);
+      checkbox.setAttribute("aria-label", `Выделить ${stream.name}`);
+      checkbox.addEventListener("click", (event) => event.stopPropagation());
+      checkbox.addEventListener("change", () => {
+        setBulkSelected(stream.name, checkbox.checked);
+      });
+      item.appendChild(checkbox);
+
+      const main = document.createElement("div");
+      main.className = "stream-main";
+      main.innerHTML = `
         <span class="stream-title">
           <span>${escapeHtml(stream.name)}</span>
           <span class="dot ${dotClass(stream)}"></span>
         </span>
         <span class="stream-source">${escapeHtml(stream.source || "")}</span>
       `;
-      button.addEventListener("click", async () => {
-        state.selectedName = stream.name;
-        state.creatingNew = false;
-        state.formDirty = false;
-        renderStreams();
-        renderSelected();
-        await loadRanges();
-        if (state.activeTab === "logs") await loadLogs();
+      item.appendChild(main);
+
+      const actions = document.createElement("div");
+      actions.className = "stream-quick-actions";
+      actions.appendChild(quickActionButton("Старт", () => quickStreamAction(stream.name, "start")));
+      actions.appendChild(quickActionButton("Стоп", () => quickStreamAction(stream.name, "stop"), "danger"));
+      item.appendChild(actions);
+
+      item.addEventListener("click", () => selectStream(stream.name));
+      item.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectStream(stream.name);
+        }
       });
-      els.streamList.appendChild(button);
+      els.streamList.appendChild(item);
     }
+    updateBulkToolbar();
+  }
+
+  async function selectStream(name) {
+    const stream = state.streams.find((item) => item.name === name);
+    if (!stream) return;
+    state.selectedName = stream.name;
+    state.creatingNew = false;
+    state.formDirty = false;
+    renderStreams();
+    renderSelected();
+    await loadRanges();
+    if (state.activeTab === "logs") await loadLogs();
+  }
+
+  function quickActionButton(label, handler, className = "") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `mini-button${className ? ` ${className}` : ""}`;
+    button.textContent = label;
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      guarded(handler);
+    });
+    return button;
+  }
+
+  async function quickStreamAction(name, action) {
+    state.selectedName = name;
+    await jsonApi(`/api/streams/${encodeURIComponent(name)}/${action}`, "POST", {});
+    toast(action === "start" ? "Поток запущен" : "Поток остановлен");
+    await loadStreams(true);
+  }
+
+  function setBulkSelected(name, selected) {
+    if (selected) {
+      state.bulkSelection.add(name);
+    } else {
+      state.bulkSelection.delete(name);
+    }
+    updateBulkToolbar();
+  }
+
+  function selectVisibleStreams() {
+    for (const stream of filteredStreams()) {
+      state.bulkSelection.add(stream.name);
+    }
+    renderStreams();
+  }
+
+  function clearBulkSelection() {
+    state.bulkSelection.clear();
+    renderStreams();
+  }
+
+  function selectedBulkNames() {
+    const existing = new Set(state.streams.map((stream) => stream.name));
+    return Array.from(state.bulkSelection).filter((name) => existing.has(name));
+  }
+
+  function pruneBulkSelection() {
+    state.bulkSelection = new Set(selectedBulkNames());
+  }
+
+  function updateBulkToolbar() {
+    const selected = selectedBulkNames();
+    const visibleCount = filteredStreams().length;
+    els.bulkCount.textContent = `${selected.length} выбрано`;
+    els.clearStreamSelection.disabled = selected.length === 0;
+    els.selectVisibleStreams.disabled = visibleCount === 0;
+    els.bulkActionButtons.forEach((button) => {
+      button.disabled = selected.length === 0;
+    });
+  }
+
+  async function bulkAction(action) {
+    const names = selectedBulkNames();
+    if (names.length === 0) throw new Error("Нет выбранных потоков");
+    if (action === "delete" && !window.confirm(`Удалить выбранные потоки (${names.length})?`)) return;
+
+    const result = await jsonApi("/api/streams/bulk", "POST", { action, names });
+    const failed = (result.results || []).filter((item) => item.status !== "ok");
+    if (action === "delete") {
+      for (const item of result.results || []) {
+        if (item.status === "ok") state.bulkSelection.delete(item.name);
+      }
+    }
+    toast(bulkToast(action, names.length, failed.length));
+    await loadStreams(true);
+  }
+
+  function bulkToast(action, count, failedCount) {
+    const actionText =
+      {
+        start: "запущено",
+        stop: "остановлено",
+        enable: "включено",
+        disable: "отключено",
+        delete: "удалено"
+      }[action] || "обработано";
+
+    return failedCount === 0
+      ? `${count} поток(ов) ${actionText}`
+      : `${count - failedCount} поток(ов) ${actionText}, ошибок: ${failedCount}`;
   }
 
   function filteredStreams() {
@@ -688,6 +821,7 @@
         items: [
           apiItem("Список потоков", "GET", "/api/streams"),
           apiItem("Добавить поток", "POST", "/api/streams"),
+          apiItem("Массовые операции", "POST", "/api/streams/bulk"),
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
           apiItem("Логи FFmpeg", "GET", `/api/streams/${name}/logs`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
@@ -920,6 +1054,11 @@
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
       renderStreams();
+    });
+    els.selectVisibleStreams.addEventListener("click", selectVisibleStreams);
+    els.clearStreamSelection.addEventListener("click", clearBulkSelection);
+    els.bulkActionButtons.forEach((button) => {
+      button.addEventListener("click", () => guarded(() => bulkAction(button.dataset.bulkAction)));
     });
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));

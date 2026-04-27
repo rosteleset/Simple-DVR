@@ -54,6 +54,22 @@
           aria-label="Поиск потоков"
           placeholder="Поиск по имени или URL"
         />
+        <div class="bulk-toolbar" id="bulk-toolbar">
+          <div class="bulk-summary">
+            <span id="bulk-count">0 выбрано</span>
+            <div class="bulk-row">
+              <button id="select-visible-streams" type="button">Все видимые</button>
+              <button id="clear-stream-selection" type="button">Снять</button>
+            </div>
+          </div>
+          <div class="bulk-row">
+            <button id="bulk-start" type="button" data-bulk-action="start">Старт</button>
+            <button id="bulk-stop" type="button" data-bulk-action="stop">Стоп</button>
+            <button id="bulk-enable" type="button" data-bulk-action="enable">Вкл</button>
+            <button id="bulk-disable" type="button" data-bulk-action="disable">Выкл</button>
+            <button id="bulk-delete" type="button" data-bulk-action="delete" class="danger">Удалить</button>
+          </div>
+        </div>
         <div class="stream-list" id="stream-list"></div>
       </aside>
 

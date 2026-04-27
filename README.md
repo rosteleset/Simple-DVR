@@ -64,6 +64,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
 - `POST /api/streams`
+- `POST /api/streams/bulk`
 - `PUT /api/streams/:name` or `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
 - `POST /api/streams/:name/stop`
@@ -102,6 +103,7 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 The panel can:
 
 - list streams with current `enabled`, `running`, supervisor, restart, and PID status from `GET /api/streams`
+- search streams by name/source URL, select visible streams, and run bulk start/stop/enable/disable/delete actions
 - add, modify, start, stop, and delete streams through the management API
 - show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
 - show the archive timeline from `/:camera/recording_status.json`
@@ -145,6 +147,10 @@ curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+
+curl -X POST http://127.0.0.1:3000/api/streams/bulk \
+  -H 'content-type: application/json' \
+  -d '{"action":"start","names":["cam1","cam2"]}'
 ```
 
 CLI examples:
@@ -156,6 +162,8 @@ mix simple_media_server.streams modify cam3 --source rtsp://login:password@camer
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
+mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams stop cam1 cam2
 ```
 
 When a token is configured, pass it as `--token <token>` or export `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.

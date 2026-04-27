@@ -114,6 +114,7 @@ Endpoint для runtime-management:
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
 - `POST /api/streams`
+- `POST /api/streams/bulk`
 - `PUT /api/streams/:name`
 - `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
@@ -151,7 +152,13 @@ curl -X PATCH http://127.0.0.1:3000/api/streams/cam3 \
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+
+curl -X POST http://127.0.0.1:3000/api/streams/bulk \
+  -H 'content-type: application/json' \
+  -d '{"action":"start","names":["cam1","cam2"]}'
 ```
+
+Массовый `action` принимает `start`, `stop`, `enable`, `disable` и `delete`. `enable` является алиасом `start`, `disable` является алиасом `stop`.
 
 CLI из исходного дерева вызывает тот же HTTP API:
 
@@ -162,6 +169,8 @@ mix simple_media_server.streams modify cam3 --data '{"retentionDays":14}'
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
+mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams stop cam1 cam2
 ```
 
 CLI использует `SIMPLE_MEDIA_SERVER_API_URL`, либо `http://127.0.0.1:$PORT`, либо `http://127.0.0.1:3000`. Для явного адреса используйте `--base-url`. Токен передавайте через `--token` или `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
@@ -175,11 +184,12 @@ http://127.0.0.1:3000/admin
 http://127.0.0.1:3000/dashboard
 ```
 
-Это статические UI, которые отдаёт Elixir-приложение. Изменение, запуск, остановка, удаление потоков и чтение состояния сервера защищены через `SimpleMediaServer.Web.ManagementAuth`.
+Это статические UI, которые отдаёт Elixir-приложение. Изменение, запуск, остановка, массовые операции, удаление потоков и чтение состояния сервера защищены через `SimpleMediaServer.Web.ManagementAuth`.
 
 Панель также использует endpoints мониторинга и воспроизведения:
 
 - `GET /api/streams` для config и runtime status потоков
+- `POST /api/streams/bulk` для массового запуска/остановки/включения/отключения/удаления выбранных потоков
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
 - `GET /:camera/live.m3u8` для live HLS playback

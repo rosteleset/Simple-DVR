@@ -100,6 +100,7 @@ Runtime management endpoints:
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
 - `POST /api/streams`
+- `POST /api/streams/bulk`
 - `PUT /api/streams/:name`
 - `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
@@ -137,7 +138,13 @@ curl -X PATCH http://127.0.0.1:3000/api/streams/cam3 \
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+
+curl -X POST http://127.0.0.1:3000/api/streams/bulk \
+  -H 'content-type: application/json' \
+  -d '{"action":"start","names":["cam1","cam2"]}'
 ```
+
+Bulk `action` accepts `start`, `stop`, `enable`, `disable`, and `delete`. `enable` is an alias for `start`; `disable` is an alias for `stop`.
 
 The source-tree CLI wraps the same HTTP API:
 
@@ -148,6 +155,8 @@ mix simple_media_server.streams modify cam3 --data '{"retentionDays":14}'
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
+mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams stop cam1 cam2
 ```
 
 The CLI uses `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`, or `http://127.0.0.1:3000`. Use `--base-url` to override it. Pass a token through `--token` or `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
@@ -161,11 +170,12 @@ http://127.0.0.1:3000/admin
 http://127.0.0.1:3000/dashboard
 ```
 
-They are static UIs served from the Elixir app. Stream edits, start/stop, deletion, and server-status reads are protected by `SimpleMediaServer.Web.ManagementAuth`.
+They are static UIs served from the Elixir app. Stream edits, start/stop, bulk operations, deletion, and server-status reads are protected by `SimpleMediaServer.Web.ManagementAuth`.
 
 The panel also reads monitoring and playback endpoints:
 
 - `GET /api/streams` for stream config and runtime status
+- `POST /api/streams/bulk` for selected-stream bulk start/stop/enable/disable/delete operations
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback

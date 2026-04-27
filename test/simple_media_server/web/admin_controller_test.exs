@@ -17,6 +17,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "/dashboard"
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
     assert conn.resp_body =~ "Поиск по имени или URL"
+    assert conn.resp_body =~ "bulk-toolbar"
+    assert conn.resp_body =~ "Все видимые"
     assert conn.resp_body =~ "API методы выбранного потока"
     assert conn.resp_body =~ "FFmpeg logs"
   end
@@ -37,12 +39,16 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/logs?limit=300"
     assert js_conn.resp_body =~ "renderLogs"
     assert js_conn.resp_body =~ "ADMIN_REFRESH_MS = 10000"
+    assert js_conn.resp_body =~ "/api/streams/bulk"
+    assert js_conn.resp_body =~ "bulkAction"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
     assert css_conn.resp_body =~ ".api-row"
     assert css_conn.resp_body =~ ".ffmpeg-logs"
+    assert css_conn.resp_body =~ ".bulk-toolbar"
+    assert css_conn.resp_body =~ ".stream-quick-actions"
   end
 
   test "serves server dashboard shell" do

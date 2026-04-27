@@ -13,6 +13,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       mix simple_media_server.streams stop cam1
       mix simple_media_server.streams start cam1
       mix simple_media_server.streams delete cam1
+      mix simple_media_server.streams bulk start cam1 cam2 cam3
 
   The default API URL is `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`,
   or `http://127.0.0.1:3000`. Override it with `--base-url`.
@@ -31,6 +32,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     mix simple_media_server.streams start NAME
     mix simple_media_server.streams stop NAME
     mix simple_media_server.streams delete NAME
+    mix simple_media_server.streams bulk ACTION NAME...
 
   Common options:
     --base-url URL        API base URL
@@ -105,15 +107,90 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       ["start", name] ->
         request(:post, base_url, stream_path(name) <> "/start", %{}, token, json_output?)
 
+      ["start" | names] ->
+        request(
+          :post,
+          base_url,
+          "/api/streams/bulk",
+          bulk_body("start", names),
+          token,
+          json_output?
+        )
+
       ["stop", name] ->
         request(:post, base_url, stream_path(name) <> "/stop", %{}, token, json_output?)
+
+      ["stop" | names] ->
+        request(
+          :post,
+          base_url,
+          "/api/streams/bulk",
+          bulk_body("stop", names),
+          token,
+          json_output?
+        )
 
       ["delete", name] ->
         request(:delete, base_url, stream_path(name), nil, token, json_output?)
 
+      ["delete" | names] ->
+        request(
+          :post,
+          base_url,
+          "/api/streams/bulk",
+          bulk_body("delete", names),
+          token,
+          json_output?
+        )
+
+      ["enable" | names] ->
+        request(
+          :post,
+          base_url,
+          "/api/streams/bulk",
+          bulk_body("enable", names),
+          token,
+          json_output?
+        )
+
+      ["disable" | names] ->
+        request(
+          :post,
+          base_url,
+          "/api/streams/bulk",
+          bulk_body("disable", names),
+          token,
+          json_output?
+        )
+
+      ["bulk", action | names] ->
+        request(
+          :post,
+          base_url,
+          "/api/streams/bulk",
+          bulk_body(action, names),
+          token,
+          json_output?
+        )
+
       _other ->
         Mix.raise(@usage)
     end
+  end
+
+  defp bulk_body(action, names) do
+    action = String.trim(action)
+    names = Enum.map(names, &String.trim/1)
+
+    unless action in ["start", "stop", "enable", "disable", "delete"] do
+      Mix.raise("bulk ACTION must be one of: start, stop, enable, disable, delete")
+    end
+
+    if Enum.all?(names, &(&1 == "")) do
+      Mix.raise("bulk operations require at least one stream name")
+    end
+
+    %{"action" => action, "names" => names}
   end
 
   defp add_body(opts) do

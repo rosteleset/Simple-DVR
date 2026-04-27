@@ -64,6 +64,7 @@ mix run --no-halt
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
 - `POST /api/streams`
+- `POST /api/streams/bulk`
 - `PUT /api/streams/:name` или `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
 - `POST /api/streams/:name/stop`
@@ -102,6 +103,7 @@ mix run --no-halt
 Панель умеет:
 
 - показывать список потоков со статусами `enabled`, `running`, supervisor, restart и PID из `GET /api/streams`
+- искать потоки по имени/source URL, выделять видимые потоки и выполнять массовый старт/стоп/включение/отключение/удаление
 - добавлять, изменять, запускать, останавливать и удалять потоки через management API
 - показывать ограниченный in-memory stdout/stderr log экземпляра `ffmpeg` для выбранного потока
 - показывать таймлайн архива из `/:camera/recording_status.json`
@@ -145,6 +147,10 @@ curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+
+curl -X POST http://127.0.0.1:3000/api/streams/bulk \
+  -H 'content-type: application/json' \
+  -d '{"action":"start","names":["cam1","cam2"]}'
 ```
 
 Примеры CLI:
@@ -156,6 +162,8 @@ mix simple_media_server.streams modify cam3 --source rtsp://login:password@camer
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
+mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams stop cam1 cam2
 ```
 
 Если задан токен, передайте его как `--token <token>` или экспортируйте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.

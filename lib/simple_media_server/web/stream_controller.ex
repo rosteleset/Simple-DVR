@@ -26,6 +26,16 @@ defmodule SimpleMediaServer.Web.StreamController do
     end
   end
 
+  def bulk(conn) do
+    with {:ok, body, conn} <- read_json_object(conn),
+         {:ok, result} <- Streams.bulk(body) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def create(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, stream} <- Streams.add(body) do
@@ -134,6 +144,18 @@ defmodule SimpleMediaServer.Web.StreamController do
 
   defp send_error(conn, :body_too_large) do
     ControllerHelpers.send_json(conn, 413, %{error: "body_too_large"})
+  end
+
+  defp send_error(conn, :invalid_bulk_payload) do
+    ControllerHelpers.send_json(conn, 400, %{error: "invalid_bulk_payload"})
+  end
+
+  defp send_error(conn, :empty_bulk_selection) do
+    ControllerHelpers.send_json(conn, 400, %{error: "empty_bulk_selection"})
+  end
+
+  defp send_error(conn, :invalid_bulk_action) do
+    ControllerHelpers.send_json(conn, 422, %{error: "invalid_bulk_action"})
   end
 
   defp send_error(conn, {:body_read_failed, reason}) do
