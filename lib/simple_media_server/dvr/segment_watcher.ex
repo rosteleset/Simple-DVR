@@ -77,7 +77,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   defp start_file_system(camera_path) do
     with :ok <- File.mkdir_p(camera_path) do
-      case FileSystem.start_link(dirs: [camera_path], recursive: true) do
+      case FileSystem.start_link(dirs: [camera_path]) do
         {:ok, watcher_pid} -> {:ok, watcher_pid}
         :ignore -> {:error, :file_system_ignored}
         {:error, reason} -> {:error, reason}

@@ -23,7 +23,7 @@ Supporting background processes:
 
 - `SimpleMediaServer.Previews.Scheduler`: periodically asks for latest preview generation for enabled cameras.
 - `SimpleMediaServer.Retention.Scheduler`: periodically deletes expired DVR data.
-- `Bandit` + `Plug.Router`: serves live playlists, archive playlists, previews, status, and static DVR files.
+- `Bandit` + `Plug.Router`: serves live playlists, archive playlists, previews, status, static DVR files, and the admin panel.
 - `SimpleMediaServer.Streams`: runtime stream management facade used by both HTTP API and CLI.
 
 ## Supervision Tree
@@ -732,9 +732,12 @@ Management security:
 - If the request passed through a proxy, `X-Forwarded-For` and `X-Real-IP` must also identify loopback clients unless remote management is explicitly enabled.
 - Setting `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` requires a matching bearer/header token for all management requests.
 - Remote management requires both `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` and a valid token.
+- The static `/admin` UI is intentionally separate from management authorization; its API calls are still guarded by `/api/streams*` auth.
 
 Routes:
 
+- `GET /admin`: serves the built-in web administration and monitoring panel.
+- `GET /admin/:asset`: serves the panel JavaScript and CSS assets.
 - `GET /api/streams`: list stream config and runtime state.
 - `GET /api/streams/:name`: show one stream.
 - `POST /api/streams`: add a stream and start its camera subtree.
@@ -775,6 +778,24 @@ Functions:
 - `token_allowed?/1` (private): allows local tokenless access only when no token is configured; remote access always needs a configured valid token.
 - `provided_tokens/1` (private): reads bearer and `X-Management-Token` values.
 - `secure_equal?/2` (private): compares token values without leaking prefix timing.
+
+### `SimpleMediaServer.Web.AdminController`
+
+Purpose: serves the static browser administration panel from `priv/admin`.
+
+Functions:
+
+- `index/1`: serves `priv/admin/index.html`.
+- `asset/2`: serves allowlisted assets such as `app.js` and `styles.css`.
+- `serve_file/3` (private): resolves assets through `Application.app_dir/2`, sets content type and `no-cache`, and sends the file.
+
+The panel uses:
+
+- `/api/streams*` for stream management.
+- `/:camera/recording_status.json` for archive ranges.
+- `/:camera/live.m3u8` for live HLS.
+- `/:camera/whep/` for live WebRTC when the SRS/nginx WHEP proxy is configured.
+- `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>` and `/:camera/archive-:from-:duration.mp4` for archive playback/export.
 
 ### `SimpleMediaServer.Web.StreamController`
 

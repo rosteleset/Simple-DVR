@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.Web.Router do
 
   import Plug.Conn
 
+  alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
   alias SimpleMediaServer.Web.LiveController
   alias SimpleMediaServer.Web.PreviewController
@@ -26,6 +27,14 @@ defmodule SimpleMediaServer.Web.Router do
   plug(SimpleMediaServer.Web.ManagementAuth)
   plug(:match)
   plug(:dispatch)
+
+  get "/admin" do
+    AdminController.index(conn)
+  end
+
+  get "/admin/:asset" do
+    AdminController.asset(conn, asset)
+  end
 
   get "/api/streams" do
     StreamController.index(conn)

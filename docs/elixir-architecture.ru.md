@@ -23,7 +23,7 @@ English version: [elixir-architecture.md](./elixir-architecture.md)
 
 - `SimpleMediaServer.Previews.Scheduler`: периодически запускает генерацию свежих превью для enabled-камер.
 - `SimpleMediaServer.Retention.Scheduler`: периодически удаляет устаревшие DVR-данные.
-- `Bandit` + `Plug.Router`: отдают live-плейлисты, archive-плейлисты, превью, статус и статические DVR-файлы.
+- `Bandit` + `Plug.Router`: отдают live-плейлисты, archive-плейлисты, превью, статус, статические DVR-файлы и admin-панель.
 - `SimpleMediaServer.Streams`: runtime-фасад управления потоками, который используют HTTP API и CLI.
 
 ## Дерево супервизии
@@ -732,9 +732,12 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - Если запрос прошёл через proxy, `X-Forwarded-For` и `X-Real-IP` также должны указывать на loopback-клиентов, если remote-управление явно не включено.
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` требует валидный bearer/header token для всех management-запросов.
 - Remote-управление требует одновременно `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и валидный токен.
+- Статический UI `/admin` намеренно отделён от management authorization; его API-вызовы всё равно защищены auth для `/api/streams*`.
 
 Маршруты:
 
+- `GET /admin`: отдаёт встроенную web-панель администрирования и мониторинга.
+- `GET /admin/:asset`: отдаёт JavaScript и CSS assets панели.
 - `GET /api/streams`: список stream config и runtime state.
 - `GET /api/streams/:name`: один поток.
 - `POST /api/streams`: добавить поток и запустить его camera subtree.
@@ -775,6 +778,24 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `token_allowed?/1` (private): разрешает локальный доступ без токена только если токен не настроен; remote-доступ всегда требует настроенный валидный токен.
 - `provided_tokens/1` (private): читает bearer token и `X-Management-Token`.
 - `secure_equal?/2` (private): сравнивает token values без утечки prefix timing.
+
+### `SimpleMediaServer.Web.AdminController`
+
+Назначение: отдаёт статическую browser-панель администрирования из `priv/admin`.
+
+Функции:
+
+- `index/1`: отдаёт `priv/admin/index.html`.
+- `asset/2`: отдаёт allowlisted assets, например `app.js` и `styles.css`.
+- `serve_file/3` (private): разрешает assets через `Application.app_dir/2`, выставляет content type и `no-cache`, затем отправляет файл.
+
+Панель использует:
+
+- `/api/streams*` для управления потоками.
+- `/:camera/recording_status.json` для диапазонов архива.
+- `/:camera/live.m3u8` для live HLS.
+- `/:camera/whep/` для live WebRTC, если настроен SRS/nginx WHEP proxy.
+- `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>` и `/:camera/archive-:from-:duration.mp4` для archive playback/export.
 
 ### `SimpleMediaServer.Web.StreamController`
 

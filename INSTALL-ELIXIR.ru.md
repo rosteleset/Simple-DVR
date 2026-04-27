@@ -100,6 +100,9 @@ http://127.0.0.1:3000/
 Дополнительно приложение умеет само отдавать:
 
 - `GET /dvr/...`
+- `GET /admin`
+- `GET /admin/app.js`
+- `GET /admin/styles.css`
 
 Endpoint для runtime-управления потоками:
 
@@ -158,6 +161,32 @@ mix simple_media_server.streams delete cam3
 
 CLI использует `SIMPLE_MEDIA_SERVER_API_URL`, либо `http://127.0.0.1:$PORT`, либо `http://127.0.0.1:3000`. Для явного адреса используйте `--base-url`. Токен передавайте через `--token` или `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
+## Web-панель администратора
+
+Встроенная browser-панель доступна по адресу:
+
+```text
+http://127.0.0.1:3000/admin
+```
+
+Это статический UI, который отдаётся Elixir-приложением. Он вызывает те же management endpoints, что и CLI, поэтому изменение, запуск, остановка и удаление потоков защищены через `SimpleMediaServer.Web.ManagementAuth`.
+
+Панель также использует endpoints мониторинга и воспроизведения:
+
+- `GET /api/streams` для config и runtime status потоков
+- `GET /:camera/recording_status.json` для диапазонов таймлайна архива
+- `GET /:camera/live.m3u8` для live HLS playback
+- `POST /:camera/whep/` для live WebRTC playback, если настроен SRS/nginx WHEP proxy
+- `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>` для archive HLS playback
+- `GET /:camera/archive-:from-:duration.mp4` для MP4-ссылок на архив
+
+Заметки по безопасности:
+
+- Локальное использование через `http://127.0.0.1:3000/admin` работает в рамках стандартной local-only политики management API.
+- Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
+- Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
+- Не публикуйте `/api/streams*` без токена.
+
 ## Production-сборка
 
 Собрать release:
@@ -205,6 +234,7 @@ WantedBy=multi-user.target
 
 - `/dvr/` отдается напрямую с диска
 - `/` проксируется на `127.0.0.1:3000`
+- proxy locations должны передавать `X-Forwarded-For` и `X-Real-IP`, чтобы local-only защита management API отличала внешних клиентов от прямых loopback-запросов
 
 То есть существующий `nginx_server.include` можно адаптировать минимально, просто поменяв upstream на Elixir-сервис.
 

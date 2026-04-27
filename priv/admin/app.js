@@ -1,0 +1,650 @@
+(() => {
+  const state = {
+    streams: [],
+    selectedName: null,
+    ranges: [],
+    timelineStart: null,
+    timelineEnd: null,
+    selectionStart: null,
+    selectionEnd: null,
+    hls: null,
+    pc: null,
+    refreshTimer: null,
+    creatingNew: false,
+    formDirty: false,
+    lastFormKey: null
+  };
+
+  const els = {
+    tokenForm: document.getElementById("token-form"),
+    tokenInput: document.getElementById("token-input"),
+    clearToken: document.getElementById("clear-token"),
+    refreshStreams: document.getElementById("refresh-streams"),
+    streamList: document.getElementById("stream-list"),
+    selectedTitle: document.getElementById("selected-title"),
+    statusPills: document.getElementById("status-pills"),
+    tabs: document.querySelectorAll(".tab"),
+    panels: {
+      monitor: document.getElementById("tab-monitor"),
+      manage: document.getElementById("tab-manage")
+    },
+    player: document.getElementById("player"),
+    playerMeta: document.getElementById("player-meta"),
+    timeline: document.getElementById("timeline"),
+    rangeSummary: document.getElementById("range-summary"),
+    archiveStart: document.getElementById("archive-start"),
+    archiveEnd: document.getElementById("archive-end"),
+    refreshRanges: document.getElementById("refresh-ranges"),
+    playLiveHls: document.getElementById("play-live-hls"),
+    playLiveWebrtc: document.getElementById("play-live-webrtc"),
+    playArchiveHls: document.getElementById("play-archive-hls"),
+    stopPlayer: document.getElementById("stop-player"),
+    buildMp4Link: document.getElementById("build-mp4-link"),
+    mp4Link: document.getElementById("mp4-link"),
+    form: document.getElementById("stream-form"),
+    name: document.getElementById("stream-name"),
+    source: document.getElementById("stream-source"),
+    retention: document.getElementById("stream-retention"),
+    rtmp: document.getElementById("stream-rtmp"),
+    enabled: document.getElementById("stream-enabled"),
+    disableAudio: document.getElementById("stream-disable-audio"),
+    audioArgs: document.getElementById("stream-audio-args"),
+    inputArgs: document.getElementById("stream-input-args"),
+    ffmpegArgs: document.getElementById("stream-ffmpeg-args"),
+    newStream: document.getElementById("new-stream"),
+    startStream: document.getElementById("start-stream"),
+    stopStream: document.getElementById("stop-stream"),
+    deleteStream: document.getElementById("delete-stream"),
+    toast: document.getElementById("toast")
+  };
+
+  function token() {
+    return sessionStorage.getItem("simple-dvr-token") || "";
+  }
+
+  function apiHeaders(extra = {}) {
+    const headers = { accept: "application/json", ...extra };
+    const currentToken = token();
+    if (currentToken) headers.authorization = `Bearer ${currentToken}`;
+    return headers;
+  }
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      ...options,
+      headers: apiHeaders(options.headers || {})
+    });
+    const text = await response.text();
+    let body = text;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch (_error) {
+      body = text;
+    }
+    if (!response.ok) {
+      const message = body && body.error ? body.error : `HTTP ${response.status}`;
+      throw new Error(message);
+    }
+    return body;
+  }
+
+  async function jsonApi(path, method, payload) {
+    return api(path, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload || {})
+    });
+  }
+
+  function toast(message) {
+    els.toast.textContent = message;
+    els.toast.classList.add("is-visible");
+    window.clearTimeout(toast.timer);
+    toast.timer = window.setTimeout(() => els.toast.classList.remove("is-visible"), 3200);
+  }
+
+  function selectedStream() {
+    return state.streams.find((stream) => stream.name === state.selectedName) || null;
+  }
+
+  async function loadStreams(keepSelection = true) {
+    const data = await api("/api/streams");
+    state.streams = data.streams || [];
+    if (state.creatingNew) {
+      state.selectedName = null;
+    } else if (!keepSelection || !state.streams.some((stream) => stream.name === state.selectedName)) {
+      state.selectedName = state.streams[0] ? state.streams[0].name : null;
+    }
+    renderStreams();
+    renderSelected();
+    await loadRanges();
+  }
+
+  function renderStreams() {
+    els.streamList.innerHTML = "";
+    if (state.streams.length === 0) {
+      els.streamList.textContent = "Потоков нет";
+      return;
+    }
+    for (const stream of state.streams) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `stream-item${stream.name === state.selectedName ? " is-active" : ""}`;
+      button.innerHTML = `
+        <span class="stream-title">
+          <span>${escapeHtml(stream.name)}</span>
+          <span class="dot ${dotClass(stream)}"></span>
+        </span>
+        <span class="stream-source">${escapeHtml(stream.source || "")}</span>
+      `;
+      button.addEventListener("click", async () => {
+        state.selectedName = stream.name;
+        state.creatingNew = false;
+        state.formDirty = false;
+        renderStreams();
+        renderSelected();
+        await loadRanges();
+      });
+      els.streamList.appendChild(button);
+    }
+  }
+
+  function renderSelected() {
+    const stream = selectedStream();
+    els.selectedTitle.textContent = stream ? stream.name : "-";
+    els.statusPills.innerHTML = "";
+    if (!stream) {
+      fillForm(null);
+      setButtons(false);
+      return;
+    }
+    addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
+    addPill(stream.running ? "ffmpeg running" : "ffmpeg stopped", stream.running);
+    addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
+    addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
+    if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
+    fillForm(stream);
+    setButtons(true);
+  }
+
+  function addPill(text, good) {
+    const pill = document.createElement("span");
+    pill.className = `pill ${good ? "is-good" : "is-bad"}`;
+    pill.textContent = text;
+    els.statusPills.appendChild(pill);
+  }
+
+  function setButtons(hasSelection) {
+    els.startStream.disabled = !hasSelection;
+    els.stopStream.disabled = !hasSelection;
+    els.deleteStream.disabled = !hasSelection;
+    els.playLiveHls.disabled = !hasSelection;
+    els.playLiveWebrtc.disabled = !hasSelection;
+    els.playArchiveHls.disabled = !hasSelection;
+    els.buildMp4Link.disabled = !hasSelection;
+    els.refreshRanges.disabled = !hasSelection;
+  }
+
+  function dotClass(stream) {
+    if (stream.running) return "is-running";
+    if (stream.restarting) return "is-waiting";
+    return "is-stopped";
+  }
+
+  async function loadRanges() {
+    const stream = selectedStream();
+    state.ranges = [];
+    if (!stream) {
+      renderTimeline();
+      return;
+    }
+    try {
+      const data = await api(`/${encodeURIComponent(stream.name)}/recording_status.json`);
+      state.ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+    } catch (_error) {
+      state.ranges = [];
+    }
+    setDefaultSelection();
+    renderTimeline();
+  }
+
+  function setDefaultSelection() {
+    if (state.ranges.length === 0) {
+      state.timelineStart = null;
+      state.timelineEnd = null;
+      state.selectionStart = null;
+      state.selectionEnd = null;
+      els.archiveStart.value = "";
+      els.archiveEnd.value = "";
+      return;
+    }
+    const starts = state.ranges.map((range) => range.from);
+    const ends = state.ranges.map((range) => range.from + range.duration);
+    state.timelineStart = Math.min(...starts);
+    state.timelineEnd = Math.max(...ends);
+    const last = state.ranges[state.ranges.length - 1];
+    const end = last.from + last.duration;
+    const start = Math.max(last.from, end - 900);
+    state.selectionStart = start;
+    state.selectionEnd = end;
+    syncFieldsFromSelection();
+  }
+
+  function renderTimeline() {
+    els.timeline.innerHTML = "";
+    if (!state.timelineStart || !state.timelineEnd || state.timelineEnd <= state.timelineStart) {
+      els.rangeSummary.textContent = "Архивных диапазонов нет";
+      return;
+    }
+    const span = state.timelineEnd - state.timelineStart;
+    for (const range of state.ranges) {
+      const bar = document.createElement("div");
+      bar.className = "range-bar";
+      bar.style.left = `${((range.from - state.timelineStart) / span) * 100}%`;
+      bar.style.width = `${Math.max((range.duration / span) * 100, 0.4)}%`;
+      bar.title = `${formatDateTime(range.from)} - ${formatDateTime(range.from + range.duration)}`;
+      els.timeline.appendChild(bar);
+    }
+    if (state.selectionStart && state.selectionEnd) {
+      const selection = document.createElement("div");
+      selection.className = "selection";
+      selection.style.left = `${((state.selectionStart - state.timelineStart) / span) * 100}%`;
+      selection.style.width = `${Math.max(((state.selectionEnd - state.selectionStart) / span) * 100, 0.4)}%`;
+      els.timeline.appendChild(selection);
+    }
+    addTimelineLabel(state.timelineStart, "0%");
+    addTimelineLabel(state.timelineEnd, "100%");
+    els.rangeSummary.textContent =
+      `${state.ranges.length} диапазон(ов), ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)}`;
+  }
+
+  function addTimelineLabel(unix, left) {
+    const label = document.createElement("span");
+    label.className = "timeline-label";
+    label.style.left = left;
+    label.textContent = shortDateTime(unix);
+    els.timeline.appendChild(label);
+  }
+
+  function timelineUnix(event) {
+    const rect = els.timeline.getBoundingClientRect();
+    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+    return Math.round(state.timelineStart + ratio * (state.timelineEnd - state.timelineStart));
+  }
+
+  function syncFieldsFromSelection() {
+    if (!state.selectionStart || !state.selectionEnd) return;
+    els.archiveStart.value = toDatetimeLocal(state.selectionStart);
+    els.archiveEnd.value = toDatetimeLocal(state.selectionEnd);
+    updateMp4Link();
+  }
+
+  function syncSelectionFromFields() {
+    const start = fromDatetimeLocal(els.archiveStart.value);
+    const end = fromDatetimeLocal(els.archiveEnd.value);
+    if (start && end && end > start) {
+      state.selectionStart = start;
+      state.selectionEnd = end;
+      renderTimeline();
+      updateMp4Link();
+    }
+  }
+
+  function selectedArchive() {
+    syncSelectionFromFields();
+    if (!state.selectionStart || !state.selectionEnd || state.selectionEnd <= state.selectionStart) {
+      throw new Error("archive interval is not selected");
+    }
+    return {
+      from: Math.floor(state.selectionStart),
+      to: Math.floor(state.selectionEnd),
+      duration: Math.max(1, Math.floor(state.selectionEnd - state.selectionStart))
+    };
+  }
+
+  async function playHls(url, label) {
+    stopPlayback();
+    els.playerMeta.textContent = label;
+    if (els.player.canPlayType("application/vnd.apple.mpegurl")) {
+      els.player.src = url;
+      await els.player.play().catch(() => {});
+      return;
+    }
+    await loadHlsJs();
+    if (!window.Hls || !window.Hls.isSupported()) {
+      throw new Error("HLS is not supported in this browser");
+    }
+    state.hls = new window.Hls({ lowLatencyMode: true });
+    state.hls.loadSource(url);
+    state.hls.attachMedia(els.player);
+    state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      els.player.play().catch(() => {});
+    });
+  }
+
+  function loadHlsJs() {
+    if (window.Hls) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/npm/hls.js@1.6.7/dist/hls.min.js";
+      script.async = true;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error("failed to load hls.js"));
+      document.head.appendChild(script);
+    });
+  }
+
+  async function playWebrtc() {
+    const stream = requireStream();
+    stopPlayback();
+    els.playerMeta.textContent = `Live WebRTC: /${stream.name}/whep/`;
+    const pc = new RTCPeerConnection();
+    state.pc = pc;
+    const media = new MediaStream();
+    els.player.srcObject = media;
+    pc.addTransceiver("video", { direction: "recvonly" });
+    pc.addTransceiver("audio", { direction: "recvonly" });
+    pc.ontrack = (event) => media.addTrack(event.track);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitIceComplete(pc);
+    const response = await fetch(`/${encodeURIComponent(stream.name)}/whep/`, {
+      method: "POST",
+      headers: { "content-type": "application/sdp", accept: "application/sdp" },
+      body: pc.localDescription.sdp
+    });
+    if (!response.ok) throw new Error(`WHEP HTTP ${response.status}`);
+    const answer = await response.text();
+    await pc.setRemoteDescription({ type: "answer", sdp: answer });
+    await els.player.play().catch(() => {});
+  }
+
+  function waitIceComplete(pc) {
+    if (pc.iceGatheringState === "complete") return Promise.resolve();
+    return new Promise((resolve) => {
+      const timeout = window.setTimeout(done, 3000);
+      pc.addEventListener("icegatheringstatechange", () => {
+        if (pc.iceGatheringState === "complete") done();
+      });
+      function done() {
+        window.clearTimeout(timeout);
+        resolve();
+      }
+    });
+  }
+
+  function stopPlayback() {
+    if (state.hls) {
+      state.hls.destroy();
+      state.hls = null;
+    }
+    if (state.pc) {
+      state.pc.close();
+      state.pc = null;
+    }
+    els.player.pause();
+    els.player.removeAttribute("src");
+    els.player.srcObject = null;
+    els.player.load();
+  }
+
+  function fillForm(stream) {
+    const formKey = stream ? stream.name : "__new__";
+    if (state.formDirty && state.lastFormKey === formKey) return;
+    state.lastFormKey = formKey;
+    state.formDirty = false;
+    els.name.disabled = Boolean(stream);
+    els.name.value = stream ? stream.name : "";
+    els.source.value = stream ? stream.source || "" : "";
+    els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
+    els.rtmp.value = stream ? stream.rtmpPushUrl || "" : "";
+    els.enabled.checked = stream ? Boolean(stream.enabled) : true;
+    els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
+    els.audioArgs.value = stream ? lines(stream.audioArgs) : "";
+    els.inputArgs.value = stream ? lines(stream.ffmpegInputArgs) : "";
+    els.ffmpegArgs.value = stream ? lines(stream.ffmpegArgs) : "";
+  }
+
+  function formPayload(includeName) {
+    const payload = {
+      source: els.source.value.trim(),
+      enabled: els.enabled.checked,
+      disableAudio: els.disableAudio.checked,
+      audioArgs: listFromTextarea(els.audioArgs.value),
+      ffmpegInputArgs: listFromTextarea(els.inputArgs.value),
+      ffmpegArgs: listFromTextarea(els.ffmpegArgs.value)
+    };
+    if (includeName) payload.name = els.name.value.trim();
+    const retention = els.retention.value.trim();
+    payload.retentionDays = retention === "" ? null : Number(retention);
+    const rtmp = els.rtmp.value.trim();
+    if (rtmp) payload.rtmpPushUrl = rtmp;
+    return payload;
+  }
+
+  async function saveStream(event) {
+    event.preventDefault();
+    const editing = Boolean(selectedStream()) && els.name.disabled;
+    const name = els.name.value.trim();
+    const payload = formPayload(!editing);
+    if (!name || !payload.source) throw new Error("name and source are required");
+    if (editing) {
+      await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
+      toast("Поток обновлён");
+    } else {
+      await jsonApi("/api/streams", "POST", payload);
+      state.selectedName = name;
+      toast("Поток добавлен");
+    }
+    state.creatingNew = false;
+    state.formDirty = false;
+    await loadStreams(true);
+  }
+
+  function requireStream() {
+    const stream = selectedStream();
+    if (!stream) throw new Error("stream is not selected");
+    return stream;
+  }
+
+  function liveHlsUrl() {
+    return `/${encodeURIComponent(requireStream().name)}/live.m3u8`;
+  }
+
+  function archiveHlsUrl() {
+    const stream = requireStream();
+    const range = selectedArchive();
+    const start = new Date(range.from * 1000).toISOString();
+    const end = new Date(range.to * 1000).toISOString();
+    return `/${encodeURIComponent(stream.name)}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`;
+  }
+
+  function archiveMp4Url() {
+    const stream = requireStream();
+    const range = selectedArchive();
+    return `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
+  }
+
+  function updateMp4Link() {
+    try {
+      const url = archiveMp4Url();
+      els.mp4Link.href = url;
+      els.mp4Link.textContent = url;
+      return true;
+    } catch (_error) {
+      els.mp4Link.href = "#";
+      els.mp4Link.textContent = "MP4 ссылка не выбрана";
+      return false;
+    }
+  }
+
+  function listFromTextarea(value) {
+    return value
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  function lines(value) {
+    return Array.isArray(value) ? value.join("\n") : "";
+  }
+
+  function toDatetimeLocal(unix) {
+    const date = new Date(unix * 1000);
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+
+  function fromDatetimeLocal(value) {
+    if (!value) return null;
+    const time = new Date(value).getTime();
+    return Number.isFinite(time) ? Math.floor(time / 1000) : null;
+  }
+
+  function formatDateTime(unix) {
+    return new Date(unix * 1000).toLocaleString();
+  }
+
+  function shortDateTime(unix) {
+    return new Date(unix * 1000).toLocaleString([], {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (char) => {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char];
+    });
+  }
+
+  function wireEvents() {
+    els.tokenInput.value = token();
+    els.tokenForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
+      await guarded(() => loadStreams(false));
+    });
+    els.clearToken.addEventListener("click", async () => {
+      sessionStorage.removeItem("simple-dvr-token");
+      els.tokenInput.value = "";
+      await guarded(() => loadStreams(false));
+    });
+    els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
+    els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
+    els.tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        els.tabs.forEach((item) => item.classList.toggle("is-active", item === tab));
+        Object.entries(els.panels).forEach(([name, panel]) => {
+          panel.classList.toggle("is-active", name === tab.dataset.tab);
+        });
+      });
+    });
+    els.playLiveHls.addEventListener("click", () => guarded(() => playHls(liveHlsUrl(), `Live HLS: ${liveHlsUrl()}`)));
+    els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
+    els.playArchiveHls.addEventListener("click", () => {
+      guarded(() => {
+        const url = archiveHlsUrl();
+        return playHls(url, `Archive HLS: ${url}`);
+      });
+    });
+    els.stopPlayer.addEventListener("click", () => {
+      stopPlayback();
+      els.playerMeta.textContent = "";
+    });
+    els.buildMp4Link.addEventListener("click", () => guarded(() => {
+      if (updateMp4Link()) toast("MP4 ссылка сформирована");
+    }));
+    els.archiveStart.addEventListener("change", syncSelectionFromFields);
+    els.archiveEnd.addEventListener("change", syncSelectionFromFields);
+    els.form.addEventListener("submit", (event) => guarded(() => saveStream(event)));
+    els.form.addEventListener("input", () => {
+      state.formDirty = true;
+    });
+    els.newStream.addEventListener("click", () => {
+      state.selectedName = null;
+      state.creatingNew = true;
+      state.formDirty = false;
+      state.lastFormKey = null;
+      renderStreams();
+      renderSelected();
+      switchTab("manage");
+    });
+    els.startStream.addEventListener("click", () => guarded(async () => {
+      const stream = requireStream();
+      await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/start`, "POST", {});
+      toast("Поток запущен");
+      await loadStreams(true);
+    }));
+    els.stopStream.addEventListener("click", () => guarded(async () => {
+      const stream = requireStream();
+      await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/stop`, "POST", {});
+      toast("Поток остановлен");
+      await loadStreams(true);
+    }));
+    els.deleteStream.addEventListener("click", () => guarded(async () => {
+      const stream = requireStream();
+      if (!window.confirm(`Удалить поток ${stream.name}?`)) return;
+      await api(`/api/streams/${encodeURIComponent(stream.name)}`, { method: "DELETE" });
+      toast("Поток удалён");
+      state.selectedName = null;
+      state.creatingNew = false;
+      state.formDirty = false;
+      await loadStreams(false);
+    }));
+    wireTimelineDrag();
+  }
+
+  function wireTimelineDrag() {
+    let dragStart = null;
+    els.timeline.addEventListener("pointerdown", (event) => {
+      if (!state.timelineStart || !state.timelineEnd) return;
+      dragStart = timelineUnix(event);
+      els.timeline.setPointerCapture(event.pointerId);
+    });
+    els.timeline.addEventListener("pointermove", (event) => {
+      if (dragStart == null) return;
+      const current = timelineUnix(event);
+      state.selectionStart = Math.min(dragStart, current);
+      state.selectionEnd = Math.max(dragStart, current);
+      syncFieldsFromSelection();
+      renderTimeline();
+    });
+    els.timeline.addEventListener("pointerup", (event) => {
+      if (dragStart == null) return;
+      const current = timelineUnix(event);
+      if (Math.abs(current - dragStart) < 10) {
+        state.selectionStart = current;
+        state.selectionEnd = Math.min(current + 900, state.timelineEnd);
+      } else {
+        state.selectionStart = Math.min(dragStart, current);
+        state.selectionEnd = Math.max(dragStart, current);
+      }
+      dragStart = null;
+      syncFieldsFromSelection();
+      renderTimeline();
+    });
+  }
+
+  function switchTab(name) {
+    els.tabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.tab === name));
+    Object.entries(els.panels).forEach(([panelName, panel]) => {
+      panel.classList.toggle("is-active", panelName === name);
+    });
+  }
+
+  async function guarded(fn) {
+    try {
+      await fn();
+    } catch (error) {
+      toast(error.message || String(error));
+    }
+  }
+
+  wireEvents();
+  setButtons(false);
+  guarded(() => loadStreams(false));
+  state.refreshTimer = window.setInterval(() => guarded(() => loadStreams(true)), 5000);
+})();

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Simple DVR Admin</title>
+    <link rel="stylesheet" href="/admin/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Simple DVR</h1>
+        <p>Администрирование и мониторинг потоков</p>
+      </div>
+      <form class="token-form" id="token-form">
+        <label for="token-input">Management token</label>
+        <div class="token-row">
+          <input id="token-input" type="password" autocomplete="off" />
+          <button type="submit">Применить</button>
+          <button type="button" id="clear-token">Сброс</button>
+        </div>
+      </form>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <div class="section-head">
+          <h2>Потоки</h2>
+          <button id="refresh-streams" type="button">Обновить</button>
+        </div>
+        <div class="stream-list" id="stream-list"></div>
+      </aside>
+
+      <section class="workspace">
+        <div class="status-band">
+          <div>
+            <span class="eyebrow">Выбранный поток</span>
+            <h2 id="selected-title">-</h2>
+          </div>
+          <div class="status-pills" id="status-pills"></div>
+        </div>
+
+        <div class="tabs" role="tablist">
+          <button class="tab is-active" type="button" data-tab="monitor">Мониторинг</button>
+          <button class="tab" type="button" data-tab="manage">Управление</button>
+        </div>
+
+        <section class="tab-panel is-active" id="tab-monitor">
+          <div class="monitor-grid">
+            <section class="panel">
+              <div class="section-head">
+                <h3>Плеер</h3>
+                <div class="button-row">
+                  <button id="play-live-hls" type="button">Live HLS</button>
+                  <button id="play-live-webrtc" type="button">Live WebRTC</button>
+                  <button id="stop-player" type="button">Стоп</button>
+                </div>
+              </div>
+              <video id="player" controls playsinline muted></video>
+              <div class="player-meta" id="player-meta"></div>
+            </section>
+
+            <section class="panel">
+              <div class="section-head">
+                <h3>Доступный архив</h3>
+                <button id="refresh-ranges" type="button">Обновить</button>
+              </div>
+              <div class="timeline-shell">
+                <div class="timeline" id="timeline"></div>
+              </div>
+              <div class="range-summary" id="range-summary"></div>
+              <div class="time-fields">
+                <label>
+                  Начало
+                  <input id="archive-start" type="datetime-local" step="1" />
+                </label>
+                <label>
+                  Конец
+                  <input id="archive-end" type="datetime-local" step="1" />
+                </label>
+              </div>
+              <div class="button-row">
+                <button id="play-archive-hls" type="button">Архив HLS</button>
+                <button id="build-mp4-link" type="button">MP4 ссылка</button>
+              </div>
+              <a class="mp4-link" id="mp4-link" href="#" target="_blank" rel="noopener">MP4 ссылка не выбрана</a>
+            </section>
+          </div>
+        </section>
+
+        <section class="tab-panel" id="tab-manage">
+          <form class="editor" id="stream-form">
+            <div class="form-grid">
+              <label>
+                Имя
+                <input id="stream-name" name="name" required />
+              </label>
+              <label>
+                Source
+                <input id="stream-source" name="source" required />
+              </label>
+              <label>
+                Retention days
+                <input id="stream-retention" name="retentionDays" type="number" min="0" step="0.1" />
+              </label>
+              <label>
+                RTMP push URL
+                <input id="stream-rtmp" name="rtmpPushUrl" />
+              </label>
+            </div>
+
+            <div class="checks">
+              <label><input id="stream-enabled" type="checkbox" /> Enabled</label>
+              <label><input id="stream-disable-audio" type="checkbox" /> Disable audio</label>
+            </div>
+
+            <div class="args-grid">
+              <label>
+                Audio args
+                <textarea id="stream-audio-args" rows="4" spellcheck="false"></textarea>
+              </label>
+              <label>
+                FFmpeg input args
+                <textarea id="stream-input-args" rows="4" spellcheck="false"></textarea>
+              </label>
+              <label>
+                FFmpeg args
+                <textarea id="stream-ffmpeg-args" rows="4" spellcheck="false"></textarea>
+              </label>
+            </div>
+
+            <div class="button-row form-actions">
+              <button id="save-stream" type="submit">Сохранить</button>
+              <button id="new-stream" type="button">Новый</button>
+              <button id="start-stream" type="button">Старт</button>
+              <button id="stop-stream" type="button">Стоп</button>
+              <button id="delete-stream" type="button" class="danger">Удалить</button>
+            </div>
+          </form>
+        </section>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" aria-live="polite"></div>
+    <script src="/admin/app.js"></script>
+  </body>
+</html>

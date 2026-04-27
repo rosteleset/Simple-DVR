@@ -86,6 +86,9 @@ The Elixir runtime keeps these endpoints:
 It also serves:
 
 - `GET /dvr/...`
+- `GET /admin`
+- `GET /admin/app.js`
+- `GET /admin/styles.css`
 
 Runtime stream management endpoints:
 
@@ -144,6 +147,32 @@ mix simple_media_server.streams delete cam3
 
 The CLI uses `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`, or `http://127.0.0.1:3000`. Use `--base-url` to override it. Pass a token through `--token` or `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
+## Web admin panel
+
+The built-in browser panel is available at:
+
+```text
+http://127.0.0.1:3000/admin
+```
+
+It is a static UI served from the Elixir app. It calls the same management endpoints as the CLI, so stream edits, start/stop, and deletion are protected by `SimpleMediaServer.Web.ManagementAuth`.
+
+The panel also reads monitoring and playback endpoints:
+
+- `GET /api/streams` for stream config and runtime status
+- `GET /:camera/recording_status.json` for archive timeline ranges
+- `GET /:camera/live.m3u8` for live HLS playback
+- `POST /:camera/whep/` for live WebRTC playback when the SRS/nginx WHEP proxy is configured
+- `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>` for archive HLS playback
+- `GET /:camera/archive-:from-:duration.mp4` for MP4 archive export links
+
+Security notes:
+
+- Local use through `http://127.0.0.1:3000/admin` follows the default local-only management policy.
+- For production remote use, prefer an SSH tunnel to the local service port.
+- If you intentionally expose remote management through nginx, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
+- Do not expose `/api/streams*` tokenless.
+
 ## Production build
 
 ```bash
@@ -189,6 +218,7 @@ You can keep the current deployment shape:
 
 - nginx serves `/dvr/` from disk
 - nginx proxies `/` to `127.0.0.1:3000`
+- proxy locations should pass `X-Forwarded-For` and `X-Real-IP` so local-only management protection can distinguish external clients from direct loopback requests
 
 ## Config behavior
 

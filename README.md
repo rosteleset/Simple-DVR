@@ -14,6 +14,7 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 
 - Starts and supervises one `ffmpeg` process per enabled camera from `config.json`.
 - Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
+- Provides a built-in web panel for stream administration and archive monitoring.
 - Stores segments in `/var/dvr/<camera>/YYYY-MM-DD/HH/*.m4s`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
@@ -56,6 +57,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` direct DVR file access
+- `GET /admin` built-in administration and monitoring panel
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `POST /api/streams`
@@ -89,6 +91,22 @@ Key parameters:
 - `srsApiUrl`: SRS HTTP API base URL for the watchdog, usually `http://127.0.0.1:1985`
 
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
+
+## Web admin panel
+
+Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availability from a browser.
+
+The panel can:
+
+- list streams with current `enabled`, `running`, supervisor, restart, and PID status from `GET /api/streams`
+- add, modify, start, stop, and delete streams through the management API
+- show the archive timeline from `/:camera/recording_status.json`
+- play live HLS from `/:camera/live.m3u8`
+- play live WebRTC through the `/:camera/whep/` endpoint when the SRS/nginx WHEP setup is enabled
+- play archive HLS from `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
+- build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
+
+The static `/admin` page is served by the application, but management operations still go through `/api/streams*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 ## Hot stream management
 

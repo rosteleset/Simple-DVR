@@ -14,6 +14,7 @@
 
 - Запускает и супервизит по одному `ffmpeg` процессу на каждую enabled-камеру из `config.json`.
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
+- Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет сегменты в `/var/dvr/<camera>/YYYY-MM-DD/HH/*.m4s`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
@@ -56,6 +57,7 @@ mix run --no-halt
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` прямой доступ к DVR-файлам
+- `GET /admin` встроенная панель администрирования и мониторинга
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `POST /api/streams`
@@ -89,6 +91,22 @@ mix run --no-halt
 - `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
 Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
+
+## Web-панель администратора
+
+Откройте `http://127.0.0.1:3000/admin`, чтобы управлять потоками и смотреть доступность архива из браузера.
+
+Панель умеет:
+
+- показывать список потоков со статусами `enabled`, `running`, supervisor, restart и PID из `GET /api/streams`
+- добавлять, изменять, запускать, останавливать и удалять потоки через management API
+- показывать таймлайн архива из `/:camera/recording_status.json`
+- воспроизводить live HLS из `/:camera/live.m3u8`
+- воспроизводить live WebRTC через endpoint `/:camera/whep/`, если включена схема SRS/nginx WHEP
+- воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
+- формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
+
+Статическая страница `/admin` отдаётся приложением, но операции управления всё равно идут через `/api/streams*` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 ## Горячее управление потоками
 
