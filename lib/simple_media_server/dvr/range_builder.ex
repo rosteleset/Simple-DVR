@@ -4,31 +4,117 @@ defmodule SimpleMediaServer.DVR.RangeBuilder do
   def from_entries([], _segment_duration), do: nil
 
   def from_entries(entries, segment_duration) do
-    {ranges, current_start, previous_ts} =
-      Enum.reduce(entries, {[], nil, nil}, fn %{unix: unix},
-                                              {ranges, current_start, previous_ts} ->
+    entries = with_inferred_durations(entries, segment_duration)
+
+    {ranges, current_start, current_end} =
+      Enum.reduce(entries, {[], nil, nil}, fn entry, {ranges, current_start, current_end} ->
+        entry_start = entry.unix
+        entry_end = entry_start + entry.duration
+
         cond do
           is_nil(current_start) ->
-            {ranges, unix, unix}
+            {ranges, entry_start, entry_end}
 
-          unix - previous_ts > segment_duration * 1.5 ->
-            next_range = %{
-              from: current_start,
-              duration: previous_ts - current_start + segment_duration
-            }
-
-            {[next_range | ranges], unix, unix}
+          continuous?(current_end, entry_start, entry.duration, segment_duration) ->
+            {ranges, current_start, max(current_end, entry_end)}
 
           true ->
-            {ranges, current_start, unix}
+            next_range = %{from: current_start, duration: current_end - current_start}
+            {[next_range | ranges], entry_start, entry_end}
         end
       end)
 
-    last_range = %{
-      from: current_start,
-      duration: previous_ts - current_start + segment_duration
-    }
+    last_range = %{from: current_start, duration: current_end - current_start}
 
     Enum.reverse([last_range | ranges])
+  end
+
+  def merge(nil, ranges, _segment_duration), do: ranges
+  def merge(ranges, nil, _segment_duration), do: ranges
+  def merge(ranges, [], _segment_duration), do: ranges
+
+  def merge(base_ranges, [first_recent | tail_recent], segment_duration) do
+    {leading_ranges, [last_base]} = Enum.split(base_ranges, length(base_ranges) - 1)
+    last_base_end = last_base.from + last_base.duration
+
+    if continuous?(last_base_end, first_recent.from, first_recent.duration, segment_duration) do
+      merged_last = %{
+        from: last_base.from,
+        duration: max(last_base_end, first_recent.from + first_recent.duration) - last_base.from
+      }
+
+      leading_ranges ++ [merged_last | tail_recent]
+    else
+      base_ranges ++ [first_recent | tail_recent]
+    end
+  end
+
+  def with_inferred_durations(entries, segment_duration) do
+    expected_duration = expected_duration(entries, segment_duration)
+    next_entries = Enum.drop(entries, 1) ++ [nil]
+
+    entries
+    |> Enum.zip(next_entries)
+    |> Enum.map(fn {entry, next_entry} ->
+      duration =
+        case next_entry do
+          %{unix: next_unix} ->
+            delta = next_unix - entry.unix
+
+            if normal_delta?(delta, expected_duration) do
+              delta
+            else
+              expected_duration
+            end
+
+          nil ->
+            Map.get(entry, :duration, expected_duration)
+        end
+
+      Map.put(entry, :duration, duration)
+    end)
+  end
+
+  defp expected_duration(entries, segment_duration) do
+    fallback = max(segment_duration, 1)
+    max_candidate = max(fallback * 6, 30)
+
+    candidates =
+      entries
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.flat_map(fn
+        [%{unix: left}, %{unix: right}] ->
+          delta = right - left
+
+          if delta > 0 and delta <= max_candidate do
+            [delta]
+          else
+            []
+          end
+
+        _other ->
+          []
+      end)
+      |> Enum.sort()
+
+    case candidates do
+      [_single] ->
+        fallback
+
+      [_first | _rest] ->
+        max(fallback, Enum.at(candidates, div(length(candidates) - 1, 4)))
+
+      [] ->
+        fallback
+    end
+  end
+
+  defp normal_delta?(delta, expected_duration) do
+    delta > 0 and delta <= expected_duration * 1.5
+  end
+
+  defp continuous?(current_end, next_start, next_duration, segment_duration) do
+    allowed_gap = max(max(next_duration, segment_duration) * 0.5, 2)
+    next_start - current_end <= allowed_gap
   end
 end

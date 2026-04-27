@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Retention.Cleaner
 
   setup do
     refresh_ms = Application.get_env(:simple_media_server, :segment_index_refresh_ms)
@@ -147,6 +148,31 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     assert Enum.all?(entries, fn entry ->
              not String.ends_with?(entry.relative, Path.basename(historical_path))
            end)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "drops retention-deleted segments after cleanup notification", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    now = NaiveDateTime.local_now() |> NaiveDateTime.truncate(:second)
+    old_path = write_segment(dvr_root, camera.name, NaiveDateTime.add(now, -120, :second), 0)
+    retained_path = write_segment(dvr_root, camera.name, NaiveDateTime.add(now, -10, :second), 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 2)
+
+    retention_camera = %{camera | retention_days: 60 / 86_400}
+
+    Cleaner.cleanup(dvr_root, [retention_camera], System.system_time(:millisecond))
+
+    refute File.exists?(old_path)
+    assert File.exists?(retained_path)
+    wait_for_total_count(camera.name, 1)
+
+    entries = SegmentIndex.entries_in_range(camera.name, 0, 9_999_999_999)
+    assert Enum.map(entries, &Path.basename(&1.relative)) == [Path.basename(retained_path)]
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

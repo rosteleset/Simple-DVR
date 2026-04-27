@@ -42,6 +42,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     GenServer.cast(Names.segment_index(camera_name), {:segment_created, full_path})
   end
 
+  def archive_changed(camera_name) when is_binary(camera_name) do
+    case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
+      [{pid, _value}] -> GenServer.cast(pid, :archive_changed)
+      [] -> :ok
+    end
+  end
+
   def watcher_available(camera_name) when is_binary(camera_name) do
     GenServer.cast(Names.segment_index(camera_name), :watcher_available)
   end
@@ -83,7 +90,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         latest_entry: nil,
         ranges: nil,
         last_full_refresh_ms: 0,
-        refresh_in_progress: false
+        refresh_in_progress: false,
+        archive_change_pending: false
       }
       |> load_snapshot()
 
@@ -172,6 +180,21 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_cast(:archive_changed, %{refresh_in_progress: true} = state) do
+    {:noreply, %{state | archive_change_pending: true}}
+  end
+
+  @impl true
+  def handle_cast(:archive_changed, %{reconciliation_in_progress: true} = state) do
+    {:noreply, %{state | archive_change_pending: true}}
+  end
+
+  @impl true
+  def handle_cast(:archive_changed, state) do
+    {:noreply, start_reconciliation(%{state | archive_change_pending: false})}
+  end
+
+  @impl true
   def handle_info(:refresh, %{refresh_in_progress: true} = state) do
     {:noreply, state}
   end
@@ -223,24 +246,35 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         {:incremental, data} -> apply_incremental_refresh(state, data)
       end
 
-    next_state = apply_pending_segment_paths(next_state)
+    next_state =
+      next_state
+      |> apply_pending_segment_paths()
+      |> Map.put(:refresh_in_progress, false)
 
-    schedule_next_refresh(next_state)
-    {:noreply, %{next_state | refresh_in_progress: false}}
+    if next_state.archive_change_pending do
+      {:noreply, start_reconciliation(%{next_state | archive_change_pending: false})}
+    else
+      schedule_next_refresh(next_state)
+      {:noreply, next_state}
+    end
   end
 
   @impl true
   def handle_info(:reconcile_tick, %{reconcile_current: nil, reconcile_queue: []} = state) do
-    next_state =
+    base_state =
       state
       |> Map.merge(%{
         reconciliation_in_progress: false,
         last_full_refresh_ms: System.monotonic_time(:millisecond)
       })
-      |> persist_snapshot_async()
 
-    schedule_next_refresh(next_state)
-    {:noreply, next_state}
+    if base_state.archive_change_pending do
+      {:noreply, start_reconciliation(%{base_state | archive_change_pending: false})}
+    else
+      next_state = persist_snapshot_async(base_state)
+      schedule_next_refresh(next_state)
+      {:noreply, next_state}
+    end
   end
 
   @impl true
@@ -723,25 +757,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       Map.update(state.recent_hour_entries, hour_key, [entry], fn entries ->
         insert_sorted_entry(entries, entry)
       end)
+      |> Map.update!(hour_key, &RangeBuilder.with_inferred_durations(&1, state.segment_duration))
 
-    if append_entry?(state.latest_entry, entry) do
-      %{
-        state
-        | recent_hour_entries: recent_hour_entries,
-          entries_array: :array.set(state.total_count, entry, state.entries_array),
-          segment_relatives: MapSet.put(state.segment_relatives, entry.relative),
-          total_count: state.total_count + 1,
-          latest_entry: entry,
-          ranges: append_entry_to_ranges(state.ranges, entry, state.segment_duration)
-      }
-    else
-      rebuild_recent_entries(
-        state,
-        state.historical_entries,
-        state.historical_ranges,
-        recent_hour_entries
-      )
-    end
+    rebuild_recent_entries(
+      state,
+      state.historical_entries,
+      state.historical_ranges,
+      recent_hour_entries
+    )
   end
 
   defp put_historical_segment_entry(state, entry) do
@@ -776,33 +799,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         latest_entry: combined.latest_entry,
         ranges: combined.ranges
     }
-  end
-
-  defp append_entry?(nil, _entry), do: true
-
-  defp append_entry?(%{relative: previous_relative}, %{relative: relative}),
-    do: previous_relative < relative
-
-  defp append_entry_to_ranges(nil, entry, segment_duration) do
-    [%{from: entry.unix, duration: segment_duration}]
-  end
-
-  defp append_entry_to_ranges([], entry, segment_duration) do
-    [%{from: entry.unix, duration: segment_duration}]
-  end
-
-  defp append_entry_to_ranges(ranges, entry, segment_duration) do
-    {leading_ranges, [last_range]} = Enum.split(ranges, length(ranges) - 1)
-    last_segment_start = last_range.from + last_range.duration - segment_duration
-
-    next_range =
-      if entry.unix - last_segment_start > segment_duration * 1.5 do
-        %{from: entry.unix, duration: segment_duration}
-      else
-        %{last_range | duration: entry.unix + segment_duration - last_range.from}
-      end
-
-    leading_ranges ++ [next_range]
   end
 
   defp segment_entry_from_path(camera_path, full_path) do
@@ -940,29 +936,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp merge_ranges(ranges, entries, segment_duration) do
     recent_ranges = RangeBuilder.from_entries(entries, segment_duration)
-
-    case {ranges, recent_ranges} do
-      {nil, _other} ->
-        recent_ranges
-
-      {_other, nil} ->
-        ranges
-
-      {base_ranges, [first_recent | tail_recent]} ->
-        {leading_ranges, [last_base]} = Enum.split(base_ranges, length(base_ranges) - 1)
-        last_base_segment_start = last_base.from + last_base.duration - segment_duration
-
-        if first_recent.from - last_base_segment_start > segment_duration * 1.5 do
-          base_ranges ++ [first_recent | tail_recent]
-        else
-          merged_last = %{
-            from: last_base.from,
-            duration: first_recent.from + first_recent.duration - last_base.from
-          }
-
-          leading_ranges ++ [merged_last | tail_recent]
-        end
-    end
+    RangeBuilder.merge(ranges, recent_ranges, segment_duration)
   end
 
   defp merge_sorted_entries(entries, []), do: entries

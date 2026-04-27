@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.Retention.Cleaner do
   @moduledoc false
 
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.Timestamps
 
   @day_ms 24 * 60 * 60 * 1_000
@@ -32,12 +33,19 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     base_dir = Path.join(dvr_root, camera_name)
     retention_ms = trunc(retention_days * @day_ms)
 
-    if File.dir?(base_dir) do
-      base_dir
-      |> safe_ls()
-      |> Enum.each(fn day_name ->
-        cleanup_day(base_dir, day_name, retention_ms, now_ms)
-      end)
+    deleted? =
+      if File.dir?(base_dir) do
+        base_dir
+        |> safe_ls()
+        |> Enum.reduce(false, fn day_name, deleted? ->
+          cleanup_day(base_dir, day_name, retention_ms, now_ms) or deleted?
+        end)
+      else
+        false
+      end
+
+    if deleted? do
+      SegmentIndex.archive_changed(camera_name)
     end
   end
 
@@ -47,20 +55,24 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     if File.dir?(day_path) and String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
       case day_end_ms(day_name) do
         {:ok, day_end_ms} when now_ms - day_end_ms > retention_ms ->
-          _ = File.rm_rf(day_path)
+          rm_rf_deleted?(day_path)
 
         {:ok, _day_end_ms} ->
-          day_path
-          |> safe_ls()
-          |> Enum.each(fn hour_name ->
-            cleanup_hour(day_path, day_name, hour_name, retention_ms, now_ms)
-          end)
+          deleted? =
+            day_path
+            |> safe_ls()
+            |> Enum.reduce(false, fn hour_name, deleted? ->
+              cleanup_hour(day_path, day_name, hour_name, retention_ms, now_ms) or deleted?
+            end)
 
           remove_empty_dir(day_path)
+          deleted?
 
         {:error, _reason} ->
-          :ok
+          false
       end
+    else
+      false
     end
   end
 
@@ -70,20 +82,24 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     if File.dir?(hour_path) and String.match?(hour_name, ~r/^\d{2}$/) do
       case hour_end_ms(day_name, hour_name) do
         {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-          _ = File.rm_rf(hour_path)
+          rm_rf_deleted?(hour_path)
 
         {:ok, _hour_end_ms} ->
-          hour_path
-          |> safe_ls()
-          |> Enum.each(fn file_name ->
-            cleanup_segment(hour_path, file_name, retention_ms, now_ms)
-          end)
+          deleted? =
+            hour_path
+            |> safe_ls()
+            |> Enum.reduce(false, fn file_name, deleted? ->
+              cleanup_segment(hour_path, file_name, retention_ms, now_ms) or deleted?
+            end)
 
           remove_empty_dir(hour_path)
+          deleted?
 
         {:error, _reason} ->
-          :ok
+          false
       end
+    else
+      false
     end
   end
 
@@ -93,11 +109,20 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     if File.regular?(segment_path) do
       case Timestamps.parse_segment_filename(file_name) do
         {:ok, segment_unix} when now_ms - segment_unix * 1_000 > retention_ms ->
-          _ = File.rm(segment_path)
+          File.rm(segment_path) == :ok
 
         _other ->
-          :ok
+          false
       end
+    else
+      false
+    end
+  end
+
+  defp rm_rf_deleted?(path) do
+    case File.rm_rf(path) do
+      {:ok, [_deleted | _rest]} -> true
+      _other -> false
     end
   end
 
