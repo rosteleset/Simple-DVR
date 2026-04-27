@@ -9,41 +9,50 @@ defmodule SimpleMediaServer.Web.LiveController do
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.HLSSessionStore
+  alias SimpleMediaServer.Web.PlaybackAuth
 
   def show(conn, camera_name) do
     Profiling.span("web.live_controller.show", %{camera: camera_name}, fn ->
       case ControllerHelpers.fetch_camera(camera_name) do
-        {:ok, config, _camera} ->
-          live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
-          init_resolver = InitMap.resolver(config.dvr_root, camera_name)
-          media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
-
-          playlist_entries =
-            Enum.map(live_snapshot.entries, fn %{relative: relative, unix: unix} ->
-              %{
-                segment_uri: "/dvr/#{camera_name}/#{relative}",
-                init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
-              }
-            end)
-
-          playlist =
-            PlaylistBuilder.build_entries(
-              playlist_entries,
-              :live,
-              config.segment_duration,
-              media_sequence
-            )
-
-          HLSSessionStore.track(conn, camera_name, "live-playlist")
-
-          conn
-          |> put_resp_content_type("application/vnd.apple.mpegurl")
-          |> put_resp_header("cache-control", "no-cache")
-          |> send_resp(200, playlist)
+        {:ok, config, camera} ->
+          with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", false) do
+            send_playlist(conn, config, camera_name)
+          else
+            {:error, conn, status, body} -> send_resp(conn, status, body)
+          end
 
         :error ->
           send_resp(conn, 404, "Camera not found")
       end
     end)
+  end
+
+  defp send_playlist(conn, config, camera_name) do
+    live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
+    init_resolver = InitMap.resolver(config.dvr_root, camera_name)
+    media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
+
+    playlist_entries =
+      Enum.map(live_snapshot.entries, fn %{relative: relative, unix: unix} ->
+        %{
+          segment_uri: "/dvr/#{camera_name}/#{relative}",
+          init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
+        }
+      end)
+
+    playlist =
+      PlaylistBuilder.build_entries(
+        playlist_entries,
+        :live,
+        config.segment_duration,
+        media_sequence
+      )
+
+    HLSSessionStore.track(conn, camera_name, "live-playlist")
+
+    conn
+    |> put_resp_content_type("application/vnd.apple.mpegurl")
+    |> put_resp_header("cache-control", "no-cache")
+    |> send_resp(200, playlist)
   end
 end

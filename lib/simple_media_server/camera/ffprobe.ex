@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Camera.FFprobe do
   alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.EventLogStore
 
   @timeout_ms 10_000
   @min_interval_ms 60_000
@@ -33,6 +34,14 @@ defmodule SimpleMediaServer.Camera.FFprobe do
             message = "failed to start ffprobe task: #{inspect(reason)}"
             Logger.warning("#{camera.name} #{message}")
             FFmpegLogStore.append(camera.name, :warning, message, %{source: "ffprobe"})
+
+            EventLogStore.append(:warning, "#{camera.name}: #{message}", %{
+              source: "ffprobe",
+              event: "ffprobe_start_failed",
+              camera: camera.name,
+              reason: inspect(reason)
+            })
+
             :ok
         end
 
@@ -60,6 +69,12 @@ defmodule SimpleMediaServer.Camera.FFprobe do
       ffprobe ->
         args = build_args(camera)
         FFmpegLogStore.append(camera.name, :info, "Starting ffprobe", %{source: "ffprobe"})
+
+        EventLogStore.append(:info, "Starting ffprobe: #{camera.name}", %{
+          source: "ffprobe",
+          event: "ffprobe_started",
+          camera: camera.name
+        })
 
         result =
           ffprobe
@@ -219,6 +234,16 @@ defmodule SimpleMediaServer.Camera.FFprobe do
       FFmpegLogStore.append(camera.name, :info, "ffprobe completed: #{probe_summary(result)}", %{
         source: "ffprobe"
       })
+
+      EventLogStore.append(
+        :info,
+        "ffprobe completed for #{camera.name}: #{probe_summary(result)}",
+        %{
+          source: "ffprobe",
+          event: "ffprobe_completed",
+          camera: camera.name
+        }
+      )
     else
       :ok = FFprobeStore.cancel(camera.name, camera.source, camera.ffmpeg_input_args)
     end
@@ -233,6 +258,12 @@ defmodule SimpleMediaServer.Camera.FFprobe do
 
       FFmpegLogStore.append(camera.name, :warning, "ffprobe failed: #{result.error}", %{
         source: "ffprobe"
+      })
+
+      EventLogStore.append(:warning, "ffprobe failed for #{camera.name}: #{result.error}", %{
+        source: "ffprobe",
+        event: "ffprobe_failed",
+        camera: camera.name
       })
     else
       :ok = FFprobeStore.cancel(camera.name, camera.source, camera.ffmpeg_input_args)

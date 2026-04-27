@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.Retention.Scheduler do
 
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Retention.Cleaner
 
   def start_link(_opts) do
@@ -22,8 +23,21 @@ defmodule SimpleMediaServer.Retention.Scheduler do
   def handle_info(:tick, state) do
     latest_config =
       case Loader.load() do
-        {:ok, config} -> config
-        {:error, _reason} -> Store.get()
+        {:ok, config} ->
+          config
+
+        {:error, reason} ->
+          EventLogStore.append(
+            :warning,
+            "Retention cleanup config reload failed: #{inspect(reason)}",
+            %{
+              source: "retention",
+              event: "retention_config_reload_failed",
+              reason: inspect(reason)
+            }
+          )
+
+          Store.get()
       end
 
     Cleaner.cleanup(latest_config.dvr_root, latest_config.cameras)

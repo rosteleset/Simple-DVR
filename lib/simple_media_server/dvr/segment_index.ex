@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   alias SimpleMediaServer.DVR.RangeBuilder
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Names
   alias SimpleMediaServer.Profiling
 
@@ -181,16 +182,19 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_cast(:archive_changed, %{refresh_in_progress: true} = state) do
+    log_archive_changed(state, "queued during refresh")
     {:noreply, %{state | archive_change_pending: true}}
   end
 
   @impl true
   def handle_cast(:archive_changed, %{reconciliation_in_progress: true} = state) do
+    log_archive_changed(state, "queued during reconciliation")
     {:noreply, %{state | archive_change_pending: true}}
   end
 
   @impl true
   def handle_cast(:archive_changed, state) do
+    log_archive_changed(state, "starting reconciliation")
     {:noreply, start_reconciliation(%{state | archive_change_pending: false})}
   end
 
@@ -240,6 +244,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_info({:refresh_complete, refresh}, state) do
+    refresh_type =
+      case refresh do
+        {:full, _data} -> :full
+        {:incremental, _data} -> :incremental
+      end
+
     next_state =
       case refresh do
         {:full, data} -> apply_full_refresh(state, data)
@@ -250,6 +260,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       next_state
       |> apply_pending_segment_paths()
       |> Map.put(:refresh_in_progress, false)
+      |> maybe_log_refresh_complete(state, refresh_type)
 
     if next_state.archive_change_pending do
       {:noreply, start_reconciliation(%{next_state | archive_change_pending: false})}
@@ -271,6 +282,17 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     if base_state.archive_change_pending do
       {:noreply, start_reconciliation(%{base_state | archive_change_pending: false})}
     else
+      EventLogStore.append(
+        :info,
+        "Segment index reconciliation completed: #{state.camera.name}",
+        %{
+          source: "segment_index",
+          event: "segment_index_reconcile_completed",
+          camera: state.camera.name,
+          segments: base_state.total_count
+        }
+      )
+
       next_state = persist_snapshot_async(base_state)
       schedule_next_refresh(next_state)
       {:noreply, next_state}
@@ -346,6 +368,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     case result do
       {:ok, %{entries: entries, hour_metadata: hour_metadata}} ->
+        EventLogStore.append(:info, "Segment index snapshot loaded: #{state.camera.name}", %{
+          source: "segment_index",
+          event: "segment_index_snapshot_loaded",
+          camera: state.camera.name,
+          segments: length(entries)
+        })
+
         rebuild_from_entries(
           %{
             state
@@ -380,6 +409,17 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         next_state
 
       _work ->
+        EventLogStore.append(
+          :info,
+          "Segment index reconciliation started: #{state.camera.name}",
+          %{
+            source: "segment_index",
+            event: "segment_index_reconcile_started",
+            camera: state.camera.name,
+            workItems: length(queue)
+          }
+        )
+
         send(self(), :reconcile_tick)
 
         %{
@@ -389,6 +429,34 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
             reconcile_current: nil
         }
     end
+  end
+
+  defp maybe_log_refresh_complete(next_state, previous_state, :full) do
+    if next_state.total_count > 0 and next_state.total_count != previous_state.total_count do
+      EventLogStore.append(
+        :info,
+        "Segment index full refresh completed: #{next_state.camera.name}",
+        %{
+          source: "segment_index",
+          event: "segment_index_full_refresh_completed",
+          camera: next_state.camera.name,
+          segments: next_state.total_count
+        }
+      )
+    end
+
+    next_state
+  end
+
+  defp maybe_log_refresh_complete(next_state, _previous_state, _refresh_type), do: next_state
+
+  defp log_archive_changed(state, state_text) do
+    EventLogStore.append(:info, "Archive changed for #{state.camera.name}; #{state_text}", %{
+      source: "segment_index",
+      event: "archive_changed",
+      camera: state.camera.name,
+      state: state_text
+    })
   end
 
   defp reconciliation_queue(state) do

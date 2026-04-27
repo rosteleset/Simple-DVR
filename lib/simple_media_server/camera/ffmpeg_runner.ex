@@ -12,9 +12,11 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Names
 
   @signal_poll_ms 100
+  @health_check_ms 10_000
   @max_partial_log_bytes 4_000
 
   def start_link(%Camera{} = camera) do
@@ -44,6 +46,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     if recording_enabled do
       send(self(), :start_ffmpeg)
     end
+
+    schedule_health_check()
 
     {:ok,
      %{
@@ -80,6 +84,17 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     else
       do_start_ffmpeg(config, state)
     end
+  end
+
+  @impl true
+  def handle_info(:health_check, state) do
+    state =
+      state
+      |> refresh_runtime_state()
+      |> recover_missing_ffmpeg()
+
+    schedule_health_check()
+    {:noreply, state}
   end
 
   @impl true
@@ -211,6 +226,45 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
     timer = Process.send_after(self(), :start_ffmpeg, state.config.ffmpeg_restart_delay_ms)
     %{state | restart_timer: timer}
+  end
+
+  defp schedule_health_check do
+    Process.send_after(self(), :health_check, @health_check_ms)
+  end
+
+  defp recover_missing_ffmpeg(%{recording_enabled: false} = state) do
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+    if port_alive?(state.port) do
+      log_event(state.camera.name, :info, "ffmpeg health check stopped disabled runtime")
+      stop_ffmpeg(state)
+      %{state | port: nil, os_pid: nil, restart_timer: nil, log_partial: ""}
+    else
+      %{state | port: nil, os_pid: nil, restart_timer: nil}
+    end
+  end
+
+  defp recover_missing_ffmpeg(state) do
+    cond do
+      port_alive?(state.port) ->
+        state
+
+      state.restart_timer ->
+        %{state | port: nil, os_pid: nil}
+
+      true ->
+        log_event(
+          state.camera.name,
+          :warning,
+          "ffmpeg health check found no process and no scheduled restart"
+        )
+
+        state
+        |> Map.put(:port, nil)
+        |> Map.put(:os_pid, nil)
+        |> Map.put(:log_partial, "")
+        |> schedule_restart()
+    end
   end
 
   defp restart_after_exit(state, reason) do
@@ -359,5 +413,13 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   defp log_event(camera_name, level, message) do
     FFmpegLogStore.append(camera_name, level, message, %{source: "runner"})
+
+    unless String.starts_with?(message, "Args:") do
+      EventLogStore.append(level, "#{camera_name}: #{message}", %{
+        source: "ffmpeg_runner",
+        event: "ffmpeg",
+        camera: camera_name
+      })
+    end
   end
 end

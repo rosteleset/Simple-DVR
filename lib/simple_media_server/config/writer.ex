@@ -41,6 +41,7 @@ defmodule SimpleMediaServer.Config.Writer do
       "srsStreamMonitorRestartGraceMs" => config.srs_stream_monitor_restart_grace_ms,
       "cameras" => Enum.map(config.cameras, &camera_to_map/1)
     }
+    |> put_optional("authBackendUrl", config.auth_backend_url)
   end
 
   def camera_to_map(%Camera{} = camera) do
@@ -55,6 +56,8 @@ defmodule SimpleMediaServer.Config.Writer do
     }
     |> put_optional("retentionDays", camera.retention_days)
     |> put_optional("rtmpPushUrl", camera.rtmp_push_url)
+    |> put_optional("authMode", camera.auth_mode)
+    |> put_optional("authToken", camera.auth_token)
   end
 
   defp put_optional(map, _key, nil), do: map

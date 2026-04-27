@@ -3,6 +3,7 @@
   "segmentDuration": 4,
   "liveWindow": 6,
   "cleanupIntervalMinutes": 5,
+  "authBackendUrl": "https://auth.example.invalid/play",
   "srsApiUrl": "http://127.0.0.1:1985",
   "srsStreamMonitorEnabled": false,
   "srsStreamMonitorInitialDelayMs": 30000,
@@ -16,6 +17,7 @@
       "source": "rtsp://login:password@camera-host/stream",
       "enabled": true,
       "retentionDays": 1,
+      "authMode": "none",
       "audioArgs": ["-c:a", "aac", "-b:a", "96k"]
     },
     {
@@ -23,6 +25,8 @@
       "source": "https://camera-source.invalid/cam2/video1.ts",
       "enabled": true,
       "retentionDays": "6h",
+      "authMode": "static",
+      "authToken": "change-this-token",
       "audioArgs": ["-an"],
       "ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
       "rtmpPushUrl": "rtmp://127.0.0.1/live/cam2"

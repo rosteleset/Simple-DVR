@@ -18,11 +18,14 @@
     ranges: [],
     timelineStart: null,
     timelineEnd: null,
+    timelineViewStart: null,
+    timelineViewEnd: null,
     selectionStart: null,
     selectionEnd: null,
     archiveSelectionStream: null,
     hls: null,
     pc: null,
+    playerActive: false,
     refreshTimer: null,
     creatingNew: false,
     formDirty: false,
@@ -32,11 +35,13 @@
     streamPage: 1,
     streamPageSize: loadStreamPageSize(),
     activeTab: "monitor",
+    serverConfig: null,
     sessions: null,
     bulkSelection: new Set(),
     streamsLoading: false,
     rangesLoading: false,
     sessionsLoading: false,
+    eventsLoading: false,
     pendingStreamsRefresh: null,
     pendingRangesRefresh: null,
     pendingSessionsRefresh: null,
@@ -53,6 +58,9 @@
     whepForm: document.getElementById("whep-form"),
     whepBaseInput: document.getElementById("whep-base-input"),
     clearWhepBase: document.getElementById("clear-whep-base"),
+    authBackendForm: document.getElementById("auth-backend-form"),
+    authBackendInput: document.getElementById("auth-backend-input"),
+    clearAuthBackend: document.getElementById("clear-auth-backend"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
     streamSummary: document.getElementById("stream-summary"),
@@ -75,17 +83,25 @@
     panels: {
       monitor: document.getElementById("tab-monitor"),
       logs: document.getElementById("tab-logs"),
+      events: document.getElementById("tab-events"),
       ffprobe: document.getElementById("tab-ffprobe"),
       sessions: document.getElementById("tab-sessions"),
       manage: document.getElementById("tab-manage")
     },
     player: document.getElementById("player"),
+    playerOverlay: document.getElementById("player-overlay"),
+    overlayPlayLiveHls: document.getElementById("overlay-play-live-hls"),
     playerMeta: document.getElementById("player-meta"),
     timeline: document.getElementById("timeline"),
     rangeSummary: document.getElementById("range-summary"),
     archiveStart: document.getElementById("archive-start"),
     archiveEnd: document.getElementById("archive-end"),
     refreshRanges: document.getElementById("refresh-ranges"),
+    timelineZoomIn: document.getElementById("timeline-zoom-in"),
+    timelineZoomOut: document.getElementById("timeline-zoom-out"),
+    timelinePanLeft: document.getElementById("timeline-pan-left"),
+    timelinePanRight: document.getElementById("timeline-pan-right"),
+    timelineReset: document.getElementById("timeline-reset"),
     playLiveHls: document.getElementById("play-live-hls"),
     playLiveWebrtc: document.getElementById("play-live-webrtc"),
     playArchiveHls: document.getElementById("play-archive-hls"),
@@ -95,6 +111,9 @@
     refreshLogs: document.getElementById("refresh-logs"),
     autoRefreshLogs: document.getElementById("auto-refresh-logs"),
     ffmpegLogs: document.getElementById("ffmpeg-logs"),
+    refreshEvents: document.getElementById("refresh-events"),
+    autoRefreshEvents: document.getElementById("auto-refresh-events"),
+    eventLogs: document.getElementById("event-logs"),
     refreshFfprobe: document.getElementById("refresh-ffprobe"),
     ffprobeInfo: document.getElementById("ffprobe-info"),
     refreshSessions: document.getElementById("refresh-sessions"),
@@ -107,6 +126,8 @@
     source: document.getElementById("stream-source"),
     retention: document.getElementById("stream-retention"),
     rtmp: document.getElementById("stream-rtmp"),
+    authMode: document.getElementById("stream-auth-mode"),
+    authToken: document.getElementById("stream-auth-token"),
     enabled: document.getElementById("stream-enabled"),
     disableAudio: document.getElementById("stream-disable-audio"),
     audioArgs: document.getElementById("stream-audio-args"),
@@ -184,6 +205,21 @@
     });
   }
 
+  async function loadServerConfig() {
+    const data = await api("/api/config");
+    state.serverConfig = data || {};
+    els.authBackendInput.value = state.serverConfig.authBackendUrl || "";
+  }
+
+  async function saveServerConfig(event) {
+    event.preventDefault();
+    const authBackendUrl = els.authBackendInput.value.trim() || null;
+    const data = await jsonApi("/api/config", "PATCH", { authBackendUrl });
+    state.serverConfig = data || {};
+    els.authBackendInput.value = state.serverConfig.authBackendUrl || "";
+    toast("Глобальные настройки сохранены");
+  }
+
   function toast(message) {
     els.toast.textContent = message;
     els.toast.classList.add("is-visible");
@@ -245,6 +281,7 @@
 
     const selectionChanged = previousSelectedName !== state.selectedName;
     const streamsChanged = previousSignature !== nextSignature;
+    if (selectionChanged) resetPlayerState();
     if (forceRender || streamsChanged || selectionChanged) {
       renderStreams();
     } else {
@@ -256,6 +293,9 @@
     }
     if (state.activeTab === "logs" && els.autoRefreshLogs.checked) {
       await loadLogs();
+    }
+    if (state.activeTab === "events" && els.autoRefreshEvents.checked) {
+      await loadEvents();
     }
     if (state.activeTab === "ffprobe") {
       await loadFfprobe();
@@ -343,7 +383,21 @@
       { label: "Включены", value: stats.enabled, status: "enabled", filter: "enabled" },
       { label: "Отключены", value: stats.disabled, status: "disabled", filter: "disabled" },
       { label: "Пишут архив", value: stats.archiveWriting, status: "archive", filter: "archive-writing" },
-      { label: "FFmpeg нет", value: stats.ffmpegFailed, status: "ffmpeg-failed", filter: "ffmpeg-failed" },
+      {
+        label: "Не пишут архив",
+        value: stats.archiveNotWriting,
+        status: "archive-missing",
+        filter: "archive-not-writing",
+        title: "Включённые потоки без активной записи архива"
+      },
+      { label: "FFmpeg ok", value: stats.ffmpegRunning, status: "ffmpeg-running", filter: "ffmpeg-running" },
+      {
+        label: "FFmpeg нет",
+        value: stats.ffmpegFailed,
+        status: "ffmpeg-failed",
+        filter: "ffmpeg-failed",
+        title: "Потоки, где runtime нужен, но ffmpeg process не жив"
+      },
       { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting" },
       { label: "SRS live", value: stats.srsActive, status: "srs", filter: "srs-live" },
       { label: "SRS нет", value: stats.srsMissing, status: "srs-missing", filter: "srs-missing" },
@@ -371,12 +425,15 @@
 
   function streamStats() {
     const searched = searchFilteredStreams();
+    const enabledStreams = searched.filter((stream) => stream.enabled);
     const srsStreams = searched.map((stream) => stream.srs).filter(Boolean);
     return {
       total: state.streams.length,
-      enabled: searched.filter((stream) => stream.enabled).length,
+      enabled: enabledStreams.length,
       disabled: searched.filter((stream) => !stream.enabled).length,
-      archiveWriting: searched.filter((stream) => stream.archiveStatus && stream.archiveStatus.writing).length,
+      archiveWriting: enabledStreams.filter(archiveWriting).length,
+      archiveNotWriting: enabledStreams.filter((stream) => !archiveWriting(stream)).length,
+      ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
       restarting: searched.filter((stream) => stream.restarting).length,
       srsActive: srsStreams.filter((srs) => srs.present === true).length,
@@ -410,6 +467,8 @@
         lines(stream.ffmpegInputArgs),
         lines(stream.ffmpegArgs),
         stream.rtmpPushUrl || "",
+        stream.authMode || "",
+        stream.authToken || "",
         stream.srsStreamName || "",
         stream.srs ? stream.srs.present : "",
         stream.archiveStatus ? (stream.archiveStatus.writing ? 1 : 0) : "",
@@ -472,6 +531,7 @@
   async function selectStream(name) {
     const stream = state.streams.find((item) => item.name === name);
     if (!stream) return;
+    if (state.selectedName !== stream.name) resetPlayerState();
     state.selectedName = stream.name;
     state.creatingNew = false;
     state.formDirty = false;
@@ -556,6 +616,7 @@
   }
 
   async function quickStreamAction(name, action) {
+    if (state.selectedName !== name) resetPlayerState();
     state.selectedName = name;
     await jsonApi(`/api/streams/${encodeURIComponent(name)}/${action}`, "POST", {});
     toast(action === "start" ? "Runtime запущен" : "Runtime остановлен");
@@ -661,7 +722,11 @@
       case "disabled":
         return !stream.enabled;
       case "archive-writing":
-        return Boolean(stream.archiveStatus && stream.archiveStatus.writing);
+        return archiveWriting(stream);
+      case "archive-not-writing":
+        return Boolean(stream.enabled && !archiveWriting(stream));
+      case "ffmpeg-running":
+        return Boolean(stream.runtimeDesired && stream.running);
       case "ffmpeg-failed":
         return Boolean(stream.runtimeDesired && !stream.running);
       case "restarting":
@@ -679,6 +744,10 @@
       default:
         return true;
     }
+  }
+
+  function archiveWriting(stream) {
+    return Boolean(stream.enabled && stream.archiveStatus && stream.archiveStatus.writing);
   }
 
   function renderStreamEmpty(message) {
@@ -749,6 +818,7 @@
     els.disableStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
     els.playLiveHls.disabled = !hasSelection;
+    els.overlayPlayLiveHls.disabled = !hasSelection;
     els.playLiveWebrtc.disabled = !webRtcAvailable(stream);
     els.playLiveWebrtc.title =
       hasSelection && !webRtcAvailable(stream) ? "WebRTC требует rtmpPushUrl/SRS для выбранного потока" : "";
@@ -837,12 +907,25 @@
     if (state.ranges.length === 0) {
       state.timelineStart = null;
       state.timelineEnd = null;
+      state.timelineViewStart = null;
+      state.timelineViewEnd = null;
       return false;
     }
     const starts = state.ranges.map((range) => range.from);
     const ends = state.ranges.map((range) => range.from + range.duration);
+    const previousViewStart = state.timelineViewStart;
+    const previousViewEnd = state.timelineViewEnd;
     state.timelineStart = Math.min(...starts);
     state.timelineEnd = Math.max(...ends);
+    if (
+      !validSelection(previousViewStart, previousViewEnd) ||
+      previousViewEnd <= state.timelineStart ||
+      previousViewStart >= state.timelineEnd
+    ) {
+      resetTimelineView(false);
+    } else {
+      setTimelineView(previousViewStart, previousViewEnd, false);
+    }
     return true;
   }
 
@@ -859,6 +942,8 @@
   function clearSelection() {
     state.timelineStart = null;
     state.timelineEnd = null;
+    state.timelineViewStart = null;
+    state.timelineViewEnd = null;
     state.selectionStart = null;
     state.selectionEnd = null;
     state.archiveSelectionStream = null;
@@ -891,34 +976,106 @@
     els.timeline.innerHTML = "";
     if (!state.timelineStart || !state.timelineEnd || state.timelineEnd <= state.timelineStart) {
       els.rangeSummary.textContent = "Архивных диапазонов нет";
+      setTimelineControlButtons(false);
       return;
     }
-    const span = state.timelineEnd - state.timelineStart;
+    ensureTimelineView();
+    const viewStart = timelineViewStart();
+    const viewEnd = timelineViewEnd();
+    const span = viewEnd - viewStart;
     const fragment = document.createDocumentFragment();
     for (const range of state.ranges) {
+      const rangeStart = Math.max(range.from, viewStart);
+      const rangeEnd = Math.min(range.from + range.duration, viewEnd);
+      if (rangeEnd <= rangeStart) continue;
       const bar = document.createElement("div");
       bar.className = "range-bar";
-      bar.style.left = `${((range.from - state.timelineStart) / span) * 100}%`;
-      bar.style.width = `${Math.max((range.duration / span) * 100, 0.4)}%`;
+      bar.style.left = `${((rangeStart - viewStart) / span) * 100}%`;
+      bar.style.width = `${Math.max(((rangeEnd - rangeStart) / span) * 100, 0.4)}%`;
       bar.title = `${formatDateTime(range.from)} - ${formatDateTime(range.from + range.duration)}`;
       fragment.appendChild(bar);
     }
     if (state.selectionStart && state.selectionEnd) {
-      const visibleStart = Math.max(state.selectionStart, state.timelineStart);
-      const visibleEnd = Math.min(state.selectionEnd, state.timelineEnd);
+      const visibleStart = Math.max(state.selectionStart, viewStart);
+      const visibleEnd = Math.min(state.selectionEnd, viewEnd);
       const selection = document.createElement("div");
       selection.className = "selection";
       if (visibleEnd > visibleStart) {
-        selection.style.left = `${((visibleStart - state.timelineStart) / span) * 100}%`;
+        selection.style.left = `${((visibleStart - viewStart) / span) * 100}%`;
         selection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.4)}%`;
         fragment.appendChild(selection);
       }
     }
-    fragment.appendChild(timelineLabel(state.timelineStart, "0%"));
-    fragment.appendChild(timelineLabel(state.timelineEnd, "100%"));
+    fragment.appendChild(timelineLabel(viewStart, "0%"));
+    fragment.appendChild(timelineLabel(viewEnd, "100%"));
     els.timeline.appendChild(fragment);
     els.rangeSummary.textContent =
-      `${state.ranges.length} диапазон(ов), ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)}`;
+      `${state.ranges.length} диапазон(ов), видно ${formatDateTime(viewStart)} - ${formatDateTime(viewEnd)} ` +
+      `(весь архив ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)})`;
+    setTimelineControlButtons(true);
+  }
+
+  function ensureTimelineView() {
+    if (!validSelection(state.timelineViewStart, state.timelineViewEnd)) resetTimelineView(false);
+  }
+
+  function timelineViewStart() {
+    return state.timelineViewStart == null ? state.timelineStart : state.timelineViewStart;
+  }
+
+  function timelineViewEnd() {
+    return state.timelineViewEnd == null ? state.timelineEnd : state.timelineViewEnd;
+  }
+
+  function resetTimelineView(render = true) {
+    state.timelineViewStart = state.timelineStart;
+    state.timelineViewEnd = state.timelineEnd;
+    if (render) renderTimeline();
+  }
+
+  function setTimelineView(start, end, render = true) {
+    if (!state.timelineStart || !state.timelineEnd) return;
+    const fullStart = state.timelineStart;
+    const fullEnd = state.timelineEnd;
+    const fullSpan = fullEnd - fullStart;
+    const minSpan = Math.min(Math.max(60, fullSpan / 500), fullSpan);
+    let nextStart = Math.max(fullStart, Math.min(start, fullEnd - minSpan));
+    let nextEnd = Math.min(fullEnd, Math.max(end, nextStart + minSpan));
+    if (nextEnd - nextStart < minSpan) nextStart = Math.max(fullStart, nextEnd - minSpan);
+    state.timelineViewStart = nextStart;
+    state.timelineViewEnd = nextEnd;
+    if (render) renderTimeline();
+  }
+
+  function zoomTimeline(factor) {
+    if (!state.timelineStart || !state.timelineEnd) return;
+    ensureTimelineView();
+    const viewStart = timelineViewStart();
+    const viewEnd = timelineViewEnd();
+    const center = (viewStart + viewEnd) / 2;
+    const span = (viewEnd - viewStart) * factor;
+    setTimelineView(Math.round(center - span / 2), Math.round(center + span / 2));
+  }
+
+  function panTimeline(direction) {
+    if (!state.timelineStart || !state.timelineEnd) return;
+    ensureTimelineView();
+    const viewStart = timelineViewStart();
+    const viewEnd = timelineViewEnd();
+    const shift = Math.max(1, Math.round((viewEnd - viewStart) * 0.5)) * direction;
+    setTimelineView(viewStart + shift, viewEnd + shift);
+  }
+
+  function setTimelineControlButtons(enabled) {
+    [
+      els.timelineZoomIn,
+      els.timelineZoomOut,
+      els.timelinePanLeft,
+      els.timelinePanRight,
+      els.timelineReset
+    ].forEach((button) => {
+      button.disabled = !enabled;
+    });
   }
 
   function timelineLabel(unix, left) {
@@ -932,7 +1089,9 @@
   function timelineUnix(event) {
     const rect = els.timeline.getBoundingClientRect();
     const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
-    return Math.round(state.timelineStart + ratio * (state.timelineEnd - state.timelineStart));
+    const viewStart = timelineViewStart();
+    const viewEnd = timelineViewEnd();
+    return Math.round(viewStart + ratio * (viewEnd - viewStart));
   }
 
   function syncFieldsFromSelection() {
@@ -972,21 +1131,27 @@
   async function playHls(url, label) {
     stopPlayback();
     els.playerMeta.textContent = label;
-    if (els.player.canPlayType("application/vnd.apple.mpegurl")) {
-      els.player.src = url;
-      await els.player.play().catch(() => {});
-      return;
+    setPlayerActive(true);
+    try {
+      if (els.player.canPlayType("application/vnd.apple.mpegurl")) {
+        els.player.src = url;
+        await els.player.play().catch(() => {});
+        return;
+      }
+      await loadHlsJs();
+      if (!window.Hls || !window.Hls.isSupported()) {
+        throw new Error("HLS is not supported in this browser");
+      }
+      state.hls = new window.Hls(HLS_BUFFER_CONFIG);
+      state.hls.loadSource(url);
+      state.hls.attachMedia(els.player);
+      state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        els.player.play().catch(() => {});
+      });
+    } catch (error) {
+      resetPlayerState();
+      throw error;
     }
-    await loadHlsJs();
-    if (!window.Hls || !window.Hls.isSupported()) {
-      throw new Error("HLS is not supported in this browser");
-    }
-    state.hls = new window.Hls(HLS_BUFFER_CONFIG);
-    state.hls.loadSource(url);
-    state.hls.attachMedia(els.player);
-    state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-      els.player.play().catch(() => {});
-    });
   }
 
   function loadHlsJs() {
@@ -1009,33 +1174,40 @@
     const url = whepUrl(stream);
     stopPlayback();
     els.playerMeta.textContent = `Live WebRTC: ${url}`;
-    const pc = new RTCPeerConnection();
-    state.pc = pc;
-    const media = new MediaStream();
-    els.player.srcObject = media;
-    pc.addTransceiver("video", { direction: "recvonly" });
-    pc.addTransceiver("audio", { direction: "recvonly" });
-    pc.ontrack = (event) => media.addTrack(event.track);
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await waitIceComplete(pc);
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/sdp", accept: "application/sdp" },
-      body: pc.localDescription.sdp
-    });
-    if (!response.ok) {
-      throw new Error(whepError(response.status));
+    setPlayerActive(true);
+    try {
+      const pc = new RTCPeerConnection();
+      state.pc = pc;
+      const media = new MediaStream();
+      els.player.srcObject = media;
+      pc.addTransceiver("video", { direction: "recvonly" });
+      pc.addTransceiver("audio", { direction: "recvonly" });
+      pc.ontrack = (event) => media.addTrack(event.track);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitIceComplete(pc);
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/sdp", accept: "application/sdp" },
+        body: pc.localDescription.sdp
+      });
+      if (!response.ok) {
+        throw new Error(whepError(response.status));
+      }
+      const answer = await response.text();
+      await pc.setRemoteDescription({ type: "answer", sdp: answer });
+      await els.player.play().catch(() => {});
+    } catch (error) {
+      resetPlayerState();
+      throw error;
     }
-    const answer = await response.text();
-    await pc.setRemoteDescription({ type: "answer", sdp: answer });
-    await els.player.play().catch(() => {});
   }
 
   function whepUrl(stream) {
-    const path = `/${encodeURIComponent(whepStreamName(stream))}/whep/`;
     const base = normalizedWhepBase();
-    return base ? `${base}${path}` : path;
+    const pathName = base ? whepStreamName(stream) : stream.name;
+    const path = `/${encodeURIComponent(pathName)}/whep/`;
+    return withPlaybackAuth(base ? `${base}${path}` : path, stream);
   }
 
   function whepStreamName(stream) {
@@ -1086,6 +1258,17 @@
       state.pc = null;
     }
     releasePlayerMedia();
+    setPlayerActive(false);
+  }
+
+  function resetPlayerState() {
+    stopPlayback();
+    els.playerMeta.textContent = "";
+  }
+
+  function setPlayerActive(active) {
+    state.playerActive = Boolean(active);
+    els.playerOverlay.classList.toggle("is-visible", !state.playerActive);
   }
 
   function stopPeerConnectionTracks(pc) {
@@ -1121,11 +1304,14 @@
     els.source.value = stream ? stream.source || "" : "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
     els.rtmp.value = stream ? stream.rtmpPushUrl || "" : "";
+    els.authMode.value = stream ? stream.authMode || "none" : "none";
+    els.authToken.value = stream ? stream.authToken || "" : "";
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
     els.audioArgs.value = stream ? lines(stream.audioArgs) : "";
     els.inputArgs.value = stream ? lines(stream.ffmpegInputArgs) : "";
     els.ffmpegArgs.value = stream ? lines(stream.ffmpegArgs) : "";
+    updateAuthTokenState();
   }
 
   function formPayload(includeName) {
@@ -1133,6 +1319,8 @@
       source: els.source.value.trim(),
       enabled: els.enabled.checked,
       disableAudio: els.disableAudio.checked,
+      authMode: els.authMode.value,
+      authToken: els.authToken.value.trim() || null,
       audioArgs: listFromTextarea(els.audioArgs.value),
       ffmpegInputArgs: listFromTextarea(els.inputArgs.value),
       ffmpegArgs: listFromTextarea(els.ffmpegArgs.value)
@@ -1143,6 +1331,12 @@
     const rtmp = els.rtmp.value.trim();
     if (rtmp) payload.rtmpPushUrl = rtmp;
     return payload;
+  }
+
+  function updateAuthTokenState() {
+    const isStatic = els.authMode.value === "static";
+    els.authToken.disabled = !isStatic;
+    els.authToken.placeholder = isStatic ? "token для query ?token=..." : "";
   }
 
   async function saveStream(event) {
@@ -1171,7 +1365,13 @@
   }
 
   function liveHlsUrl() {
-    return `/${encodeURIComponent(requireStream().name)}/live.m3u8`;
+    const stream = requireStream();
+    return withPlaybackAuth(`/${encodeURIComponent(stream.name)}/live.m3u8`, stream);
+  }
+
+  function playLiveHls() {
+    const url = liveHlsUrl();
+    return playHls(url, `Live HLS: ${url}`);
   }
 
   function archiveHlsUrl() {
@@ -1179,13 +1379,25 @@
     const range = selectedArchive();
     const start = new Date(range.from * 1000).toISOString();
     const end = new Date(range.to * 1000).toISOString();
-    return `/${encodeURIComponent(stream.name)}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`;
+    return withPlaybackAuth(
+      `/${encodeURIComponent(stream.name)}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+      stream
+    );
   }
 
   function archiveMp4Url() {
     const stream = requireStream();
     const range = selectedArchive();
     return `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
+  }
+
+  function withPlaybackAuth(pathOrUrl, stream) {
+    const token = stream && stream.authMode === "static" ? stream.authToken || "" : "";
+    if (!token) return pathOrUrl;
+    const url = new URL(pathOrUrl, window.location.origin);
+    url.searchParams.set("token", token);
+    if (/^https?:\/\//i.test(pathOrUrl)) return url.toString();
+    return `${url.pathname}${url.search}${url.hash}`;
   }
 
   function renderApiLinksIfOpen(stream) {
@@ -1223,12 +1435,12 @@
   function apiGroups(stream) {
     const name = encodeURIComponent(stream.name);
     const mediaItems = [
-      apiItem("Live HLS", "GET", `/${name}/live.m3u8`),
-      apiItem("Live HLS alias", "GET", `/${name}/index.m3u8`),
-      apiItem("Live HLS video alias", "GET", `/${name}/video.m3u8`),
-      apiItem("Live fMP4 HLS", "GET", `/${name}/live.fmp4.m3u8`),
-      apiItem("Live fMP4 alias", "GET", `/${name}/index.fmp4.m3u8`),
-      apiItem("Live fMP4 video alias", "GET", `/${name}/video.fmp4.m3u8`),
+      apiItem("Live HLS", "GET", withPlaybackAuth(`/${name}/live.m3u8`, stream)),
+      apiItem("Live HLS alias", "GET", withPlaybackAuth(`/${name}/index.m3u8`, stream)),
+      apiItem("Live HLS video alias", "GET", withPlaybackAuth(`/${name}/video.m3u8`, stream)),
+      apiItem("Live fMP4 HLS", "GET", withPlaybackAuth(`/${name}/live.fmp4.m3u8`, stream)),
+      apiItem("Live fMP4 alias", "GET", withPlaybackAuth(`/${name}/index.fmp4.m3u8`, stream)),
+      apiItem("Live fMP4 video alias", "GET", withPlaybackAuth(`/${name}/video.fmp4.m3u8`, stream)),
       apiItem("Archive status", "GET", `/${name}/recording_status.json`),
       apiItem("Latest preview", "GET", `/${name}/preview.mp4`)
     ];
@@ -1241,11 +1453,22 @@
         apiItem(
           "Archive HLS",
           "GET",
-          `/${name}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+          withPlaybackAuth(
+            `/${name}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+            stream
+          )
         ),
         apiItem("Archive start preview", "GET", previewAtUrl(name, range.from)),
-        apiItem("Archive fMP4 HLS", "GET", `/${name}/index-${range.from}-${range.duration}.fmp4.m3u8`),
-        apiItem("Archive HLS by range", "GET", `/${name}/index-${range.from}-${range.duration}.m3u8`),
+        apiItem(
+          "Archive fMP4 HLS",
+          "GET",
+          withPlaybackAuth(`/${name}/index-${range.from}-${range.duration}.fmp4.m3u8`, stream)
+        ),
+        apiItem(
+          "Archive HLS by range",
+          "GET",
+          withPlaybackAuth(`/${name}/index-${range.from}-${range.duration}.m3u8`, stream)
+        ),
         apiItem("Archive MP4", "GET", `/${name}/archive-${range.from}-${range.duration}.mp4`)
       );
     }
@@ -1261,6 +1484,8 @@
         items: [
           apiItem("Список потоков", "GET", "/api/streams"),
           apiItem("Клиентские сессии", "GET", "/api/sessions"),
+          apiItem("Глобальный лог SimpleDVR", "GET", "/api/logs"),
+          apiItem("Глобальные настройки", "GET", "/api/config"),
           apiItem("Добавить поток", "POST", "/api/streams"),
           apiItem("Массовые операции", "POST", "/api/streams/bulk"),
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
@@ -1400,6 +1625,59 @@
     empty.className = "stream-empty";
     empty.textContent = message;
     els.ffmpegLogs.appendChild(empty);
+  }
+
+  async function loadEvents() {
+    if (state.eventsLoading) return;
+    state.eventsLoading = true;
+
+    try {
+      const data = await api("/api/logs?limit=500");
+      renderEvents(data.logs || []);
+    } finally {
+      state.eventsLoading = false;
+    }
+  }
+
+  function renderEvents(logs) {
+    els.eventLogs.innerHTML = "";
+    if (logs.length === 0) {
+      renderEventLogEmpty("Событий SimpleDVR пока нет");
+      return;
+    }
+
+    for (const entry of logs) {
+      const row = document.createElement("div");
+      row.className = `log-row is-${entry.level || "info"}`;
+
+      const meta = document.createElement("span");
+      meta.className = "log-meta";
+      meta.textContent = [
+        formatLogTime(entry.timestamp),
+        entry.level || "info",
+        entry.source || "",
+        entry.camera || ""
+      ]
+        .filter(Boolean)
+        .join(" ");
+      row.appendChild(meta);
+
+      const message = document.createElement("span");
+      message.className = "log-message";
+      message.textContent = entry.message || "";
+      row.appendChild(message);
+
+      els.eventLogs.appendChild(row);
+    }
+
+    els.eventLogs.scrollTop = els.eventLogs.scrollHeight;
+  }
+
+  function renderEventLogEmpty(message) {
+    const empty = document.createElement("div");
+    empty.className = "stream-empty";
+    empty.textContent = message;
+    els.eventLogs.appendChild(empty);
   }
 
   async function loadFfprobe() {
@@ -1815,11 +2093,13 @@
     els.tokenForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
+      await guarded(loadServerConfig);
       await guarded(() => loadStreams(false));
     });
     els.clearToken.addEventListener("click", async () => {
       sessionStorage.removeItem("simple-dvr-token");
       els.tokenInput.value = "";
+      await guarded(loadServerConfig);
       await guarded(() => loadStreams(false));
     });
     els.whepForm.addEventListener("submit", (event) => guarded(() => {
@@ -1840,6 +2120,13 @@
       toast("WHEP base URL сброшен");
       renderApiLinksIfOpen(selectedStream());
     });
+    els.authBackendForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
+    els.clearAuthBackend.addEventListener("click", () => guarded(async () => {
+      els.authBackendInput.value = "";
+      await jsonApi("/api/config", "PATCH", { authBackendUrl: null });
+      state.serverConfig = { authBackendUrl: null };
+      toast("Auth backend URL сброшен");
+    }));
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
       state.streamPage = 1;
@@ -1861,6 +2148,11 @@
     els.streamList.addEventListener("keydown", handleStreamListKeydown);
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
+    els.timelineZoomIn.addEventListener("click", () => zoomTimeline(0.5));
+    els.timelineZoomOut.addEventListener("click", () => zoomTimeline(2));
+    els.timelinePanLeft.addEventListener("click", () => panTimeline(-1));
+    els.timelinePanRight.addEventListener("click", () => panTimeline(1));
+    els.timelineReset.addEventListener("click", () => resetTimelineView());
     els.refreshFfprobe.addEventListener("click", () => guarded(loadFfprobe));
     els.refreshSessions.addEventListener("click", () => guarded(() => loadSessions({ forceRender: true })));
     els.apiHelp.addEventListener("toggle", () => {
@@ -1872,7 +2164,9 @@
       });
     });
     els.refreshLogs.addEventListener("click", () => guarded(loadLogs));
-    els.playLiveHls.addEventListener("click", () => guarded(() => playHls(liveHlsUrl(), `Live HLS: ${liveHlsUrl()}`)));
+    els.refreshEvents.addEventListener("click", () => guarded(loadEvents));
+    els.playLiveHls.addEventListener("click", () => guarded(playLiveHls));
+    els.overlayPlayLiveHls.addEventListener("click", () => guarded(playLiveHls));
     els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
     els.playArchiveHls.addEventListener("click", () => {
       guarded(() => {
@@ -1881,8 +2175,7 @@
       });
     });
     els.stopPlayer.addEventListener("click", () => {
-      stopPlayback();
-      els.playerMeta.textContent = "";
+      resetPlayerState();
     });
     els.buildMp4Link.addEventListener("click", () => guarded(() => {
       if (updateMp4Link()) toast("MP4 ссылка сформирована");
@@ -1899,7 +2192,9 @@
     els.form.addEventListener("input", () => {
       state.formDirty = true;
     });
+    els.authMode.addEventListener("change", updateAuthTokenState);
     els.newStream.addEventListener("click", () => {
+      resetPlayerState();
       state.selectedName = null;
       state.creatingNew = true;
       state.formDirty = false;
@@ -1939,6 +2234,7 @@
       if (!window.confirm(`Удалить поток ${stream.name}?`)) return;
       await api(`/api/streams/${encodeURIComponent(stream.name)}`, { method: "DELETE" });
       toast("Поток удалён");
+      resetPlayerState();
       state.selectedName = null;
       state.creatingNew = false;
       state.formDirty = false;
@@ -2019,7 +2315,7 @@
       const current = timelineUnix(event);
       if (Math.abs(current - dragStart) < 10) {
         state.selectionStart = current;
-        state.selectionEnd = Math.min(current + 900, state.timelineEnd);
+        state.selectionEnd = Math.min(current + 900, timelineViewEnd());
       } else {
         state.selectionStart = Math.min(dragStart, current);
         state.selectionEnd = Math.max(dragStart, current);
@@ -2037,6 +2333,7 @@
       panel.classList.toggle("is-active", panelName === name);
     });
     if (name === "logs") guarded(loadLogs);
+    if (name === "events") guarded(loadEvents);
     if (name === "ffprobe") guarded(loadFfprobe);
     if (name === "sessions") guarded(() => loadSessions({ forceRender: true }));
   }
@@ -2070,7 +2367,12 @@
 
   wireEvents();
   setButtons(null);
-  guarded(() => loadStreams(false));
+  setPlayerActive(false);
+  setTimelineControlButtons(false);
+  guarded(async () => {
+    await loadServerConfig();
+    await loadStreams(false);
+  });
   state.refreshTimer = window.setInterval(() => {
     if (!document.hidden) guarded(() => loadStreams(true));
   }, ADMIN_REFRESH_MS);

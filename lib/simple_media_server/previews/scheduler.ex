@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Previews.Scheduler do
 
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Previews.Generator
 
   def start_link(_opts) do
@@ -68,6 +69,13 @@ defmodule SimpleMediaServer.Previews.Scheduler do
 
       {:error, reason} ->
         Logger.warning("failed to start preview scan: #{inspect(reason)}")
+
+        EventLogStore.append(:warning, "Failed to start preview scan: #{inspect(reason)}", %{
+          source: "preview_scheduler",
+          event: "preview_scan_start_failed",
+          reason: inspect(reason)
+        })
+
         schedule_tick(config.preview_check_interval)
         {:noreply, %{state | latest_seen: latest_seen}}
     end
@@ -104,6 +112,12 @@ defmodule SimpleMediaServer.Previews.Scheduler do
       ) do
     if reason != :normal do
       Logger.warning("preview scan stopped unexpectedly: #{inspect(reason)}")
+
+      EventLogStore.append(:warning, "Preview scan stopped unexpectedly: #{inspect(reason)}", %{
+        source: "preview_scheduler",
+        event: "preview_scan_stopped",
+        reason: inspect(reason)
+      })
     end
 
     {:noreply, %{state | running?: false, current_ref: nil, monitor_ref: nil}}

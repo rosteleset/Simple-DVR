@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Previews.Generator do
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Profiling
 
   def generate(camera_name) when is_binary(camera_name) do
@@ -38,7 +39,13 @@ defmodule SimpleMediaServer.Previews.Generator do
             :ok
 
           true ->
-            run_preview_ffmpeg(config.preview_duration, init_path, full_path, preview_path)
+            run_preview_ffmpeg(
+              camera_name,
+              config.preview_duration,
+              init_path,
+              full_path,
+              preview_path
+            )
         end
     end
   end
@@ -82,10 +89,17 @@ defmodule SimpleMediaServer.Previews.Generator do
     ]
   end
 
-  defp run_preview_ffmpeg(preview_duration, init_path, segment_path, preview_path) do
+  defp run_preview_ffmpeg(camera_name, preview_duration, init_path, segment_path, preview_path) do
     case System.find_executable("ffmpeg") do
       nil ->
         Logger.error("ffmpeg executable not found while generating preview")
+
+        EventLogStore.append(:error, "Preview ffmpeg executable not found: #{camera_name}", %{
+          source: "preview_generator",
+          event: "preview_ffmpeg_not_found",
+          camera: camera_name
+        })
+
         :error
 
       ffmpeg ->
@@ -101,6 +115,18 @@ defmodule SimpleMediaServer.Previews.Generator do
 
               {output, status} ->
                 Logger.error("preview ffmpeg failed (#{status}): #{String.trim(output)}")
+
+                EventLogStore.append(
+                  :error,
+                  "Preview ffmpeg failed for #{camera_name} (#{status}): #{String.trim(output)}",
+                  %{
+                    source: "preview_generator",
+                    event: "preview_ffmpeg_failed",
+                    camera: camera_name,
+                    status: status
+                  }
+                )
+
                 :error
             end
           end

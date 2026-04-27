@@ -10,6 +10,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Web.Router
 
   setup do
@@ -118,6 +119,21 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert name == camera.name
     assert message == "sample ffmpeg error"
+  end
+
+  test "returns SimpleDVR global logs", %{camera: camera} do
+    message = "sample SimpleDVR event #{System.unique_integer([:positive])}"
+    EventLogStore.append(:info, message, %{source: "test", camera: camera.name})
+
+    conn = conn(:get, "/api/logs?limit=50") |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"logs" => logs} = Jason.decode!(conn.resp_body)
+
+    assert Enum.any?(logs, fn entry ->
+             entry["message"] == message and entry["source"] == "test" and
+               entry["camera"] == camera.name
+           end)
   end
 
   test "returns stream ffprobe info", %{camera: camera} do
@@ -290,7 +306,9 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "name" => name,
           "source" => Path.join(System.tmp_dir!(), "missing-new-input.mp4"),
           "enabled" => false,
-          "retentionDays" => "6h"
+          "retentionDays" => "6h",
+          "authMode" => "static",
+          "authToken" => "stream-secret"
         })
       )
       |> put_json_content_type()
@@ -298,11 +316,19 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert create_conn.status == 201
 
-    assert %{"name" => ^name, "enabled" => false, "supervisorRunning" => false} =
+    assert %{
+             "name" => ^name,
+             "enabled" => false,
+             "supervisorRunning" => false,
+             "authMode" => "static",
+             "authToken" => "stream-secret"
+           } =
              Jason.decode!(create_conn.resp_body)
 
     assert {:ok, added} = Store.fetch_camera(name)
     assert added.retention_days == 0.25
+    assert added.auth_mode == "static"
+    assert added.auth_token == "stream-secret"
 
     update_conn =
       conn(
@@ -312,7 +338,9 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
           "audioArgs" => ["-an"],
           "retensionDays" => "180m",
-          "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}"
+          "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
+          "authMode" => "authBackend",
+          "authToken" => nil
         })
       )
       |> put_json_content_type()
@@ -324,7 +352,9 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "source" => updated_source,
              "audioArgs" => ["-an"],
              "rtmpPushUrl" => updated_rtmp,
-             "srsStreamName" => srs_stream_name
+             "srsStreamName" => srs_stream_name,
+             "authMode" => "authBackend",
+             "authToken" => nil
            } =
              Jason.decode!(update_conn.resp_body)
 
@@ -336,6 +366,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
     assert updated.audio_args == ["-an"]
     assert updated.retention_days == 0.125
+    assert updated.auth_mode == "authBackend"
+    assert updated.auth_token == nil
 
     start_conn = conn(:post, "/api/streams/#{name}/start") |> Router.call([])
 
@@ -427,6 +459,32 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert conn.status == 422
     assert %{"error" => "invalid_stream", "reason" => reason} = Jason.decode!(conn.resp_body)
     assert reason =~ "invalid_retention_days"
+  end
+
+  test "reads and updates global admin config", %{config_path: config_path} do
+    show_conn = conn(:get, "/api/config") |> Router.call([])
+
+    assert show_conn.status == 200
+    assert %{"authBackendUrl" => nil} = Jason.decode!(show_conn.resp_body)
+
+    update_conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{"authBackendUrl" => "https://auth.example.test/play"})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 200
+
+    assert %{"authBackendUrl" => "https://auth.example.test/play"} =
+             Jason.decode!(update_conn.resp_body)
+
+    assert Store.get().auth_backend_url == "https://auth.example.test/play"
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert persisted["authBackendUrl"] == "https://auth.example.test/play"
   end
 
   test "rejects management requests forwarded from non-local clients" do

@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Retention.Cleaner do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.EventLogStore
 
   @day_ms 24 * 60 * 60 * 1_000
 
@@ -45,6 +46,17 @@ defmodule SimpleMediaServer.Retention.Cleaner do
       end
 
     if deleted? do
+      EventLogStore.append(
+        :info,
+        "Retention cleanup deleted expired archive data: #{camera_name}",
+        %{
+          source: "retention",
+          event: "retention_deleted",
+          camera: camera_name,
+          retentionDays: retention_days
+        }
+      )
+
       SegmentIndex.archive_changed(camera_name)
     end
   end

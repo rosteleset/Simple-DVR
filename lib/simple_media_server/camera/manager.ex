@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Camera.Manager do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.EventLogStore
 
   def ensure_started(%Camera{} = camera) do
     :ok = ensure_camera_dir(camera.name)
@@ -28,10 +29,23 @@ defmodule SimpleMediaServer.Camera.Manager do
     child_spec = {SimpleMediaServer.Camera.Supervisor, camera}
 
     case DynamicSupervisor.start_child(SimpleMediaServer.CameraDynamicSupervisor, child_spec) do
-      {:ok, _pid} -> :ok
-      {:error, {:already_started, _pid}} -> :ok
-      {:error, :already_present} -> :ok
-      {:error, reason} -> {:error, reason}
+      {:ok, _pid} ->
+        EventLogStore.append(:info, "Camera runtime supervisor started: #{camera.name}", %{
+          source: "manager",
+          event: "camera_supervisor_started",
+          camera: camera.name
+        })
+
+        :ok
+
+      {:error, {:already_started, _pid}} ->
+        :ok
+
+      {:error, :already_present} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -51,9 +65,20 @@ defmodule SimpleMediaServer.Camera.Manager do
     case Registry.lookup(SimpleMediaServer.Registry, {:camera_supervisor, camera_name}) do
       [{pid, _value}] ->
         case DynamicSupervisor.terminate_child(SimpleMediaServer.CameraDynamicSupervisor, pid) do
-          :ok -> :ok
-          {:error, :not_found} -> :ok
-          {:error, reason} -> {:error, reason}
+          :ok ->
+            EventLogStore.append(:info, "Camera runtime supervisor stopped: #{camera_name}", %{
+              source: "manager",
+              event: "camera_supervisor_stopped",
+              camera: camera_name
+            })
+
+            :ok
+
+          {:error, :not_found} ->
+            :ok
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       [] ->
@@ -61,17 +86,30 @@ defmodule SimpleMediaServer.Camera.Manager do
     end
   end
 
-  defp ensure_segment_index_started(%Camera{} = camera) do
+  def ensure_segment_index_started(%Camera{} = camera) do
     child_spec = {SegmentIndex, camera}
 
     case DynamicSupervisor.start_child(
            SimpleMediaServer.SegmentIndexDynamicSupervisor,
            child_spec
          ) do
-      {:ok, _pid} -> :ok
-      {:error, {:already_started, _pid}} -> :ok
-      {:error, :already_present} -> :ok
-      {:error, reason} -> {:error, reason}
+      {:ok, _pid} ->
+        EventLogStore.append(:info, "Segment index started: #{camera.name}", %{
+          source: "manager",
+          event: "segment_index_started",
+          camera: camera.name
+        })
+
+        :ok
+
+      {:error, {:already_started, _pid}} ->
+        :ok
+
+      {:error, :already_present} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -82,9 +120,20 @@ defmodule SimpleMediaServer.Camera.Manager do
                SimpleMediaServer.SegmentIndexDynamicSupervisor,
                pid
              ) do
-          :ok -> :ok
-          {:error, :not_found} -> :ok
-          {:error, reason} -> {:error, reason}
+          :ok ->
+            EventLogStore.append(:info, "Segment index stopped: #{camera_name}", %{
+              source: "manager",
+              event: "segment_index_stopped",
+              camera: camera_name
+            })
+
+            :ok
+
+          {:error, :not_found} ->
+            :ok
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       [] ->

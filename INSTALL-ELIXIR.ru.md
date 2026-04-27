@@ -110,7 +110,9 @@ http://127.0.0.1:3000/
 Endpoint для runtime-management:
 
 - `GET /api/system/status`
+- `GET /api/config`
 - `GET /api/sessions`
+- `GET /api/logs`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -129,13 +131,23 @@ Endpoint для runtime-management:
 
 ## Runtime-управление потоками
 
-Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
+Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode` и `authToken`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
 Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor, segment watcher, ffmpeg runner и опциональный SRS monitor стартуют лениво; при отключении снова останавливаются. Segment index управляется отдельно, чтобы metadata архива оставалась доступной без watcher-процессов на каждую отключенную камеру.
 
 `start` и `stop` — runtime-only операции. Они не обновляют `config.json`: `start` может временно запустить disabled-поток, а `stop` может временно остановить enabled-поток. `enable` и `disable` — persistent операции: меняют `enabled` в config, сбрасывают временный runtime override и синхронизируют runtime с новым желаемым состоянием.
 
-По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/sessions` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
+SimpleDVR также запускает runtime reconciler и health-check внутри ffmpeg runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если ffmpeg runner жив, но внутри него нет ffmpeg process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR.
+
+По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
+
+Playback-авторизация:
+
+- глобальный `authBackendUrl` управляется через `GET/PATCH /api/config`
+- per-stream `authMode` принимает `none`, `static` или `authBackend`
+- `static` сверяет `?token=...` с per-stream `authToken`
+- `authBackend` отправляет Flussonic-compatible play authorization request в `authBackendUrl`; недоступные поля передаются как `NonAvailable`
+- HLS authorization проверяется на playlist endpoints. Сгенерированные playlists оставляют `/dvr/...` segment URLs чистыми и не добавляют token query parameters.
 
 Опциональные настройки безопасности:
 
@@ -211,7 +223,9 @@ http://127.0.0.1:3000/dashboard
 - stream responses включают `srsStreamName` и, если SRS API доступен, `srs` publish stats для потоков с `rtmpPushUrl`; admin panel использует `srsStreamName` для WHEP URL
 - `POST /api/streams/bulk` для массового runtime start/stop, persistent enable/disable и удаления выбранных потоков
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
+- `GET /api/logs` для ограниченного in-memory глобального лога SimpleDVR: управление потоками, lifecycle ffmpeg, SRS watchdog, retention cleanup, индексация архива, preview generation и archive export
 - `GET /api/streams/:name/ffprobe` для последней сохранённой информации `ffprobe`; probe выполняется при запуске ffmpeg, ошибка probe не блокирует запуск потока
+- `GET/PATCH /api/config` для глобальных настроек вроде `authBackendUrl`
 - `GET /api/sessions` для клиентских сессий: SRS clients читаются из SRS API, HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел Simple-DVR
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
 - `GET /:camera/live.m3u8` для live HLS playback
@@ -228,7 +242,7 @@ http://127.0.0.1:3000/dashboard
 - Локальное использование через `http://127.0.0.1:3000/admin` или `/dashboard` работает в рамках стандартной local-only политики management API.
 - Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
 - Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
-- Не публикуйте `/api/streams*`, `/api/sessions` или `/api/system/status` без токена.
+- Не публикуйте `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` без токена.
 - Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>` или `/dashboard?token=<token>`. Панели также принимают `management_token` и `managementToken`, сохраняют токен в `sessionStorage` и убирают токен из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
 
 Заметка по WebRTC:
@@ -294,7 +308,7 @@ WantedBy=multi-user.target
 ## Важное поведение конфига
 
 - path к `config.json` можно менять через `SIMPLE_MEDIA_SERVER_CONFIG_PATH`
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*`, `/api/sessions` и `/api/system/status` bearer/header токеном
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` и `/api/system/status` bearer/header токеном
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса

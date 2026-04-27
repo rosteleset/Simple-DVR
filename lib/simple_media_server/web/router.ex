@@ -7,14 +7,17 @@ defmodule SimpleMediaServer.Web.Router do
 
   alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
+  alias SimpleMediaServer.Web.ConfigController
   alias SimpleMediaServer.Web.DashboardController
   alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.LiveController
+  alias SimpleMediaServer.Web.LogController
   alias SimpleMediaServer.Web.PreviewController
   alias SimpleMediaServer.Web.SessionController
   alias SimpleMediaServer.Web.StatusController
   alias SimpleMediaServer.Web.StreamController
   alias SimpleMediaServer.Web.SystemController
+  alias SimpleMediaServer.Web.WhepController
 
   @live_aliases MapSet.new([
                   "live.m3u8",
@@ -52,8 +55,20 @@ defmodule SimpleMediaServer.Web.Router do
     SystemController.show(conn)
   end
 
+  get "/api/config" do
+    ConfigController.show(conn)
+  end
+
+  patch "/api/config" do
+    ConfigController.update(conn)
+  end
+
   get "/api/sessions" do
     SessionController.index(conn)
+  end
+
+  get "/api/logs" do
+    LogController.index(conn)
   end
 
   get "/api/streams" do
@@ -136,6 +151,10 @@ defmodule SimpleMediaServer.Web.Router do
   get "/:camera/dvr.m3u8" do
     conn = fetch_query_params(conn)
     ArchiveController.playlist_from_query(conn, camera, conn.params)
+  end
+
+  post "/:camera/whep/" do
+    WhepController.play(conn, camera)
   end
 
   get "/:camera/recording_status.json" do

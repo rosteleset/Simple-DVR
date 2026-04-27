@@ -39,6 +39,10 @@ defmodule SimpleMediaServer.Config.Store do
     GenServer.call(__MODULE__, {:set_camera_enabled, name, enabled})
   end
 
+  def set_auth_backend_url(url) when is_binary(url) or is_nil(url) do
+    GenServer.call(__MODULE__, {:set_auth_backend_url, normalize_optional_string(url)})
+  end
+
   @impl true
   def init(_state) do
     {:ok, Loader.load!()}
@@ -125,6 +129,19 @@ defmodule SimpleMediaServer.Config.Store do
       :error ->
         {:reply, {:error, :not_found}, config}
     end
+  end
+
+  @impl true
+  def handle_call({:set_auth_backend_url, url}, _from, config) do
+    next_config = %{config | auth_backend_url: url}
+    persist_and_reply(next_config, {:ok, next_config}, config)
+  end
+
+  defp normalize_optional_string(nil), do: nil
+
+  defp normalize_optional_string(value) when is_binary(value) do
+    value = String.trim(value)
+    if value == "", do: nil, else: value
   end
 
   defp persist_and_reply(%Config{} = next_config, reply, previous_config) do

@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.SRS.Client, as: SRSClient
   alias SimpleMediaServer.SRS.StreamName
 
@@ -21,7 +22,9 @@ defmodule SimpleMediaServer.Streams do
     audio_args: "audioArgs",
     ffmpeg_input_args: "ffmpegInputArgs",
     ffmpeg_args: "ffmpegArgs",
-    rtmp_push_url: "rtmpPushUrl"
+    rtmp_push_url: "rtmpPushUrl",
+    auth_mode: "authMode",
+    auth_token: "authToken"
   }
 
   def list do
@@ -64,6 +67,13 @@ defmodule SimpleMediaServer.Streams do
   def bulk(%{"action" => action, "names" => names}) when is_binary(action) and is_list(names) do
     with {:ok, normalized_action} <- normalize_bulk_action(action),
          {:ok, normalized_names} <- normalize_bulk_names(names) do
+      EventLogStore.append(:info, "Bulk stream action requested: #{normalized_action}", %{
+        source: "streams",
+        event: "bulk_action",
+        action: normalized_action,
+        count: length(normalized_names)
+      })
+
       {:ok,
        %{
          action: normalized_action,
@@ -79,6 +89,13 @@ defmodule SimpleMediaServer.Streams do
          :ok <- validate_camera_name(camera.name),
          {:ok, camera} <- Store.add_camera(camera),
          :ok <- Manager.ensure_started(camera) do
+      EventLogStore.append(:info, "Stream added: #{camera.name}", %{
+        source: "streams",
+        event: "stream_added",
+        camera: camera.name,
+        enabled: camera.enabled
+      })
+
       {:ok, stream_status(camera)}
     end
   end
@@ -90,6 +107,13 @@ defmodule SimpleMediaServer.Streams do
          :ok <- validate_camera_name(camera.name),
          {:ok, camera} <- Store.update_camera(camera),
          :ok <- Manager.restart(camera) do
+      EventLogStore.append(:info, "Stream modified: #{camera.name}", %{
+        source: "streams",
+        event: "stream_modified",
+        camera: camera.name,
+        enabled: camera.enabled
+      })
+
       {:ok, stream_status(camera)}
     end
   end
@@ -99,6 +123,13 @@ defmodule SimpleMediaServer.Streams do
          :ok <- Manager.stop(name) do
       RuntimeState.clear(name)
       :ok = FFprobeStore.clear(name)
+
+      EventLogStore.append(:warning, "Stream deleted: #{camera.name}", %{
+        source: "streams",
+        event: "stream_deleted",
+        camera: camera.name
+      })
+
       {:ok, %{name: camera.name, deleted: true}}
     end
   end
@@ -107,6 +138,12 @@ defmodule SimpleMediaServer.Streams do
     with {:ok, camera} <- Store.fetch_camera(name),
          :ok <- temporarily_set_runtime(camera, :started),
          :ok <- Manager.start_runtime(camera) do
+      EventLogStore.append(:info, "Stream runtime started: #{camera.name}", %{
+        source: "streams",
+        event: "stream_runtime_started",
+        camera: camera.name
+      })
+
       {:ok, stream_status(camera)}
     else
       :error ->
@@ -123,6 +160,13 @@ defmodule SimpleMediaServer.Streams do
     with {:ok, camera} <- Store.fetch_camera(name),
          :ok <- Manager.stop_runtime(name) do
       RuntimeState.set(name, :stopped)
+
+      EventLogStore.append(:info, "Stream runtime stopped: #{camera.name}", %{
+        source: "streams",
+        event: "stream_runtime_stopped",
+        camera: camera.name
+      })
+
       {:ok, stream_status(camera)}
     else
       :error -> {:error, :not_found}
@@ -159,6 +203,8 @@ defmodule SimpleMediaServer.Streams do
       ffmpegInputArgs: camera.ffmpeg_input_args,
       ffmpegArgs: camera.ffmpeg_args,
       rtmpPushUrl: camera.rtmp_push_url,
+      authMode: camera.auth_mode,
+      authToken: camera.auth_token,
       srsStreamName: srs_stream_name,
       srs: srs_status(srs_stream_name, srs_lookup),
       archiveStatus: archive_status(camera, runtime, config),
@@ -242,6 +288,17 @@ defmodule SimpleMediaServer.Streams do
     with {:ok, camera} <- Store.set_camera_enabled(name, enabled),
          :ok <- clear_runtime_override(name),
          :ok <- Manager.restart(camera) do
+      EventLogStore.append(
+        :info,
+        "Stream #{if(enabled, do: "enabled", else: "disabled")}: #{camera.name}",
+        %{
+          source: "streams",
+          event: if(enabled, do: "stream_enabled", else: "stream_disabled"),
+          camera: camera.name,
+          enabled: enabled
+        }
+      )
+
       {:ok, stream_status(camera)}
     end
   end

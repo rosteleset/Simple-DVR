@@ -12,6 +12,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "dvrRoot" => "/var/custom",
         "segmentDuration" => 6,
         "liveWindow" => 10,
+        "authBackendUrl" => "https://auth.example.test/play",
         "srsApiUrl" => "http://127.0.0.1:1985",
         "srsStreamMonitorEnabled" => true,
         "srsStreamMonitorInitialDelayMs" => 1_000,
@@ -31,6 +32,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             "source" => "https://example.invalid/video.ts",
             "enabled" => false,
             "retentionDays" => "6h",
+            "authMode" => "static",
+            "authToken" => "secret-token",
             "audioArgs" => ["-an"],
             "ffmpegInputArgs" => ["-re"],
             "ffmpegArgs" => ["-bsf:v", "dump_extra"],
@@ -50,6 +53,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.dvr_root == "/var/custom"
     assert config.segment_duration == 6
     assert config.live_window == 10
+    assert config.auth_backend_url == "https://auth.example.test/play"
     assert config.srs_api_url == "http://127.0.0.1:1985"
     assert config.srs_stream_monitor_enabled == true
     assert config.srs_stream_monitor_initial_delay_ms == 1_000
@@ -63,6 +67,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 0).disable_audio == true
     assert Enum.at(config.cameras, 1).enabled == false
     assert Enum.at(config.cameras, 1).retention_days == 0.25
+    assert Enum.at(config.cameras, 1).auth_mode == "static"
+    assert Enum.at(config.cameras, 1).auth_token == "secret-token"
     assert Enum.at(config.cameras, 1).audio_args == ["-an"]
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]

@@ -67,6 +67,38 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
+  test "checks static auth on HLS playlist without adding token to segment urls", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    denied_conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+    assert denied_conn.status == 403
+
+    allowed_conn = conn(:get, "/#{camera_name}/live.m3u8?token=secret-token") |> Router.call([])
+    assert allowed_conn.status == 200
+    assert allowed_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    refute allowed_conn.resp_body =~ "token=secret-token"
+
+    segment_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> Router.call([])
+
+    assert segment_conn.status == 200
+    assert segment_conn.resp_body == "segment-a"
+  end
+
   test "returns observed HLS client sessions", %{camera_name: camera_name} do
     conn(:get, "/#{camera_name}/live.m3u8")
     |> put_req_header("user-agent", "hls-test-client")

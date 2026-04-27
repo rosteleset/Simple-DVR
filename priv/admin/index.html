@@ -32,6 +32,14 @@
             <button type="button" id="clear-whep-base">Сброс</button>
           </div>
         </form>
+        <form class="auth-backend-form" id="auth-backend-form">
+          <label for="auth-backend-input">Auth backend URL</label>
+          <div class="input-row">
+            <input id="auth-backend-input" type="url" placeholder="https://auth.example/play" />
+            <button type="submit">Сохранить</button>
+            <button type="button" id="clear-auth-backend">Сброс</button>
+          </div>
+        </form>
       </div>
     </header>
 
@@ -109,6 +117,7 @@
         <div class="tabs" role="tablist">
           <button class="tab is-active" type="button" data-tab="monitor">Мониторинг</button>
           <button class="tab" type="button" data-tab="logs">Логи</button>
+          <button class="tab" type="button" data-tab="events">SimpleDVR лог</button>
           <button class="tab" type="button" data-tab="ffprobe">Ffprobe инфо</button>
           <button class="tab" type="button" data-tab="sessions">Клиенты</button>
           <button class="tab" type="button" data-tab="manage">Управление</button>
@@ -125,7 +134,12 @@
                   <button id="stop-player" type="button">Стоп</button>
                 </div>
               </div>
-              <video id="player" controls playsinline muted></video>
+              <div class="player-shell">
+                <video id="player" controls playsinline muted></video>
+                <div class="player-overlay is-visible" id="player-overlay">
+                  <button id="overlay-play-live-hls" type="button">Play Live HLS</button>
+                </div>
+              </div>
               <div class="player-meta" id="player-meta"></div>
             </section>
 
@@ -136,6 +150,13 @@
               </div>
               <div class="timeline-shell">
                 <div class="timeline" id="timeline"></div>
+              </div>
+              <div class="timeline-controls" aria-label="Навигация по таймлайну">
+                <button id="timeline-zoom-in" type="button" title="Приблизить">+</button>
+                <button id="timeline-zoom-out" type="button" title="Отдалить">-</button>
+                <button id="timeline-pan-left" type="button" title="Сдвинуть левее">&lt;</button>
+                <button id="timeline-pan-right" type="button" title="Сдвинуть правее">&gt;</button>
+                <button id="timeline-reset" type="button">reset</button>
               </div>
               <div class="range-summary" id="range-summary"></div>
               <div class="time-fields">
@@ -167,6 +188,19 @@
               </div>
             </div>
             <div class="ffmpeg-logs" id="ffmpeg-logs"></div>
+          </section>
+        </section>
+
+        <section class="tab-panel" id="tab-events">
+          <section class="panel">
+            <div class="section-head">
+              <h3>SimpleDVR лог</h3>
+              <div class="button-row">
+                <label class="inline-check"><input id="auto-refresh-events" type="checkbox" checked /> Авто</label>
+                <button id="refresh-events" type="button">Обновить</button>
+              </div>
+            </div>
+            <div class="event-logs" id="event-logs"></div>
           </section>
         </section>
 
@@ -226,6 +260,18 @@
               <label>
                 RTMP push URL
                 <input id="stream-rtmp" name="rtmpPushUrl" />
+              </label>
+              <label>
+                Авторизация
+                <select id="stream-auth-mode" name="authMode">
+                  <option value="none">none</option>
+                  <option value="static">static</option>
+                  <option value="authBackend">auth backend</option>
+                </select>
+              </label>
+              <label>
+                Static token
+                <input id="stream-auth-token" name="authToken" autocomplete="off" />
               </label>
             </div>
 

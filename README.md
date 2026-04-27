@@ -60,7 +60,9 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /admin` built-in administration and monitoring panel
 - `GET /dashboard` built-in server state dashboard
 - `GET /api/system/status`
+- `GET /api/config`
 - `GET /api/sessions`
+- `GET /api/logs`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -88,7 +90,8 @@ Key parameters:
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `cleanupIntervalMinutes`: cleanup interval
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
+- `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, `authToken`)
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`
@@ -96,6 +99,8 @@ Key parameters:
 - `ffmpegInputArgs`: extra input args inserted before `-i` for this source
 - `ffmpegArgs`: extra output args inserted before final playlist path for this camera; with `rtmpPushUrl` these are common output args shared by the HLS and RTMP branches
 - `rtmpPushUrl`: optional RTMP endpoint; unsafe SRS stream path characters such as dots are normalized to a safe stream name
+- `authMode`: playback authorization mode for HLS playlists and the Simple-DVR WHEP endpoint: `none`, `static`, or `authBackend`
+- `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
 - `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ffmpeg restart
 - `srsApiUrl`: SRS HTTP API base URL for the watchdog, usually `http://127.0.0.1:1985`
 
@@ -110,10 +115,12 @@ The panel can:
 - list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, and SRS publish status from `GET /api/streams`
 - show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
 - filter the stream list by clicking aggregate summary cards
-- show aggregate stream counters for total, enabled, disabled, archive-writing, streams without an ffmpeg process, restarting, and SRS live/viewer/bitrate stats
+- show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ffmpeg processes, streams without an ffmpeg process, restarting, and SRS live/viewer/bitrate stats
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
 - add, modify, temporarily start/stop runtime, persistently enable/disable, and delete streams through the management API
+- configure global `Auth backend URL` and per-stream playback authorization mode/token
 - show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
+- show the bounded in-memory global SimpleDVR event log for stream management, ffmpeg lifecycle, SRS watchdog, retention cleanup, archive indexing, previews, and exports
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab
 - show client sessions in the `Clients` tab: SRS clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR
 - show the archive timeline from `/:camera/recording_status.json`
@@ -125,13 +132,15 @@ The panel can:
 
 The separate `/dashboard` page shows server state from `GET /api/system/status`: CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage.
 
-The static `/admin` and `/dashboard` pages are served by the application, but management and system-status data still go through `/api/streams*`, `/api/sessions`, or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+The static `/admin` and `/dashboard` pages are served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 Both panels can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
 When the panel is opened through the Elixir port `3000`, WebRTC is not available on the same origin because WHEP is provided by the nginx/SRS endpoint. Set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
 
 The stream-list `SRS publish ok` tag means the stream has `rtmpPushUrl`, ffprobe reported H.264, and SRS currently sees the published stream. It does not prove that a browser has decoded video frames. For browser playback diagnostics, distinguish SRS publish, WHEP session establishment, and actual playback in the video element.
+
+Playback authorization applies to HLS playlist endpoints and the Simple-DVR `/:camera/whep/` endpoint. DVR segment URLs under `/dvr/...` are not tokenized by generated playlists. `authBackend` calls the configured `authBackendUrl` with Flussonic-compatible play auth query parameters; fields that Simple-DVR does not track are sent as `NonAvailable`.
 
 ## Hot stream management
 

@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.EventLogStore
 
   @retry_ms 60_000
 
@@ -38,11 +39,30 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         FileSystem.subscribe(watcher_pid)
         SegmentIndex.watcher_available(state.camera_name)
         Logger.info("Segment watcher started for #{state.camera_name}")
+
+        EventLogStore.append(:info, "Segment watcher started: #{state.camera_name}", %{
+          source: "segment_watcher",
+          event: "segment_watcher_started",
+          camera: state.camera_name
+        })
+
         {:noreply, %{state | watcher_pid: watcher_pid}}
 
       {:error, reason} ->
         SegmentIndex.watcher_unavailable(state.camera_name, reason)
         Logger.warning("Segment watcher unavailable for #{state.camera_name}: #{inspect(reason)}")
+
+        EventLogStore.append(
+          :warning,
+          "Segment watcher unavailable for #{state.camera_name}: #{inspect(reason)}",
+          %{
+            source: "segment_watcher",
+            event: "segment_watcher_unavailable",
+            camera: state.camera_name,
+            reason: inspect(reason)
+          }
+        )
+
         Process.send_after(self(), :start_watcher, @retry_ms)
         {:noreply, %{state | watcher_pid: nil}}
     end
@@ -60,6 +80,14 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   @impl true
   def handle_info({:file_event, watcher_pid, :stop}, %{watcher_pid: watcher_pid} = state) do
     SegmentIndex.watcher_unavailable(state.camera_name, :file_system_stopped)
+
+    EventLogStore.append(:warning, "Segment watcher stopped: #{state.camera_name}", %{
+      source: "segment_watcher",
+      event: "segment_watcher_stopped",
+      camera: state.camera_name,
+      reason: "file_system_stopped"
+    })
+
     Process.send_after(self(), :start_watcher, @retry_ms)
     {:noreply, %{state | watcher_pid: nil}}
   end

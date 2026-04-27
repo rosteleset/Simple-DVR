@@ -60,7 +60,9 @@ mix run --no-halt
 - `GET /admin` встроенная панель администрирования и мониторинга
 - `GET /dashboard` встроенный dashboard состояния сервера
 - `GET /api/system/status`
+- `GET /api/config`
 - `GET /api/sessions`
+- `GET /api/logs`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -88,7 +90,8 @@ mix run --no-halt
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `cleanupIntervalMinutes`: интервал запуска очистки
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
+- `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, `authToken`)
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
@@ -96,6 +99,8 @@ mix run --no-halt
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста; при `rtmpPushUrl` это общие output args для HLS и RTMP веток
 - `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream
+- `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
+- `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
 - `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ffmpeg
 - `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
@@ -110,10 +115,12 @@ mix run --no-halt
 - показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID и SRS publish из `GET /api/streams`
 - показывать в списке теги из `ffprobeSummary`: video codec, audio codec, bitrate и готовность SRS/WebRTC publish
 - фильтровать список потоков кликом по карточкам сводной статистики
-- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, потокам без процесса ffmpeg, restarting и SRS live/viewer/bitrate stats
+- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ffmpeg process, потокам без процесса ffmpeg, restarting и SRS live/viewer/bitrate stats
 - искать и постранично показывать потоки по имени/source URL, выделять видимую страницу и выполнять массовый старт/стоп/включение/отключение/удаление
 - добавлять, изменять, временно запускать/останавливать runtime, постоянно включать/выключать и удалять потоки через management API
+- задавать глобальный `Auth backend URL` и per-stream режим/token playback-авторизации
 - показывать ограниченный in-memory stdout/stderr log экземпляра `ffmpeg` для выбранного потока
+- показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ffmpeg, SRS watchdog, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо`
 - показывать клиентские сессии во вкладке `Клиенты`: SRS clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR
 - показывать таймлайн архива из `/:camera/recording_status.json`
@@ -125,13 +132,15 @@ mix run --no-halt
 
 Отдельная страница `/dashboard` показывает состояние сервера из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков.
 
-Статические страницы `/admin` и `/dashboard` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/sessions` или `/api/system/status` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+Статические страницы `/admin` и `/dashboard` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 Обе панели могут подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
 
 Если панель открыта через Elixir-порт `3000`, WebRTC недоступен на том же origin, потому что WHEP отдаёт nginx/SRS endpoint. Укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
 
 Тег `SRS publish ok` в списке потоков означает, что у потока есть `rtmpPushUrl`, ffprobe увидел H.264, а SRS сейчас видит опубликованный stream. Это не доказывает, что браузер декодирует видео. При диагностике WebRTC playback разделяйте SRS publish, установление WHEP-сессии и реальное воспроизведение frames в video element.
+
+Playback-авторизация применяется к HLS playlist endpoints и Simple-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Simple-DVR не отслеживает, передаются как `NonAvailable`.
 
 ## Горячее управление потоками
 

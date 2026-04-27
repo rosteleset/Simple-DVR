@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.HLSSessionStore
+  alias SimpleMediaServer.Web.PlaybackAuth
 
   def playlist_from_query(conn, camera_name, params) do
     case {Map.get(params, "start"), Map.get(params, "end")} do
@@ -68,36 +69,44 @@ defmodule SimpleMediaServer.Web.ArchiveController do
       %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
       fn ->
         case ControllerHelpers.fetch_camera(camera_name) do
-          {:ok, config, _camera} ->
-            selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
-            init_resolver = InitMap.resolver(config.dvr_root, camera_name)
-
-            playlist_entries =
-              Enum.map(selected_entries, fn %{relative: relative, unix: unix} ->
-                %{
-                  segment_uri: "/dvr/#{camera_name}/#{relative}",
-                  init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
-                }
-              end)
-
-            playlist =
-              PlaylistBuilder.build_entries(
-                playlist_entries,
-                :vod,
-                config.segment_duration
-              )
-
-            HLSSessionStore.track(conn, camera_name, "archive-playlist")
-
-            conn
-            |> put_resp_content_type("application/vnd.apple.mpegurl")
-            |> send_resp(200, playlist)
+          {:ok, config, camera} ->
+            with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true) do
+              send_playlist(conn, config, camera_name, start_unix, end_unix)
+            else
+              {:error, conn, status, body} -> send_resp(conn, status, body)
+            end
 
           :error ->
             send_resp(conn, 404, "Camera not found")
         end
       end
     )
+  end
+
+  defp send_playlist(conn, config, camera_name, start_unix, end_unix) do
+    selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
+    init_resolver = InitMap.resolver(config.dvr_root, camera_name)
+
+    playlist_entries =
+      Enum.map(selected_entries, fn %{relative: relative, unix: unix} ->
+        %{
+          segment_uri: "/dvr/#{camera_name}/#{relative}",
+          init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
+        }
+      end)
+
+    playlist =
+      PlaylistBuilder.build_entries(
+        playlist_entries,
+        :vod,
+        config.segment_duration
+      )
+
+    HLSSessionStore.track(conn, camera_name, "archive-playlist")
+
+    conn
+    |> put_resp_content_type("application/vnd.apple.mpegurl")
+    |> send_resp(200, playlist)
   end
 
   defp do_export_mp4(conn, camera_name, from, duration) do

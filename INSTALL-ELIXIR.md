@@ -96,7 +96,9 @@ It also serves:
 Runtime management endpoints:
 
 - `GET /api/system/status`
+- `GET /api/config`
 - `GET /api/sessions`
+- `GET /api/logs`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -115,13 +117,23 @@ That makes local loopback archive export work even without nginx, although nginx
 
 ## Runtime stream management
 
-Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, and `rtmpPushUrl`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, and `authToken`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
 
 Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor, segment watcher, ffmpeg runner, and optional SRS monitor are started lazily; disabling the stream stops them again. The segment index is managed separately so archive metadata can still be read without holding per-camera watcher processes.
 
 `start` and `stop` are runtime-only operations. They do not update `config.json`: `start` can temporarily run a disabled stream, and `stop` can temporarily stop an enabled stream. `enable` and `disable` are persistent operations: they change `enabled` in config, clear any temporary runtime override, and synchronize runtime with the new desired state.
 
-By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams`, `/api/sessions`, or `/api/system/status` through nginx unless remote management is intentionally enabled.
+SimpleDVR also runs a runtime reconciler and an ffmpeg runner health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If an ffmpeg runner is alive but has no ffmpeg process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log.
+
+By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` through nginx unless remote management is intentionally enabled.
+
+Playback authorization:
+
+- Global `authBackendUrl` is managed through `GET/PATCH /api/config`.
+- Per-stream `authMode` accepts `none`, `static`, or `authBackend`.
+- `static` compares `?token=...` against per-stream `authToken`.
+- `authBackend` sends a Flussonic-compatible play authorization request to `authBackendUrl`; unavailable fields are sent as `NonAvailable`.
+- HLS authorization is checked on playlist endpoints. Generated playlists keep `/dvr/...` segment URLs clean and do not append token query parameters.
 
 Optional security settings:
 
@@ -197,7 +209,9 @@ The panel also reads monitoring and playback endpoints:
 - stream responses include `srsStreamName` and, when SRS API is reachable, `srs` publish stats for `rtmpPushUrl` streams; the admin panel uses `srsStreamName` for WHEP URLs
 - `POST /api/streams/bulk` for selected-stream bulk runtime start/stop, persistent enable/disable, and delete operations
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
+- `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ffmpeg lifecycle, SRS watchdog, retention cleanup, archive indexing, preview generation, and archive export events
 - `GET /api/streams/:name/ffprobe` for the last saved `ffprobe` information; the probe runs when ffmpeg starts, and probe failures do not block stream startup
+- `GET/PATCH /api/config` for global settings such as `authBackendUrl`
 - `GET /api/sessions` for client sessions: SRS clients are read from the SRS API, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback
@@ -214,7 +228,7 @@ Security notes:
 - Local use through `http://127.0.0.1:3000/admin` or `/dashboard` follows the default local-only management policy.
 - For production remote use, prefer an SSH tunnel to the local service port.
 - If you intentionally expose remote management through nginx, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
-- Do not expose `/api/streams*`, `/api/sessions`, or `/api/system/status` tokenless.
+- Do not expose `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` tokenless.
 - To open a panel with a prefilled token, use `/admin?token=<token>` or `/dashboard?token=<token>`. The panels also accept `management_token` and `managementToken`, save the token to `sessionStorage`, and remove it from the address bar. Query-string tokens can still be logged by proxies before cleanup.
 
 WebRTC note:
@@ -276,7 +290,7 @@ You can keep the current deployment shape:
 ## Config behavior
 
 - `SIMPLE_MEDIA_SERVER_CONFIG_PATH` changes the config file path
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/sessions`, and `/api/system/status` with a bearer/header token
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, and `/api/system/status` with a bearer/header token
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts

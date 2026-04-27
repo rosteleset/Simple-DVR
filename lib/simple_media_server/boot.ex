@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Boot do
 
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.EventLogStore
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -34,6 +35,17 @@ defmodule SimpleMediaServer.Boot do
     Logger.info(
       "SimpleMediaServer boot completed for #{length(config.cameras)} cameras " <>
         "(#{enabled_count} enabled)"
+    )
+
+    EventLogStore.append(
+      :info,
+      "SimpleDVR boot completed for #{length(config.cameras)} cameras (#{enabled_count} enabled)",
+      %{
+        source: "boot",
+        event: "boot_completed",
+        cameras: length(config.cameras),
+        enabled: enabled_count
+      }
     )
 
     {:noreply, state}

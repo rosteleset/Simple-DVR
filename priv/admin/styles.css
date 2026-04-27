@@ -59,7 +59,8 @@ button.danger {
 }
 
 input,
-textarea {
+textarea,
+select {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -117,9 +118,9 @@ label {
 
 .header-settings {
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) minmax(300px, 1fr);
+  grid-template-columns: repeat(3, minmax(240px, 1fr));
   gap: 12px;
-  width: min(760px, 58vw);
+  width: min(1080px, 68vw);
 }
 
 .input-row,
@@ -224,7 +225,8 @@ button.stream-stat:hover,
 }
 
 .stream-stat.is-enabled,
-.stream-stat.is-archive {
+.stream-stat.is-archive,
+.stream-stat.is-ffmpeg-running {
   border-color: rgba(15, 157, 88, 0.32);
 }
 
@@ -236,6 +238,7 @@ button.stream-stat:hover,
   border-color: rgba(180, 95, 6, 0.38);
 }
 
+.stream-stat.is-archive-missing,
 .stream-stat.is-ffmpeg-failed {
   border-color: rgba(179, 38, 30, 0.32);
 }
@@ -641,6 +644,38 @@ video {
   border-radius: 7px;
 }
 
+.player-shell {
+  position: relative;
+}
+
+.player-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: rgba(17, 24, 39, 0.48);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.16s ease, visibility 0.16s ease;
+}
+
+.player-overlay.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+}
+
+.player-overlay button {
+  min-height: 42px;
+  border-color: #ffffff;
+  background: #ffffff;
+  color: var(--text);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.24);
+}
+
 .player-meta,
 .range-summary {
   min-height: 22px;
@@ -651,6 +686,19 @@ video {
 
 .timeline-shell {
   padding: 8px 0 2px;
+}
+
+.timeline-controls {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.timeline-controls button {
+  min-width: 36px;
+  min-height: 30px;
+  padding: 4px 9px;
 }
 
 .timeline {
@@ -745,7 +793,8 @@ video {
   word-break: break-all;
 }
 
-.ffmpeg-logs {
+.ffmpeg-logs,
+.event-logs {
   display: grid;
   align-content: start;
   gap: 6px;

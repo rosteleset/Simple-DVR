@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Application do
   def start(_type, _args) do
     base_children = [
       {SimpleMediaServer.Config.Store, []},
+      {SimpleMediaServer.EventLogStore, []},
       {SimpleMediaServer.Camera.RuntimeState, []},
       {SimpleMediaServer.Camera.FFmpegLogStore, []},
       {SimpleMediaServer.Camera.FFprobeStore, []},
@@ -31,6 +32,7 @@ defmodule SimpleMediaServer.Application do
     if Application.get_env(:simple_media_server, :start_runtime, true) do
       [
         {SimpleMediaServer.Boot, []},
+        {SimpleMediaServer.Camera.RuntimeReconciler, []},
         {SimpleMediaServer.Retention.Scheduler, []},
         {SimpleMediaServer.Previews.Scheduler, []},
         {Bandit,

@@ -37,6 +37,7 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
+         auth_backend_url: optional_string(raw, "authBackendUrl"),
          srs_api_url: string_value(raw, "srsApiUrl", "http://127.0.0.1:1985"),
          srs_stream_monitor_enabled: boolean_value(raw, "srsStreamMonitorEnabled", false),
          srs_stream_monitor_initial_delay_ms:
@@ -95,7 +96,9 @@ defmodule SimpleMediaServer.Config.Loader do
              audio_args: string_list_value(raw, "audioArgs"),
              ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
              ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
-             rtmp_push_url: rtmp_push_url_value(raw, name)
+             rtmp_push_url: rtmp_push_url_value(raw, name),
+             auth_mode: auth_mode_value(raw),
+             auth_token: optional_string(raw, "authToken")
            }}
         end
     end
@@ -117,6 +120,23 @@ defmodule SimpleMediaServer.Config.Loader do
     raw
     |> optional_string("rtmpPushUrl")
     |> StreamName.normalize_rtmp_push_url(name)
+  end
+
+  defp auth_mode_value(raw) do
+    raw
+    |> optional_string("authMode")
+    |> normalize_auth_mode()
+  end
+
+  defp normalize_auth_mode(nil), do: "none"
+
+  defp normalize_auth_mode(value) do
+    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
+      "static" -> "static"
+      "authbackend" -> "authBackend"
+      "backend" -> "authBackend"
+      _other -> "none"
+    end
   end
 
   defp required_string(raw, key) do

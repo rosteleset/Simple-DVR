@@ -10,6 +10,7 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Names
   alias SimpleMediaServer.SRS.Client
 
@@ -33,6 +34,13 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
       "SRS stream monitor started for #{camera.name} as #{stream_name} via #{config.srs_api_url}"
     )
 
+    EventLogStore.append(:info, "SRS stream monitor started: #{camera.name} as #{stream_name}", %{
+      source: "srs_monitor",
+      event: "srs_monitor_started",
+      camera: camera.name,
+      stream: stream_name
+    })
+
     timer = schedule_check(config.srs_stream_monitor_initial_delay_ms)
 
     {:ok,
@@ -54,6 +62,14 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
       check_stream(state)
     else
       Logger.info("SRS stream monitor stopped for #{state.camera.name}: disabled by config")
+
+      EventLogStore.append(:info, "SRS stream monitor stopped: #{state.camera.name}", %{
+        source: "srs_monitor",
+        event: "srs_monitor_stopped",
+        camera: state.camera.name,
+        reason: "disabled_by_config"
+      })
+
       {:stop, :normal, state}
     end
   end
@@ -67,6 +83,17 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
       {:ok, true} ->
         if state.consecutive_missing > 0 do
           Logger.info("SRS stream #{state.stream_name} recovered for #{state.camera.name}")
+
+          EventLogStore.append(
+            :info,
+            "SRS stream recovered: #{state.camera.name} / #{state.stream_name}",
+            %{
+              source: "srs_monitor",
+              event: "srs_stream_recovered",
+              camera: state.camera.name,
+              stream: state.stream_name
+            }
+          )
         end
 
         {:noreply, state |> Map.put(:consecutive_missing, 0) |> schedule_next()}
@@ -77,6 +104,17 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
       {:error, reason} ->
         Logger.warning(
           "SRS stream monitor check failed for #{state.camera.name}: #{inspect(reason)}"
+        )
+
+        EventLogStore.append(
+          :warning,
+          "SRS stream monitor check failed for #{state.camera.name}: #{inspect(reason)}",
+          %{
+            source: "srs_monitor",
+            event: "srs_monitor_check_failed",
+            camera: state.camera.name,
+            reason: inspect(reason)
+          }
         )
 
         {:noreply, schedule_next(state)}
@@ -96,9 +134,29 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
         :ok ->
           Logger.warning("#{state.camera.name}: #{reason}")
 
+          EventLogStore.append(:warning, "#{state.camera.name}: #{reason}", %{
+            source: "srs_monitor",
+            event: "srs_stream_missing_restart",
+            camera: state.camera.name,
+            stream: state.stream_name,
+            missingChecks: missing
+          })
+
         {:error, restart_reason} ->
           Logger.warning(
             "#{state.camera.name}: failed to request ffmpeg restart: #{inspect(restart_reason)}"
+          )
+
+          EventLogStore.append(
+            :warning,
+            "#{state.camera.name}: failed to request ffmpeg restart: #{inspect(restart_reason)}",
+            %{
+              source: "srs_monitor",
+              event: "srs_stream_missing_restart_failed",
+              camera: state.camera.name,
+              stream: state.stream_name,
+              reason: inspect(restart_reason)
+            }
           )
       end
 
