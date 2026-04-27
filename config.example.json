@@ -14,12 +14,14 @@
     {
       "name": "cam1",
       "source": "rtsp://login:password@camera-host/stream",
+      "enabled": true,
       "retentionDays": 1,
       "audioArgs": ["-c:a", "aac", "-b:a", "96k"]
     },
     {
       "name": "cam2",
       "source": "https://camera-source.invalid/cam2/video1.ts",
+      "enabled": true,
       "retentionDays": 3,
       "audioArgs": ["-an"],
       "ffmpegArgs": ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"],

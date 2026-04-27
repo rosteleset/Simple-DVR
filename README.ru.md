@@ -12,7 +12,8 @@
 
 ## Что делает сервис
 
-- Запускает и супервизит по одному `ffmpeg` процессу на каждую камеру из `config.json`.
+- Запускает и супервизит по одному `ffmpeg` процессу на каждую enabled-камеру из `config.json`.
+- Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Сохраняет сегменты в `/var/dvr/<camera>/YYYY-MM-DD/HH/*.m4s`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
@@ -55,6 +56,13 @@ mix run --no-halt
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` прямой доступ к DVR-файлам
+- `GET /api/streams`
+- `GET /api/streams/:name`
+- `POST /api/streams`
+- `PUT /api/streams/:name` или `PATCH /api/streams/:name`
+- `POST /api/streams/:name/start`
+- `POST /api/streams/:name/stop`
+- `DELETE /api/streams/:name`
 
 Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
 
@@ -70,8 +78,9 @@ mix run --no-halt
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `cleanupIntervalMinutes`: интервал запуска очистки
-- `cameras[]`: список камер (`name`, `source`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
 - `source`: входной URL или путь к потоку камеры
+- `enabled`: если `true`, запись потока запускается; остановленные потоки остаются в конфиге с `enabled: false`
 - `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста; для RTMP-пуша в SRS/WebRTC используйте именно набор из install-примера
@@ -80,6 +89,41 @@ mix run --no-halt
 - `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
 Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
+
+## Горячее управление потоками
+
+Runtime-управление обновляет in-memory конфиг, записывает нормализованный `config.json` и синхронизирует camera supervisor без перезапуска сервиса. Удаление потока останавливает его процессы и убирает его из конфига, но не удаляет уже записанные DVR-файлы.
+
+Примеры HTTP API:
+
+```bash
+curl http://127.0.0.1:3000/api/streams
+
+curl -X POST http://127.0.0.1:3000/api/streams \
+  -H 'content-type: application/json' \
+  -d '{"name":"cam3","source":"rtsp://login:password@camera-host/stream","enabled":true,"retentionDays":7}'
+
+curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
+  -H 'content-type: application/json' \
+  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"]}'
+
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+```
+
+Примеры CLI:
+
+```bash
+mix simple_media_server.streams list
+mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
+mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an
+mix simple_media_server.streams stop cam3
+mix simple_media_server.streams start cam3
+mix simple_media_server.streams delete cam3
+```
+
+Для сложных `ffmpegArgs` или `ffmpegInputArgs` удобнее использовать `--file camera.json` или `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'`, чтобы shell не съедал ffmpeg-флаги.
 
 ## Примечания по systemd
 

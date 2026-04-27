@@ -29,6 +29,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
           %{
             "name" => "cam2",
             "source" => "https://example.invalid/video.ts",
+            "enabled" => false,
             "audioArgs" => ["-an"],
             "ffmpegInputArgs" => ["-re"],
             "ffmpegArgs" => ["-bsf:v", "dump_extra"],
@@ -50,7 +51,9 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.srs_stream_monitor_request_timeout_ms == 500
     assert config.srs_stream_monitor_restart_grace_ms == 3_000
     assert Enum.at(config.cameras, 0).source == "rtsp://legacy-source"
+    assert Enum.at(config.cameras, 0).enabled == true
     assert Enum.at(config.cameras, 0).disable_audio == true
+    assert Enum.at(config.cameras, 1).enabled == false
     assert Enum.at(config.cameras, 1).audio_args == ["-an"]
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]

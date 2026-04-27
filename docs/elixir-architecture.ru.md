@@ -7,23 +7,24 @@ English version: [elixir-architecture.md](./elixir-architecture.md)
 Реализация намеренно сделана простой:
 
 - `ffmpeg` отвечает за ingest, remux/transmux в fragmented MP4 HLS, опциональный RTMP tee output, генерацию превью и экспорт MP4.
-- Elixir отвечает за supervision процессов, загрузку конфигурации, индексацию DVR, синтез HLS-плейлистов, HTTP-выдачу, поиск превью и очистку по retention.
+- Elixir отвечает за supervision процессов, загрузку и runtime-обновление конфигурации, индексацию DVR, синтез HLS-плейлистов, HTTP-выдачу, поиск превью и очистку по retention.
 - Файловая система под `dvr_root` является основным источником истины. Базы данных нет.
 
 ## Обзор рантайма
 
-При старте приложение загружает конфиг, поднимает общие supervisors, запускает HTTP-сервер, а затем поднимает отдельное поддерево процессов для каждой камеры из конфига.
+При старте приложение загружает конфиг, поднимает общие supervisors, запускает HTTP-сервер, а затем поднимает отдельное поддерево процессов для каждой камеры из конфига. У отключённой камеры (`enabled: false`) остаются процессы индексации/наблюдения, но `ffmpeg` для записи не запускается.
 
 У каждой камеры есть два долгоживущих процесса:
 
-- `SimpleMediaServer.Camera.FFmpegRunner`: владеет `ffmpeg` OS process для этой камеры.
+- `SimpleMediaServer.Camera.FFmpegRunner`: владеет `ffmpeg` OS process для этой камеры, когда `enabled` равен `true`.
 - `SimpleMediaServer.DVR.SegmentIndex`: сканирует DVR-файлы и держит в памяти индекс сегментов и непрерывных архивных диапазонов.
 
 Фоновые процессы:
 
-- `SimpleMediaServer.Previews.Scheduler`: периодически запускает генерацию свежих превью для всех камер.
+- `SimpleMediaServer.Previews.Scheduler`: периодически запускает генерацию свежих превью для enabled-камер.
 - `SimpleMediaServer.Retention.Scheduler`: периодически удаляет устаревшие DVR-данные.
 - `Bandit` + `Plug.Router`: отдают live-плейлисты, archive-плейлисты, превью, статус и статические DVR-файлы.
+- `SimpleMediaServer.Streams`: runtime-фасад управления потоками, который используют HTTP API и CLI.
 
 ## Дерево супервизии
 
@@ -48,7 +49,8 @@ SimpleMediaServer.Supervisor
 SimpleMediaServer.Camera.Supervisor(<camera>)
 ├─ SimpleMediaServer.DVR.SegmentIndex
 ├─ SimpleMediaServer.DVR.SegmentWatcher
-└─ SimpleMediaServer.Camera.FFmpegRunner
+├─ SimpleMediaServer.Camera.FFmpegRunner
+└─ SimpleMediaServer.SRS.StreamMonitor (опционально)
 ```
 
 Практические последствия:
@@ -82,7 +84,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 1. `SimpleMediaServer.Application` поднимает общую инфраструктуру.
 2. `SimpleMediaServer.Boot` читает `Config.Store`, создаёт директории камер и запускает для каждой камеры отдельный dynamic supervisor.
-3. `SimpleMediaServer.Camera.FFmpegRunner` запускает `ffmpeg`.
+3. `SimpleMediaServer.Camera.FFmpegRunner` запускает `ffmpeg` только для камер с `enabled: true`.
 4. До запуска `ffmpeg` функция `SimpleMediaServer.DVR.InitMap.start_epoch/3` выделяет новый init-файл для эпохи и обновляет `init_map.json`.
 
 ### 2. Путь записи
@@ -120,10 +122,18 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 1. `Retention.Scheduler` периодически перечитывает конфиг с диска.
 2. `Retention.Cleaner` удаляет целые day/hour директории, срок хранения которых истёк по локальным временным границам и `retention_days`.
 
+### 7. Runtime-управление потоками
+
+1. API-клиент или Mix CLI вызывает `SimpleMediaServer.Streams`.
+2. `Streams` валидирует camera payload через `Config.Loader.build_camera/1`.
+3. `Config.Store` обновляет in-memory конфиг и сохраняет нормализованный `config.json` через `Config.Writer`.
+4. `Camera.Manager` запускает, останавливает или перезапускает camera subtree под `CameraDynamicSupervisor`.
+5. `add`, `modify`, `start` и `stop` оставляют поток в конфиге. `delete` удаляет поток из конфига и останавливает runtime subtree, но не удаляет DVR-файлы.
+
 ## Архитектурные заметки
 
 - DVR-индекс хранится в памяти и пересобирается из файловой системы. Источником истины является только то, что реально лежит на диске.
-- `Config.Store` хранит снимок конфига, загруженный на старте приложения. Большая часть рантайма читает именно этот снимок. Только `Retention.Scheduler` явно перечитывает конфиг на каждом tick.
+- `Config.Store` стартует с конфигом, загруженным с диска, а затем является авторитетным in-memory runtime config. Management API меняет его и записывает нормализованный `config.json`; `Retention.Scheduler` всё ещё может перечитывать файл на cleanup tick.
 - Генерация live/archive HLS отделена от формата плейлиста, который пишет `ffmpeg`. Это позволяет Elixir корректно вставлять переключение `init` между эпохами после рестартов.
 - Генерация превью зависит от правильного init-файла для эпохи сегмента, поэтому корректность превью и корректность archive playback опираются на один и тот же контракт `InitMap`.
 
@@ -138,6 +148,17 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `project/0`: возвращает метаданные Mix-проекта, такие как имя приложения, версия, требуемая версия Elixir и список зависимостей.
 - `application/0`: объявляет запуск OTP application и указывает OTP на `SimpleMediaServer.Application`.
 - `deps/0` (private): возвращает внешние runtime-зависимости: `bandit`, `file_system`, `plug` и `jason`.
+
+### `Mix.Tasks.SimpleMediaServer.Streams`
+
+Назначение: CLI из исходного дерева для runtime-управления потоками. Он не запускает DVR-приложение, а вызывает уже работающий HTTP API.
+
+Функции:
+
+- `run/1`: разбирает команды `list`, `add`, `modify`, `start`, `stop`, `delete` и отправляет соответствующий API-запрос.
+- `add_body/1` и `patch_body/1` (private): строят JSON request body из CLI-флагов, `--file` или `--data`.
+- `request/5` (private): отправляет HTTP-запрос через Erlang `:httpc`, декодирует JSON-ответ и падает на non-2xx статусах.
+- `base_url/1` (private): выбирает `--base-url`, `SIMPLE_MEDIA_SERVER_API_URL`, `PORT` или дефолт `http://127.0.0.1:3000`.
 
 ### `SimpleMediaServer`
 
@@ -213,7 +234,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 Важные структуры:
 
 - `SimpleMediaServer.Config`: глобальные runtime-настройки, такие как DVR root, segment duration, live window, интервалы планировщиков, опциональные настройки SRS watchdog и список камер.
-- `SimpleMediaServer.Config.Camera`: настройки конкретной камеры, такие как source URL, retention policy, поведение аудио, дополнительные ffmpeg args и опциональный RTMP push target.
+- `SimpleMediaServer.Config.Camera`: настройки конкретной камеры, такие как source URL, флаг записи `enabled`, retention policy, поведение аудио, дополнительные ffmpeg args и опциональный RTMP push target.
 
 Функции:
 
@@ -230,7 +251,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `load!/1`: то же, что `load/1`, но выбрасывает exception при ошибке.
 - `build_config/1` (private): превращает декодированный JSON object в `%Config{}` с подстановкой defaults.
 - `build_cameras/1` (private): валидирует массив `cameras`, строит каждую камеру и аннотирует ошибки индексом сломанного элемента.
-- `build_camera/1` (private): преобразует один raw camera map в `%Config.Camera{}` и требует обязательные `name` и `source`.
+- `build_camera/1`: преобразует один raw camera map в `%Config.Camera{}` и требует обязательные `name` и `source`; используется management API для валидации add/modify.
 - `source_value/1` (private): поддерживает и ключ `source`, и legacy-ключ `rtsp`.
 - `required_string/2` (private): возвращает обязательную строку или `nil` после trim.
 - `optional_string/2` (private): возвращает непустую обрезанную строку или `nil`.
@@ -242,9 +263,20 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `number_value/3` (private): читает integer или float без принудительного приведения к одному формату.
 - `optional_number/2` (private): читает optional numeric settings вроде `retentionDays`.
 
+### `SimpleMediaServer.Config.Writer`
+
+Назначение: сериализует runtime config обратно в нормализованный JSON после изменений через управление потоками.
+
+Функции:
+
+- `write/2`: пишет `%Config{}` по настроенному пути через temporary file в той же директории и rename.
+- `to_map/1`: преобразует `%Config{}` в JSON map shape для `config.json`.
+- `camera_to_map/1`: преобразует `%Config.Camera{}` в поля камеры JSON, включая `enabled`.
+- `put_optional/3` (private): пропускает optional nil-поля вроде `retentionDays` и `rtmpPushUrl`.
+
 ### `SimpleMediaServer.Config.Store`
 
-Назначение: хранит стартовый конфиг в памяти за GenServer API.
+Назначение: хранит runtime config в памяти за GenServer API и сохраняет изменения потоков на диск.
 
 Функции:
 
@@ -252,18 +284,44 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `get/0`: возвращает полный снимок конфига.
 - `cameras/0`: возвращает список настроенных камер.
 - `fetch_camera/1`: ищет одну камеру по имени в сохранённом снимке конфига.
+- `add_camera/1`: добавляет новую камеру, отклоняет duplicate names, сохраняет конфиг и обновляет state.
+- `update_camera/1`: заменяет существующую камеру по имени, сохраняет конфиг и обновляет state.
+- `delete_camera/1`: удаляет камеру по имени, сохраняет конфиг и обновляет state.
+- `set_camera_enabled/2`: переключает per-camera флаг `enabled`, сохраняет конфиг и обновляет state.
 - `init/1`: загружает конфиг с диска при старте процесса через `Loader.load!/1`.
 - `handle_call/3` для `:get`: отвечает полным конфигом.
 - `handle_call/3` для `:cameras`: отвечает значением `config.cameras`.
 - `handle_call/3` для `{:fetch_camera, name}`: отвечает результатом `Config.fetch_camera/2`.
+- `handle_call/3` для stream mutation messages: проверяет existence/duplicates, пишет следующий конфиг через `Config.Writer` и меняет state только после успешной записи.
+- `persist_and_reply/3` (private): общий helper для write-and-state-swap.
+
+### `SimpleMediaServer.Streams`
+
+Назначение: оркестрирует runtime-управление потоками между config storage и camera supervision. Это общий domain API для `Web.StreamController` и Mix CLI.
+
+Функции:
+
+- `list/0`: возвращает status maps всех настроенных потоков.
+- `fetch/1`: возвращает status map одного потока или `:not_found`.
+- `add/1`: валидирует полный camera payload, сохраняет его и запускает camera subtree.
+- `modify/2`: объединяет partial patch с существующей камерой, запрещает rename, сохраняет и перезапускает camera subtree.
+- `delete/1`: удаляет поток из конфига и останавливает camera subtree.
+- `start/1`: выставляет `enabled: true` и перезапускает camera subtree.
+- `stop/1`: выставляет `enabled: false` и перезапускает camera subtree без запуска `ffmpeg`.
+- `stream_status/1`: объединяет статический camera config с runtime status supervisor/ffmpeg.
 
 ### `SimpleMediaServer.Camera.Manager`
 
-Назначение: тонкий helper, который гарантирует существование dynamic subtree для камеры.
+Назначение: helper для запуска, остановки, перезапуска и инспекции dynamic camera subtree.
 
 Функции:
 
 - `ensure_started/1`: запускает `Camera.Supervisor` под общим `DynamicSupervisor` и считает already-started/already-present успешным случаем.
+- `restart/1`: останавливает текущее camera subtree, если оно есть, и запускает его с переданным camera config.
+- `stop/1`: завершает одно camera subtree под `CameraDynamicSupervisor`.
+- `supervisor_running?/1`: проверяет registry state supervisor процесса камеры.
+- `runtime_status/1`: возвращает status supervisor и ffmpeg process для API-ответов.
+- `ensure_camera_dir/1` (private): создаёт `<dvr_root>/<camera>` перед запуском subtree.
 
 ### `SimpleMediaServer.Camera.Supervisor`
 
@@ -303,6 +361,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - `camera`: конфиг камеры.
 - `config`: текущий снимок конфига из `Store`.
+- `recording_enabled`: эффективный runtime-флаг из текущего конфига камеры.
 - `port`: Elixir `Port` для процесса `ffmpeg`.
 - `os_pid`: OS pid для прямой отправки сигналов.
 - `restart_timer`: ссылка на pending restart timer.
@@ -311,14 +370,16 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 Функции:
 
 - `start_link/1`: запускает runner под его registry-именем.
+- `status/1`: возвращает, включён ли runner, запущен ли сейчас `ffmpeg`, ждёт ли он restart, и какие OS pid/args использовались последними.
 - `restart/2`: ищет runner по имени камеры и просит его перезапустить ffmpeg process.
-- `init/1`: включает `trap_exit`, планирует `:start_ffmpeg` и инициализирует state.
-- `handle_info/2` для `:start_ffmpeg`: обновляет конфиг, проверяет наличие `ffmpeg`, открывает новую init-эпоху через `InitMap.start_epoch/3`, строит args, открывает port и сохраняет port/pid metadata. При ошибке планирует restart.
+- `init/1`: включает `trap_exit`, планирует `:start_ffmpeg` только для enabled-камер и инициализирует state.
+- `handle_call/3` для `:status`: возвращает status map runner'а для `Camera.Manager`.
+- `handle_info/2` для `:start_ffmpeg`: обновляет конфиг, ничего не делает при disabled-записи, проверяет наличие `ffmpeg`, открывает новую init-эпоху через `InitMap.start_epoch/3`, строит args, открывает port и сохраняет port/pid metadata. При ошибке планирует restart.
 - `handle_info/2` для `{port, {:data, _data}}`: отбрасывает stdout/stderr от `ffmpeg`, сохраняя port живым.
 - `handle_info/2` для `{port, {:exit_status, status}}`: логирует выход, очищает состояние port и планирует restart.
 - `handle_info/2` для `{:EXIT, port, reason}`: обрабатывает linked port exit notification, очищает состояние port и тоже планирует restart.
 - `handle_info/2` для stale port exit messages: игнорирует поздние exit-сообщения от уже заменённого port.
-- `handle_cast/2` для `{:restart, reason}`: останавливает текущий ffmpeg process и сразу запускает новый, используется SRS watchdog.
+- `handle_cast/2` для `{:restart, reason}`: останавливает текущий ffmpeg process и сразу запускает новый, если запись включена; disabled-потоки игнорируют restart requests.
 - `terminate/2`: останавливает `ffmpeg`, когда GenServer завершается.
 - `schedule_restart/1` (private): отменяет существующий restart timer, если он был, и планирует новый `:start_ffmpeg`.
 - `restart_after_exit/2` (private): общий путь обработки завершения ffmpeg для `exit_status` и linked `EXIT`.
@@ -328,6 +389,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `wait_for_exit/2` (private, polling clause): спит и опрашивает состояние, пока port не исчезнет или пока не истечёт timeout.
 - `close_port/1` (private): безопасно закрывает port, если он всё ещё существует.
 - `port_alive?/1` (private): проверяет, валиден ли ещё `Port`, с защитой от `:badarg`.
+- `refresh_runtime_state/1` (private): перечитывает актуальный camera config из `Config.Store` перед start/restart.
 
 ### `SimpleMediaServer.SRS.Client`
 
@@ -623,7 +685,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - `start_link/1`: запускает scheduler GenServer.
 - `init/1`: читает конфиг и планирует первый preview tick.
-- `handle_info/2` для `:tick`: запускает по одной background preview task на каждую настроенную камеру и планирует следующий tick.
+- `handle_info/2` для `:tick`: запускает по одной background preview task на каждую enabled-камеру и планирует следующий tick.
 - `schedule_tick/1` (private): планирует следующий tick в миллисекундах.
 
 ### `SimpleMediaServer.Retention.Cleaner`
@@ -662,6 +724,13 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Маршруты:
 
+- `GET /api/streams`: список stream config и runtime state.
+- `GET /api/streams/:name`: один поток.
+- `POST /api/streams`: добавить поток и запустить его camera subtree.
+- `PUT /api/streams/:name` и `PATCH /api/streams/:name`: изменить поток и перезапустить camera subtree.
+- `POST /api/streams/:name/start`: выставить `enabled: true` и перезапустить поток.
+- `POST /api/streams/:name/stop`: выставить `enabled: false` и остановить запись.
+- `DELETE /api/streams/:name`: удалить поток из конфига и остановить его runtime subtree.
 - `GET /dvr/*path_parts`: отдаёт сырые файлы из `dvr_root` с защитой от path traversal.
 - `GET /:camera/dvr.m3u8`: archive playlist по query parameters.
 - `GET /:camera/recording_status.json`: непрерывные диапазоны записи.
@@ -680,6 +749,23 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - Hot media paths больше не проходят через `Plug.Logger`, что снижает объём access-log traffic для HLS и DVR.
 - Само приложение помечает immutable segment files и versioned init-files как cacheable на год; если `/dvr/` напрямую отдаёт nginx, его headers по-прежнему имеют приоритет.
+
+### `SimpleMediaServer.Web.StreamController`
+
+Назначение: HTTP JSON controller для runtime-управления потоками.
+
+Функции:
+
+- `index/1`: возвращает status maps всех потоков.
+- `show/2`: возвращает status map одного потока.
+- `create/1`: читает JSON camera object и вызывает `Streams.add/1`.
+- `update/2`: читает JSON patch object и вызывает `Streams.modify/2`.
+- `delete/2`: вызывает `Streams.delete/1`.
+- `start/2`: вызывает `Streams.start/1`.
+- `stop/2`: вызывает `Streams.stop/1`.
+- `read_json_object/1` (private): читает и декодирует ограниченный JSON request body.
+- `read_body/2` (private): накапливает Plug request body до 1 MB.
+- `send_error/2` (private): переводит domain errors в JSON HTTP responses.
 
 ### `SimpleMediaServer.Web.ControllerHelpers`
 

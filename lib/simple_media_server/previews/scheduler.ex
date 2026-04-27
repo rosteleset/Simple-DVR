@@ -25,6 +25,7 @@ defmodule SimpleMediaServer.Previews.Scheduler do
       Process.flag(:priority, :low)
 
       config.cameras
+      |> Enum.filter(& &1.enabled)
       |> Task.async_stream(
         fn camera ->
           Process.flag(:priority, :low)

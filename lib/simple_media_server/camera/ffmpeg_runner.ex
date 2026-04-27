@@ -17,6 +17,13 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     GenServer.start_link(__MODULE__, camera, name: Names.ffmpeg_runner(camera.name))
   end
 
+  def status(camera_name) when is_binary(camera_name) do
+    case Registry.lookup(SimpleMediaServer.Registry, {:ffmpeg_runner, camera_name}) do
+      [{pid, _value}] -> {:ok, GenServer.call(pid, :status)}
+      [] -> {:error, :not_found}
+    end
+  end
+
   def restart(camera_name, reason) when is_binary(camera_name) do
     case Registry.lookup(SimpleMediaServer.Registry, {:ffmpeg_runner, camera_name}) do
       [{pid, _value}] -> GenServer.cast(pid, {:restart, reason})
@@ -27,12 +34,16 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @impl true
   def init(%Camera{} = camera) do
     Process.flag(:trap_exit, true)
-    send(self(), :start_ffmpeg)
+
+    if camera.enabled do
+      send(self(), :start_ffmpeg)
+    end
 
     {:ok,
      %{
        camera: camera,
        config: Store.get(),
+       recording_enabled: camera.enabled,
        port: nil,
        os_pid: nil,
        restart_timer: nil,
@@ -41,8 +52,56 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   @impl true
+  def handle_call(:status, _from, state) do
+    {:reply,
+     %{
+       enabled: state.recording_enabled,
+       running: port_alive?(state.port),
+       restarting: not is_nil(state.restart_timer),
+       os_pid: state.os_pid,
+       last_args: state.last_args
+     }, state}
+  end
+
+  @impl true
   def handle_info(:start_ffmpeg, state) do
-    config = Store.get()
+    state = refresh_runtime_state(state)
+    config = state.config
+
+    if not state.recording_enabled do
+      {:noreply, %{state | restart_timer: nil}}
+    else
+      do_start_ffmpeg(config, state)
+    end
+  end
+
+  @impl true
+  def handle_info({port, {:data, _data}}, %{port: port} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
+    {:noreply, restart_after_exit(state, "exit status #{status}")}
+  end
+
+  @impl true
+  def handle_info({_port, {:exit_status, _status}}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({:EXIT, port, reason}, %{port: port} = state) do
+    {:noreply, restart_after_exit(state, "port exit #{inspect(reason)}")}
+  end
+
+  @impl true
+  def handle_info({:EXIT, _port, _reason}, state) do
+    {:noreply, state}
+  end
+
+  defp do_start_ffmpeg(config, state) do
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
     case System.find_executable("ffmpeg") do
       nil ->
@@ -91,46 +150,28 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   @impl true
-  def handle_info({port, {:data, _data}}, %{port: port} = state) do
-    {:noreply, state}
-  end
-
-  @impl true
-  def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
-    {:noreply, restart_after_exit(state, "exit status #{status}")}
-  end
-
-  @impl true
-  def handle_info({_port, {:exit_status, _status}}, state) do
-    {:noreply, state}
-  end
-
-  @impl true
-  def handle_info({:EXIT, port, reason}, %{port: port} = state) do
-    {:noreply, restart_after_exit(state, "port exit #{inspect(reason)}")}
-  end
-
-  @impl true
-  def handle_info({:EXIT, _port, _reason}, state) do
-    {:noreply, state}
-  end
-
-  @impl true
   def handle_cast({:restart, reason}, state) do
-    Logger.warning("#{state.camera.name} ffmpeg restart requested: #{reason}")
+    state = refresh_runtime_state(state)
 
-    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+    if state.recording_enabled do
+      Logger.warning("#{state.camera.name} ffmpeg restart requested: #{reason}")
 
-    stop_ffmpeg(state)
-    send(self(), :start_ffmpeg)
+      if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
-    {:noreply,
-     %{
-       state
-       | port: nil,
-         os_pid: nil,
-         restart_timer: nil
-     }}
+      stop_ffmpeg(state)
+      send(self(), :start_ffmpeg)
+
+      {:noreply,
+       %{
+         state
+         | port: nil,
+           os_pid: nil,
+           restart_timer: nil
+       }}
+    else
+      Logger.info("#{state.camera.name} ffmpeg restart ignored: recording disabled")
+      {:noreply, state}
+    end
   end
 
   @impl true
@@ -149,10 +190,16 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   defp restart_after_exit(state, reason) do
     Logger.warning("#{state.camera.name} ffmpeg exited (#{reason}), restarting...")
 
-    state
-    |> Map.put(:port, nil)
-    |> Map.put(:os_pid, nil)
-    |> schedule_restart()
+    state =
+      state
+      |> Map.put(:port, nil)
+      |> Map.put(:os_pid, nil)
+
+    if state.recording_enabled do
+      schedule_restart(state)
+    else
+      state
+    end
   end
 
   defp stop_ffmpeg(%{port: nil}), do: :ok
@@ -202,5 +249,17 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     not is_nil(Port.info(port))
   catch
     :error, :badarg -> false
+  end
+
+  defp refresh_runtime_state(state) do
+    config = Store.get()
+
+    case Store.fetch_camera(state.camera.name) do
+      {:ok, camera} ->
+        %{state | camera: camera, config: config, recording_enabled: camera.enabled}
+
+      :error ->
+        %{state | config: config, recording_enabled: false}
+    end
   end
 end

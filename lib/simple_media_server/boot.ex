@@ -29,7 +29,13 @@ defmodule SimpleMediaServer.Boot do
       :ok = Manager.ensure_started(camera)
     end)
 
-    Logger.info("SimpleMediaServer boot completed for #{length(config.cameras)} cameras")
+    enabled_count = Enum.count(config.cameras, & &1.enabled)
+
+    Logger.info(
+      "SimpleMediaServer boot completed for #{length(config.cameras)} cameras " <>
+        "(#{enabled_count} enabled)"
+    )
+
     {:noreply, state}
   end
 end

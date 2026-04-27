@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Web.Router do
   alias SimpleMediaServer.Web.LiveController
   alias SimpleMediaServer.Web.PreviewController
   alias SimpleMediaServer.Web.StatusController
+  alias SimpleMediaServer.Web.StreamController
 
   @live_aliases MapSet.new([
                   "live.m3u8",
@@ -24,6 +25,38 @@ defmodule SimpleMediaServer.Web.Router do
   plug(Plug.Head)
   plug(:match)
   plug(:dispatch)
+
+  get "/api/streams" do
+    StreamController.index(conn)
+  end
+
+  get "/api/streams/:name" do
+    StreamController.show(conn, name)
+  end
+
+  post "/api/streams" do
+    StreamController.create(conn)
+  end
+
+  put "/api/streams/:name" do
+    StreamController.update(conn, name)
+  end
+
+  patch "/api/streams/:name" do
+    StreamController.update(conn, name)
+  end
+
+  delete "/api/streams/:name" do
+    StreamController.delete(conn, name)
+  end
+
+  post "/api/streams/:name/start" do
+    StreamController.start(conn, name)
+  end
+
+  post "/api/streams/:name/stop" do
+    StreamController.stop(conn, name)
+  end
 
   get "/dvr/*path_parts" do
     dvr_root = SimpleMediaServer.Config.Store.get().dvr_root

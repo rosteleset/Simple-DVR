@@ -1,0 +1,62 @@
+defmodule SimpleMediaServer.Config.Writer do
+  @moduledoc false
+
+  alias SimpleMediaServer.Config
+  alias SimpleMediaServer.Config.Camera
+
+  def write(%Config{} = config, path \\ SimpleMediaServer.config_path()) do
+    path = Path.expand(path)
+    dir = Path.dirname(path)
+    tmp_path = Path.join(dir, ".#{Path.basename(path)}.#{System.unique_integer([:positive])}.tmp")
+    json = Jason.encode!(to_map(config), pretty: true) <> "\n"
+
+    with :ok <- File.mkdir_p(dir),
+         :ok <- File.write(tmp_path, json),
+         :ok <- File.rename(tmp_path, path) do
+      :ok
+    else
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        {:error, reason}
+    end
+  end
+
+  def to_map(%Config{} = config) do
+    %{
+      "dvrRoot" => config.dvr_root,
+      "ffmpegRestartDelayMs" => config.ffmpeg_restart_delay_ms,
+      "cameraStopTimeoutMs" => config.camera_stop_timeout_ms,
+      "previewDuration" => config.preview_duration,
+      "previewCheckInterval" => config.preview_check_interval,
+      "previewMaxConcurrency" => config.preview_max_concurrency,
+      "segmentDuration" => config.segment_duration,
+      "liveWindow" => config.live_window,
+      "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
+      "srsApiUrl" => config.srs_api_url,
+      "srsStreamMonitorEnabled" => config.srs_stream_monitor_enabled,
+      "srsStreamMonitorInitialDelayMs" => config.srs_stream_monitor_initial_delay_ms,
+      "srsStreamMonitorIntervalMs" => config.srs_stream_monitor_interval_ms,
+      "srsStreamMonitorMissingThreshold" => config.srs_stream_monitor_missing_threshold,
+      "srsStreamMonitorRequestTimeoutMs" => config.srs_stream_monitor_request_timeout_ms,
+      "srsStreamMonitorRestartGraceMs" => config.srs_stream_monitor_restart_grace_ms,
+      "cameras" => Enum.map(config.cameras, &camera_to_map/1)
+    }
+  end
+
+  def camera_to_map(%Camera{} = camera) do
+    %{
+      "name" => camera.name,
+      "source" => camera.source,
+      "enabled" => camera.enabled,
+      "disableAudio" => camera.disable_audio,
+      "audioArgs" => camera.audio_args,
+      "ffmpegInputArgs" => camera.ffmpeg_input_args,
+      "ffmpegArgs" => camera.ffmpeg_args
+    }
+    |> put_optional("retentionDays", camera.retention_days)
+    |> put_optional("rtmpPushUrl", camera.rtmp_push_url)
+  end
+
+  defp put_optional(map, _key, nil), do: map
+  defp put_optional(map, key, value), do: Map.put(map, key, value)
+end

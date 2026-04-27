@@ -26,6 +26,7 @@ defmodule SimpleMediaServer.Config do
 
     defstruct name: nil,
               source: nil,
+              enabled: true,
               retention_days: nil,
               disable_audio: false,
               audio_args: [],

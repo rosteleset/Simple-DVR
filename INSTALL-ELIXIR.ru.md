@@ -101,7 +101,51 @@ http://127.0.0.1:3000/
 
 - `GET /dvr/...`
 
+Endpoint для runtime-управления потоками:
+
+- `GET /api/streams`
+- `GET /api/streams/:name`
+- `POST /api/streams`
+- `PUT /api/streams/:name`
+- `PATCH /api/streams/:name`
+- `POST /api/streams/:name/start`
+- `POST /api/streams/:name/stop`
+- `DELETE /api/streams/:name`
+
 Это полезно для локального запуска и для MP4 export через loopback без обязательной зависимости от nginx. Для production все равно рекомендуется оставить nginx alias.
+
+## Runtime-управление потоками
+
+Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`.
+
+Примеры:
+
+```bash
+curl -X POST http://127.0.0.1:3000/api/streams \
+  -H 'content-type: application/json' \
+  -d '{"name":"cam3","source":"rtsp://login:password@camera-host/stream","enabled":true}'
+
+curl -X PATCH http://127.0.0.1:3000/api/streams/cam3 \
+  -H 'content-type: application/json' \
+  -d '{"retentionDays":14}'
+
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+```
+
+CLI из исходного дерева вызывает тот же HTTP API:
+
+```bash
+mix simple_media_server.streams list
+mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream
+mix simple_media_server.streams modify cam3 --data '{"retentionDays":14}'
+mix simple_media_server.streams stop cam3
+mix simple_media_server.streams start cam3
+mix simple_media_server.streams delete cam3
+```
+
+CLI использует `SIMPLE_MEDIA_SERVER_API_URL`, либо `http://127.0.0.1:$PORT`, либо `http://127.0.0.1:3000`. Для явного адреса используйте `--base-url`.
 
 ## Production-сборка
 
@@ -156,7 +200,9 @@ WantedBy=multi-user.target
 ## Важное поведение конфига
 
 - path к `config.json` можно менять через `SIMPLE_MEDIA_SERVER_CONFIG_PATH`
-- базовые настройки процесса читаются при старте приложения
+- API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
+- `enabled: false` оставляет поток в конфиге, но останавливает запись
+- большинство глобальных runtime-настроек всё ещё читается при старте приложения
 - cleanup на каждом цикле перечитывает `config.json`, чтобы подхватывать изменения `retentionDays`
 
-Если меняются камеры, источники или общие интервалы, сервис нужно перезапустить.
+Изменения камер, источников и per-stream параметров больше не требуют рестарта, если сделаны через management API или CLI. Для изменения глобальных интервалов сервис всё ещё нужно перезапустить.

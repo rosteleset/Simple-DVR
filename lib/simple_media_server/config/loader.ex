@@ -70,7 +70,7 @@ defmodule SimpleMediaServer.Config.Loader do
 
   defp build_cameras(_other), do: {:error, :invalid_cameras}
 
-  defp build_camera(%{} = raw) do
+  def build_camera(%{} = raw) do
     name = required_string(raw, "name")
     source = source_value(raw)
 
@@ -86,6 +86,7 @@ defmodule SimpleMediaServer.Config.Loader do
          %Camera{
            name: name,
            source: source,
+           enabled: boolean_value(raw, "enabled", true),
            retention_days: optional_number(raw, "retentionDays"),
            disable_audio: Map.get(raw, "disableAudio", false) == true,
            audio_args: string_list_value(raw, "audioArgs"),
@@ -96,7 +97,7 @@ defmodule SimpleMediaServer.Config.Loader do
     end
   end
 
-  defp build_camera(_raw), do: {:error, :invalid_camera_format}
+  def build_camera(_raw), do: {:error, :invalid_camera_format}
 
   defp source_value(raw) do
     optional_string(raw, "source") || optional_string(raw, "rtsp")

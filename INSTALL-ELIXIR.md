@@ -87,7 +87,51 @@ It also serves:
 
 - `GET /dvr/...`
 
+Runtime stream management endpoints:
+
+- `GET /api/streams`
+- `GET /api/streams/:name`
+- `POST /api/streams`
+- `PUT /api/streams/:name`
+- `PATCH /api/streams/:name`
+- `POST /api/streams/:name/start`
+- `POST /api/streams/:name/stop`
+- `DELETE /api/streams/:name`
+
 That makes local loopback archive export work even without nginx, although nginx is still recommended in production.
+
+## Runtime stream management
+
+Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, and `rtmpPushUrl`.
+
+Examples:
+
+```bash
+curl -X POST http://127.0.0.1:3000/api/streams \
+  -H 'content-type: application/json' \
+  -d '{"name":"cam3","source":"rtsp://login:password@camera-host/stream","enabled":true}'
+
+curl -X PATCH http://127.0.0.1:3000/api/streams/cam3 \
+  -H 'content-type: application/json' \
+  -d '{"retentionDays":14}'
+
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+```
+
+The source-tree CLI wraps the same HTTP API:
+
+```bash
+mix simple_media_server.streams list
+mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream
+mix simple_media_server.streams modify cam3 --data '{"retentionDays":14}'
+mix simple_media_server.streams stop cam3
+mix simple_media_server.streams start cam3
+mix simple_media_server.streams delete cam3
+```
+
+The CLI uses `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`, or `http://127.0.0.1:3000`. Use `--base-url` to override it.
 
 ## Production build
 
@@ -138,7 +182,9 @@ You can keep the current deployment shape:
 ## Config behavior
 
 - `SIMPLE_MEDIA_SERVER_CONFIG_PATH` changes the config file path
-- most runtime settings are read on application start
+- stream management API/CLI updates the in-memory config and writes the normalized `config.json`
+- `enabled: false` keeps a stream configured but stops recording it
+- most global runtime settings are still read on application start
 - cleanup rereads `config.json` on each cycle to pick up `retentionDays` changes
 
-If cameras, sources, or global intervals change, restart the service.
+Camera, source, and per-stream changes no longer require a service restart when applied through the management API or CLI. Restart the service for global interval changes.

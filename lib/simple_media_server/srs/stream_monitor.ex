@@ -47,7 +47,7 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   @impl true
   def handle_info(:check, state) do
     config = Store.get()
-    state = %{state | config: config, timer: nil}
+    state = refresh_runtime_state(%{state | config: config, timer: nil})
 
     if enabled?(config, state.camera) do
       check_stream(state)
@@ -112,12 +112,22 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     end
   end
 
-  defp enabled?(%Config{srs_stream_monitor_enabled: true}, %Camera{rtmp_push_url: url})
+  defp enabled?(%Config{srs_stream_monitor_enabled: true}, %Camera{
+         enabled: true,
+         rtmp_push_url: url
+       })
        when is_binary(url) do
     String.trim(url) != ""
   end
 
   defp enabled?(_config, _camera), do: false
+
+  defp refresh_runtime_state(state) do
+    case Store.fetch_camera(state.camera.name) do
+      {:ok, camera} -> %{state | camera: camera}
+      :error -> %{state | camera: %{state.camera | enabled: false}}
+    end
+  end
 
   defp schedule_next(state) do
     %{state | timer: schedule_check(state.config.srs_stream_monitor_interval_ms)}

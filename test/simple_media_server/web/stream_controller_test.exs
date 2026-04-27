@@ -1,0 +1,156 @@
+defmodule SimpleMediaServer.Web.StreamControllerTest do
+  use ExUnit.Case, async: false
+
+  import Plug.Test
+
+  alias SimpleMediaServer.Camera.Manager
+  alias SimpleMediaServer.Config
+  alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.Web.Router
+
+  setup do
+    unique = System.unique_integer([:positive])
+    dvr_root = Path.join(System.tmp_dir!(), "sms_stream_api_dvr_#{unique}")
+    config_path = Path.join(System.tmp_dir!(), "sms_stream_api_config_#{unique}.json")
+
+    camera = %Camera{
+      name: "api_cam_#{unique}",
+      source: Path.join(dvr_root, "missing-input.mp4"),
+      enabled: false
+    }
+
+    config = %Config{
+      dvr_root: dvr_root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera]
+    }
+
+    old_config_path = System.get_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH")
+
+    File.write!(config_path, Jason.encode!(Writer.to_map(config)))
+    System.put_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", config_path)
+    :sys.replace_state(Store, fn _old_state -> config end)
+    :ok = Manager.ensure_started(camera)
+
+    on_exit(fn ->
+      for camera <- Store.cameras() do
+        Manager.stop(camera.name)
+      end
+
+      restore_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", old_config_path)
+      File.rm_rf!(dvr_root)
+      File.rm(config_path)
+    end)
+
+    {:ok, camera: camera, config_path: config_path}
+  end
+
+  test "lists and shows stream runtime status", %{camera: camera} do
+    list_conn = conn(:get, "/api/streams") |> Router.call([])
+
+    assert list_conn.status == 200
+    assert %{"streams" => [stream]} = Jason.decode!(list_conn.resp_body)
+    assert stream["name"] == camera.name
+    assert stream["enabled"] == false
+    assert stream["supervisorRunning"] == true
+
+    show_conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
+
+    assert show_conn.status == 200
+    assert %{"name" => name, "running" => false} = Jason.decode!(show_conn.resp_body)
+    assert name == camera.name
+  end
+
+  test "adds, modifies, starts, stops, and deletes a stream", %{config_path: config_path} do
+    name = "hot_cam_#{System.unique_integer([:positive])}"
+
+    create_conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => name,
+          "source" => Path.join(System.tmp_dir!(), "missing-new-input.mp4"),
+          "enabled" => false,
+          "retentionDays" => 2
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert create_conn.status == 201
+
+    assert %{"name" => ^name, "enabled" => false, "supervisorRunning" => true} =
+             Jason.decode!(create_conn.resp_body)
+
+    assert {:ok, added} = Store.fetch_camera(name)
+    assert added.retention_days == 2
+
+    update_conn =
+      conn(
+        :put,
+        "/api/streams/#{name}",
+        Jason.encode!(%{
+          "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
+          "audioArgs" => ["-an"],
+          "retentionDays" => 5
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 200
+
+    assert %{"source" => updated_source, "audioArgs" => ["-an"]} =
+             Jason.decode!(update_conn.resp_body)
+
+    assert String.ends_with?(updated_source, "missing-updated-input.mp4")
+
+    assert {:ok, updated} = Store.fetch_camera(name)
+    assert String.ends_with?(updated.source, "missing-updated-input.mp4")
+    assert updated.audio_args == ["-an"]
+    assert updated.retention_days == 5
+
+    start_conn = conn(:post, "/api/streams/#{name}/start") |> Router.call([])
+
+    assert start_conn.status == 200
+    assert %{"enabled" => true} = Jason.decode!(start_conn.resp_body)
+    assert {:ok, %{enabled: true}} = Store.fetch_camera(name)
+
+    stop_conn = conn(:post, "/api/streams/#{name}/stop") |> Router.call([])
+
+    assert stop_conn.status == 200
+    assert %{"enabled" => false} = Jason.decode!(stop_conn.resp_body)
+    assert {:ok, %{enabled: false}} = Store.fetch_camera(name)
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert Enum.any?(persisted["cameras"], &(&1["name"] == name and &1["enabled"] == false))
+
+    delete_conn = conn(:delete, "/api/streams/#{name}") |> Router.call([])
+
+    assert delete_conn.status == 200
+    assert %{"name" => ^name, "deleted" => true} = Jason.decode!(delete_conn.resp_body)
+    assert :error = Store.fetch_camera(name)
+  end
+
+  test "rejects invalid stream payloads" do
+    conn =
+      conn(:post, "/api/streams", "[]")
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 400
+    assert %{"error" => "json_object_required"} = Jason.decode!(conn.resp_body)
+  end
+
+  defp put_json_content_type(conn) do
+    Plug.Conn.put_req_header(conn, "content-type", "application/json")
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
+end

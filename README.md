@@ -12,7 +12,8 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 
 ## What the service does
 
-- Starts and supervises one `ffmpeg` process per camera from `config.json`.
+- Starts and supervises one `ffmpeg` process per enabled camera from `config.json`.
+- Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
 - Stores segments in `/var/dvr/<camera>/YYYY-MM-DD/HH/*.m4s`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
@@ -55,6 +56,13 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` direct DVR file access
+- `GET /api/streams`
+- `GET /api/streams/:name`
+- `POST /api/streams`
+- `PUT /api/streams/:name` or `PATCH /api/streams/:name`
+- `POST /api/streams/:name/start`
+- `POST /api/streams/:name/stop`
+- `DELETE /api/streams/:name`
 
 For full API and deployment details, see [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md).
 
@@ -70,8 +78,9 @@ Key parameters:
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `cleanupIntervalMinutes`: cleanup interval
-- `cameras[]`: camera list (`name`, `source`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
 - `source`: input URL or path for the camera stream
+- `enabled`: starts recording for this stream when `true`; stopped streams stay in config with `enabled: false`
 - `audioArgs`: per-camera audio args passed to ffmpeg (e.g. `["-an"]` or `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: extra input args inserted before `-i` for this source
 - `ffmpegArgs`: extra output args inserted before final playlist path for this camera; for SRS/WebRTC RTMP push, keep the exact args from the install example
@@ -80,6 +89,41 @@ Key parameters:
 - `srsApiUrl`: SRS HTTP API base URL for the watchdog, usually `http://127.0.0.1:1985`
 
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
+
+## Hot stream management
+
+Runtime stream management updates the in-memory config, writes the normalized `config.json`, and synchronizes the camera supervisor without restarting the service. Deleting a stream stops its runtime processes and removes it from config, but it does not delete existing DVR files.
+
+HTTP API examples:
+
+```bash
+curl http://127.0.0.1:3000/api/streams
+
+curl -X POST http://127.0.0.1:3000/api/streams \
+  -H 'content-type: application/json' \
+  -d '{"name":"cam3","source":"rtsp://login:password@camera-host/stream","enabled":true,"retentionDays":7}'
+
+curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
+  -H 'content-type: application/json' \
+  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"]}'
+
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
+```
+
+CLI examples:
+
+```bash
+mix simple_media_server.streams list
+mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
+mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an
+mix simple_media_server.streams stop cam3
+mix simple_media_server.streams start cam3
+mix simple_media_server.streams delete cam3
+```
+
+For complex `ffmpegArgs` or `ffmpegInputArgs`, prefer `--file camera.json` or `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'` so shell option parsing does not consume ffmpeg flags.
 
 ## Systemd notes
 
