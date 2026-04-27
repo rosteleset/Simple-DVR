@@ -9,6 +9,7 @@ defmodule SimpleMediaServer do
   @default_segment_index_event_driven true
   @default_segment_watcher_debounce_ms 250
   @default_segment_index_reconcile_pause_ms 100
+  @default_segment_index_reconcile_check_ms 10_000
   @default_segment_index_snapshot_flush_segments 100
   @default_management_allow_remote false
 
@@ -99,6 +100,15 @@ defmodule SimpleMediaServer do
         :simple_media_server,
         :segment_index_reconcile_pause_ms,
         @default_segment_index_reconcile_pause_ms
+      )
+  end
+
+  def segment_index_reconcile_check_ms do
+    env_int("SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :segment_index_reconcile_check_ms,
+        @default_segment_index_reconcile_check_ms
       )
   end
 

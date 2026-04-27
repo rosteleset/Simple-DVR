@@ -72,6 +72,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         segment_duration: config.segment_duration,
         refresh_interval_ms: SimpleMediaServer.segment_index_refresh_ms(),
         full_refresh_interval_ms: SimpleMediaServer.segment_index_full_refresh_ms(),
+        reconcile_check_interval_ms: SimpleMediaServer.segment_index_reconcile_check_ms(),
         event_driven: event_driven,
         polling_enabled: not event_driven,
         historical_entries: [],
@@ -97,6 +98,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       |> load_snapshot()
 
     send(self(), :refresh)
+    schedule_reconcile_check(state.reconcile_check_interval_ms)
     {:ok, state}
   end
 
@@ -330,6 +332,41 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_info(:reconcile_check, %{refresh_in_progress: true} = state) do
+    schedule_reconcile_check(state.reconcile_check_interval_ms)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{reconciliation_in_progress: true} = state) do
+    schedule_reconcile_check(state.reconcile_check_interval_ms)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, state) do
+    next_state =
+      if recent_reconciliation_needed?(state) do
+        EventLogStore.append(
+          :warning,
+          "Segment index recent metadata changed without watcher event; reconciling: #{state.camera.name}",
+          %{
+            source: "segment_index",
+            event: "segment_index_recent_reconcile_needed",
+            camera: state.camera.name
+          }
+        )
+
+        start_reconciliation(state)
+      else
+        state
+      end
+
+    schedule_reconcile_check(next_state.reconcile_check_interval_ms)
+    {:noreply, next_state}
+  end
+
+  @impl true
   def handle_info({:reconcile_work_complete, work, result}, %{reconcile_current: work} = state) do
     next_state =
       state
@@ -478,6 +515,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       |> Enum.map(&{:missing, &1})
 
     scan_work ++ missing_work
+  end
+
+  defp recent_reconciliation_needed?(state) do
+    recent_keys = recent_hour_keys()
+    recent_metadata = recent_hour_metadata(state.camera_path, recent_keys)
+
+    Map.take(state.hour_metadata, recent_keys) != recent_metadata
   end
 
   defp reconcile_work_metadata(camera_name, {:scan, %{hour_key: hour_key, path: path}}) do
@@ -1175,6 +1219,16 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     |> Map.new(&{&1.hour_key, &1.metadata})
   end
 
+  defp recent_hour_metadata(camera_path, recent_hour_keys) do
+    recent_hour_keys
+    |> Enum.reduce(%{}, fn hour_key, acc ->
+      case hour_metadata_for_key(camera_path, hour_key) do
+        {:ok, metadata} -> Map.put(acc, hour_key, metadata)
+        :error -> acc
+      end
+    end)
+  end
+
   defp hour_metadata_for_key(camera_path, hour_key) do
     case String.split(hour_key, "/", parts: 2) do
       [day_name, hour_name] ->
@@ -1348,6 +1402,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp schedule_refresh(interval_ms) do
     Process.send_after(self(), :refresh, interval_ms)
+  end
+
+  defp schedule_reconcile_check(interval_ms) do
+    Process.send_after(self(), :reconcile_check, interval_ms)
   end
 
   defp array_get(entries_array, index), do: :array.get(index, entries_array)

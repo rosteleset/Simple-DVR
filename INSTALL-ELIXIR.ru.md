@@ -139,6 +139,8 @@ Payload для создания или обновления потока исп�
 
 SimpleDVR также запускает runtime reconciler и health-check внутри ffmpeg runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если ffmpeg runner жив, но внутри него нет ffmpeg process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR.
 
+Segment watcher подтверждает запуск только после проверки живого FileSystem backend. Если backend не смог смотреть каталог камеры, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива, а segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если `.m4s` появились без watcher event, индекс пересобирается с диска.
+
 По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
 
 Playback-авторизация:

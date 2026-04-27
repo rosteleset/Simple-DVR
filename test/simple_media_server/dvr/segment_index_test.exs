@@ -17,6 +17,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     reconcile_pause_ms =
       Application.get_env(:simple_media_server, :segment_index_reconcile_pause_ms)
 
+    reconcile_check_ms =
+      Application.get_env(:simple_media_server, :segment_index_reconcile_check_ms)
+
     snapshot_flush_segments =
       Application.get_env(:simple_media_server, :segment_index_snapshot_flush_segments)
 
@@ -24,6 +27,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 120)
     Application.put_env(:simple_media_server, :segment_index_event_driven, true)
     Application.put_env(:simple_media_server, :segment_index_reconcile_pause_ms, 1)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 50)
     Application.put_env(:simple_media_server, :segment_index_snapshot_flush_segments, 1)
 
     dvr_root =
@@ -52,6 +56,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_full_refresh_ms, full_refresh_ms)
       restore_app_env(:segment_index_event_driven, event_driven)
       restore_app_env(:segment_index_reconcile_pause_ms, reconcile_pause_ms)
+      restore_app_env(:segment_index_reconcile_check_ms, reconcile_check_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
       File.rm_rf!(dvr_root)
     end)
@@ -101,6 +106,31 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     Process.sleep(25)
 
     assert total_count(camera.name) == 2
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "reconciles recent segments when watcher events are missed", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
+
+    current_hour = local_hour_dir(0)
+
+    write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+
+    Process.sleep(1_100)
+    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 4)
+
+    wait_for_total_count(camera.name, 2)
+
+    latest_entry = SegmentIndex.latest_entry(camera.name)
+    assert latest_entry.relative =~ "/#{Path.basename(second_segment_path)}"
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

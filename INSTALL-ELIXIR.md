@@ -125,6 +125,8 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 SimpleDVR also runs a runtime reconciler and an ffmpeg runner health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If an ffmpeg runner is alive but has no ffmpeg process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log.
 
+The segment watcher reports `started` only after its FileSystem backend is confirmed alive. If the backend cannot watch the camera directory, the watcher writes a warning to the global log, enables polling in the segment index, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan, and the segment index checks current/previous hour-dir metadata every 10 seconds; if `.m4s` files appear without a watcher event, the index is rebuilt from disk.
+
 By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` through nginx unless remote management is intentionally enabled.
 
 Playback authorization:
