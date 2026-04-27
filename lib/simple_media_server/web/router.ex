@@ -23,6 +23,7 @@ defmodule SimpleMediaServer.Web.Router do
 
   plug(:maybe_log_request)
   plug(Plug.Head)
+  plug(SimpleMediaServer.Web.ManagementAuth)
   plug(:match)
   plug(:dispatch)
 

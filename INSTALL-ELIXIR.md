@@ -104,6 +104,17 @@ That makes local loopback archive export work even without nginx, although nginx
 
 Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, and `rtmpPushUrl`.
 
+By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams` through nginx unless remote management is intentionally enabled.
+
+Optional security settings:
+
+```bash
+export SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN='change-this-token'
+export SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=false
+```
+
+When `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` is set, every management request must include either `Authorization: Bearer <token>` or `X-Management-Token: <token>`. Remote clients are accepted only when `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` and the token is valid.
+
 Examples:
 
 ```bash
@@ -131,7 +142,7 @@ mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
 ```
 
-The CLI uses `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`, or `http://127.0.0.1:3000`. Use `--base-url` to override it.
+The CLI uses `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`, or `http://127.0.0.1:3000`. Use `--base-url` to override it. Pass a token through `--token` or `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
 ## Production build
 
@@ -182,6 +193,8 @@ You can keep the current deployment shape:
 ## Config behavior
 
 - `SIMPLE_MEDIA_SERVER_CONFIG_PATH` changes the config file path
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*` with a bearer/header token
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured but stops recording it
 - most global runtime settings are still read on application start

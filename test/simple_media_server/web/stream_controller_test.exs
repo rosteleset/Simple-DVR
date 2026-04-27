@@ -30,9 +30,22 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     }
 
     old_config_path = System.get_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH")
+    old_management_token_env = System.get_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN")
+
+    old_management_allow_remote_env =
+      System.get_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE")
+
+    old_management_token = Application.get_env(:simple_media_server, :management_token)
+
+    old_management_allow_remote =
+      Application.get_env(:simple_media_server, :management_allow_remote)
 
     File.write!(config_path, Jason.encode!(Writer.to_map(config)))
     System.put_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", config_path)
+    System.delete_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN")
+    System.delete_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE")
+    Application.delete_env(:simple_media_server, :management_token)
+    Application.delete_env(:simple_media_server, :management_allow_remote)
     :sys.replace_state(Store, fn _old_state -> config end)
     :ok = Manager.ensure_started(camera)
 
@@ -42,6 +55,10 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       end
 
       restore_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", old_config_path)
+      restore_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN", old_management_token_env)
+      restore_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
+      restore_app_env(:management_token, old_management_token)
+      restore_app_env(:management_allow_remote, old_management_allow_remote)
       File.rm_rf!(dvr_root)
       File.rm(config_path)
     end)
@@ -147,10 +164,74 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert %{"error" => "json_object_required"} = Jason.decode!(conn.resp_body)
   end
 
+  test "rejects management requests forwarded from non-local clients" do
+    conn =
+      conn(:get, "/api/streams")
+      |> Plug.Conn.put_req_header("x-forwarded-for", "203.0.113.10")
+      |> Router.call([])
+
+    assert conn.status == 403
+    assert %{"error" => "management_api_local_only"} = Jason.decode!(conn.resp_body)
+  end
+
+  test "requires configured management token" do
+    Application.put_env(:simple_media_server, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/streams") |> Router.call([])
+
+    assert without_token.status == 401
+    assert %{"error" => "management_api_unauthorized"} = Jason.decode!(without_token.resp_body)
+
+    bad_token =
+      conn(:get, "/api/streams")
+      |> Plug.Conn.put_req_header("authorization", "Bearer wrong-token")
+      |> Router.call([])
+
+    assert bad_token.status == 401
+
+    with_token =
+      conn(:get, "/api/streams")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "remote management requires explicit allow flag and token" do
+    denied =
+      conn(:get, "/api/streams")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert denied.status == 403
+
+    Application.put_env(:simple_media_server, :management_allow_remote, true)
+
+    no_token =
+      conn(:get, "/api/streams")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert no_token.status == 401
+
+    Application.put_env(:simple_media_server, :management_token, "secret-token")
+
+    allowed =
+      conn(:get, "/api/streams")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Plug.Conn.put_req_header("x-management-token", "secret-token")
+      |> Router.call([])
+
+    assert allowed.status == 200
+  end
+
   defp put_json_content_type(conn) do
     Plug.Conn.put_req_header(conn, "content-type", "application/json")
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
+  defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
 end

@@ -118,6 +118,17 @@ Endpoint для runtime-управления потоками:
 
 Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`.
 
+По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams` через nginx, если remote-управление не включено осознанно.
+
+Опциональные настройки безопасности:
+
+```bash
+export SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN='change-this-token'
+export SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=false
+```
+
+Если задан `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, каждый management-запрос должен содержать `Authorization: Bearer <token>` или `X-Management-Token: <token>`. Remote-клиенты принимаются только при `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и валидном токене.
+
 Примеры:
 
 ```bash
@@ -145,7 +156,7 @@ mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
 ```
 
-CLI использует `SIMPLE_MEDIA_SERVER_API_URL`, либо `http://127.0.0.1:$PORT`, либо `http://127.0.0.1:3000`. Для явного адреса используйте `--base-url`.
+CLI использует `SIMPLE_MEDIA_SERVER_API_URL`, либо `http://127.0.0.1:$PORT`, либо `http://127.0.0.1:3000`. Для явного адреса используйте `--base-url`. Токен передавайте через `--token` или `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
 ## Production-сборка
 
@@ -200,6 +211,8 @@ WantedBy=multi-user.target
 ## Важное поведение конфига
 
 - path к `config.json` можно менять через `SIMPLE_MEDIA_SERVER_CONFIG_PATH`
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*` bearer/header токеном
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в конфиге, но останавливает запись
 - большинство глобальных runtime-настроек всё ещё читается при старте приложения

@@ -10,6 +10,7 @@ defmodule SimpleMediaServer do
   @default_segment_watcher_debounce_ms 250
   @default_segment_index_reconcile_pause_ms 100
   @default_segment_index_snapshot_flush_segments 100
+  @default_management_allow_remote false
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
@@ -108,6 +109,25 @@ defmodule SimpleMediaServer do
         :segment_index_snapshot_flush_segments,
         @default_segment_index_snapshot_flush_segments
       )
+  end
+
+  def management_allow_remote? do
+    case env_bool("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE") do
+      nil ->
+        Application.get_env(
+          :simple_media_server,
+          :management_allow_remote,
+          @default_management_allow_remote
+        )
+
+      value ->
+        value
+    end
+  end
+
+  def management_token do
+    env_path("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN") ||
+      Application.get_env(:simple_media_server, :management_token)
   end
 
   defp env_int(name) do

@@ -94,6 +94,12 @@ For a complete example of publishing a camera to local SRS and exposing it via W
 
 Runtime stream management updates the in-memory config, writes the normalized `config.json`, and synchronizes the camera supervisor without restarting the service. Deleting a stream stops its runtime processes and removes it from config, but it does not delete existing DVR files.
 
+Security defaults:
+
+- management API is local-only by default: direct loopback requests are accepted, proxied requests with non-local `X-Forwarded-For`/`X-Real-IP` are rejected
+- set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` to require `Authorization: Bearer <token>` or `X-Management-Token: <token>`
+- remote management requires both `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` and a valid token
+
 HTTP API examples:
 
 ```bash
@@ -122,6 +128,8 @@ mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
 ```
+
+When a token is configured, pass it as `--token <token>` or export `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
 For complex `ffmpegArgs` or `ffmpegInputArgs`, prefer `--file camera.json` or `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'` so shell option parsing does not consume ffmpeg flags.
 

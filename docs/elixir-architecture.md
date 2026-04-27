@@ -159,6 +159,7 @@ Functions:
 - `add_body/1` and `patch_body/1` (private): build JSON request bodies from CLI flags, `--file`, or `--data`.
 - `request/5` (private): sends HTTP requests through Erlang `:httpc`, decodes JSON responses, and raises on non-2xx responses.
 - `base_url/1` (private): resolves `--base-url`, `SIMPLE_MEDIA_SERVER_API_URL`, `PORT`, or the default `http://127.0.0.1:3000`.
+- `maybe_add_token_header/2` (private): adds `Authorization: Bearer <token>` when `--token` or `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` is provided.
 
 ### `SimpleMediaServer`
 
@@ -177,6 +178,8 @@ Functions:
 - `segment_watcher_debounce_ms/0`: controls how long `SegmentWatcher` waits before handing a newly changed `.m4s` file to the index.
 - `segment_index_reconcile_pause_ms/0`: controls the pause between low-priority hour-directory reconciliation jobs.
 - `segment_index_snapshot_flush_segments/0`: controls how many newly indexed segment events can accumulate before the persisted index snapshot is flushed.
+- `management_allow_remote?/0`: controls whether management API requests from non-loopback clients are accepted; defaults to false.
+- `management_token/0`: returns the optional management API token from `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` or app config.
 - `env_int/1` (private): parses an integer environment variable and returns `nil` on absence or invalid input.
 - `env_bool/1` (private): parses common boolean environment variable values such as `true`, `false`, `1`, and `0`.
 - `env_path/1` (private): returns a non-empty string environment variable or `nil`.
@@ -722,6 +725,14 @@ Operational note:
 
 Purpose: the HTTP surface of the application, implemented with `Plug.Router`.
 
+Management security:
+
+- `/api/streams*` is guarded by `SimpleMediaServer.Web.ManagementAuth` before routing.
+- By default only direct loopback requests are accepted.
+- If the request passed through a proxy, `X-Forwarded-For` and `X-Real-IP` must also identify loopback clients unless remote management is explicitly enabled.
+- Setting `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` requires a matching bearer/header token for all management requests.
+- Remote management requires both `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` and a valid token.
+
 Routes:
 
 - `GET /api/streams`: list stream config and runtime state.
@@ -749,6 +760,21 @@ Important behavior:
 
 - Hot media paths no longer go through `Plug.Logger`, which reduces access-log volume for HLS and DVR traffic.
 - The application itself marks immutable segment files and versioned init files as cacheable for one year; if nginx serves `/dvr/` directly, nginx headers still take precedence.
+
+### `SimpleMediaServer.Web.ManagementAuth`
+
+Purpose: Plug that protects runtime stream management routes.
+
+Functions:
+
+- `init/1`: returns plug options.
+- `call/2`: applies auth only to `/api/streams*`.
+- `remote_allowed?/1` (private): allows requests when remote management is enabled or when the request is local.
+- `local_request?/1` (private): requires loopback `remote_ip` and loopback forwarded client headers.
+- `forwarded_ips/1` (private): extracts IPs from `X-Forwarded-For` and `X-Real-IP`.
+- `token_allowed?/1` (private): allows local tokenless access only when no token is configured; remote access always needs a configured valid token.
+- `provided_tokens/1` (private): reads bearer and `X-Management-Token` values.
+- `secure_equal?/2` (private): compares token values without leaking prefix timing.
 
 ### `SimpleMediaServer.Web.StreamController`
 

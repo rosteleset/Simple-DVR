@@ -159,6 +159,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `add_body/1` и `patch_body/1` (private): строят JSON request body из CLI-флагов, `--file` или `--data`.
 - `request/5` (private): отправляет HTTP-запрос через Erlang `:httpc`, декодирует JSON-ответ и падает на non-2xx статусах.
 - `base_url/1` (private): выбирает `--base-url`, `SIMPLE_MEDIA_SERVER_API_URL`, `PORT` или дефолт `http://127.0.0.1:3000`.
+- `maybe_add_token_header/2` (private): добавляет `Authorization: Bearer <token>`, когда задан `--token` или `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
 ### `SimpleMediaServer`
 
@@ -177,6 +178,8 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `segment_watcher_debounce_ms/0`: управляет задержкой, после которой `SegmentWatcher` передаёт новый изменённый `.m4s` файл в индекс.
 - `segment_index_reconcile_pause_ms/0`: задаёт паузу между low-priority задачами reconciliation по hour-директориям.
 - `segment_index_snapshot_flush_segments/0`: задаёт, сколько новых segment events можно накопить перед сбросом persisted snapshot индекса.
+- `management_allow_remote?/0`: управляет тем, принимаются ли management API requests от non-loopback клиентов; по умолчанию false.
+- `management_token/0`: возвращает optional management API token из `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` или app config.
 - `env_int/1` (private): парсит integer environment variable и возвращает `nil`, если переменная отсутствует или невалидна.
 - `env_bool/1` (private): парсит типовые boolean environment variable значения вроде `true`, `false`, `1` и `0`.
 - `env_path/1` (private): возвращает непустую строковую environment variable или `nil`.
@@ -722,6 +725,14 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 Назначение: HTTP surface приложения, реализованный через `Plug.Router`.
 
+Безопасность management API:
+
+- `/api/streams*` защищён plug'ом `SimpleMediaServer.Web.ManagementAuth` до routing.
+- По умолчанию принимаются только прямые loopback-запросы.
+- Если запрос прошёл через proxy, `X-Forwarded-For` и `X-Real-IP` также должны указывать на loopback-клиентов, если remote-управление явно не включено.
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` требует валидный bearer/header token для всех management-запросов.
+- Remote-управление требует одновременно `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и валидный токен.
+
 Маршруты:
 
 - `GET /api/streams`: список stream config и runtime state.
@@ -749,6 +760,21 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 
 - Hot media paths больше не проходят через `Plug.Logger`, что снижает объём access-log traffic для HLS и DVR.
 - Само приложение помечает immutable segment files и versioned init-files как cacheable на год; если `/dvr/` напрямую отдаёт nginx, его headers по-прежнему имеют приоритет.
+
+### `SimpleMediaServer.Web.ManagementAuth`
+
+Назначение: Plug, защищающий runtime routes управления потоками.
+
+Функции:
+
+- `init/1`: возвращает plug options.
+- `call/2`: применяет auth только к `/api/streams*`.
+- `remote_allowed?/1` (private): разрешает запрос, если включено remote-управление или запрос локальный.
+- `local_request?/1` (private): требует loopback `remote_ip` и loopback forwarded client headers.
+- `forwarded_ips/1` (private): извлекает IP из `X-Forwarded-For` и `X-Real-IP`.
+- `token_allowed?/1` (private): разрешает локальный доступ без токена только если токен не настроен; remote-доступ всегда требует настроенный валидный токен.
+- `provided_tokens/1` (private): читает bearer token и `X-Management-Token`.
+- `secure_equal?/2` (private): сравнивает token values без утечки prefix timing.
 
 ### `SimpleMediaServer.Web.StreamController`
 

@@ -94,6 +94,12 @@ mix run --no-halt
 
 Runtime-управление обновляет in-memory конфиг, записывает нормализованный `config.json` и синхронизирует camera supervisor без перезапуска сервиса. Удаление потока останавливает его процессы и убирает его из конфига, но не удаляет уже записанные DVR-файлы.
 
+Настройки безопасности по умолчанию:
+
+- management API доступен только локально: прямые loopback-запросы принимаются, proxied-запросы с нелокальными `X-Forwarded-For`/`X-Real-IP` отклоняются
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` включает обязательный токен в `Authorization: Bearer <token>` или `X-Management-Token: <token>`
+- remote-доступ к management API требует одновременно `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и валидный токен
+
 Примеры HTTP API:
 
 ```bash
@@ -122,6 +128,8 @@ mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3
 ```
+
+Если задан токен, передайте его как `--token <token>` или экспортируйте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
 Для сложных `ffmpegArgs` или `ffmpegInputArgs` удобнее использовать `--file camera.json` или `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'`, чтобы shell не съедал ffmpeg-флаги.
 

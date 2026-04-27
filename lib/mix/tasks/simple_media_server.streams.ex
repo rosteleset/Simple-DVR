@@ -34,6 +34,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
 
   Common options:
     --base-url URL        API base URL
+    --token TOKEN         Management API token
     --file PATH          Read JSON body from a file
     --data JSON          Read JSON body from an inline object
     --disabled           Add or modify with enabled=false
@@ -43,6 +44,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
   @switches [
     help: :boolean,
     base_url: :string,
+    token: :string,
     json: :boolean,
     name: :string,
     source: :string,
@@ -84,29 +86,30 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     :ok = ensure_http_client_started()
 
     base_url = base_url(opts)
+    token = Keyword.get(opts, :token) || System.get_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN")
     json_output? = Keyword.get(opts, :json, false)
 
     case argv do
       ["list"] ->
-        request(:get, base_url, "/api/streams", nil, json_output?)
+        request(:get, base_url, "/api/streams", nil, token, json_output?)
 
       ["show", name] ->
-        request(:get, base_url, stream_path(name), nil, json_output?)
+        request(:get, base_url, stream_path(name), nil, token, json_output?)
 
       ["add"] ->
-        request(:post, base_url, "/api/streams", add_body(opts), json_output?)
+        request(:post, base_url, "/api/streams", add_body(opts), token, json_output?)
 
       ["modify", name] ->
-        request(:put, base_url, stream_path(name), patch_body(opts), json_output?)
+        request(:put, base_url, stream_path(name), patch_body(opts), token, json_output?)
 
       ["start", name] ->
-        request(:post, base_url, stream_path(name) <> "/start", %{}, json_output?)
+        request(:post, base_url, stream_path(name) <> "/start", %{}, token, json_output?)
 
       ["stop", name] ->
-        request(:post, base_url, stream_path(name) <> "/stop", %{}, json_output?)
+        request(:post, base_url, stream_path(name) <> "/stop", %{}, token, json_output?)
 
       ["delete", name] ->
-        request(:delete, base_url, stream_path(name), nil, json_output?)
+        request(:delete, base_url, stream_path(name), nil, token, json_output?)
 
       _other ->
         Mix.raise(@usage)
@@ -263,9 +266,12 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
   defp normalize_number(value) when trunc(value) == value, do: trunc(value)
   defp normalize_number(value), do: value
 
-  defp request(method, base_url, path, body, json_output?) do
+  defp request(method, base_url, path, body, token, json_output?) do
     url = String.to_charlist(String.trim_trailing(base_url, "/") <> path)
-    headers = [{~c"accept", ~c"application/json"}]
+
+    headers =
+      [{~c"accept", ~c"application/json"}]
+      |> maybe_add_token_header(token)
 
     request =
       case body do
@@ -284,6 +290,13 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       {:error, reason} ->
         Mix.raise("API request failed: #{inspect(reason)}")
     end
+  end
+
+  defp maybe_add_token_header(headers, nil), do: headers
+  defp maybe_add_token_header(headers, ""), do: headers
+
+  defp maybe_add_token_header(headers, token) do
+    [{~c"authorization", String.to_charlist("Bearer #{token}")} | headers]
   end
 
   defp print_response(response_body, _json_output?) do
