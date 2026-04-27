@@ -843,20 +843,33 @@
 
   function setButtons(stream) {
     const hasSelection = Boolean(stream);
+    const liveAvailable = livePlaybackAvailable(stream);
+    const webRtcReady = webRtcAvailable(stream);
     els.startStream.disabled = !hasSelection;
     els.stopStream.disabled = !hasSelection;
     els.enableStream.disabled = !hasSelection;
     els.disableStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
-    els.playLiveHls.disabled = !hasSelection;
-    els.overlayPlayLiveHls.disabled = !hasSelection;
-    els.playLiveWebrtc.disabled = !webRtcAvailable(stream);
+    els.playLiveHls.disabled = !liveAvailable;
+    els.overlayPlayLiveHls.disabled = !liveAvailable;
+    els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
+    const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ffmpeg потока не запущен" : "";
+    els.playLiveHls.title = liveTitle;
+    els.overlayPlayLiveHls.title = liveTitle;
     els.playLiveWebrtc.title =
-      hasSelection && !webRtcAvailable(stream) ? "WebRTC требует rtmpPushUrl/SRS для выбранного потока" : "";
+      hasSelection && !liveAvailable
+        ? liveTitle
+        : hasSelection && !webRtcReady
+          ? "WebRTC требует rtmpPushUrl/SRS для выбранного потока"
+          : "";
     els.playArchiveHls.disabled = !hasSelection;
     els.buildMp4Link.disabled = !hasSelection;
     els.refreshRanges.disabled = !hasSelection;
     els.refreshFfprobe.disabled = !hasSelection;
+  }
+
+  function livePlaybackAvailable(stream) {
+    return Boolean(stream && stream.running);
   }
 
   function webRtcAvailable(stream) {
@@ -1322,6 +1335,9 @@
 
   async function playWebrtc() {
     const stream = requireStream();
+    if (!livePlaybackAvailable(stream)) {
+      throw new Error("Live WebRTC недоступен: ffmpeg потока не запущен");
+    }
     if (!webRtcAvailable(stream)) {
       throw new Error("WebRTC недоступен: у потока не задан rtmpPushUrl/SRS");
     }
@@ -1520,6 +1536,9 @@
 
   function liveHlsUrl() {
     const stream = requireStream();
+    if (!livePlaybackAvailable(stream)) {
+      throw new Error("Live HLS недоступен: ffmpeg потока не запущен");
+    }
     return withPlaybackAuth(`/${encodeURIComponent(stream.name)}/live.m3u8`, stream);
   }
 
