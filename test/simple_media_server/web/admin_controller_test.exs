@@ -20,6 +20,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Поиск по имени или URL"
     assert conn.resp_body =~ "bulk-toolbar"
     assert conn.resp_body =~ "Все видимые"
+    assert conn.resp_body =~ "stream-pagination-info"
+    assert conn.resp_body =~ "На странице"
     assert conn.resp_body =~ "API методы выбранного потока"
     assert conn.resp_body =~ "FFmpeg logs"
   end
@@ -47,6 +49,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "releasePlayerMedia"
     assert js_conn.resp_body =~ "renderStreamSummary"
     assert js_conn.resp_body =~ "streamStats"
+    assert js_conn.resp_body =~ "pageStreams"
+    assert js_conn.resp_body =~ "renderStreamPagination"
+    assert js_conn.resp_body =~ "STREAM_PAGE_SIZE_OPTIONS"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -57,6 +62,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".stream-quick-actions"
     assert css_conn.resp_body =~ ".stream-summary-grid"
     assert css_conn.resp_body =~ ".stream-stat"
+    assert css_conn.resp_body =~ ".pagination-row"
+    assert css_conn.resp_body =~ ".page-size-label"
   end
 
   test "serves server dashboard shell" do

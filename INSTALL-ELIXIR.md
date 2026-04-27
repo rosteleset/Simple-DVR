@@ -176,6 +176,7 @@ The panel also reads monitoring and playback endpoints:
 
 - `GET /api/streams` for stream config and runtime status
 - aggregate stream counters are calculated in the browser from `GET /api/streams`
+- stream search and pagination are handled in the browser from the same loaded stream list
 - `POST /api/streams/bulk` for selected-stream bulk start/stop/enable/disable/delete operations
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
 - `GET /:camera/recording_status.json` for archive timeline ranges

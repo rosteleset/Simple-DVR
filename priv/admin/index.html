@@ -70,6 +70,24 @@
             <button id="bulk-disable" type="button" data-bulk-action="disable">Выкл</button>
             <button id="bulk-delete" type="button" data-bulk-action="delete" class="danger">Удалить</button>
           </div>
+          <div class="pagination-row">
+            <span id="stream-pagination-info">0-0 из 0</span>
+            <div class="pagination-actions">
+              <button id="first-stream-page" type="button" title="Первая страница">«</button>
+              <button id="prev-stream-page" type="button" title="Предыдущая страница">‹</button>
+              <button id="next-stream-page" type="button" title="Следующая страница">›</button>
+              <button id="last-stream-page" type="button" title="Последняя страница">»</button>
+            </div>
+            <label class="page-size-label" for="stream-page-size">
+              На странице
+              <select id="stream-page-size">
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+            </label>
+          </div>
         </div>
         <div class="stream-list" id="stream-list"></div>
       </aside>

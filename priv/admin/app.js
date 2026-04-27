@@ -1,5 +1,8 @@
 (() => {
   const ADMIN_REFRESH_MS = 10000;
+  const STREAM_PAGE_SIZE_KEY = "simple-dvr-stream-page-size";
+  const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
+  const DEFAULT_STREAM_PAGE_SIZE = 50;
   const HLS_BUFFER_CONFIG = {
     lowLatencyMode: true,
     backBufferLength: 30,
@@ -25,6 +28,8 @@
     formDirty: false,
     lastFormKey: null,
     streamFilter: "",
+    streamPage: 1,
+    streamPageSize: loadStreamPageSize(),
     activeTab: "monitor",
     bulkSelection: new Set()
   };
@@ -43,6 +48,12 @@
     selectVisibleStreams: document.getElementById("select-visible-streams"),
     clearStreamSelection: document.getElementById("clear-stream-selection"),
     bulkActionButtons: document.querySelectorAll("[data-bulk-action]"),
+    streamPaginationInfo: document.getElementById("stream-pagination-info"),
+    firstStreamPage: document.getElementById("first-stream-page"),
+    prevStreamPage: document.getElementById("prev-stream-page"),
+    nextStreamPage: document.getElementById("next-stream-page"),
+    lastStreamPage: document.getElementById("last-stream-page"),
+    streamPageSize: document.getElementById("stream-page-size"),
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
@@ -160,6 +171,15 @@
     return state.streams.find((stream) => stream.name === state.selectedName) || null;
   }
 
+  function loadStreamPageSize() {
+    const parsed = Number(window.localStorage.getItem(STREAM_PAGE_SIZE_KEY));
+    return STREAM_PAGE_SIZE_OPTIONS.includes(parsed) ? parsed : DEFAULT_STREAM_PAGE_SIZE;
+  }
+
+  function saveStreamPageSize(value) {
+    window.localStorage.setItem(STREAM_PAGE_SIZE_KEY, String(value));
+  }
+
   async function loadStreams(keepSelection = true) {
     const data = await api("/api/streams");
     state.streams = data.streams || [];
@@ -180,18 +200,20 @@
   function renderStreams() {
     els.streamList.innerHTML = "";
     renderStreamSummary();
+    const streams = filteredStreams();
+    clampStreamPage(streams.length);
+    renderStreamPagination(streams.length);
     if (state.streams.length === 0) {
       renderStreamEmpty("Потоков нет");
       updateBulkToolbar();
       return;
     }
-    const streams = filteredStreams();
     if (streams.length === 0) {
       renderStreamEmpty("Ничего не найдено");
       updateBulkToolbar();
       return;
     }
-    for (const stream of streams) {
+    for (const stream of pageStreams(streams)) {
       const item = document.createElement("div");
       item.className = `stream-item${stream.name === state.selectedName ? " is-active" : ""}`;
       item.tabIndex = 0;
@@ -272,6 +294,48 @@
     };
   }
 
+  function pageStreams(streams = filteredStreams()) {
+    const start = (state.streamPage - 1) * state.streamPageSize;
+    return streams.slice(start, start + state.streamPageSize);
+  }
+
+  function totalStreamPages(count = filteredStreams().length) {
+    return Math.max(1, Math.ceil(count / state.streamPageSize));
+  }
+
+  function clampStreamPage(count = filteredStreams().length) {
+    const pages = totalStreamPages(count);
+    state.streamPage = Math.min(Math.max(state.streamPage, 1), pages);
+  }
+
+  function renderStreamPagination(count) {
+    const pages = totalStreamPages(count);
+    const hasRows = count > 0;
+    const start = hasRows ? (state.streamPage - 1) * state.streamPageSize + 1 : 0;
+    const end = hasRows ? Math.min(count, state.streamPage * state.streamPageSize) : 0;
+
+    els.streamPaginationInfo.textContent = `${start}-${end} из ${count} · стр. ${state.streamPage}/${pages}`;
+    els.firstStreamPage.disabled = !hasRows || state.streamPage <= 1;
+    els.prevStreamPage.disabled = !hasRows || state.streamPage <= 1;
+    els.nextStreamPage.disabled = !hasRows || state.streamPage >= pages;
+    els.lastStreamPage.disabled = !hasRows || state.streamPage >= pages;
+    els.streamPageSize.value = String(state.streamPageSize);
+  }
+
+  function setStreamPage(page) {
+    state.streamPage = page;
+    renderStreams();
+  }
+
+  function setStreamPageSize(value) {
+    const parsed = Number(value);
+    if (!STREAM_PAGE_SIZE_OPTIONS.includes(parsed)) return;
+    state.streamPageSize = parsed;
+    state.streamPage = 1;
+    saveStreamPageSize(parsed);
+    renderStreams();
+  }
+
   async function selectStream(name) {
     const stream = state.streams.find((item) => item.name === name);
     if (!stream) return;
@@ -313,7 +377,7 @@
   }
 
   function selectVisibleStreams() {
-    for (const stream of filteredStreams()) {
+    for (const stream of pageStreams()) {
       state.bulkSelection.add(stream.name);
     }
     renderStreams();
@@ -335,7 +399,7 @@
 
   function updateBulkToolbar() {
     const selected = selectedBulkNames();
-    const visibleCount = filteredStreams().length;
+    const visibleCount = pageStreams().length;
     els.bulkCount.textContent = `${selected.length} выбрано`;
     els.clearStreamSelection.disabled = selected.length === 0;
     els.selectVisibleStreams.disabled = visibleCount === 0;
@@ -1121,8 +1185,14 @@
     });
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
+      state.streamPage = 1;
       renderStreams();
     });
+    els.firstStreamPage.addEventListener("click", () => setStreamPage(1));
+    els.prevStreamPage.addEventListener("click", () => setStreamPage(state.streamPage - 1));
+    els.nextStreamPage.addEventListener("click", () => setStreamPage(state.streamPage + 1));
+    els.lastStreamPage.addEventListener("click", () => setStreamPage(totalStreamPages()));
+    els.streamPageSize.addEventListener("change", () => setStreamPageSize(els.streamPageSize.value));
     els.selectVisibleStreams.addEventListener("click", selectVisibleStreams);
     els.clearStreamSelection.addEventListener("click", clearBulkSelection);
     els.bulkActionButtons.forEach((button) => {

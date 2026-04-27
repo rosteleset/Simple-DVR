@@ -29,6 +29,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -259,6 +260,49 @@ label {
   min-height: 30px;
   padding: 4px 8px;
   font-size: 12px;
+}
+
+.pagination-row,
+.pagination-actions,
+.page-size-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pagination-row {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pagination-actions {
+  gap: 4px;
+}
+
+.pagination-actions button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 2px 7px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.page-size-label {
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.page-size-label select {
+  width: auto;
+  min-height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 3px 6px;
 }
 
 .stream-empty {

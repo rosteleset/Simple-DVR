@@ -104,7 +104,7 @@ The panel can:
 
 - list streams with current `enabled`, `running`, supervisor, restart, and PID status from `GET /api/streams`
 - show aggregate stream counters for total, visible, running, disabled, waiting, and restarting streams
-- search streams by name/source URL, select visible streams, and run bulk start/stop/enable/disable/delete actions
+- search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
 - add, modify, start, stop, and delete streams through the management API
 - show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
 - show the archive timeline from `/:camera/recording_status.json`
