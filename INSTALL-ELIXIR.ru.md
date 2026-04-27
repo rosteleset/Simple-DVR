@@ -180,6 +180,8 @@ http://127.0.0.1:3000/admin
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>` для archive HLS playback
 - `GET /:camera/archive-:from-:duration.mp4` для MP4-ссылок на архив
 
+Для текущего выбранного потока панель также показывает поддерживаемые playback/archive и management API URL и копирует их в формате `METHOD URL`.
+
 Заметки по безопасности:
 
 - Локальное использование через `http://127.0.0.1:3000/admin` работает в рамках стандартной local-only политики management API.

@@ -105,6 +105,7 @@ The panel can:
 - play live WebRTC through the `/:camera/whep/` endpoint when the SRS/nginx WHEP setup is enabled
 - play archive HLS from `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
+- show the selected stream's playback/archive and management API URLs with one-click copy buttons
 
 The static `/admin` page is served by the application, but management operations still go through `/api/streams*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 

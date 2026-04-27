@@ -105,6 +105,7 @@ mix run --no-halt
 - воспроизводить live WebRTC через endpoint `/:camera/whep/`, если включена схема SRS/nginx WHEP
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
+- показывать URL playback/archive и management API для выбранного потока с кнопками копирования
 
 Статическая страница `/admin` отдаётся приложением, но операции управления всё равно идут через `/api/streams*` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 

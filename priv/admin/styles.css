@@ -284,6 +284,75 @@ label {
   color: var(--danger);
 }
 
+.api-help {
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.api-help summary {
+  cursor: pointer;
+  padding: 12px 14px;
+  font-weight: 650;
+}
+
+.api-link-list {
+  display: grid;
+  gap: 8px;
+  padding: 0 14px 14px;
+}
+
+.api-group-title {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+
+.api-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.7fr) auto minmax(0, 1.5fr) auto;
+  gap: 8px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px;
+}
+
+.api-label {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.api-method {
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 3px 6px;
+}
+
+.api-url {
+  overflow: hidden;
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+code.api-url {
+  color: var(--text);
+}
+
+.copy-api {
+  min-height: 30px;
+  padding: 4px 8px;
+}
+
 .tabs {
   display: flex;
   gap: 6px;
@@ -469,5 +538,10 @@ video {
   .form-grid,
   .args-grid {
     grid-template-columns: 1fr;
+  }
+
+  .api-row {
+    grid-template-columns: 1fr;
+    align-items: stretch;
   }
 }

@@ -166,6 +166,8 @@ The panel also reads monitoring and playback endpoints:
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>` for archive HLS playback
 - `GET /:camera/archive-:from-:duration.mp4` for MP4 archive export links
 
+For the currently selected stream, the panel also shows the supported playback/archive and management API URLs and can copy them as `METHOD URL`.
+
 Security notes:
 
 - Local use through `http://127.0.0.1:3000/admin` follows the default local-only management policy.

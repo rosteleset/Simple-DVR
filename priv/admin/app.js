@@ -29,6 +29,7 @@
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
+    apiLinks: document.getElementById("api-links"),
     tabs: document.querySelectorAll(".tab"),
     panels: {
       monitor: document.getElementById("tab-monitor"),
@@ -209,6 +210,7 @@
     if (!stream) {
       fillForm(null);
       setButtons(null);
+      renderApiLinks(null);
       return;
     }
     addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
@@ -218,6 +220,7 @@
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
     fillForm(stream);
     setButtons(stream);
+    renderApiLinks(stream);
   }
 
   function addPill(text, good) {
@@ -279,6 +282,7 @@
       state.selectionEnd = preservedEnd;
       state.archiveSelectionStream = stream.name;
       updateMp4Link();
+      renderApiLinks(stream);
     } else {
       setDefaultSelection(stream.name);
     }
@@ -317,6 +321,7 @@
     els.archiveStart.value = "";
     els.archiveEnd.value = "";
     updateMp4Link();
+    renderApiLinks(selectedStream());
   }
 
   function validSelection(start, end) {
@@ -383,6 +388,7 @@
     els.archiveStart.value = toDatetimeLocal(state.selectionStart);
     els.archiveEnd.value = toDatetimeLocal(state.selectionEnd);
     updateMp4Link();
+    renderApiLinks(selectedStream());
   }
 
   function syncSelectionFromFields() {
@@ -394,6 +400,7 @@
       state.archiveSelectionStream = state.selectedName;
       renderTimeline();
       updateMp4Link();
+      renderApiLinks(selectedStream());
     }
   }
 
@@ -601,6 +608,160 @@
     return `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
   }
 
+  function renderApiLinks(stream) {
+    els.apiLinks.innerHTML = "";
+    if (!stream) {
+      renderApiEmpty("Выберите поток, чтобы увидеть его API методы");
+      return;
+    }
+
+    let groups;
+    try {
+      groups = apiGroups(stream);
+    } catch (error) {
+      renderApiEmpty(error.message || String(error));
+      return;
+    }
+
+    for (const group of groups) {
+      const title = document.createElement("div");
+      title.className = "api-group-title";
+      title.textContent = group.title;
+      els.apiLinks.appendChild(title);
+
+      for (const item of group.items) {
+        els.apiLinks.appendChild(apiRow(item));
+      }
+    }
+  }
+
+  function apiGroups(stream) {
+    const name = encodeURIComponent(stream.name);
+    const mediaItems = [
+      apiItem("Live HLS", "GET", `/${name}/live.m3u8`),
+      apiItem("Live HLS alias", "GET", `/${name}/index.m3u8`),
+      apiItem("Live HLS video alias", "GET", `/${name}/video.m3u8`),
+      apiItem("Live fMP4 HLS", "GET", `/${name}/live.fmp4.m3u8`),
+      apiItem("Live fMP4 alias", "GET", `/${name}/index.fmp4.m3u8`),
+      apiItem("Live fMP4 video alias", "GET", `/${name}/video.fmp4.m3u8`),
+      apiItem("Archive status", "GET", `/${name}/recording_status.json`),
+      apiItem("Latest preview", "GET", `/${name}/preview.mp4`)
+    ];
+
+    const range = archiveRange(stream);
+    if (range) {
+      const start = new Date(range.from * 1000).toISOString();
+      const end = new Date(range.to * 1000).toISOString();
+      mediaItems.push(
+        apiItem(
+          "Archive HLS",
+          "GET",
+          `/${name}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+        ),
+        apiItem("Archive start preview", "GET", previewAtUrl(name, range.from)),
+        apiItem("Archive fMP4 HLS", "GET", `/${name}/index-${range.from}-${range.duration}.fmp4.m3u8`),
+        apiItem("Archive HLS by range", "GET", `/${name}/index-${range.from}-${range.duration}.m3u8`),
+        apiItem("Archive MP4", "GET", `/${name}/archive-${range.from}-${range.duration}.mp4`)
+      );
+    }
+
+    if (webRtcAvailable(stream)) {
+      mediaItems.push(apiItem("Live WebRTC WHEP", "POST", whepUrl(stream)));
+    }
+
+    return [
+      { title: "Воспроизведение и архив", items: mediaItems },
+      {
+        title: "Management API",
+        items: [
+          apiItem("Список потоков", "GET", "/api/streams"),
+          apiItem("Добавить поток", "POST", "/api/streams"),
+          apiItem("Статус потока", "GET", `/api/streams/${name}`),
+          apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
+          apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
+          apiItem("Запустить поток", "POST", `/api/streams/${name}/start`),
+          apiItem("Остановить поток", "POST", `/api/streams/${name}/stop`),
+          apiItem("Удалить поток", "DELETE", `/api/streams/${name}`)
+        ]
+      }
+    ];
+  }
+
+  function archiveRange(stream) {
+    if (!stream || state.archiveSelectionStream !== stream.name) return null;
+    if (!validSelection(state.selectionStart, state.selectionEnd)) return null;
+    return {
+      from: Math.floor(state.selectionStart),
+      to: Math.floor(state.selectionEnd),
+      duration: Math.max(1, Math.floor(state.selectionEnd - state.selectionStart))
+    };
+  }
+
+  function apiItem(label, method, path) {
+    const url = absoluteUrl(path);
+    return { label, method, url, copyText: `${method} ${url}` };
+  }
+
+  function absoluteUrl(path) {
+    return new URL(path, window.location.origin).toString();
+  }
+
+  function previewAtUrl(encodedName, unix) {
+    const date = new Date(unix * 1000);
+    const pad = (value) => String(value).padStart(2, "0");
+    return [
+      "",
+      encodedName,
+      date.getUTCFullYear(),
+      pad(date.getUTCMonth() + 1),
+      pad(date.getUTCDate()),
+      pad(date.getUTCHours()),
+      pad(date.getUTCMinutes()),
+      `${pad(date.getUTCSeconds())}-preview.mp4`
+    ].join("/");
+  }
+
+  function apiRow(item) {
+    const row = document.createElement("div");
+    row.className = "api-row";
+
+    const label = document.createElement("div");
+    label.className = "api-label";
+    label.textContent = item.label;
+    row.appendChild(label);
+
+    const method = document.createElement("span");
+    method.className = "api-method";
+    method.textContent = item.method;
+    row.appendChild(method);
+
+    const url = item.method === "GET" ? document.createElement("a") : document.createElement("code");
+    url.className = "api-url";
+    url.textContent = item.url;
+    if (item.method === "GET") {
+      url.href = item.url;
+      url.target = "_blank";
+      url.rel = "noopener";
+    }
+    row.appendChild(url);
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "copy-api";
+    button.dataset.copy = item.copyText;
+    button.textContent = "Копировать";
+    row.appendChild(button);
+
+    return row;
+  }
+
+  function renderApiEmpty(message) {
+    const empty = document.createElement("div");
+    empty.className = "stream-empty";
+    empty.textContent = message;
+    els.apiLinks.appendChild(empty);
+  }
+
   function updateMp4Link() {
     try {
       const url = archiveMp4Url();
@@ -680,11 +841,13 @@
         sessionStorage.removeItem("simple-dvr-whep-base");
       }
       toast("WHEP base URL сохранён");
+      renderApiLinks(selectedStream());
     }));
     els.clearWhepBase.addEventListener("click", () => {
       sessionStorage.removeItem("simple-dvr-whep-base");
       els.whepBaseInput.value = "";
       toast("WHEP base URL сброшен");
+      renderApiLinks(selectedStream());
     });
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
@@ -717,6 +880,12 @@
     }));
     els.archiveStart.addEventListener("change", syncSelectionFromFields);
     els.archiveEnd.addEventListener("change", syncSelectionFromFields);
+    els.apiLinks.addEventListener("click", (event) => {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest("[data-copy]");
+      if (!button) return;
+      guarded(() => copyToClipboard(button.dataset.copy || ""));
+    });
     els.form.addEventListener("submit", (event) => guarded(() => saveStream(event)));
     els.form.addEventListener("input", () => {
       state.formDirty = true;
@@ -799,6 +968,25 @@
     } catch (error) {
       toast(error.message || String(error));
     }
+  }
+
+  async function copyToClipboard(value) {
+    if (!value) throw new Error("Нет текста для копирования");
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      const textarea = document.createElement("textarea");
+      textarea.value = value;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand("copy");
+      textarea.remove();
+      if (!copied) throw new Error("Не удалось скопировать");
+    }
+    toast("Скопировано");
   }
 
   wireEvents();
