@@ -753,6 +753,15 @@ video {
   background: var(--accent);
 }
 
+.gap-bar {
+  position: absolute;
+  top: 26px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgba(179, 38, 30, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(179, 38, 30, 0.9);
+}
+
 .selection {
   position: absolute;
   top: 18px;

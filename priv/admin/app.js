@@ -1003,6 +1003,48 @@
     });
   }
 
+  function timelineMergedRanges() {
+    const ranges =
+      state.ranges
+        .map((range) => ({
+          start: Number(range.from),
+          end: Number(range.from) + Number(range.duration)
+        }))
+        .filter((range) => Number.isFinite(range.start) && Number.isFinite(range.end) && range.end > range.start)
+        .sort((left, right) => left.start - right.start);
+
+    const merged = [];
+    for (const range of ranges) {
+      const previous = merged[merged.length - 1];
+      if (previous && range.start <= previous.end) {
+        previous.end = Math.max(previous.end, range.end);
+      } else {
+        merged.push({ ...range });
+      }
+    }
+    return merged;
+  }
+
+  function timelineVisibleRanges(mergedRanges, viewStart, viewEnd) {
+    return mergedRanges.flatMap((range) => {
+      const start = Math.max(range.start, viewStart);
+      const end = Math.min(range.end, viewEnd);
+      return end > start ? [{ start, end }] : [];
+    });
+  }
+
+  function timelineGaps(mergedRanges, viewStart, viewEnd) {
+    const gaps = [];
+    for (let index = 0; index < mergedRanges.length - 1; index += 1) {
+      const gapStart = mergedRanges[index].end;
+      const gapEnd = mergedRanges[index + 1].start;
+      const visibleStart = Math.max(gapStart, viewStart);
+      const visibleEnd = Math.min(gapEnd, viewEnd);
+      if (visibleEnd > visibleStart) gaps.push({ start: visibleStart, end: visibleEnd });
+    }
+    return gaps;
+  }
+
   function renderTimeline() {
     els.timeline.innerHTML = "";
     if (!state.timelineStart || !state.timelineEnd || state.timelineEnd <= state.timelineStart) {
@@ -1014,16 +1056,26 @@
     const viewStart = timelineViewStart();
     const viewEnd = timelineViewEnd();
     const span = viewEnd - viewStart;
+    const mergedRanges = timelineMergedRanges();
+    const visibleRanges = timelineVisibleRanges(mergedRanges, viewStart, viewEnd);
+    const visibleGaps = timelineGaps(mergedRanges, viewStart, viewEnd);
     const fragment = document.createDocumentFragment();
-    for (const range of state.ranges) {
-      const rangeStart = Math.max(range.from, viewStart);
-      const rangeEnd = Math.min(range.from + range.duration, viewEnd);
-      if (rangeEnd <= rangeStart) continue;
+
+    for (const gap of visibleGaps) {
+      const bar = document.createElement("div");
+      bar.className = "gap-bar";
+      bar.style.left = `${((gap.start - viewStart) / span) * 100}%`;
+      bar.style.width = `${Math.max(((gap.end - gap.start) / span) * 100, 0.4)}%`;
+      bar.title = `Пропуск ${formatDateTime(gap.start)} - ${formatDateTime(gap.end)}`;
+      fragment.appendChild(bar);
+    }
+
+    for (const range of visibleRanges) {
       const bar = document.createElement("div");
       bar.className = "range-bar";
-      bar.style.left = `${((rangeStart - viewStart) / span) * 100}%`;
-      bar.style.width = `${Math.max(((rangeEnd - rangeStart) / span) * 100, 0.4)}%`;
-      bar.title = `${formatDateTime(range.from)} - ${formatDateTime(range.from + range.duration)}`;
+      bar.style.left = `${((range.start - viewStart) / span) * 100}%`;
+      bar.style.width = `${Math.max(((range.end - range.start) / span) * 100, 0.4)}%`;
+      bar.title = `${formatDateTime(range.start)} - ${formatDateTime(range.end)}`;
       fragment.appendChild(bar);
     }
     const selection = document.createElement("div");
@@ -1035,7 +1087,8 @@
     els.timeline.appendChild(fragment);
     updateTimelineSelection();
     els.rangeSummary.textContent =
-      `${state.ranges.length} диапазон(ов), видно ${formatDateTime(viewStart)} - ${formatDateTime(viewEnd)} ` +
+      `${state.ranges.length} диапазон(ов), пропусков видно ${visibleGaps.length}, ` +
+      `видно ${formatDateTime(viewStart)} - ${formatDateTime(viewEnd)} ` +
       `(весь архив ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)})`;
     setTimelineControlButtons(true);
   }
