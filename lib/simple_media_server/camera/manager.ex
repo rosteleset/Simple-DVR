@@ -4,9 +4,20 @@ defmodule SimpleMediaServer.Camera.Manager do
   alias SimpleMediaServer.Camera.FFmpegRunner
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.SegmentIndex
 
   def ensure_started(%Camera{} = camera) do
     :ok = ensure_camera_dir(camera.name)
+    :ok = ensure_segment_index_started(camera)
+
+    if not camera.enabled do
+      :ok
+    else
+      ensure_runtime_started(camera)
+    end
+  end
+
+  defp ensure_runtime_started(%Camera{} = camera) do
     child_spec = {SimpleMediaServer.Camera.Supervisor, camera}
 
     case DynamicSupervisor.start_child(SimpleMediaServer.CameraDynamicSupervisor, child_spec) do
@@ -24,9 +35,46 @@ defmodule SimpleMediaServer.Camera.Manager do
   end
 
   def stop(camera_name) when is_binary(camera_name) do
+    with :ok <- stop_runtime(camera_name) do
+      stop_segment_index(camera_name)
+    end
+  end
+
+  defp stop_runtime(camera_name) do
     case Registry.lookup(SimpleMediaServer.Registry, {:camera_supervisor, camera_name}) do
       [{pid, _value}] ->
         case DynamicSupervisor.terminate_child(SimpleMediaServer.CameraDynamicSupervisor, pid) do
+          :ok -> :ok
+          {:error, :not_found} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+
+      [] ->
+        :ok
+    end
+  end
+
+  defp ensure_segment_index_started(%Camera{} = camera) do
+    child_spec = {SegmentIndex, camera}
+
+    case DynamicSupervisor.start_child(
+           SimpleMediaServer.SegmentIndexDynamicSupervisor,
+           child_spec
+         ) do
+      {:ok, _pid} -> :ok
+      {:error, {:already_started, _pid}} -> :ok
+      {:error, :already_present} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp stop_segment_index(camera_name) do
+    case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
+      [{pid, _value}] ->
+        case DynamicSupervisor.terminate_child(
+               SimpleMediaServer.SegmentIndexDynamicSupervisor,
+               pid
+             ) do
           :ok -> :ok
           {:error, :not_found} -> :ok
           {:error, reason} -> {:error, reason}

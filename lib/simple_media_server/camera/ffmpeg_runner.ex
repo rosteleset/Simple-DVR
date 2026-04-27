@@ -84,6 +84,11 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   @impl true
+  def handle_info({_port, {:data, _data}}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
     {:noreply, restart_after_exit(state, "exit status #{status}")}
   end

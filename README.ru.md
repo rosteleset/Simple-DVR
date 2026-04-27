@@ -91,7 +91,7 @@ mix run --no-halt
 - `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста; для RTMP-пуша в SRS/WebRTC используйте именно набор из install-примера
-- `rtmpPushUrl`: необязательный RTMP endpoint; если используется для SRS/WebRTC, соответствующие `ffmpegArgs` обязательны и не являются просто тюнингом
+- `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream
 - `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ffmpeg
 - `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
@@ -110,7 +110,7 @@ mix run --no-halt
 - показывать ограниченный in-memory stdout/stderr log экземпляра `ffmpeg` для выбранного потока
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
-- воспроизводить live WebRTC через endpoint `/:camera/whep/`, если включена схема SRS/nginx WHEP
+- воспроизводить live WebRTC через SRS/nginx WHEP endpoint; если имя stream в SRS отличается от имени камеры, панель использует `srsStreamName`
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования

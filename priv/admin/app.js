@@ -443,7 +443,7 @@
     const query = state.streamFilter.trim().toLowerCase();
     if (!query) return state.streams;
     return state.streams.filter((stream) => {
-      return [stream.name, stream.source, stream.rtmpPushUrl]
+      return [stream.name, stream.source, stream.rtmpPushUrl, stream.srsStreamName]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query));
     });
@@ -734,9 +734,13 @@
   }
 
   function whepUrl(stream) {
-    const path = `/${encodeURIComponent(stream.name)}/whep/`;
+    const path = `/${encodeURIComponent(whepStreamName(stream))}/whep/`;
     const base = normalizedWhepBase();
     return base ? `${base}${path}` : path;
+  }
+
+  function whepStreamName(stream) {
+    return stream.srsStreamName || stream.name;
   }
 
   function normalizedWhepBase() {

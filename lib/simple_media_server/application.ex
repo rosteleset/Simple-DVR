@@ -10,6 +10,8 @@ defmodule SimpleMediaServer.Application do
       {SimpleMediaServer.Camera.FFmpegLogStore, []},
       {Registry, keys: :unique, name: SimpleMediaServer.Registry},
       {DynamicSupervisor,
+       strategy: :one_for_one, name: SimpleMediaServer.SegmentIndexDynamicSupervisor},
+      {DynamicSupervisor,
        strategy: :one_for_one, name: SimpleMediaServer.CameraDynamicSupervisor},
       {Task.Supervisor, name: SimpleMediaServer.ArchiveTaskSupervisor},
       {Task.Supervisor, name: SimpleMediaServer.PreviewTaskSupervisor}

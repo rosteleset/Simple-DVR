@@ -10,7 +10,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
     segment_duration = number_to_string(config.segment_duration)
 
     args =
-      []
+      ["-hide_banner", "-loglevel", "warning"]
       |> maybe_add_rtsp_transport(camera.source)
       |> Kernel.++(camera.ffmpeg_input_args)
       |> Kernel.++(["-i", camera.source, "-map", "0:v:0", "-c:v", "copy"])

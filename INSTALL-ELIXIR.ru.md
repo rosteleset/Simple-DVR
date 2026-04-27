@@ -127,6 +127,8 @@ Endpoint для runtime-management:
 
 Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
+Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается. При включении потока runtime supervisor, segment watcher, ffmpeg runner и опциональный SRS monitor стартуют лениво; при отключении снова останавливаются. Segment index управляется отдельно, чтобы metadata архива оставалась доступной без watcher-процессов на каждую отключенную камеру.
+
 По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
 
 Опциональные настройки безопасности:
@@ -191,6 +193,7 @@ http://127.0.0.1:3000/dashboard
 - `GET /api/streams` для config и runtime status потоков
 - сводные счетчики потоков считаются в браузере из `GET /api/streams`
 - поиск и пагинация списка потоков выполняются в браузере по уже загруженному списку
+- stream responses включают `srsStreamName`, если задан `rtmpPushUrl`; admin panel использует его для WHEP URL
 - `POST /api/streams/bulk` для массового запуска/остановки/включения/отключения/удаления выбранных потоков
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива

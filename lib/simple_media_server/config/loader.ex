@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Config.Loader do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.RetentionDuration
+  alias SimpleMediaServer.SRS.StreamName
 
   def load(path \\ SimpleMediaServer.config_path()) do
     with {:ok, raw} <- File.read(path),
@@ -94,7 +95,7 @@ defmodule SimpleMediaServer.Config.Loader do
              audio_args: string_list_value(raw, "audioArgs"),
              ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
              ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
-             rtmp_push_url: optional_string(raw, "rtmpPushUrl")
+             rtmp_push_url: rtmp_push_url_value(raw, name)
            }}
         end
     end
@@ -110,6 +111,12 @@ defmodule SimpleMediaServer.Config.Loader do
     raw
     |> Map.get("retentionDays", Map.get(raw, "retensionDays"))
     |> RetentionDuration.parse()
+  end
+
+  defp rtmp_push_url_value(raw, name) do
+    raw
+    |> optional_string("rtmpPushUrl")
+    |> StreamName.normalize_rtmp_push_url(name)
   end
 
   defp required_string(raw, key) do

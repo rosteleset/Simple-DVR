@@ -13,7 +13,6 @@ defmodule SimpleMediaServer.Camera.Supervisor do
   @impl true
   def init(%Camera{} = camera) do
     children = [
-      {SimpleMediaServer.DVR.SegmentIndex, camera},
       {SimpleMediaServer.DVR.SegmentWatcher, camera},
       {SimpleMediaServer.Camera.FFmpegRunner, camera},
       {SimpleMediaServer.SRS.StreamMonitor, camera}

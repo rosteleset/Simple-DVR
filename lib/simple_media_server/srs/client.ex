@@ -1,6 +1,8 @@
 defmodule SimpleMediaServer.SRS.Client do
   @moduledoc false
 
+  alias SimpleMediaServer.SRS.StreamName
+
   @default_stream_count 1_000
 
   def stream_present?(api_url, stream_name, timeout_ms)
@@ -20,19 +22,7 @@ defmodule SimpleMediaServer.SRS.Client do
 
   def stream_present_in_response?(_decoded, _stream_name), do: false
 
-  def stream_name_from_rtmp_url(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{path: path} when is_binary(path) ->
-        path
-        |> String.split("/", trim: true)
-        |> List.last()
-
-      _other ->
-        nil
-    end
-  end
-
-  def stream_name_from_rtmp_url(_url), do: nil
+  def stream_name_from_rtmp_url(url), do: StreamName.from_rtmp_url(url)
 
   defp stream_matches?(%{"name" => stream_name}, stream_name), do: true
   defp stream_matches?(_stream, _stream_name), do: false

@@ -54,6 +54,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "renderStreamPagination"
     assert js_conn.resp_body =~ "STREAM_PAGE_SIZE_OPTIONS"
     assert js_conn.resp_body =~ "payload.retentionDays = retention"
+    assert js_conn.resp_body =~ "srsStreamName"
+    assert js_conn.resp_body =~ "whepStreamName"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]

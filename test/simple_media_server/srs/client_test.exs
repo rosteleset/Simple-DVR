@@ -22,5 +22,8 @@ defmodule SimpleMediaServer.SRS.ClientTest do
 
     assert Client.stream_name_from_rtmp_url("rtmp://127.0.0.1/live/nested/cam2?token=1") ==
              "cam2"
+
+    assert Client.stream_name_from_rtmp_url("rtmp://127.0.0.1/live/vi-pribrejny-cam4") ==
+             "vi-pribrejny-cam4"
   end
 end

@@ -113,6 +113,8 @@ That makes local loopback archive export work even without nginx, although nginx
 
 Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, and `rtmpPushUrl`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
 
+Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started. When a stream is enabled, the runtime supervisor, segment watcher, ffmpeg runner, and optional SRS monitor are started lazily; disabling the stream stops them again. The segment index is managed separately so archive metadata can still be read without holding per-camera watcher processes.
+
 By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams` or `/api/system/status` through nginx unless remote management is intentionally enabled.
 
 Optional security settings:
@@ -177,6 +179,7 @@ The panel also reads monitoring and playback endpoints:
 - `GET /api/streams` for stream config and runtime status
 - aggregate stream counters are calculated in the browser from `GET /api/streams`
 - stream search and pagination are handled in the browser from the same loaded stream list
+- stream responses include `srsStreamName` when `rtmpPushUrl` is set; the admin panel uses it for WHEP URLs
 - `POST /api/streams/bulk` for selected-stream bulk start/stop/enable/disable/delete operations
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
 - `GET /:camera/recording_status.json` for archive timeline ranges

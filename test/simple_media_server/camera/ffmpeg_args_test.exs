@@ -12,6 +12,9 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsTest do
     assert {:ok, args} = FFmpegArgs.build(config, camera, "init-123.mp4")
 
     assert args == [
+             "-hide_banner",
+             "-loglevel",
+             "warning",
              "-rtsp_transport",
              "tcp",
              "-i",

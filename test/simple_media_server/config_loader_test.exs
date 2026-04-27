@@ -37,9 +37,10 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam2"
           },
           %{
-            "name" => "cam3",
+            "name" => "cam.with.dot",
             "source" => "rtsp://example.invalid/minute-retention",
-            "retensionDays" => "180m"
+            "retensionDays" => "180m",
+            "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam.with.dot"
           }
         ]
       })
@@ -67,6 +68,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
     assert Enum.at(config.cameras, 2).retention_days == 0.125
+    assert Enum.at(config.cameras, 2).rtmp_push_url == "rtmp://127.0.0.1/live/cam-with-dot"
 
     File.rm(path)
   end

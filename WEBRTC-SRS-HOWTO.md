@@ -200,6 +200,7 @@ Important:
 
 - do not duplicate `-map 0:v:0` inside `ffmpegArgs` if the code already adds it
 - in this SRS/WebRTC setup the `ffmpegArgs` above are part of the working config, not optional tuning
+- camera names or RTMP stream path segments containing dots or other unsafe characters are normalized before publishing to SRS, for example `vi.pribrejny-cam4` becomes `vi-pribrejny-cam4`; use the `srsStreamName` value from `GET /api/streams` for WHEP URLs when it differs from the camera name
 - keep `srsStreamMonitorEnabled` enabled for SRS deployments: if the RTMP slave in ffmpeg `tee` drops after an SRS restart, the watchdog detects the missing stream in SRS API and restarts ffmpeg
 - prefer running `simple-dvr` as `www-data:www-data` to avoid `root:root` files inside `/var/dvr`
 

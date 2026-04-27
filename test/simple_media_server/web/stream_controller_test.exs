@@ -74,12 +74,15 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert %{"streams" => [stream]} = Jason.decode!(list_conn.resp_body)
     assert stream["name"] == camera.name
     assert stream["enabled"] == false
-    assert stream["supervisorRunning"] == true
+    assert stream["supervisorRunning"] == false
 
     show_conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
 
     assert show_conn.status == 200
-    assert %{"name" => name, "running" => false} = Jason.decode!(show_conn.resp_body)
+
+    assert %{"name" => name, "running" => false, "supervisorRunning" => false} =
+             Jason.decode!(show_conn.resp_body)
+
     assert name == camera.name
   end
 
@@ -163,7 +166,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
   end
 
   test "adds, modifies, starts, stops, and deletes a stream", %{config_path: config_path} do
-    name = "hot_cam_#{System.unique_integer([:positive])}"
+    name = "hot.cam_#{System.unique_integer([:positive])}"
+    srs_name = String.replace(name, ".", "-")
 
     create_conn =
       conn(
@@ -181,7 +185,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert create_conn.status == 201
 
-    assert %{"name" => ^name, "enabled" => false, "supervisorRunning" => true} =
+    assert %{"name" => ^name, "enabled" => false, "supervisorRunning" => false} =
              Jason.decode!(create_conn.resp_body)
 
     assert {:ok, added} = Store.fetch_camera(name)
@@ -194,7 +198,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
         Jason.encode!(%{
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
           "audioArgs" => ["-an"],
-          "retensionDays" => "180m"
+          "retensionDays" => "180m",
+          "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}"
         })
       )
       |> put_json_content_type()
@@ -202,10 +207,17 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert update_conn.status == 200
 
-    assert %{"source" => updated_source, "audioArgs" => ["-an"]} =
+    assert %{
+             "source" => updated_source,
+             "audioArgs" => ["-an"],
+             "rtmpPushUrl" => updated_rtmp,
+             "srsStreamName" => srs_stream_name
+           } =
              Jason.decode!(update_conn.resp_body)
 
     assert String.ends_with?(updated_source, "missing-updated-input.mp4")
+    assert updated_rtmp == "rtmp://127.0.0.1/live/#{srs_name}"
+    assert srs_stream_name == srs_name
 
     assert {:ok, updated} = Store.fetch_camera(name)
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
@@ -215,13 +227,16 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     start_conn = conn(:post, "/api/streams/#{name}/start") |> Router.call([])
 
     assert start_conn.status == 200
-    assert %{"enabled" => true} = Jason.decode!(start_conn.resp_body)
+    assert %{"enabled" => true, "supervisorRunning" => true} = Jason.decode!(start_conn.resp_body)
     assert {:ok, %{enabled: true}} = Store.fetch_camera(name)
 
     stop_conn = conn(:post, "/api/streams/#{name}/stop") |> Router.call([])
 
     assert stop_conn.status == 200
-    assert %{"enabled" => false} = Jason.decode!(stop_conn.resp_body)
+
+    assert %{"enabled" => false, "supervisorRunning" => false} =
+             Jason.decode!(stop_conn.resp_body)
+
     assert {:ok, %{enabled: false}} = Store.fetch_camera(name)
 
     persisted = config_path |> File.read!() |> Jason.decode!()

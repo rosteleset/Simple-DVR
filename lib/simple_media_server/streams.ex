@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.SRS.StreamName
 
   @camera_keys %{
     name: "name",
@@ -98,7 +99,8 @@ defmodule SimpleMediaServer.Streams do
       audioArgs: camera.audio_args,
       ffmpegInputArgs: camera.ffmpeg_input_args,
       ffmpegArgs: camera.ffmpeg_args,
-      rtmpPushUrl: camera.rtmp_push_url
+      rtmpPushUrl: camera.rtmp_push_url,
+      srsStreamName: StreamName.from_rtmp_url(camera.rtmp_push_url)
     }
   end
 

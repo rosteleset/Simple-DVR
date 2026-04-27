@@ -200,6 +200,7 @@ Tag [27][0][0][0] incompatible with output codec id '27' ([7][0][0][0])
 
 - не дублируйте `-map 0:v:0` в `ffmpegArgs`, если он уже добавляется кодом
 - в этом сценарии `ffmpegArgs` выше не опциональны, а часть рабочего конфига
+- имена камер или RTMP stream path segments с точками и другими небезопасными символами нормализуются перед публикацией в SRS, например `vi.pribrejny-cam4` становится `vi-pribrejny-cam4`; если имя stream отличается от имени камеры, для WHEP URL используйте `srsStreamName` из `GET /api/streams`
 - для SRS-инсталляций держите `srsStreamMonitorEnabled` включённым: если RTMP slave внутри ffmpeg `tee` отвалится после рестарта SRS, watchdog увидит пропавший stream в SRS API и перезапустит ffmpeg
 - запускать `simple-dvr` лучше от `www-data:www-data`, чтобы не получить `root:root` в `/var/dvr`
 
