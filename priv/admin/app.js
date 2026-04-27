@@ -1,4 +1,6 @@
 (() => {
+  const ADMIN_REFRESH_MS = 10000;
+
   const state = {
     streams: [],
     selectedName: null,
@@ -1058,5 +1060,5 @@
   wireEvents();
   setButtons(null);
   guarded(() => loadStreams(false));
-  state.refreshTimer = window.setInterval(() => guarded(() => loadStreams(true)), 5000);
+  state.refreshTimer = window.setInterval(() => guarded(() => loadStreams(true)), ADMIN_REFRESH_MS);
 })();

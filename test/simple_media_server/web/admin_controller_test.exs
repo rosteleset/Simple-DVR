@@ -36,6 +36,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "copyToClipboard"
     assert js_conn.resp_body =~ "/logs?limit=300"
     assert js_conn.resp_body =~ "renderLogs"
+    assert js_conn.resp_body =~ "ADMIN_REFRESH_MS = 10000"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
