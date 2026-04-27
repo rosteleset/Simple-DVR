@@ -46,6 +46,9 @@ defmodule SimpleMediaServer.SRS.Client do
   defp normalize_stream(%{"name" => name} = stream) when is_binary(name) do
     kbps = map_value(stream["kbps"])
     publish = map_value(stream["publish"])
+    clients = integer_value(stream["clients"])
+    publish_active = boolean_value(publish["active"])
+    publisher_clients = if publish_active and clients > 0, do: 1, else: 0
 
     [
       %{
@@ -53,13 +56,15 @@ defmodule SimpleMediaServer.SRS.Client do
         id: string_or_nil(stream["id"]),
         app: string_or_nil(stream["app"]),
         url: string_or_nil(stream["url"]),
-        clients: integer_value(stream["clients"]),
+        clients: clients,
+        viewerClients: max(clients - publisher_clients, 0),
+        publisherClients: publisher_clients,
         frames: integer_value(stream["frames"]),
         recvBytes: integer_value(stream["recv_bytes"]),
         sendBytes: integer_value(stream["send_bytes"]),
         recvKbps: integer_value(kbps["recv_30s"]),
         sendKbps: integer_value(kbps["send_30s"]),
-        publishActive: boolean_value(publish["active"]),
+        publishActive: publish_active,
         liveMs: integer_value(stream["live_ms"]),
         video: normalize_video(stream["video"]),
         audio: normalize_audio(stream["audio"])

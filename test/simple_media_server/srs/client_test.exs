@@ -52,6 +52,8 @@ defmodule SimpleMediaServer.SRS.ClientTest do
                 id: "vid-1",
                 app: "live",
                 clients: 2,
+                viewerClients: 1,
+                publisherClients: 1,
                 frames: 100,
                 recvBytes: 12_000,
                 sendBytes: 3_000,

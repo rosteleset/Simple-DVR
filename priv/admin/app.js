@@ -309,7 +309,7 @@
       ["Restart", stats.restarting, "restarting"],
       ["SRS live", stats.srsActive, "srs"],
       ["SRS нет", stats.srsMissing, "srs-missing"],
-      ["SRS clients", stats.srsClients, "srs"],
+      ["SRS viewers", stats.srsViewers, "srs"],
       ["SRS in", formatKbps(stats.srsRecvKbps), "srs"],
       ["SRS out", formatKbps(stats.srsSendKbps), "srs"]
     ];
@@ -338,7 +338,7 @@
       restarting: state.streams.filter((stream) => stream.restarting).length,
       srsActive: srsStreams.filter((srs) => srs.present === true).length,
       srsMissing: srsStreams.filter((srs) => srs.present === false).length,
-      srsClients: srsStreams.reduce((sum, srs) => sum + numberValue(srs.clients), 0),
+      srsViewers: srsStreams.reduce((sum, srs) => sum + srsViewerClients(srs), 0),
       srsRecvKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.recvKbps), 0),
       srsSendKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.sendKbps), 0)
     };
@@ -559,7 +559,7 @@
     if (!srs) return;
 
     if (srs.present === true) {
-      addPill(`SRS live · ${numberValue(srs.clients)} clients`, true);
+      addPill(`SRS live · ${srsViewerClients(srs)} viewers`, true);
       addPill(`SRS in ${formatKbps(srs.recvKbps)}`, true);
       addPill(`SRS out ${formatKbps(srs.sendKbps)}`, true);
 
@@ -1299,6 +1299,13 @@
   function numberValue(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number : 0;
+  }
+
+  function srsViewerClients(srs) {
+    if (!srs) return 0;
+    if (srs.viewerClients != null) return numberValue(srs.viewerClients);
+    const publisherClients = srs.publishActive ? 1 : 0;
+    return Math.max(numberValue(srs.clients) - publisherClients, 0);
   }
 
   function resolutionText(video) {

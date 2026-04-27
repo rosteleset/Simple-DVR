@@ -64,6 +64,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "renderSrsPills"
     assert js_conn.resp_body =~ "formatKbps"
     assert js_conn.resp_body =~ "srsActive"
+    assert js_conn.resp_body =~ "srsViewerClients"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
