@@ -70,7 +70,7 @@ label {
 
 .topbar {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) auto minmax(320px, 520px);
+  grid-template-columns: minmax(220px, 1fr) auto;
   gap: 18px;
   align-items: center;
   padding: 18px 22px;

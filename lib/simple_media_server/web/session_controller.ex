@@ -25,13 +25,17 @@ defmodule SimpleMediaServer.Web.SessionController do
              config.srs_stream_monitor_request_timeout_ms
            ) do
         {:ok, sessions} ->
-          %{sessions: sessions, error: nil}
+          %{
+            sessions: SRSClient.playback_sessions(sessions),
+            hiddenPublishers: SRSClient.publisher_session_count(sessions),
+            error: nil
+          }
 
         {:error, reason} ->
-          %{sessions: [], error: inspect(reason)}
+          %{sessions: [], hiddenPublishers: 0, error: inspect(reason)}
       end
     else
-      %{sessions: [], error: nil}
+      %{sessions: [], hiddenPublishers: 0, error: nil}
     end
   end
 

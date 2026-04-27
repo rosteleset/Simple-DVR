@@ -1084,6 +1084,11 @@ video {
   text-align: left;
 }
 
+.session-notice.is-info {
+  margin-bottom: 8px;
+  text-align: left;
+}
+
 @media (min-width: 1101px) {
   .layout {
     align-items: start;

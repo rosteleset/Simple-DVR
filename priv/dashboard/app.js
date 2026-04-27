@@ -413,17 +413,19 @@
 
   function wireEvents() {
     applyQueryToken();
-    els.tokenInput.value = token();
-    els.tokenForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
-      await guarded(loadStatus);
-    });
-    els.clearToken.addEventListener("click", async () => {
-      sessionStorage.removeItem("simple-dvr-token");
-      els.tokenInput.value = "";
-      await guarded(loadStatus);
-    });
+    if (els.tokenForm && els.tokenInput && els.clearToken) {
+      els.tokenInput.value = token();
+      els.tokenForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
+        await guarded(loadStatus);
+      });
+      els.clearToken.addEventListener("click", async () => {
+        sessionStorage.removeItem("simple-dvr-token");
+        els.tokenInput.value = "";
+        await guarded(loadStatus);
+      });
+    }
     els.refreshNow.addEventListener("click", () => guarded(loadStatus));
     els.refreshInterval.addEventListener("change", () => {
       state.refreshMs = Number(els.refreshInterval.value) || 2000;

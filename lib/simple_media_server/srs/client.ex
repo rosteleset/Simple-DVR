@@ -66,6 +66,14 @@ defmodule SimpleMediaServer.SRS.Client do
 
   def clients_in_response(_decoded), do: {:ok, []}
 
+  def playback_sessions(sessions) when is_list(sessions) do
+    Enum.reject(sessions, &publisher_session?/1)
+  end
+
+  def publisher_session_count(sessions) when is_list(sessions) do
+    Enum.count(sessions, &publisher_session?/1)
+  end
+
   def stream_name_from_rtmp_url(url), do: StreamName.from_rtmp_url(url)
 
   defp stream_matches?(%{"name" => stream_name}, stream_name), do: true
@@ -234,6 +242,16 @@ defmodule SimpleMediaServer.SRS.Client do
       |> String.downcase()
       |> String.contains?("publish")
   end
+
+  defp publisher_session?(%{publish: true}), do: true
+
+  defp publisher_session?(%{type: type}) when is_binary(type) do
+    type
+    |> String.downcase()
+    |> String.contains?("publish")
+  end
+
+  defp publisher_session?(_session), do: false
 
   defp client_extra(client) do
     client

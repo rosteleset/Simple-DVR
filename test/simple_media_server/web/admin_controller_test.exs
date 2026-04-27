@@ -82,6 +82,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "loadFfprobe"
     assert js_conn.resp_body =~ "renderFfprobe"
     assert js_conn.resp_body =~ "/api/sessions"
+    assert js_conn.resp_body =~ "hiddenPublishers"
     assert js_conn.resp_body =~ "Глобальный лог SimpleDVR"
     assert js_conn.resp_body =~ "/api/config"
     assert js_conn.resp_body =~ "loadServerConfig"
@@ -189,6 +190,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "/admin#logs"
     assert conn.resp_body =~ "/admin#clients"
     assert conn.resp_body =~ "/admin#settings"
+    refute conn.resp_body =~ "Management token"
+    refute conn.resp_body =~ "token-form"
   end
 
   test "serves server dashboard assets" do

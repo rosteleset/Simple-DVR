@@ -1994,6 +1994,11 @@
     if (srs.error) {
       els.srsSessions.appendChild(sessionNotice(`SRS API недоступен: ${srs.error}`, "error"));
     }
+    if (numberValue(srs.hiddenPublishers) > 0) {
+      els.srsSessions.appendChild(
+        sessionNotice(`Скрыто publisher-сессий SimpleDVR -> SRS: ${numberValue(srs.hiddenPublishers)}`, "info")
+      );
+    }
     renderSessionTable(els.srsSessions, srsRows, "srs");
     renderSessionTable(els.hlsSessions, hlsRows, "hls");
   }

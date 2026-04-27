@@ -131,6 +131,20 @@ defmodule SimpleMediaServer.SRS.ClientTest do
     assert {:ok, [%{stream: "cam-whep", app: "live"}]} = Client.clients_in_response(response)
   end
 
+  test "separates playback sessions from publisher sessions" do
+    sessions = [
+      %{id: "publisher-1", stream: "cam1", type: "rtmp-publish", publish: true},
+      %{id: "viewer-1", stream: "cam1", type: "rtc-play", publish: false},
+      %{id: "publisher-2", stream: "cam2", type: "RTMP-PUBLISH", publish: false}
+    ]
+
+    assert Client.playback_sessions(sessions) == [
+             %{id: "viewer-1", stream: "cam1", type: "rtc-play", publish: false}
+           ]
+
+    assert Client.publisher_session_count(sessions) == 2
+  end
+
   test "extracts stream name from RTMP push URL" do
     assert Client.stream_name_from_rtmp_url("rtmp://127.0.0.1/live/cam1") == "cam1"
 
