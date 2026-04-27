@@ -105,10 +105,31 @@ label {
   line-height: 1.2;
 }
 
-.topnav a {
-  color: var(--accent);
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.topnav-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
   font-weight: 650;
+  padding: 6px 11px;
   text-decoration: none;
+}
+
+.topnav-item:hover,
+.topnav-item.is-active {
+  border-color: var(--accent);
+  background: #e5f3f5;
 }
 
 .topbar p {
@@ -116,11 +137,10 @@ label {
   color: var(--muted);
 }
 
-.header-settings {
+.settings-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(240px, 1fr));
   gap: 12px;
-  width: min(1080px, 68vw);
 }
 
 .input-row,
@@ -141,6 +161,18 @@ label {
   font-size: 20px;
   font-weight: 650;
   line-height: 1;
+}
+
+.top-page {
+  display: none;
+}
+
+.top-page.is-active {
+  display: block;
+}
+
+.page-content {
+  padding: 16px;
 }
 
 .layout {
@@ -809,8 +841,9 @@ video {
 
 .log-row {
   display: grid;
-  grid-template-columns: 150px minmax(0, 1fr);
+  grid-template-columns: minmax(135px, 170px) minmax(0, 1fr);
   gap: 10px;
+  align-items: start;
   color: #d7dde1;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
@@ -818,11 +851,15 @@ video {
 }
 
 .log-meta {
+  min-width: 0;
+  overflow: hidden;
   color: #91a1aa;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .log-message {
+  min-width: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -1083,9 +1120,16 @@ video {
     flex-direction: column;
   }
 
-  .header-settings {
+  .topnav {
+    align-items: stretch;
+  }
+
+  .topnav-item {
+    flex: 1 1 120px;
+  }
+
+  .settings-grid {
     grid-template-columns: 1fr;
-    width: 100%;
   }
 
   .time-fields,

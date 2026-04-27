@@ -16,6 +16,11 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "/dashboard"
+    assert conn.resp_body =~ ~s(data-page="main")
+    assert conn.resp_body =~ ~s(data-page="logs")
+    assert conn.resp_body =~ ~s(data-page="clients")
+    assert conn.resp_body =~ ~s(data-page="settings")
+    assert conn.resp_body =~ ~s(id="page-settings")
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
     assert conn.resp_body =~ "Сводная статистика потоков"
     assert conn.resp_body =~ "Поиск по имени или URL"
@@ -60,6 +65,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/logs?limit=500"
     assert js_conn.resp_body =~ "renderLogs"
     assert js_conn.resp_body =~ "renderEvents"
+    assert js_conn.resp_body =~ "eventMessageText"
     assert js_conn.resp_body =~ "loadEvents"
     assert js_conn.resp_body =~ "/ffprobe"
     assert js_conn.resp_body =~ "loadFfprobe"
@@ -119,6 +125,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "formatKbps"
     assert js_conn.resp_body =~ "srsActive"
     assert js_conn.resp_body =~ "srsViewerClients"
+    assert js_conn.resp_body =~ "activePage"
+    assert js_conn.resp_body =~ "switchPage"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -129,10 +137,14 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".api-row"
     assert css_conn.resp_body =~ ".ffmpeg-logs"
     assert css_conn.resp_body =~ ".event-logs"
+    assert css_conn.resp_body =~ "text-overflow: ellipsis"
     assert css_conn.resp_body =~ ".ffprobe-info"
     assert css_conn.resp_body =~ ".ffprobe-streams"
     assert css_conn.resp_body =~ ".session-table"
     assert css_conn.resp_body =~ ".session-columns"
+    assert css_conn.resp_body =~ ".topnav-item"
+    assert css_conn.resp_body =~ ".top-page"
+    assert css_conn.resp_body =~ ".settings-grid"
     assert css_conn.resp_body =~ ".stream-tags"
     assert css_conn.resp_body =~ ".stream-tag.is-good"
     assert css_conn.resp_body =~ ".bulk-toolbar"

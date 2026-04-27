@@ -34,6 +34,7 @@
     summaryFilter: null,
     streamPage: 1,
     streamPageSize: loadStreamPageSize(),
+    activePage: "main",
     activeTab: "monitor",
     serverConfig: null,
     sessions: null,
@@ -79,13 +80,18 @@
     statusPills: document.getElementById("status-pills"),
     apiHelp: document.getElementById("api-help"),
     apiLinks: document.getElementById("api-links"),
+    topNavItems: document.querySelectorAll("[data-page]"),
+    pages: {
+      main: document.getElementById("page-main"),
+      logs: document.getElementById("page-logs"),
+      clients: document.getElementById("page-clients"),
+      settings: document.getElementById("page-settings")
+    },
     tabs: document.querySelectorAll(".tab"),
     panels: {
       monitor: document.getElementById("tab-monitor"),
       logs: document.getElementById("tab-logs"),
-      events: document.getElementById("tab-events"),
       ffprobe: document.getElementById("tab-ffprobe"),
-      sessions: document.getElementById("tab-sessions"),
       manage: document.getElementById("tab-manage")
     },
     player: document.getElementById("player"),
@@ -294,13 +300,13 @@
     if (state.activeTab === "logs" && els.autoRefreshLogs.checked) {
       await loadLogs();
     }
-    if (state.activeTab === "events" && els.autoRefreshEvents.checked) {
+    if (state.activePage === "logs" && els.autoRefreshEvents.checked) {
       await loadEvents();
     }
     if (state.activeTab === "ffprobe") {
       await loadFfprobe();
     }
-    if (state.activeTab === "sessions") {
+    if (state.activePage === "clients") {
       await loadSessions();
     }
   }
@@ -1655,22 +1661,29 @@
       meta.textContent = [
         formatLogTime(entry.timestamp),
         entry.level || "info",
-        entry.source || "",
-        entry.camera || ""
+        entry.source || ""
       ]
         .filter(Boolean)
         .join(" ");
+      meta.title = [meta.textContent, entry.camera || ""].filter(Boolean).join(" ");
       row.appendChild(meta);
 
       const message = document.createElement("span");
       message.className = "log-message";
-      message.textContent = entry.message || "";
+      message.textContent = eventMessageText(entry);
       row.appendChild(message);
 
       els.eventLogs.appendChild(row);
     }
 
     els.eventLogs.scrollTop = els.eventLogs.scrollHeight;
+  }
+
+  function eventMessageText(entry) {
+    const message = entry.message || "";
+    const camera = entry.camera || "";
+    if (!camera || message.includes(camera)) return message;
+    return `[${camera}] ${message}`;
   }
 
   function renderEventLogEmpty(message) {
@@ -2158,6 +2171,11 @@
     els.apiHelp.addEventListener("toggle", () => {
       if (els.apiHelp.open) renderApiLinks(selectedStream());
     });
+    els.topNavItems.forEach((item) => {
+      item.addEventListener("click", () => {
+        switchPage(item.dataset.page);
+      });
+    });
     els.tabs.forEach((tab) => {
       tab.addEventListener("click", () => {
         switchTab(tab.dataset.tab);
@@ -2326,6 +2344,18 @@
     });
   }
 
+  function switchPage(name) {
+    if (!els.pages[name]) return;
+    state.activePage = name;
+    els.topNavItems.forEach((item) => item.classList.toggle("is-active", item.dataset.page === name));
+    Object.entries(els.pages).forEach(([pageName, page]) => {
+      page.classList.toggle("is-active", pageName === name);
+    });
+    if (name === "logs") guarded(loadEvents);
+    if (name === "clients") guarded(() => loadSessions({ forceRender: true }));
+    if (name === "settings") guarded(loadServerConfig);
+  }
+
   function switchTab(name) {
     state.activeTab = name;
     els.tabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.tab === name));
@@ -2333,9 +2363,7 @@
       panel.classList.toggle("is-active", panelName === name);
     });
     if (name === "logs") guarded(loadLogs);
-    if (name === "events") guarded(loadEvents);
     if (name === "ffprobe") guarded(loadFfprobe);
-    if (name === "sessions") guarded(() => loadSessions({ forceRender: true }));
   }
 
   async function guarded(fn) {
