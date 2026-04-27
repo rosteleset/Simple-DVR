@@ -26,14 +26,21 @@ defmodule SimpleMediaServer.Streams do
   def list do
     config = Store.get()
     srs_lookup = srs_lookup(config.cameras, config)
+    ffprobe_summaries = FFprobeStore.summaries(Enum.map(config.cameras, & &1.name))
 
-    Enum.map(config.cameras, &stream_status(&1, srs_lookup))
+    Enum.map(config.cameras, &stream_status(&1, srs_lookup, ffprobe_summaries))
   end
 
   def fetch(name) when is_binary(name) do
     case Store.fetch_camera(name) do
-      {:ok, camera} -> {:ok, stream_status(camera, srs_lookup([camera], Store.get()))}
-      :error -> {:error, :not_found}
+      {:ok, camera} ->
+        {:ok,
+         stream_status(camera, srs_lookup([camera], Store.get()), %{
+           name => FFprobeStore.summary(name)
+         })}
+
+      :error ->
+        {:error, :not_found}
     end
   end
 
@@ -96,10 +103,10 @@ defmodule SimpleMediaServer.Streams do
   def stop(name) when is_binary(name), do: set_enabled(name, false)
 
   def stream_status(%Camera{} = camera) do
-    stream_status(camera, :skip_srs)
+    stream_status(camera, :skip_srs, %{camera.name => FFprobeStore.summary(camera.name)})
   end
 
-  defp stream_status(%Camera{} = camera, srs_lookup) do
+  defp stream_status(%Camera{} = camera, srs_lookup, ffprobe_summaries) do
     runtime = Manager.runtime_status(camera)
     srs_stream_name = StreamName.from_rtmp_url(camera.rtmp_push_url)
 
@@ -118,7 +125,8 @@ defmodule SimpleMediaServer.Streams do
       ffmpegArgs: camera.ffmpeg_args,
       rtmpPushUrl: camera.rtmp_push_url,
       srsStreamName: srs_stream_name,
-      srs: srs_status(srs_stream_name, srs_lookup)
+      srs: srs_status(srs_stream_name, srs_lookup),
+      ffprobeSummary: Map.get(ffprobe_summaries, camera.name)
     }
   end
 

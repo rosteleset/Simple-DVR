@@ -312,7 +312,7 @@ SimpleMediaServer.Camera.Supervisor(<camera>)
 - `delete/1`: удаляет поток из конфига и останавливает camera subtree.
 - `start/1`: выставляет `enabled: true` и перезапускает camera subtree.
 - `stop/1`: выставляет `enabled: false` и перезапускает camera subtree без запуска `ffmpeg`.
-- `stream_status/1`: объединяет статический camera config с runtime status supervisor/ffmpeg.
+- `stream_status/1`: объединяет статический camera config с runtime status supervisor/ffmpeg, SRS status и кратким `ffprobeSummary`.
 
 ### `SimpleMediaServer.Camera.Manager`
 

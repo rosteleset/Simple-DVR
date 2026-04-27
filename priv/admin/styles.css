@@ -362,6 +362,61 @@ label {
   font-weight: 650;
 }
 
+.stream-title-content {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.stream-name {
+  overflow-wrap: anywhere;
+}
+
+.stream-tags {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.stream-tag {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.2;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.stream-tag.is-media {
+  border-color: rgba(0, 124, 137, 0.22);
+  background: #eef7f8;
+  color: #28636a;
+}
+
+.stream-tag.is-good {
+  border-color: rgba(15, 157, 88, 0.26);
+  background: #eef8f2;
+  color: #116d3b;
+}
+
+.stream-tag.is-warn {
+  border-color: rgba(180, 95, 6, 0.28);
+  background: #fff7ed;
+  color: var(--warn);
+}
+
+.stream-tag.is-bad {
+  border-color: rgba(179, 38, 30, 0.26);
+  background: #fff5f4;
+  color: var(--danger);
+}
+
 .stream-source {
   overflow: hidden;
   color: var(--muted);

@@ -7,7 +7,15 @@ defmodule SimpleMediaServer.Camera.FFprobeStoreTest do
     name = "probe_store_#{System.unique_integer([:positive])}"
     source = "rtsp://example.invalid/stream"
     input_args = ["-rtsp_transport", "tcp"]
-    info = %{status: "ok", streams: [%{"codec_name" => "h264"}]}
+
+    info = %{
+      status: "ok",
+      streams: [
+        %{"codec_type" => "video", "codec_name" => "h264", "bit_rate" => "3000000"},
+        %{"codec_type" => "audio", "codec_name" => "aac", "bit_rate" => "128000"}
+      ],
+      format: %{"bit_rate" => "3128000"}
+    }
 
     on_exit(fn -> FFprobeStore.clear(name) end)
 
@@ -17,6 +25,25 @@ defmodule SimpleMediaServer.Camera.FFprobeStoreTest do
 
     assert :ok = FFprobeStore.complete(name, source, input_args, info)
     assert FFprobeStore.get(name) == info
+
+    assert FFprobeStore.summary(name) == %{
+             status: "ok",
+             timestamp: nil,
+             videoCodec: "h264",
+             audioCodec: "aac",
+             bitRate: 3_128_000
+           }
+
+    assert FFprobeStore.summaries([name]) == %{
+             name => %{
+               status: "ok",
+               timestamp: nil,
+               videoCodec: "h264",
+               audioCodec: "aac",
+               bitRate: 3_128_000
+             }
+           }
+
     assert FFprobeStore.reserve(name, source, input_args, 60_000) == {:skip, :recent}
     assert FFprobeStore.reserve(name, "rtsp://example.invalid/other", input_args, 60_000) == :ok
 

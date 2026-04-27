@@ -283,13 +283,29 @@
 
       const main = document.createElement("div");
       main.className = "stream-main";
-      main.innerHTML = `
-        <span class="stream-title">
-          <span>${escapeHtml(stream.name)}</span>
-          <span class="dot ${dotClass(stream)}"></span>
-        </span>
-        <span class="stream-source">${escapeHtml(stream.source || "")}</span>
-      `;
+
+      const title = document.createElement("span");
+      title.className = "stream-title";
+
+      const titleContent = document.createElement("span");
+      titleContent.className = "stream-title-content";
+
+      const name = document.createElement("span");
+      name.className = "stream-name";
+      name.textContent = stream.name;
+      titleContent.appendChild(name);
+      titleContent.appendChild(streamTags(stream));
+      title.appendChild(titleContent);
+
+      const dot = document.createElement("span");
+      dot.className = `dot ${dotClass(stream)}`;
+      title.appendChild(dot);
+      main.appendChild(title);
+
+      const source = document.createElement("span");
+      source.className = "stream-source";
+      source.textContent = stream.source || "";
+      main.appendChild(source);
       item.appendChild(main);
 
       const actions = document.createElement("div");
@@ -366,7 +382,12 @@
         lines(stream.ffmpegInputArgs),
         lines(stream.ffmpegArgs),
         stream.rtmpPushUrl || "",
-        stream.srsStreamName || ""
+        stream.srsStreamName || "",
+        stream.srs ? stream.srs.present : "",
+        stream.ffprobeSummary ? stream.ffprobeSummary.status || "" : "",
+        stream.ffprobeSummary ? stream.ffprobeSummary.videoCodec || "" : "",
+        stream.ffprobeSummary ? stream.ffprobeSummary.audioCodec || "" : "",
+        stream.ffprobeSummary ? stream.ffprobeSummary.bitRate || "" : ""
       ])
     );
   }
@@ -439,6 +460,63 @@
     button.textContent = label;
     button.dataset.streamAction = action;
     return button;
+  }
+
+  function streamTags(stream) {
+    const tags = document.createElement("span");
+    tags.className = "stream-tags";
+    for (const spec of streamTagSpecs(stream)) {
+      tags.appendChild(streamTag(spec));
+    }
+    return tags;
+  }
+
+  function streamTagSpecs(stream) {
+    const summary = stream.ffprobeSummary || null;
+    const specs = [];
+    if (summary && summary.status === "ok") {
+      if (summary.videoCodec) specs.push({ label: `V ${summary.videoCodec}`, status: "media" });
+      if (summary.audioCodec) specs.push({ label: `A ${summary.audioCodec}`, status: "media" });
+      if (summary.bitRate) specs.push({ label: formatProbeBitrate(summary.bitRate), status: "media" });
+    } else if (summary && summary.status === "error") {
+      specs.push({ label: "ffprobe error", status: "bad", title: summary.error || "ffprobe failed" });
+    }
+    specs.push(webrtcTagSpec(stream));
+    return specs;
+  }
+
+  function streamTag({ label, status = "media", title = "" }) {
+    const tag = document.createElement("span");
+    tag.className = `stream-tag is-${status}`;
+    tag.textContent = label;
+    if (title) tag.title = title;
+    return tag;
+  }
+
+  function webrtcTagSpec(stream) {
+    const summary = stream.ffprobeSummary || null;
+    const videoCodec = normalizeCodec(summary && summary.videoCodec);
+    if (!stream.rtmpPushUrl) {
+      return { label: "WebRTC нет", status: "bad", title: "RTMP/SRS push URL не настроен" };
+    }
+    if (summary && summary.status === "ok" && videoCodec && videoCodec !== "h264" && videoCodec !== "avc1") {
+      return {
+        label: "WebRTC нет",
+        status: "bad",
+        title: `Видео codec ${summary.videoCodec} не подходит для браузерного WebRTC`
+      };
+    }
+    if (stream.srs && stream.srs.present === false) {
+      return { label: "WebRTC нет", status: "bad", title: "SRS не видит опубликованный поток" };
+    }
+    if (stream.srs && stream.srs.present === true && summary && summary.status === "ok") {
+      return { label: "WebRTC ok", status: "good" };
+    }
+    return { label: "WebRTC ?", status: "warn", title: "Нужны rtmpPushUrl, SRS publish и совместимый video codec" };
+  }
+
+  function normalizeCodec(value) {
+    return String(value || "").trim().toLowerCase();
   }
 
   async function quickStreamAction(name, action) {

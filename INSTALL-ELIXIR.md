@@ -179,6 +179,7 @@ They are static UIs served from the Elixir app. Stream edits, start/stop, bulk o
 The panel also reads monitoring and playback endpoints:
 
 - `GET /api/streams` for stream config and runtime status
+- stream responses include `ffprobeSummary` with video codec, audio codec, and bitrate from the last saved `ffprobe`; the admin panel shows these values as tags in the stream list
 - aggregate stream counters, including SRS live/viewer/bitrate stats, are calculated in the browser from `GET /api/streams`
 - stream search and pagination are handled in the browser from the same loaded stream list
 - stream responses include `srsStreamName` and, when SRS API is reachable, `srs` publish stats for `rtmpPushUrl` streams; the admin panel uses `srsStreamName` for WHEP URLs

@@ -306,12 +306,13 @@ Functions:
 
 - `list/0`: returns status maps for all configured streams.
 - `fetch/1`: returns one stream status map or `:not_found`.
+- `ffprobe/1`: returns the stream's last saved `ffprobe` information or `nil` if probing has not run yet.
 - `add/1`: validates a full camera payload, stores it, and starts its camera subtree.
 - `modify/2`: merges a partial patch with the existing camera, rejects renames, stores it, and restarts the camera subtree.
 - `delete/1`: removes a stream from config and stops its camera subtree.
 - `start/1`: sets `enabled: true` and restarts the camera subtree.
 - `stop/1`: sets `enabled: false` and restarts the camera subtree without launching `ffmpeg`.
-- `stream_status/1`: combines static camera config with runtime supervisor/ffmpeg status.
+- `stream_status/1`: combines static camera config with runtime supervisor/ffmpeg status, SRS status, and the compact `ffprobeSummary`.
 
 ### `SimpleMediaServer.Camera.Manager`
 

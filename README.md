@@ -105,6 +105,7 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 The panel can:
 
 - list streams with current `enabled`, `running`, supervisor, restart, PID, and SRS publish status from `GET /api/streams`
+- show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and estimated WebRTC readiness
 - show aggregate stream counters for total, visible, running, disabled, waiting, restarting, and SRS live/viewer/bitrate stats
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
 - add, modify, start, stop, and delete streams through the management API

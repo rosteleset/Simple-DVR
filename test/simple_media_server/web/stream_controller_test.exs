@@ -78,6 +78,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["name"] == camera.name
     assert stream["enabled"] == false
     assert stream["supervisorRunning"] == false
+    assert Map.has_key?(stream, "ffprobeSummary")
 
     show_conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
 
@@ -114,8 +115,11 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       FFprobeStore.put(camera.name, %{
         status: "ok",
         source: camera.source,
-        streams: [%{"codec_type" => "video", "codec_name" => "h264"}],
-        format: %{"format_name" => "rtsp"}
+        streams: [
+          %{"codec_type" => "video", "codec_name" => "h264", "bit_rate" => "3000000"},
+          %{"codec_type" => "audio", "codec_name" => "aac", "bit_rate" => "128000"}
+        ],
+        format: %{"format_name" => "rtsp", "bit_rate" => "3128000"}
       })
 
     conn = conn(:get, "/api/streams/#{camera.name}/ffprobe") |> Router.call([])
@@ -126,9 +130,25 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "name" => ^name,
              "ffprobe" => %{
                "status" => "ok",
-               "streams" => [%{"codec_type" => "video", "codec_name" => "h264"}]
+               "streams" => [
+                 %{"codec_type" => "video", "codec_name" => "h264"},
+                 %{"codec_type" => "audio", "codec_name" => "aac"}
+               ]
              }
            } = Jason.decode!(conn.resp_body)
+
+    show_conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
+
+    assert show_conn.status == 200
+
+    assert %{
+             "ffprobeSummary" => %{
+               "status" => "ok",
+               "videoCodec" => "h264",
+               "audioCodec" => "aac",
+               "bitRate" => 3_128_000
+             }
+           } = Jason.decode!(show_conn.resp_body)
   end
 
   test "runs bulk stream actions", %{camera: camera} do
