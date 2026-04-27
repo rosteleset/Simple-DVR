@@ -75,6 +75,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "clearEvents"
     assert js_conn.resp_body =~ "timelineTicks"
     assert js_conn.resp_body =~ "formatTimelineLabel"
+    assert js_conn.resp_body =~ "updateTimelineSelection"
+    assert js_conn.resp_body =~ "scheduleFieldValuesFromSelection"
     assert js_conn.resp_body =~ "loadEvents"
     assert js_conn.resp_body =~ "/ffprobe"
     assert js_conn.resp_body =~ "loadFfprobe"

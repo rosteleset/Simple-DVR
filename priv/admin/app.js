@@ -54,6 +54,8 @@
     sessionsSignature: ""
   };
 
+  let selectionFieldsFrame = null;
+
   const els = {
     tokenForm: document.getElementById("token-form"),
     tokenInput: document.getElementById("token-input"),
@@ -1012,25 +1014,41 @@
       bar.title = `${formatDateTime(range.from)} - ${formatDateTime(range.from + range.duration)}`;
       fragment.appendChild(bar);
     }
-    if (state.selectionStart && state.selectionEnd) {
-      const visibleStart = Math.max(state.selectionStart, viewStart);
-      const visibleEnd = Math.min(state.selectionEnd, viewEnd);
-      const selection = document.createElement("div");
-      selection.className = "selection";
-      if (visibleEnd > visibleStart) {
-        selection.style.left = `${((visibleStart - viewStart) / span) * 100}%`;
-        selection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.4)}%`;
-        fragment.appendChild(selection);
-      }
-    }
+    const selection = document.createElement("div");
+    selection.className = "selection";
+    fragment.appendChild(selection);
     for (const tick of timelineTicks(viewStart, viewEnd)) {
       fragment.appendChild(timelineTick(tick.unix, tick.left, tick.position, span));
     }
     els.timeline.appendChild(fragment);
+    updateTimelineSelection();
     els.rangeSummary.textContent =
       `${state.ranges.length} диапазон(ов), видно ${formatDateTime(viewStart)} - ${formatDateTime(viewEnd)} ` +
       `(весь архив ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)})`;
     setTimelineControlButtons(true);
+  }
+
+  function updateTimelineSelection() {
+    const selection = els.timeline.querySelector(".selection");
+    if (!selection) return;
+    if (!validSelection(state.selectionStart, state.selectionEnd) || !state.timelineStart || !state.timelineEnd) {
+      selection.hidden = true;
+      return;
+    }
+
+    const viewStart = timelineViewStart();
+    const viewEnd = timelineViewEnd();
+    const span = viewEnd - viewStart;
+    const visibleStart = Math.max(state.selectionStart, viewStart);
+    const visibleEnd = Math.min(state.selectionEnd, viewEnd);
+    if (span <= 0 || visibleEnd <= visibleStart) {
+      selection.hidden = true;
+      return;
+    }
+
+    selection.hidden = false;
+    selection.style.left = `${((visibleStart - viewStart) / span) * 100}%`;
+    selection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.4)}%`;
   }
 
   function ensureTimelineView() {
@@ -1144,13 +1162,34 @@
     return Math.round(viewStart + ratio * (viewEnd - viewStart));
   }
 
-  function syncFieldsFromSelection() {
-    if (!state.selectionStart || !state.selectionEnd) return;
+  function syncFieldValuesFromSelection() {
+    if (!validSelection(state.selectionStart, state.selectionEnd)) return false;
     state.archiveSelectionStream = state.selectedName;
     els.archiveStart.value = toDatetimeLocal(state.selectionStart);
     els.archiveEnd.value = toDatetimeLocal(state.selectionEnd);
+    return true;
+  }
+
+  function syncFieldsFromSelection() {
+    if (!syncFieldValuesFromSelection()) return;
     updateMp4Link();
     renderApiLinksIfOpen(selectedStream());
+  }
+
+  function scheduleFieldValuesFromSelection() {
+    if (selectionFieldsFrame != null) return;
+    selectionFieldsFrame = window.requestAnimationFrame(() => {
+      selectionFieldsFrame = null;
+      syncFieldValuesFromSelection();
+    });
+  }
+
+  function flushFieldValuesFromSelection() {
+    if (selectionFieldsFrame != null) {
+      window.cancelAnimationFrame(selectionFieldsFrame);
+      selectionFieldsFrame = null;
+    }
+    syncFieldsFromSelection();
   }
 
   function syncSelectionFromFields() {
@@ -2118,16 +2157,17 @@
   }
 
   function updateMp4Link() {
-    try {
-      const url = archiveMp4Url();
-      els.mp4Link.href = url;
-      els.mp4Link.textContent = url;
-      return true;
-    } catch (_error) {
+    const stream = selectedStream();
+    const range = archiveRange(stream);
+    if (!stream || !range) {
       els.mp4Link.href = "#";
       els.mp4Link.textContent = "MP4 ссылка не выбрана";
       return false;
     }
+    const url = `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
+    els.mp4Link.href = url;
+    els.mp4Link.textContent = url;
+    return true;
   }
 
   function listFromTextarea(value) {
@@ -2442,8 +2482,9 @@
       const current = timelineUnix(event);
       state.selectionStart = Math.min(dragStart, current);
       state.selectionEnd = Math.max(dragStart, current);
-      syncFieldsFromSelection();
-      renderTimeline();
+      state.archiveSelectionStream = state.selectedName;
+      updateTimelineSelection();
+      scheduleFieldValuesFromSelection();
     });
     els.timeline.addEventListener("pointerup", (event) => {
       if (dragStart == null) return;
@@ -2456,8 +2497,9 @@
         state.selectionEnd = Math.max(dragStart, current);
       }
       dragStart = null;
-      syncFieldsFromSelection();
-      renderTimeline();
+      state.archiveSelectionStream = state.selectedName;
+      updateTimelineSelection();
+      flushFieldValuesFromSelection();
     });
   }
 
