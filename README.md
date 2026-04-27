@@ -112,7 +112,7 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 
 The panel can:
 
-- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, and SRS publish status from `GET /api/streams`
+- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime, and SRS publish status from `GET /api/streams`
 - show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
 - filter the stream list by clicking aggregate summary cards
 - show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ffmpeg processes, streams without an ffmpeg process, restarting, and SRS live/viewer/bitrate stats
@@ -122,7 +122,7 @@ The panel can:
 - show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
 - show the bounded in-memory global SimpleDVR event log for stream management, ffmpeg lifecycle, SRS watchdog, retention cleanup, archive indexing, previews, and exports
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab
-- show client sessions in the `Clients` tab: SRS clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR
+- show client sessions in the `Clients` tab: SRS playback clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR; Simple-DVR RTMP publisher sessions are hidden and counted separately
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the SRS/nginx WHEP endpoint; if the SRS stream name differs from the camera name, the panel uses `srsStreamName`
@@ -130,7 +130,7 @@ The panel can:
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons
 
-The separate `/dashboard` page shows server state from `GET /api/system/status`: CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage.
+The separate `/dashboard` page shows server state from `GET /api/system/status`: CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage. It uses the same stored/query management token as `/admin`, but does not render a visible token form.
 
 The static `/admin` and `/dashboard` pages are served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 

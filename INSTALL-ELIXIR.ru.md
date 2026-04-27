@@ -217,6 +217,7 @@ http://127.0.0.1:3000/dashboard
 
 - `GET /api/streams` для config и runtime status потоков
 - stream responses включают `runtimeDesired` и `runtimeOverride`; `runtimeOverride` равен `started` или `stopped` только после временного runtime-only start/stop
+- stream responses включают `ffmpegStartedAtUnix` и `ffmpegUptimeSeconds` для текущего запущенного ffmpeg process; admin panel показывает этот uptime в списке потоков и status pills выбранного потока
 - stream responses включают `ffprobeSummary` с video codec, audio codec и bitrate из последнего сохранённого `ffprobe`; admin panel показывает эти значения и готовность SRS/WebRTC publish тегами в списке потоков
 - stream responses включают `archiveStatus`; `writing=true` означает, что ffmpeg запущен и последний проиндексированный сегмент ещё свежий
 - сводные счетчики потоков, включая SRS live/viewer/bitrate stats, считаются в браузере из `GET /api/streams`
@@ -228,7 +229,7 @@ http://127.0.0.1:3000/dashboard
 - `GET /api/logs` для ограниченного in-memory глобального лога SimpleDVR: управление потоками, lifecycle ffmpeg, SRS watchdog, retention cleanup, индексация архива, preview generation и archive export
 - `GET /api/streams/:name/ffprobe` для последней сохранённой информации `ffprobe`; probe выполняется при запуске ffmpeg, ошибка probe не блокирует запуск потока
 - `GET/PATCH /api/config` для глобальных настроек вроде `authBackendUrl`
-- `GET /api/sessions` для клиентских сессий: SRS clients читаются из SRS API, HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел Simple-DVR
+- `GET /api/sessions` для клиентских сессий: SRS playback clients читаются из SRS API, собственные RTMP publisher-сессии Simple-DVR скрываются из таблицы и отдаются как `srs.hiddenPublishers`, а HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел Simple-DVR
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
 - `GET /:camera/live.m3u8` для live HLS playback
 - `POST /:camera/whep/` для live WebRTC playback, если настроен SRS/nginx WHEP proxy
@@ -237,7 +238,7 @@ http://127.0.0.1:3000/dashboard
 
 Для текущего выбранного потока панель также показывает поддерживаемые playback/archive и management API URL и копирует их в формате `METHOD URL`.
 
-Страница `/dashboard` опрашивает `GET /api/system/status` и показывает загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback.
+Страница `/dashboard` опрашивает `GET /api/system/status` и показывает загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback. Dashboard принимает тот же query/session management token, что и `/admin`, но намеренно не показывает видимую форму ввода токена.
 
 Заметки по безопасности:
 

@@ -112,7 +112,7 @@ mix run --no-halt
 
 Панель умеет:
 
-- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID и SRS publish из `GET /api/streams`
+- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime и SRS publish из `GET /api/streams`
 - показывать в списке теги из `ffprobeSummary`: video codec, audio codec, bitrate и готовность SRS/WebRTC publish
 - фильтровать список потоков кликом по карточкам сводной статистики
 - показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ffmpeg process, потокам без процесса ffmpeg, restarting и SRS live/viewer/bitrate stats
@@ -122,7 +122,7 @@ mix run --no-halt
 - показывать ограниченный in-memory stdout/stderr log экземпляра `ffmpeg` для выбранного потока
 - показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ffmpeg, SRS watchdog, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо`
-- показывать клиентские сессии во вкладке `Клиенты`: SRS clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR
+- показывать клиентские сессии во вкладке `Клиенты`: SRS playback clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR; собственные RTMP publisher-сессии Simple-DVR скрываются и считаются отдельно
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
 - воспроизводить live WebRTC через SRS/nginx WHEP endpoint; если имя stream в SRS отличается от имени камеры, панель использует `srsStreamName`
@@ -130,7 +130,7 @@ mix run --no-halt
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования
 
-Отдельная страница `/dashboard` показывает состояние сервера из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков.
+Отдельная страница `/dashboard` показывает состояние сервера из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков. Она использует тот же сохранённый/query management token, что и `/admin`, но не показывает видимую форму ввода токена.
 
 Статические страницы `/admin` и `/dashboard` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 

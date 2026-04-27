@@ -203,6 +203,7 @@ The panel also reads monitoring and playback endpoints:
 
 - `GET /api/streams` for stream config and runtime status
 - stream responses include `runtimeDesired` and `runtimeOverride`; `runtimeOverride` is `started` or `stopped` only after a temporary runtime-only start/stop
+- stream responses include `ffmpegStartedAtUnix` and `ffmpegUptimeSeconds` for the currently running ffmpeg process; the admin panel shows this uptime in the stream list and selected-stream status pills
 - stream responses include `ffprobeSummary` with video codec, audio codec, and bitrate from the last saved `ffprobe`; the admin panel shows these values and SRS/WebRTC publish readiness as tags in the stream list
 - stream responses include `archiveStatus`, where `writing=true` means ffmpeg is running and the latest indexed segment is still fresh
 - aggregate stream counters, including SRS live/viewer/bitrate stats, are calculated in the browser from `GET /api/streams`
@@ -214,7 +215,7 @@ The panel also reads monitoring and playback endpoints:
 - `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ffmpeg lifecycle, SRS watchdog, retention cleanup, archive indexing, preview generation, and archive export events
 - `GET /api/streams/:name/ffprobe` for the last saved `ffprobe` information; the probe runs when ffmpeg starts, and probe failures do not block stream startup
 - `GET/PATCH /api/config` for global settings such as `authBackendUrl`
-- `GET /api/sessions` for client sessions: SRS clients are read from the SRS API, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
+- `GET /api/sessions` for client sessions: SRS playback clients are read from the SRS API, Simple-DVR RTMP publisher sessions are hidden from the table and reported as `srs.hiddenPublishers`, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback
 - `POST /:camera/whep/` for live WebRTC playback when the SRS/nginx WHEP proxy is configured
@@ -223,7 +224,7 @@ The panel also reads monitoring and playback endpoints:
 
 For the currently selected stream, the panel also shows the supported playback/archive and management API URLs and can copy them as `METHOD URL`.
 
-The `/dashboard` page polls `GET /api/system/status` and shows CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage. Linux hosts expose the richest data through `/proc`; non-Linux hosts return the available fallback metrics.
+The `/dashboard` page polls `GET /api/system/status` and shows CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage. Linux hosts expose the richest data through `/proc`; non-Linux hosts return the available fallback metrics. Dashboard accepts the same query/session management token as `/admin`, but intentionally does not render a visible token form.
 
 Security notes:
 
