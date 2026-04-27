@@ -186,6 +186,7 @@ http://127.0.0.1:3000/admin
 - Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
 - Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
 - Не публикуйте `/api/streams*` без токена.
+- Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>`. Панель также принимает `management_token` и `managementToken`, сохраняет токен в `sessionStorage` и убирает его из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
 
 Заметка по WebRTC:
 

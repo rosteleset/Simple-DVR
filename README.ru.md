@@ -108,6 +108,8 @@ mix run --no-halt
 
 Статическая страница `/admin` отдаётся приложением, но операции управления всё равно идут через `/api/streams*` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
+Панель может подхватить токен из `/admin?token=<token>`, `/admin?management_token=<token>` или `/admin?managementToken=<token>`. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
+
 Если панель открыта через Elixir-порт `3000`, WebRTC недоступен на том же origin, потому что WHEP отдаёт nginx/SRS endpoint. Укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
 
 ## Горячее управление потоками

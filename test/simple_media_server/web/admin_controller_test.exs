@@ -26,6 +26,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
     assert js_conn.resp_body =~ "api/streams"
     assert js_conn.resp_body =~ "simple-dvr-whep-base"
+    assert js_conn.resp_body =~ "applyQueryToken"
     assert js_conn.resp_body =~ "filteredStreams"
 
     assert css_conn.status == 200

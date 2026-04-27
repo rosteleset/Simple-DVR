@@ -71,6 +71,27 @@
     return sessionStorage.getItem("simple-dvr-whep-base") || "";
   }
 
+  function applyQueryToken() {
+    const url = new URL(window.location.href);
+    const tokenKeys = ["token", "management_token", "managementToken"];
+    let queryToken = "";
+    let changed = false;
+
+    for (const key of tokenKeys) {
+      if (!url.searchParams.has(key)) continue;
+      queryToken = queryToken || url.searchParams.get(key) || "";
+      url.searchParams.delete(key);
+      changed = true;
+    }
+
+    if (queryToken) {
+      sessionStorage.setItem("simple-dvr-token", queryToken);
+    }
+    if (changed && window.history && window.history.replaceState) {
+      window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
+    }
+  }
+
   function apiHeaders(extra = {}) {
     const headers = { accept: "application/json", ...extra };
     const currentToken = token();
@@ -588,6 +609,7 @@
   }
 
   function wireEvents() {
+    applyQueryToken();
     els.tokenInput.value = token();
     els.whepBaseInput.value = whepBase();
     els.tokenForm.addEventListener("submit", async (event) => {

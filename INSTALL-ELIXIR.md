@@ -172,6 +172,7 @@ Security notes:
 - For production remote use, prefer an SSH tunnel to the local service port.
 - If you intentionally expose remote management through nginx, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
 - Do not expose `/api/streams*` tokenless.
+- To open the panel with a prefilled token, use `/admin?token=<token>`. The panel also accepts `management_token` and `managementToken`, saves the token to `sessionStorage`, and removes it from the address bar. Query-string tokens can still be logged by proxies before cleanup.
 
 WebRTC note:
 

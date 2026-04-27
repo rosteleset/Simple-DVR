@@ -108,6 +108,8 @@ The panel can:
 
 The static `/admin` page is served by the application, but management operations still go through `/api/streams*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
+The panel can preload a token from `/admin?token=<token>`, `/admin?management_token=<token>`, or `/admin?managementToken=<token>`. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
+
 When the panel is opened through the Elixir port `3000`, WebRTC is not available on the same origin because WHEP is provided by the nginx/SRS endpoint. Set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
 
 ## Hot stream management
