@@ -1,0 +1,79 @@
+defmodule SimpleMediaServer.Retention.CleanerTest do
+  use ExUnit.Case, async: true
+
+  alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Retention.Cleaner
+
+  setup do
+    dvr_root =
+      Path.join(System.tmp_dir!(), "sms_retention_cleaner_#{System.unique_integer([:positive])}")
+
+    on_exit(fn ->
+      File.rm_rf!(dvr_root)
+    end)
+
+    {:ok, dvr_root: dvr_root}
+  end
+
+  test "removes expired segments inside a partially retained hour", %{dvr_root: dvr_root} do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", retention_days: 0.125}
+    now = ~N[2026-04-27 12:30:00]
+    now_ms = unix_ms!(now)
+
+    expired = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
+    retained = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
+
+    Cleaner.cleanup(dvr_root, [camera], now_ms)
+
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+  end
+
+  test "still removes whole day and hour directories that are fully expired", %{
+    dvr_root: dvr_root
+  } do
+    camera = %Camera{name: "cam2", source: "rtsp://example.invalid/stream", retention_days: 0.125}
+    now = ~N[2026-04-27 12:30:00]
+    now_ms = unix_ms!(now)
+
+    old_day_segment = write_segment(dvr_root, camera.name, ~N[2026-04-26 23:59:00])
+    old_hour_segment = write_segment(dvr_root, camera.name, ~N[2026-04-27 08:59:00])
+    retained = write_segment(dvr_root, camera.name, ~N[2026-04-27 10:00:00])
+
+    Cleaner.cleanup(dvr_root, [camera], now_ms)
+
+    refute File.exists?(old_day_segment)
+    refute File.exists?(old_hour_segment)
+    assert File.exists?(retained)
+  end
+
+  defp write_segment(dvr_root, camera_name, naive) do
+    day_dir = Date.to_iso8601(NaiveDateTime.to_date(naive))
+    hour_dir = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
+    segment_dir = Path.join([dvr_root, camera_name, day_dir, hour_dir])
+
+    File.mkdir_p!(segment_dir)
+
+    segment_path = Path.join(segment_dir, segment_filename(naive))
+    File.write!(segment_path, "segment")
+    segment_path
+  end
+
+  defp segment_filename(naive) do
+    date = pad(naive.year, 4) <> pad(naive.month) <> pad(naive.day)
+    time = pad(naive.hour) <> pad(naive.minute) <> pad(naive.second)
+    "#{date}_#{time}.m4s"
+  end
+
+  defp unix_ms!(naive) do
+    {:ok, unix} = Timestamps.local_naive_to_unix(naive)
+    unix * 1_000
+  end
+
+  defp pad(value, size \\ 2) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(size, "0")
+  end
+end
