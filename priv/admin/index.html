@@ -36,7 +36,12 @@
       <aside class="sidebar">
         <div class="section-head">
           <h2>Потоки</h2>
-          <button id="refresh-streams" type="button">Обновить</button>
+          <div class="sidebar-actions">
+            <button id="refresh-streams" type="button">Обновить</button>
+            <button id="new-stream" class="icon-button" type="button" aria-label="Новый поток" title="Новый поток">
+              +
+            </button>
+          </div>
         </div>
         <div class="stream-list" id="stream-list"></div>
       </aside>
@@ -141,7 +146,6 @@
 
             <div class="button-row form-actions">
               <button id="save-stream" type="submit">Сохранить</button>
-              <button id="new-stream" type="button">Новый</button>
               <button id="start-stream" type="button">Старт</button>
               <button id="stop-stream" type="button">Стоп</button>
               <button id="delete-stream" type="button" class="danger">Удалить</button>

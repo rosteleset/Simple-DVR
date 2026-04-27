@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Simple DVR"
     assert conn.resp_body =~ "/admin/app.js"
     assert conn.resp_body =~ "WHEP base URL"
+    assert conn.resp_body =~ ~s(aria-label="Новый поток")
   end
 
   test "serves admin assets" do
