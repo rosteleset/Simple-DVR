@@ -41,6 +41,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "ADMIN_REFRESH_MS = 10000"
     assert js_conn.resp_body =~ "/api/streams/bulk"
     assert js_conn.resp_body =~ "bulkAction"
+    assert js_conn.resp_body =~ "HLS_BUFFER_CONFIG"
+    assert js_conn.resp_body =~ "liveBackBufferLength"
+    assert js_conn.resp_body =~ "releasePlayerMedia"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]

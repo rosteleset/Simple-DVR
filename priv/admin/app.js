@@ -1,5 +1,13 @@
 (() => {
   const ADMIN_REFRESH_MS = 10000;
+  const HLS_BUFFER_CONFIG = {
+    lowLatencyMode: true,
+    backBufferLength: 30,
+    liveBackBufferLength: 30,
+    maxBufferLength: 30,
+    maxMaxBufferLength: 60,
+    maxBufferSize: 60 * 1000 * 1000
+  };
 
   const state = {
     streams: [],
@@ -573,7 +581,7 @@
     if (!window.Hls || !window.Hls.isSupported()) {
       throw new Error("HLS is not supported in this browser");
     }
-    state.hls = new window.Hls({ lowLatencyMode: true });
+    state.hls = new window.Hls(HLS_BUFFER_CONFIG);
     state.hls.loadSource(url);
     state.hls.attachMedia(els.player);
     state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
@@ -663,15 +671,38 @@
 
   function stopPlayback() {
     if (state.hls) {
+      state.hls.stopLoad();
+      state.hls.detachMedia();
       state.hls.destroy();
       state.hls = null;
     }
     if (state.pc) {
+      stopPeerConnectionTracks(state.pc);
       state.pc.close();
       state.pc = null;
     }
+    releasePlayerMedia();
+  }
+
+  function stopPeerConnectionTracks(pc) {
+    for (const sender of pc.getSenders ? pc.getSenders() : []) {
+      if (sender.track) sender.track.stop();
+    }
+    for (const receiver of pc.getReceivers ? pc.getReceivers() : []) {
+      if (receiver.track) receiver.track.stop();
+    }
+  }
+
+  function releasePlayerMedia() {
+    const media = els.player.srcObject;
+    if (media && typeof media.getTracks === "function") {
+      for (const track of media.getTracks()) {
+        track.stop();
+      }
+    }
     els.player.pause();
     els.player.removeAttribute("src");
+    els.player.src = "";
     els.player.srcObject = null;
     els.player.load();
   }
