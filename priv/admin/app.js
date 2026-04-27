@@ -836,7 +836,7 @@
     };
     if (includeName) payload.name = els.name.value.trim();
     const retention = els.retention.value.trim();
-    payload.retentionDays = retention === "" ? null : Number(retention);
+    payload.retentionDays = retention === "" ? null : retention;
     const rtmp = els.rtmp.value.trim();
     if (rtmp) payload.rtmpPushUrl = rtmp;
     return payload;

@@ -125,7 +125,7 @@ Endpoint для runtime-management:
 
 ## Runtime-управление потоками
 
-Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`.
+Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
 По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
 
@@ -147,7 +147,7 @@ curl -X POST http://127.0.0.1:3000/api/streams \
 
 curl -X PATCH http://127.0.0.1:3000/api/streams/cam3 \
   -H 'content-type: application/json' \
-  -d '{"retentionDays":14}'
+  -d '{"retentionDays":"6h"}'
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
@@ -165,7 +165,7 @@ CLI из исходного дерева вызывает тот же HTTP API:
 ```bash
 mix simple_media_server.streams list
 mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream
-mix simple_media_server.streams modify cam3 --data '{"retentionDays":14}'
+mix simple_media_server.streams modify cam3 --retention-days 180m
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3

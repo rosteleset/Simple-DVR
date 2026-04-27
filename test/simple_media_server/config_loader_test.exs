@@ -23,17 +23,23 @@ defmodule SimpleMediaServer.Config.LoaderTest do
           %{
             "name" => "cam1",
             "rtsp" => "rtsp://legacy-source",
-            "retentionDays" => 2,
+            "retentionDays" => "3d",
             "disableAudio" => true
           },
           %{
             "name" => "cam2",
             "source" => "https://example.invalid/video.ts",
             "enabled" => false,
+            "retentionDays" => "6h",
             "audioArgs" => ["-an"],
             "ffmpegInputArgs" => ["-re"],
             "ffmpegArgs" => ["-bsf:v", "dump_extra"],
             "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam2"
+          },
+          %{
+            "name" => "cam3",
+            "source" => "rtsp://example.invalid/minute-retention",
+            "retensionDays" => "180m"
           }
         ]
       })
@@ -52,12 +58,15 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.srs_stream_monitor_restart_grace_ms == 3_000
     assert Enum.at(config.cameras, 0).source == "rtsp://legacy-source"
     assert Enum.at(config.cameras, 0).enabled == true
+    assert Enum.at(config.cameras, 0).retention_days == 3
     assert Enum.at(config.cameras, 0).disable_audio == true
     assert Enum.at(config.cameras, 1).enabled == false
+    assert Enum.at(config.cameras, 1).retention_days == 0.25
     assert Enum.at(config.cameras, 1).audio_args == ["-an"]
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
+    assert Enum.at(config.cameras, 2).retention_days == 0.125
 
     File.rm(path)
   end

@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Config.Loader do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.RetentionDuration
 
   def load(path \\ SimpleMediaServer.config_path()) do
     with {:ok, raw} <- File.read(path),
@@ -82,18 +83,20 @@ defmodule SimpleMediaServer.Config.Loader do
         {:error, :missing_source}
 
       true ->
-        {:ok,
-         %Camera{
-           name: name,
-           source: source,
-           enabled: boolean_value(raw, "enabled", true),
-           retention_days: optional_number(raw, "retentionDays"),
-           disable_audio: Map.get(raw, "disableAudio", false) == true,
-           audio_args: string_list_value(raw, "audioArgs"),
-           ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
-           ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
-           rtmp_push_url: optional_string(raw, "rtmpPushUrl")
-         }}
+        with {:ok, retention_days} <- retention_days_value(raw) do
+          {:ok,
+           %Camera{
+             name: name,
+             source: source,
+             enabled: boolean_value(raw, "enabled", true),
+             retention_days: retention_days,
+             disable_audio: Map.get(raw, "disableAudio", false) == true,
+             audio_args: string_list_value(raw, "audioArgs"),
+             ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
+             ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
+             rtmp_push_url: optional_string(raw, "rtmpPushUrl")
+           }}
+        end
     end
   end
 
@@ -101,6 +104,12 @@ defmodule SimpleMediaServer.Config.Loader do
 
   defp source_value(raw) do
     optional_string(raw, "source") || optional_string(raw, "rtsp")
+  end
+
+  defp retention_days_value(raw) do
+    raw
+    |> Map.get("retentionDays", Map.get(raw, "retensionDays"))
+    |> RetentionDuration.parse()
   end
 
   defp required_string(raw, key) do
@@ -166,14 +175,6 @@ defmodule SimpleMediaServer.Config.Loader do
       value when is_integer(value) -> value
       value when is_float(value) -> value
       _other -> default
-    end
-  end
-
-  defp optional_number(raw, key) do
-    case Map.get(raw, key) do
-      value when is_integer(value) -> value
-      value when is_float(value) -> value
-      _other -> nil
     end
   end
 end

@@ -188,6 +188,7 @@ defmodule SimpleMediaServer.Streams do
     Enum.reduce(raw, %{}, fn {key, value}, acc ->
       normalized_key =
         cond do
+          key == "retensionDays" -> "retentionDays"
           is_binary(key) -> key
           is_atom(key) -> Map.get(@camera_keys, key, Atom.to_string(key))
           true -> key

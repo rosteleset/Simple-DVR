@@ -21,6 +21,8 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
 
   use Mix.Task
 
+  alias SimpleMediaServer.Config.RetentionDuration
+
   @shortdoc "Manage Simple DVR streams through the HTTP API"
 
   @usage """
@@ -40,7 +42,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     --file PATH          Read JSON body from a file
     --data JSON          Read JSON body from an inline object
     --disabled           Add or modify with enabled=false
-    --retention-days N   Set retentionDays
+    --retention-days V   Set retentionDays; days by default, or suffix d/h/m
   """
 
   @switches [
@@ -200,7 +202,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       |> put_if_present("name", Keyword.get(opts, :name))
       |> put_if_present("source", Keyword.get(opts, :source))
       |> put_enabled(opts)
-      |> put_number_if_present("retentionDays", Keyword.get(opts, :retention_days))
+      |> put_retention_if_present(Keyword.get(opts, :retention_days))
       |> put_boolean_choice(
         "disableAudio",
         Keyword.get(opts, :disable_audio),
@@ -236,7 +238,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     |> body_from_input()
     |> put_if_present("source", Keyword.get(opts, :source))
     |> put_enabled(opts)
-    |> put_number_if_present("retentionDays", Keyword.get(opts, :retention_days))
+    |> put_retention_if_present(Keyword.get(opts, :retention_days))
     |> put_nil_if("retentionDays", Keyword.get(opts, :clear_retention_days))
     |> put_boolean_choice(
       "disableAudio",
@@ -306,16 +308,21 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     end
   end
 
-  defp put_number_if_present(body, _key, nil), do: body
+  defp put_retention_if_present(body, nil), do: body
 
-  defp put_number_if_present(body, key, value) do
-    number =
-      case Float.parse(value) do
-        {parsed, ""} when parsed >= 0 -> normalize_number(parsed)
-        _other -> Mix.raise("#{key} must be a non-negative number")
+  defp put_retention_if_present(body, value) do
+    retention_days =
+      case RetentionDuration.parse(value) do
+        {:ok, parsed} when is_number(parsed) and parsed >= 0 ->
+          parsed
+
+        _other ->
+          Mix.raise(
+            "retentionDays must be a non-negative duration, for example 1, 3d, 6h, or 180m"
+          )
       end
 
-    Map.put(body, key, number)
+    Map.put(body, "retentionDays", retention_days)
   end
 
   defp put_boolean_choice(_body, key, true, true), do: Mix.raise("Conflicting #{key} flags")
@@ -339,9 +346,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
   defp option_name("audioArgs"), do: "audio-arg"
   defp option_name("ffmpegInputArgs"), do: "ffmpeg-input-arg"
   defp option_name("ffmpegArgs"), do: "ffmpeg-arg"
-
-  defp normalize_number(value) when trunc(value) == value, do: trunc(value)
-  defp normalize_number(value), do: value
 
   defp request(method, base_url, path, body, token, json_output?) do
     url = String.to_charlist(String.trim_trailing(base_url, "/") <> path)

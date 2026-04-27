@@ -87,6 +87,7 @@ Key parameters:
 - `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
 - `source`: input URL or path for the camera stream
 - `enabled`: starts recording for this stream when `true`; stopped streams stay in config with `enabled: false`
+- `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`
 - `audioArgs`: per-camera audio args passed to ffmpeg (e.g. `["-an"]` or `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: extra input args inserted before `-i` for this source
 - `ffmpegArgs`: extra output args inserted before final playlist path for this camera; for SRS/WebRTC RTMP push, keep the exact args from the install example
@@ -143,7 +144,7 @@ curl -X POST http://127.0.0.1:3000/api/streams \
 
 curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
   -H 'content-type: application/json' \
-  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"]}'
+  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"],"retentionDays":"6h"}'
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
@@ -159,7 +160,7 @@ CLI examples:
 ```bash
 mix simple_media_server.streams list
 mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
-mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an
+mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an --retention-days 180m
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3

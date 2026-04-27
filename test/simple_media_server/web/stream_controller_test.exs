@@ -173,7 +173,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "name" => name,
           "source" => Path.join(System.tmp_dir!(), "missing-new-input.mp4"),
           "enabled" => false,
-          "retentionDays" => 2
+          "retentionDays" => "6h"
         })
       )
       |> put_json_content_type()
@@ -185,7 +185,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              Jason.decode!(create_conn.resp_body)
 
     assert {:ok, added} = Store.fetch_camera(name)
-    assert added.retention_days == 2
+    assert added.retention_days == 0.25
 
     update_conn =
       conn(
@@ -194,7 +194,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
         Jason.encode!(%{
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
           "audioArgs" => ["-an"],
-          "retentionDays" => 5
+          "retensionDays" => "180m"
         })
       )
       |> put_json_content_type()
@@ -210,7 +210,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert {:ok, updated} = Store.fetch_camera(name)
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
     assert updated.audio_args == ["-an"]
-    assert updated.retention_days == 5
+    assert updated.retention_days == 0.125
 
     start_conn = conn(:post, "/api/streams/#{name}/start") |> Router.call([])
 
@@ -242,6 +242,25 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert conn.status == 400
     assert %{"error" => "json_object_required"} = Jason.decode!(conn.resp_body)
+  end
+
+  test "rejects invalid retention duration" do
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => "bad_retention",
+          "source" => "rtsp://example.invalid/stream",
+          "retentionDays" => "ten days"
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+    assert %{"error" => "invalid_stream", "reason" => reason} = Jason.decode!(conn.resp_body)
+    assert reason =~ "invalid_retention_days"
   end
 
   test "rejects management requests forwarded from non-local clients" do

@@ -87,6 +87,7 @@ mix run --no-halt
 - `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: если `true`, запись потока запускается; остановленные потоки остаются в конфиге с `enabled: false`
+- `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
 - `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста; для RTMP-пуша в SRS/WebRTC используйте именно набор из install-примера
@@ -143,7 +144,7 @@ curl -X POST http://127.0.0.1:3000/api/streams \
 
 curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
   -H 'content-type: application/json' \
-  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"]}'
+  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"],"retentionDays":"6h"}'
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
@@ -159,7 +160,7 @@ curl -X POST http://127.0.0.1:3000/api/streams/bulk \
 ```bash
 mix simple_media_server.streams list
 mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
-mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an
+mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an --retention-days 180m
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams delete cam3

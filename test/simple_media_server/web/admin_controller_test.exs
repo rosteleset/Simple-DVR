@@ -18,6 +18,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
     assert conn.resp_body =~ "Сводная статистика потоков"
     assert conn.resp_body =~ "Поиск по имени или URL"
+    assert conn.resp_body =~ "3d / 6h / 180m"
     assert conn.resp_body =~ "bulk-toolbar"
     assert conn.resp_body =~ "Все видимые"
     assert conn.resp_body =~ "stream-pagination-info"
@@ -52,6 +53,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "pageStreams"
     assert js_conn.resp_body =~ "renderStreamPagination"
     assert js_conn.resp_body =~ "STREAM_PAGE_SIZE_OPTIONS"
+    assert js_conn.resp_body =~ "payload.retentionDays = retention"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
