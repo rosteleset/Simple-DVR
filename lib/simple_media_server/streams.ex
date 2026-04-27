@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.Streams do
   @moduledoc false
 
   alias SimpleMediaServer.Camera.Manager
+  alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
@@ -27,6 +28,13 @@ defmodule SimpleMediaServer.Streams do
   def fetch(name) when is_binary(name) do
     case Store.fetch_camera(name) do
       {:ok, camera} -> {:ok, stream_status(camera)}
+      :error -> {:error, :not_found}
+    end
+  end
+
+  def logs(name, limit \\ 300) when is_binary(name) do
+    case Store.fetch_camera(name) do
+      {:ok, _camera} -> {:ok, %{name: name, logs: FFmpegLogStore.list(name, limit)}}
       :error -> {:error, :not_found}
     end
   end

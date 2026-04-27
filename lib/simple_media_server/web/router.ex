@@ -54,6 +54,10 @@ defmodule SimpleMediaServer.Web.Router do
     StreamController.index(conn)
   end
 
+  get "/api/streams/:name/logs" do
+    StreamController.logs(conn, name)
+  end
+
   get "/api/streams/:name" do
     StreamController.show(conn, name)
   end

@@ -73,6 +73,7 @@
 
         <div class="tabs" role="tablist">
           <button class="tab is-active" type="button" data-tab="monitor">Мониторинг</button>
+          <button class="tab" type="button" data-tab="logs">Логи</button>
           <button class="tab" type="button" data-tab="manage">Управление</button>
         </div>
 
@@ -117,6 +118,19 @@
               <a class="mp4-link" id="mp4-link" href="#" target="_blank" rel="noopener">MP4 ссылка не выбрана</a>
             </section>
           </div>
+        </section>
+
+        <section class="tab-panel" id="tab-logs">
+          <section class="panel">
+            <div class="section-head">
+              <h3>FFmpeg logs</h3>
+              <div class="button-row">
+                <label class="inline-check"><input id="auto-refresh-logs" type="checkbox" checked /> Авто</label>
+                <button id="refresh-logs" type="button">Обновить</button>
+              </div>
+            </div>
+            <div class="ffmpeg-logs" id="ffmpeg-logs"></div>
+          </section>
         </section>
 
         <section class="tab-panel" id="tab-manage">

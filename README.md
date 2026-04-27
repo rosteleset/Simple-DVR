@@ -62,6 +62,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
+- `GET /api/streams/:name/logs`
 - `POST /api/streams`
 - `PUT /api/streams/:name` or `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
@@ -102,6 +103,7 @@ The panel can:
 
 - list streams with current `enabled`, `running`, supervisor, restart, and PID status from `GET /api/streams`
 - add, modify, start, stop, and delete streams through the management API
+- show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the `/:camera/whep/` endpoint when the SRS/nginx WHEP setup is enabled

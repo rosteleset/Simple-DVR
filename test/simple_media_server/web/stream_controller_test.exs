@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
   import Plug.Test
 
   alias SimpleMediaServer.Camera.Manager
+  alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
@@ -80,6 +81,20 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert show_conn.status == 200
     assert %{"name" => name, "running" => false} = Jason.decode!(show_conn.resp_body)
     assert name == camera.name
+  end
+
+  test "returns stream ffmpeg logs", %{camera: camera} do
+    FFmpegLogStore.append(camera.name, :error, "sample ffmpeg error", %{source: "ffmpeg"})
+
+    conn = conn(:get, "/api/streams/#{camera.name}/logs?limit=20") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{"name" => name, "logs" => [%{"level" => "error", "message" => message}]} =
+             Jason.decode!(conn.resp_body)
+
+    assert name == camera.name
+    assert message == "sample ffmpeg error"
   end
 
   test "adds, modifies, starts, stops, and deletes a stream", %{config_path: config_path} do

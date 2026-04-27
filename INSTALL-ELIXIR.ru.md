@@ -112,6 +112,7 @@ Endpoint для runtime-management:
 - `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
+- `GET /api/streams/:name/logs`
 - `POST /api/streams`
 - `PUT /api/streams/:name`
 - `PATCH /api/streams/:name`
@@ -179,6 +180,7 @@ http://127.0.0.1:3000/dashboard
 Панель также использует endpoints мониторинга и воспроизведения:
 
 - `GET /api/streams` для config и runtime status потоков
+- `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
 - `GET /:camera/live.m3u8` для live HLS playback
 - `POST /:camera/whep/` для live WebRTC playback, если настроен SRS/nginx WHEP proxy

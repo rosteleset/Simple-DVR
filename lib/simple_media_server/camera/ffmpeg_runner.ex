@@ -6,12 +6,14 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   require Logger
 
   alias SimpleMediaServer.Camera.FFmpegArgs
+  alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.Names
 
   @signal_poll_ms 100
+  @max_partial_log_bytes 4_000
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera, name: Names.ffmpeg_runner(camera.name))
@@ -47,7 +49,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
        port: nil,
        os_pid: nil,
        restart_timer: nil,
-       last_args: []
+       last_args: [],
+       log_partial: ""
      }}
   end
 
@@ -76,8 +79,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   @impl true
-  def handle_info({port, {:data, _data}}, %{port: port} = state) do
-    {:noreply, state}
+  def handle_info({port, {:data, data}}, %{port: port} = state) do
+    {:noreply, capture_ffmpeg_output(data, state)}
   end
 
   @impl true
@@ -106,6 +109,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     case System.find_executable("ffmpeg") do
       nil ->
         Logger.error("ffmpeg executable not found for #{state.camera.name}")
+        log_event(state.camera.name, :error, "ffmpeg executable not found")
         {:noreply, schedule_restart(%{state | config: config})}
 
       ffmpeg ->
@@ -116,6 +120,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
              {:ok, args} <- FFmpegArgs.build(config, state.camera, init_filename) do
           Logger.info("Starting ffmpeg for #{state.camera.name}")
           Logger.info("Args: #{Enum.join(args, " ")}")
+          log_event(state.camera.name, :info, "Starting ffmpeg")
+          log_event(state.camera.name, :info, "Args: #{Enum.join(args, " ")}")
 
           port =
             Port.open(
@@ -136,12 +142,19 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
                port: port,
                os_pid: os_pid,
                restart_timer: nil,
-               last_args: args
+               last_args: args,
+               log_partial: ""
            }}
         else
           {:error, reason} ->
             Logger.error(
               "failed to prepare ffmpeg init epoch for #{state.camera.name}: #{inspect(reason)}"
+            )
+
+            log_event(
+              state.camera.name,
+              :error,
+              "failed to prepare ffmpeg init epoch: #{inspect(reason)}"
             )
 
             {:noreply, schedule_restart(%{state | config: config})}
@@ -155,6 +168,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
     if state.recording_enabled do
       Logger.warning("#{state.camera.name} ffmpeg restart requested: #{reason}")
+      log_event(state.camera.name, :warning, "ffmpeg restart requested: #{reason}")
 
       if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
@@ -170,6 +184,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
        }}
     else
       Logger.info("#{state.camera.name} ffmpeg restart ignored: recording disabled")
+      log_event(state.camera.name, :info, "ffmpeg restart ignored: recording disabled")
       {:noreply, state}
     end
   end
@@ -189,11 +204,13 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   defp restart_after_exit(state, reason) do
     Logger.warning("#{state.camera.name} ffmpeg exited (#{reason}), restarting...")
+    log_event(state.camera.name, :warning, "ffmpeg exited (#{reason}), restarting")
 
     state =
       state
       |> Map.put(:port, nil)
       |> Map.put(:os_pid, nil)
+      |> Map.put(:log_partial, "")
 
     if state.recording_enabled do
       schedule_restart(state)
@@ -206,6 +223,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   defp stop_ffmpeg(%{camera: camera, config: config, os_pid: os_pid, port: port}) do
     Logger.info("Stopping ffmpeg for #{camera.name}")
+    log_event(camera.name, :info, "Stopping ffmpeg")
 
     if is_integer(os_pid) do
       _ = System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true)
@@ -261,5 +279,69 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       :error ->
         %{state | config: config, recording_enabled: false}
     end
+  end
+
+  defp capture_ffmpeg_output(data, state) do
+    text = state.log_partial <> safe_text(data)
+    {lines, partial} = split_log_lines(text)
+
+    entries =
+      lines
+      |> Enum.map(&sanitize_log_line/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map(fn line -> %{level: classify_log_line(line), message: line} end)
+
+    FFmpegLogStore.append_many(state.camera.name, entries, %{
+      source: "ffmpeg",
+      osPid: state.os_pid
+    })
+
+    %{state | log_partial: truncate_partial(partial)}
+  end
+
+  defp safe_text(data) when is_binary(data) do
+    if String.valid?(data) do
+      data
+    else
+      data |> :binary.bin_to_list() |> List.to_string()
+    end
+  end
+
+  defp split_log_lines(text) do
+    parts = String.split(text, ~r/\r\n|\n|\r/, trim: false)
+
+    if String.ends_with?(text, "\n") or String.ends_with?(text, "\r") do
+      {parts, ""}
+    else
+      {Enum.drop(parts, -1), List.last(parts) || ""}
+    end
+  end
+
+  defp sanitize_log_line(line) do
+    line
+    |> String.replace(~r/\e\[[0-9;]*[A-Za-z]/, "")
+    |> String.trim()
+  end
+
+  defp classify_log_line(line) do
+    downcased = String.downcase(line)
+
+    cond do
+      String.contains?(downcased, ["error", "failed", "invalid", "not found"]) -> :error
+      String.contains?(downcased, ["warning", "deprecated"]) -> :warning
+      true -> :info
+    end
+  end
+
+  defp truncate_partial(partial) when byte_size(partial) <= @max_partial_log_bytes, do: partial
+
+  defp truncate_partial(partial) do
+    binary_part(partial, byte_size(partial) - @max_partial_log_bytes, @max_partial_log_bytes)
+  rescue
+    ArgumentError -> String.slice(partial, -@max_partial_log_bytes, @max_partial_log_bytes)
+  end
+
+  defp log_event(camera_name, level, message) do
+    FFmpegLogStore.append(camera_name, level, message, %{source: "runner"})
   end
 end

@@ -17,6 +17,15 @@ defmodule SimpleMediaServer.Web.StreamController do
     end
   end
 
+  def logs(conn, name) do
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    case Streams.logs(name, conn.params["limit"]) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def create(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, stream} <- Streams.add(body) do

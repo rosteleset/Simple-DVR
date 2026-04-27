@@ -98,6 +98,7 @@ Runtime management endpoints:
 - `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
+- `GET /api/streams/:name/logs`
 - `POST /api/streams`
 - `PUT /api/streams/:name`
 - `PATCH /api/streams/:name`
@@ -165,6 +166,7 @@ They are static UIs served from the Elixir app. Stream edits, start/stop, deleti
 The panel also reads monitoring and playback endpoints:
 
 - `GET /api/streams` for stream config and runtime status
+- `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback
 - `POST /:camera/whep/` for live WebRTC playback when the SRS/nginx WHEP proxy is configured

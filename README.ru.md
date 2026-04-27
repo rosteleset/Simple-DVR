@@ -62,6 +62,7 @@ mix run --no-halt
 - `GET /api/system/status`
 - `GET /api/streams`
 - `GET /api/streams/:name`
+- `GET /api/streams/:name/logs`
 - `POST /api/streams`
 - `PUT /api/streams/:name` или `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
@@ -102,6 +103,7 @@ mix run --no-halt
 
 - показывать список потоков со статусами `enabled`, `running`, supervisor, restart и PID из `GET /api/streams`
 - добавлять, изменять, запускать, останавливать и удалять потоки через management API
+- показывать ограниченный in-memory stdout/stderr log экземпляра `ffmpeg` для выбранного потока
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
 - воспроизводить live WebRTC через endpoint `/:camera/whep/`, если включена схема SRS/nginx WHEP

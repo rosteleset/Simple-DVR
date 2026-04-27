@@ -472,7 +472,19 @@ video {
   gap: 8px;
 }
 
+.inline-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .checks input {
+  width: auto;
+}
+
+.inline-check input {
   width: auto;
 }
 
@@ -491,6 +503,47 @@ video {
   margin-top: 10px;
   color: var(--accent);
   word-break: break-all;
+}
+
+.ffmpeg-logs {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-height: 320px;
+  max-height: 58vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #111;
+  padding: 10px;
+}
+
+.log-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 10px;
+  color: #d7dde1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.log-meta {
+  color: #91a1aa;
+  white-space: nowrap;
+}
+
+.log-message {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.log-row.is-warning .log-message {
+  color: #ffd08a;
+}
+
+.log-row.is-error .log-message {
+  color: #ff9a92;
 }
 
 .toast {
@@ -549,5 +602,9 @@ video {
   .api-row {
     grid-template-columns: 1fr;
     align-items: stretch;
+  }
+
+  .log-row {
+    grid-template-columns: 1fr;
   }
 }

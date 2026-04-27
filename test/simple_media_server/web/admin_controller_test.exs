@@ -18,6 +18,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
     assert conn.resp_body =~ "Поиск по имени или URL"
     assert conn.resp_body =~ "API методы выбранного потока"
+    assert conn.resp_body =~ "FFmpeg logs"
   end
 
   test "serves admin assets" do
@@ -33,11 +34,14 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "filteredStreams"
     assert js_conn.resp_body =~ "apiGroups"
     assert js_conn.resp_body =~ "copyToClipboard"
+    assert js_conn.resp_body =~ "/logs?limit=300"
+    assert js_conn.resp_body =~ "renderLogs"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
     assert css_conn.resp_body =~ ".api-row"
+    assert css_conn.resp_body =~ ".ffmpeg-logs"
   end
 
   test "serves server dashboard shell" do

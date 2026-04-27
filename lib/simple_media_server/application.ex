@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Application do
   def start(_type, _args) do
     base_children = [
       {SimpleMediaServer.Config.Store, []},
+      {SimpleMediaServer.Camera.FFmpegLogStore, []},
       {Registry, keys: :unique, name: SimpleMediaServer.Registry},
       {DynamicSupervisor,
        strategy: :one_for_one, name: SimpleMediaServer.CameraDynamicSupervisor},

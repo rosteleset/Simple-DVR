@@ -14,7 +14,8 @@
     creatingNew: false,
     formDirty: false,
     lastFormKey: null,
-    streamFilter: ""
+    streamFilter: "",
+    activeTab: "monitor"
   };
 
   const els = {
@@ -33,6 +34,7 @@
     tabs: document.querySelectorAll(".tab"),
     panels: {
       monitor: document.getElementById("tab-monitor"),
+      logs: document.getElementById("tab-logs"),
       manage: document.getElementById("tab-manage")
     },
     player: document.getElementById("player"),
@@ -48,6 +50,9 @@
     stopPlayer: document.getElementById("stop-player"),
     buildMp4Link: document.getElementById("build-mp4-link"),
     mp4Link: document.getElementById("mp4-link"),
+    refreshLogs: document.getElementById("refresh-logs"),
+    autoRefreshLogs: document.getElementById("auto-refresh-logs"),
+    ffmpegLogs: document.getElementById("ffmpeg-logs"),
     form: document.getElementById("stream-form"),
     name: document.getElementById("stream-name"),
     source: document.getElementById("stream-source"),
@@ -150,6 +155,9 @@
     renderStreams();
     renderSelected();
     await loadRanges();
+    if (state.activeTab === "logs" && els.autoRefreshLogs.checked) {
+      await loadLogs();
+    }
   }
 
   function renderStreams() {
@@ -181,6 +189,7 @@
         renderStreams();
         renderSelected();
         await loadRanges();
+        if (state.activeTab === "logs") await loadLogs();
       });
       els.streamList.appendChild(button);
     }
@@ -211,6 +220,7 @@
       fillForm(null);
       setButtons(null);
       renderApiLinks(null);
+      renderLogs(null);
       return;
     }
     addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
@@ -677,6 +687,7 @@
           apiItem("Список потоков", "GET", "/api/streams"),
           apiItem("Добавить поток", "POST", "/api/streams"),
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
+          apiItem("Логи FFmpeg", "GET", `/api/streams/${name}/logs`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
           apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
           apiItem("Запустить поток", "POST", `/api/streams/${name}/start`),
@@ -760,6 +771,61 @@
     empty.className = "stream-empty";
     empty.textContent = message;
     els.apiLinks.appendChild(empty);
+  }
+
+  async function loadLogs() {
+    const stream = selectedStream();
+    if (!stream) {
+      renderLogs(null);
+      return;
+    }
+
+    const data = await api(`/api/streams/${encodeURIComponent(stream.name)}/logs?limit=300`);
+    renderLogs(data.logs || []);
+  }
+
+  function renderLogs(logs) {
+    els.ffmpegLogs.innerHTML = "";
+    if (!logs) {
+      renderLogEmpty("Выберите поток, чтобы увидеть логи FFmpeg");
+      return;
+    }
+    if (logs.length === 0) {
+      renderLogEmpty("Логов пока нет");
+      return;
+    }
+
+    for (const entry of logs) {
+      const row = document.createElement("div");
+      row.className = `log-row is-${entry.level || "info"}`;
+
+      const meta = document.createElement("span");
+      meta.className = "log-meta";
+      meta.textContent = `${formatLogTime(entry.timestamp)} ${entry.level || "info"} ${entry.source || ""}`.trim();
+      row.appendChild(meta);
+
+      const message = document.createElement("span");
+      message.className = "log-message";
+      message.textContent = entry.message || "";
+      row.appendChild(message);
+
+      els.ffmpegLogs.appendChild(row);
+    }
+
+    els.ffmpegLogs.scrollTop = els.ffmpegLogs.scrollHeight;
+  }
+
+  function renderLogEmpty(message) {
+    const empty = document.createElement("div");
+    empty.className = "stream-empty";
+    empty.textContent = message;
+    els.ffmpegLogs.appendChild(empty);
+  }
+
+  function formatLogTime(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "--:--:--";
+    return date.toLocaleTimeString();
   }
 
   function updateMp4Link() {
@@ -857,12 +923,10 @@
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
     els.tabs.forEach((tab) => {
       tab.addEventListener("click", () => {
-        els.tabs.forEach((item) => item.classList.toggle("is-active", item === tab));
-        Object.entries(els.panels).forEach(([name, panel]) => {
-          panel.classList.toggle("is-active", name === tab.dataset.tab);
-        });
+        switchTab(tab.dataset.tab);
       });
     });
+    els.refreshLogs.addEventListener("click", () => guarded(loadLogs));
     els.playLiveHls.addEventListener("click", () => guarded(() => playHls(liveHlsUrl(), `Live HLS: ${liveHlsUrl()}`)));
     els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
     els.playArchiveHls.addEventListener("click", () => {
@@ -956,10 +1020,12 @@
   }
 
   function switchTab(name) {
+    state.activeTab = name;
     els.tabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.tab === name));
     Object.entries(els.panels).forEach(([panelName, panel]) => {
       panel.classList.toggle("is-active", panelName === name);
     });
+    if (name === "logs") guarded(loadLogs);
   }
 
   async function guarded(fn) {
