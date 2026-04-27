@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.Router
 
   setup do
@@ -24,6 +25,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
     }
 
     :sys.replace_state(Store, fn _old_state -> config end)
+    HLSSessionStore.clear()
 
     segment_dir = Path.join([dvr_root, camera.name, "2024-02-28", "10"])
     File.mkdir_p!(segment_dir)
@@ -43,6 +45,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
     wait_for_entries(camera.name, 2)
 
     on_exit(fn ->
+      HLSSessionStore.clear()
       if Process.alive?(pid), do: GenServer.stop(pid)
       File.rm_rf!(dvr_root)
     end)
@@ -62,6 +65,35 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "#EXTM3U"
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+  end
+
+  test "returns observed HLS client sessions", %{camera_name: camera_name} do
+    conn(:get, "/#{camera_name}/live.m3u8")
+    |> put_req_header("user-agent", "hls-test-client")
+    |> Router.call([])
+
+    conn = conn(:get, "/api/sessions") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "hls" => %{
+               "activeTtlSeconds" => active_ttl_seconds,
+               "sessions" => [
+                 %{
+                   "protocol" => "hls",
+                   "ip" => "127.0.0.1",
+                   "stream" => ^camera_name,
+                   "userAgent" => "hls-test-client",
+                   "types" => ["live-playlist"],
+                   "requests" => 1
+                 }
+               ]
+             },
+             "srs" => %{"sessions" => [], "error" => nil}
+           } = Jason.decode!(conn.resp_body)
+
+    assert active_ttl_seconds > 0
   end
 
   test "serves live playlist with init map discontinuity", %{

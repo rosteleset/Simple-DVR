@@ -3,7 +3,16 @@ defmodule SimpleMediaServer.SRS.Client do
 
   alias SimpleMediaServer.SRS.StreamName
 
+  @client_extra_keys MapSet.new([
+                       "args",
+                       "flashver",
+                       "param",
+                       "schema",
+                       "server",
+                       "service"
+                     ])
   @default_stream_count 1_000
+  @default_client_count 1_000
 
   def list_streams(api_url, timeout_ms)
       when is_binary(api_url) and is_integer(timeout_ms) do
@@ -12,6 +21,16 @@ defmodule SimpleMediaServer.SRS.Client do
          {:ok, decoded} <- Jason.decode(body),
          :ok <- check_srs_response(decoded) do
       streams_in_response(decoded)
+    end
+  end
+
+  def list_clients(api_url, timeout_ms)
+      when is_binary(api_url) and is_integer(timeout_ms) do
+    with :ok <- ensure_http_client_started(),
+         {:ok, body} <- get(clients_url(api_url), timeout_ms),
+         {:ok, decoded} <- Jason.decode(body),
+         :ok <- check_srs_response(decoded) do
+      clients_in_response(decoded)
     end
   end
 
@@ -37,6 +56,15 @@ defmodule SimpleMediaServer.SRS.Client do
   end
 
   def streams_in_response(_decoded), do: {:ok, []}
+
+  def clients_in_response(%{"clients" => clients}) when is_list(clients) do
+    {:ok,
+     clients
+     |> Enum.flat_map(&normalize_client/1)
+     |> Enum.sort_by(&{&1.stream || "", &1.ip || "", &1.id || ""})}
+  end
+
+  def clients_in_response(_decoded), do: {:ok, []}
 
   def stream_name_from_rtmp_url(url), do: StreamName.from_rtmp_url(url)
 
@@ -74,6 +102,35 @@ defmodule SimpleMediaServer.SRS.Client do
 
   defp normalize_stream(_stream), do: []
 
+  defp normalize_client(%{} = client) do
+    kbps = map_value(client["kbps"])
+
+    [
+      %{
+        protocol: "srs",
+        id: text_or_nil(client["id"]),
+        ip: string_or_nil(client["ip"]),
+        stream: client_stream_name(client),
+        app: client_app(client),
+        vhost: string_or_nil(client["vhost"]),
+        type: string_or_nil(client["type"]),
+        url: string_or_nil(client["url"]),
+        pageUrl: string_or_nil(client["pageUrl"]),
+        tcUrl: string_or_nil(client["tcUrl"]),
+        swfUrl: string_or_nil(client["swfUrl"]),
+        publish: client_publish?(client),
+        aliveMs: integer_value(client["alive"]),
+        recvBytes: integer_value(client["recv_bytes"]),
+        sendBytes: integer_value(client["send_bytes"]),
+        recvKbps: integer_value(kbps["recv_30s"] || client["recv_kbps"]),
+        sendKbps: integer_value(kbps["send_30s"] || client["send_kbps"]),
+        extra: client_extra(client)
+      }
+    ]
+  end
+
+  defp normalize_client(_client), do: []
+
   defp normalize_video(%{} = video) do
     %{
       codec: string_or_nil(video["codec"]),
@@ -96,11 +153,105 @@ defmodule SimpleMediaServer.SRS.Client do
 
   defp normalize_audio(_audio), do: nil
 
+  defp client_stream_name(client) do
+    string_or_nil(client["stream"]) ||
+      query_param(client["url"], "stream") ||
+      query_param(client["pageUrl"], "stream") ||
+      StreamName.from_rtmp_url(client["url"]) ||
+      stream_from_tc_url(client["tcUrl"])
+  end
+
+  defp stream_from_tc_url(url) when is_binary(url) do
+    url
+    |> URI.parse()
+    |> Map.get(:path)
+    |> case do
+      path when is_binary(path) ->
+        path
+        |> String.split("/", trim: true)
+        |> List.last()
+
+      _other ->
+        nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp stream_from_tc_url(_url), do: nil
+
+  defp client_app(client) do
+    string_or_nil(client["app"]) ||
+      query_param(client["url"], "app") ||
+      query_param(client["pageUrl"], "app") ||
+      app_from_url(client["url"]) ||
+      app_from_url(client["tcUrl"])
+  end
+
+  defp app_from_url(url) when is_binary(url) do
+    url
+    |> URI.parse()
+    |> Map.get(:path)
+    |> case do
+      path when is_binary(path) ->
+        path
+        |> String.split("/", trim: true)
+        |> List.first()
+
+      _other ->
+        nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp app_from_url(_url), do: nil
+
+  defp query_param(url, key) when is_binary(url) do
+    url
+    |> URI.parse()
+    |> Map.get(:query)
+    |> case do
+      query when is_binary(query) ->
+        query
+        |> URI.decode_query()
+        |> Map.get(key)
+        |> string_or_nil()
+
+      _other ->
+        nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp query_param(_url, _key), do: nil
+
+  defp client_publish?(client) do
+    boolean_value(client["publish"]) ||
+      client["type"]
+      |> to_string()
+      |> String.downcase()
+      |> String.contains?("publish")
+  end
+
+  defp client_extra(client) do
+    client
+    |> Enum.filter(fn {key, value} ->
+      MapSet.member?(@client_extra_keys, key) and primitive?(value)
+    end)
+    |> Map.new()
+  end
+
   defp map_value(%{} = value), do: value
   defp map_value(_value), do: %{}
 
   defp string_or_nil(value) when is_binary(value), do: value
   defp string_or_nil(_value), do: nil
+
+  defp text_or_nil(value) when is_binary(value), do: value
+  defp text_or_nil(value) when is_integer(value), do: Integer.to_string(value)
+  defp text_or_nil(_value), do: nil
 
   defp integer_value(value) when is_integer(value), do: value
 
@@ -118,6 +269,12 @@ defmodule SimpleMediaServer.SRS.Client do
   defp boolean_value(value) when is_boolean(value), do: value
   defp boolean_value(_value), do: false
 
+  defp primitive?(value)
+       when is_binary(value) or is_integer(value) or is_float(value) or is_boolean(value),
+       do: true
+
+  defp primitive?(_value), do: false
+
   defp check_srs_response(%{"code" => 0}), do: :ok
   defp check_srs_response(%{"code" => code}), do: {:error, {:srs_code, code}}
   defp check_srs_response(_decoded), do: :ok
@@ -125,6 +282,11 @@ defmodule SimpleMediaServer.SRS.Client do
   defp streams_url(api_url) do
     api_url = String.trim_trailing(api_url, "/")
     "#{api_url}/api/v1/streams/?start=0&count=#{@default_stream_count}"
+  end
+
+  defp clients_url(api_url) do
+    api_url = String.trim_trailing(api_url, "/")
+    "#{api_url}/api/v1/clients/?start=0&count=#{@default_client_count}"
   end
 
   defp ensure_http_client_started do

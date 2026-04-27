@@ -10,6 +10,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
+  alias SimpleMediaServer.Web.HLSSessionStore
 
   def playlist_from_query(conn, camera_name, params) do
     case {Map.get(params, "start"), Map.get(params, "end")} do
@@ -85,6 +86,8 @@ defmodule SimpleMediaServer.Web.ArchiveController do
                 :vod,
                 config.segment_duration
               )
+
+            HLSSessionStore.track(conn, camera_name, "archive-playlist")
 
             conn
             |> put_resp_content_type("application/vnd.apple.mpegurl")

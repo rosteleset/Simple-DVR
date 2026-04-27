@@ -77,6 +77,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert %{"streams" => [stream]} = Jason.decode!(list_conn.resp_body)
     assert stream["name"] == camera.name
     assert stream["enabled"] == false
+    assert stream["runtimeDesired"] == false
+    assert stream["runtimeOverride"] == nil
     assert stream["supervisorRunning"] == false
     assert Map.has_key?(stream, "ffprobeSummary")
 
@@ -94,6 +96,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert %{
              "name" => name,
              "running" => false,
+             "runtimeDesired" => false,
+             "runtimeOverride" => nil,
              "supervisorRunning" => false,
              "archiveStatus" => %{"writing" => false}
            } =
@@ -183,6 +187,50 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
                  &1["error"] == "stream_not_found")
            )
 
+    assert Enum.any?(
+             results,
+             &(&1["name"] == camera.name and get_in(&1, ["result", "enabled"]) == false and
+                 get_in(&1, ["result", "runtimeOverride"]) == "started")
+           )
+
+    assert {:ok, %{enabled: false}} = Store.fetch_camera(camera.name)
+
+    stop_conn =
+      conn(
+        :post,
+        "/api/streams/bulk",
+        Jason.encode!(%{"action" => "stop", "names" => [camera.name]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert stop_conn.status == 200
+
+    assert %{"action" => "stop", "results" => [%{"status" => "ok", "result" => stop_result}]} =
+             Jason.decode!(stop_conn.resp_body)
+
+    assert stop_result["enabled"] == false
+    assert stop_result["runtimeDesired"] == false
+    assert stop_result["runtimeOverride"] == "stopped"
+    assert {:ok, %{enabled: false}} = Store.fetch_camera(camera.name)
+
+    enable_conn =
+      conn(
+        :post,
+        "/api/streams/bulk",
+        Jason.encode!(%{"action" => "enable", "names" => [camera.name]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert enable_conn.status == 200
+
+    assert %{"action" => "enable", "results" => [%{"status" => "ok", "result" => enable_result}]} =
+             Jason.decode!(enable_conn.resp_body)
+
+    assert enable_result["enabled"] == true
+    assert enable_result["runtimeDesired"] == true
+    assert enable_result["runtimeOverride"] == nil
     assert {:ok, %{enabled: true}} = Store.fetch_camera(camera.name)
 
     disable_conn =
@@ -228,7 +276,9 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert %{"error" => "invalid_bulk_action"} = Jason.decode!(invalid_conn.resp_body)
   end
 
-  test "adds, modifies, starts, stops, and deletes a stream", %{config_path: config_path} do
+  test "adds, modifies, starts, stops, enables, disables, and deletes a stream", %{
+    config_path: config_path
+  } do
     name = "hot.cam_#{System.unique_integer([:positive])}"
     srs_name = String.replace(name, ".", "-")
 
@@ -290,15 +340,53 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     start_conn = conn(:post, "/api/streams/#{name}/start") |> Router.call([])
 
     assert start_conn.status == 200
-    assert %{"enabled" => true, "supervisorRunning" => true} = Jason.decode!(start_conn.resp_body)
-    assert {:ok, %{enabled: true}} = Store.fetch_camera(name)
+
+    assert %{
+             "enabled" => false,
+             "runtimeDesired" => true,
+             "runtimeOverride" => "started",
+             "supervisorRunning" => true
+           } = Jason.decode!(start_conn.resp_body)
+
+    assert {:ok, %{enabled: false}} = Store.fetch_camera(name)
 
     stop_conn = conn(:post, "/api/streams/#{name}/stop") |> Router.call([])
 
     assert stop_conn.status == 200
 
-    assert %{"enabled" => false, "supervisorRunning" => false} =
+    assert %{
+             "enabled" => false,
+             "runtimeDesired" => false,
+             "runtimeOverride" => "stopped",
+             "supervisorRunning" => false
+           } =
              Jason.decode!(stop_conn.resp_body)
+
+    assert {:ok, %{enabled: false}} = Store.fetch_camera(name)
+
+    enable_conn = conn(:post, "/api/streams/#{name}/enable") |> Router.call([])
+
+    assert enable_conn.status == 200
+
+    assert %{
+             "enabled" => true,
+             "runtimeDesired" => true,
+             "runtimeOverride" => nil,
+             "supervisorRunning" => true
+           } = Jason.decode!(enable_conn.resp_body)
+
+    assert {:ok, %{enabled: true}} = Store.fetch_camera(name)
+
+    disable_conn = conn(:post, "/api/streams/#{name}/disable") |> Router.call([])
+
+    assert disable_conn.status == 200
+
+    assert %{
+             "enabled" => false,
+             "runtimeDesired" => false,
+             "runtimeOverride" => nil,
+             "supervisorRunning" => false
+           } = Jason.decode!(disable_conn.resp_body)
 
     assert {:ok, %{enabled: false}} = Store.fetch_camera(name)
 

@@ -60,6 +60,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /admin` built-in administration and monitoring panel
 - `GET /dashboard` built-in server state dashboard
 - `GET /api/system/status`
+- `GET /api/sessions`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -69,6 +70,8 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `PUT /api/streams/:name` or `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
 - `POST /api/streams/:name/stop`
+- `POST /api/streams/:name/enable`
+- `POST /api/streams/:name/disable`
 - `DELETE /api/streams/:name`
 
 For full API and deployment details, see [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md).
@@ -87,11 +90,11 @@ Key parameters:
 - `cleanupIntervalMinutes`: cleanup interval
 - `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`)
 - `source`: input URL or path for the camera stream
-- `enabled`: starts recording for this stream when `true`; stopped streams stay in config with `enabled: false`
+- `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`
 - `audioArgs`: per-camera audio args passed to ffmpeg (e.g. `["-an"]` or `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: extra input args inserted before `-i` for this source
-- `ffmpegArgs`: extra output args inserted before final playlist path for this camera; for SRS/WebRTC RTMP push, keep the exact args from the install example
+- `ffmpegArgs`: extra output args inserted before final playlist path for this camera; with `rtmpPushUrl` these are common output args shared by the HLS and RTMP branches
 - `rtmpPushUrl`: optional RTMP endpoint; unsafe SRS stream path characters such as dots are normalized to a safe stream name
 - `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ffmpeg restart
 - `srsApiUrl`: SRS HTTP API base URL for the watchdog, usually `http://127.0.0.1:1985`
@@ -104,14 +107,15 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 
 The panel can:
 
-- list streams with current `enabled`, `running`, archive-writing, supervisor, restart, PID, and SRS publish status from `GET /api/streams`
-- show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and estimated WebRTC readiness
+- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, and SRS publish status from `GET /api/streams`
+- show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
 - filter the stream list by clicking aggregate summary cards
 - show aggregate stream counters for total, enabled, disabled, archive-writing, streams without an ffmpeg process, restarting, and SRS live/viewer/bitrate stats
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
-- add, modify, start, stop, and delete streams through the management API
+- add, modify, temporarily start/stop runtime, persistently enable/disable, and delete streams through the management API
 - show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab
+- show client sessions in the `Clients` tab: SRS clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the SRS/nginx WHEP endpoint; if the SRS stream name differs from the camera name, the panel uses `srsStreamName`
@@ -121,15 +125,17 @@ The panel can:
 
 The separate `/dashboard` page shows server state from `GET /api/system/status`: CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage.
 
-The static `/admin` and `/dashboard` pages are served by the application, but management and system-status data still go through `/api/streams*` or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+The static `/admin` and `/dashboard` pages are served by the application, but management and system-status data still go through `/api/streams*`, `/api/sessions`, or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 Both panels can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
 When the panel is opened through the Elixir port `3000`, WebRTC is not available on the same origin because WHEP is provided by the nginx/SRS endpoint. Set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
 
+The stream-list `SRS publish ok` tag means the stream has `rtmpPushUrl`, ffprobe reported H.264, and SRS currently sees the published stream. It does not prove that a browser has decoded video frames. For browser playback diagnostics, distinguish SRS publish, WHEP session establishment, and actual playback in the video element.
+
 ## Hot stream management
 
-Runtime stream management updates the in-memory config, writes the normalized `config.json`, and synchronizes the camera supervisor without restarting the service. Deleting a stream stops its runtime processes and removes it from config, but it does not delete existing DVR files.
+Runtime stream management synchronizes the camera supervisor without restarting the service. `enable` and `disable` update the in-memory config, write the normalized `config.json`, and change whether the stream starts after service restart. `start` and `stop` only change the current runtime state: they can temporarily start a disabled stream or temporarily stop an enabled stream until the next explicit enable/disable/config change or service restart. Deleting a stream stops its runtime processes and removes it from config, but it does not delete existing DVR files.
 
 Security defaults:
 
@@ -152,6 +158,8 @@ curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/disable
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/enable
 curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
@@ -168,6 +176,8 @@ mix simple_media_server.streams add --name cam3 --source rtsp://login:password@c
 mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an --retention-days 180m
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
+mix simple_media_server.streams disable cam3
+mix simple_media_server.streams enable cam3
 mix simple_media_server.streams delete cam3
 mix simple_media_server.streams bulk start cam1 cam2
 mix simple_media_server.streams stop cam1 cam2

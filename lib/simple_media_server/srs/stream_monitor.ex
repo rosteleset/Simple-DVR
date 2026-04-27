@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   require Logger
 
   alias SimpleMediaServer.Camera.FFmpegRunner
+  alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
@@ -113,11 +114,12 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   end
 
   defp enabled?(%Config{srs_stream_monitor_enabled: true}, %Camera{
-         enabled: true,
+         name: name,
+         enabled: enabled,
          rtmp_push_url: url
        })
        when is_binary(url) do
-    String.trim(url) != ""
+    RuntimeState.runtime_enabled?(name, enabled) and String.trim(url) != ""
   end
 
   defp enabled?(_config, _camera), do: false

@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   alias SimpleMediaServer.Camera.FFmpegArgs
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobe
+  alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
@@ -38,7 +39,9 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   def init(%Camera{} = camera) do
     Process.flag(:trap_exit, true)
 
-    if camera.enabled do
+    recording_enabled = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+
+    if recording_enabled do
       send(self(), :start_ffmpeg)
     end
 
@@ -46,7 +49,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
      %{
        camera: camera,
        config: Store.get(),
-       recording_enabled: camera.enabled,
+       recording_enabled: recording_enabled,
        port: nil,
        os_pid: nil,
        restart_timer: nil,
@@ -282,7 +285,12 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
     case Store.fetch_camera(state.camera.name) do
       {:ok, camera} ->
-        %{state | camera: camera, config: config, recording_enabled: camera.enabled}
+        %{
+          state
+          | camera: camera,
+            config: config,
+            recording_enabled: RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+        }
 
       :error ->
         %{state | config: config, recording_enabled: false}

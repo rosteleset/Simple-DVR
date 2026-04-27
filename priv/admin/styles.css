@@ -601,6 +601,7 @@ code.api-url {
 .tabs {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
   margin-bottom: 14px;
 }
 
@@ -878,6 +879,106 @@ video {
   white-space: pre-wrap;
 }
 
+.panel-note {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.session-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.session-section {
+  min-width: 0;
+}
+
+.session-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.session-heading h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.session-heading span {
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 8px;
+}
+
+.session-table-wrap {
+  max-height: 48vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.session-table {
+  width: 100%;
+  min-width: 780px;
+  border-collapse: collapse;
+}
+
+.session-table th,
+.session-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.session-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.session-table td {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.session-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.session-detail {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.session-notice {
+  border: 1px dashed var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+  padding: 12px;
+  text-align: center;
+}
+
+.session-notice.is-error {
+  margin-bottom: 8px;
+  border-color: rgba(179, 38, 30, 0.32);
+  background: #fff5f4;
+  color: var(--danger);
+  text-align: left;
+}
+
 @media (min-width: 1101px) {
   .layout {
     align-items: start;
@@ -915,7 +1016,8 @@ video {
 
 @media (max-width: 1100px) {
   .layout,
-  .monitor-grid {
+  .monitor-grid,
+  .session-columns {
     grid-template-columns: 1fr;
   }
 

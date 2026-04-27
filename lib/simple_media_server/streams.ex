@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobeStore
+  alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
@@ -96,13 +97,41 @@ defmodule SimpleMediaServer.Streams do
   def delete(name) when is_binary(name) do
     with {:ok, camera} <- Store.delete_camera(name),
          :ok <- Manager.stop(name) do
+      RuntimeState.clear(name)
       :ok = FFprobeStore.clear(name)
       {:ok, %{name: camera.name, deleted: true}}
     end
   end
 
-  def start(name) when is_binary(name), do: set_enabled(name, true)
-  def stop(name) when is_binary(name), do: set_enabled(name, false)
+  def start(name) when is_binary(name) do
+    with {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- temporarily_set_runtime(camera, :started),
+         :ok <- Manager.start_runtime(camera) do
+      {:ok, stream_status(camera)}
+    else
+      :error ->
+        RuntimeState.clear(name)
+        {:error, :not_found}
+
+      {:error, reason} ->
+        RuntimeState.clear(name)
+        {:error, reason}
+    end
+  end
+
+  def stop(name) when is_binary(name) do
+    with {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- Manager.stop_runtime(name) do
+      RuntimeState.set(name, :stopped)
+      {:ok, stream_status(camera)}
+    else
+      :error -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def enable(name) when is_binary(name), do: set_enabled(name, true)
+  def disable(name) when is_binary(name), do: set_enabled(name, false)
 
   def stream_status(%Camera{} = camera) do
     stream_status(camera, Store.get(), :skip_srs, %{
@@ -120,6 +149,8 @@ defmodule SimpleMediaServer.Streams do
       enabled: camera.enabled,
       running: runtime.running,
       restarting: runtime.restarting,
+      runtimeDesired: runtime.runtime_desired,
+      runtimeOverride: runtime.runtime_override,
       supervisorRunning: runtime.supervisor_running,
       osPid: runtime.os_pid,
       retentionDays: camera.retention_days,
@@ -209,9 +240,20 @@ defmodule SimpleMediaServer.Streams do
 
   defp set_enabled(name, enabled) do
     with {:ok, camera} <- Store.set_camera_enabled(name, enabled),
+         :ok <- clear_runtime_override(name),
          :ok <- Manager.restart(camera) do
       {:ok, stream_status(camera)}
     end
+  end
+
+  defp temporarily_set_runtime(%Camera{name: name}, override) do
+    RuntimeState.set(name, override)
+    :ok
+  end
+
+  defp clear_runtime_override(name) do
+    RuntimeState.clear(name)
+    :ok
   end
 
   defp bulk_one(action, name) do
@@ -224,9 +266,9 @@ defmodule SimpleMediaServer.Streams do
   end
 
   defp run_bulk_action("start", name), do: start(name)
-  defp run_bulk_action("enable", name), do: start(name)
+  defp run_bulk_action("enable", name), do: enable(name)
   defp run_bulk_action("stop", name), do: stop(name)
-  defp run_bulk_action("disable", name), do: stop(name)
+  defp run_bulk_action("disable", name), do: disable(name)
   defp run_bulk_action("delete", name), do: delete(name)
 
   defp normalize_bulk_action(action) do

@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.Camera.Manager do
   @moduledoc false
 
   alias SimpleMediaServer.Camera.FFmpegRunner
+  alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
@@ -15,6 +16,12 @@ defmodule SimpleMediaServer.Camera.Manager do
     else
       ensure_runtime_started(camera)
     end
+  end
+
+  def start_runtime(%Camera{} = camera) do
+    :ok = ensure_camera_dir(camera.name)
+    :ok = ensure_segment_index_started(camera)
+    ensure_runtime_started(camera)
   end
 
   defp ensure_runtime_started(%Camera{} = camera) do
@@ -40,7 +47,7 @@ defmodule SimpleMediaServer.Camera.Manager do
     end
   end
 
-  defp stop_runtime(camera_name) do
+  def stop_runtime(camera_name) when is_binary(camera_name) do
     case Registry.lookup(SimpleMediaServer.Registry, {:camera_supervisor, camera_name}) do
       [{pid, _value}] ->
         case DynamicSupervisor.terminate_child(SimpleMediaServer.CameraDynamicSupervisor, pid) do
@@ -90,6 +97,8 @@ defmodule SimpleMediaServer.Camera.Manager do
   end
 
   def runtime_status(%Camera{} = camera) do
+    runtime_override = RuntimeState.get(camera.name)
+
     runner_status =
       case FFmpegRunner.status(camera.name) do
         {:ok, status} -> status
@@ -98,7 +107,9 @@ defmodule SimpleMediaServer.Camera.Manager do
 
     Map.merge(
       %{
-        supervisor_running: supervisor_running?(camera.name)
+        supervisor_running: supervisor_running?(camera.name),
+        runtime_desired: RuntimeState.runtime_enabled?(camera.name, camera.enabled),
+        runtime_override: runtime_override && Atom.to_string(runtime_override)
       },
       runner_status
     )

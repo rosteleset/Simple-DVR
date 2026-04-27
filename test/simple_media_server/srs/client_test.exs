@@ -67,6 +67,70 @@ defmodule SimpleMediaServer.SRS.ClientTest do
             ]} = Client.streams_in_response(response)
   end
 
+  test "normalizes SRS client sessions" do
+    response = %{
+      "code" => 0,
+      "clients" => [
+        %{
+          "id" => 42,
+          "ip" => "203.0.113.10",
+          "stream" => "cam1",
+          "app" => "live",
+          "vhost" => "127.0.0.1",
+          "type" => "rtc-play",
+          "url" => "/live/cam1",
+          "pageUrl" => "https://example.test/player",
+          "tcUrl" => "rtmp://127.0.0.1/live",
+          "publish" => false,
+          "alive" => 12_000,
+          "recv_bytes" => 100,
+          "send_bytes" => 20_000,
+          "kbps" => %{"recv_30s" => 1, "send_30s" => 850},
+          "schema" => "rtc"
+        }
+      ]
+    }
+
+    assert {:ok,
+            [
+              %{
+                protocol: "srs",
+                id: "42",
+                ip: "203.0.113.10",
+                stream: "cam1",
+                app: "live",
+                vhost: "127.0.0.1",
+                type: "rtc-play",
+                url: "/live/cam1",
+                pageUrl: "https://example.test/player",
+                tcUrl: "rtmp://127.0.0.1/live",
+                publish: false,
+                aliveMs: 12_000,
+                recvBytes: 100,
+                sendBytes: 20_000,
+                recvKbps: 1,
+                sendKbps: 850,
+                extra: %{"schema" => "rtc"}
+              }
+            ]} = Client.clients_in_response(response)
+  end
+
+  test "extracts SRS client stream from WHEP query url" do
+    response = %{
+      "code" => 0,
+      "clients" => [
+        %{
+          "id" => "rtc-1",
+          "ip" => "203.0.113.20",
+          "type" => "rtc-play",
+          "url" => "/rtc/v1/whep/?app=live&stream=cam-whep"
+        }
+      ]
+    }
+
+    assert {:ok, [%{stream: "cam-whep", app: "live"}]} = Client.clients_in_response(response)
+  end
+
   test "extracts stream name from RTMP push URL" do
     assert Client.stream_name_from_rtmp_url("rtmp://127.0.0.1/live/cam1") == "cam1"
 

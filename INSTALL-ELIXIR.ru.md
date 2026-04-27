@@ -110,6 +110,7 @@ http://127.0.0.1:3000/
 Endpoint для runtime-management:
 
 - `GET /api/system/status`
+- `GET /api/sessions`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -120,6 +121,8 @@ Endpoint для runtime-management:
 - `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
 - `POST /api/streams/:name/stop`
+- `POST /api/streams/:name/enable`
+- `POST /api/streams/:name/disable`
 - `DELETE /api/streams/:name`
 
 Это полезно для локального запуска и для MP4 export через loopback без обязательной зависимости от nginx. Для production все равно рекомендуется оставить nginx alias.
@@ -128,9 +131,11 @@ Endpoint для runtime-management:
 
 Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs` и `rtmpPushUrl`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
-Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается. При включении потока runtime supervisor, segment watcher, ffmpeg runner и опциональный SRS monitor стартуют лениво; при отключении снова останавливаются. Segment index управляется отдельно, чтобы metadata архива оставалась доступной без watcher-процессов на каждую отключенную камеру.
+Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor, segment watcher, ffmpeg runner и опциональный SRS monitor стартуют лениво; при отключении снова останавливаются. Segment index управляется отдельно, чтобы metadata архива оставалась доступной без watcher-процессов на каждую отключенную камеру.
 
-По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
+`start` и `stop` — runtime-only операции. Они не обновляют `config.json`: `start` может временно запустить disabled-поток, а `stop` может временно остановить enabled-поток. `enable` и `disable` — persistent операции: меняют `enabled` в config, сбрасывают временный runtime override и синхронизируют runtime с новым желаемым состоянием.
+
+По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/sessions` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
 
 Опциональные настройки безопасности:
 
@@ -154,6 +159,8 @@ curl -X PATCH http://127.0.0.1:3000/api/streams/cam3 \
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/disable
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/enable
 curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
@@ -162,7 +169,7 @@ curl -X POST http://127.0.0.1:3000/api/streams/bulk \
   -d '{"action":"start","names":["cam1","cam2"]}'
 ```
 
-Массовый `action` принимает `start`, `stop`, `enable`, `disable` и `delete`. `enable` является алиасом `start`, `disable` является алиасом `stop`.
+Массовый `action` принимает `start`, `stop`, `enable`, `disable` и `delete`. `start`/`stop` управляют только runtime; `enable`/`disable` сохраняют `enabled` в config.
 
 CLI из исходного дерева вызывает тот же HTTP API:
 
@@ -172,6 +179,8 @@ mix simple_media_server.streams add --name cam3 --source rtsp://login:password@c
 mix simple_media_server.streams modify cam3 --retention-days 180m
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
+mix simple_media_server.streams disable cam3
+mix simple_media_server.streams enable cam3
 mix simple_media_server.streams delete cam3
 mix simple_media_server.streams bulk start cam1 cam2
 mix simple_media_server.streams stop cam1 cam2
@@ -188,20 +197,22 @@ http://127.0.0.1:3000/admin
 http://127.0.0.1:3000/dashboard
 ```
 
-Это статические UI, которые отдаёт Elixir-приложение. Изменение, запуск, остановка, массовые операции, удаление потоков и чтение состояния сервера защищены через `SimpleMediaServer.Web.ManagementAuth`.
+Это статические UI, которые отдаёт Elixir-приложение. Изменение, runtime start/stop, config enable/disable, массовые операции, удаление потоков, чтение клиентских сессий и чтение состояния сервера защищены через `SimpleMediaServer.Web.ManagementAuth`.
 
 Панель также использует endpoints мониторинга и воспроизведения:
 
 - `GET /api/streams` для config и runtime status потоков
-- stream responses включают `ffprobeSummary` с video codec, audio codec и bitrate из последнего сохранённого `ffprobe`; admin panel показывает эти значения тегами в списке потоков
+- stream responses включают `runtimeDesired` и `runtimeOverride`; `runtimeOverride` равен `started` или `stopped` только после временного runtime-only start/stop
+- stream responses включают `ffprobeSummary` с video codec, audio codec и bitrate из последнего сохранённого `ffprobe`; admin panel показывает эти значения и готовность SRS/WebRTC publish тегами в списке потоков
 - stream responses включают `archiveStatus`; `writing=true` означает, что ffmpeg запущен и последний проиндексированный сегмент ещё свежий
 - сводные счетчики потоков, включая SRS live/viewer/bitrate stats, считаются в браузере из `GET /api/streams`
 - карточки сводных счетчиков кликабельны и фильтруют список потоков; `Всего` сбрасывает поиск и фильтр
 - поиск и пагинация списка потоков выполняются в браузере по уже загруженному списку
 - stream responses включают `srsStreamName` и, если SRS API доступен, `srs` publish stats для потоков с `rtmpPushUrl`; admin panel использует `srsStreamName` для WHEP URL
-- `POST /api/streams/bulk` для массового запуска/остановки/включения/отключения/удаления выбранных потоков
+- `POST /api/streams/bulk` для массового runtime start/stop, persistent enable/disable и удаления выбранных потоков
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
 - `GET /api/streams/:name/ffprobe` для последней сохранённой информации `ffprobe`; probe выполняется при запуске ffmpeg, ошибка probe не блокирует запуск потока
+- `GET /api/sessions` для клиентских сессий: SRS clients читаются из SRS API, HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел Simple-DVR
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
 - `GET /:camera/live.m3u8` для live HLS playback
 - `POST /:camera/whep/` для live WebRTC playback, если настроен SRS/nginx WHEP proxy
@@ -217,7 +228,7 @@ http://127.0.0.1:3000/dashboard
 - Локальное использование через `http://127.0.0.1:3000/admin` или `/dashboard` работает в рамках стандартной local-only политики management API.
 - Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
 - Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
-- Не публикуйте `/api/streams*` или `/api/system/status` без токена.
+- Не публикуйте `/api/streams*`, `/api/sessions` или `/api/system/status` без токена.
 - Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>` или `/dashboard?token=<token>`. Панели также принимают `management_token` и `managementToken`, сохраняют токен в `sessionStorage` и убирают токен из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
 
 Заметка по WebRTC:
@@ -225,6 +236,9 @@ http://127.0.0.1:3000/dashboard
 - WHEP отдаёт nginx/SRS endpoint, а не Elixir-порт `3000`.
 - Если операторы открывают панель через `http://127.0.0.1:3000/admin`, укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
 - Потоки без `rtmpPushUrl` недоступны через WebRTC.
+- `SRS publish ok` означает, что RTMP publish виден в SRS и ffprobe увидел H.264. Это не гарантирует browser playback. Разделяйте SRS publish, установление WHEP-сессии и реальные декодированные video frames.
+- Для SRS WebRTC без транскодирования лучше использовать H.264 Baseline или Constrained Baseline и GOP/keyframe interval 2-5 секунд. Не задавайте `rtmpPushUrl` для H.265/HEVC камер без транскодирования в H.264.
+- Для H.264 WebRTC камер начинайте с `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. `ffmpegInputArgs: ["-fflags","+genpts"]` добавляйте только камерам с timestamp-проблемами. HLS/fMP4-only flags вроде `-tag:v hvc1` нельзя применять к камере, которая через `tee` одновременно пишет RTMP/FLV.
 
 ## Production-сборка
 
@@ -280,10 +294,10 @@ WantedBy=multi-user.target
 ## Важное поведение конфига
 
 - path к `config.json` можно менять через `SIMPLE_MEDIA_SERVER_CONFIG_PATH`
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*` и `/api/system/status` bearer/header токеном
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*`, `/api/sessions` и `/api/system/status` bearer/header токеном
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
-- `enabled: false` оставляет поток в конфиге, но останавливает запись
+- `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса
 - большинство глобальных runtime-настроек всё ещё читается при старте приложения
 - cleanup на каждом цикле перечитывает `config.json`, чтобы подхватывать изменения `retentionDays`
 

@@ -84,6 +84,20 @@ defmodule SimpleMediaServer.Web.StreamController do
     end
   end
 
+  def enable(conn, name) do
+    case Streams.enable(name) do
+      {:ok, stream} -> ControllerHelpers.send_json(conn, 200, stream)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def disable(conn, name) do
+    case Streams.disable(name) do
+      {:ok, stream} -> ControllerHelpers.send_json(conn, 200, stream)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   defp read_json_object(conn) do
     with {:ok, body, conn} <- read_body(conn, ""),
          {:ok, decoded} <- Jason.decode(body),

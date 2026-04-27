@@ -12,6 +12,8 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       mix simple_media_server.streams modify cam1 --data '{"retentionDays":14}'
       mix simple_media_server.streams stop cam1
       mix simple_media_server.streams start cam1
+      mix simple_media_server.streams disable cam1
+      mix simple_media_server.streams enable cam1
       mix simple_media_server.streams delete cam1
       mix simple_media_server.streams bulk start cam1 cam2 cam3
 
@@ -33,6 +35,8 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     mix simple_media_server.streams modify NAME [options]
     mix simple_media_server.streams start NAME
     mix simple_media_server.streams stop NAME
+    mix simple_media_server.streams enable NAME
+    mix simple_media_server.streams disable NAME
     mix simple_media_server.streams delete NAME
     mix simple_media_server.streams bulk ACTION NAME...
 
@@ -145,6 +149,9 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
           json_output?
         )
 
+      ["enable", name] ->
+        request(:post, base_url, stream_path(name) <> "/enable", %{}, token, json_output?)
+
       ["enable" | names] ->
         request(
           :post,
@@ -154,6 +161,9 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
           token,
           json_output?
         )
+
+      ["disable", name] ->
+        request(:post, base_url, stream_path(name) <> "/disable", %{}, token, json_output?)
 
       ["disable" | names] ->
         request(

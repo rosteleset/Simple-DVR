@@ -24,7 +24,7 @@
       "enabled": true,
       "retentionDays": "6h",
       "audioArgs": ["-an"],
-      "ffmpegArgs": ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"],
+      "ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
       "rtmpPushUrl": "rtmp://127.0.0.1/live/cam2"
     }
   ]

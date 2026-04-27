@@ -153,20 +153,50 @@ curl -sS http://127.0.0.1:1985/api/v1/versions
 - опциональный watchdog stream'ов SRS через `srsStreamMonitorEnabled`
 - явный `-map 0:v:0`
 
-### Важные ffmpeg моменты
+### Модель статусов WebRTC
 
-Для этой схемы критичны:
+Не трактуйте `SRS publish ok` в admin panel как доказательство, что браузер точно покажет видео. Этот статус означает только, что у потока есть `rtmpPushUrl`, ffprobe увидел H.264, а SRS API видит опубликованный stream.
 
-- `-map 0:v:0`
-- `-bsf:v dump_extra`
-- `-tag:v 7`
-- при необходимости `-max_interleave_delta 0`
+При диагностике разделяйте состояния:
 
-Без этого типичная ошибка на FLV/RTMP ветке:
+- SRS publish OK: ffmpeg публикует RTMP, и SRS видит stream.
+- WHEP session OK: браузер создал WebRTC-сессию через WHEP, ICE/DTLS подключились, SRS отправляет RTP.
+- Playback OK: браузер получил track, декодирует video frames, и video element реально играет.
 
-```text
-Tag [27][0][0][0] incompatible with output codec id '27' ([7][0][0][0])
+Поток может пройти первые две проверки и всё равно показывать spinner, если браузер не может декодировать H.264 bitstream, который получается в SRS RTMP-to-RTC цепочке.
+
+### Требования к codec для browser WebRTC
+
+Для WebRTC через эту схему SRS RTMP-to-RTC лучше настраивать камеры на H.264 Baseline или Constrained Baseline с `packetization-mode=1`. Избегайте High/Main profiles, если конкретная связка SRS/browser переваривает их нестабильно. Известный сценарий проблемы: камера отдаёт H.264 Main level 4.2, а SRS в SDP объявляет более низкий `profile-level-id`; WHEP может установиться, RTP может идти, но браузер не будет рисовать frames.
+
+Simple-DVR обычно использует `-c:v copy`; без транскодирования он не исправит несовместимый H.264 profile, level, SPS/PPS или GOP. Если камера позволяет, выставляйте keyframe/GOP interval 2-5 секунд.
+
+Не задавайте `rtmpPushUrl` для H.265/HEVC потоков без транскодирования в H.264. H.265 можно архивировать как HLS/fMP4 через copy-stream, но RTMP/FLV плюс SRS WebRTC в этой схеме следует считать H.264-only.
+
+### Важные ffmpeg args
+
+Рекомендуемый baseline для H.264 камер с SRS/WebRTC:
+
+```json
+"ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
 ```
+
+Используйте опции по области применения:
+
+- `-bsf:v dump_extra`: для H.264 RTMP push, если SRS/WebRTC ненадёжно получает SPS/PPS или новые зрители видят чёрный экран до keyframe. Опция добавляет codec extra data к keyframes.
+- `-max_interleave_delta 0`: когда ffmpeg пишет interleave/timestamp warnings или одна ветка `tee` output задерживает другую. Часто полезно для `HLS + RTMP`.
+- `-fflags +genpts`: input arg; добавляйте через `ffmpegInputArgs` для RTSP-камер с плохими или отсутствующими PTS, `Timestamps are unset`, `Non-monotonous DTS` или нестабильным HLS/RTMP output.
+- `-use_wallclock_as_timestamps 1`: input arg; пробуйте только если `+genpts` не помог и у камеры явно плохие timestamps. Может ухудшить часть потоков, поэтому не делайте дефолтом.
+- `-tag:v hvc1`: HLS/fMP4-only workaround для HEVC, когда ffmpeg пишет `Stream HEVC is not hvc1, you should use tag:v hvc1`. Не применяйте к камере с `rtmpPushUrl`, потому что тот же ffmpeg пишет FLV/RTMP ветку, и этот tag может сломать FLV header.
+- `-tag:v 7`: RTMP/FLV-specific workaround для H.264 codec tag. Не делайте дефолтом. В текущих тестах более безопасный общий baseline для SRS/WebRTC: `["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]`.
+
+Важно, куда попадают args:
+
+- `ffmpegInputArgs` вставляются до `-i`.
+- Simple-DVR добавляет common video args, включая `-map 0:v:0` и `-c:v copy`.
+- `ffmpegArgs` являются common output args. При `rtmpPushUrl` они применяются перед `tee` output и влияют сразу на HLS/fMP4 и RTMP/FLV ветки.
+- HLS/fMP4-only args безопасны только для камер без `rtmpPushUrl` в текущей модели конфига.
+- RTMP/FLV-only args сейчас нельзя нацелить отдельно через `ffmpegArgs`; не смешивайте output-specific flags, пока код не расширен per-output args.
 
 ### Пример рабочего `config.json`
 
@@ -190,7 +220,7 @@ Tag [27][0][0][0] incompatible with output codec id '27' ([7][0][0][0])
       "retentionDays": 1,
       "audioArgs": ["-an"],
       "rtmpPushUrl": "rtmp://127.0.0.1/live/example-camera",
-      "ffmpegArgs": ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
+      "ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
     }
   ]
 }
@@ -199,7 +229,8 @@ Tag [27][0][0][0] incompatible with output codec id '27' ([7][0][0][0])
 Важно:
 
 - не дублируйте `-map 0:v:0` в `ffmpegArgs`, если он уже добавляется кодом
-- в этом сценарии `ffmpegArgs` выше не опциональны, а часть рабочего конфига
+- для H.264 камер с WebRTC начинайте с baseline `ffmpegArgs` выше, а timestamp input args добавляйте точечно только нужным камерам
+- для H.265 камер без транскодирования не задавайте `rtmpPushUrl`; архивируйте их только как HLS/fMP4 и применяйте `-tag:v hvc1` только к HLS/fMP4 output, когда ffmpeg просит это сделать
 - имена камер или RTMP stream path segments с точками и другими небезопасными символами нормализуются перед публикацией в SRS, например `vi.pribrejny-cam4` становится `vi-pribrejny-cam4`; если имя stream отличается от имени камеры, для WHEP URL используйте `srsStreamName` из `GET /api/streams`
 - для SRS-инсталляций держите `srsStreamMonitorEnabled` включённым: если RTMP slave внутри ffmpeg `tee` отвалится после рестарта SRS, watchdog увидит пропавший stream в SRS API и перезапустит ffmpeg
 - запускать `simple-dvr` лучше от `www-data:www-data`, чтобы не получить `root:root` в `/var/dvr`

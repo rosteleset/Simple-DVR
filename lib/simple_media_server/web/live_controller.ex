@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Web.LiveController do
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
+  alias SimpleMediaServer.Web.HLSSessionStore
 
   def show(conn, camera_name) do
     Profiling.span("web.live_controller.show", %{camera: camera_name}, fn ->
@@ -32,6 +33,8 @@ defmodule SimpleMediaServer.Web.LiveController do
               config.segment_duration,
               media_sequence
             )
+
+          HLSSessionStore.track(conn, camera_name, "live-playlist")
 
           conn
           |> put_resp_content_type("application/vnd.apple.mpegurl")

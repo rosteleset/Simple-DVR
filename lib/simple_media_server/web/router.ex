@@ -8,8 +8,10 @@ defmodule SimpleMediaServer.Web.Router do
   alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
   alias SimpleMediaServer.Web.DashboardController
+  alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.LiveController
   alias SimpleMediaServer.Web.PreviewController
+  alias SimpleMediaServer.Web.SessionController
   alias SimpleMediaServer.Web.StatusController
   alias SimpleMediaServer.Web.StreamController
   alias SimpleMediaServer.Web.SystemController
@@ -48,6 +50,10 @@ defmodule SimpleMediaServer.Web.Router do
 
   get "/api/system/status" do
     SystemController.show(conn)
+  end
+
+  get "/api/sessions" do
+    SessionController.index(conn)
   end
 
   get "/api/streams" do
@@ -94,6 +100,14 @@ defmodule SimpleMediaServer.Web.Router do
     StreamController.stop(conn, name)
   end
 
+  post "/api/streams/:name/enable" do
+    StreamController.enable(conn, name)
+  end
+
+  post "/api/streams/:name/disable" do
+    StreamController.disable(conn, name)
+  end
+
   get "/dvr/*path_parts" do
     dvr_root = SimpleMediaServer.Config.Store.get().dvr_root
     requested = Path.join(path_parts)
@@ -108,6 +122,8 @@ defmodule SimpleMediaServer.Web.Router do
         send_resp(conn, 404, "Not found")
 
       File.regular?(full_path) ->
+        track_dvr_request(conn, path_parts)
+
         conn
         |> put_resp_header("cache-control", dvr_cache_control(full_path))
         |> send_file(200, full_path)
@@ -187,6 +203,25 @@ defmodule SimpleMediaServer.Web.Router do
 
       true ->
         "no-cache"
+    end
+  end
+
+  defp track_dvr_request(conn, [camera | relative_parts]) do
+    HLSSessionStore.track(conn, camera, dvr_request_type(relative_parts))
+  end
+
+  defp track_dvr_request(_conn, _path_parts), do: :ok
+
+  defp dvr_request_type(relative_parts) do
+    basename =
+      relative_parts
+      |> List.last()
+      |> to_string()
+
+    cond do
+      String.match?(basename, ~r/^init(?:-\d+)?\.mp4$/) -> "hls-init"
+      String.ends_with?(basename, ".m4s") -> "hls-segment"
+      true -> "hls-asset"
     end
   end
 end

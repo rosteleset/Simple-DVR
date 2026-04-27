@@ -32,14 +32,18 @@
     streamPage: 1,
     streamPageSize: loadStreamPageSize(),
     activeTab: "monitor",
+    sessions: null,
     bulkSelection: new Set(),
     streamsLoading: false,
     rangesLoading: false,
+    sessionsLoading: false,
     pendingStreamsRefresh: null,
     pendingRangesRefresh: null,
+    pendingSessionsRefresh: null,
     streamsSignature: "",
     rangesSignature: "",
-    rangesStream: null
+    rangesStream: null,
+    sessionsSignature: ""
   };
 
   const els = {
@@ -72,6 +76,7 @@
       monitor: document.getElementById("tab-monitor"),
       logs: document.getElementById("tab-logs"),
       ffprobe: document.getElementById("tab-ffprobe"),
+      sessions: document.getElementById("tab-sessions"),
       manage: document.getElementById("tab-manage")
     },
     player: document.getElementById("player"),
@@ -92,6 +97,11 @@
     ffmpegLogs: document.getElementById("ffmpeg-logs"),
     refreshFfprobe: document.getElementById("refresh-ffprobe"),
     ffprobeInfo: document.getElementById("ffprobe-info"),
+    refreshSessions: document.getElementById("refresh-sessions"),
+    srsSessions: document.getElementById("srs-sessions"),
+    hlsSessions: document.getElementById("hls-sessions"),
+    srsSessionCount: document.getElementById("srs-session-count"),
+    hlsSessionCount: document.getElementById("hls-session-count"),
     form: document.getElementById("stream-form"),
     name: document.getElementById("stream-name"),
     source: document.getElementById("stream-source"),
@@ -105,6 +115,8 @@
     newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
+    enableStream: document.getElementById("enable-stream"),
+    disableStream: document.getElementById("disable-stream"),
     deleteStream: document.getElementById("delete-stream"),
     toast: document.getElementById("toast")
   };
@@ -248,6 +260,9 @@
     if (state.activeTab === "ffprobe") {
       await loadFfprobe();
     }
+    if (state.activeTab === "sessions") {
+      await loadSessions();
+    }
   }
 
   function renderStreams() {
@@ -362,7 +377,7 @@
       enabled: searched.filter((stream) => stream.enabled).length,
       disabled: searched.filter((stream) => !stream.enabled).length,
       archiveWriting: searched.filter((stream) => stream.archiveStatus && stream.archiveStatus.writing).length,
-      ffmpegFailed: searched.filter((stream) => stream.enabled && !stream.running).length,
+      ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
       restarting: searched.filter((stream) => stream.restarting).length,
       srsActive: srsStreams.filter((srs) => srs.present === true).length,
       srsMissing: srsStreams.filter((srs) => srs.present === false).length,
@@ -385,6 +400,8 @@
         stream.enabled ? 1 : 0,
         stream.running ? 1 : 0,
         stream.restarting ? 1 : 0,
+        stream.runtimeDesired ? 1 : 0,
+        stream.runtimeOverride || "",
         stream.supervisorRunning ? 1 : 0,
         stream.osPid || "",
         stream.retentionDays ?? "",
@@ -510,10 +527,11 @@
   function webrtcTagSpec(stream) {
     const summary = stream.ffprobeSummary || null;
     const videoCodec = normalizeCodec(summary && summary.videoCodec);
+    const hasWebRtcVideoCodec = videoCodec === "h264" || videoCodec === "avc1";
     if (!stream.rtmpPushUrl) {
       return { label: "WebRTC нет", status: "bad", title: "RTMP/SRS push URL не настроен" };
     }
-    if (summary && summary.status === "ok" && videoCodec && videoCodec !== "h264" && videoCodec !== "avc1") {
+    if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
       return {
         label: "WebRTC нет",
         status: "bad",
@@ -521,12 +539,16 @@
       };
     }
     if (stream.srs && stream.srs.present === false) {
-      return { label: "WebRTC нет", status: "bad", title: "SRS не видит опубликованный поток" };
+      return { label: "SRS publish нет", status: "bad", title: "SRS не видит опубликованный поток" };
     }
-    if (stream.srs && stream.srs.present === true && summary && summary.status === "ok") {
-      return { label: "WebRTC ok", status: "good" };
+    if (stream.srs && stream.srs.present === true && summary && summary.status === "ok" && hasWebRtcVideoCodec) {
+      return {
+        label: "SRS publish ok",
+        status: "good",
+        title: "RTMP stream опубликован в SRS; успешное воспроизведение в браузере не проверено"
+      };
     }
-    return { label: "WebRTC ?", status: "warn", title: "Нужны rtmpPushUrl, SRS publish и совместимый video codec" };
+    return { label: "SRS publish ?", status: "warn", title: "Нужны rtmpPushUrl, SRS publish и совместимый video codec" };
   }
 
   function normalizeCodec(value) {
@@ -536,7 +558,7 @@
   async function quickStreamAction(name, action) {
     state.selectedName = name;
     await jsonApi(`/api/streams/${encodeURIComponent(name)}/${action}`, "POST", {});
-    toast(action === "start" ? "Поток запущен" : "Поток остановлен");
+    toast(action === "start" ? "Runtime запущен" : "Runtime остановлен");
     await loadStreams(true);
   }
 
@@ -641,7 +663,7 @@
       case "archive-writing":
         return Boolean(stream.archiveStatus && stream.archiveStatus.writing);
       case "ffmpeg-failed":
-        return Boolean(stream.enabled && !stream.running);
+        return Boolean(stream.runtimeDesired && !stream.running);
       case "restarting":
         return Boolean(stream.restarting);
       case "srs-live":
@@ -681,6 +703,7 @@
       return;
     }
     addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
+    if (stream.runtimeOverride) addPill(`runtime ${stream.runtimeOverride}`, stream.runtimeDesired);
     addPill(stream.running ? "ffmpeg running" : "ffmpeg stopped", stream.running);
     addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
@@ -722,6 +745,8 @@
     const hasSelection = Boolean(stream);
     els.startStream.disabled = !hasSelection;
     els.stopStream.disabled = !hasSelection;
+    els.enableStream.disabled = !hasSelection;
+    els.disableStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
     els.playLiveHls.disabled = !hasSelection;
     els.playLiveWebrtc.disabled = !webRtcAvailable(stream);
@@ -1235,6 +1260,7 @@
         title: "Management API",
         items: [
           apiItem("Список потоков", "GET", "/api/streams"),
+          apiItem("Клиентские сессии", "GET", "/api/sessions"),
           apiItem("Добавить поток", "POST", "/api/streams"),
           apiItem("Массовые операции", "POST", "/api/streams/bulk"),
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
@@ -1242,8 +1268,10 @@
           apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
           apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
-          apiItem("Запустить поток", "POST", `/api/streams/${name}/start`),
-          apiItem("Остановить поток", "POST", `/api/streams/${name}/stop`),
+          apiItem("Старт runtime", "POST", `/api/streams/${name}/start`),
+          apiItem("Стоп runtime", "POST", `/api/streams/${name}/stop`),
+          apiItem("Включить в config", "POST", `/api/streams/${name}/enable`),
+          apiItem("Выключить в config", "POST", `/api/streams/${name}/disable`),
           apiItem("Удалить поток", "DELETE", `/api/streams/${name}`)
         ]
       }
@@ -1504,6 +1532,181 @@
     els.ffprobeInfo.appendChild(empty);
   }
 
+  async function loadSessions(options = {}) {
+    if (state.sessionsLoading) {
+      state.pendingSessionsRefresh = {
+        forceRender: Boolean(options.forceRender || (state.pendingSessionsRefresh && state.pendingSessionsRefresh.forceRender))
+      };
+      return;
+    }
+
+    state.sessionsLoading = true;
+    try {
+      const data = await api("/api/sessions");
+      const signature = JSON.stringify(data || {});
+      const changed = signature !== state.sessionsSignature;
+      state.sessions = data || {};
+      state.sessionsSignature = signature;
+      if (changed || options.forceRender) renderSessions();
+    } finally {
+      state.sessionsLoading = false;
+      const pending = state.pendingSessionsRefresh;
+      state.pendingSessionsRefresh = null;
+      if (pending) {
+        window.setTimeout(() => guarded(() => loadSessions(pending)), 0);
+      }
+    }
+  }
+
+  function renderSessions() {
+    const sessions = state.sessions || {};
+    const srs = sessions.srs || {};
+    const hls = sessions.hls || {};
+    const srsRows = Array.isArray(srs.sessions) ? srs.sessions : [];
+    const hlsRows = Array.isArray(hls.sessions) ? hls.sessions : [];
+
+    els.srsSessionCount.textContent = String(srsRows.length);
+    els.hlsSessionCount.textContent = String(hlsRows.length);
+    els.srsSessions.innerHTML = "";
+    els.hlsSessions.innerHTML = "";
+
+    if (srs.error) {
+      els.srsSessions.appendChild(sessionNotice(`SRS API недоступен: ${srs.error}`, "error"));
+    }
+    renderSessionTable(els.srsSessions, srsRows, "srs");
+    renderSessionTable(els.hlsSessions, hlsRows, "hls");
+  }
+
+  function renderSessionTable(container, rows, kind) {
+    if (rows.length === 0) {
+      container.appendChild(sessionNotice("Активных сессий нет"));
+      return;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.className = "session-table-wrap";
+    const table = document.createElement("table");
+    table.className = "session-table";
+    table.appendChild(sessionTableHead(kind));
+
+    const tbody = document.createElement("tbody");
+    for (const row of rows) {
+      tbody.appendChild(kind === "srs" ? srsSessionRow(row) : hlsSessionRow(row));
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+  }
+
+  function sessionTableHead(kind) {
+    const thead = document.createElement("thead");
+    const row = document.createElement("tr");
+    const labels =
+      kind === "srs"
+        ? ["IP", "Поток", "Тип", "App/Vhost", "Трафик", "Alive", "Детали"]
+        : ["IP", "Поток", "Типы", "Последний запрос", "Запросы", "User-Agent", "Path"];
+    for (const label of labels) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      row.appendChild(th);
+    }
+    thead.appendChild(row);
+    return thead;
+  }
+
+  function srsSessionRow(session) {
+    const row = document.createElement("tr");
+    [
+      session.ip,
+      session.stream,
+      srsSessionType(session),
+      [session.app, session.vhost].filter(Boolean).join(" / "),
+      srsSessionTraffic(session),
+      formatSessionDurationMs(session.aliveMs),
+      srsSessionDetails(session)
+    ].forEach((value, index) => row.appendChild(sessionCell(value, index === 6 ? "session-detail" : "")));
+    return row;
+  }
+
+  function hlsSessionRow(session) {
+    const row = document.createElement("tr");
+    [
+      session.ip,
+      session.stream,
+      hlsSessionTypes(session),
+      hlsLastSeen(session),
+      session.requests,
+      session.userAgent,
+      session.lastPath
+    ].forEach((value, index) => row.appendChild(sessionCell(value, index >= 5 ? "session-detail" : "")));
+    return row;
+  }
+
+  function sessionCell(value, className = "") {
+    const cell = document.createElement("td");
+    if (className) cell.className = className;
+    cell.textContent = value == null || value === "" ? "-" : String(value);
+    return cell;
+  }
+
+  function sessionNotice(message, type = "") {
+    const empty = document.createElement("div");
+    empty.className = `session-notice${type ? ` is-${type}` : ""}`;
+    empty.textContent = message;
+    return empty;
+  }
+
+  function srsSessionType(session) {
+    return [session.type, session.publish ? "publisher" : ""].filter(Boolean).join(" · ");
+  }
+
+  function srsSessionTraffic(session) {
+    const parts = [];
+    if (numberValue(session.recvKbps) > 0) parts.push(`in ${formatKbps(session.recvKbps)}`);
+    if (numberValue(session.sendKbps) > 0) parts.push(`out ${formatKbps(session.sendKbps)}`);
+    if (numberValue(session.recvBytes) > 0) parts.push(`${formatBytes(session.recvBytes)} recv`);
+    if (numberValue(session.sendBytes) > 0) parts.push(`${formatBytes(session.sendBytes)} sent`);
+    return parts.join(" · ");
+  }
+
+  function srsSessionDetails(session) {
+    const details = [session.url, session.tcUrl, session.pageUrl].filter(Boolean);
+    if (session.id) details.push(`id ${session.id}`);
+    if (session.extra && Object.keys(session.extra).length > 0) {
+      details.push(JSON.stringify(session.extra));
+    }
+    return details.join(" · ");
+  }
+
+  function hlsSessionTypes(session) {
+    const types = Array.isArray(session.types) ? session.types : Object.keys(session.requestTypes || {});
+    return types.join(", ");
+  }
+
+  function hlsLastSeen(session) {
+    const lastSeen = Number(session.lastSeenUnix);
+    if (!Number.isFinite(lastSeen) || lastSeen <= 0) return "";
+    const age = numberValue(session.ageSeconds);
+    return `${formatDateTime(lastSeen)} · ${age}s ago`;
+  }
+
+  function formatSessionDurationMs(value) {
+    const ms = numberValue(value);
+    if (ms <= 0) return "";
+    const seconds = Math.floor(ms / 1000);
+    if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+    if (seconds >= 60) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return `${seconds}s`;
+  }
+
+  function formatBytes(value) {
+    const bytes = numberValue(value);
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${bytes} B`;
+  }
+
   function formatLogTime(value) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "--:--:--";
@@ -1659,6 +1862,7 @@
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
     els.refreshFfprobe.addEventListener("click", () => guarded(loadFfprobe));
+    els.refreshSessions.addEventListener("click", () => guarded(() => loadSessions({ forceRender: true })));
     els.apiHelp.addEventListener("toggle", () => {
       if (els.apiHelp.open) renderApiLinks(selectedStream());
     });
@@ -1709,13 +1913,25 @@
     els.startStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/start`, "POST", {});
-      toast("Поток запущен");
+      toast("Runtime запущен");
       await loadStreams(true);
     }));
     els.stopStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/stop`, "POST", {});
-      toast("Поток остановлен");
+      toast("Runtime остановлен");
+      await loadStreams(true);
+    }));
+    els.enableStream.addEventListener("click", () => guarded(async () => {
+      const stream = requireStream();
+      await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/enable`, "POST", {});
+      toast("Поток включён в config");
+      await loadStreams(true);
+    }));
+    els.disableStream.addEventListener("click", () => guarded(async () => {
+      const stream = requireStream();
+      await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/disable`, "POST", {});
+      toast("Поток выключен в config");
       await loadStreams(true);
     }));
     els.deleteStream.addEventListener("click", () => guarded(async () => {
@@ -1822,6 +2038,7 @@
     });
     if (name === "logs") guarded(loadLogs);
     if (name === "ffprobe") guarded(loadFfprobe);
+    if (name === "sessions") guarded(() => loadSessions({ forceRender: true }));
   }
 
   async function guarded(fn) {
