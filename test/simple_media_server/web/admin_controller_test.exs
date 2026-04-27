@@ -56,6 +56,11 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "payload.retentionDays = retention"
     assert js_conn.resp_body =~ "srsStreamName"
     assert js_conn.resp_body =~ "whepStreamName"
+    assert js_conn.resp_body =~ "streamsSignature"
+    assert js_conn.resp_body =~ "rangesSignature"
+    assert js_conn.resp_body =~ "renderApiLinksIfOpen"
+    assert js_conn.resp_body =~ "handleStreamListClick"
+    assert js_conn.resp_body =~ "document.hidden"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]

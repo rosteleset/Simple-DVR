@@ -31,7 +31,14 @@
     streamPage: 1,
     streamPageSize: loadStreamPageSize(),
     activeTab: "monitor",
-    bulkSelection: new Set()
+    bulkSelection: new Set(),
+    streamsLoading: false,
+    rangesLoading: false,
+    pendingStreamsRefresh: null,
+    pendingRangesRefresh: null,
+    streamsSignature: "",
+    rangesSignature: "",
+    rangesStream: null
   };
 
   const els = {
@@ -57,6 +64,7 @@
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
+    apiHelp: document.getElementById("api-help"),
     apiLinks: document.getElementById("api-links"),
     tabs: document.querySelectorAll(".tab"),
     panels: {
@@ -180,18 +188,54 @@
     window.localStorage.setItem(STREAM_PAGE_SIZE_KEY, String(value));
   }
 
-  async function loadStreams(keepSelection = true) {
+  async function loadStreams(keepSelection = true, options = {}) {
+    if (state.streamsLoading) {
+      state.pendingStreamsRefresh = {
+        keepSelection,
+        options: { ...options, forceRender: Boolean(options.forceRender) }
+      };
+      return;
+    }
+    state.streamsLoading = true;
+    const forceRender = Boolean(options.forceRender);
+    const refreshRanges = options.refreshRanges !== false;
+
+    try {
+      await doLoadStreams(keepSelection, forceRender, refreshRanges);
+    } finally {
+      state.streamsLoading = false;
+      const pending = state.pendingStreamsRefresh;
+      state.pendingStreamsRefresh = null;
+      if (pending) {
+        window.setTimeout(() => guarded(() => loadStreams(pending.keepSelection, pending.options)), 0);
+      }
+    }
+  }
+
+  async function doLoadStreams(keepSelection, forceRender, refreshRanges) {
     const data = await api("/api/streams");
-    state.streams = data.streams || [];
+    const streams = data.streams || [];
+    const previousSelectedName = state.selectedName;
+    const previousSignature = state.streamsSignature;
+    const nextSignature = streamsSignature(streams);
+    state.streams = streams;
+    state.streamsSignature = nextSignature;
     pruneBulkSelection();
     if (state.creatingNew) {
       state.selectedName = null;
     } else if (!keepSelection || !state.streams.some((stream) => stream.name === state.selectedName)) {
       state.selectedName = state.streams[0] ? state.streams[0].name : null;
     }
-    renderStreams();
-    renderSelected();
-    await loadRanges();
+
+    const selectionChanged = previousSelectedName !== state.selectedName;
+    const streamsChanged = previousSignature !== nextSignature;
+    if (forceRender || streamsChanged || selectionChanged) {
+      renderStreams();
+      renderSelected();
+    }
+    if (refreshRanges) {
+      await loadRanges({ forceRender: forceRender || selectionChanged });
+    }
     if (state.activeTab === "logs" && els.autoRefreshLogs.checked) {
       await loadLogs();
     }
@@ -199,6 +243,7 @@
 
   function renderStreams() {
     els.streamList.innerHTML = "";
+    const fragment = document.createDocumentFragment();
     renderStreamSummary();
     const streams = filteredStreams();
     clampStreamPage(streams.length);
@@ -218,16 +263,14 @@
       item.className = `stream-item${stream.name === state.selectedName ? " is-active" : ""}`;
       item.tabIndex = 0;
       item.setAttribute("role", "button");
+      item.dataset.streamName = stream.name;
 
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.className = "stream-select";
       checkbox.checked = state.bulkSelection.has(stream.name);
       checkbox.setAttribute("aria-label", `Выделить ${stream.name}`);
-      checkbox.addEventListener("click", (event) => event.stopPropagation());
-      checkbox.addEventListener("change", () => {
-        setBulkSelected(stream.name, checkbox.checked);
-      });
+      checkbox.dataset.selectStream = stream.name;
       item.appendChild(checkbox);
 
       const main = document.createElement("div");
@@ -243,19 +286,13 @@
 
       const actions = document.createElement("div");
       actions.className = "stream-quick-actions";
-      actions.appendChild(quickActionButton("Старт", () => quickStreamAction(stream.name, "start")));
-      actions.appendChild(quickActionButton("Стоп", () => quickStreamAction(stream.name, "stop"), "danger"));
+      actions.appendChild(quickActionButton("Старт", "start"));
+      actions.appendChild(quickActionButton("Стоп", "stop", "danger"));
       item.appendChild(actions);
 
-      item.addEventListener("click", () => selectStream(stream.name));
-      item.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          selectStream(stream.name);
-        }
-      });
-      els.streamList.appendChild(item);
+      fragment.appendChild(item);
     }
+    els.streamList.appendChild(fragment);
     updateBulkToolbar();
   }
 
@@ -292,6 +329,31 @@
       waiting: state.streams.filter((stream) => stream.enabled && !stream.running).length,
       restarting: state.streams.filter((stream) => stream.restarting).length
     };
+  }
+
+  function streamsSignature(streams) {
+    return JSON.stringify(
+      streams.map((stream) => [
+        stream.name,
+        stream.source || "",
+        stream.enabled ? 1 : 0,
+        stream.running ? 1 : 0,
+        stream.restarting ? 1 : 0,
+        stream.supervisorRunning ? 1 : 0,
+        stream.osPid || "",
+        stream.retentionDays ?? "",
+        stream.disableAudio ? 1 : 0,
+        lines(stream.audioArgs),
+        lines(stream.ffmpegInputArgs),
+        lines(stream.ffmpegArgs),
+        stream.rtmpPushUrl || "",
+        stream.srsStreamName || ""
+      ])
+    );
+  }
+
+  function rangesSignature(ranges) {
+    return ranges.map((range) => `${range.from}:${range.duration}`).join("|");
   }
 
   function pageStreams(streams = filteredStreams()) {
@@ -342,21 +404,20 @@
     state.selectedName = stream.name;
     state.creatingNew = false;
     state.formDirty = false;
+    resetRangesState();
     renderStreams();
     renderSelected();
+    renderTimeline();
     await loadRanges();
     if (state.activeTab === "logs") await loadLogs();
   }
 
-  function quickActionButton(label, handler, className = "") {
+  function quickActionButton(label, action, className = "") {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `mini-button${className ? ` ${className}` : ""}`;
     button.textContent = label;
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      guarded(handler);
-    });
+    button.dataset.streamAction = action;
     return button;
   }
 
@@ -461,9 +522,11 @@
     els.selectedTitle.textContent = stream ? stream.name : "-";
     els.statusPills.innerHTML = "";
     if (!stream) {
+      resetRangesState();
+      renderTimeline();
       fillForm(null);
       setButtons(null);
-      renderApiLinks(null);
+      renderApiLinksIfOpen(null);
       renderLogs(null);
       return;
     }
@@ -474,7 +537,7 @@
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
     fillForm(stream);
     setButtons(stream);
-    renderApiLinks(stream);
+    renderApiLinksIfOpen(stream);
   }
 
   function addPill(text, good) {
@@ -508,23 +571,53 @@
     return "is-stopped";
   }
 
-  async function loadRanges() {
+  async function loadRanges(options = {}) {
+    if (state.rangesLoading) {
+      state.pendingRangesRefresh = {
+        forceRender: Boolean(options.forceRender || (state.pendingRangesRefresh && state.pendingRangesRefresh.forceRender))
+      };
+      return;
+    }
     const stream = selectedStream();
+    const streamName = stream ? stream.name : null;
+    const forceRender = Boolean(options.forceRender);
     const preserveSelection =
       stream && state.archiveSelectionStream === stream.name && validSelection(state.selectionStart, state.selectionEnd);
     const preservedStart = state.selectionStart;
     const preservedEnd = state.selectionEnd;
-    state.ranges = [];
     if (!stream) {
+      state.ranges = [];
+      state.rangesSignature = "";
+      state.rangesStream = null;
       clearSelection();
       renderTimeline();
       return;
     }
+    state.rangesLoading = true;
     try {
       const data = await api(`/${encodeURIComponent(stream.name)}/recording_status.json`);
-      state.ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+      if (state.selectedName !== streamName) return;
+      const ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+      const nextSignature = rangesSignature(ranges);
+      const changed = state.rangesStream !== streamName || state.rangesSignature !== nextSignature;
+      if (!changed && !forceRender) return;
+      state.ranges = ranges;
+      state.rangesSignature = nextSignature;
+      state.rangesStream = streamName;
     } catch (_error) {
+      if (state.selectedName !== streamName) return;
+      const changed = state.rangesStream !== streamName || state.rangesSignature !== "";
+      if (!changed && !forceRender) return;
       state.ranges = [];
+      state.rangesSignature = "";
+      state.rangesStream = streamName;
+    } finally {
+      state.rangesLoading = false;
+      const pending = state.pendingRangesRefresh;
+      state.pendingRangesRefresh = null;
+      if (pending) {
+        window.setTimeout(() => guarded(() => loadRanges(pending)), 0);
+      }
     }
     if (!updateTimelineBounds()) {
       clearSelection();
@@ -536,7 +629,7 @@
       state.selectionEnd = preservedEnd;
       state.archiveSelectionStream = stream.name;
       updateMp4Link();
-      renderApiLinks(stream);
+      renderApiLinksIfOpen(stream);
     } else {
       setDefaultSelection(stream.name);
     }
@@ -575,7 +668,14 @@
     els.archiveStart.value = "";
     els.archiveEnd.value = "";
     updateMp4Link();
-    renderApiLinks(selectedStream());
+    renderApiLinksIfOpen(selectedStream());
+  }
+
+  function resetRangesState() {
+    state.ranges = [];
+    state.rangesSignature = "";
+    state.rangesStream = null;
+    clearSelection();
   }
 
   function validSelection(start, end) {
@@ -597,13 +697,14 @@
       return;
     }
     const span = state.timelineEnd - state.timelineStart;
+    const fragment = document.createDocumentFragment();
     for (const range of state.ranges) {
       const bar = document.createElement("div");
       bar.className = "range-bar";
       bar.style.left = `${((range.from - state.timelineStart) / span) * 100}%`;
       bar.style.width = `${Math.max((range.duration / span) * 100, 0.4)}%`;
       bar.title = `${formatDateTime(range.from)} - ${formatDateTime(range.from + range.duration)}`;
-      els.timeline.appendChild(bar);
+      fragment.appendChild(bar);
     }
     if (state.selectionStart && state.selectionEnd) {
       const visibleStart = Math.max(state.selectionStart, state.timelineStart);
@@ -613,21 +714,22 @@
       if (visibleEnd > visibleStart) {
         selection.style.left = `${((visibleStart - state.timelineStart) / span) * 100}%`;
         selection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.4)}%`;
-        els.timeline.appendChild(selection);
+        fragment.appendChild(selection);
       }
     }
-    addTimelineLabel(state.timelineStart, "0%");
-    addTimelineLabel(state.timelineEnd, "100%");
+    fragment.appendChild(timelineLabel(state.timelineStart, "0%"));
+    fragment.appendChild(timelineLabel(state.timelineEnd, "100%"));
+    els.timeline.appendChild(fragment);
     els.rangeSummary.textContent =
       `${state.ranges.length} диапазон(ов), ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)}`;
   }
 
-  function addTimelineLabel(unix, left) {
+  function timelineLabel(unix, left) {
     const label = document.createElement("span");
     label.className = "timeline-label";
     label.style.left = left;
     label.textContent = shortDateTime(unix);
-    els.timeline.appendChild(label);
+    return label;
   }
 
   function timelineUnix(event) {
@@ -642,7 +744,7 @@
     els.archiveStart.value = toDatetimeLocal(state.selectionStart);
     els.archiveEnd.value = toDatetimeLocal(state.selectionEnd);
     updateMp4Link();
-    renderApiLinks(selectedStream());
+    renderApiLinksIfOpen(selectedStream());
   }
 
   function syncSelectionFromFields() {
@@ -654,7 +756,7 @@
       state.archiveSelectionStream = state.selectedName;
       renderTimeline();
       updateMp4Link();
-      renderApiLinks(selectedStream());
+      renderApiLinksIfOpen(selectedStream());
     }
   }
 
@@ -887,6 +989,11 @@
     const stream = requireStream();
     const range = selectedArchive();
     return `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
+  }
+
+  function renderApiLinksIfOpen(stream) {
+    if (!els.apiHelp.open) return;
+    renderApiLinks(stream);
   }
 
   function renderApiLinks(stream) {
@@ -1179,13 +1286,13 @@
         sessionStorage.removeItem("simple-dvr-whep-base");
       }
       toast("WHEP base URL сохранён");
-      renderApiLinks(selectedStream());
+      renderApiLinksIfOpen(selectedStream());
     }));
     els.clearWhepBase.addEventListener("click", () => {
       sessionStorage.removeItem("simple-dvr-whep-base");
       els.whepBaseInput.value = "";
       toast("WHEP base URL сброшен");
-      renderApiLinks(selectedStream());
+      renderApiLinksIfOpen(selectedStream());
     });
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
@@ -1202,8 +1309,14 @@
     els.bulkActionButtons.forEach((button) => {
       button.addEventListener("click", () => guarded(() => bulkAction(button.dataset.bulkAction)));
     });
+    els.streamList.addEventListener("click", handleStreamListClick);
+    els.streamList.addEventListener("change", handleStreamListChange);
+    els.streamList.addEventListener("keydown", handleStreamListKeydown);
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
+    els.apiHelp.addEventListener("toggle", () => {
+      if (els.apiHelp.open) renderApiLinks(selectedStream());
+    });
     els.tabs.forEach((tab) => {
       tab.addEventListener("click", () => {
         switchTab(tab.dataset.tab);
@@ -1242,8 +1355,10 @@
       state.creatingNew = true;
       state.formDirty = false;
       state.lastFormKey = null;
+      resetRangesState();
       renderStreams();
       renderSelected();
+      renderTimeline();
       switchTab("manage");
     });
     els.startStream.addEventListener("click", () => guarded(async () => {
@@ -1269,6 +1384,40 @@
       await loadStreams(false);
     }));
     wireTimelineDrag();
+  }
+
+  function handleStreamListClick(event) {
+    if (!(event.target instanceof Element)) return;
+    if (event.target.closest("[data-select-stream]")) return;
+
+    const actionButton = event.target.closest("[data-stream-action]");
+    if (actionButton) {
+      const item = actionButton.closest(".stream-item");
+      const name = item ? item.dataset.streamName : "";
+      const action = actionButton.dataset.streamAction;
+      if (name && action) guarded(() => quickStreamAction(name, action));
+      return;
+    }
+
+    const item = event.target.closest(".stream-item");
+    if (item && item.dataset.streamName) {
+      guarded(() => selectStream(item.dataset.streamName));
+    }
+  }
+
+  function handleStreamListChange(event) {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    const name = event.target.dataset.selectStream;
+    if (name) setBulkSelected(name, event.target.checked);
+  }
+
+  function handleStreamListKeydown(event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (!(event.target instanceof Element)) return;
+    const item = event.target.closest(".stream-item");
+    if (!item || event.target !== item || !item.dataset.streamName) return;
+    event.preventDefault();
+    guarded(() => selectStream(item.dataset.streamName));
   }
 
   function wireTimelineDrag() {
@@ -1341,5 +1490,10 @@
   wireEvents();
   setButtons(null);
   guarded(() => loadStreams(false));
-  state.refreshTimer = window.setInterval(() => guarded(() => loadStreams(true)), ADMIN_REFRESH_MS);
+  state.refreshTimer = window.setInterval(() => {
+    if (!document.hidden) guarded(() => loadStreams(true));
+  }, ADMIN_REFRESH_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) guarded(() => loadStreams(true, { forceRender: true }));
+  });
 })();
