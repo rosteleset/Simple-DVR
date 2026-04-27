@@ -12,7 +12,8 @@
     refreshTimer: null,
     creatingNew: false,
     formDirty: false,
-    lastFormKey: null
+    lastFormKey: null,
+    streamFilter: ""
   };
 
   const els = {
@@ -23,6 +24,7 @@
     whepBaseInput: document.getElementById("whep-base-input"),
     clearWhepBase: document.getElementById("clear-whep-base"),
     refreshStreams: document.getElementById("refresh-streams"),
+    streamSearch: document.getElementById("stream-search"),
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
@@ -130,10 +132,15 @@
   function renderStreams() {
     els.streamList.innerHTML = "";
     if (state.streams.length === 0) {
-      els.streamList.textContent = "Потоков нет";
+      renderStreamEmpty("Потоков нет");
       return;
     }
-    for (const stream of state.streams) {
+    const streams = filteredStreams();
+    if (streams.length === 0) {
+      renderStreamEmpty("Ничего не найдено");
+      return;
+    }
+    for (const stream of streams) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = `stream-item${stream.name === state.selectedName ? " is-active" : ""}`;
@@ -154,6 +161,23 @@
       });
       els.streamList.appendChild(button);
     }
+  }
+
+  function filteredStreams() {
+    const query = state.streamFilter.trim().toLowerCase();
+    if (!query) return state.streams;
+    return state.streams.filter((stream) => {
+      return [stream.name, stream.source, stream.rtmpPushUrl]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(query));
+    });
+  }
+
+  function renderStreamEmpty(message) {
+    const empty = document.createElement("div");
+    empty.className = "stream-empty";
+    empty.textContent = message;
+    els.streamList.appendChild(empty);
   }
 
   function renderSelected() {
@@ -591,6 +615,10 @@
       sessionStorage.removeItem("simple-dvr-whep-base");
       els.whepBaseInput.value = "";
       toast("WHEP base URL сброшен");
+    });
+    els.streamSearch.addEventListener("input", () => {
+      state.streamFilter = els.streamSearch.value;
+      renderStreams();
     });
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));

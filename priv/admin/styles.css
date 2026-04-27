@@ -169,6 +169,18 @@ label {
   gap: 8px;
 }
 
+.stream-search {
+  margin-bottom: 12px;
+}
+
+.stream-empty {
+  border: 1px dashed var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+  padding: 12px;
+  text-align: center;
+}
+
 .stream-item {
   display: grid;
   gap: 6px;
