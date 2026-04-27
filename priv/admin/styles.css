@@ -763,13 +763,32 @@ video {
   pointer-events: none;
 }
 
+.timeline-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(102, 112, 121, 0.28);
+  pointer-events: none;
+}
+
 .timeline-label {
   position: absolute;
+  left: 0;
   bottom: 5px;
   color: var(--muted);
   font-size: 11px;
+  line-height: 1;
   transform: translateX(-50%);
   white-space: nowrap;
+}
+
+.timeline-tick.is-start .timeline-label {
+  transform: translateX(4px);
+}
+
+.timeline-tick.is-end .timeline-label {
+  transform: translateX(calc(-100% - 4px));
 }
 
 .time-fields,

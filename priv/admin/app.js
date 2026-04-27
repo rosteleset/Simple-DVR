@@ -37,6 +37,8 @@
     activePage: "main",
     activeTab: "monitor",
     serverConfig: null,
+    ffmpegLogs: null,
+    eventLogs: [],
     sessions: null,
     bulkSelection: new Set(),
     streamsLoading: false,
@@ -115,9 +117,13 @@
     buildMp4Link: document.getElementById("build-mp4-link"),
     mp4Link: document.getElementById("mp4-link"),
     refreshLogs: document.getElementById("refresh-logs"),
+    copyLogs: document.getElementById("copy-logs"),
+    clearLogs: document.getElementById("clear-logs"),
     autoRefreshLogs: document.getElementById("auto-refresh-logs"),
     ffmpegLogs: document.getElementById("ffmpeg-logs"),
     refreshEvents: document.getElementById("refresh-events"),
+    copyEvents: document.getElementById("copy-events"),
+    clearEvents: document.getElementById("clear-events"),
     autoRefreshEvents: document.getElementById("auto-refresh-events"),
     eventLogs: document.getElementById("event-logs"),
     refreshFfprobe: document.getElementById("refresh-ffprobe"),
@@ -1017,8 +1023,9 @@
         fragment.appendChild(selection);
       }
     }
-    fragment.appendChild(timelineLabel(viewStart, "0%"));
-    fragment.appendChild(timelineLabel(viewEnd, "100%"));
+    for (const tick of timelineTicks(viewStart, viewEnd)) {
+      fragment.appendChild(timelineTick(tick.unix, tick.left, tick.position, span));
+    }
     els.timeline.appendChild(fragment);
     els.rangeSummary.textContent =
       `${state.ranges.length} диапазон(ов), видно ${formatDateTime(viewStart)} - ${formatDateTime(viewEnd)} ` +
@@ -1089,12 +1096,44 @@
     });
   }
 
-  function timelineLabel(unix, left) {
+  function timelineTicks(viewStart, viewEnd) {
+    const span = viewEnd - viewStart;
+    const width = els.timeline.clientWidth || 640;
+    const targetCount = Math.max(3, Math.min(8, Math.floor(width / 130)));
+    const step = timelineStep(span / Math.max(targetCount - 1, 1));
+    const ticks = [{ unix: viewStart, left: 0, position: "start" }];
+    const first = Math.ceil(viewStart / step) * step;
+
+    for (let unix = first; unix < viewEnd; unix += step) {
+      const left = ((unix - viewStart) / span) * 100;
+      if (left > 7 && left < 93) ticks.push({ unix, left, position: "middle" });
+    }
+
+    ticks.push({ unix: viewEnd, left: 100, position: "end" });
+    return ticks;
+  }
+
+  function timelineStep(targetSeconds) {
+    const steps = [
+      1, 2, 5, 10, 15, 30,
+      60, 120, 300, 600, 900, 1800,
+      3600, 7200, 10_800, 21_600, 43_200, 86_400,
+      172_800, 604_800, 2_592_000
+    ];
+    return steps.find((step) => step >= targetSeconds) || steps[steps.length - 1];
+  }
+
+  function timelineTick(unix, left, position, span) {
+    const tick = document.createElement("div");
+    tick.className = `timeline-tick is-${position}`;
+    tick.style.left = `${left}%`;
+
     const label = document.createElement("span");
     label.className = "timeline-label";
-    label.style.left = left;
-    label.textContent = shortDateTime(unix);
-    return label;
+    label.textContent = formatTimelineLabel(unix, span);
+    tick.appendChild(label);
+
+    return tick;
   }
 
   function timelineUnix(event) {
@@ -1601,6 +1640,7 @@
   }
 
   function renderLogs(logs) {
+    state.ffmpegLogs = logs;
     els.ffmpegLogs.innerHTML = "";
     if (!logs) {
       renderLogEmpty("Выберите поток, чтобы увидеть логи FFmpeg");
@@ -1638,6 +1678,26 @@
     els.ffmpegLogs.appendChild(empty);
   }
 
+  function clearLogs() {
+    els.autoRefreshLogs.checked = false;
+    state.ffmpegLogs = [];
+    els.ffmpegLogs.innerHTML = "";
+    renderLogEmpty("Лог очищен локально. Нажмите Обновить, чтобы загрузить снова.");
+  }
+
+  async function copyLogs() {
+    await copyLogEntries(state.ffmpegLogs, (entry) =>
+      [
+        formatLogDateTime(entry.timestamp),
+        entry.level || "info",
+        entry.source || "",
+        entry.message || ""
+      ]
+        .filter(Boolean)
+        .join(" ")
+    );
+  }
+
   async function loadEvents() {
     if (state.eventsLoading) return;
     state.eventsLoading = true;
@@ -1651,6 +1711,7 @@
   }
 
   function renderEvents(logs) {
+    state.eventLogs = logs;
     els.eventLogs.innerHTML = "";
     if (logs.length === 0) {
       renderEventLogEmpty("Событий SimpleDVR пока нет");
@@ -1689,6 +1750,31 @@
     const camera = entry.camera || "";
     if (!camera || message.includes(camera)) return message;
     return `[${camera}] ${message}`;
+  }
+
+  function clearEvents() {
+    els.autoRefreshEvents.checked = false;
+    state.eventLogs = [];
+    els.eventLogs.innerHTML = "";
+    renderEventLogEmpty("Лог очищен локально. Нажмите Обновить, чтобы загрузить снова.");
+  }
+
+  async function copyEvents() {
+    await copyLogEntries(state.eventLogs, (entry) =>
+      [
+        formatLogDateTime(entry.timestamp),
+        entry.level || "info",
+        entry.source || "",
+        eventMessageText(entry)
+      ]
+        .filter(Boolean)
+        .join(" ")
+    );
+  }
+
+  async function copyLogEntries(entries, formatEntry) {
+    if (!Array.isArray(entries) || entries.length === 0) throw new Error("Нет логов для копирования");
+    await copyToClipboard(entries.map(formatEntry).join("\n"));
   }
 
   function renderEventLogEmpty(message) {
@@ -2009,6 +2095,12 @@
     return date.toLocaleTimeString();
   }
 
+  function formatLogDateTime(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toISOString();
+  }
+
   function formatProbeDuration(value) {
     const number = Number(value);
     if (!Number.isFinite(number) || number <= 0) return "-";
@@ -2072,6 +2164,22 @@
       hour: "2-digit",
       minute: "2-digit"
     });
+  }
+
+  function formatTimelineLabel(unix, spanSeconds) {
+    const date = new Date(unix * 1000);
+    if (spanSeconds <= 6 * 3600) {
+      return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+    if (spanSeconds <= 2 * 86_400) {
+      return date.toLocaleString([], {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    }
+    return shortDateTime(unix);
   }
 
   function formatKbps(value) {
@@ -2187,7 +2295,11 @@
       });
     });
     els.refreshLogs.addEventListener("click", () => guarded(loadLogs));
+    els.copyLogs.addEventListener("click", () => guarded(copyLogs));
+    els.clearLogs.addEventListener("click", clearLogs);
     els.refreshEvents.addEventListener("click", () => guarded(loadEvents));
+    els.copyEvents.addEventListener("click", () => guarded(copyEvents));
+    els.clearEvents.addEventListener("click", clearEvents);
     els.playLiveHls.addEventListener("click", () => guarded(playLiveHls));
     els.overlayPlayLiveHls.addEventListener("click", () => guarded(playLiveHls));
     els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
