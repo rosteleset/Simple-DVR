@@ -222,15 +222,30 @@
                 <div class="args-grid">
                   <label>
                     Audio args
-                    <textarea id="stream-audio-args" rows="4" spellcheck="false"></textarea>
+                    <textarea
+                      id="stream-audio-args"
+                      rows="4"
+                      spellcheck="false"
+                      placeholder='по одному аргументу на строку или ["-an"]'
+                    ></textarea>
                   </label>
                   <label>
                     FFmpeg input args
-                    <textarea id="stream-input-args" rows="4" spellcheck="false"></textarea>
+                    <textarea
+                      id="stream-input-args"
+                      rows="4"
+                      spellcheck="false"
+                      placeholder='по одному аргументу на строку или ["-fflags","+genpts"]'
+                    ></textarea>
                   </label>
                   <label>
                     FFmpeg args
-                    <textarea id="stream-ffmpeg-args" rows="4" spellcheck="false"></textarea>
+                    <textarea
+                      id="stream-ffmpeg-args"
+                      rows="4"
+                      spellcheck="false"
+                      placeholder='по одному аргументу на строку или ["-bsf:v","dump_extra"]'
+                    ></textarea>
                   </label>
                 </div>
 

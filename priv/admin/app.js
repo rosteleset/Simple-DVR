@@ -2328,7 +2328,21 @@
   }
 
   function listFromTextarea(value) {
-    return value
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+          return parsed.map((item) => item.trim()).filter(Boolean);
+        }
+      } catch (_error) {
+        // Fall back to one-argument-per-line parsing below.
+      }
+    }
+
+    return trimmed
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
