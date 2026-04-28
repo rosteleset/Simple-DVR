@@ -4,12 +4,13 @@ defmodule SimpleMediaServer.Camera.FFprobe do
   require Logger
 
   alias SimpleMediaServer.Camera.FFmpegLogStore
+  alias SimpleMediaServer.Camera.FFprobeRetry
   alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.EventLogStore
 
-  @timeout_ms 10_000
+  @timeout_ms 60_000
   @min_interval_ms 60_000
   @max_output_bytes 200_000
 
@@ -229,6 +230,7 @@ defmodule SimpleMediaServer.Camera.FFprobe do
   defp persist_and_log(%Camera{} = camera, %{status: "ok"} = result) do
     if current_camera?(camera) do
       :ok = FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, result)
+      :ok = FFprobeRetry.cancel(camera.name)
       Logger.info("ffprobe completed for #{camera.name}: #{probe_summary(result)}")
 
       FFmpegLogStore.append(camera.name, :info, "ffprobe completed: #{probe_summary(result)}", %{
@@ -254,6 +256,7 @@ defmodule SimpleMediaServer.Camera.FFprobe do
   defp persist_and_log(%Camera{} = camera, %{status: "error"} = result) do
     if current_camera?(camera) do
       :ok = FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, result)
+      :ok = FFprobeRetry.schedule(camera.name, camera.source, camera.ffmpeg_input_args)
       Logger.warning("ffprobe failed for #{camera.name}: #{result.error}")
 
       FFmpegLogStore.append(camera.name, :warning, "ffprobe failed: #{result.error}", %{

@@ -271,7 +271,8 @@ button.stream-stat:hover,
 }
 
 .stream-stat.is-archive-missing,
-.stream-stat.is-ffmpeg-failed {
+.stream-stat.is-ffmpeg-failed,
+.stream-stat.is-ffprobe-error {
   border-color: rgba(179, 38, 30, 0.32);
 }
 

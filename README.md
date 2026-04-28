@@ -118,7 +118,7 @@ The panel can:
 - list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime, and SRS publish status from `GET /api/streams`
 - show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
 - filter the stream list by clicking aggregate summary cards
-- show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ffmpeg processes, streams without an ffmpeg process, restarting, and SRS live/viewer/bitrate stats
+- show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ffmpeg processes, streams without an ffmpeg process, streams with the last ffprobe error, restarting, and SRS live/viewer/bitrate stats
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
 - add, modify, temporarily start/stop runtime, persistently enable/disable, and delete streams through the management API
 - configure global `Auth backend URL` and per-stream playback authorization mode/token
@@ -141,7 +141,9 @@ Both panels can preload a token from `/admin?token=<token>` or `/dashboard?token
 
 When the panel is opened through the Elixir port `3000`, WebRTC is not available on the same origin because WHEP is provided by the nginx/SRS endpoint. Set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
 
-The stream-list `SRS publish ok` tag means the stream has `rtmpPushUrl`, ffprobe reported H.264, and SRS currently sees the published stream. It does not prove that a browser has decoded video frames. For browser playback diagnostics, distinguish SRS publish, WHEP session establishment, and actual playback in the video element.
+The stream-list `SRS publish ok` tag means the stream has `rtmpPushUrl` and SRS currently sees the published stream. It does not prove that a browser has decoded video frames. For browser playback diagnostics, distinguish SRS publish, WHEP session establishment, and actual playback in the video element.
+
+If ffprobe fails, SimpleDVR stores the error in `ffprobeSummary`, shows the stream in the `Ffprobe error` counter, and automatically retries ffprobe after 5 minutes until the status becomes successful or the stream settings change.
 
 Playback authorization applies to HLS playlist endpoints and the Simple-DVR `/:camera/whep/` endpoint. DVR segment URLs under `/dvr/...` are not tokenized by generated playlists. `authBackend` calls the configured `authBackendUrl` with Flussonic-compatible play auth query parameters; fields that Simple-DVR does not track are sent as `NonAvailable`.
 

@@ -118,7 +118,7 @@ mix run --no-halt
 - показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime и SRS publish из `GET /api/streams`
 - показывать в списке теги из `ffprobeSummary`: video codec, audio codec, bitrate и готовность SRS/WebRTC publish
 - фильтровать список потоков кликом по карточкам сводной статистики
-- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ffmpeg process, потокам без процесса ffmpeg, restarting и SRS live/viewer/bitrate stats
+- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ffmpeg process, потокам без процесса ffmpeg, потокам с последней ошибкой ffprobe, restarting и SRS live/viewer/bitrate stats
 - искать и постранично показывать потоки по имени/source URL, выделять видимую страницу и выполнять массовый старт/стоп/включение/отключение/удаление
 - добавлять, изменять, временно запускать/останавливать runtime, постоянно включать/выключать и удалять потоки через management API
 - задавать глобальный `Auth backend URL` и per-stream режим/token playback-авторизации
@@ -141,7 +141,9 @@ mix run --no-halt
 
 Если панель открыта через Elixir-порт `3000`, WebRTC недоступен на том же origin, потому что WHEP отдаёт nginx/SRS endpoint. Укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
 
-Тег `SRS publish ok` в списке потоков означает, что у потока есть `rtmpPushUrl`, ffprobe увидел H.264, а SRS сейчас видит опубликованный stream. Это не доказывает, что браузер декодирует видео. При диагностике WebRTC playback разделяйте SRS publish, установление WHEP-сессии и реальное воспроизведение frames в video element.
+Тег `SRS publish ok` в списке потоков означает, что у потока есть `rtmpPushUrl`, а SRS сейчас видит опубликованный stream. Это не доказывает, что браузер декодирует видео. При диагностике WebRTC playback разделяйте SRS publish, установление WHEP-сессии и реальное воспроизведение frames в video element.
+
+Если ffprobe завершился ошибкой, SimpleDVR сохраняет ошибку в `ffprobeSummary`, показывает поток в счетчике `Ffprobe error` и автоматически пробует повторить ffprobe через 5 минут, пока статус не станет успешным или настройки потока не изменятся.
 
 Playback-авторизация применяется к HLS playlist endpoints и Simple-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Simple-DVR не отслеживает, передаются как `NonAvailable`.
 

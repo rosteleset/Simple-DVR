@@ -138,7 +138,6 @@
     playLiveWebrtc: document.getElementById("play-live-webrtc"),
     playArchiveHls: document.getElementById("play-archive-hls"),
     stopPlayer: document.getElementById("stop-player"),
-    restartStreamMonitor: document.getElementById("restart-stream-monitor"),
     buildMp4Link: document.getElementById("build-mp4-link"),
     mp4Link: document.getElementById("mp4-link"),
     refreshLogs: document.getElementById("refresh-logs"),
@@ -175,6 +174,7 @@
     newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
+    restartStream: document.getElementById("restart-stream"),
     enableStream: document.getElementById("enable-stream"),
     disableStream: document.getElementById("disable-stream"),
     deleteStream: document.getElementById("delete-stream"),
@@ -442,6 +442,13 @@
         filter: "ffmpeg-failed",
         title: "Потоки, где runtime нужен, но ffmpeg process не жив"
       },
+      {
+        label: "Ffprobe error",
+        value: stats.ffprobeError,
+        status: "ffprobe-error",
+        filter: "ffprobe-error",
+        title: "Потоки, где последний ffprobe завершился ошибкой"
+      },
       { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting" },
       { label: "SRS live", value: stats.srsActive, status: "srs", filter: "srs-live" },
       { label: "SRS нет", value: stats.srsMissing, status: "srs-missing", filter: "srs-missing" },
@@ -479,6 +486,7 @@
       archiveNotWriting: enabledStreams.filter((stream) => !archiveWriting(stream)).length,
       ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
+      ffprobeError: searched.filter(ffprobeError).length,
       restarting: searched.filter((stream) => stream.restarting).length,
       srsActive: srsStreams.filter((srs) => srs.present === true).length,
       srsMissing: srsStreams.filter((srs) => srs.present === false).length,
@@ -842,6 +850,8 @@
         return Boolean(stream.runtimeDesired && stream.running);
       case "ffmpeg-failed":
         return Boolean(stream.runtimeDesired && !stream.running);
+      case "ffprobe-error":
+        return ffprobeError(stream);
       case "restarting":
         return Boolean(stream.restarting);
       case "srs-live":
@@ -861,6 +871,10 @@
 
   function archiveWriting(stream) {
     return Boolean(stream.enabled && stream.archiveStatus && stream.archiveStatus.writing);
+  }
+
+  function ffprobeError(stream) {
+    return Boolean(stream.ffprobeSummary && stream.ffprobeSummary.status === "error");
   }
 
   function renderStreamEmpty(message) {
@@ -932,13 +946,13 @@
     const webRtcReady = webRtcAvailable(stream);
     els.startStream.disabled = !hasSelection;
     els.stopStream.disabled = !hasSelection;
+    els.restartStream.disabled = !hasSelection;
     els.enableStream.disabled = !hasSelection;
     els.disableStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
     els.playLiveHls.disabled = !liveAvailable;
     els.overlayPlayLiveHls.disabled = !liveAvailable;
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
-    els.restartStreamMonitor.disabled = !hasSelection;
     const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ffmpeg потока не запущен" : "";
     els.playLiveHls.title = liveTitle;
     els.overlayPlayLiveHls.title = liveTitle;
@@ -2284,7 +2298,7 @@
 
   async function waitForFfprobeResult(name, previousTimestamp) {
     let latest = null;
-    for (let attempt = 0; attempt < 9; attempt += 1) {
+    for (let attempt = 0; attempt < 36; attempt += 1) {
       await delay(attempt === 0 ? 1200 : 2000);
       if (state.selectedName !== name) return latest;
       const data = await api(`/api/streams/${encodeURIComponent(name)}/ffprobe`);
@@ -2890,7 +2904,7 @@
       toast("Runtime остановлен");
       await loadStreams(true);
     }));
-    els.restartStreamMonitor.addEventListener("click", () => guarded(async () => {
+    els.restartStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/restart`, "POST", {});
       toast("Runtime перезапущен");
