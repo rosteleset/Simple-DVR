@@ -143,7 +143,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         end
       )
 
-    {:reply, reply, state}
+    {:reply, reply, state, :hibernate}
   end
 
   @impl true
@@ -164,17 +164,17 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         end
       )
 
-    {:reply, reply, state}
+    {:reply, reply, state, :hibernate}
   end
 
   @impl true
   def handle_call(:latest_entry, _from, state) do
-    {:reply, hydrate_entry(state.latest_entry, state), state}
+    {:reply, hydrate_entry(state.latest_entry, state), state, :hibernate}
   end
 
   @impl true
   def handle_call(:ranges, _from, state) do
-    {:reply, state.ranges, state}
+    {:reply, state.ranges, state, :hibernate}
   end
 
   @impl true
@@ -258,30 +258,30 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @impl true
   def handle_info(:refresh, state) do
     parent = self()
-    current_state = state
+    refresh_context = refresh_context(state)
 
     Task.start(fn ->
       now_ms = System.monotonic_time(:millisecond)
 
       refresh =
-        if full_refresh_due?(current_state, now_ms) do
+        if full_refresh_due?(refresh_context, now_ms) do
           Profiling.span(
             "dvr.segment_index.full_refresh",
-            %{camera: current_state.camera.name},
-            fn -> perform_full_refresh(current_state, now_ms) end
+            %{camera: refresh_context.camera_name},
+            fn -> perform_full_refresh(refresh_context, now_ms) end
           )
         else
           Profiling.span(
             "dvr.segment_index.incremental_refresh",
-            %{camera: current_state.camera.name},
-            fn -> perform_incremental_refresh(current_state, now_ms) end
+            %{camera: refresh_context.camera_name},
+            fn -> perform_incremental_refresh(refresh_context, now_ms) end
           )
         end
 
       send(parent, {:refresh_complete, refresh})
     end)
 
-    {:noreply, %{state | refresh_in_progress: true}}
+    {:noreply, %{state | refresh_in_progress: true}, :hibernate}
   end
 
   @impl true
@@ -888,29 +888,39 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp apply_reconcile_result(state, _work, _unexpected), do: state
 
+  defp refresh_context(state) do
+    %{
+      camera_name: state.camera.name,
+      camera_path: state.camera_path,
+      segment_duration: state.segment_duration,
+      full_refresh_interval_ms: state.full_refresh_interval_ms,
+      last_full_refresh_ms: state.last_full_refresh_ms
+    }
+  end
+
   defp full_refresh_due?(%{last_full_refresh_ms: 0}, _now_ms), do: true
 
   defp full_refresh_due?(state, now_ms) do
     now_ms - state.last_full_refresh_ms >= state.full_refresh_interval_ms
   end
 
-  defp perform_full_refresh(state, now_ms) do
+  defp perform_full_refresh(context, now_ms) do
     recent_hour_keys = recent_hour_keys()
 
     hour_entries =
-      scan_all_hour_entries(state.camera.name, state.camera_path)
+      scan_all_hour_entries(context.camera_name, context.camera_path)
 
     {recent_hour_entries, historical_hour_entries} =
       Profiling.span(
         "dvr.segment_index.split_hour_entries",
-        %{camera: state.camera.name, recent_hour_count: length(recent_hour_keys)},
+        %{camera: context.camera_name, recent_hour_count: length(recent_hour_keys)},
         fn -> split_hour_entries(hour_entries, recent_hour_keys) end
       )
 
     historical_entries =
       Profiling.span(
         "dvr.segment_index.flatten_historical_entries",
-        %{camera: state.camera.name},
+        %{camera: context.camera_name},
         fn ->
           flatten_hour_entries(historical_hour_entries)
         end
@@ -921,11 +931,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         "dvr.segment_index.build_historical_ranges",
         fn ->
           %{
-            camera: state.camera.name,
+            camera: context.camera_name,
             historical_entries_count: length(historical_entries)
           }
         end,
-        fn -> RangeBuilder.from_entries(historical_entries, state.segment_duration) end
+        fn -> RangeBuilder.from_entries(historical_entries, context.segment_duration) end
       )
 
     {:full,
@@ -938,11 +948,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
      }}
   end
 
-  defp perform_incremental_refresh(state, now_ms) do
+  defp perform_incremental_refresh(context, now_ms) do
     recent_hour_keys = recent_hour_keys()
 
     recent_hour_entries =
-      scan_recent_hour_entries(state.camera.name, state.camera_path, recent_hour_keys)
+      scan_recent_hour_entries(context.camera_name, context.camera_path, recent_hour_keys)
 
     {:incremental,
      %{
