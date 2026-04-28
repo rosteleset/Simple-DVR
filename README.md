@@ -131,7 +131,9 @@ mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
 Add `--write` to delete the legacy `.m4s` files. The task keeps a dry-run default
 and only prunes files older than one hour unless `--min-age SECONDS` is provided.
 After verification, set `emsLitePruneMirroredLegacyEnabled` to let retention
-cycles prune mirrored legacy files automatically.
+cycles prune mirrored legacy files automatically. When this flag is enabled,
+newly mirrored segments are also pruned immediately after the `.fmp4` mirror is
+created once `emsLitePruneMirroredLegacyMinAgeSeconds` allows it.
 
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 

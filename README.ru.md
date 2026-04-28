@@ -131,7 +131,9 @@ mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
 Для удаления legacy `.m4s` добавьте `--write`. По умолчанию задача тоже работает как
 dry-run и не трогает файлы младше одного часа, если не задан `--min-age SECONDS`.
 После проверки можно включить `emsLitePruneMirroredLegacyEnabled`, чтобы retention
-cycles удаляли mirrored legacy автоматически.
+cycles удаляли mirrored legacy автоматически. При включенном флаге новые
+mirrored-сегменты также удаляются сразу после создания `.fmp4`, как только это
+разрешает `emsLitePruneMirroredLegacyMinAgeSeconds`.
 
 Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
 

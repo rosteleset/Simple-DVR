@@ -521,4 +521,6 @@ legacy files older than one hour; override with `--min-age SECONDS` when needed.
 
 After a successful dry-run/write verification, enable
 `emsLitePruneMirroredLegacyEnabled` to keep new mirrored legacy files from
-accumulating during normal retention cycles.
+accumulating during normal retention cycles. When enabled, the watcher also
+prunes newly mirrored `.m4s` files immediately after creating the matching
+`.fmp4` once `emsLitePruneMirroredLegacyMinAgeSeconds` allows it.

@@ -5,6 +5,30 @@ defmodule SimpleMediaServer.DVR.EmsLiteLegacyPrune do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.DVR.StorageLayout
 
+  def prune_path(%Config{} = config, %Camera{} = camera, path, opts \\ [])
+      when is_binary(path) do
+    min_age_seconds =
+      Keyword.get(
+        opts,
+        :min_age_seconds,
+        config.ems_lite_prune_mirrored_legacy_min_age_seconds
+      )
+
+    now_unix = Keyword.get(opts, :now_unix, System.system_time(:second))
+    camera_path = Config.segment_camera_path(config, camera.name)
+
+    with {:ok, %{layout: :legacy_m4s, unix: unix}} <-
+           StorageLayout.segment_entry_from_path(camera_path, path),
+         true <- prunable?(camera_path, %{unix: unix}, min_age_seconds, now_unix) do
+      case File.rm(path) do
+        :ok -> :deleted
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      _other -> :kept
+    end
+  end
+
   def run(%Config{} = config, opts \\ []) do
     selected_cameras = selected_cameras(config.cameras, Keyword.get(opts, :cameras, []))
     limit = Keyword.get(opts, :limit)

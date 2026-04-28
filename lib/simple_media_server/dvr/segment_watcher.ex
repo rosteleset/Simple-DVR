@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.EmsLiteLegacyPrune
   alias SimpleMediaServer.DVR.EmsLiteMirror
   alias SimpleMediaServer.DVR.EmsLiteMirrorStats
   alias SimpleMediaServer.DVR.SegmentIndex
@@ -484,6 +485,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
       {:ok, mirrored_path} ->
         EmsLiteMirrorStats.record_success(camera.name, path, mirrored_path)
         SegmentIndex.segment_created(camera.name, mirrored_path)
+        prune_mirrored_legacy(config, camera, path)
         Map.update!(summary, :mirrored, &(&1 + 1))
 
       {:error, reason} ->
@@ -534,6 +536,25 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     end
   end
 
+  defp prune_mirrored_legacy(config, camera, path) do
+    if config.ems_lite_prune_mirrored_legacy_enabled do
+      case EmsLiteLegacyPrune.prune_path(config, camera, path) do
+        :deleted ->
+          :ok
+
+        :kept ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "EMS-lite immediate legacy prune failed for #{camera.name} segment #{path}: #{inspect(reason)}"
+          )
+      end
+    else
+      :ok
+    end
+  end
+
   defp index_ready_segment(camera_name, path) do
     config = Store.get()
 
@@ -542,6 +563,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         {:ok, mirrored_path} ->
           EmsLiteMirrorStats.record_success(camera_name, path, mirrored_path)
           SegmentIndex.segment_created(camera_name, mirrored_path)
+          prune_mirrored_legacy(config, camera, path)
 
         :disabled ->
           SegmentIndex.segment_created(camera_name, path)

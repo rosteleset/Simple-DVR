@@ -69,6 +69,55 @@ defmodule SimpleMediaServer.DVR.EmsLiteLegacyPruneTest do
     File.rm_rf!(root)
   end
 
+  test "prunes one mirrored legacy path" do
+    root = tmp_root()
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    config = %Config{dvr_root: root, cameras: [camera]}
+    camera_path = Config.segment_camera_path(config, camera.name)
+
+    File.mkdir_p!(camera_path)
+    segment = write_legacy_segment(camera_path, "2024-02-28", "10", "20240228_101530.m4s")
+    File.write!(mirrored_path(camera_path, segment), "self-initializing")
+
+    assert EmsLiteLegacyPrune.prune_path(config, camera, segment) == :deleted
+    refute File.exists?(segment)
+
+    File.rm_rf!(root)
+  end
+
+  test "keeps one legacy path until the mirror and min age exist" do
+    root = tmp_root()
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    config = %Config{dvr_root: root, cameras: [camera]}
+    camera_path = Config.segment_camera_path(config, camera.name)
+
+    File.mkdir_p!(camera_path)
+    segment = write_legacy_segment(camera_path, "2024-02-28", "10", "20240228_101530.m4s")
+
+    {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(segment))
+
+    assert EmsLiteLegacyPrune.prune_path(config, camera, segment) == :kept
+    assert File.exists?(segment)
+
+    File.write!(mirrored_path(camera_path, segment), "self-initializing")
+
+    assert EmsLiteLegacyPrune.prune_path(config, camera, segment,
+             min_age_seconds: 60,
+             now_unix: unix + 59
+           ) == :kept
+
+    assert File.exists?(segment)
+
+    assert EmsLiteLegacyPrune.prune_path(config, camera, segment,
+             min_age_seconds: 60,
+             now_unix: unix + 60
+           ) == :deleted
+
+    refute File.exists?(segment)
+
+    File.rm_rf!(root)
+  end
+
   defp write_legacy_segment(camera_path, day, hour, filename) do
     segment_dir = Path.join([camera_path, day, hour])
     File.mkdir_p!(segment_dir)

@@ -540,4 +540,6 @@ mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
 
 После успешной проверки dry-run/write включите
 `emsLitePruneMirroredLegacyEnabled`, чтобы новые mirrored legacy-файлы не
-накапливались при штатных retention cycles.
+накапливались при штатных retention cycles. При включенном флаге watcher также
+удаляет новый `.m4s` сразу после создания соответствующего `.fmp4`, как только
+это разрешает `emsLitePruneMirroredLegacyMinAgeSeconds`.
