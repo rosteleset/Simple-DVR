@@ -19,6 +19,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   @segment_ready_retries 8
   @segment_write_events [:moved_to, :closed]
   @hour_dir_events [:created, :moved_to]
+  @event_sep <<1>>
+  @inotify_events ["close_write", "moved_to", "create"]
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -58,7 +60,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
     state = %{
       dvr_root: dvr_root,
-      watcher_pid: nil,
+      watcher_port: nil,
       watcher_ready?: false,
       retry_ms: @retry_initial_ms,
       pending_paths: MapSet.new()
@@ -70,10 +72,10 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   @impl true
   def handle_info(:start_watcher, state) do
-    case start_file_system(state.dvr_root) do
-      {:ok, watcher_pid} ->
-        Process.send_after(self(), {:confirm_watcher, watcher_pid}, @ready_check_ms)
-        {:noreply, %{state | watcher_pid: watcher_pid, watcher_ready?: false}}
+    case start_inotify(state.dvr_root) do
+      {:ok, watcher_port} ->
+        Process.send_after(self(), {:confirm_watcher, watcher_port}, @ready_check_ms)
+        {:noreply, %{state | watcher_port: watcher_port, watcher_ready?: false}}
 
       {:error, reason} ->
         {:noreply, mark_unavailable_and_retry(state, reason)}
@@ -81,8 +83,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   @impl true
-  def handle_info({:confirm_watcher, watcher_pid}, %{watcher_pid: watcher_pid} = state) do
-    if File.dir?(state.dvr_root) and watcher_backend_alive?(watcher_pid) do
+  def handle_info({:confirm_watcher, watcher_port}, %{watcher_port: watcher_port} = state) do
+    if File.dir?(state.dvr_root) and watcher_alive?(watcher_port) do
       mark_all_indexes_available()
       Logger.info("Root segment watcher started for #{state.dvr_root}")
 
@@ -99,50 +101,39 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   @impl true
-  def handle_info({:confirm_watcher, _watcher_pid}, state) do
+  def handle_info({:confirm_watcher, _watcher_port}, state) do
     {:noreply, state}
   end
 
   @impl true
-  def handle_info({:EXIT, watcher_pid, reason}, %{watcher_pid: watcher_pid} = state) do
+  def handle_info({watcher_port, {:data, {:eol, line}}}, %{watcher_port: watcher_port} = state) do
+    if state.watcher_ready? do
+      case parse_inotify_line(line) do
+        {:ok, path, events} -> handle_watcher_event(path, events, state)
+        :ignore -> {:noreply, state}
+      end
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_info({watcher_port, {:data, {:noeol, _line}}}, %{watcher_port: watcher_port} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({watcher_port, {:exit_status, status}}, %{watcher_port: watcher_port} = state) do
+    {:noreply, mark_unavailable_and_retry(state, {:inotify_exit_status, status})}
+  end
+
+  @impl true
+  def handle_info({:EXIT, watcher_port, reason}, %{watcher_port: watcher_port} = state) do
     {:noreply, mark_unavailable_and_retry(state, {:watcher_exit, reason})}
   end
 
   @impl true
   def handle_info({:EXIT, _pid, _reason}, state) do
-    {:noreply, state}
-  end
-
-  @impl true
-  def handle_info(
-        {:file_event, watcher_pid, _event},
-        %{watcher_pid: watcher_pid, watcher_ready?: false} = state
-      ) do
-    {:noreply, state}
-  end
-
-  @impl true
-  def handle_info({:file_event, watcher_pid, :stop}, %{watcher_pid: watcher_pid} = state) do
-    {:noreply, mark_unavailable_and_retry(state, :file_system_stopped)}
-  end
-
-  @impl true
-  def handle_info({:file_event, watcher_pid, {path, events}}, %{watcher_pid: watcher_pid} = state) do
-    case route_file_event(state.dvr_root, path, events) do
-      {:segment, camera_name, segment_path} ->
-        {:noreply, schedule_segment(camera_name, segment_path, state)}
-
-      {:hour_dir, camera_name, hour_key} ->
-        notify_hour_dir(camera_name, hour_key)
-        {:noreply, state}
-
-      :ignore ->
-        {:noreply, state}
-    end
-  end
-
-  @impl true
-  def handle_info({:file_event, _watcher_pid, _event}, state) do
     {:noreply, state}
   end
 
@@ -178,8 +169,22 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     {:noreply, state}
   end
 
+  defp handle_watcher_event(path, events, state) do
+    case route_file_event(state.dvr_root, path, events) do
+      {:segment, camera_name, segment_path} ->
+        {:noreply, schedule_segment(camera_name, segment_path, state)}
+
+      {:hour_dir, camera_name, hour_key} ->
+        notify_hour_dir(camera_name, hour_key)
+        {:noreply, state}
+
+      :ignore ->
+        {:noreply, state}
+    end
+  end
+
   defp mark_unavailable_and_retry(state, reason) do
-    stop_watcher(state.watcher_pid)
+    stop_watcher(state.watcher_port)
     mark_all_indexes_unavailable(reason)
     Logger.warning("Root segment watcher unavailable for #{state.dvr_root}: #{inspect(reason)}")
 
@@ -199,18 +204,18 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
     %{
       state
-      | watcher_pid: nil,
+      | watcher_port: nil,
         watcher_ready?: false,
         retry_ms: min(state.retry_ms * 2, @retry_max_ms)
     }
   end
 
-  defp start_file_system(dvr_root) do
+  defp start_inotify(dvr_root) do
     with :ok <- File.mkdir_p(dvr_root),
          true <- File.dir?(dvr_root),
-         {:ok, watcher_pid} <- do_start_file_system(dvr_root),
-         :ok <- subscribe(watcher_pid) do
-      {:ok, watcher_pid}
+         {:ok, executable} <- inotifywait_executable(),
+         watcher_port <- open_inotify_port(executable, dvr_root) do
+      {:ok, watcher_port}
     else
       false ->
         {:error, :dvr_root_missing}
@@ -223,51 +228,56 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     end
   end
 
-  defp do_start_file_system(dvr_root) do
-    case FileSystem.start_link(dirs: [dvr_root]) do
-      {:ok, watcher_pid} -> {:ok, watcher_pid}
-      :ignore -> {:error, :file_system_ignored}
-      {:error, reason} -> {:error, reason}
+  defp inotifywait_executable do
+    case System.find_executable("inotifywait") do
+      nil -> {:error, :inotifywait_not_found}
+      executable -> {:ok, executable}
     end
   end
 
-  defp subscribe(watcher_pid) do
-    FileSystem.subscribe(watcher_pid)
-  catch
-    :exit, reason -> {:error, {:subscribe_failed, reason}}
+  defp open_inotify_port(executable, dvr_root) do
+    format = Enum.join(["%w", "%e", "%f"], @event_sep)
+
+    event_args =
+      @inotify_events
+      |> Enum.flat_map(&["-e", &1])
+
+    inotify_args =
+      event_args ++
+        [
+          "--format",
+          format,
+          "--quiet",
+          "-m",
+          "-r",
+          Path.absname(dvr_root)
+        ]
+
+    Port.open(
+      {:spawn_executable, ~c"/bin/sh"},
+      [
+        :binary,
+        :stream,
+        :exit_status,
+        {:line, 16_384},
+        {:args,
+         [
+           "-c",
+           "#{executable} \"$0\" \"$@\" & PID=$!; read _; kill -KILL $PID 2>/dev/null"
+           | inotify_args
+         ]}
+      ]
+    )
   end
 
-  defp watcher_backend_alive?(watcher_pid) when is_pid(watcher_pid) do
-    case :sys.get_state(watcher_pid, 1_000) do
-      %{backend_pid: backend_pid} when is_pid(backend_pid) -> Process.alive?(backend_pid)
-      _other -> false
-    end
-  catch
-    :exit, _reason -> false
+  defp watcher_alive?(watcher_port) when is_port(watcher_port) do
+    Port.info(watcher_port) != nil
   end
 
   defp stop_watcher(nil), do: :ok
 
-  defp stop_watcher(watcher_pid) when is_pid(watcher_pid) do
-    backend_pid = watcher_backend_pid(watcher_pid)
-    Process.unlink(watcher_pid)
-    stop_process(backend_pid)
-    stop_process(watcher_pid)
-  end
-
-  defp watcher_backend_pid(watcher_pid) do
-    case :sys.get_state(watcher_pid, 1_000) do
-      %{backend_pid: backend_pid} when is_pid(backend_pid) -> backend_pid
-      _other -> nil
-    end
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp stop_process(nil), do: :ok
-
-  defp stop_process(pid) when is_pid(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal, 1_000)
+  defp stop_watcher(watcher_port) when is_port(watcher_port) do
+    Port.close(watcher_port)
   catch
     :exit, _reason -> :ok
   end
@@ -279,6 +289,27 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   defp segment_event?(_path, _events), do: false
 
   defp segment_write_event?(event), do: event in @segment_write_events
+
+  defp parse_inotify_line(line) when is_binary(line) do
+    case String.split(line, @event_sep, trim: true) do
+      [dir, flags, file] -> {:ok, Path.join(dir, file), parse_inotify_flags(flags)}
+      [path, flags] -> {:ok, path, parse_inotify_flags(flags)}
+      _other -> :ignore
+    end
+  end
+
+  defp parse_inotify_flags(flags) do
+    flags
+    |> String.split(",", trim: true)
+    |> Enum.map(&inotify_flag/1)
+  end
+
+  defp inotify_flag("CREATE"), do: :created
+  defp inotify_flag("MOVED_TO"), do: :moved_to
+  defp inotify_flag("ISDIR"), do: :isdir
+  defp inotify_flag("CLOSE_WRITE"), do: :closed
+  defp inotify_flag("CLOSE"), do: :closed
+  defp inotify_flag(_flag), do: :undefined
 
   defp route_hour_dir_event(dvr_root, path, events) do
     with true <- hour_dir_event?(path, events),
