@@ -14,6 +14,7 @@
     refreshInterval: document.getElementById("refresh-interval"),
     refreshNow: document.getElementById("refresh-now"),
     hostSummary: document.getElementById("host-summary"),
+    hardwareInfo: document.getElementById("hardware-info"),
     cpuOverview: document.getElementById("cpu-overview"),
     cpuCores: document.getElementById("cpu-cores"),
     memoryOverview: document.getElementById("memory-overview"),
@@ -82,6 +83,7 @@
 
   function render(snapshot, previous) {
     renderHost(snapshot.host);
+    renderHardware(snapshot.hardware || {});
     renderCpu(snapshot.cpu, previous && previous.cpu);
     renderMemory(snapshot.memory);
     renderProcesses(snapshot.processes, snapshot.cpu, previous);
@@ -96,6 +98,128 @@
       { label: "BEAM uptime", value: formatDuration(host.beamUptimeSeconds), detail: "runtime" },
       { label: "Elixir / OTP", value: `${host.elixirVersion || "-"} / ${host.otpRelease || "-"}`, detail: "release" }
     ]);
+  }
+
+  function renderHardware(hardware) {
+    els.hardwareInfo.innerHTML = "";
+
+    const sections = [
+      hardwareSystemRows(hardware.system || {}),
+      hardwareCpuRows(hardware.cpu || {}),
+      hardwareMemoryRows(hardware.memory || {}),
+      hardwareGpuRows(hardware.gpus || []),
+      hardwareDiskRows(hardware.blockDevices || [])
+    ].filter((section) => section.rows.length > 0);
+
+    if (sections.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "Данные о конфигурации сервера недоступны";
+      els.hardwareInfo.appendChild(empty);
+      return;
+    }
+
+    for (const section of sections) {
+      const block = document.createElement("div");
+      block.className = "hardware-section";
+
+      const title = document.createElement("div");
+      title.className = "hardware-title";
+      title.textContent = section.title;
+      block.appendChild(title);
+
+      for (const row of section.rows) {
+        const item = document.createElement("div");
+        item.className = "hardware-row";
+
+        const label = document.createElement("span");
+        label.textContent = row.label;
+        item.appendChild(label);
+
+        const value = document.createElement("strong");
+        value.textContent = row.value;
+        item.appendChild(value);
+
+        block.appendChild(item);
+      }
+
+      els.hardwareInfo.appendChild(block);
+    }
+  }
+
+  function hardwareSystemRows(system) {
+    return {
+      title: "Система",
+      rows: [
+        rowIfPresent("Модель", [system.vendor, system.product].filter(Boolean).join(" ")),
+        rowIfPresent("Плата", system.board),
+        rowIfPresent("Архитектура", system.architecture),
+        rowIfPresent("Kernel", system.kernel)
+      ].filter(Boolean)
+    };
+  }
+
+  function hardwareCpuRows(cpu) {
+    const models = Array.isArray(cpu.models) ? cpu.models : [];
+    return {
+      title: "CPU",
+      rows: [
+        rowIfPresent("Модель", cpu.model || models.map((item) => item.model).filter(Boolean).join(", ")),
+        rowIfPresent("Логические ядра", cpu.logicalCores),
+        rowIfPresent("Сокеты", cpu.physicalPackages),
+        ...models.map((item) => rowIfPresent("Конфигурация", `${item.count || 1}x ${item.model || "-"}`))
+      ].filter(Boolean)
+    };
+  }
+
+  function hardwareMemoryRows(memory) {
+    return {
+      title: "RAM",
+      rows: [
+        rowIfPresent("Всего", formatBytes(memory.totalBytes)),
+        rowIfPresent("Swap", formatBytes(memory.swapTotalBytes))
+      ].filter(Boolean)
+    };
+  }
+
+  function hardwareGpuRows(gpus) {
+    return {
+      title: "GPU",
+      rows: gpus
+        .map((gpu, index) => rowIfPresent(gpu.slot || `GPU ${index + 1}`, gpu.model))
+        .filter(Boolean)
+    };
+  }
+
+  function hardwareDiskRows(devices) {
+    const rows = flattenBlockDevices(devices)
+      .filter((device) => ["disk", "raid", "rom"].includes(device.type))
+      .map((device) => {
+        const kind = device.rotational === true ? "HDD" : device.rotational === false ? "SSD/NVMe" : device.type || "disk";
+        const detail = [
+          device.model,
+          formatBytes(device.sizeBytes),
+          kind,
+          device.transport,
+          device.mountpoint ? `mount ${device.mountpoint}` : ""
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return rowIfPresent(device.name || device.type || "disk", detail);
+      })
+      .filter(Boolean);
+
+    return { title: "HDD / SSD", rows };
+  }
+
+  function flattenBlockDevices(devices) {
+    if (!Array.isArray(devices)) return [];
+    return devices.flatMap((device) => [device, ...flattenBlockDevices(device.children || [])]);
+  }
+
+  function rowIfPresent(label, value) {
+    if (value == null || value === "" || value === "-") return null;
+    return { label, value: String(value) };
   }
 
   function renderCpu(cpu, previousCpu) {

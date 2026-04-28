@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.SystemMetrics do
   alias SimpleMediaServer.Config.Store
 
   @proc_root "/proc"
+  @hardware_cache_key {__MODULE__, :hardware_snapshot}
 
   def snapshot do
     processes = process_samples()
@@ -11,6 +12,7 @@ defmodule SimpleMediaServer.SystemMetrics do
     %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
       host: host_snapshot(),
+      hardware: hardware_snapshot(),
       cpu: cpu_snapshot(),
       memory: memory_snapshot(),
       processes: process_snapshot(processes),
@@ -29,6 +31,213 @@ defmodule SimpleMediaServer.SystemMetrics do
       otpRelease: :erlang.system_info(:otp_release) |> to_string()
     }
   end
+
+  defp hardware_snapshot do
+    case :persistent_term.get(@hardware_cache_key, nil) do
+      nil ->
+        snapshot = collect_hardware_snapshot()
+        :persistent_term.put(@hardware_cache_key, snapshot)
+        snapshot
+
+      snapshot ->
+        snapshot
+    end
+  end
+
+  defp collect_hardware_snapshot do
+    %{
+      system: system_hardware(),
+      cpu: cpu_hardware(),
+      memory: memory_hardware(),
+      gpus: gpu_hardware(),
+      blockDevices: block_devices()
+    }
+  end
+
+  defp system_hardware do
+    %{
+      architecture: :erlang.system_info(:system_architecture) |> to_string(),
+      kernel: kernel_release(),
+      vendor: sys_dmi_value("sys_vendor"),
+      product: sys_dmi_value("product_name"),
+      board: sys_dmi_value("board_name")
+    }
+  end
+
+  defp kernel_release do
+    case System.cmd("uname", ["-r"], stderr_to_stdout: true) do
+      {output, 0} -> String.trim(output)
+      {_output, _status} -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp sys_dmi_value(name) do
+    ["/sys/class/dmi/id", name]
+    |> Path.join()
+    |> File.read()
+    |> case do
+      {:ok, value} -> blank_to_nil(String.trim(value))
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp cpu_hardware do
+    cpuinfo = proc_cpuinfo()
+    models = cpu_model_counts(cpuinfo)
+
+    %{
+      logicalCores: logical_cores(),
+      models: models,
+      model: models |> List.first() |> model_name(),
+      physicalPackages: physical_package_count(cpuinfo)
+    }
+  end
+
+  defp proc_cpuinfo do
+    Path.join(@proc_root, "cpuinfo")
+    |> File.read()
+    |> case do
+      {:ok, content} ->
+        content
+        |> String.split("\n\n", trim: true)
+        |> Enum.map(&cpuinfo_section/1)
+        |> Enum.reject(&(map_size(&1) == 0))
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp cpuinfo_section(section) do
+    section
+    |> String.split("\n", trim: true)
+    |> Enum.flat_map(fn line ->
+      case String.split(line, ":", parts: 2) do
+        [key, value] -> [{String.trim(key), String.trim(value)}]
+        _other -> []
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp cpu_model_counts(cpuinfo) do
+    cpuinfo
+    |> Enum.map(fn section ->
+      Map.get(section, "model name") || Map.get(section, "Hardware") ||
+        Map.get(section, "Processor")
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.frequencies()
+    |> Enum.map(fn {model, count} -> %{model: model, count: count} end)
+    |> Enum.sort_by(& &1.model)
+  end
+
+  defp model_name(%{model: model}), do: model
+  defp model_name(_other), do: nil
+
+  defp physical_package_count(cpuinfo) do
+    packages =
+      cpuinfo
+      |> Enum.map(&Map.get(&1, "physical id"))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    case packages do
+      [] -> nil
+      values -> length(values)
+    end
+  end
+
+  defp memory_hardware do
+    meminfo = proc_meminfo()
+
+    %{
+      totalBytes: bytes_from_kb(meminfo["MemTotal"]),
+      swapTotalBytes: bytes_from_kb(meminfo["SwapTotal"])
+    }
+  end
+
+  defp gpu_hardware do
+    case System.cmd("lspci", [], stderr_to_stdout: true) do
+      {output, 0} ->
+        output
+        |> String.split("\n", trim: true)
+        |> Enum.filter(&gpu_pci_line?/1)
+        |> Enum.map(&gpu_from_lspci_line/1)
+
+      {_output, _status} ->
+        []
+    end
+  rescue
+    _error -> []
+  end
+
+  defp gpu_pci_line?(line) do
+    String.match?(line, ~r/(VGA compatible controller|3D controller|Display controller)/i)
+  end
+
+  defp gpu_from_lspci_line(line) do
+    case String.split(line, ": ", parts: 2) do
+      [slot_and_class, model] ->
+        [slot | _class] = String.split(slot_and_class, " ", parts: 2)
+        %{slot: slot, model: model}
+
+      _other ->
+        %{slot: nil, model: line}
+    end
+  end
+
+  defp block_devices do
+    case System.cmd(
+           "lsblk",
+           ["-J", "-b", "-o", "NAME,TYPE,SIZE,MODEL,ROTA,TRAN,MOUNTPOINT,FSTYPE"],
+           stderr_to_stdout: true
+         ) do
+      {output, 0} ->
+        case Jason.decode(output) do
+          {:ok, %{"blockdevices" => devices}} when is_list(devices) ->
+            Enum.map(devices, &normalize_block_device/1)
+
+          _other ->
+            []
+        end
+
+      {_output, _status} ->
+        []
+    end
+  rescue
+    _error -> []
+  end
+
+  defp normalize_block_device(device) when is_map(device) do
+    %{
+      name: Map.get(device, "name"),
+      type: Map.get(device, "type"),
+      sizeBytes: parse_int(Map.get(device, "size")),
+      model: blank_to_nil(Map.get(device, "model")),
+      rotational: rotational_value(Map.get(device, "rota")),
+      transport: blank_to_nil(Map.get(device, "tran")),
+      mountpoint: blank_to_nil(Map.get(device, "mountpoint")),
+      filesystem: blank_to_nil(Map.get(device, "fstype")),
+      children:
+        device
+        |> Map.get("children", [])
+        |> List.wrap()
+        |> Enum.map(&normalize_block_device/1)
+    }
+  end
+
+  defp normalize_block_device(_device), do: %{}
+
+  defp rotational_value(true), do: true
+  defp rotational_value(false), do: false
+  defp rotational_value(1), do: true
+  defp rotational_value(0), do: false
+  defp rotational_value("1"), do: true
+  defp rotational_value("0"), do: false
+  defp rotational_value(_value), do: nil
 
   defp hostname do
     case :inet.gethostname() do
@@ -506,4 +715,15 @@ defmodule SimpleMediaServer.SystemMetrics do
       :error -> nil
     end
   end
+
+  defp blank_to_nil(nil), do: nil
+
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(value), do: value
 end

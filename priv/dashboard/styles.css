@@ -226,6 +226,7 @@ label {
   margin-top: 12px;
 }
 
+.hardware-details,
 .core-details,
 .process-details {
   margin-top: 12px;
@@ -234,12 +235,53 @@ label {
   background: var(--surface);
 }
 
+.hardware-details summary,
 .core-details summary,
 .process-details summary {
   padding: 10px 12px;
   color: var(--text);
   font-weight: 650;
   cursor: pointer;
+}
+
+.hardware-info {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0 12px 12px;
+}
+
+.hardware-section {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hardware-title {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+
+.hardware-row {
+  display: grid;
+  grid-template-columns: minmax(88px, 0.38fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.hardware-row span {
+  color: var(--muted);
+}
+
+.hardware-row strong {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .core-details .core-list {
@@ -382,6 +424,10 @@ tr:last-child td {
   }
 
   .metric-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .hardware-info {
     grid-template-columns: 1fr;
   }
 
