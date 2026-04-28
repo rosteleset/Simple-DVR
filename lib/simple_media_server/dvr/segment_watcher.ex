@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.EmsLiteMirror
+  alias SimpleMediaServer.DVR.EmsLiteMirrorStats
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.EventLogStore
@@ -414,6 +415,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     with {:ok, camera} <- Config.fetch_camera(config, camera_name) do
       case EmsLiteMirror.mirror_segment(config, camera, path) do
         {:ok, mirrored_path} ->
+          EmsLiteMirrorStats.record_success(camera_name, path, mirrored_path)
           SegmentIndex.segment_created(camera_name, mirrored_path)
 
         :disabled ->
@@ -423,6 +425,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
           SegmentIndex.segment_created(camera_name, path)
 
         {:error, reason} ->
+          EmsLiteMirrorStats.record_failure(camera_name, path, reason)
+
           Logger.warning(
             "EMS-lite mirror failed for #{camera_name} segment #{path}: #{inspect(reason)}"
           )

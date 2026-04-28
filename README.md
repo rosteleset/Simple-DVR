@@ -119,7 +119,7 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 
 The panel can:
 
-- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime, and SRS publish status from `GET /api/streams`
+- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime, EMS-lite mirror stats, and SRS publish status from `GET /api/streams`
 - show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
 - filter the stream list by clicking aggregate summary cards
 - show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ffmpeg processes, streams without an ffmpeg process, streams with the last ffprobe error, restarting, and SRS live/viewer/bitrate stats

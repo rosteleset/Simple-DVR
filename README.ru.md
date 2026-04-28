@@ -119,7 +119,7 @@ mix run --no-halt
 
 Панель умеет:
 
-- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime и SRS publish из `GET /api/streams`
+- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime, EMS-lite mirror stats и SRS publish из `GET /api/streams`
 - показывать в списке теги из `ffprobeSummary`: video codec, audio codec, bitrate и готовность SRS/WebRTC publish
 - фильтровать список потоков кликом по карточкам сводной статистики
 - показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ffmpeg process, потокам без процесса ffmpeg, потокам с последней ошибкой ffprobe, restarting и SRS live/viewer/bitrate stats
