@@ -283,6 +283,86 @@ SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json \
 _build/prod/rel/simple_media_server/bin/simple_media_server start
 ```
 
+## Опциональная привязка к серверу
+
+Сервис можно привязать к конкретному серверу через подписанный `license.json`. По умолчанию проверка выключена. Включайте её только после того, как release собран с публичным ключом из репозитория или другим выбранным публичным ключом и на сервер установлен соответствующий license-файл.
+
+Места хранения:
+
+- основной репозиторий `SimpleDVR`: `priv/license/simple-dvr-license-public.pem`
+- приватный Gitap-репозиторий `SesameWare/SimpleDVR-License-Keys`: `private/production/simple-dvr-license-private.pem`, `public/production/simple-dvr-license-public.pem`, `clients/<server>/fingerprint.txt`, `clients/<server>/license.json` и при необходимости `clients/<server>/public/`
+- production-сервер: только установленный `license.json`, например `/var/lib/simple-dvr/license.json` или другой путь из `SIMPLE_DVR_LICENSE_PATH`
+
+Один раз создайте production-ключ для выпуска лицензий и запишите приватный ключ только в приватный key-repo:
+
+```bash
+mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
+openssl genrsa -out ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem 3072
+openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem -pubout -out ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem
+```
+
+Публичный ключ по умолчанию лежит в `priv/license/simple-dvr-license-public.pem` и компилируется в release. Если ключ ротируется, замените этот public key перед сборкой:
+
+```bash
+cp ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem priv/license/simple-dvr-license-public.pem
+MIX_ENV=prod mix release
+```
+
+Для разовой сборки также можно переопределить public key на этапе компиляции через `SIMPLE_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/simple-dvr-license-public.pem`.
+
+Получите fingerprint целевого сервера. Если исходники есть, можно использовать Mix task:
+
+```bash
+mix simple_media_server.license fingerprint
+```
+
+На сервере только с release без исходников используйте release eval:
+
+```bash
+/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
+  'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
+```
+
+Подпишите license на машине выпуска лицензий:
+
+```bash
+mix simple_media_server.license sign \
+  --fingerprint <fingerprint> \
+  --private-key ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem \
+  --server-name video-server-1 \
+  --out ../SimpleDVR-License-Keys/clients/video-server-1/license.json
+```
+
+Дополнительные поля лицензии:
+
+- `--license-id ID`
+- `--not-before 2026-04-28T00:00:00Z`
+- `--expires-at 2027-04-28T00:00:00Z`
+- несколько `--fingerprint FP`, если одна лицензия должна разрешать несколько серверов
+
+Установите лицензию и включите обязательную проверку:
+
+```bash
+sudo install -m 0640 -o simple-dvr -g simple-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/simple-dvr/license.json
+sudo systemctl edit simple-dvr
+```
+
+Systemd override:
+
+```ini
+[Service]
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=true
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
+```
+
+Проверить license перед рестартом можно так:
+
+```bash
+mix simple_media_server.license verify --path license.json --fingerprint <fingerprint>
+```
+
+Эта проверка защищает от случайного или простого переиспользования одного release на другой машине. Она не является абсолютной DRM-защитой от пользователя с root-доступом, который может заменить release или поменять runtime-окружение.
+
 ## Пример systemd unit
 
 ```ini

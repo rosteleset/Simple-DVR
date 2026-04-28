@@ -28,6 +28,7 @@
 2. Скопируйте шаблон конфига:
 
 ```bash
+mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
 cp config.example.json config.json
 ```
 
@@ -206,6 +207,68 @@ mix simple_media_server.streams stop cam1 cam2
 Если задан токен, передайте его как `--token <token>` или экспортируйте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
 
 Для сложных `ffmpegArgs` или `ffmpegInputArgs` удобнее использовать `--file camera.json` или `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'`, чтобы shell не съедал ffmpeg-флаги.
+
+## Привязка к серверу
+
+SimpleDVR поддерживает опциональную host-bound лицензию. По умолчанию проверка выключена, поэтому локальная разработка и тестовые инсталляции не требуют лицензии. Если включить `SIMPLE_DVR_LICENSE_REQUIRED=true`, приложение при старте проверит подписанный JSON-файл лицензии и завершит запуск, если подпись неверна, лицензия просрочена или fingerprint текущего сервера не входит в список разрешённых.
+
+Модель такая: приватный RSA-ключ хранится вне сервера и вне основного репозитория, публичный ключ лежит в `priv/license/simple-dvr-license-public.pem` и компилируется в release, а `license.json` содержит разрешённый host fingerprint и подпись payload. Это защищает от простого копирования release/config на другой сервер. Это не абсолютная DRM-защита от администратора с root-доступом, который может заменить бинарник или окружение.
+
+Где что хранить:
+
+- основной репозиторий `SimpleDVR`: только публичный verification key в `priv/license/simple-dvr-license-public.pem`; приватные ключи и выданные license-файлы сюда не добавлять
+- приватный Gitap-репозиторий `SesameWare/SimpleDVR-License-Keys`: production private key, production public key, fingerprints серверов и выданные `license.json`
+- сервер с SimpleDVR: только свой `license.json` и systemd-переменные `SIMPLE_DVR_LICENSE_REQUIRED=true` / `SIMPLE_DVR_LICENSE_PATH=...`; private key на сервер не копировать
+
+Рекомендуемая структура приватного key-repo:
+
+```text
+private/production/simple-dvr-license-private.pem
+public/production/simple-dvr-license-public.pem
+clients/<server-name>/fingerprint.txt
+clients/<server-name>/license.json
+clients/<server-name>/public/
+```
+
+`clients/<server-name>/public/` можно использовать для публичных ключей клиента или оператора, если они нужны для обмена доступами, интеграций или будущей ротации. Секретные клиентские ключи туда не складывать.
+
+Короткий workflow:
+
+```bash
+# Один раз на машине выпуска лицензий. Приватный ключ писать только в private key-repo.
+mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
+openssl genrsa -out ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem 3072
+openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem -pubout -out ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem
+
+# Если ключ ротируется, замените priv/license/simple-dvr-license-public.pem.
+# Обычная production-сборка автоматически встраивает этот public key в BEAM-код.
+MIX_ENV=prod mix release
+
+# На целевом сервере получить fingerprint можно без исходников через release eval.
+/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
+  'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
+
+# На машине выпуска лицензий подписать license.json.
+mix simple_media_server.license sign \
+  --fingerprint <fingerprint> \
+  --private-key ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem \
+  --server-name video-server-1 \
+  --out ../SimpleDVR-License-Keys/clients/video-server-1/license.json
+
+# На сервере положить лицензию и включить обязательную проверку.
+sudo install -m 0640 -o simple-dvr -g simple-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/simple-dvr/license.json
+sudo systemctl edit simple-dvr
+```
+
+В override systemd добавьте:
+
+```ini
+[Service]
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=true
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
+```
+
+Если `license.json` лежит по указанному пути даже без `SIMPLE_DVR_LICENSE_REQUIRED=true`, SimpleDVR всё равно проверит его и не стартует с повреждённой или неподходящей лицензией.
 
 ## Примечания по systemd
 

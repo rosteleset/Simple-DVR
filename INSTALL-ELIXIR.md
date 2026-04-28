@@ -267,6 +267,86 @@ SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json \
 _build/prod/rel/simple_media_server/bin/simple_media_server start
 ```
 
+## Optional host-bound license
+
+The service can be bound to a specific server with a signed `license.json`. This is off by default. Enable it only after you have built the release with the repository public key or another chosen public key and installed a matching license file.
+
+Storage locations:
+
+- main `SimpleDVR` repository: `priv/license/simple-dvr-license-public.pem`
+- private Gitap repository `SesameWare/SimpleDVR-License-Keys`: `private/production/simple-dvr-license-private.pem`, `public/production/simple-dvr-license-public.pem`, `clients/<server>/fingerprint.txt`, `clients/<server>/license.json`, and optionally `clients/<server>/public/`
+- production server: only the installed `license.json`, for example `/var/lib/simple-dvr/license.json` or another path from `SIMPLE_DVR_LICENSE_PATH`
+
+Generate a production signing key once and write the private key only to the private key repository:
+
+```bash
+mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
+openssl genrsa -out ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem 3072
+openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem -pubout -out ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem
+```
+
+The default public verification key is stored in `priv/license/simple-dvr-license-public.pem` and is compiled into the release. If you rotate the signing key, replace that public key file before building:
+
+```bash
+cp ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem priv/license/simple-dvr-license-public.pem
+MIX_ENV=prod mix release
+```
+
+For one-off builds you can also override the public key at compile time with `SIMPLE_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/simple-dvr-license-public.pem`.
+
+Get the target server fingerprint. With source code available you can use the Mix task:
+
+```bash
+mix simple_media_server.license fingerprint
+```
+
+On a source-less release host, use release eval instead:
+
+```bash
+/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
+  'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
+```
+
+Sign a license on the license issuing machine:
+
+```bash
+mix simple_media_server.license sign \
+  --fingerprint <fingerprint> \
+  --private-key ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem \
+  --server-name video-server-1 \
+  --out ../SimpleDVR-License-Keys/clients/video-server-1/license.json
+```
+
+Optional license fields:
+
+- `--license-id ID`
+- `--not-before 2026-04-28T00:00:00Z`
+- `--expires-at 2027-04-28T00:00:00Z`
+- repeated `--fingerprint FP` values for a license that allows several hosts
+
+Install and enable the license:
+
+```bash
+sudo install -m 0640 -o simple-dvr -g simple-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/simple-dvr/license.json
+sudo systemctl edit simple-dvr
+```
+
+Systemd override:
+
+```ini
+[Service]
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=true
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
+```
+
+You can verify a license before restarting:
+
+```bash
+mix simple_media_server.license verify --path license.json --fingerprint <fingerprint>
+```
+
+This check prevents accidental or casual reuse of the same release on another machine. It is not a cryptographic guarantee against someone who has root access and can replace the release or alter the runtime environment.
+
 ## systemd example
 
 ```ini

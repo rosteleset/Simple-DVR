@@ -5,6 +5,8 @@ defmodule SimpleMediaServer.Application do
 
   @impl true
   def start(_type, _args) do
+    SimpleMediaServer.License.check_startup!()
+
     base_children = [
       {SimpleMediaServer.Config.Store, []},
       {SimpleMediaServer.EventLogStore, []},
