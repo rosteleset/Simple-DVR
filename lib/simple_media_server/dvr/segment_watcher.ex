@@ -18,6 +18,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   @retry_max_ms 60_000
   @segment_ready_retry_ms 250
   @segment_ready_retries 8
+  @startup_mirror_hours 3
+  @startup_mirror_max_segments_per_camera 60
   @segment_write_events [:moved_to, :closed]
   @hour_dir_events [:created, :moved_to]
   @event_sep <<1>>
@@ -95,6 +97,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         path: state.dvr_root
       })
 
+      send(self(), :mirror_recent_legacy)
       {:noreply, %{state | watcher_ready?: true, retry_ms: @retry_initial_ms}}
     else
       {:noreply, mark_unavailable_and_retry(state, :watcher_backend_not_ready)}
@@ -163,6 +166,12 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         Logger.debug("Root segment watcher ignored missing segment #{path}")
         {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
     end
+  end
+
+  @impl true
+  def handle_info(:mirror_recent_legacy, state) do
+    mirror_recent_legacy_segments()
+    {:noreply, state}
   end
 
   @impl true
@@ -402,6 +411,121 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   defp mark_all_indexes_unavailable(reason) do
     Store.cameras()
     |> Enum.each(fn camera -> SegmentIndex.watcher_unavailable(camera.name, reason) end)
+  end
+
+  defp mirror_recent_legacy_segments do
+    config = Store.get()
+
+    config.cameras
+    |> Enum.filter(&Config.ems_lite_mirror_enabled?(config, &1))
+    |> Enum.each(&mirror_recent_legacy_segments(config, &1))
+  end
+
+  defp mirror_recent_legacy_segments(config, camera) do
+    camera_path = Config.segment_camera_path(config, camera.name)
+
+    summary =
+      camera_path
+      |> recent_legacy_segment_paths()
+      |> Enum.reduce(%{mirrored: 0, indexed: 0, errors: 0}, fn path, summary ->
+        mirror_or_index_recent_legacy_segment(config, camera, camera_path, path, summary)
+      end)
+
+    if summary.mirrored > 0 or summary.indexed > 0 or summary.errors > 0 do
+      EventLogStore.append(
+        :info,
+        "EMS-lite startup mirror reconciled recent legacy segments: #{camera.name}",
+        %{
+          source: "ems_lite_mirror",
+          event: "ems_lite_startup_reconcile",
+          camera: camera.name,
+          mirrored: summary.mirrored,
+          indexed: summary.indexed,
+          errors: summary.errors
+        }
+      )
+    end
+  end
+
+  defp recent_legacy_segment_paths(camera_path) do
+    camera_path
+    |> StorageLayout.list_hour_dirs()
+    |> Enum.filter(&legacy_hour?/1)
+    |> Enum.sort_by(& &1.hour_key, :desc)
+    |> Enum.take(@startup_mirror_hours)
+    |> Enum.flat_map(fn %{path: hour_path} ->
+      hour_path
+      |> safe_ls()
+      |> Enum.sort(:desc)
+      |> Enum.map(&Path.join(hour_path, &1))
+      |> Enum.filter(&legacy_segment?(camera_path, &1))
+    end)
+    |> Enum.take(@startup_mirror_max_segments_per_camera)
+    |> Enum.reverse()
+  end
+
+  defp mirror_or_index_recent_legacy_segment(config, camera, camera_path, path, summary) do
+    case mirrored_path_for_legacy(camera_path, path) do
+      {:ok, mirrored_path} ->
+        if File.regular?(mirrored_path) do
+          SegmentIndex.segment_created(camera.name, mirrored_path)
+          Map.update!(summary, :indexed, &(&1 + 1))
+        else
+          mirror_recent_legacy_segment(config, camera, path, summary)
+        end
+
+      :error ->
+        summary
+    end
+  end
+
+  defp mirror_recent_legacy_segment(config, camera, path, summary) do
+    case EmsLiteMirror.mirror_segment(config, camera, path) do
+      {:ok, mirrored_path} ->
+        EmsLiteMirrorStats.record_success(camera.name, path, mirrored_path)
+        SegmentIndex.segment_created(camera.name, mirrored_path)
+        Map.update!(summary, :mirrored, &(&1 + 1))
+
+      {:error, reason} ->
+        EmsLiteMirrorStats.record_failure(camera.name, path, reason)
+
+        Logger.warning(
+          "EMS-lite startup mirror failed for #{camera.name} segment #{path}: #{inspect(reason)}"
+        )
+
+        Map.update!(summary, :errors, &(&1 + 1))
+
+      _other ->
+        summary
+    end
+  end
+
+  defp mirrored_path_for_legacy(camera_path, path) do
+    with {:ok, %{layout: :legacy_m4s, unix: unix}} <-
+           StorageLayout.segment_entry_from_path(camera_path, path),
+         {:ok, relative} <- StorageLayout.ems_lite_relative_for_unix(unix) do
+      {:ok, Path.join(camera_path, relative)}
+    else
+      _other -> :error
+    end
+  end
+
+  defp legacy_hour?(%{hour_key: hour_key}) do
+    match?([_day, _hour], String.split(hour_key, "/", trim: true))
+  end
+
+  defp legacy_segment?(camera_path, path) do
+    match?(
+      {:ok, %{layout: :legacy_m4s}},
+      StorageLayout.segment_entry_from_path(camera_path, path)
+    )
+  end
+
+  defp safe_ls(path) do
+    case File.ls(path) do
+      {:ok, entries} -> entries
+      {:error, _reason} -> []
+    end
   end
 
   defp notify_hour_dir(camera_name, hour_key) do

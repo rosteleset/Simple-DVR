@@ -69,6 +69,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp lookup_segment_index(camera_name) do
     Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name})
+  rescue
+    ArgumentError -> []
   catch
     :exit, _reason -> []
   end
