@@ -7,8 +7,16 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
     dvr_root = "/var/dvr/segments"
     path = "/var/dvr/segments/cam1/2026-04-28/07/2026-04-28T07-00-04.m4s"
 
-    assert SegmentWatcher.route_segment_event(dvr_root, path, [:modified]) ==
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:modified, :closed]) ==
              {:ok, "cam1", path}
+  end
+
+  test "ignores early segment create and modify events" do
+    dvr_root = "/var/dvr/segments"
+    path = "/var/dvr/segments/cam1/2026-04-28/07/2026-04-28T07-00-04.m4s"
+
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:created]) == :ignore
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:modified]) == :ignore
   end
 
   test "accepts moved-to segment events" do
@@ -39,5 +47,13 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
              "/var/dvr/previews/cam1/2026-04-28/07/2026-04-28T07-00-04.m4s",
              [:modified]
            ) == :ignore
+  end
+
+  test "routes hour directory creation events" do
+    dvr_root = "/var/dvr/segments"
+    path = "/var/dvr/segments/cam1/2026-04-28/09"
+
+    assert SegmentWatcher.route_file_event(dvr_root, path, [:created, :isdir]) ==
+             {:hour_dir, "cam1", "2026-04-28/09"}
   end
 end

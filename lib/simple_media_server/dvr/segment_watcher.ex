@@ -17,7 +17,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   @retry_max_ms 60_000
   @segment_ready_retry_ms 250
   @segment_ready_retries 8
-  @segment_write_events [:created, :modified, :moved_to, :closed]
+  @segment_write_events [:moved_to, :closed]
+  @hour_dir_events [:created, :moved_to]
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -34,6 +35,19 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   def route_segment_event(_dvr_root, _path, _events), do: :ignore
+
+  def route_file_event(dvr_root, path, events)
+      when is_binary(dvr_root) and is_binary(path) and is_list(events) do
+    case route_segment_event(dvr_root, path, events) do
+      {:ok, camera_name, segment_path} ->
+        {:segment, camera_name, segment_path}
+
+      :ignore ->
+        route_hour_dir_event(dvr_root, path, events)
+    end
+  end
+
+  def route_file_event(_dvr_root, _path, _events), do: :ignore
 
   @impl true
   def init(_state) do
@@ -114,9 +128,13 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   @impl true
   def handle_info({:file_event, watcher_pid, {path, events}}, %{watcher_pid: watcher_pid} = state) do
-    case route_segment_event(state.dvr_root, path, events) do
-      {:ok, camera_name, segment_path} ->
+    case route_file_event(state.dvr_root, path, events) do
+      {:segment, camera_name, segment_path} ->
         {:noreply, schedule_segment(camera_name, segment_path, state)}
+
+      {:hour_dir, camera_name, hour_key} ->
+        notify_hour_dir(camera_name, hour_key)
+        {:noreply, state}
 
       :ignore ->
         {:noreply, state}
@@ -262,6 +280,23 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   defp segment_write_event?(event), do: event in @segment_write_events
 
+  defp route_hour_dir_event(dvr_root, path, events) do
+    with true <- hour_dir_event?(path, events),
+         {:ok, camera_name, hour_key} <- camera_hour_from_path(dvr_root, path) do
+      {:hour_dir, camera_name, hour_key}
+    else
+      _other -> :ignore
+    end
+  end
+
+  defp hour_dir_event?(path, events) when is_binary(path) and is_list(events) do
+    Enum.member?(events, :isdir) and Enum.any?(events, &hour_dir_write_event?/1)
+  end
+
+  defp hour_dir_event?(_path, _events), do: false
+
+  defp hour_dir_write_event?(event), do: event in @hour_dir_events
+
   defp camera_name_from_path(dvr_root, full_path) do
     expanded_root = Path.expand(dvr_root)
     expanded_full_path = Path.expand(full_path)
@@ -272,6 +307,21 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
          true <- String.match?(day_name, @day_dir_regex),
          true <- String.match?(hour_name, @hour_dir_regex) do
       {:ok, camera_name}
+    else
+      _other -> :error
+    end
+  end
+
+  defp camera_hour_from_path(dvr_root, full_path) do
+    expanded_root = Path.expand(dvr_root)
+    expanded_full_path = Path.expand(full_path)
+
+    with true <- inside_root?(expanded_full_path, expanded_root),
+         relative = Path.relative_to(expanded_full_path, expanded_root),
+         [camera_name, day_name, hour_name] <- Path.split(relative),
+         true <- String.match?(day_name, @day_dir_regex),
+         true <- String.match?(hour_name, @hour_dir_regex) do
+      {:ok, camera_name, "#{day_name}/#{hour_name}"}
     else
       _other -> :error
     end
@@ -308,6 +358,12 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   defp mark_all_indexes_unavailable(reason) do
     Store.cameras()
     |> Enum.each(fn camera -> SegmentIndex.watcher_unavailable(camera.name, reason) end)
+  end
+
+  defp notify_hour_dir(camera_name, hour_key) do
+    if camera_known?(camera_name) do
+      SegmentIndex.archive_changed(camera_name, "hour directory appeared: #{hour_key}")
+    end
   end
 
   defp camera_known?(camera_name) do

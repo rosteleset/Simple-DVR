@@ -386,20 +386,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
           state
 
         reason ->
-          EventLogStore.append(
-            :warning,
-            "Segment index recent metadata changed without watcher event; reconciling: #{state.camera.name}; reason=#{reason.summary}",
-            %{
-              source: "segment_index",
-              event: "segment_index_recent_reconcile_needed",
-              camera: state.camera.name,
-              reason: reason.summary,
-              addedHours: reason.added_hours,
-              removedHours: reason.removed_hours,
-              changedHours: reason.changed_hours
-            }
-          )
-
+          log_recent_reconciliation_needed(state, reason)
           start_reconciliation(state, "recent metadata changed: #{reason.summary}")
       end
 
@@ -654,6 +641,47 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       changed_hours: changed_hours
     }
   end
+
+  defp log_recent_reconciliation_needed(state, reason) do
+    {level, event, message} =
+      if recent_hour_added_only?(reason) do
+        {
+          :info,
+          "segment_index_recent_hour_added",
+          "Segment index recent hour appeared; reconciling: #{state.camera.name}; reason=#{reason.summary}"
+        }
+      else
+        {
+          :warning,
+          "segment_index_recent_reconcile_needed",
+          "Segment index recent metadata changed without watcher event; reconciling: #{state.camera.name}; reason=#{reason.summary}"
+        }
+      end
+
+    EventLogStore.append(
+      level,
+      message,
+      %{
+        source: "segment_index",
+        event: event,
+        camera: state.camera.name,
+        reason: reason.summary,
+        addedHours: reason.added_hours,
+        removedHours: reason.removed_hours,
+        changedHours: reason.changed_hours
+      }
+    )
+  end
+
+  defp recent_hour_added_only?(%{
+         added_hours: [_first | _rest],
+         removed_hours: [],
+         changed_hours: []
+       }) do
+    true
+  end
+
+  defp recent_hour_added_only?(_reason), do: false
 
   defp metadata_diff_summary(
          previous_metadata,
