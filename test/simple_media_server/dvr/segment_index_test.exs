@@ -341,6 +341,30 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "replaces historical legacy entries with EMS-lite segment events", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    historical_hour = local_hour_dir(-3 * 3_600)
+    legacy_path = write_segment(dvr_root, camera.name, historical_hour, 0)
+    {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+    ranges_before = SegmentIndex.ranges(camera.name)
+
+    fmp4_path = write_ems_lite_segment_at_unix(dvr_root, camera.name, unix)
+    SegmentIndex.segment_created(camera.name, fmp4_path)
+
+    entry = wait_for_entry_layout(camera.name, unix, :ems_lite_fmp4)
+
+    assert total_count(camera.name) == 1
+    assert SegmentIndex.ranges(camera.name) == ranges_before
+    assert Path.basename(entry.relative) == Path.basename(fmp4_path)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   defp wait_for_total_count(camera_name, expected_count, attempts \\ 40)
 
   defp wait_for_total_count(_camera_name, _expected_count, 0) do
@@ -398,6 +422,23 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
 
       event ->
         event
+    end
+  end
+
+  defp wait_for_entry_layout(camera_name, unix, layout, attempts \\ 40)
+
+  defp wait_for_entry_layout(_camera_name, _unix, layout, 0) do
+    flunk("segment index did not expose #{inspect(layout)} entry in time")
+  end
+
+  defp wait_for_entry_layout(camera_name, unix, layout, attempts) do
+    case SegmentIndex.entries_in_range(camera_name, unix, unix) do
+      [%{layout: ^layout} = entry] ->
+        entry
+
+      _other ->
+        Process.sleep(25)
+        wait_for_entry_layout(camera_name, unix, layout, attempts - 1)
     end
   end
 

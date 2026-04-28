@@ -1581,18 +1581,27 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp preferred_existing_entry?(_state, _entry), do: false
 
   defp replace_same_unix_entry(state, %{unix: unix} = entry) when is_integer(unix) do
-    case entry_for_unix(state, unix) do
+    case entry_for_unix_with_index(state, unix) do
       nil ->
         false
 
-      _existing ->
-        state.entries_array
-        |> entries_array_to_list()
-        |> Enum.reject(&(&1.unix == unix))
-        |> insert_sorted_entry(entry)
-        |> then(&rebuild_from_entries(state, &1))
-        |> update_hour_metadata_for_entry(entry)
-        |> maybe_persist_snapshot()
+      {index, existing} ->
+        if historical_replacement?(state, existing, entry) do
+          replacement = carry_replacement_metadata(existing, entry)
+
+          state
+          |> replace_historical_entry(index, existing, replacement)
+          |> update_hour_metadata_for_entry(replacement)
+          |> maybe_persist_snapshot()
+        else
+          state.entries_array
+          |> entries_array_to_list()
+          |> Enum.reject(&(&1.unix == unix))
+          |> insert_sorted_entry(entry)
+          |> then(&rebuild_from_entries(state, &1))
+          |> update_hour_metadata_for_entry(entry)
+          |> maybe_persist_snapshot()
+        end
     end
   end
 
@@ -1607,6 +1616,64 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     else
       nil
     end
+  end
+
+  defp entry_for_unix_with_index(
+         %{entries_array: entries_array, total_count: total_count},
+         unix
+       ) do
+    index = lower_bound(entries_array, total_count, unix)
+
+    if index < total_count do
+      entry = array_get(entries_array, index)
+      if entry.unix == unix, do: {index, entry}, else: nil
+    else
+      nil
+    end
+  end
+
+  defp historical_replacement?(state, existing, replacement) do
+    existing_hour_key = entry_hour_key(existing)
+    replacement_hour_key = entry_hour_key(replacement)
+
+    existing_hour_key not in state.recent_hour_keys and
+      replacement_hour_key not in state.recent_hour_keys
+  end
+
+  defp carry_replacement_metadata(existing, replacement) do
+    case existing do
+      %{duration: duration} -> Map.put(replacement, :duration, duration)
+      _other -> replacement
+    end
+  end
+
+  defp replace_historical_entry(state, index, existing, replacement) do
+    historical_entries =
+      replace_entry_by_unix(state.historical_entries, existing.unix, replacement)
+
+    latest_entry =
+      case state.latest_entry do
+        %{unix: unix} when unix == existing.unix -> replacement
+        latest -> latest
+      end
+
+    %{
+      state
+      | historical_entries: historical_entries,
+        entries_array: :array.set(index, replacement, state.entries_array),
+        segment_relatives:
+          state.segment_relatives
+          |> MapSet.delete(existing.relative)
+          |> MapSet.put(replacement.relative),
+        latest_entry: latest_entry
+    }
+  end
+
+  defp replace_entry_by_unix(entries, unix, replacement) do
+    Enum.map(entries, fn
+      %{unix: ^unix} -> replacement
+      entry -> entry
+    end)
   end
 
   defp canonical_entries(entries) do
