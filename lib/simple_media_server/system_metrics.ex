@@ -5,6 +5,10 @@ defmodule SimpleMediaServer.SystemMetrics do
 
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
+  @beam_top_limit 20
+  @beam_group_limit 20
+  @beam_state_sample_limit 20
+  @state_get_timeout_ms 50
 
   def snapshot do
     processes = process_samples()
@@ -389,9 +393,26 @@ defmodule SimpleMediaServer.SystemMetrics do
       swapTotalBytes: bytes_from_kb(meminfo["SwapTotal"]),
       swapFreeBytes: bytes_from_kb(meminfo["SwapFree"]),
       beamTotalBytes: :erlang.memory(:total),
-      beamProcessBytes: :erlang.memory(:processes)
+      beamProcessBytes: :erlang.memory(:processes),
+      erlangMemory: erlang_memory_snapshot()
     }
   end
+
+  defp erlang_memory_snapshot do
+    :erlang.memory()
+    |> Map.new(fn {key, value} -> {erlang_memory_key(key), value} end)
+  end
+
+  defp erlang_memory_key(:total), do: :total
+  defp erlang_memory_key(:processes), do: :processes
+  defp erlang_memory_key(:processes_used), do: :processesUsed
+  defp erlang_memory_key(:system), do: :system
+  defp erlang_memory_key(:atom), do: :atom
+  defp erlang_memory_key(:atom_used), do: :atomUsed
+  defp erlang_memory_key(:binary), do: :binary
+  defp erlang_memory_key(:code), do: :code
+  defp erlang_memory_key(:ets), do: :ets
+  defp erlang_memory_key(key), do: key
 
   defp proc_meminfo do
     Path.join(@proc_root, "meminfo")
@@ -535,9 +556,186 @@ defmodule SimpleMediaServer.SystemMetrics do
       },
       topMemory: top_by(processes, :rssBytes, 10),
       topCpuTime: top_by(processes, :cpuTimeJiffies, 10),
+      beam: beam_process_snapshot(),
       samples: processes
     }
   end
+
+  defp beam_process_snapshot do
+    samples = beam_process_samples()
+    top_memory = top_by(samples, :memoryBytes, @beam_top_limit)
+
+    %{
+      summary: %{
+        total: length(samples),
+        totalMemoryBytes: sum_key(samples, :memoryBytes),
+        totalMessageQueueLen: sum_key(samples, :messageQueueLen)
+      },
+      topMemory: Enum.map(top_memory, &drop_internal_process_fields/1),
+      byInitialCall: grouped_by_initial_call(samples),
+      countsByModule: counts_by_module(samples),
+      topStateSize: top_state_size_samples(top_memory)
+    }
+  end
+
+  defp beam_process_samples do
+    Process.list()
+    |> Enum.flat_map(&beam_process_sample/1)
+  end
+
+  defp beam_process_sample(pid) do
+    case Process.info(pid, [
+           :memory,
+           :initial_call,
+           :current_function,
+           :registered_name,
+           :message_queue_len,
+           :reductions,
+           :heap_size,
+           :total_heap_size,
+           :dictionary
+         ]) do
+      nil ->
+        []
+
+      info ->
+        initial_call = process_initial_call(info)
+
+        [
+          %{
+            pid: inspect(pid),
+            pidRef: pid,
+            registeredName: registered_name(Keyword.get(info, :registered_name)),
+            memoryBytes: Keyword.get(info, :memory, 0),
+            messageQueueLen: Keyword.get(info, :message_queue_len, 0),
+            reductions: Keyword.get(info, :reductions, 0),
+            heapSizeWords: Keyword.get(info, :heap_size, 0),
+            totalHeapSizeWords: Keyword.get(info, :total_heap_size, 0),
+            initialCall: mfa_to_string(initial_call),
+            initialCallModule: mfa_module(initial_call),
+            currentFunction: mfa_to_string(Keyword.get(info, :current_function))
+          }
+        ]
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp process_initial_call(info) do
+    info
+    |> Keyword.get(:dictionary, [])
+    |> Keyword.get(:"$initial_call")
+    |> case do
+      nil -> Keyword.get(info, :initial_call)
+      initial_call -> initial_call
+    end
+  end
+
+  defp registered_name([]), do: nil
+  defp registered_name(name) when is_atom(name), do: Atom.to_string(name)
+  defp registered_name(name), do: inspect(name)
+
+  defp grouped_by_initial_call(samples) do
+    samples
+    |> Enum.group_by(& &1.initialCall)
+    |> Enum.map(fn {initial_call, items} ->
+      %{
+        initialCall: initial_call,
+        count: length(items),
+        memoryBytes: sum_key(items, :memoryBytes),
+        messageQueueLen: sum_key(items, :messageQueueLen)
+      }
+    end)
+    |> Enum.sort_by(& &1.memoryBytes, :desc)
+    |> Enum.take(@beam_group_limit)
+  end
+
+  defp counts_by_module(samples) do
+    samples
+    |> Enum.group_by(&(&1.initialCallModule || "unknown"))
+    |> Enum.map(fn {module, items} ->
+      %{
+        module: module,
+        count: length(items),
+        memoryBytes: sum_key(items, :memoryBytes)
+      }
+    end)
+    |> Enum.sort_by(& &1.memoryBytes, :desc)
+    |> Enum.take(@beam_group_limit)
+  end
+
+  defp top_state_size_samples(samples) do
+    samples
+    |> Enum.filter(&state_sample_candidate?/1)
+    |> Enum.take(@beam_state_sample_limit)
+    |> Enum.flat_map(&state_size_sample/1)
+    |> Enum.sort_by(& &1.stateBytes, :desc)
+  end
+
+  defp state_sample_candidate?(%{initialCallModule: module}) when is_binary(module) do
+    String.starts_with?(module, "Elixir.SimpleMediaServer.")
+  end
+
+  defp state_sample_candidate?(_sample), do: false
+
+  defp state_size_sample(%{pidRef: pid} = sample) do
+    state = :sys.get_state(pid, @state_get_timeout_ms)
+    words = :erts_debug.flat_size(state)
+
+    [
+      %{
+        pid: sample.pid,
+        registeredName: sample.registeredName,
+        initialCall: sample.initialCall,
+        currentFunction: sample.currentFunction,
+        processMemoryBytes: sample.memoryBytes,
+        stateWords: words,
+        stateBytes: words * :erlang.system_info(:wordsize),
+        stateType: state_type(state)
+      }
+    ]
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp drop_internal_process_fields(sample) do
+    Map.drop(sample, [:pidRef, :initialCallModule])
+  end
+
+  defp sum_key(items, key) do
+    items
+    |> Enum.map(&(Map.get(&1, key) || 0))
+    |> Enum.sum()
+  end
+
+  defp mfa_to_string({module, function, arity})
+       when is_atom(module) and is_atom(function) and is_integer(arity) do
+    "#{Atom.to_string(module)}.#{function}/#{arity}"
+  end
+
+  defp mfa_to_string({module, function, args})
+       when is_atom(module) and is_atom(function) and is_list(args) do
+    "#{Atom.to_string(module)}.#{function}/#{length(args)}"
+  end
+
+  defp mfa_to_string(nil), do: nil
+  defp mfa_to_string(value), do: inspect(value)
+
+  defp mfa_module({module, _function, _arity}) when is_atom(module), do: Atom.to_string(module)
+  defp mfa_module(_value), do: nil
+
+  defp state_type(%struct{}), do: Atom.to_string(struct)
+  defp state_type(state) when is_map(state), do: "map"
+  defp state_type(state) when is_list(state), do: "list"
+  defp state_type(state) when is_tuple(state), do: "tuple"
+  defp state_type(state) when is_binary(state), do: "binary"
+  defp state_type(state) when is_atom(state), do: "atom"
+  defp state_type(state) when is_pid(state), do: "pid"
+  defp state_type(_state), do: "term"
 
   defp top_by(processes, key, limit) do
     processes

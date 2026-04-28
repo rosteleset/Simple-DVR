@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   use GenServer
 
   @segment_apply_batch_size 100
+  @hibernate_after_ms 5_000
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
@@ -16,7 +17,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   alias SimpleMediaServer.Profiling
 
   def start_link(%Camera{} = camera) do
-    GenServer.start_link(__MODULE__, camera, name: Names.segment_index(camera.name))
+    GenServer.start_link(__MODULE__, camera,
+      name: Names.segment_index(camera.name),
+      hibernate_after: @hibernate_after_ms
+    )
   end
 
   def live_entries(camera_name, window)
@@ -77,6 +81,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def init(%Camera{} = camera) do
+    Process.flag(:fullsweep_after, 10)
+
     config = Store.get()
     segments_root = Config.segments_root(config)
     camera_path = Path.join(segments_root, camera.name)
@@ -121,7 +127,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     send(self(), :refresh)
     schedule_reconcile_check(state.reconcile_check_interval_ms)
-    {:ok, state}
+    {:ok, state, :hibernate}
   end
 
   @impl true
@@ -299,10 +305,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       {:noreply,
        next_state
        |> clear_archive_change()
-       |> start_reconciliation(pending_archive_change_reason(next_state))}
+       |> start_reconciliation(pending_archive_change_reason(next_state)), :hibernate}
     else
       schedule_next_refresh(next_state)
-      {:noreply, next_state}
+      {:noreply, next_state, :hibernate}
     end
   end
 
@@ -330,7 +336,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         state
       end
 
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -346,7 +352,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       {:noreply,
        base_state
        |> clear_archive_change()
-       |> start_reconciliation(pending_archive_change_reason(base_state))}
+       |> start_reconciliation(pending_archive_change_reason(base_state)), :hibernate}
     else
       reason_suffix = reconcile_reason_suffix(state.reconcile_reason)
 
@@ -368,7 +374,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         |> persist_snapshot_async()
 
       schedule_next_refresh(next_state)
-      {:noreply, next_state}
+      {:noreply, next_state, :hibernate}
     end
   end
 
@@ -444,7 +450,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       SimpleMediaServer.segment_index_reconcile_pause_ms()
     )
 
-    {:noreply, next_state}
+    {:noreply, next_state, :hibernate}
   end
 
   @impl true

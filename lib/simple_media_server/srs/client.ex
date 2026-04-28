@@ -24,6 +24,16 @@ defmodule SimpleMediaServer.SRS.Client do
     end
   end
 
+  def list_stream_names(api_url, timeout_ms)
+      when is_binary(api_url) and is_integer(timeout_ms) do
+    with :ok <- ensure_http_client_started(),
+         {:ok, body} <- get(streams_url(api_url), timeout_ms),
+         {:ok, decoded} <- Jason.decode(body),
+         :ok <- check_srs_response(decoded) do
+      stream_names_in_response(decoded)
+    end
+  end
+
   def list_clients(api_url, timeout_ms)
       when is_binary(api_url) and is_integer(timeout_ms) do
     with :ok <- ensure_http_client_started(),
@@ -56,6 +66,18 @@ defmodule SimpleMediaServer.SRS.Client do
   end
 
   def streams_in_response(_decoded), do: {:ok, []}
+
+  def stream_names_in_response(%{"streams" => streams}) when is_list(streams) do
+    {:ok,
+     streams
+     |> Enum.flat_map(fn
+       %{"name" => name} when is_binary(name) -> [name]
+       _stream -> []
+     end)
+     |> MapSet.new()}
+  end
+
+  def stream_names_in_response(_decoded), do: {:ok, MapSet.new()}
 
   def clients_in_response(%{"clients" => clients}) when is_list(clients) do
     {:ok,

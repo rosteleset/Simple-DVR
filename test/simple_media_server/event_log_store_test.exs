@@ -23,4 +23,17 @@ defmodule SimpleMediaServer.EventLogStoreTest do
 
     assert [%{message: "sample event"}] = EventLogStore.list("bad")
   end
+
+  test "bounds stored events by byte size" do
+    message = String.duplicate("x", 4_000)
+
+    for index <- 1..1_000 do
+      EventLogStore.append(:info, "#{index}:#{message}")
+    end
+
+    %{entries: entries, bytes: bytes} = :sys.get_state(EventLogStore)
+
+    assert length(entries) < 700
+    assert bytes <= 2_000_000
+  end
 end

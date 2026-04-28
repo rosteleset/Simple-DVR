@@ -11,190 +11,230 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.EventLogStore
-  alias SimpleMediaServer.Names
   alias SimpleMediaServer.SRS.Client
 
-  def start_link(%Camera{} = camera) do
-    config = Store.get()
+  @hibernate_after_ms 5_000
 
-    if enabled?(config, camera) do
-      GenServer.start_link(__MODULE__, {camera, config},
-        name: Names.srs_stream_monitor(camera.name)
-      )
-    else
-      :ignore
-    end
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, [], name: __MODULE__, hibernate_after: @hibernate_after_ms)
   end
 
   @impl true
-  def init({%Camera{} = camera, %Config{} = config}) do
-    stream_name = Client.stream_name_from_rtmp_url(camera.rtmp_push_url) || camera.name
+  def init(_opts) do
+    Process.flag(:fullsweep_after, 10)
 
-    Logger.info(
-      "SRS stream monitor started for #{camera.name} as #{stream_name} via #{config.srs_api_url}"
-    )
+    config = Store.get()
 
-    EventLogStore.append(:info, "SRS stream monitor started: #{camera.name} as #{stream_name}", %{
+    Logger.info("SRS stream monitor poller started via #{config.srs_api_url}")
+
+    EventLogStore.append(:info, "SRS stream monitor poller started", %{
       source: "srs_monitor",
-      event: "srs_monitor_started",
-      camera: camera.name,
-      stream: stream_name
+      event: "srs_monitor_started"
     })
 
-    timer = schedule_check(config.srs_stream_monitor_initial_delay_ms)
-
-    {:ok,
-     %{
-       camera: camera,
-       config: config,
-       stream_name: stream_name,
-       consecutive_missing: 0,
-       timer: timer
-     }}
+    {:ok, %{targets: %{}, timer: schedule_check(config.srs_stream_monitor_initial_delay_ms)},
+     :hibernate}
   end
 
   @impl true
   def handle_info(:check, state) do
     config = Store.get()
-    state = refresh_runtime_state(%{state | config: config, timer: nil})
+    targets = monitored_targets(config)
 
-    if enabled?(config, state.camera) do
-      check_stream(state)
+    next_state =
+      state
+      |> Map.put(:timer, nil)
+      |> prune_targets(targets)
+
+    next_state =
+      if config.srs_stream_monitor_enabled and targets != [] do
+        check_streams(next_state, config, targets)
+      else
+        next_state
+      end
+
+    {:noreply, schedule_next(next_state, config), :hibernate}
+  end
+
+  defp check_streams(state, config, targets) do
+    now_ms = System.monotonic_time(:millisecond)
+    active_targets = Enum.reject(targets, &in_grace?(state, &1, now_ms))
+
+    if active_targets == [] do
+      state
     else
-      Logger.info("SRS stream monitor stopped for #{state.camera.name}: disabled by config")
+      case Client.list_stream_names(
+             config.srs_api_url,
+             config.srs_stream_monitor_request_timeout_ms
+           ) do
+        {:ok, stream_names} ->
+          Enum.reduce(active_targets, state, fn target, acc ->
+            check_target(acc, config, target, stream_names)
+          end)
 
-      EventLogStore.append(:info, "SRS stream monitor stopped: #{state.camera.name}", %{
-        source: "srs_monitor",
-        event: "srs_monitor_stopped",
-        camera: state.camera.name,
-        reason: "disabled_by_config"
-      })
+        {:error, reason} ->
+          Logger.warning("SRS stream monitor poll failed: #{inspect(reason)}")
 
-      {:stop, :normal, state}
+          EventLogStore.append(:warning, "SRS stream monitor poll failed: #{inspect(reason)}", %{
+            source: "srs_monitor",
+            event: "srs_monitor_check_failed",
+            reason: inspect(reason)
+          })
+
+          state
+      end
     end
   end
 
-  defp check_stream(state) do
-    case Client.stream_present?(
-           state.config.srs_api_url,
-           state.stream_name,
-           state.config.srs_stream_monitor_request_timeout_ms
-         ) do
-      {:ok, true} ->
-        if state.consecutive_missing > 0 do
-          Logger.info("SRS stream #{state.stream_name} recovered for #{state.camera.name}")
+  defp check_target(state, _config, target, stream_names) do
+    if MapSet.member?(stream_names, target.stream_name) do
+      mark_present(state, target)
+    else
+      mark_missing(state, target)
+    end
+  end
 
-          EventLogStore.append(
-            :info,
-            "SRS stream recovered: #{state.camera.name} / #{state.stream_name}",
-            %{
-              source: "srs_monitor",
-              event: "srs_stream_recovered",
-              camera: state.camera.name,
-              stream: state.stream_name
-            }
-          )
-        end
+  defp mark_present(state, target) do
+    previous = Map.get(state.targets, target.camera_name, target_state(target))
 
-        {:noreply, state |> Map.put(:consecutive_missing, 0) |> schedule_next()}
+    if previous.consecutive_missing > 0 do
+      Logger.info("SRS stream #{target.stream_name} recovered for #{target.camera_name}")
 
-      {:ok, false} ->
-        handle_missing_stream(state)
+      EventLogStore.append(
+        :info,
+        "SRS stream recovered: #{target.camera_name} / #{target.stream_name}",
+        %{
+          source: "srs_monitor",
+          event: "srs_stream_recovered",
+          camera: target.camera_name,
+          stream: target.stream_name
+        }
+      )
+    end
 
-      {:error, reason} ->
+    put_target_state(state, target, %{previous | consecutive_missing: 0, grace_until_ms: nil})
+  end
+
+  defp mark_missing(state, target) do
+    previous = Map.get(state.targets, target.camera_name, target_state(target))
+    missing = previous.consecutive_missing + 1
+    threshold = max(target.missing_threshold, 1)
+
+    next_target_state = %{
+      previous
+      | consecutive_missing: missing,
+        stream_name: target.stream_name
+    }
+
+    if missing >= threshold do
+      restart_missing_stream(state, target, next_target_state)
+    else
+      Logger.warning(
+        "SRS stream #{target.stream_name} missing for #{target.camera_name} " <>
+          "(#{missing}/#{threshold})"
+      )
+
+      put_target_state(state, target, next_target_state)
+    end
+  end
+
+  defp restart_missing_stream(state, target, target_state) do
+    reason =
+      "SRS stream #{target.stream_name} missing for #{target_state.consecutive_missing} checks, restarting ingest producer"
+
+    case FFmpegRunner.restart(target.camera_name, reason) do
+      :ok ->
+        Logger.warning("#{target.camera_name}: #{reason}")
+
+        EventLogStore.append(:warning, "#{target.camera_name}: #{reason}", %{
+          source: "srs_monitor",
+          event: "srs_stream_missing_restart",
+          camera: target.camera_name,
+          stream: target.stream_name,
+          missingChecks: target_state.consecutive_missing
+        })
+
+      {:error, restart_reason} ->
         Logger.warning(
-          "SRS stream monitor check failed for #{state.camera.name}: #{inspect(reason)}"
+          "#{target.camera_name}: failed to request ingest producer restart: #{inspect(restart_reason)}"
         )
 
         EventLogStore.append(
           :warning,
-          "SRS stream monitor check failed for #{state.camera.name}: #{inspect(reason)}",
+          "#{target.camera_name}: failed to request ingest producer restart: #{inspect(restart_reason)}",
           %{
             source: "srs_monitor",
-            event: "srs_monitor_check_failed",
-            camera: state.camera.name,
-            reason: inspect(reason)
+            event: "srs_stream_missing_restart_failed",
+            camera: target.camera_name,
+            stream: target.stream_name,
+            reason: inspect(restart_reason)
           }
         )
-
-        {:noreply, schedule_next(state)}
     end
+
+    put_target_state(state, target, %{
+      target_state
+      | consecutive_missing: 0,
+        grace_until_ms: System.monotonic_time(:millisecond) + target.restart_grace_ms
+    })
   end
 
-  defp handle_missing_stream(state) do
-    missing = state.consecutive_missing + 1
-    threshold = max(state.config.srs_stream_monitor_missing_threshold, 1)
-    state = %{state | consecutive_missing: missing}
-
-    if missing >= threshold do
-      reason =
-        "SRS stream #{state.stream_name} missing for #{missing} checks, restarting ingest producer"
-
-      case FFmpegRunner.restart(state.camera.name, reason) do
-        :ok ->
-          Logger.warning("#{state.camera.name}: #{reason}")
-
-          EventLogStore.append(:warning, "#{state.camera.name}: #{reason}", %{
-            source: "srs_monitor",
-            event: "srs_stream_missing_restart",
-            camera: state.camera.name,
-            stream: state.stream_name,
-            missingChecks: missing
-          })
-
-        {:error, restart_reason} ->
-          Logger.warning(
-            "#{state.camera.name}: failed to request ingest producer restart: #{inspect(restart_reason)}"
-          )
-
-          EventLogStore.append(
-            :warning,
-            "#{state.camera.name}: failed to request ingest producer restart: #{inspect(restart_reason)}",
-            %{
-              source: "srs_monitor",
-              event: "srs_stream_missing_restart_failed",
-              camera: state.camera.name,
-              stream: state.stream_name,
-              reason: inspect(restart_reason)
-            }
-          )
-      end
-
-      {:noreply, state |> Map.put(:consecutive_missing, 0) |> schedule_restart_grace()}
+  defp monitored_targets(%Config{cameras: cameras} = config) do
+    if config.srs_stream_monitor_enabled do
+      cameras
+      |> Enum.flat_map(&target_from_camera(config, &1))
+      |> Enum.sort_by(& &1.camera_name)
     else
-      Logger.warning(
-        "SRS stream #{state.stream_name} missing for #{state.camera.name} " <>
-          "(#{missing}/#{threshold})"
-      )
-
-      {:noreply, schedule_next(state)}
+      []
     end
   end
 
-  defp enabled?(%Config{srs_stream_monitor_enabled: true}, %Camera{
-         name: name,
-         enabled: enabled,
-         rtmp_push_url: url
-       })
+  defp target_from_camera(config, %Camera{name: name, enabled: enabled, rtmp_push_url: url})
        when is_binary(url) do
-    RuntimeState.runtime_enabled?(name, enabled) and String.trim(url) != ""
-  end
+    if RuntimeState.runtime_enabled?(name, enabled) and String.trim(url) != "" do
+      stream_name = Client.stream_name_from_rtmp_url(url) || name
 
-  defp enabled?(_config, _camera), do: false
-
-  defp refresh_runtime_state(state) do
-    case Store.fetch_camera(state.camera.name) do
-      {:ok, camera} -> %{state | camera: camera}
-      :error -> %{state | camera: %{state.camera | enabled: false}}
+      [
+        %{
+          camera_name: name,
+          stream_name: stream_name,
+          missing_threshold: config.srs_stream_monitor_missing_threshold,
+          restart_grace_ms: max(config.srs_stream_monitor_restart_grace_ms, 1_000)
+        }
+      ]
+    else
+      []
     end
   end
 
-  defp schedule_next(state) do
-    %{state | timer: schedule_check(state.config.srs_stream_monitor_interval_ms)}
+  defp target_from_camera(_config, _camera), do: []
+
+  defp in_grace?(state, target, now_ms) do
+    case get_in(state.targets, [target.camera_name, :grace_until_ms]) do
+      grace_until_ms when is_integer(grace_until_ms) -> now_ms < grace_until_ms
+      _other -> false
+    end
   end
 
-  defp schedule_restart_grace(state) do
-    %{state | timer: schedule_check(state.config.srs_stream_monitor_restart_grace_ms)}
+  defp prune_targets(state, targets) do
+    active_names = targets |> Enum.map(& &1.camera_name) |> MapSet.new()
+    %{state | targets: Map.take(state.targets, MapSet.to_list(active_names))}
+  end
+
+  defp put_target_state(state, target, target_state) do
+    %{state | targets: Map.put(state.targets, target.camera_name, target_state)}
+  end
+
+  defp target_state(target) do
+    %{
+      stream_name: target.stream_name,
+      consecutive_missing: 0,
+      grace_until_ms: nil
+    }
+  end
+
+  defp schedule_next(state, config) do
+    %{state | timer: schedule_check(config.srs_stream_monitor_interval_ms)}
   end
 
   defp schedule_check(delay_ms) do

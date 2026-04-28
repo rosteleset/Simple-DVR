@@ -6,9 +6,14 @@ defmodule SimpleMediaServer.Camera.FFmpegLogStore do
   @default_limit 300
   @max_entries 500
   @max_message_bytes 4_000
+  @max_stream_bytes 256_000
+  @hibernate_after_ms 5_000
 
   def start_link(_opts) do
-    GenServer.start_link(__MODULE__, %{seq: 0, streams: %{}}, name: __MODULE__)
+    GenServer.start_link(__MODULE__, %{seq: 0, streams: %{}},
+      name: __MODULE__,
+      hibernate_after: @hibernate_after_ms
+    )
   end
 
   def append(camera_name, level, message, meta \\ %{})
@@ -39,7 +44,10 @@ defmodule SimpleMediaServer.Camera.FFmpegLogStore do
   end
 
   @impl true
-  def init(state), do: {:ok, state}
+  def init(state) do
+    Process.flag(:fullsweep_after, 10)
+    {:ok, state, :hibernate}
+  end
 
   @impl true
   def handle_cast({:append, camera_name, entry}, state) do
@@ -53,7 +61,7 @@ defmodule SimpleMediaServer.Camera.FFmpegLogStore do
 
   @impl true
   def handle_cast({:clear, camera_name}, state) do
-    {:noreply, update_in(state.streams, &Map.delete(&1, camera_name))}
+    {:noreply, update_in(state.streams, &Map.delete(&1, camera_name)), :hibernate}
   end
 
   @impl true
@@ -61,6 +69,7 @@ defmodule SimpleMediaServer.Camera.FFmpegLogStore do
     logs =
       state.streams
       |> Map.get(camera_name, [])
+      |> stream_entries()
       |> Enum.take(limit)
       |> Enum.reverse()
 
@@ -82,12 +91,36 @@ defmodule SimpleMediaServer.Camera.FFmpegLogStore do
 
     streams =
       Map.update(state.streams, camera_name, Enum.reverse(stamped), fn existing ->
-        (Enum.reverse(stamped) ++ existing)
-        |> Enum.take(@max_entries)
+        Enum.reverse(stamped) ++ stream_entries(existing)
       end)
+      |> Map.update!(camera_name, &trim_stream/1)
 
     %{state | seq: next_seq, streams: streams}
   end
+
+  defp stream_entries(%{entries: entries}) when is_list(entries), do: entries
+  defp stream_entries(entries) when is_list(entries), do: entries
+  defp stream_entries(_entries), do: []
+
+  defp trim_stream(entries) when is_list(entries) do
+    {trimmed, bytes} =
+      entries
+      |> Enum.take(@max_entries)
+      |> Enum.reduce_while({[], 0}, fn entry, {acc, total_bytes} ->
+        bytes = term_size_bytes(entry)
+
+        if acc == [] or total_bytes + bytes <= @max_stream_bytes do
+          {:cont, {[entry | acc], total_bytes + bytes}}
+        else
+          {:halt, {acc, total_bytes}}
+        end
+      end)
+
+    %{entries: Enum.reverse(trimmed), bytes: bytes}
+  end
+
+  defp trim_stream(%{entries: entries}), do: trim_stream(entries)
+  defp trim_stream(_entries), do: %{entries: [], bytes: 0}
 
   defp normalize_entry(%{message: message} = raw, meta) when is_binary(message) do
     level = Map.get(raw, :level) || Map.get(raw, "level") || :info
@@ -140,5 +173,11 @@ defmodule SimpleMediaServer.Camera.FFmpegLogStore do
 
   defp truncate_message(message) do
     String.slice(message, 0, @max_message_bytes) <> "..."
+  end
+
+  defp term_size_bytes(term) do
+    :erlang.external_size(term)
+  rescue
+    _error -> :erts_debug.flat_size(term) * :erlang.system_info(:wordsize)
   end
 end

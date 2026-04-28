@@ -19,6 +19,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   @reconnect_base_ms 500
   @reconnect_max_ms 30_000
+  @hibernate_after_ms 5_000
 
   @impl true
   def name, do: "membrane"
@@ -29,7 +30,9 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   @impl true
   def start(%Config{} = config, %Camera{} = camera, start_unix)
       when is_integer(start_unix) do
-    case GenServer.start_link(__MODULE__, {config, camera, start_unix}) do
+    case GenServer.start_link(__MODULE__, {config, camera, start_unix},
+           hibernate_after: @hibernate_after_ms
+         ) do
       {:ok, pid} ->
         args = ["membrane", "--#{source_flag(camera.source)}-source", camera.name]
         args = if rtmp_push?(camera.rtmp_push_url), do: args ++ ["--rtmp-push"], else: args
@@ -82,10 +85,11 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   @impl true
   def init({%Config{} = config, %Camera{} = camera, start_unix}) do
     Process.flag(:trap_exit, true)
+    Process.flag(:fullsweep_after, 10)
 
     state = %{
-      config: config,
-      camera: camera,
+      config: runtime_config(config),
+      camera: runtime_camera(camera),
       started_at_unix: start_unix,
       pipeline: nil,
       monitor_ref: nil,
@@ -104,12 +108,12 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   @impl true
   def handle_continue(:start_pipeline, state) do
-    {:noreply, start_pipeline(state)}
+    {:noreply, start_pipeline(state), :hibernate}
   end
 
   @impl true
   def handle_info(:reconnect, state) do
-    {:noreply, %{state | reconnect_timer: nil} |> start_pipeline()}
+    {:noreply, %{state | reconnect_timer: nil} |> start_pipeline(), :hibernate}
   end
 
   @impl true
@@ -121,7 +125,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       |> dismiss_pipeline()
       |> Map.put(:await_recovery_log, true)
 
-    {:noreply, schedule_reconnect(state)}
+    {:noreply, schedule_reconnect(state), :hibernate}
   end
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
@@ -172,7 +176,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     log(state, :warning, "Membrane found no supported #{source_label(state)} tracks")
 
     state = dismiss_pipeline(state)
-    {:noreply, schedule_reconnect(state)}
+    {:noreply, schedule_reconnect(state), :hibernate}
   end
 
   def handle_info({SendStorage, :store, %{type: :manifest}}, state), do: {:noreply, state}
@@ -262,6 +266,25 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     )
 
     schedule_reconnect(%{state | pipeline: nil, monitor_ref: nil})
+  end
+
+  defp runtime_config(%Config{} = config) do
+    %Config{
+      dvr_root: config.dvr_root,
+      segment_duration: config.segment_duration,
+      ems_lite_mirror_enabled: config.ems_lite_mirror_enabled
+    }
+  end
+
+  defp runtime_camera(%Camera{} = camera) do
+    %Camera{
+      name: camera.name,
+      source: camera.source,
+      disable_audio: camera.disable_audio,
+      audio_args: camera.audio_args,
+      rtmp_push_url: camera.rtmp_push_url,
+      ems_lite_mirror_enabled: camera.ems_lite_mirror_enabled
+    }
   end
 
   defp dismiss_pipeline(state) do

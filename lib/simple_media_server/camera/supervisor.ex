@@ -13,8 +13,7 @@ defmodule SimpleMediaServer.Camera.Supervisor do
   @impl true
   def init(%Camera{} = camera) do
     children = [
-      {SimpleMediaServer.Camera.FFmpegRunner, camera},
-      {SimpleMediaServer.SRS.StreamMonitor, camera}
+      {SimpleMediaServer.Camera.FFmpegRunner, camera}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

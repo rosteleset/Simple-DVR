@@ -67,6 +67,25 @@ defmodule SimpleMediaServer.SRS.ClientTest do
             ]} = Client.streams_in_response(response)
   end
 
+  test "extracts compact stream name set from SRS response" do
+    response = %{
+      "code" => 0,
+      "streams" => [
+        %{"name" => "cam1", "video" => %{"codec" => "H264"}},
+        %{"name" => "cam2", "publish" => %{"active" => true}},
+        %{"id" => "broken"}
+      ]
+    }
+
+    assert {:ok, names} = Client.stream_names_in_response(response)
+    assert MapSet.equal?(names, MapSet.new(["cam1", "cam2"]))
+  end
+
+  test "returns empty stream name set for missing SRS streams list" do
+    assert {:ok, names} = Client.stream_names_in_response(%{"code" => 0})
+    assert MapSet.size(names) == 0
+  end
+
   test "normalizes SRS client sessions" do
     response = %{
       "code" => 0,

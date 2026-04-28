@@ -6,9 +6,14 @@ defmodule SimpleMediaServer.EventLogStore do
   @default_limit 300
   @max_entries 1_000
   @max_message_bytes 4_000
+  @max_total_bytes 2_000_000
+  @hibernate_after_ms 5_000
 
   def start_link(_opts) do
-    GenServer.start_link(__MODULE__, %{seq: 0, entries: []}, name: __MODULE__)
+    GenServer.start_link(__MODULE__, %{seq: 0, entries: [], bytes: 0},
+      name: __MODULE__,
+      hibernate_after: @hibernate_after_ms
+    )
   end
 
   def append(level, message, meta \\ %{}) when is_binary(message) do
@@ -32,7 +37,10 @@ defmodule SimpleMediaServer.EventLogStore do
   end
 
   @impl true
-  def init(state), do: {:ok, state}
+  def init(state) do
+    Process.flag(:fullsweep_after, 10)
+    {:ok, state, :hibernate}
+  end
 
   @impl true
   def handle_cast({:append, entry}, state) do
@@ -43,13 +51,14 @@ defmodule SimpleMediaServer.EventLogStore do
       |> Map.put(:seq, next_seq)
       |> Map.put(:timestamp, DateTime.utc_now() |> DateTime.to_iso8601())
 
-    {:noreply,
-     %{state | seq: next_seq, entries: [stamped | state.entries] |> Enum.take(@max_entries)}}
+    {entries, bytes} = trim_entries([stamped | Map.get(state, :entries, [])])
+
+    {:noreply, %{state | seq: next_seq, entries: entries, bytes: bytes}}
   end
 
   @impl true
   def handle_cast(:clear, state) do
-    {:noreply, %{state | entries: []}}
+    {:noreply, %{state | entries: [], bytes: 0}, :hibernate}
   end
 
   @impl true
@@ -92,5 +101,26 @@ defmodule SimpleMediaServer.EventLogStore do
 
   defp truncate_message(message) do
     String.slice(message, 0, @max_message_bytes) <> "..."
+  end
+
+  defp trim_entries(entries) do
+    entries
+    |> Enum.take(@max_entries)
+    |> Enum.reduce_while({[], 0}, fn entry, {acc, total_bytes} ->
+      bytes = term_size_bytes(entry)
+
+      if acc == [] or total_bytes + bytes <= @max_total_bytes do
+        {:cont, {[entry | acc], total_bytes + bytes}}
+      else
+        {:halt, {acc, total_bytes}}
+      end
+    end)
+    |> then(fn {trimmed, bytes} -> {Enum.reverse(trimmed), bytes} end)
+  end
+
+  defp term_size_bytes(term) do
+    :erlang.external_size(term)
+  rescue
+    _error -> :erts_debug.flat_size(term) * :erlang.system_info(:wordsize)
   end
 end

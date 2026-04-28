@@ -18,9 +18,15 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @signal_poll_ms 100
   @health_check_ms 10_000
   @max_partial_log_bytes 4_000
+  @hibernate_after_ms 5_000
+  @max_last_args 80
+  @max_arg_bytes 512
 
   def start_link(%Camera{} = camera) do
-    GenServer.start_link(__MODULE__, camera, name: Names.ffmpeg_runner(camera.name))
+    GenServer.start_link(__MODULE__, camera,
+      name: Names.ffmpeg_runner(camera.name),
+      hibernate_after: @hibernate_after_ms
+    )
   end
 
   def status(camera_name) when is_binary(camera_name) do
@@ -44,6 +50,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @impl true
   def init(%Camera{} = camera) do
     Process.flag(:trap_exit, true)
+    Process.flag(:fullsweep_after, 10)
 
     config = Store.get()
     recording_enabled = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
@@ -57,7 +64,6 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     {:ok,
      %{
        camera: camera,
-       config: config,
        recording_enabled: recording_enabled,
        producer_module: Producer.module(config, camera),
        producer_handle: nil,
@@ -65,9 +71,11 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
        os_pid: nil,
        ffmpeg_started_at_unix: nil,
        restart_timer: nil,
+       restart_delay_ms: config.ffmpeg_restart_delay_ms,
+       camera_stop_timeout_ms: config.camera_stop_timeout_ms,
        last_args: [],
        log_partial: ""
-     }}
+     }, :hibernate}
   end
 
   @impl true
@@ -91,7 +99,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @impl true
   def handle_info(:start_ffmpeg, state) do
     state = refresh_runtime_state(state)
-    config = state.config
+    config = Store.get()
 
     if not state.recording_enabled do
       {:noreply, %{state | restart_timer: nil}}
@@ -152,32 +160,41 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         %{port: port, os_pid: os_pid, args: args, started_at_unix: started_at_unix} =
           producer_module.runtime_info(producer_handle)
 
+        last_args = compact_args(args)
+
         Logger.info("Starting #{producer_module.name()} for #{state.camera.name}")
-        Logger.info("Args: #{Enum.join(args, " ")}")
+        Logger.info("Args: #{Enum.join(last_args, " ")}")
         log_event(state.camera.name, :info, "Starting #{producer_module.name()}")
-        log_event(state.camera.name, :info, "Args: #{Enum.join(args, " ")}")
+        log_event(state.camera.name, :info, "Args: #{Enum.join(last_args, " ")}")
 
         FFprobe.start_async(state.camera)
 
         {:noreply,
          Map.merge(state, %{
-           config: config,
            producer_module: producer_module,
-           producer_handle: producer_handle,
+           producer_handle: compact_producer_handle(producer_handle, last_args),
            port: port,
            os_pid: os_pid,
            ffmpeg_started_at_unix: started_at_unix,
            restart_timer: nil,
-           last_args: args,
+           restart_delay_ms: config.ffmpeg_restart_delay_ms,
+           camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+           last_args: last_args,
            log_partial: ""
-         })}
+         }), :hibernate}
 
       {:error, :executable_not_found} ->
         Logger.error("#{producer_module.name()} executable not found for #{state.camera.name}")
         log_event(state.camera.name, :error, "#{producer_module.name()} executable not found")
 
         {:noreply,
-         schedule_restart(Map.merge(state, %{config: config, producer_module: producer_module}))}
+         schedule_restart(
+           Map.merge(state, %{
+             producer_module: producer_module,
+             restart_delay_ms: config.ffmpeg_restart_delay_ms,
+             camera_stop_timeout_ms: config.camera_stop_timeout_ms
+           })
+         ), :hibernate}
 
       {:error, reason} ->
         Logger.error(
@@ -191,7 +208,13 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         )
 
         {:noreply,
-         schedule_restart(Map.merge(state, %{config: config, producer_module: producer_module}))}
+         schedule_restart(
+           Map.merge(state, %{
+             producer_module: producer_module,
+             restart_delay_ms: config.ffmpeg_restart_delay_ms,
+             camera_stop_timeout_ms: config.camera_stop_timeout_ms
+           })
+         ), :hibernate}
     end
   end
 
@@ -216,7 +239,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
            producer_handle: nil,
            ffmpeg_started_at_unix: nil,
            restart_timer: nil
-       }}
+       }, :hibernate}
     else
       Logger.info("#{state.camera.name} ingest producer restart ignored: recording disabled")
       log_event(state.camera.name, :info, "ingest producer restart ignored: recording disabled")
@@ -233,7 +256,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   defp schedule_restart(state) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
-    timer = Process.send_after(self(), :start_ffmpeg, state.config.ffmpeg_restart_delay_ms)
+    timer = Process.send_after(self(), :start_ffmpeg, restart_delay_ms(state))
     %{state | restart_timer: timer}
   end
 
@@ -313,7 +336,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     end
   end
 
-  defp stop_ffmpeg(%{camera: camera, config: config} = state) do
+  defp stop_ffmpeg(%{camera: camera} = state) do
     case producer_handle(state) do
       nil ->
         :ok
@@ -322,7 +345,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         module = producer_module(state)
         Logger.info("Stopping #{module.name()} for #{camera.name}")
         log_event(camera.name, :info, "Stopping #{module.name()}")
-        module.stop(handle, config.camera_stop_timeout_ms, @signal_poll_ms)
+        module.stop(handle, camera_stop_timeout_ms(state), @signal_poll_ms)
     end
   end
 
@@ -377,13 +400,19 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       {:ok, camera} ->
         Map.merge(state, %{
           camera: camera,
-          config: config,
           producer_module: producer_module_for_state(config, camera, state),
-          recording_enabled: RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+          recording_enabled: RuntimeState.runtime_enabled?(camera.name, camera.enabled),
+          restart_delay_ms: config.ffmpeg_restart_delay_ms,
+          camera_stop_timeout_ms: config.camera_stop_timeout_ms
         })
 
       :error ->
-        %{state | config: config, recording_enabled: false}
+        %{
+          state
+          | recording_enabled: false,
+            restart_delay_ms: config.ffmpeg_restart_delay_ms,
+            camera_stop_timeout_ms: config.camera_stop_timeout_ms
+        }
     end
   end
 
@@ -446,6 +475,54 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   rescue
     ArgumentError -> String.slice(partial, -@max_partial_log_bytes, @max_partial_log_bytes)
   end
+
+  defp restart_delay_ms(%{restart_delay_ms: delay_ms}) when is_integer(delay_ms) do
+    max(delay_ms, 0)
+  end
+
+  defp restart_delay_ms(%{config: %{ffmpeg_restart_delay_ms: delay_ms}})
+       when is_integer(delay_ms) do
+    max(delay_ms, 0)
+  end
+
+  defp restart_delay_ms(_state), do: 5_000
+
+  defp camera_stop_timeout_ms(%{camera_stop_timeout_ms: timeout_ms})
+       when is_integer(timeout_ms) do
+    max(timeout_ms, 0)
+  end
+
+  defp camera_stop_timeout_ms(%{config: %{camera_stop_timeout_ms: timeout_ms}})
+       when is_integer(timeout_ms) do
+    max(timeout_ms, 0)
+  end
+
+  defp camera_stop_timeout_ms(_state), do: 3_000
+
+  defp compact_args(args) when is_list(args) do
+    args
+    |> Enum.take(@max_last_args)
+    |> Enum.map(&compact_arg/1)
+  end
+
+  defp compact_args(_args), do: []
+
+  defp compact_arg(arg) when is_binary(arg) and byte_size(arg) > @max_arg_bytes do
+    binary_part(arg, 0, @max_arg_bytes) <> "..."
+  rescue
+    ArgumentError -> String.slice(arg, 0, @max_arg_bytes) <> "..."
+  end
+
+  defp compact_arg(arg) when is_binary(arg), do: arg
+  defp compact_arg(arg), do: inspect(arg)
+
+  defp compact_producer_handle(handle, last_args) when is_map(handle) do
+    handle
+    |> Map.drop([:executable, :args])
+    |> Map.put(:args, last_args)
+  end
+
+  defp compact_producer_handle(handle, _last_args), do: handle
 
   defp log_event(camera_name, level, message) do
     FFmpegLogStore.append(camera_name, level, message, %{source: "runner"})

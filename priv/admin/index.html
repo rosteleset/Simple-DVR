@@ -17,6 +17,7 @@
         <a class="topnav-item" href="/dashboard">Dashboard</a>
         <button class="topnav-item" type="button" data-page="logs">Logs</button>
         <button class="topnav-item" type="button" data-page="clients">Clients</button>
+        <button class="topnav-item" type="button" data-page="system">System</button>
         <button class="topnav-item" type="button" data-page="settings">Settings</button>
       </nav>
     </header>
@@ -322,6 +323,37 @@
                 <span id="hls-session-count">0</span>
               </div>
               <div id="hls-sessions"></div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section class="top-page page-content" id="page-system">
+        <section class="panel">
+          <div class="section-head">
+            <div>
+              <h3>BEAM diagnostics</h3>
+              <p class="panel-note">Erlang memory, process heaps, initial calls and sampled GenServer state size.</p>
+            </div>
+            <button id="refresh-system" type="button">Обновить</button>
+          </div>
+          <div class="system-summary-grid" id="system-summary"></div>
+          <div class="system-columns">
+            <div class="session-section">
+              <div class="session-heading"><h4>Top process memory</h4></div>
+              <div id="beam-top-memory"></div>
+            </div>
+            <div class="session-section">
+              <div class="session-heading"><h4>State size sample</h4></div>
+              <div id="beam-state-sizes"></div>
+            </div>
+            <div class="session-section">
+              <div class="session-heading"><h4>By $initial_call</h4></div>
+              <div id="beam-initial-calls"></div>
+            </div>
+            <div class="session-section">
+              <div class="session-heading"><h4>Counts by module</h4></div>
+              <div id="beam-module-counts"></div>
             </div>
           </div>
         </section>
