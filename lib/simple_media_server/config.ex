@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Config do
             preview_max_concurrency: 1,
             segment_duration: 4,
             live_window: 6,
+            ems_lite_mirror_enabled: false,
             cleanup_interval_minutes: 5,
             archive_stale_restart_enabled: true,
             archive_stale_restart_after_seconds: 120,
@@ -36,6 +37,7 @@ defmodule SimpleMediaServer.Config do
               ffmpeg_input_args: [],
               ffmpeg_args: [],
               rtmp_push_url: nil,
+              ems_lite_mirror_enabled: nil,
               auth_mode: "none",
               auth_token: nil
   end
@@ -69,5 +71,12 @@ defmodule SimpleMediaServer.Config do
 
   def preview_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
     Path.join(previews_root(config), camera_name)
+  end
+
+  def ems_lite_mirror_enabled?(%__MODULE__{} = config, %Camera{} = camera) do
+    case camera.ems_lite_mirror_enabled do
+      value when is_boolean(value) -> value
+      _other -> config.ems_lite_mirror_enabled == true
+    end
   end
 end

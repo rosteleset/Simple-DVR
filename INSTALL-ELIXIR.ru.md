@@ -363,6 +363,43 @@ mix simple_media_server.license verify --path license.json --fingerprint <finger
 
 Эта проверка защищает от случайного или простого переиспользования одного release на другой машине. Она не является абсолютной DRM-защитой от пользователя с root-доступом, который может заменить release или поменять runtime-окружение.
 
+## Тестовый unprotected deploy на rbt
+
+Для быстрого внутреннего тестирования можно ставить на `rbt` unprotected-сборку без `license.json`:
+
+```bash
+scripts/deploy-rbt-unprotected.sh
+```
+
+Скрипт:
+
+- синхронизирует текущий checkout на `rbt:/opt/simple-dvr`;
+- не копирует и не перезаписывает `config.json`;
+- собирает `MIX_ENV=prod` release на самом `rbt`;
+- ставит systemd override `zz-unprotected-rbt.conf`;
+- перезапускает unit `simple-dvr`.
+
+Override явно отключает обязательность лицензии и уводит путь лицензии в заведомо отдельный файл, чтобы стенд не зависел от старого `/var/lib/simple-dvr/license.json`:
+
+```ini
+[Service]
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/unprotected-license-disabled.json
+```
+
+Если на стенде отличаются host, путь установки, config path, service name или порт:
+
+```bash
+RBT_HOST=rbt \
+REMOTE_DIR=/opt/simple-dvr \
+REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json \
+SERVICE=simple-dvr \
+PORT=3000 \
+scripts/deploy-rbt-unprotected.sh
+```
+
+Этот режим используйте только для внутреннего тестирования, например для проверки EMS-lite-compatible DVR layout и следующих шагов миграции от ffmpeg к Membrane.
+
 ## Пример systemd unit
 
 ```ini
@@ -475,6 +512,7 @@ systemctl status simple-dvr --no-pager
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса
+- `emsLiteMirrorEnabled` включает экспериментальное зеркалирование ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; флаг можно задать глобально или на конкретной камере
 - большинство глобальных runtime-настроек всё ещё читается при старте приложения
 - cleanup на каждом цикле перечитывает `config.json`, чтобы подхватывать изменения `retentionDays`
 

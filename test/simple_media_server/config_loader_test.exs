@@ -13,6 +13,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "dvrRoot" => "/var/custom",
         "segmentDuration" => 6,
         "liveWindow" => 10,
+        "emsLiteMirrorEnabled" => true,
         "archiveStaleRestartEnabled" => false,
         "archiveStaleRestartAfterSeconds" => 180,
         "authBackendUrl" => "https://auth.example.test/play",
@@ -40,7 +41,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             "audioArgs" => ["-an"],
             "ffmpegInputArgs" => ["-re"],
             "ffmpegArgs" => ["-bsf:v", "dump_extra"],
-            "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam2"
+            "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam2",
+            "emsLiteMirrorEnabled" => false
           },
           %{
             "name" => "cam.with.dot",
@@ -58,6 +60,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Config.previews_root(config) == "/var/custom/previews"
     assert config.segment_duration == 6
     assert config.live_window == 10
+    assert config.ems_lite_mirror_enabled == true
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"
@@ -80,6 +83,9 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
+    assert Enum.at(config.cameras, 1).ems_lite_mirror_enabled == false
+    assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 0)) == true
+    assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 1)) == false
     assert Enum.at(config.cameras, 2).retention_days == 0.125
     assert Enum.at(config.cameras, 2).rtmp_push_url == "rtmp://127.0.0.1/live/cam-with-dot"
 

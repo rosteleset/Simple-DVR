@@ -3,15 +3,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   use GenServer
 
-  @day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
-  @hour_dir_regex ~r/^\d{2}$/
-
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.RangeBuilder
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
-  alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Names
   alias SimpleMediaServer.Profiling
@@ -570,7 +567,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp archive_change_reason(reason), do: inspect(reason)
 
   defp reconciliation_queue(state) do
-    hour_dirs = list_hour_dirs(state.camera_path)
+    hour_dirs = StorageLayout.list_hour_dirs(state.camera_path)
     current_hour_metadata = Map.new(hour_dirs, &{&1.hour_key, &1.metadata})
 
     scan_work =
@@ -815,15 +812,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     )
   end
 
-  defp perform_reconcile_work(camera_name, _camera_path, {:scan, hour_dir}) do
-    entries =
-      scan_hour_entries(
-        camera_name,
-        hour_dir.hour_key,
-        hour_dir.path,
-        hour_dir.day_name,
-        hour_dir.hour_name
-      )
+  defp perform_reconcile_work(camera_name, camera_path, {:scan, hour_dir}) do
+    entries = scan_hour_entries(camera_name, camera_path, hour_dir.hour_key, hour_dir.path)
 
     {:ok, hour_dir.hour_key, entries, hour_dir.metadata}
   end
@@ -1064,7 +1054,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       "dvr.segment_index.apply_segment_path",
       %{camera: state.camera.name, path: full_path},
       fn ->
-        case segment_entry_from_path(state.camera_path, full_path) do
+        case StorageLayout.segment_entry_from_path(state.camera_path, full_path) do
           {:ok, entry} -> add_segment_entry(state, entry)
           :ignore -> state
         end
@@ -1073,12 +1063,20 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp add_segment_entry(state, %{relative: relative} = entry) do
-    if MapSet.member?(state.segment_relatives, relative) do
-      state
-    else
-      state
-      |> rotate_recent_hours()
-      |> put_segment_entry(entry)
+    cond do
+      MapSet.member?(state.segment_relatives, relative) ->
+        state
+
+      preferred_existing_entry?(state, entry) ->
+        state
+
+      replaced_state = replace_same_unix_entry(state, entry) ->
+        replaced_state
+
+      true ->
+        state
+        |> rotate_recent_hours()
+        |> put_segment_entry(entry)
     end
   end
 
@@ -1187,32 +1185,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     }
   end
 
-  defp segment_entry_from_path(camera_path, full_path) do
-    expanded_camera_path = Path.expand(camera_path)
-    expanded_full_path = Path.expand(full_path)
-
-    with true <- inside_root?(expanded_full_path, expanded_camera_path),
-         true <- File.regular?(expanded_full_path),
-         relative = Path.relative_to(expanded_full_path, expanded_camera_path),
-         [day_name, hour_name, filename] <- Path.split(relative),
-         true <- String.match?(day_name, @day_dir_regex),
-         true <- String.match?(hour_name, @hour_dir_regex),
-         {:ok, unix} <- Timestamps.parse_segment_filename(filename) do
-      {:ok, %{relative: relative, full_path: expanded_full_path, unix: unix}}
-    else
-      _other -> :ignore
-    end
-  end
-
-  defp inside_root?(full_path, expanded_root) do
-    full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
-  end
+  defp entry_hour_key(%{hour_key: hour_key}) when is_binary(hour_key), do: hour_key
 
   defp entry_hour_key(%{relative: relative}) do
-    case Path.split(relative) do
-      [day_name, hour_name | _rest] -> "#{day_name}/#{hour_name}"
-      _other -> nil
-    end
+    StorageLayout.hour_key_from_relative(relative)
   end
 
   defp update_hour_metadata_for_entry(state, entry) do
@@ -1298,7 +1274,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
          segment_duration
        ) do
     recent_entries = flatten_hour_entries(recent_hour_entries)
-    entries = historical_entries ++ recent_entries
+    entries = canonical_entries(historical_entries ++ recent_entries)
 
     %{
       entries_array: :array.from_list(entries),
@@ -1329,13 +1305,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp merge_sorted_entries(entries, new_entries) do
     (entries ++ new_entries)
-    |> Enum.sort_by(& &1.relative)
+    |> canonical_entries()
   end
 
   defp insert_sorted_entry([], entry), do: [entry]
 
   defp insert_sorted_entry(entries, entry) do
-    if List.last(entries).relative < entry.relative do
+    if StorageLayout.entry_sort_key(List.last(entries)) < StorageLayout.entry_sort_key(entry) do
       entries ++ [entry]
     else
       do_insert_sorted_entry(entries, entry, [])
@@ -1344,8 +1320,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp do_insert_sorted_entry([], entry, acc), do: Enum.reverse([entry | acc])
 
-  defp do_insert_sorted_entry([%{relative: relative} = head | tail], entry, acc) do
-    if entry.relative < relative do
+  defp do_insert_sorted_entry([head | tail], entry, acc) do
+    if StorageLayout.entry_sort_key(entry) < StorageLayout.entry_sort_key(head) do
       Enum.reverse(acc, [entry, head | tail])
     else
       do_insert_sorted_entry(tail, entry, [head | acc])
@@ -1357,33 +1333,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       "dvr.segment_index.scan_all_hour_entries",
       %{camera: camera_name, path: camera_path},
       fn ->
-        if File.dir?(camera_path) do
-          camera_path
-          |> safe_ls()
-          |> Enum.reduce(%{}, fn day_name, acc ->
-            day_path = Path.join(camera_path, day_name)
-
-            if File.dir?(day_path) and String.match?(day_name, @day_dir_regex) do
-              day_path
-              |> safe_ls()
-              |> Enum.reduce(acc, fn hour_name, day_acc ->
-                if File.dir?(Path.join(day_path, hour_name)) and
-                     String.match?(hour_name, @hour_dir_regex) do
-                  put_hour_entries(
-                    day_acc,
-                    scan_hour_dir(camera_name, camera_path, day_name, hour_name)
-                  )
-                else
-                  day_acc
-                end
-              end)
-            else
-              acc
-            end
-          end)
-        else
-          %{}
-        end
+        camera_path
+        |> StorageLayout.list_hour_dirs()
+        |> Enum.reduce(%{}, fn hour_dir, acc ->
+          put_hour_entries(acc, scan_hour_dir(camera_name, camera_path, hour_dir))
+        end)
       end
     )
   end
@@ -1401,13 +1355,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       fn ->
         recent_hour_keys
         |> Enum.reduce(%{}, fn hour_key, acc ->
-          case String.split(hour_key, "/", parts: 2) do
-            [day_name, hour_name] ->
-              put_hour_entries(acc, scan_hour_dir(camera_name, camera_path, day_name, hour_name))
-
-            _other ->
-              acc
-          end
+          put_hour_entries(acc, scan_hour_dir(camera_name, camera_path, hour_key))
         end)
       end
     )
@@ -1429,67 +1377,38 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     entries
     |> Enum.reduce(%{}, fn entry, acc ->
       case entry_hour_key(entry) do
-        nil -> acc
-        hour_key -> Map.update(acc, hour_key, [entry], &[entry | &1])
+        nil ->
+          acc
+
+        hour_key ->
+          entry = Map.put(entry, :hour_key, hour_key)
+
+          Map.update(
+            acc,
+            hour_key,
+            [entry],
+            &[entry | &1]
+          )
       end
     end)
     |> Map.new(fn {hour_key, hour_entries} ->
-      {hour_key, Enum.sort_by(hour_entries, & &1.relative)}
+      {hour_key, canonical_entries(hour_entries)}
     end)
   end
 
   defp flatten_hour_entries(hour_entries) do
     hour_entries
-    |> Map.keys()
-    |> Enum.sort()
-    |> Enum.flat_map(&Map.fetch!(hour_entries, &1))
+    |> Map.values()
+    |> List.flatten()
+    |> canonical_entries()
   end
 
   defp put_hour_entries(acc, {hour_key, []}), do: Map.delete(acc, hour_key)
   defp put_hour_entries(acc, {hour_key, entries}), do: Map.put(acc, hour_key, entries)
 
-  defp list_hour_dirs(camera_path) do
-    if File.dir?(camera_path) do
-      camera_path
-      |> safe_ls()
-      |> Enum.flat_map(fn day_name ->
-        day_path = Path.join(camera_path, day_name)
-
-        with true <- String.match?(day_name, @day_dir_regex),
-             {:ok, %{type: :directory}} <- File.stat(day_path) do
-          day_path
-          |> safe_ls()
-          |> Enum.flat_map(fn hour_name ->
-            hour_path = Path.join(day_path, hour_name)
-
-            with true <- String.match?(hour_name, @hour_dir_regex),
-                 {:ok, %{type: :directory} = stat} <- File.stat(hour_path) do
-              [
-                %{
-                  day_name: day_name,
-                  hour_name: hour_name,
-                  hour_key: "#{day_name}/#{hour_name}",
-                  path: hour_path,
-                  metadata: hour_metadata_from_stat(stat)
-                }
-              ]
-            else
-              _other -> []
-            end
-          end)
-        else
-          _other -> []
-        end
-      end)
-      |> Enum.sort_by(& &1.hour_key)
-    else
-      []
-    end
-  end
-
   defp current_hour_metadata(camera_path) do
     camera_path
-    |> list_hour_dirs()
+    |> StorageLayout.list_hour_dirs()
     |> Map.new(&{&1.hour_key, &1.metadata})
   end
 
@@ -1504,22 +1423,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp hour_metadata_for_key(camera_path, hour_key) do
-    case String.split(hour_key, "/", parts: 2) do
-      [day_name, hour_name] ->
-        hour_path = Path.join([camera_path, day_name, hour_name])
-
-        case File.stat(hour_path) do
-          {:ok, %{type: :directory} = stat} -> {:ok, hour_metadata_from_stat(stat)}
-          _other -> :error
-        end
-
-      _other ->
-        :error
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+      {:ok, %{metadata: metadata}} -> {:ok, metadata}
+      :error -> :error
     end
-  end
-
-  defp hour_metadata_from_stat(stat) do
-    %{mtime: stat.mtime, size: stat.size}
   end
 
   defp normalize_hour_metadata(hour_metadata) do
@@ -1533,13 +1440,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end)
   end
 
-  defp scan_hour_dir(camera_name, camera_path, day_name, hour_name) do
-    hour_key = "#{day_name}/#{hour_name}"
-    hour_path = Path.join([camera_path, day_name, hour_name])
-
+  defp scan_hour_dir(camera_name, camera_path, %{hour_key: hour_key, path: hour_path}) do
     entries =
       if File.dir?(hour_path) do
-        scan_hour_entries(camera_name, hour_key, hour_path, day_name, hour_name)
+        scan_hour_entries(camera_name, camera_path, hour_key, hour_path)
       else
         []
       end
@@ -1547,7 +1451,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     {hour_key, entries}
   end
 
-  defp scan_hour_entries(camera_name, hour_key, hour_path, day_name, hour_name) do
+  defp scan_hour_dir(camera_name, camera_path, hour_key) when is_binary(hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+      {:ok, hour_dir} -> scan_hour_dir(camera_name, camera_path, hour_dir)
+      :error -> {hour_key, []}
+    end
+  end
+
+  defp scan_hour_entries(camera_name, camera_path, hour_key, hour_path) do
     Profiling.span(
       "dvr.segment_index.scan_hour_entries",
       %{camera: camera_name, hour: hour_key, path: hour_path},
@@ -1555,42 +1466,20 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         hour_path
         |> safe_ls()
         |> Enum.reduce([], fn filename, acc ->
-          case Timestamps.parse_segment_filename(filename) do
-            {:ok, unix} ->
-              full_path = Path.join(hour_path, filename)
-              relative = Path.join([day_name, hour_name, filename])
-              [%{relative: relative, full_path: full_path, unix: unix} | acc]
+          full_path = Path.join(hour_path, filename)
 
-            _other ->
-              acc
+          case StorageLayout.segment_entry_from_path(camera_path, full_path) do
+            {:ok, entry} -> [entry | acc]
+            :ignore -> acc
           end
         end)
-        |> Enum.sort_by(& &1.relative)
+        |> canonical_entries()
       end
     )
   end
 
   defp recent_hour_keys do
-    now = NaiveDateTime.local_now() |> NaiveDateTime.truncate(:second)
-
-    [NaiveDateTime.add(now, -3_600, :second), now]
-    |> Enum.map(&hour_key/1)
-    |> Enum.uniq()
-  end
-
-  defp hour_key(%NaiveDateTime{} = naive) do
-    date =
-      naive
-      |> NaiveDateTime.to_date()
-      |> Date.to_iso8601()
-
-    hour =
-      naive
-      |> Map.fetch!(:hour)
-      |> Integer.to_string()
-      |> String.pad_leading(2, "0")
-
-    "#{date}/#{hour}"
+    StorageLayout.recent_hour_keys()
   end
 
   defp safe_ls(path) do
@@ -1681,6 +1570,69 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp schedule_reconcile_check(interval_ms) do
     Process.send_after(self(), :reconcile_check, interval_ms)
   end
+
+  defp preferred_existing_entry?(state, %{unix: unix} = entry) when is_integer(unix) do
+    case entry_for_unix(state, unix) do
+      nil -> false
+      existing -> preferred_entry(existing, entry) == existing
+    end
+  end
+
+  defp preferred_existing_entry?(_state, _entry), do: false
+
+  defp replace_same_unix_entry(state, %{unix: unix} = entry) when is_integer(unix) do
+    case entry_for_unix(state, unix) do
+      nil ->
+        false
+
+      _existing ->
+        state.entries_array
+        |> entries_array_to_list()
+        |> Enum.reject(&(&1.unix == unix))
+        |> insert_sorted_entry(entry)
+        |> then(&rebuild_from_entries(state, &1))
+        |> update_hour_metadata_for_entry(entry)
+        |> maybe_persist_snapshot()
+    end
+  end
+
+  defp replace_same_unix_entry(_state, _entry), do: false
+
+  defp entry_for_unix(%{entries_array: entries_array, total_count: total_count}, unix) do
+    index = lower_bound(entries_array, total_count, unix)
+
+    if index < total_count do
+      entry = array_get(entries_array, index)
+      if entry.unix == unix, do: entry, else: nil
+    else
+      nil
+    end
+  end
+
+  defp canonical_entries(entries) do
+    entries
+    |> Enum.reduce(%{}, fn
+      %{unix: unix} = entry, acc when is_integer(unix) ->
+        Map.update(acc, unix, entry, &preferred_entry(&1, entry))
+
+      _entry, acc ->
+        acc
+    end)
+    |> Map.values()
+    |> Enum.sort_by(&StorageLayout.entry_sort_key/1)
+  end
+
+  defp preferred_entry(left, right) do
+    if entry_priority(right) > entry_priority(left), do: right, else: left
+  end
+
+  defp entry_priority(%{layout: :ems_lite_fmp4}), do: 2
+
+  defp entry_priority(%{relative: relative}) when is_binary(relative) do
+    if String.ends_with?(String.downcase(relative), ".fmp4"), do: 2, else: 1
+  end
+
+  defp entry_priority(_entry), do: 1
 
   defp array_get(entries_array, index), do: :array.get(index, entries_array)
 end

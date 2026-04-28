@@ -27,6 +27,14 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
              {:ok, "abon-1", path}
   end
 
+  test "routes EMS-lite fmp4 segment events" do
+    dvr_root = "/var/dvr/segments"
+    path = "/var/dvr/segments/cam1/2026/04/28/07/1777363204000.fmp4"
+
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:closed]) ==
+             {:ok, "cam1", path}
+  end
+
   test "ignores delete-only and invalid segment events" do
     dvr_root = "/var/dvr/segments"
 
@@ -55,5 +63,13 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
 
     assert SegmentWatcher.route_file_event(dvr_root, path, [:created, :isdir]) ==
              {:hour_dir, "cam1", "2026-04-28/09"}
+  end
+
+  test "routes EMS-lite hour directory creation events" do
+    dvr_root = "/var/dvr/segments"
+    path = "/var/dvr/segments/cam1/2026/04/28/09"
+
+    assert SegmentWatcher.route_file_event(dvr_root, path, [:created, :isdir]) ==
+             {:hour_dir, "cam1", "2026/04/28/09"}
   end
 end

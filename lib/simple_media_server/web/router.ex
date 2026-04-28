@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Web.Router do
   import Plug.Conn
 
   alias SimpleMediaServer.Config
+  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
   alias SimpleMediaServer.Web.ConfigController
@@ -153,6 +154,7 @@ defmodule SimpleMediaServer.Web.Router do
         track_dvr_request(conn, path_parts)
 
         conn
+        |> put_dvr_content_type(full_path)
         |> put_resp_header("cache-control", dvr_cache_control(full_path))
         |> send_file(200, full_path)
 
@@ -227,7 +229,7 @@ defmodule SimpleMediaServer.Web.Router do
     basename = Path.basename(full_path)
 
     cond do
-      String.ends_with?(basename, ".m4s") ->
+      StorageLayout.immutable_media_file?(basename) ->
         @immutable_cache_control
 
       String.match?(basename, ~r/^init-\d+\.mp4$/) ->
@@ -235,6 +237,24 @@ defmodule SimpleMediaServer.Web.Router do
 
       true ->
         "no-cache"
+    end
+  end
+
+  defp put_dvr_content_type(conn, full_path) do
+    basename = Path.basename(full_path)
+
+    cond do
+      String.ends_with?(basename, ".m4s") ->
+        put_resp_content_type(conn, "video/iso.segment")
+
+      String.ends_with?(basename, ".fmp4") ->
+        put_resp_content_type(conn, "video/mp4")
+
+      String.ends_with?(basename, ".mp4") ->
+        put_resp_content_type(conn, "video/mp4")
+
+      true ->
+        conn
     end
   end
 
@@ -252,7 +272,7 @@ defmodule SimpleMediaServer.Web.Router do
 
     cond do
       String.match?(basename, ~r/^init(?:-\d+)?\.mp4$/) -> "hls-init"
-      String.ends_with?(basename, ".m4s") -> "hls-segment"
+      StorageLayout.segment_file?(basename) -> "hls-segment"
       true -> "hls-asset"
     end
   end

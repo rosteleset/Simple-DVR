@@ -7,11 +7,11 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.EmsLiteMirror
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.EventLogStore
 
-  @day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
-  @hour_dir_regex ~r/^\d{2}$/
   @ready_check_ms 1_000
   @retry_initial_ms 1_000
   @retry_max_ms 60_000
@@ -146,7 +146,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
 
       File.regular?(path) ->
-        SegmentIndex.segment_created(camera_name, path)
+        index_ready_segment(camera_name, path)
         {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
 
       retries_left > 0 ->
@@ -283,7 +283,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   defp segment_event?(path, events) when is_binary(path) and is_list(events) do
-    String.ends_with?(path, ".m4s") and Enum.any?(events, &segment_write_event?/1)
+    StorageLayout.segment_file?(path) and Enum.any?(events, &segment_write_event?/1)
   end
 
   defp segment_event?(_path, _events), do: false
@@ -334,14 +334,25 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
     with true <- inside_root?(expanded_full_path, expanded_root),
          relative = Path.relative_to(expanded_full_path, expanded_root),
-         [camera_name, day_name, hour_name, _filename] <- Path.split(relative),
-         true <- String.match?(day_name, @day_dir_regex),
-         true <- String.match?(hour_name, @hour_dir_regex) do
+         [camera_name | segment_parts] <- Path.split(relative),
+         true <- segment_path_shape?(segment_parts) do
       {:ok, camera_name}
     else
       _other -> :error
     end
   end
+
+  defp segment_path_shape?([day_name, hour_name, filename]) do
+    StorageLayout.valid_hour_key?(Path.join([day_name, hour_name])) and
+      StorageLayout.segment_file?(filename)
+  end
+
+  defp segment_path_shape?([year, month, day, hour_name, filename]) do
+    StorageLayout.valid_hour_key?(Path.join([year, month, day, hour_name])) and
+      StorageLayout.segment_file?(filename)
+  end
+
+  defp segment_path_shape?(_parts), do: false
 
   defp camera_hour_from_path(dvr_root, full_path) do
     expanded_root = Path.expand(dvr_root)
@@ -349,10 +360,10 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
     with true <- inside_root?(expanded_full_path, expanded_root),
          relative = Path.relative_to(expanded_full_path, expanded_root),
-         [camera_name, day_name, hour_name] <- Path.split(relative),
-         true <- String.match?(day_name, @day_dir_regex),
-         true <- String.match?(hour_name, @hour_dir_regex) do
-      {:ok, camera_name, "#{day_name}/#{hour_name}"}
+         [camera_name | hour_parts] <- Path.split(relative),
+         hour_key = Path.join(hour_parts),
+         true <- StorageLayout.valid_hour_key?(hour_key) do
+      {:ok, camera_name, hour_key}
     else
       _other -> :error
     end
@@ -394,6 +405,42 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   defp notify_hour_dir(camera_name, hour_key) do
     if camera_known?(camera_name) do
       SegmentIndex.archive_changed(camera_name, "hour directory appeared: #{hour_key}")
+    end
+  end
+
+  defp index_ready_segment(camera_name, path) do
+    config = Store.get()
+
+    with {:ok, camera} <- Config.fetch_camera(config, camera_name) do
+      case EmsLiteMirror.mirror_segment(config, camera, path) do
+        {:ok, mirrored_path} ->
+          SegmentIndex.segment_created(camera_name, mirrored_path)
+
+        :disabled ->
+          SegmentIndex.segment_created(camera_name, path)
+
+        :ignore ->
+          SegmentIndex.segment_created(camera_name, path)
+
+        {:error, reason} ->
+          Logger.warning(
+            "EMS-lite mirror failed for #{camera_name} segment #{path}: #{inspect(reason)}"
+          )
+
+          EventLogStore.append(
+            :warning,
+            "EMS-lite mirror failed for #{camera_name}: #{inspect(reason)}",
+            %{
+              source: "ems_lite_mirror",
+              event: "ems_lite_mirror_failed",
+              camera: camera_name,
+              path: path,
+              reason: inspect(reason)
+            }
+          )
+
+          SegmentIndex.segment_created(camera_name, path)
+      end
     end
   end
 

@@ -56,4 +56,29 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilderTest do
     assert playlist =~ "#EXTINF:10.000,"
     assert playlist =~ "#EXTINF:10.400,"
   end
+
+  test "omits EXT-X-MAP for self-initializing fmp4 entries" do
+    playlist =
+      PlaylistBuilder.build_entries(
+        [
+          %{
+            segment_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
+            init_uri: nil,
+            duration: 4
+          },
+          %{
+            segment_uri: "/dvr/cam1/2024/06/15/14/1718461804000.fmp4",
+            init_uri: nil,
+            duration: 4
+          }
+        ],
+        :live,
+        4,
+        7
+      )
+
+    refute playlist =~ "#EXT-X-MAP"
+    assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:7"
+    assert playlist =~ "/dvr/cam1/2024/06/15/14/1718461800000.fmp4"
+  end
 end

@@ -347,6 +347,43 @@ mix simple_media_server.license verify --path license.json --fingerprint <finger
 
 This check prevents accidental or casual reuse of the same release on another machine. It is not a cryptographic guarantee against someone who has root access and can replace the release or alter the runtime environment.
 
+## Unprotected rbt test deploy
+
+For fast internal testing, deploy an unprotected build to `rbt` without issuing `license.json`:
+
+```bash
+scripts/deploy-rbt-unprotected.sh
+```
+
+The script:
+
+- syncs the current checkout to `rbt:/opt/simple-dvr`;
+- does not copy or overwrite `config.json`;
+- builds the `MIX_ENV=prod` release on `rbt`;
+- installs the `zz-unprotected-rbt.conf` systemd override;
+- restarts the `simple-dvr` unit.
+
+The override explicitly disables mandatory licensing and points the license path at a separate non-existent file, so the test host is not coupled to an old `/var/lib/simple-dvr/license.json`:
+
+```ini
+[Service]
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/unprotected-license-disabled.json
+```
+
+If the host, install path, config path, service name, or port differs:
+
+```bash
+RBT_HOST=rbt \
+REMOTE_DIR=/opt/simple-dvr \
+REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json \
+SERVICE=simple-dvr \
+PORT=3000 \
+scripts/deploy-rbt-unprotected.sh
+```
+
+Use this mode only for internal testing, for example to validate the EMS-lite-compatible DVR layout and the next steps of the ffmpeg-to-Membrane migration.
+
 ## systemd example
 
 ```ini
@@ -457,6 +494,7 @@ The final `find` in `segments` should normally print nothing: preview files shou
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts
+- `emsLiteMirrorEnabled` enables the experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; it can be set globally or per camera
 - most global runtime settings are still read on application start
 - cleanup rereads `config.json` on each cycle to pick up `retentionDays` changes
 

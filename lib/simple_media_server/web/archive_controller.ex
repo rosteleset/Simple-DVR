@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.PlaylistBuilder
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
@@ -92,7 +93,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
       Enum.map(selected_entries, fn %{relative: relative, unix: unix} = entry ->
         %{
           segment_uri: "/dvr/#{camera_name}/#{relative}",
-          init_uri: InitMap.init_uri_for_segment(init_resolver, unix),
+          init_uri: init_uri_for_entry(entry, init_resolver, unix),
           duration: Map.get(entry, :duration)
         }
       end)
@@ -149,6 +150,14 @@ defmodule SimpleMediaServer.Web.ArchiveController do
 
       :error ->
         send_resp(conn, 404, "Camera not found")
+    end
+  end
+
+  defp init_uri_for_entry(entry, init_resolver, unix) do
+    if StorageLayout.self_initializing?(entry) do
+      nil
+    else
+      InitMap.init_uri_for_segment(init_resolver, unix)
     end
   end
 end

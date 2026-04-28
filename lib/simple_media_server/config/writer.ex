@@ -31,6 +31,7 @@ defmodule SimpleMediaServer.Config.Writer do
       "previewMaxConcurrency" => config.preview_max_concurrency,
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
+      "emsLiteMirrorEnabled" => config.ems_lite_mirror_enabled,
       "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
@@ -58,6 +59,7 @@ defmodule SimpleMediaServer.Config.Writer do
     }
     |> put_optional("retentionDays", camera.retention_days)
     |> put_optional("rtmpPushUrl", camera.rtmp_push_url)
+    |> put_optional("emsLiteMirrorEnabled", camera.ems_lite_mirror_enabled)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)
   end

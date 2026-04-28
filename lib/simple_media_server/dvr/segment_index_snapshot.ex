@@ -1,6 +1,8 @@
 defmodule SimpleMediaServer.DVR.SegmentIndexSnapshot do
   @moduledoc false
 
+  alias SimpleMediaServer.DVR.StorageLayout
+
   @version 1
   @filename ".segment_index.term"
 
@@ -79,20 +81,46 @@ defmodule SimpleMediaServer.DVR.SegmentIndexSnapshot do
   defp validate(_snapshot, _camera_name, _dvr_root, _segment_duration), do: :error
 
   defp encode_entries(entries) do
-    Enum.map(entries, fn %{relative: relative, unix: unix} ->
-      %{relative: relative, unix: unix}
+    Enum.map(entries, fn %{relative: relative, unix: unix} = entry ->
+      entry
+      |> Map.take([:layout, :relative, :unix, :unix_ms, :hour_key])
+      |> Map.merge(%{relative: relative, unix: unix})
     end)
   end
 
   defp decode_entries(entries, camera_path) do
     entries
     |> Enum.flat_map(fn
-      %{relative: relative, unix: unix} when is_binary(relative) and is_integer(unix) ->
-        [%{relative: relative, full_path: Path.join(camera_path, relative), unix: unix}]
+      %{relative: relative, unix: unix} = entry when is_binary(relative) and is_integer(unix) ->
+        [decode_entry(entry, camera_path)]
 
       _other ->
         []
     end)
-    |> Enum.sort_by(& &1.relative)
+    |> Enum.sort_by(&StorageLayout.entry_sort_key/1)
+  end
+
+  defp decode_entry(%{relative: relative, unix: unix} = entry, camera_path) do
+    base = %{
+      relative: relative,
+      full_path: Path.join(camera_path, relative),
+      unix: unix
+    }
+
+    base
+    |> Map.merge(Map.take(entry, [:layout, :unix_ms, :hour_key]))
+    |> enrich_entry_from_relative()
+  end
+
+  defp enrich_entry_from_relative(%{relative: relative} = entry) do
+    case StorageLayout.segment_entry_from_relative(relative) do
+      {:ok, parsed} ->
+        parsed
+        |> Map.take([:layout, :unix, :unix_ms, :hour_key])
+        |> Map.merge(entry)
+
+      :ignore ->
+        entry
+    end
   end
 end

@@ -55,7 +55,7 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
       fn -> %{entries_count: length(entries)} end,
       fn ->
         {chunks, _previous_init_uri} =
-          Enum.reduce(entries, {[], nil}, fn entry, {acc, previous_init_uri} ->
+          Enum.reduce(entries, {[], :first}, fn entry, {acc, previous_init_uri} ->
             acc =
               acc
               |> prepend_init_chunks(previous_init_uri, entry.init_uri)
@@ -69,8 +69,18 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
     )
   end
 
-  defp prepend_init_chunks(acc, nil, init_uri), do: [[map_line(init_uri), "\n"] | acc]
+  defp prepend_init_chunks(acc, :first, nil), do: acc
+  defp prepend_init_chunks(acc, :first, init_uri), do: [[map_line(init_uri), "\n"] | acc]
+  defp prepend_init_chunks(acc, nil, nil), do: acc
   defp prepend_init_chunks(acc, init_uri, init_uri), do: acc
+
+  defp prepend_init_chunks(acc, _previous_init_uri, nil) do
+    [["#EXT-X-DISCONTINUITY\n"] | acc]
+  end
+
+  defp prepend_init_chunks(acc, nil, init_uri) do
+    [[map_line(init_uri), "\n"], ["#EXT-X-DISCONTINUITY\n"] | acc]
+  end
 
   defp prepend_init_chunks(acc, _previous_init_uri, init_uri) do
     [[map_line(init_uri), "\n"], ["#EXT-X-DISCONTINUITY\n"] | acc]

@@ -16,6 +16,8 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores segments in `/var/dvr/segments/<camera>/YYYY-MM-DD/HH/*.m4s`.
+- Also indexes the experimental EMS-lite-compatible layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` for the future FFmpeg-to-Membrane ingest migration.
+- Can mirror ffmpeg `.m4s` segments into self-initializing EMS-lite `.fmp4` files in test mode via `emsLiteMirrorEnabled`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
 - Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -91,11 +93,12 @@ Key parameters:
 - `dvrRoot`: base DVR storage directory (defaults to `/var/dvr`); segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
+- `emsLiteMirrorEnabled`: experimental mirror from current ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
 - `cleanupIntervalMinutes`: cleanup interval
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when ffmpeg is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting ffmpeg, defaults to 120 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`
@@ -269,6 +272,31 @@ Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
 ```
 
 If `license.json` exists at the configured path even without `SIMPLE_DVR_LICENSE_REQUIRED=true`, SimpleDVR still verifies it and refuses to start with a damaged or mismatched license.
+
+## Unprotected rbt test deploy
+
+For the internal `rbt` test host, changes can be deployed without issuing a host-bound license:
+
+```bash
+scripts/deploy-rbt-unprotected.sh
+```
+
+The script syncs the current checkout to `rbt:/opt/simple-dvr`, builds the `MIX_ENV=prod` release on the server, and installs this systemd override:
+
+```ini
+[Service]
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/unprotected-license-disabled.json
+```
+
+It intentionally does not copy or overwrite `config.json`. Override paths or the service name with environment variables:
+
+```bash
+RBT_HOST=rbt REMOTE_DIR=/opt/simple-dvr SERVICE=simple-dvr \
+REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json scripts/deploy-rbt-unprotected.sh
+```
+
+Use this mode only for internal testing of migrations such as the EMS-lite/Membrane storage contract.
 
 ## Systemd notes
 

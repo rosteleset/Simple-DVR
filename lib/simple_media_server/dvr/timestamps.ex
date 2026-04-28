@@ -4,6 +4,19 @@ defmodule SimpleMediaServer.DVR.Timestamps do
   @unix_epoch :calendar.datetime_to_gregorian_seconds({{1970, 1, 1}, {0, 0, 0}})
 
   def parse_segment_filename(filename) do
+    case Regex.run(~r/^(\d+)\.fmp4$/i, filename, capture: :all_but_first) do
+      [unix_ms] ->
+        case Integer.parse(unix_ms) do
+          {unix_ms, ""} when unix_ms >= 0 -> {:ok, div(unix_ms, 1_000)}
+          _other -> {:error, :bad_filename}
+        end
+
+      _other ->
+        parse_compact_segment_filename(filename)
+    end
+  end
+
+  defp parse_compact_segment_filename(filename) do
     case Regex.run(~r/(\d{8})_(\d{6})\.m4s$/i, filename, capture: :all_but_first) do
       [date, time] ->
         with {:ok, naive} <- naive_from_compact(date, time),

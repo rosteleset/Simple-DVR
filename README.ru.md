@@ -16,6 +16,8 @@
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет сегменты в `/var/dvr/segments/<camera>/YYYY-MM-DD/HH/*.m4s`.
+- Индексирует также экспериментальный EMS-lite-совместимый layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` для будущей миграции ingest с FFmpeg на Membrane.
+- Может в тестовом режиме зеркалировать ffmpeg `.m4s` сегменты в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -91,11 +93,12 @@ mix run --no-halt
 - `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
+- `emsLiteMirrorEnabled`: экспериментальный mirror из текущих ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
 - `cleanupIntervalMinutes`: интервал запуска очистки
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ffmpeg жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ffmpeg, по умолчанию 120 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
@@ -269,6 +272,31 @@ Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
 ```
 
 Если `license.json` лежит по указанному пути даже без `SIMPLE_DVR_LICENSE_REQUIRED=true`, SimpleDVR всё равно проверит его и не стартует с повреждённой или неподходящей лицензией.
+
+## Тестовый unprotected deploy на rbt
+
+Для внутреннего стенда `rbt` можно ускорить проверку изменений без выпуска host-bound лицензии:
+
+```bash
+scripts/deploy-rbt-unprotected.sh
+```
+
+Скрипт синхронизирует текущий checkout на `rbt:/opt/simple-dvr`, собирает `MIX_ENV=prod` release на самом сервере и ставит systemd override с:
+
+```ini
+[Service]
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/unprotected-license-disabled.json
+```
+
+`config.json` намеренно не копируется и не перезаписывается. Если на стенде другие пути или имя unit, задайте переменные:
+
+```bash
+RBT_HOST=rbt REMOTE_DIR=/opt/simple-dvr SERVICE=simple-dvr \
+REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json scripts/deploy-rbt-unprotected.sh
+```
+
+Этот режим предназначен только для внутреннего тестирования миграций вроде перехода к EMS-lite/Membrane storage contract.
 
 ## Примечания по systemd
 

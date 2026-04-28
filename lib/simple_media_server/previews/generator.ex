@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Previews.Generator do
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Profiling
 
@@ -24,32 +25,36 @@ defmodule SimpleMediaServer.Previews.Generator do
         :ok
 
       %{relative: relative, full_path: full_path, unix: unix} ->
-        init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
-        base_name = Path.basename(relative, ".m4s")
-        minute_key = String.slice(base_name, 0, 13)
-        preview_name = "#{minute_key}_preview.mp4"
-        camera_path = Config.preview_camera_path(config, camera_name)
-        preview_dir = Path.join(camera_path, Path.dirname(relative))
-        preview_path = Path.join(preview_dir, preview_name)
-        init_path = InitMap.init_path_for_segment(init_resolver, unix)
+        if StorageLayout.self_initializing?(relative) do
+          :ok
+        else
+          init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
+          base_name = Path.basename(relative, ".m4s")
+          minute_key = String.slice(base_name, 0, 13)
+          preview_name = "#{minute_key}_preview.mp4"
+          camera_path = Config.preview_camera_path(config, camera_name)
+          preview_dir = Path.join(camera_path, Path.dirname(relative))
+          preview_path = Path.join(preview_dir, preview_name)
+          init_path = InitMap.init_path_for_segment(init_resolver, unix)
 
-        cond do
-          File.exists?(preview_path) ->
-            :ok
+          cond do
+            File.exists?(preview_path) ->
+              :ok
 
-          not File.exists?(init_path) ->
-            :ok
+            not File.exists?(init_path) ->
+              :ok
 
-          true ->
-            with :ok <- File.mkdir_p(preview_dir) do
-              run_preview_ffmpeg(
-                camera_name,
-                config.preview_duration,
-                init_path,
-                full_path,
-                preview_path
-              )
-            end
+            true ->
+              with :ok <- File.mkdir_p(preview_dir) do
+                run_preview_ffmpeg(
+                  camera_name,
+                  config.preview_duration,
+                  init_path,
+                  full_path,
+                  preview_path
+                )
+              end
+          end
         end
     end
   end

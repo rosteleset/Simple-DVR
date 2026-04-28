@@ -36,6 +36,7 @@ defmodule SimpleMediaServer.Config.Loader do
          preview_max_concurrency: integer_value(raw, "previewMaxConcurrency", 1),
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
+         ems_lite_mirror_enabled: boolean_value(raw, "emsLiteMirrorEnabled", false),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
          archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
          archive_stale_restart_after_seconds:
@@ -100,6 +101,7 @@ defmodule SimpleMediaServer.Config.Loader do
              ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
              ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
              rtmp_push_url: rtmp_push_url_value(raw, name),
+             ems_lite_mirror_enabled: optional_boolean(raw, "emsLiteMirrorEnabled"),
              auth_mode: auth_mode_value(raw),
              auth_token: optional_string(raw, "authToken")
            }}
@@ -189,6 +191,13 @@ defmodule SimpleMediaServer.Config.Loader do
     case Map.get(raw, key) do
       value when is_boolean(value) -> value
       _other -> default
+    end
+  end
+
+  defp optional_boolean(raw, key) do
+    case Map.get(raw, key) do
+      value when is_boolean(value) -> value
+      _other -> nil
     end
   end
 

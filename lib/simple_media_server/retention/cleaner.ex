@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.EventLogStore
 
@@ -50,11 +51,15 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
     deleted? =
       if File.dir?(base_dir) do
-        base_dir
-        |> safe_ls()
-        |> Enum.reduce(false, fn day_name, deleted? ->
-          cleanup_day(base_dir, day_name, retention_ms, now_ms) or deleted?
-        end)
+        deleted? =
+          base_dir
+          |> StorageLayout.list_hour_dirs()
+          |> Enum.reduce(false, fn hour_dir, deleted? ->
+            cleanup_archive_hour(hour_dir, retention_ms, now_ms) or deleted?
+          end)
+
+        prune_empty_child_dirs(base_dir)
+        deleted?
       else
         false
       end
@@ -113,57 +118,20 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     end
   end
 
-  defp cleanup_day(base_dir, day_name, retention_ms, now_ms) do
-    day_path = Path.join(base_dir, day_name)
+  defp cleanup_archive_hour(%{hour_key: hour_key, path: hour_path}, retention_ms, now_ms) do
+    case StorageLayout.hour_end_ms(hour_key) do
+      {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
+        rm_rf_deleted?(hour_path)
 
-    if File.dir?(day_path) and String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
-      case day_end_ms(day_name) do
-        {:ok, day_end_ms} when now_ms - day_end_ms > retention_ms ->
-          rm_rf_deleted?(day_path)
+      {:ok, _hour_end_ms} ->
+        hour_path
+        |> safe_ls()
+        |> Enum.reduce(false, fn file_name, deleted? ->
+          cleanup_segment(hour_path, file_name, retention_ms, now_ms) or deleted?
+        end)
 
-        {:ok, _day_end_ms} ->
-          deleted? =
-            day_path
-            |> safe_ls()
-            |> Enum.reduce(false, fn hour_name, deleted? ->
-              cleanup_hour(day_path, day_name, hour_name, retention_ms, now_ms) or deleted?
-            end)
-
-          remove_empty_dir(day_path)
-          deleted?
-
-        {:error, _reason} ->
-          false
-      end
-    else
-      false
-    end
-  end
-
-  defp cleanup_hour(day_path, day_name, hour_name, retention_ms, now_ms) do
-    hour_path = Path.join(day_path, hour_name)
-
-    if File.dir?(hour_path) and String.match?(hour_name, ~r/^\d{2}$/) do
-      case hour_end_ms(day_name, hour_name) do
-        {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-          rm_rf_deleted?(hour_path)
-
-        {:ok, _hour_end_ms} ->
-          deleted? =
-            hour_path
-            |> safe_ls()
-            |> Enum.reduce(false, fn file_name, deleted? ->
-              cleanup_segment(hour_path, file_name, retention_ms, now_ms) or deleted?
-            end)
-
-          remove_empty_dir(hour_path)
-          deleted?
-
-        {:error, _reason} ->
-          false
-      end
-    else
-      false
+      {:error, _reason} ->
+        false
     end
   end
 
@@ -316,6 +284,24 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     case File.rmdir(path) do
       :ok -> :ok
       {:error, _reason} -> :ok
+    end
+  end
+
+  defp prune_empty_child_dirs(base_dir) do
+    if File.dir?(base_dir) do
+      base_dir
+      |> safe_ls()
+      |> Enum.each(fn entry -> prune_empty_dir(Path.join(base_dir, entry)) end)
+    end
+  end
+
+  defp prune_empty_dir(path) do
+    if File.dir?(path) do
+      path
+      |> safe_ls()
+      |> Enum.each(fn entry -> prune_empty_dir(Path.join(path, entry)) end)
+
+      remove_empty_dir(path)
     end
   end
 end
