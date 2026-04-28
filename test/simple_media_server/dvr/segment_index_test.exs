@@ -292,6 +292,31 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "keeps compact entries in GenServer state while hydrating public responses", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = local_hour_dir(0)
+
+    segment_path = write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+
+    state = :sys.get_state(pid)
+    entries = :array.to_list(state.entries_array)
+
+    refute Map.has_key?(state, :historical_entries)
+    refute Map.has_key?(state, :segment_relatives)
+    assert [%{relative: relative} = compact_entry] = entries
+    refute Map.has_key?(compact_entry, :full_path)
+
+    assert [%{full_path: ^segment_path, relative: ^relative}] =
+             SegmentIndex.entries_in_range(camera.name, 0, 9_999_999_999)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "indexes EMS-lite self-initializing fmp4 segments", %{
     dvr_root: dvr_root,
     camera: camera
