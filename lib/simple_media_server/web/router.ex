@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Web.Router do
   alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
   alias SimpleMediaServer.Web.ConfigController
+  alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.DashboardController
   alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.LiveController
@@ -156,11 +157,13 @@ defmodule SimpleMediaServer.Web.Router do
 
       File.regular?(full_path) ->
         track_dvr_request(conn, path_parts)
+        {:ok, %{size: size}} = File.stat(full_path)
 
         conn
         |> put_dvr_content_type(full_path)
         |> put_resp_header("cache-control", dvr_cache_control(full_path))
-        |> send_file(200, full_path)
+        |> put_resp_header("accept-ranges", "bytes")
+        |> ControllerHelpers.send_ranged_file(full_path, size)
 
       true ->
         send_resp(conn, 404, "Not found")

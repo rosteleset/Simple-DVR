@@ -4,11 +4,9 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   import Plug.Conn
 
   alias SimpleMediaServer.Archive.Export
-  alias SimpleMediaServer.Config
-  alias SimpleMediaServer.DVR.InitMap
+  alias SimpleMediaServer.DVR.PlaylistEntries
   alias SimpleMediaServer.DVR.PlaylistBuilder
   alias SimpleMediaServer.DVR.SegmentIndex
-  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
@@ -87,16 +85,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
 
   defp send_playlist(conn, config, camera_name, start_unix, end_unix) do
     selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
-    init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
-
-    playlist_entries =
-      Enum.map(selected_entries, fn %{relative: relative, unix: unix} = entry ->
-        %{
-          segment_uri: "/dvr/#{camera_name}/#{relative}",
-          init_uri: init_uri_for_entry(entry, init_resolver, unix),
-          duration: Map.get(entry, :duration)
-        }
-      end)
+    playlist_entries = PlaylistEntries.build(config, camera_name, selected_entries)
 
     playlist =
       PlaylistBuilder.build_entries(
@@ -150,14 +139,6 @@ defmodule SimpleMediaServer.Web.ArchiveController do
 
       :error ->
         send_resp(conn, 404, "Camera not found")
-    end
-  end
-
-  defp init_uri_for_entry(entry, init_resolver, unix) do
-    if StorageLayout.self_initializing?(entry) do
-      nil
-    else
-      InitMap.init_uri_for_segment(init_resolver, unix)
     end
   end
 end

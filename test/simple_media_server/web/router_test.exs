@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
+  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.Router
@@ -104,6 +105,16 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     assert segment_conn.status == 200
     assert segment_conn.resp_body == "segment-a"
+
+    range_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> put_req_header("range", "bytes=0-2")
+      |> Router.call([])
+
+    assert range_conn.status == 206
+    assert range_conn.resp_body == "seg"
+    assert get_resp_header(range_conn, "accept-ranges") == ["bytes"]
+    assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
   end
 
   test "does not serve ffmpeg ingest staging files", %{segments_root: segments_root} do
@@ -236,6 +247,36 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
+  test "serves archive playlist with byte ranges for self-initializing fmp4", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    {:ok, first_relative} = StorageLayout.ems_lite_relative_for_unix(first_unix + 8)
+    {:ok, second_relative} = StorageLayout.ems_lite_relative_for_unix(first_unix + 12)
+
+    first = write_fmp4(segments_root, camera_name, first_relative, 100)
+    second = write_fmp4(segments_root, camera_name, second_relative, 200)
+
+    SegmentIndex.archive_changed(camera_name, :test)
+    wait_for_entries(camera_name, 4)
+
+    conn = conn(:get, "/#{camera_name}/index-#{first_unix + 8}-8.fmp4.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE="#{first.init_length}@0")
+
+    assert conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}",BYTERANGE="#{second.init_length}@0")
+
+    assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
+    assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
+  end
+
   test "serves ranged preview response", %{camera_name: camera_name} do
     conn =
       conn(:get, "/#{camera_name}/preview.mp4")
@@ -298,5 +339,28 @@ defmodule SimpleMediaServer.Web.RouterTest do
       Process.sleep(20)
       wait_for_entries(camera_name, min_count, attempts - 1)
     end
+  end
+
+  defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do
+    path = Path.join([segments_root, camera_name, relative])
+    File.mkdir_p!(Path.dirname(path))
+
+    ftyp = box("ftyp", "isom")
+    moov = box("moov", "metadata")
+    styp = box("styp", "msdh")
+    moof = box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>)))
+    mdat = box("mdat", "media")
+
+    File.write!(path, [ftyp, moov, styp, moof, mdat])
+
+    %{
+      init_length: byte_size(ftyp) + byte_size(moov),
+      media_length: byte_size(styp) + byte_size(moof) + byte_size(mdat)
+    }
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
   end
 end

@@ -3,11 +3,9 @@ defmodule SimpleMediaServer.Web.LiveController do
 
   import Plug.Conn
 
-  alias SimpleMediaServer.Config
-  alias SimpleMediaServer.DVR.InitMap
+  alias SimpleMediaServer.DVR.PlaylistEntries
   alias SimpleMediaServer.DVR.PlaylistBuilder
   alias SimpleMediaServer.DVR.SegmentIndex
-  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.HLSSessionStore
@@ -31,17 +29,8 @@ defmodule SimpleMediaServer.Web.LiveController do
 
   defp send_playlist(conn, config, camera_name) do
     live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
-    init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
-
-    playlist_entries =
-      Enum.map(live_snapshot.entries, fn %{relative: relative, unix: unix} = entry ->
-        %{
-          segment_uri: "/dvr/#{camera_name}/#{relative}",
-          init_uri: init_uri_for_entry(entry, init_resolver, unix),
-          duration: Map.get(entry, :duration)
-        }
-      end)
+    playlist_entries = PlaylistEntries.build(config, camera_name, live_snapshot.entries)
 
     playlist =
       PlaylistBuilder.build_entries(
@@ -57,13 +46,5 @@ defmodule SimpleMediaServer.Web.LiveController do
     |> put_resp_content_type("application/vnd.apple.mpegurl")
     |> put_resp_header("cache-control", "no-cache")
     |> send_resp(200, playlist)
-  end
-
-  defp init_uri_for_entry(entry, init_resolver, unix) do
-    if StorageLayout.self_initializing?(entry) do
-      nil
-    else
-      InitMap.init_uri_for_segment(init_resolver, unix)
-    end
   end
 end

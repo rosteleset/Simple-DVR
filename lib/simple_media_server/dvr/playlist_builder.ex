@@ -54,14 +54,28 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
       "dvr.playlist_builder.build_entry_lines",
       fn -> %{entries_count: length(entries)} end,
       fn ->
-        {chunks, _previous_init_uri} =
-          Enum.reduce(entries, {[], :first}, fn entry, {acc, previous_init_uri} ->
+        {chunks, _previous_map, _previous_discontinuity_key} =
+          Enum.reduce(entries, {[], :first, :first}, fn entry,
+                                                        {acc, previous_map,
+                                                         previous_discontinuity_key} ->
+            map = map_spec(entry)
+            discontinuity_key = discontinuity_key(entry, map)
+
             acc =
               acc
-              |> prepend_init_chunks(previous_init_uri, entry.init_uri)
-              |> prepend_entry_chunks(entry.segment_uri, entry_duration(entry, segment_duration))
+              |> prepend_discontinuity_chunks(
+                previous_discontinuity_key,
+                discontinuity_key,
+                entry
+              )
+              |> prepend_map_chunks(previous_map, map)
+              |> prepend_entry_chunks(
+                entry.segment_uri,
+                entry_duration(entry, segment_duration),
+                Map.get(entry, :segment_byterange)
+              )
 
-            {acc, entry.init_uri}
+            {acc, map, discontinuity_key}
           end)
 
         Enum.reverse(chunks)
@@ -69,24 +83,23 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
     )
   end
 
-  defp prepend_init_chunks(acc, :first, nil), do: acc
-  defp prepend_init_chunks(acc, :first, init_uri), do: [[map_line(init_uri), "\n"] | acc]
-  defp prepend_init_chunks(acc, nil, nil), do: acc
-  defp prepend_init_chunks(acc, init_uri, init_uri), do: acc
+  defp prepend_discontinuity_chunks(acc, :first, _current_key, _entry), do: acc
 
-  defp prepend_init_chunks(acc, _previous_init_uri, nil) do
-    [["#EXT-X-DISCONTINUITY\n"] | acc]
+  defp prepend_discontinuity_chunks(acc, previous_key, current_key, entry) do
+    if Map.get(entry, :discontinuity) == true or previous_key != current_key do
+      [["#EXT-X-DISCONTINUITY\n"] | acc]
+    else
+      acc
+    end
   end
 
-  defp prepend_init_chunks(acc, nil, init_uri) do
-    [[map_line(init_uri), "\n"], ["#EXT-X-DISCONTINUITY\n"] | acc]
-  end
+  defp prepend_map_chunks(acc, :first, nil), do: acc
+  defp prepend_map_chunks(acc, :first, map), do: [[map_line(map), "\n"] | acc]
+  defp prepend_map_chunks(acc, map, map), do: acc
+  defp prepend_map_chunks(acc, _previous_map, nil), do: acc
+  defp prepend_map_chunks(acc, _previous_map, map), do: [[map_line(map), "\n"] | acc]
 
-  defp prepend_init_chunks(acc, _previous_init_uri, init_uri) do
-    [[map_line(init_uri), "\n"], ["#EXT-X-DISCONTINUITY\n"] | acc]
-  end
-
-  defp prepend_entry_chunks(acc, segment_uri, duration) do
+  defp prepend_entry_chunks(acc, segment_uri, duration, nil) do
     [
       [segment_uri, "\n"],
       ["#EXTINF:", extinf_duration(duration), ",\n"]
@@ -94,7 +107,46 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilder do
     ]
   end
 
-  defp map_line(init_uri), do: ~s(#EXT-X-MAP:URI="#{init_uri}")
+  defp prepend_entry_chunks(acc, segment_uri, duration, byterange) do
+    [
+      [segment_uri, "\n"],
+      [byterange_line(byterange), "\n"],
+      ["#EXTINF:", extinf_duration(duration), ",\n"]
+      | acc
+    ]
+  end
+
+  defp map_spec(%{init_uri: nil}), do: nil
+
+  defp map_spec(%{init_uri: init_uri, init_byterange: range}),
+    do: %{uri: init_uri, byterange: range}
+
+  defp map_spec(%{init_uri: init_uri}) when is_binary(init_uri),
+    do: %{uri: init_uri, byterange: nil}
+
+  defp map_spec(_entry), do: nil
+
+  defp discontinuity_key(%{init_discontinuity_key: key}, _map), do: key
+  defp discontinuity_key(_entry, map), do: map
+
+  defp map_line(%{uri: uri, byterange: nil}), do: ~s(#EXT-X-MAP:URI="#{uri}")
+
+  defp map_line(%{uri: uri, byterange: byterange}) do
+    ~s(#EXT-X-MAP:URI="#{uri}",BYTERANGE="#{byterange_value(byterange)}")
+  end
+
+  defp byterange_line(byterange), do: "#EXT-X-BYTERANGE:#{byterange_value(byterange)}"
+
+  defp byterange_value(%{length: length, offset: offset}) do
+    "#{length}@#{offset}"
+  end
+
+  defp byterange_value(%{length: length}) do
+    Integer.to_string(length)
+  end
+
+  defp byterange_value({length, offset}), do: "#{length}@#{offset}"
+  defp byterange_value(length) when is_integer(length), do: Integer.to_string(length)
 
   defp target_duration(entries, fallback_duration) do
     entries

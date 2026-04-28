@@ -57,18 +57,24 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilderTest do
     assert playlist =~ "#EXTINF:10.400,"
   end
 
-  test "omits EXT-X-MAP for self-initializing fmp4 entries" do
+  test "emits byte-range map and media ranges for self-initializing fmp4 entries" do
     playlist =
       PlaylistBuilder.build_entries(
         [
           %{
             segment_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
-            init_uri: nil,
+            init_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
+            init_byterange: %{length: 1200, offset: 0},
+            segment_byterange: %{length: 8100, offset: 1200},
+            init_discontinuity_key: :self_initializing_fmp4,
             duration: 4
           },
           %{
             segment_uri: "/dvr/cam1/2024/06/15/14/1718461804000.fmp4",
-            init_uri: nil,
+            init_uri: "/dvr/cam1/2024/06/15/14/1718461804000.fmp4",
+            init_byterange: %{length: 1190, offset: 0},
+            segment_byterange: %{length: 7900, offset: 1190},
+            init_discontinuity_key: :self_initializing_fmp4,
             duration: 4
           }
         ],
@@ -77,8 +83,45 @@ defmodule SimpleMediaServer.DVR.PlaylistBuilderTest do
         7
       )
 
-    refute playlist =~ "#EXT-X-MAP"
+    assert playlist =~
+             ~s(#EXT-X-MAP:URI="/dvr/cam1/2024/06/15/14/1718461800000.fmp4",BYTERANGE="1200@0")
+
+    assert playlist =~
+             ~s(#EXT-X-MAP:URI="/dvr/cam1/2024/06/15/14/1718461804000.fmp4",BYTERANGE="1190@0")
+
+    assert playlist =~ "#EXT-X-BYTERANGE:8100@1200"
+    assert playlist =~ "#EXT-X-BYTERANGE:7900@1190"
     assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:7"
     assert playlist =~ "/dvr/cam1/2024/06/15/14/1718461800000.fmp4"
+    refute playlist =~ "#EXT-X-DISCONTINUITY"
+  end
+
+  test "emits explicit discontinuity before a byte-range segment" do
+    playlist =
+      PlaylistBuilder.build_entries(
+        [
+          %{
+            segment_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
+            init_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
+            init_byterange: %{length: 1200, offset: 0},
+            segment_byterange: %{length: 8100, offset: 1200},
+            init_discontinuity_key: :self_initializing_fmp4,
+            duration: 4
+          },
+          %{
+            segment_uri: "/dvr/cam1/2024/06/15/14/1718461818000.fmp4",
+            init_uri: "/dvr/cam1/2024/06/15/14/1718461818000.fmp4",
+            init_byterange: %{length: 1190, offset: 0},
+            segment_byterange: %{length: 7900, offset: 1190},
+            init_discontinuity_key: :self_initializing_fmp4,
+            discontinuity: true,
+            duration: 4
+          }
+        ],
+        :vod,
+        4
+      )
+
+    assert playlist =~ ~r/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP/
   end
 end
