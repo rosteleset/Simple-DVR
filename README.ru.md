@@ -170,9 +170,11 @@ curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/restart
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/disable
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/enable
 curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
+curl -X POST http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \

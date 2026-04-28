@@ -72,7 +72,8 @@
     rangesSignature: "",
     rangesStream: null,
     sessionsSignature: "",
-    bulkJob: null
+    bulkJob: null,
+    ffprobeRefreshTimer: null
   };
 
   let selectionFieldsFrame = null;
@@ -137,6 +138,7 @@
     playLiveWebrtc: document.getElementById("play-live-webrtc"),
     playArchiveHls: document.getElementById("play-archive-hls"),
     stopPlayer: document.getElementById("stop-player"),
+    restartStreamMonitor: document.getElementById("restart-stream-monitor"),
     buildMp4Link: document.getElementById("build-mp4-link"),
     mp4Link: document.getElementById("mp4-link"),
     refreshLogs: document.getElementById("refresh-logs"),
@@ -642,21 +644,21 @@
     if (!stream.rtmpPushUrl) {
       return { label: "WebRTC нет", status: "bad", title: "RTMP/SRS push URL не настроен" };
     }
-    if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
-      return {
-        label: "WebRTC нет",
-        status: "bad",
-        title: `Видео codec ${summary.videoCodec} не подходит для браузерного WebRTC`
-      };
-    }
     if (stream.srs && stream.srs.present === false) {
       return { label: "SRS publish нет", status: "bad", title: "SRS не видит опубликованный поток" };
     }
-    if (stream.srs && stream.srs.present === true && summary && summary.status === "ok" && hasWebRtcVideoCodec) {
+    if (stream.srs && stream.srs.present === true) {
       return {
         label: "SRS publish ok",
         status: "good",
         title: "RTMP stream опубликован в SRS; успешное воспроизведение в браузере не проверено"
+      };
+    }
+    if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
+      return {
+        label: "WebRTC codec нет",
+        status: "bad",
+        title: `Видео codec ${summary.videoCodec} не подходит для браузерного WebRTC`
       };
     }
     return { label: "SRS publish ?", status: "warn", title: "Нужны rtmpPushUrl, SRS publish и совместимый video codec" };
@@ -936,6 +938,7 @@
     els.playLiveHls.disabled = !liveAvailable;
     els.overlayPlayLiveHls.disabled = !liveAvailable;
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
+    els.restartStreamMonitor.disabled = !hasSelection;
     const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ffmpeg потока не запущен" : "";
     els.playLiveHls.title = liveTitle;
     els.overlayPlayLiveHls.title = liveTitle;
@@ -1931,10 +1934,12 @@
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
           apiItem("Логи FFmpeg", "GET", `/api/streams/${name}/logs`),
           apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
+          apiItem("Запустить ffprobe", "POST", `/api/streams/${name}/ffprobe`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
           apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
           apiItem("Старт runtime", "POST", `/api/streams/${name}/start`),
           apiItem("Стоп runtime", "POST", `/api/streams/${name}/stop`),
+          apiItem("Рестарт runtime", "POST", `/api/streams/${name}/restart`),
           apiItem("Включить в config", "POST", `/api/streams/${name}/enable`),
           apiItem("Выключить в config", "POST", `/api/streams/${name}/disable`),
           apiItem("Удалить поток", "DELETE", `/api/streams/${name}`)
@@ -2252,6 +2257,50 @@
     const data = await api(`/api/streams/${encodeURIComponent(selectedName)}/ffprobe`);
     if (state.selectedName !== selectedName) return;
     renderFfprobe(data.ffprobe || null);
+  }
+
+  async function refreshFfprobe() {
+    const stream = selectedStream();
+    if (!stream) {
+      renderFfprobe(null);
+      return;
+    }
+
+    const selectedName = stream.name;
+    const previousTimestamp = stream.ffprobeSummary ? stream.ffprobeSummary.timestamp : null;
+    window.clearTimeout(state.ffprobeRefreshTimer);
+    els.refreshFfprobe.disabled = true;
+    renderFfprobeEmpty("Ffprobe запущен...");
+
+    try {
+      await api(`/api/streams/${encodeURIComponent(selectedName)}/ffprobe`, { method: "POST" });
+      const info = await waitForFfprobeResult(selectedName, previousTimestamp);
+      if (state.selectedName === selectedName) renderFfprobe(info || null);
+      await loadStreams(true, { forceRender: true, refreshRanges: false });
+    } finally {
+      els.refreshFfprobe.disabled = false;
+    }
+  }
+
+  async function waitForFfprobeResult(name, previousTimestamp) {
+    let latest = null;
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      await delay(attempt === 0 ? 1200 : 2000);
+      if (state.selectedName !== name) return latest;
+      const data = await api(`/api/streams/${encodeURIComponent(name)}/ffprobe`);
+      latest = data.ffprobe || null;
+      if (latest && (!previousTimestamp || latest.timestamp !== previousTimestamp)) return latest;
+    }
+    return latest;
+  }
+
+  function delay(ms) {
+    return new Promise((resolve) => {
+      state.ffprobeRefreshTimer = window.setTimeout(() => {
+        state.ffprobeRefreshTimer = null;
+        resolve();
+      }, ms);
+    });
   }
 
   function renderFfprobe(info) {
@@ -2762,7 +2811,7 @@
     els.timelinePanLeft.addEventListener("click", () => panTimeline(-1));
     els.timelinePanRight.addEventListener("click", () => panTimeline(1));
     els.timelineReset.addEventListener("click", () => resetTimelineView());
-    els.refreshFfprobe.addEventListener("click", () => guarded(loadFfprobe));
+    els.refreshFfprobe.addEventListener("click", () => guarded(refreshFfprobe));
     els.refreshSessions.addEventListener("click", () => guarded(() => loadSessions({ forceRender: true })));
     els.apiHelp.addEventListener("toggle", () => {
       if (els.apiHelp.open) renderApiLinks(selectedStream());
@@ -2839,6 +2888,12 @@
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/stop`, "POST", {});
       toast("Runtime остановлен");
+      await loadStreams(true);
+    }));
+    els.restartStreamMonitor.addEventListener("click", () => guarded(async () => {
+      const stream = requireStream();
+      await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/restart`, "POST", {});
+      toast("Runtime перезапущен");
       await loadStreams(true);
     }));
     els.enableStream.addEventListener("click", () => guarded(async () => {

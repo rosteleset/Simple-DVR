@@ -84,6 +84,10 @@ defmodule SimpleMediaServer.Web.Router do
     StreamController.ffprobe(conn, name)
   end
 
+  post "/api/streams/:name/ffprobe" do
+    StreamController.refresh_ffprobe(conn, name)
+  end
+
   post "/api/streams/bulk" do
     StreamController.bulk(conn)
   end
@@ -118,6 +122,10 @@ defmodule SimpleMediaServer.Web.Router do
 
   post "/api/streams/:name/stop" do
     StreamController.stop(conn, name)
+  end
+
+  post "/api/streams/:name/restart" do
+    StreamController.restart(conn, name)
   end
 
   post "/api/streams/:name/enable" do

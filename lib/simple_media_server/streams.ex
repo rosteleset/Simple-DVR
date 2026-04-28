@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Streams do
 
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Camera.FFmpegLogStore
+  alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Camera
@@ -62,6 +63,17 @@ defmodule SimpleMediaServer.Streams do
     case Store.fetch_camera(name) do
       {:ok, _camera} -> {:ok, %{name: name, ffprobe: FFprobeStore.get(name)}}
       :error -> {:error, :not_found}
+    end
+  end
+
+  def refresh_ffprobe(name) when is_binary(name) do
+    case Store.fetch_camera(name) do
+      {:ok, camera} ->
+        :ok = FFprobe.start_async(camera, min_interval_ms: 0)
+        {:ok, %{name: name, ffprobe: FFprobeStore.get(name), refresh: "queued"}}
+
+      :error ->
+        {:error, :not_found}
     end
   end
 
@@ -181,6 +193,29 @@ defmodule SimpleMediaServer.Streams do
     else
       :error -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def restart(name) when is_binary(name) do
+    with {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- temporarily_set_runtime(camera, :started),
+         :ok <- Manager.stop_runtime(name),
+         :ok <- Manager.start_runtime(camera) do
+      EventLogStore.append(:info, "Stream runtime restarted: #{camera.name}", %{
+        source: "streams",
+        event: "stream_runtime_restarted",
+        camera: camera.name
+      })
+
+      {:ok, stream_status(camera)}
+    else
+      :error ->
+        RuntimeState.clear(name)
+        {:error, :not_found}
+
+      {:error, reason} ->
+        RuntimeState.clear(name)
+        {:error, reason}
     end
   end
 
