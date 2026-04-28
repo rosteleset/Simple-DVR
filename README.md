@@ -119,6 +119,16 @@ mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
 
 Add `--write` to actually create `.fmp4` files. Without `--write`, the task is always a dry-run.
 
+After verifying the mirror, legacy `.m4s` files that already have matching `.fmp4`
+mirrors can be checked and pruned:
+
+```bash
+mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
+```
+
+Add `--write` to delete the legacy `.m4s` files. The task keeps a dry-run default
+and only prunes files older than one hour unless `--min-age SECONDS` is provided.
+
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 
 ## Web admin panel

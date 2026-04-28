@@ -119,6 +119,16 @@ mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
 
 Для фактической записи `.fmp4` добавьте `--write`. Без `--write` задача всегда работает как dry-run.
 
+После проверки mirror можно проверить и удалить legacy `.m4s`, для которых уже есть
+соответствующие `.fmp4`:
+
+```bash
+mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
+```
+
+Для удаления legacy `.m4s` добавьте `--write`. По умолчанию задача тоже работает как
+dry-run и не трогает файлы младше одного часа, если не задан `--min-age SECONDS`.
+
 Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
 
 ## Web-панель администратора

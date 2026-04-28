@@ -525,3 +525,13 @@ mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
 ```
 
 Фактическая запись `.fmp4` включается только флагом `--write`.
+
+После проверки mirror сначала сделайте dry-run удаления mirrored legacy `.m4s`:
+
+```bash
+mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
+```
+
+Фактическое удаление включается только флагом `--write`. По умолчанию задача берёт
+только mirrored legacy-файлы старше одного часа; при необходимости задайте
+`--min-age SECONDS`.

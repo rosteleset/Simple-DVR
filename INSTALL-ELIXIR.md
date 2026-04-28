@@ -507,3 +507,12 @@ mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
 ```
 
 Actual `.fmp4` writes require the explicit `--write` flag.
+
+After the mirror is verified, prune mirrored legacy `.m4s` files with a dry-run first:
+
+```bash
+mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
+```
+
+Actual deletion requires `--write`. By default the task only considers mirrored
+legacy files older than one hour; override with `--min-age SECONDS` when needed.
