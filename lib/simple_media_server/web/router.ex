@@ -255,13 +255,13 @@ defmodule SimpleMediaServer.Web.Router do
 
     cond do
       String.ends_with?(basename, ".m4s") ->
-        put_resp_content_type(conn, "video/iso.segment")
+        put_resp_content_type(conn, "video/iso.segment", nil)
 
       String.ends_with?(basename, ".fmp4") ->
-        put_resp_content_type(conn, "video/mp4")
+        put_resp_content_type(conn, "video/mp4", nil)
 
       String.ends_with?(basename, ".mp4") ->
-        put_resp_content_type(conn, "video/mp4")
+        put_resp_content_type(conn, "video/mp4", nil)
 
       true ->
         conn
