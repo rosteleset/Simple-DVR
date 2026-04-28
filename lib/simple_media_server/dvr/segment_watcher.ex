@@ -362,6 +362,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     with true <- inside_root?(expanded_full_path, expanded_root),
          relative = Path.relative_to(expanded_full_path, expanded_root),
          [camera_name | hour_parts] <- Path.split(relative),
+         true <- hour_parts != [],
          hour_key = Path.join(hour_parts),
          true <- StorageLayout.valid_hour_key?(hour_key) do
       {:ok, camera_name, hour_key}

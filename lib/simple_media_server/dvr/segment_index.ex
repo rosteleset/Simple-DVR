@@ -3,6 +3,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   use GenServer
 
+  @segment_apply_batch_size 100
+
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
@@ -84,12 +86,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         event_driven: event_driven,
         polling_enabled: not event_driven,
         historical_entries: [],
+        historical_entries_dirty: false,
         historical_ranges: nil,
         recent_hour_entries: %{},
         recent_hour_keys: [],
         entries_array: :array.new(),
         segment_relatives: MapSet.new(),
         pending_segment_paths: MapSet.new(),
+        segment_apply_scheduled: false,
         hour_metadata: %{},
         reconciliation_in_progress: false,
         reconcile_queue: [],
@@ -189,7 +193,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:segment_created, full_path}, state) do
-    {:noreply, apply_segment_path(state, full_path)}
+    {:noreply, enqueue_segment_path(state, full_path)}
   end
 
   @impl true
@@ -292,6 +296,33 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       schedule_next_refresh(next_state)
       {:noreply, next_state}
     end
+  end
+
+  @impl true
+  def handle_info(:apply_pending_segment_paths, %{refresh_in_progress: true} = state) do
+    {:noreply, %{state | segment_apply_scheduled: false}}
+  end
+
+  @impl true
+  def handle_info(:apply_pending_segment_paths, %{reconciliation_in_progress: true} = state) do
+    {:noreply, %{state | segment_apply_scheduled: false}}
+  end
+
+  @impl true
+  def handle_info(:apply_pending_segment_paths, state) do
+    state =
+      state
+      |> Map.put(:segment_apply_scheduled, false)
+      |> apply_pending_segment_path_batch()
+
+    state =
+      if MapSet.size(state.pending_segment_paths) > 0 do
+        schedule_segment_apply(state)
+      else
+        state
+      end
+
+    {:noreply, state}
   end
 
   @impl true
@@ -924,6 +955,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | historical_entries: data.historical_entries,
+        historical_entries_dirty: false,
         historical_ranges: data.historical_ranges,
         recent_hour_entries: data.recent_hour_entries,
         recent_hour_keys: data.recent_hour_keys,
@@ -939,6 +971,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp apply_incremental_refresh(state, data) do
+    state = ensure_historical_entries_current(state)
+
     dropped_hour_entries =
       Profiling.span(
         "dvr.segment_index.flatten_dropped_hour_entries",
@@ -989,6 +1023,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | historical_entries: historical_entries,
+        historical_entries_dirty: false,
         historical_ranges: historical_ranges,
         recent_hour_entries: data.recent_hour_entries,
         recent_hour_keys: data.recent_hour_keys,
@@ -1021,6 +1056,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | historical_entries: historical_entries,
+        historical_entries_dirty: false,
         historical_ranges: historical_ranges,
         recent_hour_entries: recent_hour_entries,
         recent_hour_keys: recent_hour_keys,
@@ -1044,9 +1080,37 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp apply_pending_segment_paths(%{pending_segment_paths: pending_segment_paths} = state) do
     pending_segment_paths
     |> Enum.sort()
-    |> Enum.reduce(%{state | pending_segment_paths: MapSet.new()}, fn full_path, acc ->
+    |> Enum.reduce(
+      %{state | pending_segment_paths: MapSet.new(), segment_apply_scheduled: false},
+      fn full_path, acc ->
+        apply_segment_path(acc, full_path)
+      end
+    )
+  end
+
+  defp apply_pending_segment_path_batch(%{pending_segment_paths: pending_segment_paths} = state) do
+    {batch, remaining} =
+      pending_segment_paths
+      |> Enum.sort()
+      |> Enum.split(@segment_apply_batch_size)
+
+    Enum.reduce(batch, %{state | pending_segment_paths: MapSet.new(remaining)}, fn full_path,
+                                                                                   acc ->
       apply_segment_path(acc, full_path)
     end)
+  end
+
+  defp enqueue_segment_path(state, full_path) do
+    state
+    |> Map.update!(:pending_segment_paths, &MapSet.put(&1, full_path))
+    |> schedule_segment_apply()
+  end
+
+  defp schedule_segment_apply(%{segment_apply_scheduled: true} = state), do: state
+
+  defp schedule_segment_apply(state) do
+    Process.send_after(self(), :apply_pending_segment_paths, 0)
+    %{state | segment_apply_scheduled: true}
   end
 
   defp apply_segment_path(state, full_path) do
@@ -1081,6 +1145,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp rotate_recent_hours(state) do
+    state = ensure_historical_entries_current(state)
     recent_hour_keys = recent_hour_keys()
 
     if recent_hour_keys == state.recent_hour_keys do
@@ -1109,6 +1174,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       %{
         state
         | historical_entries: historical_entries,
+          historical_entries_dirty: false,
           historical_ranges: historical_ranges,
           recent_hour_entries: recent_hour_entries,
           recent_hour_keys: recent_hour_keys,
@@ -1152,6 +1218,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp put_historical_segment_entry(state, entry) do
+    state = ensure_historical_entries_current(state)
     historical_entries = insert_sorted_entry(state.historical_entries, entry)
     historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
 
@@ -1648,9 +1715,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp replace_historical_entry(state, index, existing, replacement) do
-    historical_entries =
-      replace_entry_by_unix(state.historical_entries, existing.unix, replacement)
-
     latest_entry =
       case state.latest_entry do
         %{unix: unix} when unix == existing.unix -> replacement
@@ -1659,8 +1723,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     %{
       state
-      | historical_entries: historical_entries,
-        entries_array: :array.set(index, replacement, state.entries_array),
+      | entries_array: :array.set(index, replacement, state.entries_array),
+        historical_entries_dirty: true,
         segment_relatives:
           state.segment_relatives
           |> MapSet.delete(existing.relative)
@@ -1669,11 +1733,20 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     }
   end
 
-  defp replace_entry_by_unix(entries, unix, replacement) do
-    Enum.map(entries, fn
-      %{unix: ^unix} -> replacement
-      entry -> entry
-    end)
+  defp ensure_historical_entries_current(%{historical_entries_dirty: false} = state), do: state
+
+  defp ensure_historical_entries_current(state) do
+    {_recent_hour_entries, historical_hour_entries} =
+      state.entries_array
+      |> entries_array_to_list()
+      |> group_entries_by_hour()
+      |> split_hour_entries(state.recent_hour_keys)
+
+    %{
+      state
+      | historical_entries: flatten_hour_entries(historical_hour_entries),
+        historical_entries_dirty: false
+    }
   end
 
   defp canonical_entries(entries) do

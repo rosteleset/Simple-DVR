@@ -72,4 +72,11 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
     assert SegmentWatcher.route_file_event(dvr_root, path, [:created, :isdir]) ==
              {:hour_dir, "cam1", "2026/04/28/09"}
   end
+
+  test "ignores camera directory creation events" do
+    dvr_root = "/var/dvr/segments"
+    path = "/var/dvr/segments/cam1"
+
+    assert SegmentWatcher.route_file_event(dvr_root, path, [:created, :isdir]) == :ignore
+  end
 end
