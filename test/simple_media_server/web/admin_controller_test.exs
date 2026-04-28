@@ -50,6 +50,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Play Live HLS"
     assert conn.resp_body =~ "stream-auth-mode"
     assert conn.resp_body =~ "stream-auth-token"
+    assert conn.resp_body =~ "stream-ingest-producer"
+    assert conn.resp_body =~ "Ingest producer"
   end
 
   test "serves admin assets" do
@@ -106,6 +108,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "runtimeDesired"
     assert js_conn.resp_body =~ "runtimeOverride"
     assert js_conn.resp_body =~ "ffmpegUptimeSeconds"
+    assert js_conn.resp_body =~ "effectiveIngestProducer"
+    assert js_conn.resp_body =~ "producerTagSpec"
+    assert js_conn.resp_body =~ "producer-membrane"
+    assert js_conn.resp_body =~ "producer-ffmpeg"
     assert js_conn.resp_body =~ "formatDurationSeconds"
     assert js_conn.resp_body =~ "livePlaybackAvailable"
     assert js_conn.resp_body =~ "archive-writing"
@@ -176,6 +182,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".stream-stat.is-ffmpeg-running"
     assert css_conn.resp_body =~ ".stream-stat.is-ffmpeg-failed"
     assert css_conn.resp_body =~ ".stream-stat.is-srs"
+    assert css_conn.resp_body =~ ".stream-stat.is-producer"
+    assert css_conn.resp_body =~ ".stream-tag.is-producer"
     assert css_conn.resp_body =~ ".pagination-row"
     assert css_conn.resp_body =~ ".page-size-label"
     assert css_conn.resp_body =~ "position: sticky"

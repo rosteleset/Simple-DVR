@@ -83,6 +83,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["supervisorRunning"] == false
     assert stream["ffmpegStartedAtUnix"] == nil
     assert stream["ffmpegUptimeSeconds"] == nil
+    assert stream["ingestProducer"] == nil
+    assert stream["effectiveIngestProducer"] == "ffmpeg"
     assert Map.has_key?(stream, "ffprobeSummary")
 
     assert %{
@@ -104,6 +106,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "supervisorRunning" => false,
              "ffmpegStartedAtUnix" => nil,
              "ffmpegUptimeSeconds" => nil,
+             "ingestProducer" => nil,
+             "effectiveIngestProducer" => "ffmpeg",
              "archiveStatus" => %{"writing" => false}
            } =
              Jason.decode!(show_conn.resp_body)
@@ -332,6 +336,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "source" => Path.join(System.tmp_dir!(), "missing-new-input.mp4"),
           "enabled" => false,
           "retentionDays" => "6h",
+          "ingestProducer" => "ffmpeg",
           "authMode" => "static",
           "authToken" => "stream-secret"
         })
@@ -345,6 +350,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "name" => ^name,
              "enabled" => false,
              "supervisorRunning" => false,
+             "ingestProducer" => "ffmpeg",
+             "effectiveIngestProducer" => "ffmpeg",
              "authMode" => "static",
              "authToken" => "stream-secret"
            } =
@@ -352,6 +359,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert {:ok, added} = Store.fetch_camera(name)
     assert added.retention_days == 0.25
+    assert added.ingest_producer == "ffmpeg"
     assert added.auth_mode == "static"
     assert added.auth_token == "stream-secret"
 
@@ -364,6 +372,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "audioArgs" => ["-an"],
           "retensionDays" => "180m",
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
+          "ingestProducer" => nil,
           "authMode" => "authBackend",
           "authToken" => nil
         })
@@ -377,6 +386,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "source" => updated_source,
              "audioArgs" => ["-an"],
              "rtmpPushUrl" => updated_rtmp,
+             "ingestProducer" => nil,
+             "effectiveIngestProducer" => "ffmpeg",
              "srsStreamName" => srs_stream_name,
              "authMode" => "authBackend",
              "authToken" => nil
@@ -391,6 +402,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
     assert updated.audio_args == ["-an"]
     assert updated.retention_days == 0.125
+    assert updated.ingest_producer == nil
     assert updated.auth_mode == "authBackend"
     assert updated.auth_token == nil
 

@@ -323,6 +323,14 @@ RBT_HOST=rbt REMOTE_DIR=/opt/simple-dvr SERVICE=simple-dvr \
 REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json scripts/deploy-rbt-unprotected.sh
 ```
 
+After deploy, run the smoke check to verify service state, per-camera producer
+selection, recent archive growth, live playlist output, preview output, and
+recent error-like journal lines without printing source URLs:
+
+```bash
+RBT_HOST=rbt SERVICE=simple-dvr scripts/rbt-smoke-check.sh
+```
+
 Use this mode only for internal testing of migrations such as the EMS-lite/Membrane storage contract.
 
 ## Systemd notes

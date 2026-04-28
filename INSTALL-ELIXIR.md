@@ -384,6 +384,18 @@ scripts/deploy-rbt-unprotected.sh
 
 Use this mode only for internal testing, for example to validate the EMS-lite-compatible DVR layout and the next steps of the ffmpeg-to-Membrane migration.
 
+Run a post-deploy smoke check from the source tree:
+
+```bash
+RBT_HOST=rbt \
+SERVICE=simple-dvr \
+scripts/rbt-smoke-check.sh
+```
+
+The check reports service state, effective ingest producer, recent archive
+growth, live playlist segment availability, preview HTTP status, and recent
+producer journal events. It does not print camera source URLs.
+
 ## systemd example
 
 ```ini

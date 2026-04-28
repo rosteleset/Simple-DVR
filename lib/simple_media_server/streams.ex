@@ -12,6 +12,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Config.Writer
   alias SimpleMediaServer.DVR.EmsLiteMirrorStats
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.Ingest.Producer
   alias SimpleMediaServer.SRS.Client, as: SRSClient
   alias SimpleMediaServer.SRS.StreamName
   alias SimpleMediaServer.Streams.BulkJobStore
@@ -254,6 +255,7 @@ defmodule SimpleMediaServer.Streams do
       ffmpegArgs: camera.ffmpeg_args,
       rtmpPushUrl: camera.rtmp_push_url,
       ingestProducer: camera.ingest_producer,
+      effectiveIngestProducer: Producer.name(config, camera),
       emsLiteMirrorEnabled: camera.ems_lite_mirror_enabled,
       emsLiteMirrorActive: SimpleMediaServer.Config.ems_lite_mirror_enabled?(config, camera),
       emsLiteMirrorStats: EmsLiteMirrorStats.get(camera.name),

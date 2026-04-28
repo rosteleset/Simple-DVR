@@ -164,6 +164,7 @@
     source: document.getElementById("stream-source"),
     retention: document.getElementById("stream-retention"),
     rtmp: document.getElementById("stream-rtmp"),
+    ingestProducer: document.getElementById("stream-ingest-producer"),
     authMode: document.getElementById("stream-auth-mode"),
     authToken: document.getElementById("stream-auth-token"),
     enabled: document.getElementById("stream-enabled"),
@@ -434,14 +435,16 @@
         filter: "archive-not-writing",
         title: "Включённые потоки без активной записи архива"
       },
-      { label: "FFmpeg ok", value: stats.ffmpegRunning, status: "ffmpeg-running", filter: "ffmpeg-running" },
+      { label: "Ingest ok", value: stats.ffmpegRunning, status: "ffmpeg-running", filter: "ffmpeg-running" },
       {
-        label: "FFmpeg нет",
+        label: "Ingest нет",
         value: stats.ffmpegFailed,
         status: "ffmpeg-failed",
         filter: "ffmpeg-failed",
-        title: "Потоки, где runtime нужен, но ffmpeg process не жив"
+        title: "Потоки, где runtime нужен, но ingest producer не жив"
       },
+      { label: "Membrane", value: stats.membrane, status: "producer", filter: "producer-membrane" },
+      { label: "FFmpeg", value: stats.ffmpeg, status: "producer", filter: "producer-ffmpeg" },
       {
         label: "Ffprobe error",
         value: stats.ffprobeError,
@@ -486,6 +489,8 @@
       archiveNotWriting: enabledStreams.filter((stream) => !archiveWriting(stream)).length,
       ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
+      membrane: searched.filter((stream) => effectiveIngestProducer(stream) === "membrane").length,
+      ffmpeg: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg").length,
       ffprobeError: searched.filter(ffprobeError).length,
       restarting: searched.filter((stream) => stream.restarting).length,
       srsActive: srsStreams.filter((srs) => srs.present === true).length,
@@ -521,6 +526,8 @@
         lines(stream.ffmpegInputArgs),
         lines(stream.ffmpegArgs),
         stream.rtmpPushUrl || "",
+        stream.ingestProducer || "",
+        stream.effectiveIngestProducer || "",
         stream.authMode || "",
         stream.authToken || "",
         stream.srsStreamName || "",
@@ -619,9 +626,10 @@
   function streamTagSpecs(stream) {
     const summary = stream.ffprobeSummary || null;
     const specs = [];
+    specs.push(producerTagSpec(stream));
     if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
       specs.push({
-        label: `ffmpeg ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`,
+        label: `${effectiveIngestProducer(stream)} ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`,
         status: "good",
         title: stream.ffmpegStartedAtUnix ? `started ${formatDateTime(stream.ffmpegStartedAtUnix)}` : ""
       });
@@ -635,6 +643,16 @@
     }
     specs.push(webrtcTagSpec(stream));
     return specs;
+  }
+
+  function producerTagSpec(stream) {
+    const producer = effectiveIngestProducer(stream);
+    const configured = stream.ingestProducer || "inherit";
+    return {
+      label: producer,
+      status: producer === "membrane" ? "producer" : "media",
+      title: configured === "inherit" ? "inherits global producer setting" : `configured ${configured}`
+    };
   }
 
   function streamTag({ label, status = "media", title = "" }) {
@@ -824,7 +842,14 @@
     const query = state.streamFilter.trim().toLowerCase();
     if (!query) return state.streams;
     return state.streams.filter((stream) => {
-      return [stream.name, stream.source, stream.rtmpPushUrl, stream.srsStreamName]
+      return [
+        stream.name,
+        stream.source,
+        stream.rtmpPushUrl,
+        stream.srsStreamName,
+        stream.ingestProducer,
+        stream.effectiveIngestProducer
+      ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query));
     });
@@ -850,6 +875,10 @@
         return Boolean(stream.runtimeDesired && stream.running);
       case "ffmpeg-failed":
         return Boolean(stream.runtimeDesired && !stream.running);
+      case "producer-membrane":
+        return effectiveIngestProducer(stream) === "membrane";
+      case "producer-ffmpeg":
+        return effectiveIngestProducer(stream) === "ffmpeg";
       case "ffprobe-error":
         return ffprobeError(stream);
       case "restarting":
@@ -877,6 +906,10 @@
     return Boolean(stream.ffprobeSummary && stream.ffprobeSummary.status === "error");
   }
 
+  function effectiveIngestProducer(stream) {
+    return String(stream.effectiveIngestProducer || stream.ingestProducer || "ffmpeg").trim().toLowerCase();
+  }
+
   function renderStreamEmpty(message) {
     const empty = document.createElement("div");
     empty.className = "stream-empty";
@@ -900,9 +933,9 @@
     }
     addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
     if (stream.runtimeOverride) addPill(`runtime ${stream.runtimeOverride}`, stream.runtimeDesired);
-    addPill(stream.running ? "ffmpeg running" : "ffmpeg stopped", stream.running);
+    addPill(`${effectiveIngestProducer(stream)} ${stream.running ? "running" : "stopped"}`, stream.running);
     if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
-      addPill(`ffmpeg uptime ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`, true);
+      addPill(`ingest uptime ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`, true);
     }
     addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
@@ -1757,6 +1790,7 @@
     els.source.value = stream ? stream.source || "" : "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
     els.rtmp.value = stream ? stream.rtmpPushUrl || "" : "";
+    els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
     els.authToken.value = stream ? stream.authToken || "" : "";
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
@@ -1772,6 +1806,7 @@
       source: els.source.value.trim(),
       enabled: els.enabled.checked,
       disableAudio: els.disableAudio.checked,
+      ingestProducer: els.ingestProducer.value || null,
       authMode: els.authMode.value,
       authToken: els.authToken.value.trim() || null,
       audioArgs: listFromTextarea(els.audioArgs.value),

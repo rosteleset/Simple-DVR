@@ -207,6 +207,14 @@
                     <input id="stream-rtmp" name="rtmpPushUrl" />
                   </label>
                   <label>
+                    Ingest producer
+                    <select id="stream-ingest-producer" name="ingestProducer">
+                      <option value="">inherit</option>
+                      <option value="membrane">membrane</option>
+                      <option value="ffmpeg">ffmpeg</option>
+                    </select>
+                  </label>
+                  <label>
                     Авторизация
                     <select id="stream-auth-mode" name="authMode">
                       <option value="none">none</option>
