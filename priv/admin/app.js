@@ -56,6 +56,7 @@
     activeTab: "monitor",
     serverConfig: null,
     ffmpegLogs: null,
+    ffmpegLogLevels: new Set(EVENT_LOG_LEVELS),
     eventLogs: [],
     eventLogLevels: new Set(EVENT_LOG_LEVELS),
     sessions: null,
@@ -142,6 +143,7 @@
     copyLogs: document.getElementById("copy-logs"),
     clearLogs: document.getElementById("clear-logs"),
     autoRefreshLogs: document.getElementById("auto-refresh-logs"),
+    ffmpegLevelFilters: document.querySelectorAll("[data-ffmpeg-level-filter]"),
     ffmpegLogs: document.getElementById("ffmpeg-logs"),
     refreshEvents: document.getElementById("refresh-events"),
     copyEvents: document.getElementById("copy-events"),
@@ -2028,24 +2030,33 @@
   }
 
   function renderLogs(logs) {
-    state.ffmpegLogs = logs;
+    state.ffmpegLogs = Array.isArray(logs) ? logs : null;
+    renderFfmpegLogRows();
+  }
+
+  function renderFfmpegLogRows() {
+    const logs = filteredFfmpegLogs();
     els.ffmpegLogs.innerHTML = "";
-    if (!logs) {
+    if (!state.ffmpegLogs) {
       renderLogEmpty("Выберите поток, чтобы увидеть логи FFmpeg");
       return;
     }
-    if (logs.length === 0) {
+    if (state.ffmpegLogs.length === 0) {
       renderLogEmpty("Логов пока нет");
+      return;
+    }
+    if (logs.length === 0) {
+      renderLogEmpty("Нет FFmpeg логов для выбранных уровней");
       return;
     }
 
     for (const entry of logs) {
       const row = document.createElement("div");
-      row.className = `log-row is-${entry.level || "info"}`;
+      row.className = `log-row is-${ffmpegLogLevel(entry)}`;
 
       const meta = document.createElement("span");
       meta.className = "log-meta";
-      meta.textContent = `${formatLogTime(entry.timestamp)} ${entry.level || "info"} ${entry.source || ""}`.trim();
+      meta.textContent = `${formatLogTime(entry.timestamp)} ${ffmpegLogLevel(entry)} ${entry.source || ""}`.trim();
       row.appendChild(meta);
 
       const message = document.createElement("span");
@@ -2057,6 +2068,16 @@
     }
 
     els.ffmpegLogs.scrollTop = els.ffmpegLogs.scrollHeight;
+  }
+
+  function filteredFfmpegLogs() {
+    if (!Array.isArray(state.ffmpegLogs)) return [];
+    return state.ffmpegLogs.filter((entry) => state.ffmpegLogLevels.has(ffmpegLogLevel(entry)));
+  }
+
+  function ffmpegLogLevel(entry) {
+    const level = String((entry && entry.level) || "info").toLowerCase();
+    return EVENT_LOG_LEVELS.includes(level) ? level : "info";
   }
 
   function renderLogEmpty(message) {
@@ -2074,16 +2095,30 @@
   }
 
   async function copyLogs() {
-    await copyLogEntries(state.ffmpegLogs, (entry) =>
+    await copyLogEntries(filteredFfmpegLogs(), (entry) =>
       [
         formatLogDateTime(entry.timestamp),
-        entry.level || "info",
+        ffmpegLogLevel(entry),
         entry.source || "",
         entry.message || ""
       ]
         .filter(Boolean)
         .join(" ")
     );
+  }
+
+  function handleFfmpegLevelFilterChange(event) {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    const level = event.target.dataset.ffmpegLevelFilter;
+    if (!EVENT_LOG_LEVELS.includes(level)) return;
+
+    if (event.target.checked) {
+      state.ffmpegLogLevels.add(level);
+    } else {
+      state.ffmpegLogLevels.delete(level);
+    }
+
+    renderFfmpegLogRows();
   }
 
   async function loadEvents() {
@@ -2745,6 +2780,9 @@
     els.refreshLogs.addEventListener("click", () => guarded(loadLogs));
     els.copyLogs.addEventListener("click", () => guarded(copyLogs));
     els.clearLogs.addEventListener("click", clearLogs);
+    els.ffmpegLevelFilters.forEach((input) => {
+      input.addEventListener("change", handleFfmpegLevelFilterChange);
+    });
     els.refreshEvents.addEventListener("click", () => guarded(loadEvents));
     els.copyEvents.addEventListener("click", () => guarded(copyEvents));
     els.clearEvents.addEventListener("click", clearEvents);

@@ -220,6 +220,25 @@ label {
   margin-top: 12px;
 }
 
+.core-details {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.core-details summary {
+  padding: 10px 12px;
+  color: var(--text);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.core-details .core-list {
+  margin: 0;
+  padding: 0 12px 12px;
+}
+
 .bar-row {
   display: grid;
   grid-template-columns: minmax(68px, 0.35fr) minmax(120px, 1fr) 68px;

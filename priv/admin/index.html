@@ -161,6 +161,12 @@
                 <div class="section-head">
                   <h3>FFmpeg logs</h3>
                   <div class="button-row">
+                    <div class="log-level-filters" id="ffmpeg-level-filters" aria-label="Фильтр уровней FFmpeg логов">
+                      <label class="inline-check"><input type="checkbox" data-ffmpeg-level-filter="debug" checked /> debug</label>
+                      <label class="inline-check"><input type="checkbox" data-ffmpeg-level-filter="info" checked /> info</label>
+                      <label class="inline-check"><input type="checkbox" data-ffmpeg-level-filter="warning" checked /> warning</label>
+                      <label class="inline-check"><input type="checkbox" data-ffmpeg-level-filter="error" checked /> error</label>
+                    </div>
                     <label class="inline-check"><input id="auto-refresh-logs" type="checkbox" checked /> Авто</label>
                     <button id="refresh-logs" type="button">Обновить</button>
                     <button id="copy-logs" type="button">Скопировать</button>
