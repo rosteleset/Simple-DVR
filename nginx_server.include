@@ -2,7 +2,7 @@ server {
 
     listen 8080 default_server;
     location /dvr/ {
-	    alias /var/dvr/;
+	    alias /var/dvr/segments/;
 
 	    types {
     		application/vnd.apple.mpegurl m3u8;
@@ -29,7 +29,7 @@ server {
     client_max_body_size 100M;
 
 	location /dvr/ {
-	    alias /var/dvr/;
+	    alias /var/dvr/segments/;
 
 	    types {
     		application/vnd.apple.mpegurl m3u8;

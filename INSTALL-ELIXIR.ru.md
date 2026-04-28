@@ -6,7 +6,7 @@ Simple DVR — Elixir-сервис, который использует:
 
 - `ffmpeg` как media engine
 - конфигурацию через `config.json`
-- файловую структуру DVR под `dvrRoot`
+- файловую структуру DVR под `dvrRoot/segments` и `dvrRoot/previews`
 - HTTP endpoint для live, archive, preview, export и status
 - возможность использовать `SRS` и `nginx`
 
@@ -77,7 +77,7 @@ http://127.0.0.1:3000/
 - перезапускает `ffmpeg` при падении
 - индексирует сегменты DVR
 - отдает live/archive API
-- генерирует preview-файлы
+- генерирует preview-файлы в отдельном дереве `dvrRoot/previews`
 - делает retention cleanup
 
 ## Совместимость API
@@ -140,7 +140,9 @@ Payload для создания или обновления потока исп�
 
 SimpleDVR также запускает runtime reconciler и health-check внутри ffmpeg runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если ffmpeg runner жив, но внутри него нет ffmpeg process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR. Если ffmpeg process жив, но архив stale и новые сегменты не появляются дольше `archiveStaleRestartAfterSeconds` (по умолчанию 120 секунд), reconciler перезапускает ffmpeg и пишет событие `archive_stale_restart`.
 
-Segment watcher подтверждает запуск только после проверки живого FileSystem backend. Если backend не смог смотреть каталог камеры, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива, а segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если `.m4s` появились без watcher event, индекс пересобирается с диска.
+SimpleDVR пишет HLS/fMP4 сегменты архива в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments`.
+
+SimpleDVR запускает один root segment watcher на `dvrRoot/segments`, а не отдельный watcher на каждую камеру. Watcher подтверждает запуск только после проверки живого FileSystem backend. Если backend не смог смотреть `dvrRoot/segments`, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива, а segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если `.m4s` появились без watcher event, индекс пересобирается с диска. Preview пишутся вне дерева сегментов, поэтому создание preview-файлов не меняет metadata watched hour-директорий.
 
 По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
 
@@ -311,7 +313,72 @@ WantedBy=multi-user.target
 - `/` проксируется на `127.0.0.1:3000`
 - proxy locations должны передавать `X-Forwarded-For` и `X-Real-IP`, чтобы local-only защита management API отличала внешних клиентов от прямых loopback-запросов
 
+При стандартном `dvrRoot=/var/dvr` nginx alias для `/dvr/` должен смотреть на `/var/dvr/segments/`, а не на `/var/dvr/`.
+
 То есть существующий `nginx_server.include` можно адаптировать минимально, просто поменяв upstream на Elixir-сервис.
+
+## Миграция DVR layout
+
+Версии до разделения storage layout писали всё в `/var/dvr/<camera>/...`: сегменты, init-файлы, `init_map.json` и preview MP4. Новая схема использует:
+
+- `/var/dvr/segments/<camera>/...` для HLS/fMP4 архива;
+- `/var/dvr/previews/<camera>/...` для `*_preview.mp4`;
+- публичные URL сегментов остаются `/dvr/<camera>/...`.
+
+Если обновить код и nginx alias без миграции, старый архив в `/var/dvr/<camera>/...` не будет найден. Миграцию нужно делать при остановленном SimpleDVR, чтобы ffmpeg не писал файлы в старое дерево во время переноса.
+
+Команды для стандартного `dvrRoot=/var/dvr`:
+
+```bash
+sudo systemctl stop simple-dvr
+
+sudo mkdir -p /var/dvr/segments /var/dvr/previews
+
+# Перенос старых top-level директорий камер в segments.
+sudo find /var/dvr -mindepth 1 -maxdepth 1 -type d \
+  ! -name segments ! -name previews -print0 |
+sudo xargs -0 -r -I{} mv "{}" /var/dvr/segments/
+
+# Перенос уже созданных preview-файлов из segments в previews с сохранением пути камеры/дня/часа.
+sudo find /var/dvr/segments -type f -name '*_preview.mp4' -print0 |
+sudo bash -c '
+while IFS= read -r -d "" path; do
+  rel="${path#/var/dvr/segments/}"
+  dest="/var/dvr/previews/$rel"
+  mkdir -p "$(dirname "$dest")"
+  mv "$path" "$dest"
+done
+'
+
+sudo chown -R www-data:www-data /var/dvr
+```
+
+После этого в nginx нужно заменить alias:
+
+```nginx
+location /dvr/ {
+    alias /var/dvr/segments/;
+}
+```
+
+И применить конфиг:
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+sudo systemctl start simple-dvr
+```
+
+Проверки после миграции:
+
+```bash
+find /var/dvr/segments -mindepth 1 -maxdepth 1 -type d | head
+find /var/dvr/previews -type f -name '*_preview.mp4' | head
+find /var/dvr/segments -type f -name '*_preview.mp4' | head
+systemctl status simple-dvr --no-pager
+```
+
+Последняя команда `find` по `segments` в идеале ничего не выводит: preview больше не должны лежать рядом с сегментами.
 
 ## Важное поведение конфига
 

@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Retention.Scheduler do
 
   use GenServer
 
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.EventLogStore
@@ -40,7 +41,8 @@ defmodule SimpleMediaServer.Retention.Scheduler do
           Store.get()
       end
 
-    Cleaner.cleanup(latest_config.dvr_root, latest_config.cameras)
+    Cleaner.cleanup(Config.segments_root(latest_config), latest_config.cameras)
+    Cleaner.cleanup_previews(Config.previews_root(latest_config), latest_config.cameras)
     schedule_tick(Store.get().cleanup_interval_minutes)
     {:noreply, state}
   end

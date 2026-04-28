@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Retention.Cleaner do
   alias SimpleMediaServer.EventLogStore
 
   @day_ms 24 * 60 * 60 * 1_000
+  @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.mp4$/
 
   def cleanup(dvr_root, cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -15,6 +16,19 @@ defmodule SimpleMediaServer.Retention.Cleaner do
   def cleanup(dvr_root, cameras, now_ms) when is_integer(now_ms) do
     Enum.each(cameras, fn
       %Camera{} = camera -> cleanup_camera(dvr_root, camera, now_ms)
+      _other -> :ok
+    end)
+
+    :ok
+  end
+
+  def cleanup_previews(previews_root, cameras) do
+    cleanup_previews(previews_root, cameras, System.system_time(:millisecond))
+  end
+
+  def cleanup_previews(previews_root, cameras, now_ms) when is_integer(now_ms) do
+    Enum.each(cameras, fn
+      %Camera{} = camera -> cleanup_preview_camera(previews_root, camera, now_ms)
       _other -> :ok
     end)
 
@@ -58,6 +72,44 @@ defmodule SimpleMediaServer.Retention.Cleaner do
       )
 
       SegmentIndex.archive_changed(camera_name, :retention_deleted)
+    end
+  end
+
+  defp cleanup_preview_camera(_previews_root, %Camera{retention_days: retention_days}, _now_ms)
+       when not is_number(retention_days) or retention_days < 0 do
+    :ok
+  end
+
+  defp cleanup_preview_camera(
+         previews_root,
+         %Camera{name: camera_name, retention_days: retention_days},
+         now_ms
+       ) do
+    base_dir = Path.join(previews_root, camera_name)
+    retention_ms = trunc(retention_days * @day_ms)
+
+    deleted? =
+      if File.dir?(base_dir) do
+        base_dir
+        |> safe_ls()
+        |> Enum.reduce(false, fn day_name, deleted? ->
+          cleanup_preview_day(base_dir, day_name, retention_ms, now_ms) or deleted?
+        end)
+      else
+        false
+      end
+
+    if deleted? do
+      EventLogStore.append(
+        :info,
+        "Retention cleanup deleted expired preview data: #{camera_name}",
+        %{
+          source: "retention",
+          event: "retention_previews_deleted",
+          camera: camera_name,
+          retentionDays: retention_days
+        }
+      )
     end
   end
 
@@ -131,6 +183,77 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     end
   end
 
+  defp cleanup_preview_day(base_dir, day_name, retention_ms, now_ms) do
+    day_path = Path.join(base_dir, day_name)
+
+    if File.dir?(day_path) and String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
+      case day_end_ms(day_name) do
+        {:ok, day_end_ms} when now_ms - day_end_ms > retention_ms ->
+          rm_rf_deleted?(day_path)
+
+        {:ok, _day_end_ms} ->
+          deleted? =
+            day_path
+            |> safe_ls()
+            |> Enum.reduce(false, fn hour_name, deleted? ->
+              cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms) or
+                deleted?
+            end)
+
+          remove_empty_dir(day_path)
+          deleted?
+
+        {:error, _reason} ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms) do
+    hour_path = Path.join(day_path, hour_name)
+
+    if File.dir?(hour_path) and String.match?(hour_name, ~r/^\d{2}$/) do
+      case hour_end_ms(day_name, hour_name) do
+        {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
+          rm_rf_deleted?(hour_path)
+
+        {:ok, _hour_end_ms} ->
+          deleted? =
+            hour_path
+            |> safe_ls()
+            |> Enum.reduce(false, fn file_name, deleted? ->
+              cleanup_preview_file(hour_path, file_name, retention_ms, now_ms) or deleted?
+            end)
+
+          remove_empty_dir(hour_path)
+          deleted?
+
+        {:error, _reason} ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp cleanup_preview_file(hour_path, file_name, retention_ms, now_ms) do
+    preview_path = Path.join(hour_path, file_name)
+
+    if File.regular?(preview_path) do
+      case preview_unix(file_name) do
+        {:ok, preview_unix} when now_ms - preview_unix * 1_000 > retention_ms ->
+          File.rm(preview_path) == :ok
+
+        _other ->
+          false
+      end
+    else
+      false
+    end
+  end
+
   defp rm_rf_deleted?(path) do
     case File.rm_rf(path) do
       {:ok, [_deleted | _rest]} -> true
@@ -162,6 +285,23 @@ defmodule SimpleMediaServer.Retention.Cleaner do
       {:ok, unix * 1_000 + 999}
     else
       _other -> {:error, :bad_hour}
+    end
+  end
+
+  defp preview_unix(file_name) do
+    with [date, hm] <- Regex.run(@preview_file_regex, file_name, capture: :all_but_first),
+         <<year::binary-size(4), month::binary-size(2), day::binary-size(2)>> <- date,
+         <<hour::binary-size(2), minute::binary-size(2)>> <- hm,
+         {year, ""} <- Integer.parse(year),
+         {month, ""} <- Integer.parse(month),
+         {day, ""} <- Integer.parse(day),
+         {hour, ""} <- Integer.parse(hour),
+         {minute, ""} <- Integer.parse(minute),
+         {:ok, naive} <- NaiveDateTime.new(year, month, day, hour, minute, 0),
+         {:ok, unix} <- Timestamps.local_naive_to_unix(naive) do
+      {:ok, unix}
+    else
+      _other -> {:error, :bad_preview}
     end
   end
 

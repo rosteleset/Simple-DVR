@@ -40,8 +40,8 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsTest do
              "-strftime_mkdir",
              "1",
              "-hls_segment_filename",
-             "/var/dvr/cam1/%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s",
-             "/var/dvr/cam1/index.m3u8"
+             "/var/dvr/segments/cam1/%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s",
+             "/var/dvr/segments/cam1/index.m3u8"
            ]
   end
 end

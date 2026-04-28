@@ -15,7 +15,7 @@ Result: one camera source, HLS archive in `Simple-DVR`, live WebRTC via `SRS`.
 ```text
 Camera source
    -> Simple-DVR (ffmpeg)
-      -> HLS archive (/var/dvr/<camera>/...)
+      -> HLS archive (/var/dvr/segments/<camera>/...)
       -> RTMP publish -> SRS (rtmp://127.0.0.1/live/<camera>)
 SRS
    -> WebRTC WHEP play (rtc/v1/whep)
@@ -259,7 +259,7 @@ server {
     listen 5080 default_server;
 
     location /dvr/ {
-        alias /var/dvr/;
+        alias /var/dvr/segments/;
         types {
             application/vnd.apple.mpegurl m3u8;
             video/mp4 mp4 m4s;
@@ -287,7 +287,7 @@ server {
     client_max_body_size 100M;
 
     location /dvr/ {
-        alias /var/dvr/;
+        alias /var/dvr/segments/;
         types {
             application/vnd.apple.mpegurl m3u8;
             video/mp4 mp4 m4s;

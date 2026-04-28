@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.RuntimeState
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
@@ -149,9 +150,10 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
       ffmpeg ->
         start_unix = System.system_time(:second)
+        segments_root = Config.segments_root(config)
 
         with {:ok, %{init_filename: init_filename}} <-
-               InitMap.start_epoch(config.dvr_root, state.camera.name, start_unix),
+               InitMap.start_epoch(segments_root, state.camera.name, start_unix),
              {:ok, args} <- FFmpegArgs.build(config, state.camera, init_filename) do
           Logger.info("Starting ffmpeg for #{state.camera.name}")
           Logger.info("Args: #{Enum.join(args, " ")}")

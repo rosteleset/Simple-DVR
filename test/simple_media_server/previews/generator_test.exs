@@ -13,9 +13,9 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
     args =
       Generator.preview_ffmpeg_args(
         0.2,
-        "/var/dvr/cam2/init.mp4",
-        "/var/dvr/cam2/2026-04-20/18/20260420_1831.m4s",
-        "/var/dvr/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+        "/var/dvr/segments/cam2/init.mp4",
+        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
+        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
       )
 
     assert args == [
@@ -25,7 +25,7 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
              "-loglevel",
              "error",
              "-i",
-             "concat:/var/dvr/cam2/init.mp4|/var/dvr/cam2/2026-04-20/18/20260420_1831.m4s",
+             "concat:/var/dvr/segments/cam2/init.mp4|/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
              "-an",
              "-t",
              "0.2",
@@ -43,7 +43,7 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
              "avc1",
              "-movflags",
              "+faststart",
-             "/var/dvr/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
            ]
   end
 end

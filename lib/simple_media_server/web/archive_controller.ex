@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   import Plug.Conn
 
   alias SimpleMediaServer.Archive.Export
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.PlaylistBuilder
   alias SimpleMediaServer.DVR.SegmentIndex
@@ -85,7 +86,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
 
   defp send_playlist(conn, config, camera_name, start_unix, end_unix) do
     selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
-    init_resolver = InitMap.resolver(config.dvr_root, camera_name)
+    init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
 
     playlist_entries =
       Enum.map(selected_entries, fn %{relative: relative, unix: unix} = entry ->

@@ -6,7 +6,7 @@ Simple DVR is an Elixir service that keeps:
 
 - `ffmpeg` as the media engine
 - `config.json` based configuration
-- the DVR file layout under `dvrRoot`
+- the DVR file layout under `dvrRoot/segments` and `dvrRoot/previews`
 - HTTP endpoints for live, archive, preview, export, and status
 - optional `SRS` and `nginx` integration
 
@@ -126,7 +126,9 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 SimpleDVR also runs a runtime reconciler and an ffmpeg runner health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If an ffmpeg runner is alive but has no ffmpeg process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the ffmpeg process is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (120 seconds by default), the reconciler restarts ffmpeg and writes an `archive_stale_restart` event.
 
-SimpleDVR runs one root segment watcher for `dvrRoot` instead of one watcher per camera. The watcher reports `started` only after its FileSystem backend is confirmed alive, then routes `.m4s` events to the matching camera index by archive path. If the backend cannot watch `dvrRoot`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan, and the segment index checks current/previous hour-dir metadata every 10 seconds; if `.m4s` files appear without a watcher event, the index is rebuilt from disk.
+SimpleDVR writes HLS/fMP4 archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
+
+SimpleDVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. The watcher reports `started` only after its FileSystem backend is confirmed alive, then routes `.m4s` events to the matching camera index by archive path. If the backend cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan, and the segment index checks current/previous hour-dir metadata every 10 seconds; if `.m4s` files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
 
 By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` through nginx unless remote management is intentionally enabled.
 
@@ -294,6 +296,71 @@ You can keep the current deployment shape:
 - nginx serves `/dvr/` from disk
 - nginx proxies `/` to `127.0.0.1:3000`
 - proxy locations should pass `X-Forwarded-For` and `X-Real-IP` so local-only management protection can distinguish external clients from direct loopback requests
+
+With the default `dvrRoot=/var/dvr`, the `/dvr/` alias should point at `/var/dvr/segments/`, not at `/var/dvr/`.
+
+## DVR Layout Migration
+
+Versions before the split storage layout wrote everything under `/var/dvr/<camera>/...`: segments, init files, `init_map.json`, and preview MP4 files. The new layout uses:
+
+- `/var/dvr/segments/<camera>/...` for the HLS/fMP4 archive;
+- `/var/dvr/previews/<camera>/...` for `*_preview.mp4`;
+- public segment URLs remain `/dvr/<camera>/...`.
+
+If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while SimpleDVR is stopped so ffmpeg cannot write into the old tree during the move.
+
+Commands for the default `dvrRoot=/var/dvr`:
+
+```bash
+sudo systemctl stop simple-dvr
+
+sudo mkdir -p /var/dvr/segments /var/dvr/previews
+
+# Move old top-level camera directories into segments.
+sudo find /var/dvr -mindepth 1 -maxdepth 1 -type d \
+  ! -name segments ! -name previews -print0 |
+sudo xargs -0 -r -I{} mv "{}" /var/dvr/segments/
+
+# Move already generated preview files out of segments while preserving camera/day/hour path.
+sudo find /var/dvr/segments -type f -name '*_preview.mp4' -print0 |
+sudo bash -c '
+while IFS= read -r -d "" path; do
+  rel="${path#/var/dvr/segments/}"
+  dest="/var/dvr/previews/$rel"
+  mkdir -p "$(dirname "$dest")"
+  mv "$path" "$dest"
+done
+'
+
+sudo chown -R www-data:www-data /var/dvr
+```
+
+Then update the nginx alias:
+
+```nginx
+location /dvr/ {
+    alias /var/dvr/segments/;
+}
+```
+
+Apply the config and restart SimpleDVR:
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+sudo systemctl start simple-dvr
+```
+
+Post-migration checks:
+
+```bash
+find /var/dvr/segments -mindepth 1 -maxdepth 1 -type d | head
+find /var/dvr/previews -type f -name '*_preview.mp4' | head
+find /var/dvr/segments -type f -name '*_preview.mp4' | head
+systemctl status simple-dvr --no-pager
+```
+
+The final `find` in `segments` should normally print nothing: preview files should no longer live next to segment files.
 
 ## Config behavior
 

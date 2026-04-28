@@ -15,10 +15,10 @@
 - Запускает и супервизит по одному `ffmpeg` процессу на каждую enabled-камеру из `config.json`.
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
-- Сохраняет сегменты в `/var/dvr/<camera>/YYYY-MM-DD/HH/*.m4s`.
+- Сохраняет сегменты в `/var/dvr/segments/<camera>/YYYY-MM-DD/HH/*.m4s`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
-- Генерирует минутные preview-ролики.
+- Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
 - Выполняет retention cleanup внутри Elixir supervision tree.
 
 ## Быстрый старт
@@ -87,7 +87,7 @@ mix run --no-halt
 
 Ключевые параметры:
 
-- `dvrRoot`: корневая директория хранения DVR (по умолчанию `/var/dvr`)
+- `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `cleanupIntervalMinutes`: интервал запуска очистки

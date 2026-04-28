@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   require Logger
 
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.EventLogStore
@@ -39,7 +40,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     Process.flag(:trap_exit, true)
 
     config = Store.get()
-    dvr_root = Path.expand(config.dvr_root)
+    dvr_root = Path.expand(Config.segments_root(config))
 
     state = %{
       dvr_root: dvr_root,

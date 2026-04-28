@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
   @hour_dir_regex ~r/^\d{2}$/
 
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.RangeBuilder
@@ -70,14 +71,15 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @impl true
   def init(%Camera{} = camera) do
     config = Store.get()
-    camera_path = Path.join(config.dvr_root, camera.name)
+    segments_root = Config.segments_root(config)
+    camera_path = Path.join(segments_root, camera.name)
     event_driven = SimpleMediaServer.segment_index_event_driven?()
 
     state =
       %{
         camera: camera,
         camera_path: camera_path,
-        dvr_root: config.dvr_root,
+        dvr_root: segments_root,
         segment_duration: config.segment_duration,
         refresh_interval_ms: SimpleMediaServer.segment_index_refresh_ms(),
         full_refresh_interval_ms: SimpleMediaServer.segment_index_full_refresh_ms(),

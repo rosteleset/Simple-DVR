@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.Web.Router do
 
   import Plug.Conn
 
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
   alias SimpleMediaServer.Web.ConfigController
@@ -128,7 +129,7 @@ defmodule SimpleMediaServer.Web.Router do
   end
 
   get "/dvr/*path_parts" do
-    dvr_root = SimpleMediaServer.Config.Store.get().dvr_root
+    dvr_root = SimpleMediaServer.Config.Store.get() |> Config.segments_root()
     requested = Path.join(path_parts)
     full_path = Path.expand(Path.join(dvr_root, requested))
     expanded_root = Path.expand(dvr_root)

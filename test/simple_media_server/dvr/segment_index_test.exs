@@ -33,7 +33,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 50)
     Application.put_env(:simple_media_server, :segment_index_snapshot_flush_segments, 1)
 
-    dvr_root =
+    root =
       Path.join(System.tmp_dir!(), "sms_segment_index_#{System.unique_integer([:positive])}")
 
     camera_name = "cam#{System.unique_integer([:positive])}"
@@ -45,12 +45,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     }
 
     config = %Config{
-      dvr_root: dvr_root,
+      dvr_root: root,
       segment_duration: 4,
       live_window: 6,
       cleanup_interval_minutes: 5,
       cameras: [camera]
     }
+
+    dvr_root = Config.segments_root(config)
 
     :sys.replace_state(Store, fn _old_state -> config end)
 
@@ -61,7 +63,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_reconcile_pause_ms, reconcile_pause_ms)
       restore_app_env(:segment_index_reconcile_check_ms, reconcile_check_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
-      File.rm_rf!(dvr_root)
+      File.rm_rf!(root)
     end)
 
     {:ok, dvr_root: dvr_root, camera: camera}

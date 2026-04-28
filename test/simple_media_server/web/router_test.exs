@@ -27,16 +27,19 @@ defmodule SimpleMediaServer.Web.RouterTest do
     :sys.replace_state(Store, fn _old_state -> config end)
     HLSSessionStore.clear()
 
-    segment_dir = Path.join([dvr_root, camera.name, "2024-02-28", "10"])
+    segments_root = Config.segments_root(config)
+    previews_root = Config.previews_root(config)
+
+    segment_dir = Path.join([segments_root, camera.name, "2024-02-28", "10"])
     File.mkdir_p!(segment_dir)
-    File.write!(Path.join([dvr_root, camera.name, "init.mp4"]), "init")
+    File.write!(Path.join([segments_root, camera.name, "init.mp4"]), "init")
     File.write!(Path.join(segment_dir, "20240228_100000.m4s"), "segment-a")
     File.write!(Path.join(segment_dir, "20240228_100004.m4s"), "segment-b")
 
     {:ok, preview_parts} = Timestamps.preview_local_from_utc_parts(2024, 2, 28, 10, 0, 0)
 
     preview_dir =
-      Path.join([dvr_root, camera.name, preview_parts.day_dir, preview_parts.hour_dir])
+      Path.join([previews_root, camera.name, preview_parts.day_dir, preview_parts.hour_dir])
 
     File.mkdir_p!(preview_dir)
     File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4"), "preview")
@@ -50,7 +53,11 @@ defmodule SimpleMediaServer.Web.RouterTest do
       File.rm_rf!(dvr_root)
     end)
 
-    {:ok, camera_name: camera.name, dvr_root: dvr_root}
+    {:ok,
+     camera_name: camera.name,
+     dvr_root: dvr_root,
+     segments_root: segments_root,
+     previews_root: previews_root}
   end
 
   test "serves live playlist", %{camera_name: camera_name} do
@@ -130,14 +137,14 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
   test "serves live playlist with init map discontinuity", %{
     camera_name: camera_name,
-    dvr_root: dvr_root
+    segments_root: segments_root
   } do
-    File.write!(Path.join([dvr_root, camera_name, "init-legacy.mp4"]), "legacy-init")
+    File.write!(Path.join([segments_root, camera_name, "init-legacy.mp4"]), "legacy-init")
 
     {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
 
     File.write!(
-      Path.join([dvr_root, camera_name, "init_map.json"]),
+      Path.join([segments_root, camera_name, "init_map.json"]),
       Jason.encode!([
         %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
       ])
@@ -181,8 +188,9 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert get_resp_header(conn, "accept-ranges") == ["bytes"]
   end
 
-  test "serves latest preview alias", %{camera_name: camera_name, dvr_root: dvr_root} do
-    latest_preview_dir = Path.join([dvr_root, camera_name, "2024-02-28", "10"])
+  test "serves latest preview alias", %{camera_name: camera_name, previews_root: previews_root} do
+    latest_preview_dir = Path.join([previews_root, camera_name, "2024-02-28", "10"])
+    File.mkdir_p!(latest_preview_dir)
     File.write!(Path.join(latest_preview_dir, "20240228_1000_preview.mp4"), "preview")
 
     conn = conn(:get, "/#{camera_name}/preview.mp4") |> Router.call([])
@@ -193,14 +201,14 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
   test "serves archive playlist with init map discontinuity", %{
     camera_name: camera_name,
-    dvr_root: dvr_root
+    segments_root: segments_root
   } do
-    File.write!(Path.join([dvr_root, camera_name, "init-legacy.mp4"]), "legacy-init")
+    File.write!(Path.join([segments_root, camera_name, "init-legacy.mp4"]), "legacy-init")
 
     {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
 
     File.write!(
-      Path.join([dvr_root, camera_name, "init_map.json"]),
+      Path.join([segments_root, camera_name, "init_map.json"]),
       Jason.encode!([
         %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
       ])
@@ -239,10 +247,10 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
   test "serves immutable cache headers for immutable dvr assets", %{
     camera_name: camera_name,
-    dvr_root: dvr_root
+    segments_root: segments_root
   } do
     versioned_init = "init-1709114400.mp4"
-    File.write!(Path.join([dvr_root, camera_name, versioned_init]), "init")
+    File.write!(Path.join([segments_root, camera_name, versioned_init]), "init")
 
     segment_conn =
       conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")

@@ -50,4 +50,24 @@ defmodule SimpleMediaServer.Config do
   def camera_names(%__MODULE__{cameras: cameras}) do
     Enum.map(cameras, & &1.name)
   end
+
+  def segments_root(%__MODULE__{dvr_root: dvr_root}), do: segments_root(dvr_root)
+
+  def segments_root(dvr_root) when is_binary(dvr_root) do
+    Path.join(dvr_root, "segments")
+  end
+
+  def previews_root(%__MODULE__{dvr_root: dvr_root}), do: previews_root(dvr_root)
+
+  def previews_root(dvr_root) when is_binary(dvr_root) do
+    Path.join(dvr_root, "previews")
+  end
+
+  def segment_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
+    Path.join(segments_root(config), camera_name)
+  end
+
+  def preview_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
+    Path.join(previews_root(config), camera_name)
+  end
 end

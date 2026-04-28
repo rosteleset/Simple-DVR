@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Camera.Manager do
 
   alias SimpleMediaServer.Camera.FFmpegRunner
   alias SimpleMediaServer.Camera.RuntimeState
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
@@ -177,8 +178,10 @@ defmodule SimpleMediaServer.Camera.Manager do
   end
 
   defp ensure_camera_dir(camera_name) do
-    Store.get().dvr_root
-    |> Path.join(camera_name)
-    |> File.mkdir_p()
+    config = Store.get()
+
+    with :ok <- File.mkdir_p(Config.segment_camera_path(config, camera_name)) do
+      File.mkdir_p(Config.preview_camera_path(config, camera_name))
+    end
   end
 end

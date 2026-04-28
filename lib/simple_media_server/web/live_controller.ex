@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Web.LiveController do
 
   import Plug.Conn
 
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.PlaylistBuilder
   alias SimpleMediaServer.DVR.SegmentIndex
@@ -29,7 +30,7 @@ defmodule SimpleMediaServer.Web.LiveController do
 
   defp send_playlist(conn, config, camera_name) do
     live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
-    init_resolver = InitMap.resolver(config.dvr_root, camera_name)
+    init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
 
     playlist_entries =

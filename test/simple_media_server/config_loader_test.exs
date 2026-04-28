@@ -1,6 +1,7 @@
 defmodule SimpleMediaServer.Config.LoaderTest do
   use ExUnit.Case, async: true
 
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Loader
 
   test "loads source and legacy rtsp fields" do
@@ -53,6 +54,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
 
     assert {:ok, config} = Loader.load(path)
     assert config.dvr_root == "/var/custom"
+    assert Config.segments_root(config) == "/var/custom/segments"
+    assert Config.previews_root(config) == "/var/custom/previews"
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.archive_stale_restart_enabled == false

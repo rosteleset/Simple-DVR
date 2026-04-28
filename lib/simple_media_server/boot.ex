@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Boot do
   require Logger
 
   alias SimpleMediaServer.Camera.Manager
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.EventLogStore
 
@@ -24,9 +25,12 @@ defmodule SimpleMediaServer.Boot do
     config = Store.get()
 
     :ok = File.mkdir_p(config.dvr_root)
+    :ok = File.mkdir_p(Config.segments_root(config))
+    :ok = File.mkdir_p(Config.previews_root(config))
 
     Enum.each(config.cameras, fn camera ->
-      :ok = File.mkdir_p(Path.join(config.dvr_root, camera.name))
+      :ok = File.mkdir_p(Config.segment_camera_path(config, camera.name))
+      :ok = File.mkdir_p(Config.preview_camera_path(config, camera.name))
       :ok = Manager.ensure_started(camera)
     end)
 

@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
 
   import Plug.Conn
 
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.DVR.Timestamps
@@ -21,7 +22,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
          {minute, ""} <- Integer.parse(minute),
          {:ok, preview_parts} <-
            Timestamps.preview_local_from_utc_parts(year, month, day, hour, minute, second) do
-      case resolve_preview_path(config.dvr_root, camera_name, preview_parts) do
+      case resolve_preview_path(Config.previews_root(config), camera_name, preview_parts) do
         {:ok, preview_path} ->
           serve_preview(conn, preview_path)
 
@@ -38,7 +39,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
   def latest(conn, camera_name) do
     Profiling.span("web.preview_controller.latest", %{camera: camera_name}, fn ->
       with {:ok, config, _camera} <- fetch_camera_config(camera_name),
-           {:ok, preview_path} <- latest_preview_path(config.dvr_root, camera_name) do
+           {:ok, preview_path} <- latest_preview_path(Config.previews_root(config), camera_name) do
         serve_preview(conn, preview_path)
       else
         :error -> send_resp(conn, 404, "Camera not found")

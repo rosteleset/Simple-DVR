@@ -15,10 +15,10 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Starts and supervises one `ffmpeg` process per enabled camera from `config.json`.
 - Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
 - Provides a built-in web panel for stream administration and archive monitoring.
-- Stores segments in `/var/dvr/<camera>/YYYY-MM-DD/HH/*.m4s`.
+- Stores segments in `/var/dvr/segments/<camera>/YYYY-MM-DD/HH/*.m4s`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
-- Generates minute preview clips.
+- Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
 - Runs retention cleanup inside the Elixir supervision tree.
 
 ## Quick Start
@@ -87,7 +87,7 @@ See [config.example.json](./config.example.json).
 
 Key parameters:
 
-- `dvrRoot`: DVR storage root directory (defaults to `/var/dvr`)
+- `dvrRoot`: base DVR storage directory (defaults to `/var/dvr`); segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `cleanupIntervalMinutes`: cleanup interval
