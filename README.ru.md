@@ -62,8 +62,8 @@ mix run --no-halt
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` прямой доступ к DVR-файлам
-- `GET /admin` встроенная панель администрирования и мониторинга
-- `GET /dashboard` встроенный dashboard состояния сервера
+- `GET /admin` встроенная панель администрирования, мониторинга и dashboard состояния сервера
+- `GET /dashboard` совместимый redirect на `/admin#dashboard`
 - `GET /api/system/status`
 - `GET /api/config`
 - `GET /api/sessions`
@@ -158,6 +158,7 @@ mirrored-сегменты также удаляются сразу после с
 - показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо`
 - показывать клиентские сессии во вкладке `Клиенты`: SRS playback clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR; собственные RTMP publisher-сессии Simple-DVR скрываются и считаются отдельно
+- показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
 - воспроизводить live WebRTC через SRS/nginx WHEP endpoint; если имя stream в SRS отличается от имени камеры, панель использует `srsStreamName`
@@ -165,11 +166,11 @@ mirrored-сегменты также удаляются сразу после с
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования
 
-Отдельная страница `/dashboard` показывает состояние сервера из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков. Она использует тот же сохранённый/query management token, что и `/admin`, но не показывает видимую форму ввода токена.
+Старый URL `/dashboard` для совместимости перенаправляет на `/admin#dashboard`.
 
-Статические страницы `/admin` и `/dashboard` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+Статическую страницу `/admin` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
-Обе панели могут подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
+Панель может подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
 
 Если панель открыта через Elixir-порт `3000`, WebRTC недоступен на том же origin, потому что WHEP отдаёт nginx/SRS endpoint. Укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
 

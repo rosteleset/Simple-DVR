@@ -6,9 +6,6 @@
   };
 
   const els = {
-    tokenForm: document.getElementById("token-form"),
-    tokenInput: document.getElementById("token-input"),
-    clearToken: document.getElementById("clear-token"),
     connectionStatus: document.getElementById("connection-status"),
     updatedAt: document.getElementById("updated-at"),
     refreshInterval: document.getElementById("refresh-interval"),
@@ -22,6 +19,11 @@
     processTable: document.getElementById("process-table"),
     networkTable: document.getElementById("network-table"),
     diskList: document.getElementById("disk-list"),
+    beamSummary: document.getElementById("beam-summary"),
+    beamTopMemory: document.getElementById("beam-top-memory"),
+    beamStateSizes: document.getElementById("beam-state-sizes"),
+    beamInitialCalls: document.getElementById("beam-initial-calls"),
+    beamModuleCounts: document.getElementById("beam-module-counts"),
     toast: document.getElementById("toast")
   };
 
@@ -89,6 +91,7 @@
     renderProcesses(snapshot.processes, snapshot.cpu, previous);
     renderNetwork(snapshot.network, snapshot, previous);
     renderDisks(snapshot.disks || []);
+    renderBeam(snapshot);
   }
 
   function renderHost(host) {
@@ -374,6 +377,92 @@
     }
   }
 
+  function renderBeam(snapshot) {
+    const memory = snapshot.memory || {};
+    const erlangMemory = memory.erlangMemory || {};
+    const beam = (snapshot.processes && snapshot.processes.beam) || {};
+    const beamSummary = beam.summary || {};
+
+    renderMetricGrid(els.beamSummary, [
+      { label: "BEAM total", value: formatBytes(erlangMemory.total || memory.beamTotalBytes), detail: "runtime memory" },
+      { label: "Process heaps", value: formatBytes(erlangMemory.processes || memory.beamProcessBytes), detail: "Erlang processes" },
+      { label: "Binary", value: formatBytes(erlangMemory.binary), detail: "binary heap" },
+      { label: "ETS", value: formatBytes(erlangMemory.ets), detail: "tables" },
+      { label: "BEAM processes", value: beamSummary.total || 0, detail: "count" },
+      { label: "Queues", value: beamSummary.totalMessageQueueLen || 0, detail: "messages" }
+    ]);
+
+    renderBeamTable(els.beamTopMemory, beam.topMemory || [], [
+      ["PID", (row) => row.pid],
+      ["Name", (row) => row.registeredName || ""],
+      ["Memory", (row) => formatBytes(row.memoryBytes)],
+      ["Queue", (row) => row.messageQueueLen],
+      ["Initial call", (row) => row.initialCall],
+      ["Current", (row) => row.currentFunction]
+    ]);
+
+    renderBeamTable(els.beamStateSizes, beam.topStateSize || [], [
+      ["PID", (row) => row.pid],
+      ["Name", (row) => row.registeredName || ""],
+      ["State", (row) => formatBytes(row.stateBytes)],
+      ["Proc mem", (row) => formatBytes(row.processMemoryBytes)],
+      ["Type", (row) => row.stateType],
+      ["Initial call", (row) => row.initialCall]
+    ]);
+
+    renderBeamTable(els.beamInitialCalls, beam.byInitialCall || [], [
+      ["Initial call", (row) => row.initialCall],
+      ["Count", (row) => row.count],
+      ["Memory", (row) => formatBytes(row.memoryBytes)],
+      ["Queue", (row) => row.messageQueueLen]
+    ]);
+
+    renderBeamTable(els.beamModuleCounts, beam.countsByModule || [], [
+      ["Module", (row) => row.module],
+      ["Count", (row) => row.count],
+      ["Memory", (row) => formatBytes(row.memoryBytes)]
+    ]);
+  }
+
+  function renderBeamTable(container, rows, columns) {
+    if (!container) return;
+    container.innerHTML = "";
+    if (!Array.isArray(rows) || rows.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "Нет данных";
+      container.appendChild(empty);
+      return;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.className = "table-shell";
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const [label] of columns) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      for (const [, value] of columns) {
+        const text = value(row);
+        appendCell(tr, text == null || text === "" ? "-" : String(text));
+      }
+      tbody.appendChild(tr);
+    }
+
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+  }
+
   function renderMetricGrid(container, items) {
     container.innerHTML = "";
     for (const item of items) {
@@ -532,32 +621,33 @@
 
   function restartTimer() {
     window.clearInterval(state.timer);
-    state.timer = window.setInterval(() => guarded(loadStatus), state.refreshMs);
+    state.timer = window.setInterval(() => {
+      if (dashboardVisible()) guarded(loadStatus);
+    }, state.refreshMs);
+  }
+
+  function dashboardVisible() {
+    if (document.hidden) return false;
+    const page = document.getElementById("page-dashboard");
+    if (!page) return true;
+    return page.classList.contains("is-active") || window.location.hash === "#dashboard";
   }
 
   function wireEvents() {
     applyQueryToken();
-    if (els.tokenForm && els.tokenInput && els.clearToken) {
-      els.tokenInput.value = token();
-      els.tokenForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
-        await guarded(loadStatus);
-      });
-      els.clearToken.addEventListener("click", async () => {
-        sessionStorage.removeItem("simple-dvr-token");
-        els.tokenInput.value = "";
-        await guarded(loadStatus);
-      });
-    }
     els.refreshNow.addEventListener("click", () => guarded(loadStatus));
     els.refreshInterval.addEventListener("change", () => {
       state.refreshMs = Number(els.refreshInterval.value) || 2000;
       restartTimer();
     });
+    const dashboardNav = document.querySelector('[data-page="dashboard"]');
+    if (dashboardNav) dashboardNav.addEventListener("click", () => guarded(loadStatus));
+    document.addEventListener("visibilitychange", () => {
+      if (dashboardVisible()) guarded(loadStatus);
+    });
   }
 
   wireEvents();
-  guarded(loadStatus);
+  if (dashboardVisible()) guarded(loadStatus);
   restartTimer();
 })();

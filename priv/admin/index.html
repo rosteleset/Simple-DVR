@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Simple DVR Admin</title>
+    <link rel="stylesheet" href="/dashboard/styles.css" />
     <link rel="stylesheet" href="/admin/styles.css" />
   </head>
   <body>
@@ -14,10 +15,9 @@
       </div>
       <nav class="topnav" aria-label="Разделы админки">
         <button class="topnav-item is-active" type="button" data-page="main">Main</button>
-        <a class="topnav-item" href="/dashboard">Dashboard</a>
+        <button class="topnav-item" type="button" data-page="dashboard">Dashboard</button>
         <button class="topnav-item" type="button" data-page="logs">Logs</button>
         <button class="topnav-item" type="button" data-page="clients">Clients</button>
-        <button class="topnav-item" type="button" data-page="system">System</button>
         <button class="topnav-item" type="button" data-page="settings">Settings</button>
       </nav>
     </header>
@@ -279,6 +279,155 @@
         </div>
       </section>
 
+      <section class="top-page" id="page-dashboard">
+        <div class="dashboard">
+          <section class="status-strip">
+            <div>
+              <span class="eyebrow">Статус</span>
+              <strong id="connection-status">загрузка</strong>
+            </div>
+            <div>
+              <span class="eyebrow">Обновлено</span>
+              <strong id="updated-at">-</strong>
+            </div>
+            <div class="refresh-controls">
+              <label for="refresh-interval">Интервал</label>
+              <select id="refresh-interval">
+                <option value="1000">1 сек</option>
+                <option value="2000" selected>2 сек</option>
+                <option value="5000">5 сек</option>
+                <option value="10000">10 сек</option>
+              </select>
+              <button id="refresh-now" type="button">Обновить</button>
+            </div>
+          </section>
+
+          <div class="dashboard-row">
+            <section class="section">
+              <div class="section-head">
+                <h2>Сервер</h2>
+              </div>
+              <div class="metric-grid" id="host-summary"></div>
+              <details class="hardware-details">
+                <summary>Конфигурация сервера</summary>
+                <div class="hardware-info" id="hardware-info"></div>
+              </details>
+            </section>
+
+            <section class="section">
+              <div class="section-head">
+                <h2>CPU</h2>
+              </div>
+              <div class="metric-grid" id="cpu-overview"></div>
+              <details class="core-details">
+                <summary>Детальная статистика по ядрам</summary>
+                <div class="core-list" id="cpu-cores"></div>
+              </details>
+            </section>
+          </div>
+
+          <div class="dashboard-row">
+            <section class="section">
+              <div class="section-head">
+                <h2>Память</h2>
+              </div>
+              <div class="metric-grid" id="memory-overview"></div>
+            </section>
+
+            <section class="section">
+              <div class="section-head">
+                <h2>Процессы</h2>
+              </div>
+              <div class="metric-grid" id="process-summary"></div>
+              <details class="process-details">
+                <summary>Детальная статистика по процессам</summary>
+                <div class="table-shell">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>PID</th>
+                        <th>Процесс</th>
+                        <th>Состояние</th>
+                        <th>CPU</th>
+                        <th>RSS</th>
+                        <th>Threads</th>
+                      </tr>
+                    </thead>
+                    <tbody id="process-table"></tbody>
+                  </table>
+                </div>
+              </details>
+            </section>
+          </div>
+
+          <section class="section split">
+            <div>
+              <div class="section-head">
+                <h2>Сеть</h2>
+              </div>
+              <div class="table-shell">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Интерфейс</th>
+                      <th>RX</th>
+                      <th>TX</th>
+                      <th>Ошибки</th>
+                    </tr>
+                  </thead>
+                  <tbody id="network-table"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <div class="section-head">
+                <h2>Диски</h2>
+              </div>
+              <div class="disk-list" id="disk-list"></div>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="section-head">
+              <h2>BEAM</h2>
+            </div>
+            <div class="metric-grid" id="beam-summary"></div>
+          </section>
+
+          <div class="dashboard-row">
+            <section class="section">
+              <div class="section-head">
+                <h2>Top process memory</h2>
+              </div>
+              <div id="beam-top-memory"></div>
+            </section>
+
+            <section class="section">
+              <div class="section-head">
+                <h2>State size sample</h2>
+              </div>
+              <div id="beam-state-sizes"></div>
+            </section>
+          </div>
+
+          <div class="dashboard-row">
+            <section class="section">
+              <div class="section-head">
+                <h2>By $initial_call</h2>
+              </div>
+              <div id="beam-initial-calls"></div>
+            </section>
+
+            <section class="section">
+              <div class="section-head">
+                <h2>Counts by module</h2>
+              </div>
+              <div id="beam-module-counts"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
       <section class="top-page page-content" id="page-logs">
         <section class="panel">
           <div class="section-head">
@@ -328,37 +477,6 @@
         </section>
       </section>
 
-      <section class="top-page page-content" id="page-system">
-        <section class="panel">
-          <div class="section-head">
-            <div>
-              <h3>BEAM diagnostics</h3>
-              <p class="panel-note">Erlang memory, process heaps, initial calls and sampled GenServer state size.</p>
-            </div>
-            <button id="refresh-system" type="button">Обновить</button>
-          </div>
-          <div class="system-summary-grid" id="system-summary"></div>
-          <div class="system-columns">
-            <div class="session-section">
-              <div class="session-heading"><h4>Top process memory</h4></div>
-              <div id="beam-top-memory"></div>
-            </div>
-            <div class="session-section">
-              <div class="session-heading"><h4>State size sample</h4></div>
-              <div id="beam-state-sizes"></div>
-            </div>
-            <div class="session-section">
-              <div class="session-heading"><h4>By $initial_call</h4></div>
-              <div id="beam-initial-calls"></div>
-            </div>
-            <div class="session-section">
-              <div class="session-heading"><h4>Counts by module</h4></div>
-              <div id="beam-module-counts"></div>
-            </div>
-          </div>
-        </section>
-      </section>
-
       <section class="top-page page-content" id="page-settings">
         <section class="panel settings-panel">
           <div class="section-head">
@@ -395,6 +513,7 @@
     </main>
 
     <div class="toast" id="toast" aria-live="polite"></div>
+    <script src="/dashboard/app.js"></script>
     <script src="/admin/app.js"></script>
   </body>
 </html>

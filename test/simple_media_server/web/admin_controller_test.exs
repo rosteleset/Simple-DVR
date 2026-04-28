@@ -13,14 +13,23 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     assert conn.resp_body =~ "Simple DVR"
     assert conn.resp_body =~ "/admin/app.js"
+    assert conn.resp_body =~ "/dashboard/app.js"
+    assert conn.resp_body =~ "/dashboard/styles.css"
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "/dashboard"
     assert conn.resp_body =~ ~s(data-page="main")
+    assert conn.resp_body =~ ~s(data-page="dashboard")
     assert conn.resp_body =~ ~s(data-page="logs")
     assert conn.resp_body =~ ~s(data-page="clients")
     assert conn.resp_body =~ ~s(data-page="settings")
+    refute conn.resp_body =~ ~s(data-page="system")
+    assert conn.resp_body =~ ~s(id="page-dashboard")
     assert conn.resp_body =~ ~s(id="page-settings")
+    refute conn.resp_body =~ ~s(id="page-system")
+    assert conn.resp_body =~ "BEAM"
+    assert conn.resp_body =~ "beam-top-memory"
+    assert conn.resp_body =~ "beam-state-sizes"
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
     assert conn.resp_body =~ "Сводная статистика потоков"
     assert conn.resp_body =~ "Поиск по имени или URL"
@@ -189,22 +198,18 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ "position: sticky"
   end
 
-  test "serves server dashboard shell" do
+  test "redirects old server dashboard shell to admin dashboard page" do
     conn = conn(:get, "/dashboard") |> Router.call([])
 
-    assert conn.status == 200
-    assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
-    assert conn.resp_body =~ "Server Dashboard"
-    assert conn.resp_body =~ "/dashboard/app.js"
-    assert conn.resp_body =~ "/dashboard/styles.css"
-    assert conn.resp_body =~ "/admin"
-    assert conn.resp_body =~ "Main"
-    assert conn.resp_body =~ "Dashboard"
-    assert conn.resp_body =~ "/admin#logs"
-    assert conn.resp_body =~ "/admin#clients"
-    assert conn.resp_body =~ "/admin#settings"
-    refute conn.resp_body =~ "Management token"
-    refute conn.resp_body =~ "token-form"
+    assert conn.status == 302
+    assert get_resp_header(conn, "location") == ["/admin#dashboard"]
+  end
+
+  test "preserves query token when redirecting old dashboard URL" do
+    conn = conn(:get, "/dashboard?token=secret") |> Router.call([])
+
+    assert conn.status == 302
+    assert get_resp_header(conn, "location") == ["/admin?token=secret#dashboard"]
   end
 
   test "serves server dashboard assets" do
@@ -216,6 +221,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/system/status"
     assert js_conn.resp_body =~ "simple-dvr-token"
     assert js_conn.resp_body =~ "renderCpu"
+    assert js_conn.resp_body =~ "renderBeam"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]

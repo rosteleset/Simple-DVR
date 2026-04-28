@@ -65,8 +65,6 @@
     rangesLoading: false,
     sessionsLoading: false,
     eventsLoading: false,
-    systemStatus: null,
-    systemLoading: false,
     pendingStreamsRefresh: null,
     pendingRangesRefresh: null,
     pendingSessionsRefresh: null,
@@ -111,9 +109,9 @@
     topNavItems: document.querySelectorAll("[data-page]"),
     pages: {
       main: document.getElementById("page-main"),
+      dashboard: document.getElementById("page-dashboard"),
       logs: document.getElementById("page-logs"),
       clients: document.getElementById("page-clients"),
-      system: document.getElementById("page-system"),
       settings: document.getElementById("page-settings")
     },
     tabs: document.querySelectorAll(".tab"),
@@ -162,12 +160,6 @@
     hlsSessions: document.getElementById("hls-sessions"),
     srsSessionCount: document.getElementById("srs-session-count"),
     hlsSessionCount: document.getElementById("hls-session-count"),
-    refreshSystem: document.getElementById("refresh-system"),
-    systemSummary: document.getElementById("system-summary"),
-    beamTopMemory: document.getElementById("beam-top-memory"),
-    beamStateSizes: document.getElementById("beam-state-sizes"),
-    beamInitialCalls: document.getElementById("beam-initial-calls"),
-    beamModuleCounts: document.getElementById("beam-module-counts"),
     form: document.getElementById("stream-form"),
     name: document.getElementById("stream-name"),
     source: document.getElementById("stream-source"),
@@ -2529,131 +2521,6 @@
     renderSessionTable(els.hlsSessions, hlsRows, "hls");
   }
 
-  async function loadSystemStatus() {
-    if (state.systemLoading) return;
-    state.systemLoading = true;
-    try {
-      state.systemStatus = await api("/api/system/status");
-      renderSystemStatus();
-    } finally {
-      state.systemLoading = false;
-    }
-  }
-
-  function renderSystemStatus() {
-    const data = state.systemStatus || {};
-    const memory = data.memory || {};
-    const erlangMemory = memory.erlangMemory || {};
-    const beam = (data.processes && data.processes.beam) || {};
-    const beamSummary = beam.summary || {};
-
-    renderSystemSummary([
-      ["BEAM total", formatBytes(erlangMemory.total || memory.beamTotalBytes)],
-      ["Process heaps", formatBytes(erlangMemory.processes || memory.beamProcessBytes)],
-      ["Binary", formatBytes(erlangMemory.binary)],
-      ["ETS", formatBytes(erlangMemory.ets)],
-      ["BEAM processes", beamSummary.total || 0],
-      ["Queues", beamSummary.totalMessageQueueLen || 0]
-    ]);
-
-    renderSystemTable(
-      els.beamTopMemory,
-      beam.topMemory || [],
-      [
-        ["PID", (row) => row.pid],
-        ["Name", (row) => row.registeredName || ""],
-        ["Memory", (row) => formatBytes(row.memoryBytes)],
-        ["Queue", (row) => row.messageQueueLen],
-        ["Initial call", (row) => row.initialCall],
-        ["Current", (row) => row.currentFunction]
-      ]
-    );
-
-    renderSystemTable(
-      els.beamStateSizes,
-      beam.topStateSize || [],
-      [
-        ["PID", (row) => row.pid],
-        ["Name", (row) => row.registeredName || ""],
-        ["State", (row) => formatBytes(row.stateBytes)],
-        ["Proc mem", (row) => formatBytes(row.processMemoryBytes)],
-        ["Type", (row) => row.stateType],
-        ["Initial call", (row) => row.initialCall]
-      ]
-    );
-
-    renderSystemTable(
-      els.beamInitialCalls,
-      beam.byInitialCall || [],
-      [
-        ["Initial call", (row) => row.initialCall],
-        ["Count", (row) => row.count],
-        ["Memory", (row) => formatBytes(row.memoryBytes)],
-        ["Queue", (row) => row.messageQueueLen]
-      ]
-    );
-
-    renderSystemTable(
-      els.beamModuleCounts,
-      beam.countsByModule || [],
-      [
-        ["Module", (row) => row.module],
-        ["Count", (row) => row.count],
-        ["Memory", (row) => formatBytes(row.memoryBytes)]
-      ]
-    );
-  }
-
-  function renderSystemSummary(items) {
-    els.systemSummary.innerHTML = "";
-    for (const [label, value] of items) {
-      const item = document.createElement("div");
-      item.className = "system-stat";
-      item.innerHTML = `
-        <span class="stream-stat-value">${escapeHtml(String(value == null ? "-" : value))}</span>
-        <span class="stream-stat-label">${escapeHtml(label)}</span>
-      `;
-      els.systemSummary.appendChild(item);
-    }
-  }
-
-  function renderSystemTable(container, rows, columns) {
-    container.innerHTML = "";
-    if (!Array.isArray(rows) || rows.length === 0) {
-      container.appendChild(sessionNotice("Нет данных"));
-      return;
-    }
-
-    const wrap = document.createElement("div");
-    wrap.className = "session-table-wrap system-table-wrap";
-    const table = document.createElement("table");
-    table.className = "session-table system-table";
-    const thead = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    for (const [label] of columns) {
-      const th = document.createElement("th");
-      th.textContent = label;
-      headRow.appendChild(th);
-    }
-    thead.appendChild(headRow);
-    table.appendChild(thead);
-
-    const tbody = document.createElement("tbody");
-    for (const row of rows) {
-      const tr = document.createElement("tr");
-      for (const [, value] of columns) {
-        const td = document.createElement("td");
-        const text = value(row);
-        td.textContent = text == null || text === "" ? "-" : String(text);
-        tr.appendChild(td);
-      }
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    wrap.appendChild(table);
-    container.appendChild(wrap);
-  }
-
   function renderSessionTable(container, rows, kind) {
     if (rows.length === 0) {
       container.appendChild(sessionNotice("Активных сессий нет"));
@@ -2997,7 +2864,6 @@
     els.timelineReset.addEventListener("click", () => resetTimelineView());
     els.refreshFfprobe.addEventListener("click", () => guarded(refreshFfprobe));
     els.refreshSessions.addEventListener("click", () => guarded(() => loadSessions({ forceRender: true })));
-    els.refreshSystem.addEventListener("click", () => guarded(loadSystemStatus));
     els.apiHelp.addEventListener("toggle", () => {
       if (els.apiHelp.open) renderApiLinks(selectedStream());
     });
@@ -3205,7 +3071,6 @@
     });
     if (name === "logs") guarded(loadEvents);
     if (name === "clients") guarded(() => loadSessions({ forceRender: true }));
-    if (name === "system") guarded(loadSystemStatus);
     if (name === "settings") guarded(loadServerConfig);
   }
 

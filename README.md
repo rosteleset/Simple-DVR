@@ -62,8 +62,8 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` direct DVR file access
-- `GET /admin` built-in administration and monitoring panel
-- `GET /dashboard` built-in server state dashboard
+- `GET /admin` built-in administration, monitoring, and server dashboard panel
+- `GET /dashboard` compatibility redirect to `/admin#dashboard`
 - `GET /api/system/status`
 - `GET /api/config`
 - `GET /api/sessions`
@@ -158,6 +158,7 @@ The panel can:
 - show the bounded in-memory global SimpleDVR event log for stream management, ingest lifecycle, SRS watchdog, retention cleanup, archive indexing, previews, and exports
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab
 - show client sessions in the `Clients` tab: SRS playback clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR; Simple-DVR RTMP publisher sessions are hidden and counted separately
+- show server state in the `Dashboard` tab from `GET /api/system/status`: CPU/core load, load average, RAM/swap, OS process counts and top processes, network counters/rates, disk usage, and BEAM memory/process diagnostics
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the SRS/nginx WHEP endpoint; if the SRS stream name differs from the camera name, the panel uses `srsStreamName`
@@ -165,11 +166,11 @@ The panel can:
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons
 
-The separate `/dashboard` page shows server state from `GET /api/system/status`: CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage. It uses the same stored/query management token as `/admin`, but does not render a visible token form.
+The old `/dashboard` URL redirects to `/admin#dashboard` for compatibility.
 
-The static `/admin` and `/dashboard` pages are served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+The static `/admin` page is served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
-Both panels can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
+The panel can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
 When the panel is opened through the Elixir port `3000`, WebRTC is not available on the same origin because WHEP is provided by the nginx/SRS endpoint. Set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
 

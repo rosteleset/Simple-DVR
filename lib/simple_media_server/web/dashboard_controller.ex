@@ -9,7 +9,15 @@ defmodule SimpleMediaServer.Web.DashboardController do
   }
 
   def index(conn) do
-    serve_file(conn, "index.html", "text/html")
+    target =
+      case conn.query_string do
+        "" -> "/admin#dashboard"
+        query_string -> "/admin?#{query_string}#dashboard"
+      end
+
+    conn
+    |> put_resp_header("location", target)
+    |> send_resp(302, "")
   end
 
   def asset(conn, filename) do
