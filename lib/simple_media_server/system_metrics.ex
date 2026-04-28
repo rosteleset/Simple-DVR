@@ -6,7 +6,6 @@ defmodule SimpleMediaServer.SystemMetrics do
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
   @beam_top_limit 20
-  @beam_group_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
 
@@ -649,7 +648,6 @@ defmodule SimpleMediaServer.SystemMetrics do
       }
     end)
     |> Enum.sort_by(& &1.memoryBytes, :desc)
-    |> Enum.take(@beam_group_limit)
   end
 
   defp counts_by_module(samples) do
@@ -663,7 +661,6 @@ defmodule SimpleMediaServer.SystemMetrics do
       }
     end)
     |> Enum.sort_by(& &1.memoryBytes, :desc)
-    |> Enum.take(@beam_group_limit)
   end
 
   defp top_state_size_samples(samples) do
