@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.FileContract
+  alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline
   alias SimpleMediaServer.Ingest.Membrane.RtspReadPipeline
 
   @reconnect_base_ms 500
@@ -30,7 +31,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       when is_integer(start_unix) do
     case GenServer.start_link(__MODULE__, {config, camera, start_unix}) do
       {:ok, pid} ->
-        args = ["membrane", "--rtsp-source", camera.name]
+        args = ["membrane", "--#{source_flag(camera.source)}-source", camera.name]
         args = if rtmp_push?(camera.rtmp_push_url), do: args ++ ["--rtmp-push"], else: args
 
         {:ok,
@@ -94,6 +95,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       track_kind: %{},
       last_fingerprint: nil,
       await_recovery_log: false,
+      source_kind: source_kind(camera.source),
       audio_mode: audio_mode(camera)
     }
 
@@ -112,7 +114,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   @impl true
   def handle_info({:DOWN, ref, :process, pid, reason}, %{monitor_ref: ref, pipeline: pid} = state) do
-    log(state, :warning, "Membrane RTSP pipeline exited: #{inspect(reason)}")
+    log(state, :warning, "Membrane #{source_label(state)} pipeline exited: #{inspect(reason)}")
 
     state =
       state
@@ -137,7 +139,11 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       |> Map.put(:failures, 0)
       |> maybe_log_recovery(summaries)
 
-    log(state, :info, "Membrane RTSP tracks ready: #{inspect(summaries, charlists: :as_lists)}")
+    log(
+      state,
+      :info,
+      "Membrane #{source_label(state)} tracks ready: #{inspect(summaries, charlists: :as_lists)}"
+    )
 
     {:noreply, state}
   end
@@ -156,14 +162,14 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     log(
       state,
       :warning,
-      "Membrane RTMP publish skipped: RTSP stream has no H264 video track, tracks=#{inspect(summaries, charlists: :as_lists)}"
+      "Membrane RTMP publish skipped: stream has no H264 video track, tracks=#{inspect(summaries, charlists: :as_lists)}"
     )
 
     {:noreply, state}
   end
 
   def handle_info({:sms_membrane, :no_supported_tracks, _stream_id}, state) do
-    log(state, :warning, "Membrane found no supported RTSP tracks")
+    log(state, :warning, "Membrane found no supported #{source_label(state)} tracks")
 
     state = dismiss_pipeline(state)
     {:noreply, schedule_reconnect(state)}
@@ -229,7 +235,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       chunk_target_duration: Membrane.Time.seconds(chunk_seconds)
     }
 
-    case RtspReadPipeline.start_link(opts) do
+    case pipeline_module(state).start_link(opts) do
       {:ok, pid, _sup_pid} -> pipeline_started(state, pid)
       {:ok, pid} -> pipeline_started(state, pid)
       {:error, reason} -> schedule_reconnect_after_start_error(state, reason)
@@ -238,7 +244,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   defp pipeline_started(state, pid) do
     ref = Process.monitor(pid)
-    log(state, :info, "Membrane RTSP pipeline started")
+    log(state, :info, "Membrane #{source_label(state)} pipeline started")
 
     %{
       state
@@ -249,7 +255,12 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   end
 
   defp schedule_reconnect_after_start_error(state, reason) do
-    log(state, :error, "Membrane RTSP pipeline start failed: #{inspect(reason)}")
+    log(
+      state,
+      :error,
+      "Membrane #{source_label(state)} pipeline start failed: #{inspect(reason)}"
+    )
+
     schedule_reconnect(%{state | pipeline: nil, monitor_ref: nil})
   end
 
@@ -394,6 +405,35 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   defp rtmp_push?(url) when is_binary(url), do: String.trim(url) != ""
   defp rtmp_push?(_url), do: false
+
+  defp pipeline_module(%{source_kind: :http_mpeg_ts}), do: HttpMpegTsReadPipeline
+  defp pipeline_module(_state), do: RtspReadPipeline
+
+  defp source_kind(source) when is_binary(source) do
+    cond do
+      String.match?(source, ~r/^https?:\/\//i) and ts_path?(source) -> :http_mpeg_ts
+      true -> :rtsp
+    end
+  end
+
+  defp source_kind(_source), do: :rtsp
+
+  defp source_flag(source) do
+    case source_kind(source) do
+      :http_mpeg_ts -> "http-mpeg-ts"
+      :rtsp -> "rtsp"
+    end
+  end
+
+  defp source_label(%{source_kind: :http_mpeg_ts}), do: "HTTP MPEG-TS"
+  defp source_label(_state), do: "RTSP"
+
+  defp ts_path?(source) do
+    case URI.parse(source) do
+      %URI{path: path} when is_binary(path) -> String.match?(path, ~r/\.ts$/i)
+      _other -> false
+    end
+  end
 
   defp log(state, level, message) do
     Logger.log(level, "#{state.camera.name}: #{message}")

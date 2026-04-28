@@ -16,8 +16,8 @@
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
-- Использует Membrane как default RTSP ingest producer; ffmpeg доступен через `ingestProducer: "ffmpeg"` и как fallback для не-RTSP источников.
-- Публикует RTSP H.264/AAC потоки в `rtmpPushUrl` через Membrane; H.265/HEVC потоки продолжают писать DVR, но для SRS/WebRTC требуют ffmpeg или транскодирование на стороне камеры.
+- Использует Membrane как default ingest producer для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников; ffmpeg доступен через `ingestProducer: "ffmpeg"` и как fallback для неподдержанных источников.
+- Публикует RTSP и HTTP MPEG-TS H.264/AAC потоки в `rtmpPushUrl` через Membrane; H.265/HEVC потоки продолжают писать DVR, но для SRS/WebRTC требуют ffmpeg или транскодирование на стороне камеры.
 - Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - ffmpeg producer по-прежнему может зеркалировать transient `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.

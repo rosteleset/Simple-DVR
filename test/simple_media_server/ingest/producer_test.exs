@@ -39,6 +39,22 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
+  test "uses membrane for HTTP MPEG-TS sources" do
+    config = %Config{ingest_producer: "membrane"}
+    camera = %Camera{name: "ts_cam", source: "https://example.invalid/video1.ts?token=secret"}
+
+    assert Producer.module(config, camera) == MembraneProducer
+    assert Producer.name(config, camera) == "membrane"
+  end
+
+  test "falls back to ffmpeg for other HTTP sources" do
+    config = %Config{ingest_producer: "membrane"}
+    camera = %Camera{name: "hls_cam", source: "https://example.invalid/index.m3u8"}
+
+    assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
+  end
+
   test "uses membrane for RTSP RTMP push cameras" do
     config = %Config{ingest_producer: "membrane"}
 

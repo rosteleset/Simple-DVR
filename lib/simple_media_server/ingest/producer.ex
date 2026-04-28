@@ -41,16 +41,29 @@ defmodule SimpleMediaServer.Ingest.Producer do
   defp normalize(_value, default), do: default
 
   defp membrane_module(%Camera{} = camera) do
-    if rtsp_source?(camera.source) do
+    if membrane_source?(camera.source) do
       MembraneProducer
     else
       FFmpegProducer
     end
   end
 
-  defp rtsp_source?(source) when is_binary(source) do
-    String.match?(source, ~r/^rtsps?:\/\//i)
+  defp membrane_source?(source) when is_binary(source) do
+    rtsp_source?(source) or http_mpeg_ts_source?(source)
   end
 
-  defp rtsp_source?(_source), do: false
+  defp membrane_source?(_source), do: false
+
+  defp rtsp_source?(source), do: String.match?(source, ~r/^rtsps?:\/\//i)
+
+  defp http_mpeg_ts_source?(source) do
+    if String.match?(source, ~r/^https?:\/\//i) do
+      case URI.parse(source) do
+        %URI{path: path} when is_binary(path) -> String.match?(path, ~r/\.ts$/i)
+        _other -> false
+      end
+    else
+      false
+    end
+  end
 end

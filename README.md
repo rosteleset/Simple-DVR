@@ -16,8 +16,8 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores durable archive segments under `/var/dvr/segments/<camera>/...`.
-- Uses Membrane as the default RTSP ingest producer, with ffmpeg available through `ingestProducer: "ffmpeg"` and as fallback for non-RTSP sources.
-- Publishes RTSP H.264/AAC streams to `rtmpPushUrl` through Membrane; H.265/HEVC streams keep DVR recording but need ffmpeg or camera-side transcoding for SRS/WebRTC.
+- Uses Membrane as the default ingest producer for RTSP and direct HTTP(S) MPEG-TS `.ts` sources, with ffmpeg available through `ingestProducer: "ffmpeg"` and as fallback for unsupported sources.
+- Publishes RTSP and HTTP MPEG-TS H.264/AAC streams to `rtmpPushUrl` through Membrane; H.265/HEVC streams keep DVR recording but need ffmpeg or camera-side transcoding for SRS/WebRTC.
 - The Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - The ffmpeg producer can still mirror transient `.m4s` segments from `_ingest` into self-initializing EMS-lite `.fmp4` files via `emsLiteMirrorEnabled`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
