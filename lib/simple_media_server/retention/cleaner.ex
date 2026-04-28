@@ -57,7 +57,7 @@ defmodule SimpleMediaServer.Retention.Cleaner do
         }
       )
 
-      SegmentIndex.archive_changed(camera_name)
+      SegmentIndex.archive_changed(camera_name, :retention_deleted)
     end
   end
 

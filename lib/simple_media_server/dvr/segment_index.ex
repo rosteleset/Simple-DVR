@@ -43,9 +43,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     GenServer.cast(Names.segment_index(camera_name), {:segment_created, full_path})
   end
 
-  def archive_changed(camera_name) when is_binary(camera_name) do
+  def archive_changed(camera_name, reason \\ :external) when is_binary(camera_name) do
     case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
-      [{pid, _value}] -> GenServer.cast(pid, :archive_changed)
+      [{pid, _value}] -> GenServer.cast(pid, {:archive_changed, reason})
       [] -> :ok
     end
   end
@@ -86,6 +86,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         reconciliation_in_progress: false,
         reconcile_queue: [],
         reconcile_current: nil,
+        reconcile_reason: nil,
         unsaved_segment_count: 0,
         snapshot_loaded: false,
         total_count: 0,
@@ -93,7 +94,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         ranges: nil,
         last_full_refresh_ms: 0,
         refresh_in_progress: false,
-        archive_change_pending: false
+        archive_change_pending: false,
+        archive_change_reasons: []
       }
       |> load_snapshot()
 
@@ -183,21 +185,30 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_cast(:archive_changed, %{refresh_in_progress: true} = state) do
-    log_archive_changed(state, "queued during refresh")
-    {:noreply, %{state | archive_change_pending: true}}
-  end
-
-  @impl true
-  def handle_cast(:archive_changed, %{reconciliation_in_progress: true} = state) do
-    log_archive_changed(state, "queued during reconciliation")
-    {:noreply, %{state | archive_change_pending: true}}
-  end
-
-  @impl true
   def handle_cast(:archive_changed, state) do
-    log_archive_changed(state, "starting reconciliation")
-    {:noreply, start_reconciliation(%{state | archive_change_pending: false})}
+    handle_cast({:archive_changed, :external}, state)
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, reason}, %{refresh_in_progress: true} = state) do
+    log_archive_changed(state, "queued during refresh", reason)
+    {:noreply, queue_archive_change(state, reason)}
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, reason}, %{reconciliation_in_progress: true} = state) do
+    log_archive_changed(state, "queued during reconciliation", reason)
+    {:noreply, queue_archive_change(state, reason)}
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, reason}, state) do
+    log_archive_changed(state, "starting reconciliation", reason)
+
+    {:noreply,
+     state
+     |> clear_archive_change()
+     |> start_reconciliation("archive changed: #{archive_change_reason(reason)}")}
   end
 
   @impl true
@@ -212,7 +223,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:refresh, %{polling_enabled: false} = state) do
-    {:noreply, start_reconciliation(state)}
+    {:noreply, start_reconciliation(state, "scheduled event-driven refresh")}
   end
 
   @impl true
@@ -265,7 +276,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       |> maybe_log_refresh_complete(state, refresh_type)
 
     if next_state.archive_change_pending do
-      {:noreply, start_reconciliation(%{next_state | archive_change_pending: false})}
+      {:noreply,
+       next_state
+       |> clear_archive_change()
+       |> start_reconciliation(pending_archive_change_reason(next_state))}
     else
       schedule_next_refresh(next_state)
       {:noreply, next_state}
@@ -282,20 +296,30 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       })
 
     if base_state.archive_change_pending do
-      {:noreply, start_reconciliation(%{base_state | archive_change_pending: false})}
+      {:noreply,
+       base_state
+       |> clear_archive_change()
+       |> start_reconciliation(pending_archive_change_reason(base_state))}
     else
+      reason_suffix = reconcile_reason_suffix(state.reconcile_reason)
+
       EventLogStore.append(
         :info,
-        "Segment index reconciliation completed: #{state.camera.name}",
+        "Segment index reconciliation completed: #{state.camera.name}#{reason_suffix}",
         %{
           source: "segment_index",
           event: "segment_index_reconcile_completed",
           camera: state.camera.name,
-          segments: base_state.total_count
+          segments: base_state.total_count,
+          reason: state.reconcile_reason
         }
       )
 
-      next_state = persist_snapshot_async(base_state)
+      next_state =
+        base_state
+        |> Map.put(:reconcile_reason, nil)
+        |> persist_snapshot_async()
+
       schedule_next_refresh(next_state)
       {:noreply, next_state}
     end
@@ -346,20 +370,26 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @impl true
   def handle_info(:reconcile_check, state) do
     next_state =
-      if recent_reconciliation_needed?(state) do
-        EventLogStore.append(
-          :warning,
-          "Segment index recent metadata changed without watcher event; reconciling: #{state.camera.name}",
-          %{
-            source: "segment_index",
-            event: "segment_index_recent_reconcile_needed",
-            camera: state.camera.name
-          }
-        )
+      case recent_reconciliation_reason(state) do
+        nil ->
+          state
 
-        start_reconciliation(state)
-      else
-        state
+        reason ->
+          EventLogStore.append(
+            :warning,
+            "Segment index recent metadata changed without watcher event; reconciling: #{state.camera.name}; reason=#{reason.summary}",
+            %{
+              source: "segment_index",
+              event: "segment_index_recent_reconcile_needed",
+              camera: state.camera.name,
+              reason: reason.summary,
+              addedHours: reason.added_hours,
+              removedHours: reason.removed_hours,
+              changedHours: reason.changed_hours
+            }
+          )
+
+          start_reconciliation(state, "recent metadata changed: #{reason.summary}")
       end
 
     schedule_reconcile_check(next_state.reconcile_check_interval_ms)
@@ -427,7 +457,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end
   end
 
-  defp start_reconciliation(state) do
+  defp start_reconciliation(state, reason) do
     queue =
       Profiling.span(
         "dvr.segment_index.reconciliation_queue",
@@ -440,20 +470,27 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         next_state =
           state
           |> Map.put(:last_full_refresh_ms, System.monotonic_time(:millisecond))
+          |> Map.put(:reconcile_reason, nil)
           |> persist_snapshot_if_needed()
 
         schedule_next_refresh(next_state)
         next_state
 
       _work ->
+        work_summary = reconciliation_work_summary(queue)
+
         EventLogStore.append(
           :info,
-          "Segment index reconciliation started: #{state.camera.name}",
+          "Segment index reconciliation started: #{state.camera.name}; reason=#{reason}; work=#{work_summary}",
           %{
             source: "segment_index",
             event: "segment_index_reconcile_started",
             camera: state.camera.name,
-            workItems: length(queue)
+            workItems: length(queue),
+            reason: reason,
+            work: work_summary,
+            scanHours: scan_work_hours(queue),
+            missingHours: missing_work_hours(queue)
           }
         )
 
@@ -463,7 +500,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
           state
           | reconciliation_in_progress: true,
             reconcile_queue: queue,
-            reconcile_current: nil
+            reconcile_current: nil,
+            reconcile_reason: reason
         }
     end
   end
@@ -487,14 +525,51 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp maybe_log_refresh_complete(next_state, _previous_state, _refresh_type), do: next_state
 
-  defp log_archive_changed(state, state_text) do
-    EventLogStore.append(:info, "Archive changed for #{state.camera.name}; #{state_text}", %{
-      source: "segment_index",
-      event: "archive_changed",
-      camera: state.camera.name,
-      state: state_text
-    })
+  defp log_archive_changed(state, state_text, reason) do
+    reason_text = archive_change_reason(reason)
+
+    EventLogStore.append(
+      :info,
+      "Archive changed for #{state.camera.name}; reason=#{reason_text}; #{state_text}",
+      %{
+        source: "segment_index",
+        event: "archive_changed",
+        camera: state.camera.name,
+        state: state_text,
+        reason: reason_text
+      }
+    )
   end
+
+  defp queue_archive_change(state, reason) do
+    reason_text = archive_change_reason(reason)
+
+    reasons =
+      [reason_text | state.archive_change_reasons]
+      |> Enum.uniq()
+      |> Enum.take(20)
+
+    %{state | archive_change_pending: true, archive_change_reasons: reasons}
+  end
+
+  defp clear_archive_change(state) do
+    %{state | archive_change_pending: false, archive_change_reasons: []}
+  end
+
+  defp pending_archive_change_reason(state) do
+    case state.archive_change_reasons do
+      [] -> "queued archive change"
+      reasons -> "queued archive change: #{reasons |> Enum.reverse() |> Enum.join(", ")}"
+    end
+  end
+
+  defp archive_change_reason(:watcher_started), do: "watcher started; initial archive rescan"
+  defp archive_change_reason(:runtime_start), do: "runtime start; ensure archive state"
+  defp archive_change_reason(:retention_deleted), do: "retention cleanup deleted archive data"
+  defp archive_change_reason(:external), do: "external archive change notification"
+  defp archive_change_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp archive_change_reason(reason) when is_binary(reason), do: reason
+  defp archive_change_reason(reason), do: inspect(reason)
 
   defp reconciliation_queue(state) do
     hour_dirs = list_hour_dirs(state.camera_path)
@@ -517,11 +592,131 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     scan_work ++ missing_work
   end
 
-  defp recent_reconciliation_needed?(state) do
+  defp recent_reconciliation_reason(state) do
     recent_keys = recent_hour_keys()
     recent_metadata = recent_hour_metadata(state.camera_path, recent_keys)
+    previous_metadata = Map.take(state.hour_metadata, recent_keys)
 
-    Map.take(state.hour_metadata, recent_keys) != recent_metadata
+    if previous_metadata == recent_metadata do
+      nil
+    else
+      reconciliation_metadata_reason(previous_metadata, recent_metadata)
+    end
+  end
+
+  defp reconciliation_metadata_reason(previous_metadata, current_metadata) do
+    previous_keys = previous_metadata |> Map.keys() |> MapSet.new()
+    current_keys = current_metadata |> Map.keys() |> MapSet.new()
+
+    added_hours =
+      current_keys
+      |> MapSet.difference(previous_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    removed_hours =
+      previous_keys
+      |> MapSet.difference(current_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    changed_hours =
+      previous_keys
+      |> MapSet.intersection(current_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+      |> Enum.filter(fn hour_key ->
+        Map.fetch!(previous_metadata, hour_key) != Map.fetch!(current_metadata, hour_key)
+      end)
+
+    %{
+      summary:
+        metadata_diff_summary(
+          previous_metadata,
+          current_metadata,
+          added_hours,
+          removed_hours,
+          changed_hours
+        ),
+      added_hours: added_hours,
+      removed_hours: removed_hours,
+      changed_hours: changed_hours
+    }
+  end
+
+  defp metadata_diff_summary(
+         previous_metadata,
+         current_metadata,
+         added_hours,
+         removed_hours,
+         changed_hours
+       ) do
+    [
+      diff_part("added", added_hours),
+      diff_part("removed", removed_hours),
+      changed_diff_part(previous_metadata, current_metadata, changed_hours)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("; ")
+  end
+
+  defp diff_part(_label, []), do: ""
+
+  defp diff_part(label, hours) do
+    "#{label} #{limited_join(hours)}"
+  end
+
+  defp changed_diff_part(_previous_metadata, _current_metadata, []), do: ""
+
+  defp changed_diff_part(previous_metadata, current_metadata, changed_hours) do
+    details =
+      changed_hours
+      |> Enum.map(fn hour_key ->
+        previous = Map.fetch!(previous_metadata, hour_key)
+        current = Map.fetch!(current_metadata, hour_key)
+        "#{hour_key} (#{metadata_change_summary(previous, current)})"
+      end)
+
+    "changed #{limited_join(details)}"
+  end
+
+  defp metadata_change_summary(previous, current) do
+    [
+      metadata_size_change(previous, current),
+      metadata_mtime_change(previous, current)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join(", ")
+  end
+
+  defp metadata_size_change(%{size: size}, %{size: size}), do: ""
+
+  defp metadata_size_change(previous, current) do
+    "size #{Map.get(previous, :size, "-")} -> #{Map.get(current, :size, "-")}"
+  end
+
+  defp metadata_mtime_change(%{mtime: mtime}, %{mtime: mtime}), do: ""
+
+  defp metadata_mtime_change(previous, current) do
+    "mtime #{format_mtime(Map.get(previous, :mtime))} -> #{format_mtime(Map.get(current, :mtime))}"
+  end
+
+  defp format_mtime({{year, month, day}, {hour, minute, second}}) do
+    "#{pad_int(year, 4)}-#{pad_int(month)}-#{pad_int(day)} #{pad_int(hour)}:#{pad_int(minute)}:#{pad_int(second)}"
+  end
+
+  defp format_mtime(value), do: inspect(value)
+
+  defp pad_int(value, size \\ 2) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(size, "0")
+  end
+
+  defp limited_join(items, limit \\ 4) do
+    shown = Enum.take(items, limit)
+    suffix = if length(items) > limit, do: ", +#{length(items) - limit} more", else: ""
+    Enum.join(shown, ", ") <> suffix
   end
 
   defp reconcile_work_metadata(camera_name, {:scan, %{hour_key: hour_key, path: path}}) do
@@ -531,6 +726,46 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp reconcile_work_metadata(camera_name, {:missing, hour_key}) do
     %{camera: camera_name, mode: "missing", hour: hour_key}
   end
+
+  defp reconciliation_work_summary(queue) do
+    scan_hours = scan_work_hours(queue)
+    missing_hours = missing_work_hours(queue)
+
+    [
+      work_part("scan", scan_hours),
+      work_part("missing", missing_hours)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("; ")
+  end
+
+  defp work_part(_label, []), do: ""
+
+  defp work_part(label, hours) do
+    "#{label} #{length(hours)} hour(s): #{limited_join(hours)}"
+  end
+
+  defp scan_work_hours(queue) do
+    queue
+    |> Enum.flat_map(fn
+      {:scan, %{hour_key: hour_key}} -> [hour_key]
+      _other -> []
+    end)
+    |> Enum.sort()
+  end
+
+  defp missing_work_hours(queue) do
+    queue
+    |> Enum.flat_map(fn
+      {:missing, hour_key} -> [hour_key]
+      _other -> []
+    end)
+    |> Enum.sort()
+  end
+
+  defp reconcile_reason_suffix(nil), do: ""
+  defp reconcile_reason_suffix(""), do: ""
+  defp reconcile_reason_suffix(reason), do: "; reason=#{reason}"
 
   defp perform_serial_reconcile_work(camera_name, camera_path, work) do
     :global.trans(

@@ -7,9 +7,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Retention.Cleaner
 
   setup do
+    EventLogStore.clear()
+
     refresh_ms = Application.get_env(:simple_media_server, :segment_index_refresh_ms)
     full_refresh_ms = Application.get_env(:simple_media_server, :segment_index_full_refresh_ms)
     event_driven = Application.get_env(:simple_media_server, :segment_index_event_driven)
@@ -131,6 +134,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
 
     latest_entry = SegmentIndex.latest_entry(camera.name)
     assert latest_entry.relative =~ "/#{Path.basename(second_segment_path)}"
+
+    event = wait_for_log_event("segment_index_recent_reconcile_needed", camera.name)
+    expected_hour_key = segment_hour_key(dvr_root, camera.name, second_segment_path)
+
+    assert event.message =~ "reason="
+    assert event.reason =~ expected_hour_key
+    assert expected_hour_key in event.changedHours or expected_hour_key in event.addedHours
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -284,10 +294,38 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     end
   end
 
+  defp wait_for_log_event(event_name, camera_name, attempts \\ 40)
+
+  defp wait_for_log_event(event_name, camera_name, 0) do
+    flunk("event #{event_name} for #{camera_name} was not logged in time")
+  end
+
+  defp wait_for_log_event(event_name, camera_name, attempts) do
+    case Enum.find(
+           EventLogStore.list(200),
+           &(&1.event == event_name and &1.camera == camera_name)
+         ) do
+      nil ->
+        Process.sleep(25)
+        wait_for_log_event(event_name, camera_name, attempts - 1)
+
+      event ->
+        event
+    end
+  end
+
   defp local_hour_dir(offset_seconds) do
     NaiveDateTime.local_now()
     |> NaiveDateTime.add(offset_seconds, :second)
     |> NaiveDateTime.truncate(:second)
+  end
+
+  defp segment_hour_key(dvr_root, camera_name, segment_path) do
+    segment_path
+    |> Path.relative_to(Path.join(dvr_root, camera_name))
+    |> Path.split()
+    |> Enum.take(2)
+    |> Path.join()
   end
 
   defp write_segment(dvr_root, camera_name, naive, second_offset) do

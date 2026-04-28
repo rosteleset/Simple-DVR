@@ -54,7 +54,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   def handle_info({:confirm_watcher, watcher_pid}, %{watcher_pid: watcher_pid} = state) do
     if File.dir?(state.camera_path) and watcher_backend_alive?(watcher_pid) do
       SegmentIndex.watcher_available(state.camera_name)
-      SegmentIndex.archive_changed(state.camera_name)
+      SegmentIndex.archive_changed(state.camera_name, :watcher_started)
       Logger.info("Segment watcher started for #{state.camera_name}")
 
       EventLogStore.append(:info, "Segment watcher started: #{state.camera_name}", %{
