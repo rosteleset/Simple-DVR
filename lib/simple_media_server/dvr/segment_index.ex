@@ -40,31 +40,37 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   def segment_created(camera_name, full_path)
       when is_binary(camera_name) and is_binary(full_path) do
-    case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
+    case lookup_segment_index(camera_name) do
       [{pid, _value}] -> GenServer.cast(pid, {:segment_created, full_path})
       [] -> :ok
     end
   end
 
   def archive_changed(camera_name, reason \\ :external) when is_binary(camera_name) do
-    case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
+    case lookup_segment_index(camera_name) do
       [{pid, _value}] -> GenServer.cast(pid, {:archive_changed, reason})
       [] -> :ok
     end
   end
 
   def watcher_available(camera_name) when is_binary(camera_name) do
-    case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
+    case lookup_segment_index(camera_name) do
       [{pid, _value}] -> GenServer.cast(pid, :watcher_available)
       [] -> :ok
     end
   end
 
   def watcher_unavailable(camera_name, reason) when is_binary(camera_name) do
-    case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do
+    case lookup_segment_index(camera_name) do
       [{pid, _value}] -> GenServer.cast(pid, {:watcher_unavailable, reason})
       [] -> :ok
     end
+  end
+
+  defp lookup_segment_index(camera_name) do
+    Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name})
+  catch
+    :exit, _reason -> []
   end
 
   @impl true
