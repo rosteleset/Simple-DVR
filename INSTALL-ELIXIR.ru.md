@@ -513,6 +513,8 @@ systemctl status simple-dvr --no-pager
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса
 - `emsLiteMirrorEnabled` включает экспериментальное зеркалирование ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; флаг можно задать глобально или на конкретной камере
+- `emsLitePruneMirroredLegacyEnabled` разрешает retention cycles автоматически удалять mirrored legacy `.m4s` после проверки mirror
+- `emsLitePruneMirroredLegacyMinAgeSeconds` задаёт минимальный возраст для автоматического prune; по умолчанию 3600 секунд
 - большинство глобальных runtime-настроек всё ещё читается при старте приложения
 - cleanup на каждом цикле перечитывает `config.json`, чтобы подхватывать изменения `retentionDays`
 
@@ -535,3 +537,7 @@ mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
 Фактическое удаление включается только флагом `--write`. По умолчанию задача берёт
 только mirrored legacy-файлы старше одного часа; при необходимости задайте
 `--min-age SECONDS`.
+
+После успешной проверки dry-run/write включите
+`emsLitePruneMirroredLegacyEnabled`, чтобы новые mirrored legacy-файлы не
+накапливались при штатных retention cycles.

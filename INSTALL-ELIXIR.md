@@ -495,6 +495,8 @@ The final `find` in `segments` should normally print nothing: preview files shou
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts
 - `emsLiteMirrorEnabled` enables the experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; it can be set globally or per camera
+- `emsLitePruneMirroredLegacyEnabled` lets retention cycles prune mirrored legacy `.m4s` files automatically after verification
+- `emsLitePruneMirroredLegacyMinAgeSeconds` controls the minimum automatic prune age; default is 3600 seconds
 - most global runtime settings are still read on application start
 - cleanup rereads `config.json` on each cycle to pick up `retentionDays` changes
 
@@ -516,3 +518,7 @@ mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
 
 Actual deletion requires `--write`. By default the task only considers mirrored
 legacy files older than one hour; override with `--min-age SECONDS` when needed.
+
+After a successful dry-run/write verification, enable
+`emsLitePruneMirroredLegacyEnabled` to keep new mirrored legacy files from
+accumulating during normal retention cycles.

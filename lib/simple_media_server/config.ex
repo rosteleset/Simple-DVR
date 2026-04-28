@@ -12,6 +12,8 @@ defmodule SimpleMediaServer.Config do
             segment_duration: 4,
             live_window: 6,
             ems_lite_mirror_enabled: false,
+            ems_lite_prune_mirrored_legacy_enabled: false,
+            ems_lite_prune_mirrored_legacy_min_age_seconds: 3_600,
             cleanup_interval_minutes: 5,
             archive_stale_restart_enabled: true,
             archive_stale_restart_after_seconds: 120,

@@ -14,6 +14,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "segmentDuration" => 6,
         "liveWindow" => 10,
         "emsLiteMirrorEnabled" => true,
+        "emsLitePruneMirroredLegacyEnabled" => true,
+        "emsLitePruneMirroredLegacyMinAgeSeconds" => 120,
         "archiveStaleRestartEnabled" => false,
         "archiveStaleRestartAfterSeconds" => 180,
         "authBackendUrl" => "https://auth.example.test/play",
@@ -61,6 +63,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ems_lite_mirror_enabled == true
+    assert config.ems_lite_prune_mirrored_legacy_enabled == true
+    assert config.ems_lite_prune_mirrored_legacy_min_age_seconds == 120
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"

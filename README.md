@@ -94,6 +94,8 @@ Key parameters:
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `emsLiteMirrorEnabled`: experimental mirror from current ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
+- `emsLitePruneMirroredLegacyEnabled`: opt-in cleanup of mirrored legacy `.m4s` files during retention cycles; only cameras with EMS-lite mirror enabled are considered
+- `emsLitePruneMirroredLegacyMinAgeSeconds`: minimum legacy segment age before automatic mirrored legacy cleanup, defaults to 3600 seconds
 - `cleanupIntervalMinutes`: cleanup interval
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when ffmpeg is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting ffmpeg, defaults to 120 seconds
@@ -128,6 +130,8 @@ mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
 
 Add `--write` to delete the legacy `.m4s` files. The task keeps a dry-run default
 and only prunes files older than one hour unless `--min-age SECONDS` is provided.
+After verification, set `emsLitePruneMirroredLegacyEnabled` to let retention
+cycles prune mirrored legacy files automatically.
 
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 

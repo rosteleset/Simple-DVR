@@ -3,6 +3,8 @@
   "segmentDuration": 4,
   "liveWindow": 6,
   "emsLiteMirrorEnabled": false,
+  "emsLitePruneMirroredLegacyEnabled": false,
+  "emsLitePruneMirroredLegacyMinAgeSeconds": 3600,
   "cleanupIntervalMinutes": 5,
   "archiveStaleRestartEnabled": true,
   "archiveStaleRestartAfterSeconds": 120,

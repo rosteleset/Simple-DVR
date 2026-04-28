@@ -592,6 +592,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp archive_change_reason(:watcher_started), do: "watcher started; initial archive rescan"
   defp archive_change_reason(:runtime_start), do: "runtime start; ensure archive state"
   defp archive_change_reason(:retention_deleted), do: "retention cleanup deleted archive data"
+
+  defp archive_change_reason(:ems_lite_legacy_pruned),
+    do: "EMS-lite cleanup pruned mirrored legacy archive data"
+
   defp archive_change_reason(:external), do: "external archive change notification"
   defp archive_change_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp archive_change_reason(reason) when is_binary(reason), do: reason

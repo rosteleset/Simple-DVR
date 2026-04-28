@@ -37,6 +37,10 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ems_lite_mirror_enabled: boolean_value(raw, "emsLiteMirrorEnabled", false),
+         ems_lite_prune_mirrored_legacy_enabled:
+           boolean_value(raw, "emsLitePruneMirroredLegacyEnabled", false),
+         ems_lite_prune_mirrored_legacy_min_age_seconds:
+           integer_value(raw, "emsLitePruneMirroredLegacyMinAgeSeconds", 3_600),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
          archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
          archive_stale_restart_after_seconds:

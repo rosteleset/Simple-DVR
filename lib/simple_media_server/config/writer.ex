@@ -32,6 +32,9 @@ defmodule SimpleMediaServer.Config.Writer do
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "emsLiteMirrorEnabled" => config.ems_lite_mirror_enabled,
+      "emsLitePruneMirroredLegacyEnabled" => config.ems_lite_prune_mirrored_legacy_enabled,
+      "emsLitePruneMirroredLegacyMinAgeSeconds" =>
+        config.ems_lite_prune_mirrored_legacy_min_age_seconds,
       "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
