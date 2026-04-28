@@ -499,3 +499,11 @@ The final `find` in `segments` should normally print nothing: preview files shou
 - cleanup rereads `config.json` on each cycle to pick up `retentionDays` changes
 
 Camera, source, and per-stream changes no longer require a service restart when applied through the management API or CLI. Restart the service for global interval changes.
+
+For already stored legacy archive data, use the dry-run backfill task:
+
+```bash
+mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
+```
+
+Actual `.fmp4` writes require the explicit `--write` flag.

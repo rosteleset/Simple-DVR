@@ -111,6 +111,14 @@ Key parameters:
 - `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ffmpeg restart
 - `srsApiUrl`: SRS HTTP API base URL for the watchdog, usually `http://127.0.0.1:1985`
 
+Check the EMS-lite mirror for already stored archive data without writing files:
+
+```bash
+mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
+```
+
+Add `--write` to actually create `.fmp4` files. Without `--write`, the task is always a dry-run.
+
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 
 ## Web admin panel

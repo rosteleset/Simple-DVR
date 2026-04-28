@@ -111,6 +111,14 @@ mix run --no-halt
 - `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ffmpeg
 - `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
+EMS-lite mirror можно проверить без записи уже накопленного архива:
+
+```bash
+mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
+```
+
+Для фактической записи `.fmp4` добавьте `--write`. Без `--write` задача всегда работает как dry-run.
+
 Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
 
 ## Web-панель администратора

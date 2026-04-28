@@ -517,3 +517,11 @@ systemctl status simple-dvr --no-pager
 - cleanup на каждом цикле перечитывает `config.json`, чтобы подхватывать изменения `retentionDays`
 
 Изменения камер, источников и per-stream параметров больше не требуют рестарта, если сделаны через management API или CLI. Для изменения глобальных интервалов сервис всё ещё нужно перезапустить.
+
+Для уже накопленного legacy-архива есть dry-run backfill:
+
+```bash
+mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
+```
+
+Фактическая запись `.fmp4` включается только флагом `--write`.
