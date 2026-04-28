@@ -1,6 +1,6 @@
 # Simple DVR
 
-A lightweight DVR service built with Elixir + FFmpeg for:
+A lightweight DVR service built with Elixir + Membrane/FFmpeg for:
 
 - live HLS streaming from cameras and other video source URLs;
 - archive playback by time range;
@@ -12,13 +12,13 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 
 ## What the service does
 
-- Starts and supervises one `ffmpeg` process per enabled camera from `config.json`.
+- Starts and supervises one ingest producer per enabled camera from `config.json`.
 - Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores durable archive segments under `/var/dvr/segments/<camera>/...`.
-- Can mirror transient producer `.m4s` segments from `_ingest` into self-initializing EMS-lite `.fmp4` files via `emsLiteMirrorEnabled`.
-- Uses an ingest producer boundary: the current producer is ffmpeg, and the archive contract is shared with future Membrane ingest.
-- Indexes the EMS-lite-compatible layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` for the future FFmpeg-to-Membrane ingest migration.
+- Uses Membrane as the default RTSP ingest producer, with ffmpeg available through `ingestProducer: "ffmpeg"` and as fallback for non-RTSP or RTMP-push sources.
+- The Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
+- The ffmpeg producer can still mirror transient `.m4s` segments from `_ingest` into self-initializing EMS-lite `.fmp4` files via `emsLiteMirrorEnabled`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
 - Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -94,15 +94,16 @@ Key parameters:
 - `dvrRoot`: base DVR storage directory (defaults to `/var/dvr`); segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
-- `emsLiteMirrorEnabled`: experimental mirror from current ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
-- with EMS-lite mirror enabled, the current ffmpeg producer writes transient HLS files under `dvrRoot/segments/_ingest/<camera>` and the durable archive remains under `dvrRoot/segments/<camera>`
+- `ingestProducer`: ingest producer, `membrane` by default for RTSP sources without `rtmpPushUrl`; set `ffmpeg` globally or per camera to force the ffmpeg producer
+- `emsLiteMirrorEnabled`: experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
+- with EMS-lite mirror enabled, the ffmpeg producer writes transient HLS files under `dvrRoot/segments/_ingest/<camera>` and the durable archive remains under `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in cleanup of mirrored legacy `.m4s` files during retention cycles; only cameras with EMS-lite mirror enabled are considered
 - `emsLitePruneMirroredLegacyMinAgeSeconds`: minimum legacy segment age before automatic mirrored legacy cleanup, defaults to 3600 seconds
 - `cleanupIntervalMinutes`: cleanup interval
-- `archiveStaleRestartEnabled`: stale-archive watchdog; when ffmpeg is alive but new segments stop appearing, the stream is restarted
-- `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting ffmpeg, defaults to 120 seconds
+- `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
+- `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 120 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`
@@ -112,7 +113,7 @@ Key parameters:
 - `rtmpPushUrl`: optional RTMP endpoint; unsafe SRS stream path characters such as dots are normalized to a safe stream name
 - `authMode`: playback authorization mode for HLS playlists and the Simple-DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
-- `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ffmpeg restart
+- `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ingest producer restart
 - `srsApiUrl`: SRS HTTP API base URL for the watchdog, usually `http://127.0.0.1:1985`
 
 Check the EMS-lite mirror for already stored archive data without writing files:
@@ -145,15 +146,15 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 
 The panel can:
 
-- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime, EMS-lite mirror stats, and SRS publish status from `GET /api/streams`
+- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ingest uptime, EMS-lite mirror stats, and SRS publish status from `GET /api/streams`
 - show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
 - filter the stream list by clicking aggregate summary cards
-- show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ffmpeg processes, streams without an ffmpeg process, streams with the last ffprobe error, restarting, and SRS live/viewer/bitrate stats
+- show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ingest producers, streams without a producer, streams with the last ffprobe error, restarting, and SRS live/viewer/bitrate stats
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
 - add, modify, temporarily start/stop runtime, persistently enable/disable, and delete streams through the management API
 - configure global `Auth backend URL` and per-stream playback authorization mode/token
-- show bounded in-memory stdout/stderr logs from the selected stream's `ffmpeg` instance
-- show the bounded in-memory global SimpleDVR event log for stream management, ffmpeg lifecycle, SRS watchdog, retention cleanup, archive indexing, previews, and exports
+- show bounded in-memory stdout/stderr-style logs from the selected stream's ingest producer
+- show the bounded in-memory global SimpleDVR event log for stream management, ingest lifecycle, SRS watchdog, retention cleanup, archive indexing, previews, and exports
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab
 - show client sessions in the `Clients` tab: SRS playback clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR; Simple-DVR RTMP publisher sessions are hidden and counted separately
 - show the archive timeline from `/:camera/recording_status.json`

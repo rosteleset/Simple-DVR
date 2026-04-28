@@ -4,7 +4,7 @@
 
 Simple DVR is an Elixir service that keeps:
 
-- `ffmpeg` as the media engine
+- Membrane as the default RTSP ingest engine, with ffmpeg available as fallback/override for non-RTSP and RTMP-push sources
 - `config.json` based configuration
 - the DVR file layout under `dvrRoot/segments` and `dvrRoot/previews`
 - HTTP endpoints for live, archive, preview, export, and status
@@ -14,7 +14,7 @@ Simple DVR is an Elixir service that keeps:
 
 - Elixir 1.19+
 - Erlang/OTP 28+
-- `ffmpeg`
+- `ffmpeg` for archive export, preview generation, and streams explicitly using `ingestProducer: "ffmpeg"`
 - `inotifywait` from `inotify-tools` on Linux for event-driven archive indexing
 - `nginx` for the usual production `/dvr/` alias setup
 - `SRS` if you use the current RTMP/WebRTC flow
@@ -119,15 +119,15 @@ That makes local loopback archive export work even without nginx, although nginx
 
 ## Runtime stream management
 
-Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, and `authToken`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `authMode`, and `authToken`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
 
-Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor, ffmpeg runner, and optional SRS monitor are started lazily; disabling the stream stops them again. Segment indexes are managed separately so archive metadata can still be read without holding per-camera runtime processes.
+Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor, ingest producer runner, and optional SRS monitor are started lazily; disabling the stream stops them again. Segment indexes are managed separately so archive metadata can still be read without holding per-camera runtime processes.
 
 `start` and `stop` are runtime-only operations. They do not update `config.json`: `start` can temporarily run a disabled stream, and `stop` can temporarily stop an enabled stream. `enable` and `disable` are persistent operations: they change `enabled` in config, clear any temporary runtime override, and synchronize runtime with the new desired state.
 
-SimpleDVR also runs a runtime reconciler and an ffmpeg runner health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If an ffmpeg runner is alive but has no ffmpeg process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the ffmpeg process is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (120 seconds by default), the reconciler restarts ffmpeg and writes an `archive_stale_restart` event.
+SimpleDVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (120 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
 
-SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. When EMS-lite mirror is enabled, the current ffmpeg producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
+SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `membrane` for RTSP sources without `rtmpPushUrl`; the Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`. Set `ingestProducer: "ffmpeg"` globally or per camera to force the ffmpeg producer; non-RTSP sources and RTMP-push cameras fall back to ffmpeg automatically. When EMS-lite mirror is enabled for ffmpeg ingest, the ffmpeg producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
 
 SimpleDVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by either archive path or `_ingest` path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan, and the segment index checks current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
 
@@ -211,17 +211,17 @@ The panel also reads monitoring and playback endpoints:
 
 - `GET /api/streams` for stream config and runtime status
 - stream responses include `runtimeDesired` and `runtimeOverride`; `runtimeOverride` is `started` or `stopped` only after a temporary runtime-only start/stop
-- stream responses include `ffmpegStartedAtUnix` and `ffmpegUptimeSeconds` for the currently running ffmpeg process; the admin panel shows this uptime in the stream list and selected-stream status pills
+- stream responses include `ffmpegStartedAtUnix` and `ffmpegUptimeSeconds` for the currently running ingest producer; the admin panel shows this uptime in the stream list and selected-stream status pills
 - stream responses include `ffprobeSummary` with video codec, audio codec, and bitrate from the last saved `ffprobe`; the admin panel shows these values and SRS/WebRTC publish readiness as tags in the stream list
-- stream responses include `archiveStatus`, where `writing=true` means ffmpeg is running and the latest indexed segment is still fresh
+- stream responses include `archiveStatus`, where `writing=true` means the ingest producer is running and the latest indexed segment is still fresh
 - aggregate stream counters, including SRS live/viewer/bitrate stats, are calculated in the browser from `GET /api/streams`
 - aggregate summary cards are clickable and filter the stream list; `Total` clears search and card filter
 - stream search and pagination are handled in the browser from the same loaded stream list
 - stream responses include `srsStreamName` and, when SRS API is reachable, `srs` publish stats for `rtmpPushUrl` streams; the admin panel uses `srsStreamName` for WHEP URLs
 - `POST /api/streams/bulk` for selected-stream bulk runtime start/stop, persistent enable/disable, and delete operations; the admin panel polls `GET /api/streams/bulk/:id` for task progress
-- `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
-- `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ffmpeg lifecycle, SRS watchdog, retention cleanup, archive indexing, preview generation, and archive export events
-- `GET /api/streams/:name/ffprobe` for the last saved `ffprobe` information; the probe runs when ffmpeg starts, and probe failures do not block stream startup
+- `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr-style lines from the selected stream's ingest producer
+- `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ingest lifecycle, SRS watchdog, retention cleanup, archive indexing, preview generation, and archive export events
+- `GET /api/streams/:name/ffprobe` for the last saved `ffprobe` information; the probe runs when the ingest producer starts, and probe failures do not block stream startup
 - `GET/PATCH /api/config` for global settings such as `authBackendUrl`
 - `GET /api/sessions` for client sessions: SRS playback clients are read from the SRS API, Simple-DVR RTMP publisher sessions are hidden from the table and reported as `srs.hiddenPublishers`, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
 - `GET /:camera/recording_status.json` for archive timeline ranges

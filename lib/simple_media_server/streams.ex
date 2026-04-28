@@ -26,6 +26,7 @@ defmodule SimpleMediaServer.Streams do
     ffmpeg_input_args: "ffmpegInputArgs",
     ffmpeg_args: "ffmpegArgs",
     rtmp_push_url: "rtmpPushUrl",
+    ingest_producer: "ingestProducer",
     ems_lite_mirror_enabled: "emsLiteMirrorEnabled",
     auth_mode: "authMode",
     auth_token: "authToken"
@@ -252,6 +253,7 @@ defmodule SimpleMediaServer.Streams do
       ffmpegInputArgs: camera.ffmpeg_input_args,
       ffmpegArgs: camera.ffmpeg_args,
       rtmpPushUrl: camera.rtmp_push_url,
+      ingestProducer: camera.ingest_producer,
       emsLiteMirrorEnabled: camera.ems_lite_mirror_enabled,
       emsLiteMirrorActive: SimpleMediaServer.Config.ems_lite_mirror_enabled?(config, camera),
       emsLiteMirrorStats: EmsLiteMirrorStats.get(camera.name),

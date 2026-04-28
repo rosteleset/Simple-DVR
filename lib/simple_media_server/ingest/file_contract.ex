@@ -49,6 +49,13 @@ defmodule SimpleMediaServer.Ingest.FileContract do
     end
   end
 
+  def archive_segment_path(%Config{} = config, %Camera{} = camera, unix_ms)
+      when is_integer(unix_ms) and unix_ms >= 0 do
+    with {:ok, relative} <- StorageLayout.ems_lite_relative_for_unix_ms(unix_ms) do
+      {:ok, Path.join(archive_camera_path(config, camera), relative)}
+    end
+  end
+
   def legacy_input_roots(%Config{} = config, %Camera{} = camera) do
     [
       {:archive, archive_root(config), archive_camera_path(config, camera)},

@@ -22,7 +22,11 @@ defmodule SimpleMediaServer.MixProject do
     [
       {:bandit, "~> 1.10"},
       {:plug, "~> 1.19"},
-      {:jason, "~> 1.4"}
+      {:jason, "~> 1.4"},
+      {:membrane_core, "~> 1.1"},
+      {:membrane_rtsp_plugin, "~> 0.7.0"},
+      {:membrane_http_adaptive_stream_plugin, "~> 0.21.0"},
+      {:membrane_udp_plugin, "~> 0.14.0"}
     ]
   end
 end

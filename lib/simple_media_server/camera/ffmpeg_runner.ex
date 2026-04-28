@@ -200,8 +200,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     state = refresh_runtime_state(state)
 
     if state.recording_enabled do
-      Logger.warning("#{state.camera.name} ffmpeg restart requested: #{reason}")
-      log_event(state.camera.name, :warning, "ffmpeg restart requested: #{reason}")
+      Logger.warning("#{state.camera.name} ingest producer restart requested: #{reason}")
+      log_event(state.camera.name, :warning, "ingest producer restart requested: #{reason}")
 
       if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
@@ -218,8 +218,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
            restart_timer: nil
        }}
     else
-      Logger.info("#{state.camera.name} ffmpeg restart ignored: recording disabled")
-      log_event(state.camera.name, :info, "ffmpeg restart ignored: recording disabled")
+      Logger.info("#{state.camera.name} ingest producer restart ignored: recording disabled")
+      log_event(state.camera.name, :info, "ingest producer restart ignored: recording disabled")
       {:noreply, state}
     end
   end
@@ -245,7 +245,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
     if producer_alive?(state) do
-      log_event(state.camera.name, :info, "ffmpeg health check stopped disabled runtime")
+      log_event(state.camera.name, :info, "ingest producer health check stopped disabled runtime")
       stop_ffmpeg(state)
 
       %{
@@ -281,7 +281,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         log_event(
           state.camera.name,
           :warning,
-          "ffmpeg health check found no process and no scheduled restart"
+          "ingest producer health check found no process and no scheduled restart"
         )
 
         state
@@ -295,8 +295,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   defp restart_after_exit(state, reason) do
-    Logger.warning("#{state.camera.name} ffmpeg exited (#{reason}), restarting...")
-    log_event(state.camera.name, :warning, "ffmpeg exited (#{reason}), restarting")
+    Logger.warning("#{state.camera.name} ingest producer exited (#{reason}), restarting...")
+    log_event(state.camera.name, :warning, "ingest producer exited (#{reason}), restarting")
 
     state =
       state
@@ -319,14 +319,10 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         :ok
 
       handle ->
-        Logger.info("Stopping ffmpeg for #{camera.name}")
-        log_event(camera.name, :info, "Stopping ffmpeg")
-
-        state
-        |> producer_module()
-        |> then(fn module ->
-          module.stop(handle, config.camera_stop_timeout_ms, @signal_poll_ms)
-        end)
+        module = producer_module(state)
+        Logger.info("Stopping #{module.name()} for #{camera.name}")
+        log_event(camera.name, :info, "Stopping #{module.name()}")
+        module.stop(handle, config.camera_stop_timeout_ms, @signal_poll_ms)
     end
   end
 
@@ -402,7 +398,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       |> Enum.map(fn line -> %{level: classify_log_line(line), message: line} end)
 
     FFmpegLogStore.append_many(state.camera.name, entries, %{
-      source: "ffmpeg",
+      source: producer_module(state).log_source(),
       osPid: state.os_pid
     })
 
@@ -456,8 +452,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
     unless String.starts_with?(message, "Args:") do
       EventLogStore.append(level, "#{camera_name}: #{message}", %{
-        source: "ffmpeg_runner",
-        event: "ffmpeg",
+        source: "ingest_runner",
+        event: "ingest_producer",
         camera: camera_name
       })
     end

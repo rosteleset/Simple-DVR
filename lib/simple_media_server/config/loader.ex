@@ -36,6 +36,7 @@ defmodule SimpleMediaServer.Config.Loader do
          preview_max_concurrency: integer_value(raw, "previewMaxConcurrency", 1),
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
+         ingest_producer: ingest_producer_value(raw, "ingestProducer", "membrane"),
          ems_lite_mirror_enabled: boolean_value(raw, "emsLiteMirrorEnabled", false),
          ems_lite_prune_mirrored_legacy_enabled:
            boolean_value(raw, "emsLitePruneMirroredLegacyEnabled", false),
@@ -105,6 +106,7 @@ defmodule SimpleMediaServer.Config.Loader do
              ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
              ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
              rtmp_push_url: rtmp_push_url_value(raw, name),
+             ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
              ems_lite_mirror_enabled: optional_boolean(raw, "emsLiteMirrorEnabled"),
              auth_mode: auth_mode_value(raw),
              auth_token: optional_string(raw, "authToken")
@@ -145,6 +147,31 @@ defmodule SimpleMediaServer.Config.Loader do
       "authbackend" -> "authBackend"
       "backend" -> "authBackend"
       _other -> "none"
+    end
+  end
+
+  defp ingest_producer_value(raw, key, default) do
+    raw
+    |> optional_string(key)
+    |> normalize_ingest_producer(default)
+  end
+
+  defp optional_ingest_producer(raw, key) do
+    raw
+    |> optional_string(key)
+    |> normalize_optional_ingest_producer()
+  end
+
+  defp normalize_optional_ingest_producer(nil), do: nil
+  defp normalize_optional_ingest_producer(value), do: normalize_ingest_producer(value, nil)
+
+  defp normalize_ingest_producer(nil, default), do: default
+
+  defp normalize_ingest_producer(value, default) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
+      "membrane" -> "membrane"
+      "ffmpeg" -> "ffmpeg"
+      _other -> default
     end
   end
 

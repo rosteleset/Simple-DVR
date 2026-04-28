@@ -1,6 +1,6 @@
 # Simple DVR
 
-Легковесный DVR-сервис на Elixir + FFmpeg для:
+Легковесный DVR-сервис на Elixir + Membrane/FFmpeg для:
 
 - live HLS-стриминга камер и других URL-источников видео;
 - просмотра архива по диапазону времени;
@@ -12,13 +12,13 @@
 
 ## Что делает сервис
 
-- Запускает и супервизит по одному `ffmpeg` процессу на каждую enabled-камеру из `config.json`.
+- Запускает и супервизит по одному ingest producer на каждую enabled-камеру из `config.json`.
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
-- Может зеркалировать transient producer `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
-- Выделяет ingest producer boundary: текущий producer — ffmpeg, а archive contract общий для будущего Membrane ingest.
-- Индексирует EMS-lite-совместимый layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` для будущей миграции ingest с FFmpeg на Membrane.
+- Использует Membrane как default RTSP ingest producer; ffmpeg доступен через `ingestProducer: "ffmpeg"` и как fallback для не-RTSP источников или камер с RTMP push.
+- Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
+- ffmpeg producer по-прежнему может зеркалировать transient `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -94,15 +94,16 @@ mix run --no-halt
 - `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
-- `emsLiteMirrorEnabled`: экспериментальный mirror из текущих ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
-- при включенном EMS-lite mirror текущий ffmpeg producer пишет transient HLS-файлы в `dvrRoot/segments/_ingest/<camera>`, а durable archive остается в `dvrRoot/segments/<camera>`
+- `ingestProducer`: ingest producer, по умолчанию `membrane` для RTSP-источников без `rtmpPushUrl`; `ffmpeg` можно задать глобально или на камере для принудительного ffmpeg producer
+- `emsLiteMirrorEnabled`: экспериментальный mirror из ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
+- при включенном EMS-lite mirror ffmpeg producer пишет transient HLS-файлы в `dvrRoot/segments/_ingest/<camera>`, а durable archive остается в `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in очистка mirrored legacy `.m4s` во время retention cycles; берутся только камеры с включенным EMS-lite mirror
 - `emsLitePruneMirroredLegacyMinAgeSeconds`: минимальный возраст legacy-сегмента для автоматической очистки, по умолчанию 3600 секунд
 - `cleanupIntervalMinutes`: интервал запуска очистки
-- `archiveStaleRestartEnabled`: watchdog stale-архива; если ffmpeg жив, но новые сегменты не появляются, поток перезапускается
-- `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ffmpeg, по умолчанию 120 секунд
+- `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
+- `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 120 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
@@ -112,7 +113,7 @@ mix run --no-halt
 - `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
-- `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ffmpeg
+- `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ingest producer
 - `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
 EMS-lite mirror можно проверить без записи уже накопленного архива:
@@ -145,15 +146,15 @@ mirrored-сегменты также удаляются сразу после с
 
 Панель умеет:
 
-- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ffmpeg uptime, EMS-lite mirror stats и SRS publish из `GET /api/streams`
+- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ingest uptime, EMS-lite mirror stats и SRS publish из `GET /api/streams`
 - показывать в списке теги из `ffprobeSummary`: video codec, audio codec, bitrate и готовность SRS/WebRTC publish
 - фильтровать список потоков кликом по карточкам сводной статистики
-- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ffmpeg process, потокам без процесса ffmpeg, потокам с последней ошибкой ffprobe, restarting и SRS live/viewer/bitrate stats
+- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ingest producers, потокам без producer, потокам с последней ошибкой ffprobe, restarting и SRS live/viewer/bitrate stats
 - искать и постранично показывать потоки по имени/source URL, выделять видимую страницу и выполнять массовый старт/стоп/включение/отключение/удаление
 - добавлять, изменять, временно запускать/останавливать runtime, постоянно включать/выключать и удалять потоки через management API
 - задавать глобальный `Auth backend URL` и per-stream режим/token playback-авторизации
-- показывать ограниченный in-memory stdout/stderr log экземпляра `ffmpeg` для выбранного потока
-- показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ffmpeg, SRS watchdog, retention cleanup, индексации архива, preview и export
+- показывать ограниченный in-memory stdout/stderr-style log ingest producer для выбранного потока
+- показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо`
 - показывать клиентские сессии во вкладке `Клиенты`: SRS playback clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR; собственные RTMP publisher-сессии Simple-DVR скрываются и считаются отдельно
 - показывать таймлайн архива из `/:camera/recording_status.json`

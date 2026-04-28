@@ -128,7 +128,7 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
 
     if missing >= threshold do
       reason =
-        "SRS stream #{state.stream_name} missing for #{missing} checks, restarting ffmpeg"
+        "SRS stream #{state.stream_name} missing for #{missing} checks, restarting ingest producer"
 
       case FFmpegRunner.restart(state.camera.name, reason) do
         :ok ->
@@ -144,12 +144,12 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
 
         {:error, restart_reason} ->
           Logger.warning(
-            "#{state.camera.name}: failed to request ffmpeg restart: #{inspect(restart_reason)}"
+            "#{state.camera.name}: failed to request ingest producer restart: #{inspect(restart_reason)}"
           )
 
           EventLogStore.append(
             :warning,
-            "#{state.camera.name}: failed to request ffmpeg restart: #{inspect(restart_reason)}",
+            "#{state.camera.name}: failed to request ingest producer restart: #{inspect(restart_reason)}",
             %{
               source: "srs_monitor",
               event: "srs_stream_missing_restart_failed",

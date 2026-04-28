@@ -13,6 +13,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "dvrRoot" => "/var/custom",
         "segmentDuration" => 6,
         "liveWindow" => 10,
+        "ingestProducer" => "membrane",
         "emsLiteMirrorEnabled" => true,
         "emsLitePruneMirroredLegacyEnabled" => true,
         "emsLitePruneMirroredLegacyMinAgeSeconds" => 120,
@@ -44,6 +45,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             "ffmpegInputArgs" => ["-re"],
             "ffmpegArgs" => ["-bsf:v", "dump_extra"],
             "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam2",
+            "ingestProducer" => "ffmpeg",
             "emsLiteMirrorEnabled" => false
           },
           %{
@@ -62,6 +64,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Config.previews_root(config) == "/var/custom/previews"
     assert config.segment_duration == 6
     assert config.live_window == 10
+    assert config.ingest_producer == "membrane"
     assert config.ems_lite_mirror_enabled == true
     assert config.ems_lite_prune_mirrored_legacy_enabled == true
     assert config.ems_lite_prune_mirrored_legacy_min_age_seconds == 120
@@ -87,6 +90,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
+    assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg"
     assert Enum.at(config.cameras, 1).ems_lite_mirror_enabled == false
     assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 0)) == true
     assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 1)) == false

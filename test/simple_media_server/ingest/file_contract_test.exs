@@ -56,6 +56,15 @@ defmodule SimpleMediaServer.Ingest.FileContractTest do
     File.rm_rf!(root)
   end
 
+  test "builds durable EMS-lite archive segment path" do
+    config = %Config{dvr_root: "/var/dvr"}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert FileContract.archive_segment_path(config, camera, unix_ms) ==
+             {:ok, "/var/dvr/segments/cam1/2024/06/15/14/1718461800000.fmp4"}
+  end
+
   defp write_segment(camera_path, filename) do
     path = Path.join([camera_path, "2024-02-28", "10", filename])
     File.mkdir_p!(Path.dirname(path))

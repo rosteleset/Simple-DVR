@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Config do
             preview_max_concurrency: 1,
             segment_duration: 4,
             live_window: 6,
+            ingest_producer: "membrane",
             ems_lite_mirror_enabled: false,
             ems_lite_prune_mirrored_legacy_enabled: false,
             ems_lite_prune_mirrored_legacy_min_age_seconds: 3_600,
@@ -39,6 +40,7 @@ defmodule SimpleMediaServer.Config do
               ffmpeg_input_args: [],
               ffmpeg_args: [],
               rtmp_push_url: nil,
+              ingest_producer: nil,
               ems_lite_mirror_enabled: nil,
               auth_mode: "none",
               auth_token: nil

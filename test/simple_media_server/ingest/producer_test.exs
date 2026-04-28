@@ -4,12 +4,51 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Ingest.FFmpegProducer
+  alias SimpleMediaServer.Ingest.MembraneProducer
   alias SimpleMediaServer.Ingest.Producer
 
-  test "selects the ffmpeg producer by default" do
+  test "selects the membrane producer by default" do
     config = %Config{}
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
 
+    assert Producer.module(config, camera) == MembraneProducer
+    assert Producer.name(config, camera) == "membrane"
+  end
+
+  test "selects ffmpeg with global override" do
+    config = %Config{ingest_producer: "ffmpeg"}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+
     assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
+  end
+
+  test "selects ffmpeg with per-camera override" do
+    config = %Config{ingest_producer: "membrane"}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid", ingest_producer: "ffmpeg"}
+
+    assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
+  end
+
+  test "falls back to ffmpeg for non-RTSP sources" do
+    config = %Config{ingest_producer: "membrane"}
+    camera = %Camera{name: "file_cam", source: "/tmp/missing-input.mp4"}
+
+    assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
+  end
+
+  test "falls back to ffmpeg for RTMP push cameras" do
+    config = %Config{ingest_producer: "membrane"}
+
+    camera = %Camera{
+      name: "srs_cam",
+      source: "rtsp://example.invalid",
+      rtmp_push_url: "rtmp://127.0.0.1/live/srs_cam"
+    }
+
+    assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
   end
 end
