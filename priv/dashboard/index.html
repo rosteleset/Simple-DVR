@@ -43,52 +43,59 @@
         </div>
       </section>
 
-      <section class="section">
-        <div class="section-head">
-          <h2>Сервер</h2>
-        </div>
-        <div class="metric-grid" id="host-summary"></div>
-      </section>
+      <div class="dashboard-row">
+        <section class="section">
+          <div class="section-head">
+            <h2>Сервер</h2>
+          </div>
+          <div class="metric-grid" id="host-summary"></div>
+        </section>
 
-      <section class="section">
-        <div class="section-head">
-          <h2>CPU</h2>
-        </div>
-        <div class="metric-grid" id="cpu-overview"></div>
-        <details class="core-details">
-          <summary>Детальная статистика по ядрам</summary>
-          <div class="core-list" id="cpu-cores"></div>
-        </details>
-      </section>
+        <section class="section">
+          <div class="section-head">
+            <h2>CPU</h2>
+          </div>
+          <div class="metric-grid" id="cpu-overview"></div>
+          <details class="core-details">
+            <summary>Детальная статистика по ядрам</summary>
+            <div class="core-list" id="cpu-cores"></div>
+          </details>
+        </section>
+      </div>
 
-      <section class="section">
-        <div class="section-head">
-          <h2>Память</h2>
-        </div>
-        <div class="metric-grid" id="memory-overview"></div>
-      </section>
+      <div class="dashboard-row">
+        <section class="section">
+          <div class="section-head">
+            <h2>Память</h2>
+          </div>
+          <div class="metric-grid" id="memory-overview"></div>
+        </section>
 
-      <section class="section">
-        <div class="section-head">
-          <h2>Процессы</h2>
-        </div>
-        <div class="metric-grid" id="process-summary"></div>
-        <div class="table-shell">
-          <table>
-            <thead>
-              <tr>
-                <th>PID</th>
-                <th>Процесс</th>
-                <th>Состояние</th>
-                <th>CPU</th>
-                <th>RSS</th>
-                <th>Threads</th>
-              </tr>
-            </thead>
-            <tbody id="process-table"></tbody>
-          </table>
-        </div>
-      </section>
+        <section class="section">
+          <div class="section-head">
+            <h2>Процессы</h2>
+          </div>
+          <div class="metric-grid" id="process-summary"></div>
+          <details class="process-details">
+            <summary>Детальная статистика по процессам</summary>
+            <div class="table-shell">
+              <table>
+                <thead>
+                  <tr>
+                    <th>PID</th>
+                    <th>Процесс</th>
+                    <th>Состояние</th>
+                    <th>CPU</th>
+                    <th>RSS</th>
+                    <th>Threads</th>
+                  </tr>
+                </thead>
+                <tbody id="process-table"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+      </div>
 
       <section class="section split">
         <div>

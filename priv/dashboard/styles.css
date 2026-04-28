@@ -164,6 +164,12 @@ label {
   padding: 14px;
 }
 
+.dashboard-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
 .section.split {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.75fr);
@@ -220,14 +226,16 @@ label {
   margin-top: 12px;
 }
 
-.core-details {
+.core-details,
+.process-details {
   margin-top: 12px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--surface);
 }
 
-.core-details summary {
+.core-details summary,
+.process-details summary {
   padding: 10px 12px;
   color: var(--text);
   font-weight: 650;
@@ -237,6 +245,10 @@ label {
 .core-details .core-list {
   margin: 0;
   padding: 0 12px 12px;
+}
+
+.process-details .table-shell {
+  margin: 0 12px 12px;
 }
 
 .bar-row {
@@ -345,6 +357,7 @@ tr:last-child td {
 
 @media (max-width: 1100px) {
   .topbar,
+  .dashboard-row,
   .section.split {
     grid-template-columns: 1fr;
   }
