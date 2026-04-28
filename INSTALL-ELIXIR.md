@@ -309,10 +309,13 @@ Versions before the split storage layout wrote everything under `/var/dvr/<camer
 
 If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while SimpleDVR is stopped so ffmpeg cannot write into the old tree during the move.
 
-Commands for the default `dvrRoot=/var/dvr`:
+Commands for the default `dvrRoot=/var/dvr`. Set `SERVICE` to the systemd unit that actually runs the Elixir service: new installs usually use `simple-dvr`, while older staging hosts may use `simple-media-server`.
 
 ```bash
-sudo systemctl stop simple-dvr
+SERVICE=simple-dvr
+# SERVICE=simple-media-server
+
+sudo systemctl stop "$SERVICE"
 
 sudo mkdir -p /var/dvr/segments /var/dvr/previews
 
@@ -332,7 +335,11 @@ while IFS= read -r -d "" path; do
 done
 '
 
-sudo chown -R www-data:www-data /var/dvr
+DVR_USER="$(systemctl show "$SERVICE" -p User --value)"
+DVR_GROUP="$(systemctl show "$SERVICE" -p Group --value)"
+[ -n "$DVR_USER" ] || DVR_USER=www-data
+[ -n "$DVR_GROUP" ] || DVR_GROUP="$DVR_USER"
+sudo chown -R "$DVR_USER:$DVR_GROUP" /var/dvr
 ```
 
 Then update the nginx alias:
@@ -348,7 +355,7 @@ Apply the config and restart SimpleDVR:
 ```bash
 sudo nginx -t
 sudo systemctl reload nginx
-sudo systemctl start simple-dvr
+sudo systemctl start "$SERVICE"
 ```
 
 Post-migration checks:
