@@ -28,6 +28,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
 
     segment_duration = Map.fetch!(opts, :segment_duration)
     chunk_target_duration = Map.get(opts, :chunk_target_duration)
+    rtmp_url = normalize_rtmp_url(Map.get(opts, :rtmp_url))
 
     storage = %Membrane.HTTPAdaptiveStream.Storages.SendStorage{destination: parent}
 
@@ -51,7 +52,8 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
       stream_id: stream_id,
       parent: parent,
       segment_duration: segment_duration,
-      chunk_target_duration: chunk_target_duration
+      chunk_target_duration: chunk_target_duration,
+      rtmp_url: rtmp_url
     }
 
     {[spec: spec], state}
@@ -73,25 +75,13 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
 
       send(state.parent, {:sms_membrane, :tracks_ready, state.stream_id, fingerprint, summaries})
 
-      track_specs =
-        Enum.map(supported, fn track ->
-          encoding = sink_encoding(track)
+      rtmp_tracks = rtmp_tracks(supported, state)
+      notify_rtmp_status(rtmp_tracks, summaries, state)
 
-          in_opts =
-            [
-              encoding: encoding,
-              segment_duration: state.segment_duration,
-              track_name: safe_track_name(track)
-            ]
-            |> maybe_put_partial(state.chunk_target_duration, state.segment_duration)
+      track_specs = hls_track_specs(supported, rtmp_tracks, state)
+      rtmp_sink_spec = rtmp_sink_spec(rtmp_tracks, state)
 
-          get_child(:source)
-          |> via_out(Pad.ref(:output, track.control_path))
-          |> via_in(:input, options: in_opts)
-          |> get_child(:sink)
-        end)
-
-      {[spec: track_specs], state}
+      {[spec: rtmp_sink_spec ++ track_specs], state}
     end
   end
 
@@ -158,6 +148,124 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
 
     "#{track.type}_#{hash}"
   end
+
+  defp hls_track_specs(supported, rtmp_tracks, state) do
+    Enum.flat_map(supported, fn track ->
+      in_opts = hls_input_options(track, state)
+
+      case rtmp_pad(track, rtmp_tracks) do
+        nil ->
+          [
+            get_child(:source)
+            |> via_out(Pad.ref(:output, track.control_path))
+            |> via_in(:input, options: in_opts)
+            |> get_child(:sink)
+          ]
+
+        rtmp_pad ->
+          tee = {:rtmp_tee, safe_track_name(track)}
+
+          [
+            child(tee, Membrane.Tee.Parallel),
+            get_child(:source)
+            |> via_out(Pad.ref(:output, track.control_path))
+            |> get_child(tee),
+            get_child(tee)
+            |> via_out(Pad.ref(:output, :hls))
+            |> via_in(:input, options: in_opts)
+            |> get_child(:sink),
+            get_child(tee)
+            |> via_out(Pad.ref(:output, :rtmp))
+            |> rtmp_parser(track)
+            |> via_in(rtmp_pad)
+            |> get_child(:rtmp_sink)
+          ]
+      end
+    end)
+  end
+
+  defp rtmp_parser(link_builder, %{type: :video}) do
+    child(link_builder, {:rtmp_h264_parser, make_ref()}, %Membrane.H264.Parser{
+      output_stream_structure: :avc1
+    })
+  end
+
+  defp rtmp_parser(link_builder, _track), do: link_builder
+
+  defp hls_input_options(track, state) do
+    [
+      encoding: sink_encoding(track),
+      segment_duration: state.segment_duration,
+      track_name: safe_track_name(track)
+    ]
+    |> maybe_put_partial(state.chunk_target_duration, state.segment_duration)
+  end
+
+  defp rtmp_sink_spec([], _state), do: []
+
+  defp rtmp_sink_spec(rtmp_tracks, state) do
+    track_types = rtmp_tracks |> Enum.map(& &1.type) |> Enum.uniq()
+
+    [
+      child(:rtmp_sink, %Membrane.RTMP.Sink{
+        rtmp_url: state.rtmp_url,
+        tracks: track_types,
+        max_attempts: 5
+      })
+    ]
+  end
+
+  defp rtmp_tracks(_supported, %{rtmp_url: nil}), do: []
+
+  defp rtmp_tracks(supported, _state) do
+    case Enum.find(supported, &rtmp_video_track?/1) do
+      nil ->
+        []
+
+      video ->
+        audio = Enum.find(supported, &rtmp_audio_track?/1)
+        [video | List.wrap(audio)]
+    end
+  end
+
+  defp rtmp_pad(track, rtmp_tracks) do
+    if Enum.any?(rtmp_tracks, &same_track?(&1, track)) do
+      Pad.ref(track.type, 0)
+    end
+  end
+
+  defp same_track?(left, right),
+    do: left.control_path == right.control_path and left.type == right.type
+
+  defp rtmp_video_track?(%{type: :video} = track) do
+    encoding_upper(track) in ["H264", "AVC"]
+  end
+
+  defp rtmp_video_track?(_track), do: false
+
+  defp rtmp_audio_track?(%{type: :audio} = track), do: aac?(track)
+  defp rtmp_audio_track?(_track), do: false
+
+  defp notify_rtmp_status([], _summaries, %{rtmp_url: nil}), do: :ok
+
+  defp notify_rtmp_status([], summaries, state) do
+    send(state.parent, {:sms_membrane, :rtmp_publish_skipped, state.stream_id, summaries})
+  end
+
+  defp notify_rtmp_status(rtmp_tracks, _summaries, state) do
+    track_types = rtmp_tracks |> Enum.map(& &1.type) |> Enum.uniq()
+    send(state.parent, {:sms_membrane, :rtmp_publish_enabled, state.stream_id, track_types})
+  end
+
+  defp normalize_rtmp_url(url) when is_binary(url) do
+    url = String.trim(url)
+
+    if String.match?(url, ~r/^rtmps?:\/\//i) do
+      url
+    end
+  end
+
+  defp normalize_rtmp_url(_url), do: nil
 
   defp maybe_put_partial(opts, nil, _segment), do: opts
 

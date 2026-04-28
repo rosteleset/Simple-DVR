@@ -41,7 +41,7 @@ defmodule SimpleMediaServer.Ingest.Producer do
   defp normalize(_value, default), do: default
 
   defp membrane_module(%Camera{} = camera) do
-    if rtsp_source?(camera.source) and not rtmp_push?(camera.rtmp_push_url) do
+    if rtsp_source?(camera.source) do
       MembraneProducer
     else
       FFmpegProducer
@@ -53,7 +53,4 @@ defmodule SimpleMediaServer.Ingest.Producer do
   end
 
   defp rtsp_source?(_source), do: false
-
-  defp rtmp_push?(url) when is_binary(url), do: String.trim(url) != ""
-  defp rtmp_push?(_url), do: false
 end

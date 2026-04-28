@@ -39,7 +39,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
-  test "falls back to ffmpeg for RTMP push cameras" do
+  test "uses membrane for RTSP RTMP push cameras" do
     config = %Config{ingest_producer: "membrane"}
 
     camera = %Camera{
@@ -48,7 +48,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
       rtmp_push_url: "rtmp://127.0.0.1/live/srs_cam"
     }
 
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
+    assert Producer.module(config, camera) == MembraneProducer
+    assert Producer.name(config, camera) == "membrane"
   end
 end

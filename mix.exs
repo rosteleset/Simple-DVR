@@ -26,6 +26,7 @@ defmodule SimpleMediaServer.MixProject do
       {:membrane_core, "~> 1.1"},
       {:membrane_rtsp_plugin, "~> 0.7.0"},
       {:membrane_http_adaptive_stream_plugin, "~> 0.21.0"},
+      {:membrane_rtmp_plugin, "~> 0.29.3"},
       {:membrane_udp_plugin, "~> 0.14.0"}
     ]
   end

@@ -16,7 +16,8 @@
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
-- Использует Membrane как default RTSP ingest producer; ffmpeg доступен через `ingestProducer: "ffmpeg"` и как fallback для не-RTSP источников или камер с RTMP push.
+- Использует Membrane как default RTSP ingest producer; ffmpeg доступен через `ingestProducer: "ffmpeg"` и как fallback для не-RTSP источников.
+- Публикует RTSP H.264/AAC потоки в `rtmpPushUrl` через Membrane; H.265/HEVC потоки продолжают писать DVR, но для SRS/WebRTC требуют ffmpeg или транскодирование на стороне камеры.
 - Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - ffmpeg producer по-прежнему может зеркалировать transient `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
@@ -94,7 +95,7 @@ mix run --no-halt
 - `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
-- `ingestProducer`: ingest producer, по умолчанию `membrane` для RTSP-источников без `rtmpPushUrl`; `ffmpeg` можно задать глобально или на камере для принудительного ffmpeg producer
+- `ingestProducer`: ingest producer, по умолчанию `membrane` для RTSP-источников; `ffmpeg` можно задать глобально или на камере для принудительного ffmpeg producer
 - `emsLiteMirrorEnabled`: экспериментальный mirror из ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
 - при включенном EMS-lite mirror ffmpeg producer пишет transient HLS-файлы в `dvrRoot/segments/_ingest/<camera>`, а durable archive остается в `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in очистка mirrored legacy `.m4s` во время retention cycles; берутся только камеры с включенным EMS-lite mirror
@@ -109,8 +110,8 @@ mix run --no-halt
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
 - `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
-- `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста; при `rtmpPushUrl` это общие output args для HLS и RTMP веток
-- `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream
+- `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
+- `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream. Membrane публикует в RTMP только H.264 video с опциональным AAC audio.
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
 - `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ingest producer

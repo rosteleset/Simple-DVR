@@ -30,10 +30,13 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       when is_integer(start_unix) do
     case GenServer.start_link(__MODULE__, {config, camera, start_unix}) do
       {:ok, pid} ->
+        args = ["membrane", "--rtsp-source", camera.name]
+        args = if rtmp_push?(camera.rtmp_push_url), do: args ++ ["--rtmp-push"], else: args
+
         {:ok,
          %{
            pid: pid,
-           args: ["membrane", "--rtsp-source", camera.name],
+           args: args,
            started_at_unix: start_unix
          }}
 
@@ -144,6 +147,21 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     {:noreply, state}
   end
 
+  def handle_info({:sms_membrane, :rtmp_publish_enabled, _stream_id, track_types}, state) do
+    log(state, :info, "Membrane RTMP publish enabled: #{inspect(track_types)}")
+    {:noreply, state}
+  end
+
+  def handle_info({:sms_membrane, :rtmp_publish_skipped, _stream_id, summaries}, state) do
+    log(
+      state,
+      :warning,
+      "Membrane RTMP publish skipped: RTSP stream has no H264 video track, tracks=#{inspect(summaries, charlists: :as_lists)}"
+    )
+
+    {:noreply, state}
+  end
+
   def handle_info({:sms_membrane, :no_supported_tracks, _stream_id}, state) do
     log(state, :warning, "Membrane found no supported RTSP tracks")
 
@@ -205,6 +223,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       parent: self(),
       stream_id: state.camera.name,
       stream_url: state.camera.source,
+      rtmp_url: state.camera.rtmp_push_url,
       audio_mode: state.audio_mode,
       segment_duration: Membrane.Time.seconds(segment_seconds),
       chunk_target_duration: Membrane.Time.seconds(chunk_seconds)
@@ -372,6 +391,9 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   defp audio_mode(%Camera{disable_audio: true}), do: :off
   defp audio_mode(%Camera{audio_args: ["-an"]}), do: :off
   defp audio_mode(_camera), do: :asis
+
+  defp rtmp_push?(url) when is_binary(url), do: String.trim(url) != ""
+  defp rtmp_push?(_url), do: false
 
   defp log(state, level, message) do
     Logger.log(level, "#{state.camera.name}: #{message}")
