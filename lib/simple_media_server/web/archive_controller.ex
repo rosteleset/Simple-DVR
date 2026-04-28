@@ -88,10 +88,11 @@ defmodule SimpleMediaServer.Web.ArchiveController do
     init_resolver = InitMap.resolver(config.dvr_root, camera_name)
 
     playlist_entries =
-      Enum.map(selected_entries, fn %{relative: relative, unix: unix} ->
+      Enum.map(selected_entries, fn %{relative: relative, unix: unix} = entry ->
         %{
           segment_uri: "/dvr/#{camera_name}/#{relative}",
-          init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
+          init_uri: InitMap.init_uri_for_segment(init_resolver, unix),
+          duration: Map.get(entry, :duration)
         }
       end)
 

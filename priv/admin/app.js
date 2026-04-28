@@ -4,13 +4,28 @@
   const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
   const DEFAULT_STREAM_PAGE_SIZE = 50;
   const EVENT_LOG_LEVELS = ["debug", "info", "warning", "error"];
+  const HLS_STALL_CHECK_MS = 10000;
+  const HLS_MAX_RECOVERY_ATTEMPTS = 3;
+  const HLS_MAX_AUTO_RESTARTS = 3;
+  const HLS_RESTART_RESET_MS = 30000;
   const HLS_BUFFER_CONFIG = {
     lowLatencyMode: true,
+    liveSyncDurationCount: 3,
+    liveMaxLatencyDurationCount: 6,
+    maxLiveSyncPlaybackRate: 1.5,
     backBufferLength: 30,
     liveBackBufferLength: 30,
     maxBufferLength: 30,
     maxMaxBufferLength: 60,
-    maxBufferSize: 60 * 1000 * 1000
+    maxBufferSize: 60 * 1000 * 1000,
+    manifestLoadingMaxRetry: 6,
+    manifestLoadingRetryDelay: 1000,
+    levelLoadingMaxRetry: 6,
+    levelLoadingRetryDelay: 1000,
+    fragLoadingMaxRetry: 6,
+    fragLoadingRetryDelay: 1000,
+    nudgeOffset: 0.2,
+    nudgeMaxRetry: 5
   };
 
   const state = {
@@ -25,8 +40,10 @@
     selectionEnd: null,
     archiveSelectionStream: null,
     hls: null,
+    hlsContext: null,
     pc: null,
     playerActive: false,
+    playerCleanup: [],
     refreshTimer: null,
     creatingNew: false,
     formDirty: false,
@@ -1359,10 +1376,25 @@
     };
   }
 
-  async function playHls(url, label) {
+  async function playHls(url, label, options = {}) {
     stopPlayback();
+    const context = {
+      url,
+      label,
+      live: Boolean(options.live),
+      restartCount: options.restartCount || 0,
+      startedAt: Date.now(),
+      recoveryAttempts: 0,
+      stallTimer: null,
+      lastTime: 0,
+      lastProgressAt: Date.now(),
+      statusShown: false
+    };
+    state.hlsContext = context;
     els.playerMeta.textContent = label;
     setPlayerActive(true);
+    attachHlsWatchdog(context);
+
     try {
       if (els.player.canPlayType("application/vnd.apple.mpegurl")) {
         els.player.src = url;
@@ -1374,6 +1406,7 @@
         throw new Error("HLS is not supported in this browser");
       }
       state.hls = new window.Hls(HLS_BUFFER_CONFIG);
+      attachHlsErrorRecovery(state.hls, context);
       state.hls.loadSource(url);
       state.hls.attachMedia(els.player);
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
@@ -1383,6 +1416,168 @@
       resetPlayerState();
       throw error;
     }
+  }
+
+  function attachHlsWatchdog(context) {
+    bindPlayerEvent("waiting", () => scheduleHlsStallCheck(context, "waiting"));
+    bindPlayerEvent("stalled", () => scheduleHlsStallCheck(context, "stalled"));
+    bindPlayerEvent("error", () => scheduleHlsStallCheck(context, "media error"));
+    bindPlayerEvent("playing", () => markHlsProgress(context, true));
+    bindPlayerEvent("canplay", () => markHlsProgress(context, true));
+    bindPlayerEvent("timeupdate", () => markHlsProgress(context, false));
+  }
+
+  function attachHlsErrorRecovery(hls, context) {
+    if (!window.Hls || !hls || !window.Hls.Events) return;
+
+    hls.on(window.Hls.Events.ERROR, (_event, data = {}) => {
+      if (state.hlsContext !== context) return;
+
+      const detail = String(data.details || "hls error");
+      if (!data.fatal) {
+        if (detail.toLowerCase().includes("stall")) {
+          scheduleHlsStallCheck(context, detail);
+        }
+        return;
+      }
+
+      const type = String(data.type || "");
+      if (type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+        setHlsStatus(context, `восстановление сети: ${detail}`);
+        hls.startLoad(-1);
+        scheduleHlsStallCheck(context, detail);
+      } else if (type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+        setHlsStatus(context, `восстановление media: ${detail}`);
+        hls.recoverMediaError();
+        scheduleHlsStallCheck(context, detail);
+      } else {
+        restartHlsPlayback(context, detail);
+      }
+    });
+  }
+
+  function bindPlayerEvent(type, handler) {
+    els.player.addEventListener(type, handler);
+    state.playerCleanup.push(() => els.player.removeEventListener(type, handler));
+  }
+
+  function cleanupPlayerEvents() {
+    for (const cleanup of state.playerCleanup.splice(0)) {
+      cleanup();
+    }
+  }
+
+  function scheduleHlsStallCheck(context, reason) {
+    if (state.hlsContext !== context || context.stallTimer || !state.playerActive) return;
+
+    const observedTime = els.player.currentTime || 0;
+    context.stallTimer = window.setTimeout(() => {
+      context.stallTimer = null;
+      if (state.hlsContext !== context || !state.playerActive || els.player.paused) return;
+
+      const currentTime = els.player.currentTime || 0;
+      const noProgress = Math.abs(currentTime - observedTime) < 0.15;
+      const oldProgress = Date.now() - context.lastProgressAt >= HLS_STALL_CHECK_MS;
+      if (noProgress || oldProgress || els.player.readyState < 3) {
+        recoverHlsPlayback(context, reason);
+      }
+    }, HLS_STALL_CHECK_MS);
+  }
+
+  function clearHlsStallTimer(context) {
+    if (context && context.stallTimer) {
+      window.clearTimeout(context.stallTimer);
+      context.stallTimer = null;
+    }
+  }
+
+  function markHlsProgress(context, force) {
+    if (state.hlsContext !== context) return;
+
+    const currentTime = els.player.currentTime || 0;
+    const advanced = Math.abs(currentTime - context.lastTime) > 0.05;
+    if (!force && !advanced) return;
+
+    context.lastTime = currentTime;
+    context.lastProgressAt = Date.now();
+    context.recoveryAttempts = 0;
+    if (Date.now() - context.startedAt > HLS_RESTART_RESET_MS) {
+      context.restartCount = 0;
+    }
+    clearHlsStallTimer(context);
+    if (context.statusShown) {
+      els.playerMeta.textContent = context.label;
+      context.statusShown = false;
+    }
+  }
+
+  function recoverHlsPlayback(context, reason) {
+    if (state.hlsContext !== context) return;
+
+    context.recoveryAttempts += 1;
+    if (context.recoveryAttempts > HLS_MAX_RECOVERY_ATTEMPTS) {
+      restartHlsPlayback(context, reason);
+      return;
+    }
+
+    setHlsStatus(context, `восстановление HLS: ${reason}`);
+    if (context.live) seekHlsLiveEdge();
+
+    if (state.hls) {
+      state.hls.startLoad(-1);
+      if (context.recoveryAttempts >= 2) {
+        state.hls.recoverMediaError();
+      }
+    } else {
+      els.player.load();
+    }
+
+    els.player.play().catch(() => {});
+    scheduleHlsStallCheck(context, "after recovery");
+  }
+
+  function restartHlsPlayback(context, reason) {
+    if (state.hlsContext !== context) return;
+
+    const nextRestartCount = context.restartCount + 1;
+    if (nextRestartCount > HLS_MAX_AUTO_RESTARTS) {
+      setHlsStatus(context, `HLS не восстановился: ${reason}. Нажмите Live HLS ещё раз.`);
+      return;
+    }
+
+    setHlsStatus(context, `переподключение HLS: ${reason}`);
+    const { url, label, live } = context;
+    window.setTimeout(() => {
+      if (state.hlsContext !== context) return;
+      playHls(url, label, { live, restartCount: nextRestartCount }).catch((error) => {
+        resetPlayerState();
+        toast(error.message || String(error));
+      });
+    }, 250);
+  }
+
+  function seekHlsLiveEdge() {
+    if (state.hls && Number.isFinite(state.hls.liveSyncPosition)) {
+      const liveSyncPosition = state.hls.liveSyncPosition;
+      if (liveSyncPosition > 0 && Math.abs((els.player.currentTime || 0) - liveSyncPosition) > 1) {
+        els.player.currentTime = liveSyncPosition;
+        return;
+      }
+    }
+
+    const seekable = els.player.seekable;
+    if (seekable && seekable.length > 0) {
+      const edge = seekable.end(seekable.length - 1);
+      if (Number.isFinite(edge) && edge > 1) {
+        els.player.currentTime = Math.max(edge - 1, 0);
+      }
+    }
+  }
+
+  function setHlsStatus(context, suffix) {
+    if (state.hlsContext !== context) return;
+    context.statusShown = true;
+    els.playerMeta.textContent = `${context.label} · ${suffix}`;
   }
 
   function loadHlsJs() {
@@ -1480,6 +1675,11 @@
   }
 
   function stopPlayback() {
+    const hlsContext = state.hlsContext;
+    clearHlsStallTimer(hlsContext);
+    state.hlsContext = null;
+    cleanupPlayerEvents();
+
     if (state.hls) {
       state.hls.stopLoad();
       state.hls.detachMedia();
@@ -1608,7 +1808,7 @@
 
   function playLiveHls() {
     const url = liveHlsUrl();
-    return playHls(url, `Live HLS: ${url}`);
+    return playHls(url, `Live HLS: ${url}`, { live: true });
   }
 
   function archiveHlsUrl() {

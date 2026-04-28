@@ -33,10 +33,11 @@ defmodule SimpleMediaServer.Web.LiveController do
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
 
     playlist_entries =
-      Enum.map(live_snapshot.entries, fn %{relative: relative, unix: unix} ->
+      Enum.map(live_snapshot.entries, fn %{relative: relative, unix: unix} = entry ->
         %{
           segment_uri: "/dvr/#{camera_name}/#{relative}",
-          init_uri: InitMap.init_uri_for_segment(init_resolver, unix)
+          init_uri: InitMap.init_uri_for_segment(init_resolver, unix),
+          duration: Map.get(entry, :duration)
         }
       end)
 
