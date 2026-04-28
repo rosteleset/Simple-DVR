@@ -46,4 +46,41 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
              "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
            ]
   end
+
+  test "builds preview ffmpeg args for self-initializing fmp4 segments" do
+    args =
+      Generator.self_initializing_preview_ffmpeg_args(
+        0.2,
+        "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
+        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+      )
+
+    assert args == [
+             "-nostdin",
+             "-threads",
+             "1",
+             "-loglevel",
+             "error",
+             "-i",
+             "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
+             "-an",
+             "-t",
+             "0.2",
+             "-c:v",
+             "libx264",
+             "-preset",
+             "ultrafast",
+             "-profile:v",
+             "baseline",
+             "-level",
+             "3.1",
+             "-pix_fmt",
+             "yuv420p",
+             "-tag:v",
+             "avc1",
+             "-movflags",
+             "+faststart",
+             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+           ]
+  end
 end

@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Previews.Generator do
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.StorageLayout
+  alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Profiling
 
@@ -26,7 +27,20 @@ defmodule SimpleMediaServer.Previews.Generator do
 
       %{relative: relative, full_path: full_path, unix: unix} ->
         if StorageLayout.self_initializing?(relative) do
-          :ok
+          preview_path = preview_path_from_unix(config, camera_name, unix)
+
+          if File.exists?(preview_path) do
+            :ok
+          else
+            with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
+              run_self_initializing_preview_ffmpeg(
+                camera_name,
+                config.preview_duration,
+                full_path,
+                preview_path
+              )
+            end
+          end
         else
           init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
           base_name = Path.basename(relative, ".m4s")
@@ -59,6 +73,27 @@ defmodule SimpleMediaServer.Previews.Generator do
     end
   end
 
+  defp preview_path_from_unix(config, camera_name, unix) do
+    datetime = DateTime.from_unix!(unix)
+
+    {:ok, preview_parts} =
+      Timestamps.preview_local_from_utc_parts(
+        datetime.year,
+        datetime.month,
+        datetime.day,
+        datetime.hour,
+        datetime.minute,
+        datetime.second
+      )
+
+    Path.join([
+      Config.preview_camera_path(config, camera_name),
+      preview_parts.day_dir,
+      preview_parts.hour_dir,
+      "#{preview_parts.minute_key}_preview.mp4"
+    ])
+  end
+
   def format_duration_arg(value) when is_integer(value), do: Integer.to_string(value)
 
   def format_duration_arg(value) when is_float(value) do
@@ -76,7 +111,24 @@ defmodule SimpleMediaServer.Previews.Generator do
       "-loglevel",
       "error",
       "-i",
-      "concat:#{init_path}|#{segment_path}",
+      "concat:#{init_path}|#{segment_path}"
+    ] ++ preview_output_args(preview_duration, preview_path)
+  end
+
+  def self_initializing_preview_ffmpeg_args(preview_duration, segment_path, preview_path) do
+    [
+      "-nostdin",
+      "-threads",
+      "1",
+      "-loglevel",
+      "error",
+      "-i",
+      segment_path
+    ] ++ preview_output_args(preview_duration, preview_path)
+  end
+
+  defp preview_output_args(preview_duration, preview_path) do
+    [
       "-an",
       "-t",
       format_duration_arg(preview_duration),
@@ -99,6 +151,21 @@ defmodule SimpleMediaServer.Previews.Generator do
   end
 
   defp run_preview_ffmpeg(camera_name, preview_duration, init_path, segment_path, preview_path) do
+    args = preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path)
+    run_ffmpeg_args(camera_name, args, segment_path, preview_path)
+  end
+
+  defp run_self_initializing_preview_ffmpeg(
+         camera_name,
+         preview_duration,
+         segment_path,
+         preview_path
+       ) do
+    args = self_initializing_preview_ffmpeg_args(preview_duration, segment_path, preview_path)
+    run_ffmpeg_args(camera_name, args, segment_path, preview_path)
+  end
+
+  defp run_ffmpeg_args(camera_name, args, segment_path, preview_path) do
     case System.find_executable("ffmpeg") do
       nil ->
         Logger.error("ffmpeg executable not found while generating preview")
@@ -112,8 +179,6 @@ defmodule SimpleMediaServer.Previews.Generator do
         :error
 
       ffmpeg ->
-        args = preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path)
-
         Profiling.span(
           "previews.generator.ffmpeg",
           %{segment_path: segment_path, preview_path: preview_path},
