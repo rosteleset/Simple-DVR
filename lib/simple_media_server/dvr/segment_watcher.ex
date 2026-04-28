@@ -5,29 +5,44 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   require Logger
 
-  alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.EventLogStore
 
+  @day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
+  @hour_dir_regex ~r/^\d{2}$/
   @ready_check_ms 1_000
   @retry_initial_ms 1_000
   @retry_max_ms 60_000
+  @segment_ready_retry_ms 250
+  @segment_ready_retries 8
+  @segment_write_events [:created, :modified, :moved_to, :closed]
 
-  def start_link(%Camera{} = camera) do
-    GenServer.start_link(__MODULE__, camera)
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
 
+  def route_segment_event(dvr_root, path, events)
+      when is_binary(dvr_root) and is_binary(path) and is_list(events) do
+    with true <- segment_event?(path, events),
+         {:ok, camera_name} <- camera_name_from_path(dvr_root, path) do
+      {:ok, camera_name, Path.expand(path)}
+    else
+      _other -> :ignore
+    end
+  end
+
+  def route_segment_event(_dvr_root, _path, _events), do: :ignore
+
   @impl true
-  def init(%Camera{} = camera) do
+  def init(_state) do
     Process.flag(:trap_exit, true)
 
     config = Store.get()
-    camera_path = Path.join(config.dvr_root, camera.name)
+    dvr_root = Path.expand(config.dvr_root)
 
     state = %{
-      camera_name: camera.name,
-      camera_path: camera_path,
+      dvr_root: dvr_root,
       watcher_pid: nil,
       watcher_ready?: false,
       retry_ms: @retry_initial_ms,
@@ -40,7 +55,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   @impl true
   def handle_info(:start_watcher, state) do
-    case start_file_system(state.camera_path) do
+    case start_file_system(state.dvr_root) do
       {:ok, watcher_pid} ->
         Process.send_after(self(), {:confirm_watcher, watcher_pid}, @ready_check_ms)
         {:noreply, %{state | watcher_pid: watcher_pid, watcher_ready?: false}}
@@ -52,15 +67,14 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   @impl true
   def handle_info({:confirm_watcher, watcher_pid}, %{watcher_pid: watcher_pid} = state) do
-    if File.dir?(state.camera_path) and watcher_backend_alive?(watcher_pid) do
-      SegmentIndex.watcher_available(state.camera_name)
-      SegmentIndex.archive_changed(state.camera_name, :watcher_started)
-      Logger.info("Segment watcher started for #{state.camera_name}")
+    if File.dir?(state.dvr_root) and watcher_backend_alive?(watcher_pid) do
+      mark_all_indexes_available()
+      Logger.info("Root segment watcher started for #{state.dvr_root}")
 
-      EventLogStore.append(:info, "Segment watcher started: #{state.camera_name}", %{
+      EventLogStore.append(:info, "Root segment watcher started: #{state.dvr_root}", %{
         source: "segment_watcher",
         event: "segment_watcher_started",
-        camera: state.camera_name
+        path: state.dvr_root
       })
 
       {:noreply, %{state | watcher_ready?: true, retry_ms: @retry_initial_ms}}
@@ -99,10 +113,12 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   @impl true
   def handle_info({:file_event, watcher_pid, {path, events}}, %{watcher_pid: watcher_pid} = state) do
-    if segment_event?(path, events) do
-      {:noreply, schedule_segment(path, state)}
-    else
-      {:noreply, state}
+    case route_segment_event(state.dvr_root, path, events) do
+      {:ok, camera_name, segment_path} ->
+        {:noreply, schedule_segment(camera_name, segment_path, state)}
+
+      :ignore ->
+        {:noreply, state}
     end
   end
 
@@ -112,9 +128,30 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   @impl true
-  def handle_info({:segment_ready, path}, state) do
-    SegmentIndex.segment_created(state.camera_name, path)
-    {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, path)}}
+  def handle_info({:segment_ready, camera_name, path, retries_left}, state) do
+    key = {camera_name, path}
+
+    cond do
+      not camera_known?(camera_name) ->
+        {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
+
+      File.regular?(path) ->
+        SegmentIndex.segment_created(camera_name, path)
+        {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
+
+      retries_left > 0 ->
+        Process.send_after(
+          self(),
+          {:segment_ready, camera_name, path, retries_left - 1},
+          @segment_ready_retry_ms
+        )
+
+        {:noreply, state}
+
+      true ->
+        Logger.debug("Root segment watcher ignored missing segment #{path}")
+        {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
+    end
   end
 
   @impl true
@@ -124,16 +161,16 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   defp mark_unavailable_and_retry(state, reason) do
     stop_watcher(state.watcher_pid)
-    SegmentIndex.watcher_unavailable(state.camera_name, reason)
-    Logger.warning("Segment watcher unavailable for #{state.camera_name}: #{inspect(reason)}")
+    mark_all_indexes_unavailable(reason)
+    Logger.warning("Root segment watcher unavailable for #{state.dvr_root}: #{inspect(reason)}")
 
     EventLogStore.append(
       :warning,
-      "Segment watcher unavailable for #{state.camera_name}: #{inspect(reason)}",
+      "Root segment watcher unavailable for #{state.dvr_root}: #{inspect(reason)}",
       %{
         source: "segment_watcher",
         event: "segment_watcher_unavailable",
-        camera: state.camera_name,
+        path: state.dvr_root,
         reason: inspect(reason),
         retryMs: state.retry_ms
       }
@@ -149,15 +186,15 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     }
   end
 
-  defp start_file_system(camera_path) do
-    with :ok <- File.mkdir_p(camera_path),
-         true <- File.dir?(camera_path),
-         {:ok, watcher_pid} <- do_start_file_system(camera_path),
+  defp start_file_system(dvr_root) do
+    with :ok <- File.mkdir_p(dvr_root),
+         true <- File.dir?(dvr_root),
+         {:ok, watcher_pid} <- do_start_file_system(dvr_root),
          :ok <- subscribe(watcher_pid) do
       {:ok, watcher_pid}
     else
       false ->
-        {:error, :camera_dir_missing}
+        {:error, :dvr_root_missing}
 
       {:error, reason} ->
         {:error, reason}
@@ -167,8 +204,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     end
   end
 
-  defp do_start_file_system(camera_path) do
-    case FileSystem.start_link(dirs: [camera_path]) do
+  defp do_start_file_system(dvr_root) do
+    case FileSystem.start_link(dirs: [dvr_root]) do
       {:ok, watcher_pid} -> {:ok, watcher_pid}
       :ignore -> {:error, :file_system_ignored}
       {:error, reason} -> {:error, reason}
@@ -217,24 +254,62 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   defp segment_event?(path, events) when is_binary(path) and is_list(events) do
-    String.ends_with?(path, ".m4s") and not Enum.any?(events, &deleted_event?/1)
+    String.ends_with?(path, ".m4s") and Enum.any?(events, &segment_write_event?/1)
   end
 
   defp segment_event?(_path, _events), do: false
 
-  defp deleted_event?(event), do: event in [:deleted, :moved_from]
+  defp segment_write_event?(event), do: event in @segment_write_events
 
-  defp schedule_segment(path, state) do
-    if MapSet.member?(state.pending_paths, path) do
+  defp camera_name_from_path(dvr_root, full_path) do
+    expanded_root = Path.expand(dvr_root)
+    expanded_full_path = Path.expand(full_path)
+
+    with true <- inside_root?(expanded_full_path, expanded_root),
+         relative = Path.relative_to(expanded_full_path, expanded_root),
+         [camera_name, day_name, hour_name, _filename] <- Path.split(relative),
+         true <- String.match?(day_name, @day_dir_regex),
+         true <- String.match?(hour_name, @hour_dir_regex) do
+      {:ok, camera_name}
+    else
+      _other -> :error
+    end
+  end
+
+  defp inside_root?(full_path, expanded_root) do
+    full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
+  end
+
+  defp schedule_segment(camera_name, path, state) do
+    key = {camera_name, path}
+
+    if MapSet.member?(state.pending_paths, key) do
       state
     else
       Process.send_after(
         self(),
-        {:segment_ready, path},
+        {:segment_ready, camera_name, path, @segment_ready_retries},
         SimpleMediaServer.segment_watcher_debounce_ms()
       )
 
-      %{state | pending_paths: MapSet.put(state.pending_paths, path)}
+      %{state | pending_paths: MapSet.put(state.pending_paths, key)}
     end
+  end
+
+  defp mark_all_indexes_available do
+    Store.cameras()
+    |> Enum.each(fn camera ->
+      SegmentIndex.watcher_available(camera.name)
+      SegmentIndex.archive_changed(camera.name, :watcher_started)
+    end)
+  end
+
+  defp mark_all_indexes_unavailable(reason) do
+    Store.cameras()
+    |> Enum.each(fn camera -> SegmentIndex.watcher_unavailable(camera.name, reason) end)
+  end
+
+  defp camera_known?(camera_name) do
+    match?({:ok, _camera}, Store.fetch_camera(camera_name))
   end
 end
