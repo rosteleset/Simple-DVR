@@ -12,6 +12,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.SRS.Client, as: SRSClient
   alias SimpleMediaServer.SRS.StreamName
+  alias SimpleMediaServer.Streams.BulkJobStore
 
   @camera_keys %{
     name: "name",
@@ -66,23 +67,32 @@ defmodule SimpleMediaServer.Streams do
 
   def bulk(%{"action" => action, "names" => names}) when is_binary(action) and is_list(names) do
     with {:ok, normalized_action} <- normalize_bulk_action(action),
-         {:ok, normalized_names} <- normalize_bulk_names(names) do
-      EventLogStore.append(:info, "Bulk stream action requested: #{normalized_action}", %{
+         {:ok, normalized_names} <- normalize_bulk_names(names),
+         {:ok, job} <- BulkJobStore.create(normalized_action, normalized_names) do
+      EventLogStore.append(:info, "Bulk stream action queued: #{normalized_action}", %{
         source: "streams",
-        event: "bulk_action",
+        event: "bulk_action_queued",
+        job: job.id,
         action: normalized_action,
         count: length(normalized_names)
       })
 
-      {:ok,
-       %{
-         action: normalized_action,
-         results: Enum.map(normalized_names, &bulk_one(normalized_action, &1))
-       }}
+      case Task.Supervisor.start_child(SimpleMediaServer.BulkTaskSupervisor, fn ->
+             run_bulk_job(job.id, normalized_action, normalized_names)
+           end) do
+        {:ok, _pid} ->
+          {:ok, job}
+
+        {:error, reason} ->
+          BulkJobStore.fail(job.id, reason)
+          {:error, {:bulk_job_start_failed, reason}}
+      end
     end
   end
 
   def bulk(_payload), do: {:error, :invalid_bulk_payload}
+
+  def bulk_job(id) when is_binary(id), do: BulkJobStore.get(id)
 
   def add(raw_camera) when is_map(raw_camera) do
     with {:ok, camera} <- build_camera(raw_camera),
@@ -316,11 +326,69 @@ defmodule SimpleMediaServer.Streams do
   end
 
   defp bulk_one(action, name) do
-    action
-    |> run_bulk_action(name)
-    |> case do
-      {:ok, result} -> %{name: name, status: "ok", result: result}
-      {:error, reason} -> %{name: name, status: "error", error: error_code(reason)}
+    try do
+      action
+      |> run_bulk_action(name)
+      |> case do
+        {:ok, result} -> %{name: name, status: "ok", result: result}
+        {:error, reason} -> %{name: name, status: "error", error: error_code(reason)}
+      end
+    rescue
+      exception ->
+        %{name: name, status: "error", error: Exception.message(exception)}
+    catch
+      :exit, reason ->
+        %{name: name, status: "error", error: error_code({:exit, reason})}
+    end
+  end
+
+  defp run_bulk_job(job_id, action, names) do
+    BulkJobStore.mark_running(job_id)
+
+    EventLogStore.append(:info, "Bulk stream action started: #{action}", %{
+      source: "streams",
+      event: "bulk_action_started",
+      job: job_id,
+      action: action,
+      count: length(names)
+    })
+
+    try do
+      Enum.each(names, fn name ->
+        BulkJobStore.append_result(job_id, bulk_one(action, name))
+      end)
+
+      BulkJobStore.finish(job_id)
+
+      EventLogStore.append(:info, "Bulk stream action completed: #{action}", %{
+        source: "streams",
+        event: "bulk_action_completed",
+        job: job_id,
+        action: action,
+        count: length(names)
+      })
+    rescue
+      exception ->
+        BulkJobStore.fail(job_id, exception)
+
+        EventLogStore.append(:error, "Bulk stream action failed: #{action}", %{
+          source: "streams",
+          event: "bulk_action_failed",
+          job: job_id,
+          action: action,
+          reason: Exception.message(exception)
+        })
+    catch
+      kind, reason ->
+        BulkJobStore.fail(job_id, {kind, reason})
+
+        EventLogStore.append(:error, "Bulk stream action failed: #{action}", %{
+          source: "streams",
+          event: "bulk_action_failed",
+          job: job_id,
+          action: action,
+          reason: inspect({kind, reason})
+        })
     end
   end
 

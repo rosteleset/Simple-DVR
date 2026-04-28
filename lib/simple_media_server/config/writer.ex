@@ -32,6 +32,8 @@ defmodule SimpleMediaServer.Config.Writer do
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
+      "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
+      "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
       "srsApiUrl" => config.srs_api_url,
       "srsStreamMonitorEnabled" => config.srs_stream_monitor_enabled,
       "srsStreamMonitorInitialDelayMs" => config.srs_stream_monitor_initial_delay_ms,

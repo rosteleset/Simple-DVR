@@ -51,7 +51,8 @@
     streamsSignature: "",
     rangesSignature: "",
     rangesStream: null,
-    sessionsSignature: ""
+    sessionsSignature: "",
+    bulkJob: null
   };
 
   let selectionFieldsFrame = null;
@@ -684,11 +685,14 @@
   function updateBulkToolbar() {
     const selected = selectedBulkNames();
     const visibleCount = pageStreams().length;
-    els.bulkCount.textContent = `${selected.length} выбрано`;
-    els.clearStreamSelection.disabled = selected.length === 0;
-    els.selectVisibleStreams.disabled = visibleCount === 0;
+    const busy = isBulkJobRunning();
+    els.bulkCount.textContent = busy
+      ? `${selected.length} выбрано · задача ${state.bulkJob.completed}/${state.bulkJob.total}`
+      : `${selected.length} выбрано`;
+    els.clearStreamSelection.disabled = selected.length === 0 || busy;
+    els.selectVisibleStreams.disabled = visibleCount === 0 || busy;
     els.bulkActionButtons.forEach((button) => {
-      button.disabled = selected.length === 0;
+      button.disabled = selected.length === 0 || busy;
     });
   }
 
@@ -697,15 +701,56 @@
     if (names.length === 0) throw new Error("Нет выбранных потоков");
     if (action === "delete" && !window.confirm(`Удалить выбранные потоки (${names.length})?`)) return;
 
-    const result = await jsonApi("/api/streams/bulk", "POST", { action, names });
+    const initialJob = await jsonApi("/api/streams/bulk", "POST", { action, names });
+    state.bulkJob = initialJob;
+    updateBulkToolbar();
+    toast(`Задача ${bulkActionNoun(action)} поставлена: ${names.length} поток(ов)`);
+
+    let result;
+    try {
+      result = await waitForBulkJob(initialJob.id);
+    } catch (error) {
+      state.bulkJob = null;
+      updateBulkToolbar();
+      throw error;
+    }
+
     const failed = (result.results || []).filter((item) => item.status !== "ok");
     if (action === "delete") {
       for (const item of result.results || []) {
         if (item.status === "ok") state.bulkSelection.delete(item.name);
       }
     }
-    toast(bulkToast(action, names.length, failed.length));
+    state.bulkJob = null;
+    updateBulkToolbar();
+
+    if (result.status === "failed") {
+      toast(`Задача ${bulkActionNoun(action)} завершилась с ошибкой: ${result.error || "unknown error"}`);
+    } else {
+      toast(bulkToast(action, names.length, failed.length));
+    }
+
     await loadStreams(true);
+  }
+
+  async function waitForBulkJob(jobId) {
+    if (!jobId) throw new Error("Bulk job id is missing");
+
+    let job = await api(`/api/streams/bulk/${encodeURIComponent(jobId)}`);
+    while (job && (job.status === "queued" || job.status === "running")) {
+      state.bulkJob = job;
+      updateBulkToolbar();
+      await delay(1000);
+      job = await api(`/api/streams/bulk/${encodeURIComponent(jobId)}`);
+    }
+
+    state.bulkJob = job;
+    updateBulkToolbar();
+    return job;
+  }
+
+  function isBulkJobRunning() {
+    return state.bulkJob && (state.bulkJob.status === "queued" || state.bulkJob.status === "running");
   }
 
   function bulkToast(action, count, failedCount) {
@@ -721,6 +766,22 @@
     return failedCount === 0
       ? `${count} поток(ов) ${actionText}`
       : `${count - failedCount} поток(ов) ${actionText}, ошибок: ${failedCount}`;
+  }
+
+  function bulkActionNoun(action) {
+    return (
+      {
+        start: "запуска",
+        stop: "остановки",
+        enable: "включения",
+        disable: "отключения",
+        delete: "удаления"
+      }[action] || "обработки"
+    );
+  }
+
+  function delay(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
   function filteredStreams() {
@@ -1661,6 +1722,7 @@
           apiItem("Глобальные настройки", "GET", "/api/config"),
           apiItem("Добавить поток", "POST", "/api/streams"),
           apiItem("Массовые операции", "POST", "/api/streams/bulk"),
+          apiItem("Статус bulk-задачи", "GET", "/api/streams/bulk/<job-id>"),
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
           apiItem("Логи FFmpeg", "GET", `/api/streams/${name}/logs`),
           apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),

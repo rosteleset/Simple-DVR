@@ -12,6 +12,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "dvrRoot" => "/var/custom",
         "segmentDuration" => 6,
         "liveWindow" => 10,
+        "archiveStaleRestartEnabled" => false,
+        "archiveStaleRestartAfterSeconds" => 180,
         "authBackendUrl" => "https://auth.example.test/play",
         "srsApiUrl" => "http://127.0.0.1:1985",
         "srsStreamMonitorEnabled" => true,
@@ -53,6 +55,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.dvr_root == "/var/custom"
     assert config.segment_duration == 6
     assert config.live_window == 10
+    assert config.archive_stale_restart_enabled == false
+    assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"
     assert config.srs_api_url == "http://127.0.0.1:1985"
     assert config.srs_stream_monitor_enabled == true

@@ -119,6 +119,7 @@ Endpoint для runtime-management:
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
+- `GET /api/streams/bulk/:id`
 - `PUT /api/streams/:name`
 - `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
@@ -137,7 +138,7 @@ Payload для создания или обновления потока исп�
 
 `start` и `stop` — runtime-only операции. Они не обновляют `config.json`: `start` может временно запустить disabled-поток, а `stop` может временно остановить enabled-поток. `enable` и `disable` — persistent операции: меняют `enabled` в config, сбрасывают временный runtime override и синхронизируют runtime с новым желаемым состоянием.
 
-SimpleDVR также запускает runtime reconciler и health-check внутри ffmpeg runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если ffmpeg runner жив, но внутри него нет ffmpeg process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR.
+SimpleDVR также запускает runtime reconciler и health-check внутри ffmpeg runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если ffmpeg runner жив, но внутри него нет ffmpeg process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR. Если ffmpeg process жив, но архив stale и новые сегменты не появляются дольше `archiveStaleRestartAfterSeconds` (по умолчанию 120 секунд), reconciler перезапускает ffmpeg и пишет событие `archive_stale_restart`.
 
 Segment watcher подтверждает запуск только после проверки живого FileSystem backend. Если backend не смог смотреть каталог камеры, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива, а segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если `.m4s` появились без watcher event, индекс пересобирается с диска.
 
@@ -181,9 +182,12 @@ curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \
   -H 'content-type: application/json' \
   -d '{"action":"start","names":["cam1","cam2"]}'
+
+# POST /api/streams/bulk отвечает 202 Accepted с id/pollUrl задачи.
+curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
 ```
 
-Массовый `action` принимает `start`, `stop`, `enable`, `disable` и `delete`. `start`/`stop` управляют только runtime; `enable`/`disable` сохраняют `enabled` в config.
+Массовый `action` принимает `start`, `stop`, `enable`, `disable` и `delete`. `POST /api/streams/bulk` работает асинхронно: валидирует запрос, создаёт in-memory задачу, отвечает `202 Accepted` и выполняет выбранные потоки в фоне. Статус нужно опрашивать через `GET /api/streams/bulk/:id`, пока `status` не станет `completed` или `failed`. `start`/`stop` управляют только runtime; `enable`/`disable` сохраняют `enabled` в config.
 
 CLI из исходного дерева вызывает тот же HTTP API:
 
@@ -197,6 +201,7 @@ mix simple_media_server.streams disable cam3
 mix simple_media_server.streams enable cam3
 mix simple_media_server.streams delete cam3
 mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams bulk-status bulk-1
 mix simple_media_server.streams stop cam1 cam2
 ```
 
@@ -224,7 +229,7 @@ http://127.0.0.1:3000/dashboard
 - карточки сводных счетчиков кликабельны и фильтруют список потоков; `Всего` сбрасывает поиск и фильтр
 - поиск и пагинация списка потоков выполняются в браузере по уже загруженному списку
 - stream responses включают `srsStreamName` и, если SRS API доступен, `srs` publish stats для потоков с `rtmpPushUrl`; admin panel использует `srsStreamName` для WHEP URL
-- `POST /api/streams/bulk` для массового runtime start/stop, persistent enable/disable и удаления выбранных потоков
+- `POST /api/streams/bulk` для массового runtime start/stop, persistent enable/disable и удаления выбранных потоков; admin panel опрашивает `GET /api/streams/bulk/:id` для прогресса задачи
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr log экземпляра `ffmpeg` выбранного потока
 - `GET /api/logs` для ограниченного in-memory глобального лога SimpleDVR: управление потоками, lifecycle ffmpeg, SRS watchdog, retention cleanup, индексация архива, preview generation и archive export
 - `GET /api/streams/:name/ffprobe` для последней сохранённой информации `ffprobe`; probe выполняется при запуске ffmpeg, ошибка probe не блокирует запуск потока

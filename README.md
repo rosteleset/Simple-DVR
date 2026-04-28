@@ -69,6 +69,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
+- `GET /api/streams/bulk/:id`
 - `PUT /api/streams/:name` or `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
 - `POST /api/streams/:name/stop`
@@ -90,6 +91,8 @@ Key parameters:
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `cleanupIntervalMinutes`: cleanup interval
+- `archiveStaleRestartEnabled`: stale-archive watchdog; when ffmpeg is alive but new segments stop appearing, the stream is restarted
+- `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting ffmpeg, defaults to 120 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
 - `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, `authToken`)
 - `source`: input URL or path for the camera stream
@@ -175,6 +178,9 @@ curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \
   -H 'content-type: application/json' \
   -d '{"action":"start","names":["cam1","cam2"]}'
+
+# POST /api/streams/bulk returns 202 and a job id.
+curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
 ```
 
 CLI examples:
@@ -189,6 +195,7 @@ mix simple_media_server.streams disable cam3
 mix simple_media_server.streams enable cam3
 mix simple_media_server.streams delete cam3
 mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams bulk-status bulk-1
 mix simple_media_server.streams stop cam1 cam2
 ```
 

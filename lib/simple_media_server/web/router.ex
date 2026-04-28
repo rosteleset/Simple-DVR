@@ -87,6 +87,10 @@ defmodule SimpleMediaServer.Web.Router do
     StreamController.bulk(conn)
   end
 
+  get "/api/streams/bulk/:id" do
+    StreamController.bulk_status(conn, id)
+  end
+
   get "/api/streams/:name" do
     StreamController.show(conn, name)
   end

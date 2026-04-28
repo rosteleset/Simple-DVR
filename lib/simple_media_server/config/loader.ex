@@ -37,6 +37,9 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
+         archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
+         archive_stale_restart_after_seconds:
+           integer_value(raw, "archiveStaleRestartAfterSeconds", 120),
          auth_backend_url: optional_string(raw, "authBackendUrl"),
          srs_api_url: string_value(raw, "srsApiUrl", "http://127.0.0.1:1985"),
          srs_stream_monitor_enabled: boolean_value(raw, "srsStreamMonitorEnabled", false),

@@ -105,6 +105,7 @@ Runtime management endpoints:
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
+- `GET /api/streams/bulk/:id`
 - `PUT /api/streams/:name`
 - `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
@@ -123,7 +124,7 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 `start` and `stop` are runtime-only operations. They do not update `config.json`: `start` can temporarily run a disabled stream, and `stop` can temporarily stop an enabled stream. `enable` and `disable` are persistent operations: they change `enabled` in config, clear any temporary runtime override, and synchronize runtime with the new desired state.
 
-SimpleDVR also runs a runtime reconciler and an ffmpeg runner health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If an ffmpeg runner is alive but has no ffmpeg process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log.
+SimpleDVR also runs a runtime reconciler and an ffmpeg runner health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If an ffmpeg runner is alive but has no ffmpeg process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the ffmpeg process is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (120 seconds by default), the reconciler restarts ffmpeg and writes an `archive_stale_restart` event.
 
 The segment watcher reports `started` only after its FileSystem backend is confirmed alive. If the backend cannot watch the camera directory, the watcher writes a warning to the global log, enables polling in the segment index, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan, and the segment index checks current/previous hour-dir metadata every 10 seconds; if `.m4s` files appear without a watcher event, the index is rebuilt from disk.
 
@@ -167,9 +168,12 @@ curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \
   -H 'content-type: application/json' \
   -d '{"action":"start","names":["cam1","cam2"]}'
+
+# The bulk POST returns 202 Accepted with id/pollUrl.
+curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
 ```
 
-Bulk `action` accepts `start`, `stop`, `enable`, `disable`, and `delete`. `start`/`stop` are runtime-only; `enable`/`disable` persist `enabled` to config.
+Bulk `action` accepts `start`, `stop`, `enable`, `disable`, and `delete`. `POST /api/streams/bulk` is asynchronous: it validates the request, creates an in-memory job, returns `202 Accepted`, and runs the selected streams in the background. Poll `GET /api/streams/bulk/:id` until `status` becomes `completed` or `failed`. `start`/`stop` are runtime-only; `enable`/`disable` persist `enabled` to config.
 
 The source-tree CLI wraps the same HTTP API:
 
@@ -183,6 +187,7 @@ mix simple_media_server.streams disable cam3
 mix simple_media_server.streams enable cam3
 mix simple_media_server.streams delete cam3
 mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams bulk-status bulk-1
 mix simple_media_server.streams stop cam1 cam2
 ```
 
@@ -210,7 +215,7 @@ The panel also reads monitoring and playback endpoints:
 - aggregate summary cards are clickable and filter the stream list; `Total` clears search and card filter
 - stream search and pagination are handled in the browser from the same loaded stream list
 - stream responses include `srsStreamName` and, when SRS API is reachable, `srs` publish stats for `rtmpPushUrl` streams; the admin panel uses `srsStreamName` for WHEP URLs
-- `POST /api/streams/bulk` for selected-stream bulk runtime start/stop, persistent enable/disable, and delete operations
+- `POST /api/streams/bulk` for selected-stream bulk runtime start/stop, persistent enable/disable, and delete operations; the admin panel polls `GET /api/streams/bulk/:id` for task progress
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr lines from the selected stream's `ffmpeg` instance
 - `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ffmpeg lifecycle, SRS watchdog, retention cleanup, archive indexing, preview generation, and archive export events
 - `GET /api/streams/:name/ffprobe` for the last saved `ffprobe` information; the probe runs when ffmpeg starts, and probe failures do not block stream startup

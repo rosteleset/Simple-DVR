@@ -197,8 +197,12 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       |> put_json_content_type()
       |> Router.call([])
 
-    assert start_conn.status == 200
-    assert %{"action" => "start", "results" => results} = Jason.decode!(start_conn.resp_body)
+    assert start_conn.status == 202
+
+    assert %{"id" => start_job_id, "action" => "start", "status" => "queued"} =
+             Jason.decode!(start_conn.resp_body)
+
+    assert %{"status" => "completed", "results" => results} = wait_bulk_job(start_job_id)
     assert Enum.any?(results, &(&1["name"] == camera.name and &1["status"] == "ok"))
 
     assert Enum.any?(
@@ -224,10 +228,12 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       |> put_json_content_type()
       |> Router.call([])
 
-    assert stop_conn.status == 200
+    assert stop_conn.status == 202
 
-    assert %{"action" => "stop", "results" => [%{"status" => "ok", "result" => stop_result}]} =
-             Jason.decode!(stop_conn.resp_body)
+    assert %{"id" => stop_job_id, "action" => "stop"} = Jason.decode!(stop_conn.resp_body)
+
+    assert %{"status" => "completed", "results" => [%{"status" => "ok", "result" => stop_result}]} =
+             wait_bulk_job(stop_job_id)
 
     assert stop_result["enabled"] == false
     assert stop_result["runtimeDesired"] == false
@@ -243,10 +249,15 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       |> put_json_content_type()
       |> Router.call([])
 
-    assert enable_conn.status == 200
+    assert enable_conn.status == 202
 
-    assert %{"action" => "enable", "results" => [%{"status" => "ok", "result" => enable_result}]} =
-             Jason.decode!(enable_conn.resp_body)
+    assert %{"id" => enable_job_id, "action" => "enable"} = Jason.decode!(enable_conn.resp_body)
+
+    assert %{
+             "status" => "completed",
+             "results" => [%{"status" => "ok", "result" => enable_result}]
+           } =
+             wait_bulk_job(enable_job_id)
 
     assert enable_result["enabled"] == true
     assert enable_result["runtimeDesired"] == true
@@ -262,12 +273,22 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       |> put_json_content_type()
       |> Router.call([])
 
-    assert disable_conn.status == 200
+    assert disable_conn.status == 202
 
-    assert %{"action" => "disable", "results" => [%{"status" => "ok"}]} =
+    assert %{"id" => disable_job_id, "action" => "disable"} =
              Jason.decode!(disable_conn.resp_body)
 
+    assert %{"status" => "completed", "results" => [%{"status" => "ok"}]} =
+             wait_bulk_job(disable_job_id)
+
     assert {:ok, %{enabled: false}} = Store.fetch_camera(camera.name)
+  end
+
+  test "returns bulk job status" do
+    conn = conn(:get, "/api/streams/bulk/missing-job") |> Router.call([])
+
+    assert conn.status == 404
+    assert %{"error" => "bulk_job_not_found"} = Jason.decode!(conn.resp_body)
   end
 
   test "rejects invalid bulk stream actions" do
@@ -554,6 +575,25 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
   defp put_json_content_type(conn) do
     Plug.Conn.put_req_header(conn, "content-type", "application/json")
+  end
+
+  defp wait_bulk_job(job_id, attempts \\ 50)
+
+  defp wait_bulk_job(job_id, 0) do
+    flunk("bulk job #{job_id} did not finish")
+  end
+
+  defp wait_bulk_job(job_id, attempts) do
+    conn = conn(:get, "/api/streams/bulk/#{job_id}") |> Router.call([])
+    assert conn.status == 200
+    job = Jason.decode!(conn.resp_body)
+
+    if job["status"] in ["queued", "running"] do
+      Process.sleep(25)
+      wait_bulk_job(job_id, attempts - 1)
+    else
+      job
+    end
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

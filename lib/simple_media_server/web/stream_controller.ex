@@ -35,10 +35,17 @@ defmodule SimpleMediaServer.Web.StreamController do
 
   def bulk(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, result} <- Streams.bulk(body) do
-      ControllerHelpers.send_json(conn, 200, result)
+         {:ok, job} <- Streams.bulk(body) do
+      ControllerHelpers.send_json(conn, 202, job)
     else
       {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def bulk_status(conn, id) do
+    case Streams.bulk_job(id) do
+      {:ok, job} -> ControllerHelpers.send_json(conn, 200, job)
       {:error, reason} -> send_error(conn, reason)
     end
   end
@@ -177,6 +184,17 @@ defmodule SimpleMediaServer.Web.StreamController do
 
   defp send_error(conn, :invalid_bulk_action) do
     ControllerHelpers.send_json(conn, 422, %{error: "invalid_bulk_action"})
+  end
+
+  defp send_error(conn, :bulk_job_not_found) do
+    ControllerHelpers.send_json(conn, 404, %{error: "bulk_job_not_found"})
+  end
+
+  defp send_error(conn, {:bulk_job_start_failed, reason}) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "bulk_job_start_failed",
+      reason: inspect(reason)
+    })
   end
 
   defp send_error(conn, {:body_read_failed, reason}) do

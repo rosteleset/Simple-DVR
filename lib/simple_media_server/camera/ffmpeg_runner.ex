@@ -24,9 +24,13 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   def status(camera_name) when is_binary(camera_name) do
-    case Registry.lookup(SimpleMediaServer.Registry, {:ffmpeg_runner, camera_name}) do
-      [{pid, _value}] -> {:ok, GenServer.call(pid, :status)}
-      [] -> {:error, :not_found}
+    try do
+      case Registry.lookup(SimpleMediaServer.Registry, {:ffmpeg_runner, camera_name}) do
+        [{pid, _value}] -> {:ok, GenServer.call(pid, :status, 500)}
+        [] -> {:error, :not_found}
+      end
+    catch
+      :exit, reason -> {:error, reason}
     end
   end
 

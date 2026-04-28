@@ -16,6 +16,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       mix simple_media_server.streams enable cam1
       mix simple_media_server.streams delete cam1
       mix simple_media_server.streams bulk start cam1 cam2 cam3
+      mix simple_media_server.streams bulk-status bulk-1
 
   The default API URL is `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`,
   or `http://127.0.0.1:3000`. Override it with `--base-url`.
@@ -39,6 +40,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     mix simple_media_server.streams disable NAME
     mix simple_media_server.streams delete NAME
     mix simple_media_server.streams bulk ACTION NAME...
+    mix simple_media_server.streams bulk-status JOB_ID
 
   Common options:
     --base-url URL        API base URL
@@ -181,6 +183,16 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
           base_url,
           "/api/streams/bulk",
           bulk_body(action, names),
+          token,
+          json_output?
+        )
+
+      ["bulk-status", job_id] ->
+        request(
+          :get,
+          base_url,
+          "/api/streams/bulk/" <> URI.encode(job_id, &URI.char_unreserved?/1),
+          nil,
           token,
           json_output?
         )

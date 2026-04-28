@@ -12,6 +12,8 @@ defmodule SimpleMediaServer.Config do
             segment_duration: 4,
             live_window: 6,
             cleanup_interval_minutes: 5,
+            archive_stale_restart_enabled: true,
+            archive_stale_restart_after_seconds: 120,
             auth_backend_url: nil,
             srs_api_url: "http://127.0.0.1:1985",
             srs_stream_monitor_enabled: false,

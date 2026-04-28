@@ -3,6 +3,8 @@
   "segmentDuration": 4,
   "liveWindow": 6,
   "cleanupIntervalMinutes": 5,
+  "archiveStaleRestartEnabled": true,
+  "archiveStaleRestartAfterSeconds": 120,
   "authBackendUrl": "https://auth.example.invalid/play",
   "srsApiUrl": "http://127.0.0.1:1985",
   "srsStreamMonitorEnabled": false,

@@ -69,6 +69,7 @@ mix run --no-halt
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
+- `GET /api/streams/bulk/:id`
 - `PUT /api/streams/:name` или `PATCH /api/streams/:name`
 - `POST /api/streams/:name/start`
 - `POST /api/streams/:name/stop`
@@ -90,6 +91,8 @@ mix run --no-halt
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `cleanupIntervalMinutes`: интервал запуска очистки
+- `archiveStaleRestartEnabled`: watchdog stale-архива; если ffmpeg жив, но новые сегменты не появляются, поток перезапускается
+- `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ffmpeg, по умолчанию 120 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
 - `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `authMode`, `authToken`)
 - `source`: входной URL или путь к потоку камеры
@@ -175,6 +178,9 @@ curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \
   -H 'content-type: application/json' \
   -d '{"action":"start","names":["cam1","cam2"]}'
+
+# POST /api/streams/bulk отвечает 202 и возвращает id задачи.
+curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
 ```
 
 Примеры CLI:
@@ -189,6 +195,7 @@ mix simple_media_server.streams disable cam3
 mix simple_media_server.streams enable cam3
 mix simple_media_server.streams delete cam3
 mix simple_media_server.streams bulk start cam1 cam2
+mix simple_media_server.streams bulk-status bulk-1
 mix simple_media_server.streams stop cam1 cam2
 ```
 
