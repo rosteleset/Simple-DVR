@@ -75,7 +75,8 @@ effective_producer_from_config() {
       (.source // .rtsp // "") as $source |
       if $configured == "ffmpeg" then
         "ffmpeg"
-      elif ($source | test("^rtsps?://"; "i")) then
+      elif ($source | test("^rtsps?://"; "i")) or
+           (($source | test("^https?://"; "i")) and ($source | split("?")[0] | test("\\.ts$"; "i"))) then
         "membrane"
       else
         "ffmpeg"
@@ -154,7 +155,7 @@ done
 echo "recent_producers"
 if sudo -n true 2>/dev/null; then
   sudo -n journalctl -u "$SERVICE" --since "$since" --no-pager |
-    grep -E "Starting (membrane|ffmpeg) for|Membrane (RTSP pipeline started|media stream is playable|RTMP publish enabled|RTMP publish skipped|DVR segment write failed|found no supported|RTSP pipeline start failed|RTSP pipeline exited|received video segment before init)" |
+    grep -E "Starting (membrane|ffmpeg) for|Membrane ((RTSP|HTTP MPEG-TS) pipeline started|media stream is playable|RTMP publish enabled|RTMP publish skipped|DVR segment write failed|found no supported|(RTSP|HTTP MPEG-TS) pipeline start failed|(RTSP|HTTP MPEG-TS) pipeline exited|received video segment before init)" |
     tail -n 50 || true
 
   debug_lines=$(
@@ -164,7 +165,7 @@ if sudo -n true 2>/dev/null; then
   error_like_lines=$(
     sudo -n journalctl -u "$SERVICE" --since "$since" --no-pager |
       grep -Eiv "Args:|\[debug\]" |
-      grep -Eic "\[error\]|exception|crash|DVR segment write failed|no supported RTSP tracks" || true
+      grep -Eic "\[error\]|exception|crash|DVR segment write failed|no supported (RTSP|HTTP MPEG-TS) tracks" || true
   )
 else
   echo "journal_skipped=sudo_unavailable"
