@@ -17,6 +17,7 @@
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
 - Может зеркалировать transient producer `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
+- Выделяет ingest producer boundary: текущий producer — ffmpeg, а archive contract общий для будущего Membrane ingest.
 - Индексирует EMS-lite-совместимый layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` для будущей миграции ingest с FFmpeg на Membrane.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.

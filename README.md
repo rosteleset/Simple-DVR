@@ -17,6 +17,7 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores durable archive segments under `/var/dvr/segments/<camera>/...`.
 - Can mirror transient producer `.m4s` segments from `_ingest` into self-initializing EMS-lite `.fmp4` files via `emsLiteMirrorEnabled`.
+- Uses an ingest producer boundary: the current producer is ffmpeg, and the archive contract is shared with future Membrane ingest.
 - Indexes the EMS-lite-compatible layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` for the future FFmpeg-to-Membrane ingest migration.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.

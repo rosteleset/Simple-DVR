@@ -5,15 +5,14 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   require Logger
 
-  alias SimpleMediaServer.Camera.FFmpegArgs
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
-  alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.EventLogStore
-  alias SimpleMediaServer.Ingest.FileContract
+  alias SimpleMediaServer.Ingest.FFmpegProducer
+  alias SimpleMediaServer.Ingest.Producer
   alias SimpleMediaServer.Names
 
   @signal_poll_ms 100
@@ -46,6 +45,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   def init(%Camera{} = camera) do
     Process.flag(:trap_exit, true)
 
+    config = Store.get()
     recording_enabled = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
 
     if recording_enabled do
@@ -57,8 +57,10 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     {:ok,
      %{
        camera: camera,
-       config: Store.get(),
+       config: config,
        recording_enabled: recording_enabled,
+       producer_module: Producer.module(config, camera),
+       producer_handle: nil,
        port: nil,
        os_pid: nil,
        ffmpeg_started_at_unix: nil,
@@ -70,7 +72,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   @impl true
   def handle_call(:status, _from, state) do
-    running = port_alive?(state.port)
+    running = producer_alive?(state)
     started_at_unix = if running, do: Map.get(state, :ffmpeg_started_at_unix)
     uptime_seconds = ffmpeg_uptime_seconds(running, started_at_unix)
 
@@ -142,63 +144,54 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   defp do_start_ffmpeg(config, state) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
-    case System.find_executable("ffmpeg") do
-      nil ->
-        Logger.error("ffmpeg executable not found for #{state.camera.name}")
-        log_event(state.camera.name, :error, "ffmpeg executable not found")
-        {:noreply, schedule_restart(%{state | config: config})}
+    producer_module = Producer.module(config, state.camera)
+    start_unix = System.system_time(:second)
 
-      ffmpeg ->
-        start_unix = System.system_time(:second)
-        producer_root = FileContract.producer_root(config, state.camera)
+    case producer_module.start(config, state.camera, start_unix) do
+      {:ok, producer_handle} ->
+        %{port: port, os_pid: os_pid, args: args, started_at_unix: started_at_unix} =
+          producer_module.runtime_info(producer_handle)
 
-        with {:ok, %{init_filename: init_filename}} <-
-               InitMap.start_epoch(producer_root, state.camera.name, start_unix),
-             {:ok, args} <- FFmpegArgs.build(config, state.camera, init_filename) do
-          Logger.info("Starting ffmpeg for #{state.camera.name}")
-          Logger.info("Args: #{Enum.join(args, " ")}")
-          log_event(state.camera.name, :info, "Starting ffmpeg")
-          log_event(state.camera.name, :info, "Args: #{Enum.join(args, " ")}")
+        Logger.info("Starting #{producer_module.name()} for #{state.camera.name}")
+        Logger.info("Args: #{Enum.join(args, " ")}")
+        log_event(state.camera.name, :info, "Starting #{producer_module.name()}")
+        log_event(state.camera.name, :info, "Args: #{Enum.join(args, " ")}")
 
-          port =
-            Port.open(
-              {:spawn_executable, ffmpeg},
-              [:binary, :exit_status, :use_stdio, :stderr_to_stdout, args: args]
-            )
+        FFprobe.start_async(state.camera)
 
-          os_pid =
-            case Port.info(port, :os_pid) do
-              {:os_pid, pid} -> pid
-              _other -> nil
-            end
+        {:noreply,
+         Map.merge(state, %{
+           config: config,
+           producer_module: producer_module,
+           producer_handle: producer_handle,
+           port: port,
+           os_pid: os_pid,
+           ffmpeg_started_at_unix: started_at_unix,
+           restart_timer: nil,
+           last_args: args,
+           log_partial: ""
+         })}
 
-          FFprobe.start_async(state.camera)
+      {:error, :executable_not_found} ->
+        Logger.error("#{producer_module.name()} executable not found for #{state.camera.name}")
+        log_event(state.camera.name, :error, "#{producer_module.name()} executable not found")
 
-          {:noreply,
-           %{
-             state
-             | config: config,
-               port: port,
-               os_pid: os_pid,
-               ffmpeg_started_at_unix: start_unix,
-               restart_timer: nil,
-               last_args: args,
-               log_partial: ""
-           }}
-        else
-          {:error, reason} ->
-            Logger.error(
-              "failed to prepare ffmpeg init epoch for #{state.camera.name}: #{inspect(reason)}"
-            )
+        {:noreply,
+         schedule_restart(Map.merge(state, %{config: config, producer_module: producer_module}))}
 
-            log_event(
-              state.camera.name,
-              :error,
-              "failed to prepare ffmpeg init epoch: #{inspect(reason)}"
-            )
+      {:error, reason} ->
+        Logger.error(
+          "failed to start #{producer_module.name()} producer for #{state.camera.name}: #{inspect(reason)}"
+        )
 
-            {:noreply, schedule_restart(%{state | config: config})}
-        end
+        log_event(
+          state.camera.name,
+          :error,
+          "failed to start #{producer_module.name()} producer: #{inspect(reason)}"
+        )
+
+        {:noreply,
+         schedule_restart(Map.merge(state, %{config: config, producer_module: producer_module}))}
     end
   end
 
@@ -220,6 +213,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
          state
          | port: nil,
            os_pid: nil,
+           producer_handle: nil,
            ffmpeg_started_at_unix: nil,
            restart_timer: nil
        }}
@@ -250,7 +244,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   defp recover_missing_ffmpeg(%{recording_enabled: false} = state) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
-    if port_alive?(state.port) do
+    if producer_alive?(state) do
       log_event(state.camera.name, :info, "ffmpeg health check stopped disabled runtime")
       stop_ffmpeg(state)
 
@@ -258,22 +252,30 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         state
         | port: nil,
           os_pid: nil,
+          producer_handle: nil,
           ffmpeg_started_at_unix: nil,
           restart_timer: nil,
           log_partial: ""
       }
     else
-      %{state | port: nil, os_pid: nil, ffmpeg_started_at_unix: nil, restart_timer: nil}
+      %{
+        state
+        | port: nil,
+          os_pid: nil,
+          producer_handle: nil,
+          ffmpeg_started_at_unix: nil,
+          restart_timer: nil
+      }
     end
   end
 
   defp recover_missing_ffmpeg(state) do
     cond do
-      port_alive?(state.port) ->
+      producer_alive?(state) ->
         state
 
       state.restart_timer ->
-        %{state | port: nil, os_pid: nil, ffmpeg_started_at_unix: nil}
+        %{state | port: nil, os_pid: nil, producer_handle: nil, ffmpeg_started_at_unix: nil}
 
       true ->
         log_event(
@@ -285,6 +287,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         state
         |> Map.put(:port, nil)
         |> Map.put(:os_pid, nil)
+        |> Map.put(:producer_handle, nil)
         |> Map.put(:ffmpeg_started_at_unix, nil)
         |> Map.put(:log_partial, "")
         |> schedule_restart()
@@ -299,6 +302,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       state
       |> Map.put(:port, nil)
       |> Map.put(:os_pid, nil)
+      |> Map.put(:producer_handle, nil)
       |> Map.put(:ffmpeg_started_at_unix, nil)
       |> Map.put(:log_partial, "")
 
@@ -309,55 +313,60 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     end
   end
 
-  defp stop_ffmpeg(%{port: nil}), do: :ok
+  defp stop_ffmpeg(%{camera: camera, config: config} = state) do
+    case producer_handle(state) do
+      nil ->
+        :ok
 
-  defp stop_ffmpeg(%{camera: camera, config: config, os_pid: os_pid, port: port}) do
-    Logger.info("Stopping ffmpeg for #{camera.name}")
-    log_event(camera.name, :info, "Stopping ffmpeg")
+      handle ->
+        Logger.info("Stopping ffmpeg for #{camera.name}")
+        log_event(camera.name, :info, "Stopping ffmpeg")
 
-    if is_integer(os_pid) do
-      _ = System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true)
-    end
-
-    wait_for_exit(port, config.camera_stop_timeout_ms)
-
-    if port_alive?(port) and is_integer(os_pid) do
-      _ = System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
-      wait_for_exit(port, @signal_poll_ms * 5)
-    end
-
-    close_port(port)
-    :ok
-  end
-
-  defp wait_for_exit(_port, timeout_ms) when timeout_ms <= 0, do: :ok
-
-  defp wait_for_exit(port, timeout_ms) do
-    if port_alive?(port) do
-      Process.sleep(@signal_poll_ms)
-      wait_for_exit(port, timeout_ms - @signal_poll_ms)
-    else
-      :ok
+        state
+        |> producer_module()
+        |> then(fn module ->
+          module.stop(handle, config.camera_stop_timeout_ms, @signal_poll_ms)
+        end)
     end
   end
 
-  defp close_port(port) do
-    if port_alive?(port) do
-      try do
-        Port.close(port)
-      rescue
-        ArgumentError -> :ok
-      end
-    else
-      :ok
-    end
+  defp stop_ffmpeg(_state), do: :ok
+
+  defp producer_alive?(state) do
+    state
+    |> producer_module()
+    |> then(fn module -> module.alive?(producer_handle(state)) end)
   end
 
-  defp port_alive?(port) do
-    not is_nil(Port.info(port))
-  catch
-    :error, :badarg -> false
+  defp producer_module(%{producer_module: producer_module}) when is_atom(producer_module) do
+    producer_module
   end
+
+  defp producer_module(_state), do: FFmpegProducer
+
+  defp producer_module_for_state(_config, _camera, %{producer_handle: producer_handle} = state)
+       when is_map(producer_handle) do
+    producer_module(state)
+  end
+
+  defp producer_module_for_state(config, camera, _state) do
+    Producer.module(config, camera)
+  end
+
+  defp producer_handle(%{producer_handle: producer_handle}) when is_map(producer_handle) do
+    producer_handle
+  end
+
+  defp producer_handle(%{port: port} = state) when not is_nil(port) do
+    %{
+      port: port,
+      os_pid: Map.get(state, :os_pid),
+      args: Map.get(state, :last_args, []),
+      started_at_unix: Map.get(state, :ffmpeg_started_at_unix)
+    }
+  end
+
+  defp producer_handle(_state), do: nil
 
   defp ffmpeg_uptime_seconds(true, started_at_unix) when is_integer(started_at_unix) do
     max(System.system_time(:second) - started_at_unix, 0)
@@ -370,12 +379,12 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
     case Store.fetch_camera(state.camera.name) do
       {:ok, camera} ->
-        %{
-          state
-          | camera: camera,
-            config: config,
-            recording_enabled: RuntimeState.runtime_enabled?(camera.name, camera.enabled)
-        }
+        Map.merge(state, %{
+          camera: camera,
+          config: config,
+          producer_module: producer_module_for_state(config, camera, state),
+          recording_enabled: RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+        })
 
       :error ->
         %{state | config: config, recording_enabled: false}
