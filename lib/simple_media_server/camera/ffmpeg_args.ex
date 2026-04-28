@@ -3,10 +3,11 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Ingest.FileContract
 
   def build(%Config{} = config, %Camera{} = camera, init_filename)
       when is_binary(init_filename) do
-    output_dir = Config.ffmpeg_output_camera_path(config, camera)
+    output_dir = FileContract.producer_camera_path(config, camera)
     segment_duration = number_to_string(config.segment_duration)
 
     args =

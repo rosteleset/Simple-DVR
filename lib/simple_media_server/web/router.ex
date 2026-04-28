@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Web.Router do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.DVR.StorageLayout
+  alias SimpleMediaServer.Ingest.FileContract
   alias SimpleMediaServer.Web.AdminController
   alias SimpleMediaServer.Web.ArchiveController
   alias SimpleMediaServer.Web.ConfigController
@@ -211,7 +212,7 @@ defmodule SimpleMediaServer.Web.Router do
     full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
   end
 
-  defp ingest_request?(["_ingest" | _rest]), do: true
+  defp ingest_request?([first_part | _rest]), do: first_part == FileContract.transient_dir_name()
   defp ingest_request?(_path_parts), do: false
 
   defp maybe_log_request(conn, _opts) do

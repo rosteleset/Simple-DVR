@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirrorTest do
   alias SimpleMediaServer.DVR.EmsLiteMirror
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Ingest.FileContract
 
   test "mirrors a legacy m4s segment into EMS-lite self-initializing fmp4 layout" do
     root = tmp_root()
@@ -44,7 +45,7 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirrorTest do
     }
 
     config = %Config{dvr_root: root, cameras: [camera]}
-    ingest_path = Config.ffmpeg_ingest_camera_path(config, camera.name)
+    ingest_path = FileContract.transient_camera_path(config, camera)
     legacy_path = Path.join([ingest_path, "2024-02-28", "10", "20240228_101530.m4s"])
 
     File.mkdir_p!(Path.dirname(legacy_path))

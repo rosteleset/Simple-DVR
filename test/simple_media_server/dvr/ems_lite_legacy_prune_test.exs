@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.DVR.EmsLiteLegacyPruneTest do
   alias SimpleMediaServer.DVR.EmsLiteLegacyPrune
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
+  alias SimpleMediaServer.Ingest.FileContract
 
   test "dry-runs and deletes only legacy segments with EMS-lite mirrors" do
     root = tmp_root()
@@ -89,7 +90,7 @@ defmodule SimpleMediaServer.DVR.EmsLiteLegacyPruneTest do
     root = tmp_root()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
     config = %Config{dvr_root: root, cameras: [camera]}
-    ingest_path = Config.ffmpeg_ingest_camera_path(config, camera.name)
+    ingest_path = FileContract.transient_camera_path(config, camera)
     archive_path = Config.segment_camera_path(config, camera.name)
 
     File.mkdir_p!(ingest_path)

@@ -9,11 +9,11 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.RuntimeState
-  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.Ingest.FileContract
   alias SimpleMediaServer.Names
 
   @signal_poll_ms 100
@@ -150,10 +150,10 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
       ffmpeg ->
         start_unix = System.system_time(:second)
-        ffmpeg_output_root = Config.ffmpeg_output_root(config, state.camera)
+        producer_root = FileContract.producer_root(config, state.camera)
 
         with {:ok, %{init_filename: init_filename}} <-
-               InitMap.start_epoch(ffmpeg_output_root, state.camera.name, start_unix),
+               InitMap.start_epoch(producer_root, state.camera.name, start_unix),
              {:ok, args} <- FFmpegArgs.build(config, state.camera, init_filename) do
           Logger.info("Starting ffmpeg for #{state.camera.name}")
           Logger.info("Args: #{Enum.join(args, " ")}")

@@ -13,6 +13,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.Ingest.FileContract
 
   @ready_check_ms 1_000
   @retry_initial_ms 1_000
@@ -353,8 +354,13 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     end
   end
 
-  defp camera_segment_parts(["_ingest", camera_name | segment_parts]),
-    do: {:ok, camera_name, segment_parts}
+  defp camera_segment_parts([first_part, second_part | rest]) do
+    if first_part == FileContract.transient_dir_name() do
+      {:ok, second_part, rest}
+    else
+      {:ok, first_part, [second_part | rest]}
+    end
+  end
 
   defp camera_segment_parts([camera_name | segment_parts]),
     do: {:ok, camera_name, segment_parts}
@@ -433,7 +439,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   defp mirror_recent_legacy_segments(config, camera) do
     summary =
       config
-      |> legacy_input_camera_paths(camera)
+      |> FileContract.legacy_input_camera_paths(camera)
       |> Enum.flat_map(&recent_legacy_segment_paths/1)
       |> Enum.reduce(%{mirrored: 0, indexed: 0, errors: 0}, fn path, summary ->
         mirror_or_index_recent_legacy_segment(config, camera, path, summary)
@@ -453,13 +459,6 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         }
       )
     end
-  end
-
-  defp legacy_input_camera_paths(config, camera) do
-    [
-      Config.segment_camera_path(config, camera.name),
-      Config.ffmpeg_ingest_camera_path(config, camera.name)
-    ]
   end
 
   defp recent_legacy_segment_paths(camera_path) do
@@ -517,26 +516,14 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   defp mirrored_path_for_legacy(config, camera, path) do
-    archive_camera_path = Config.segment_camera_path(config, camera.name)
+    archive_camera_path = FileContract.archive_camera_path(config, camera)
 
-    with {:ok, %{layout: :legacy_m4s, unix: unix}} <- legacy_input_entry(config, camera, path),
+    with {:ok, %{entry: %{unix: unix}}} <- FileContract.legacy_input_segment(config, camera, path),
          {:ok, relative} <- StorageLayout.ems_lite_relative_for_unix(unix) do
       {:ok, Path.join(archive_camera_path, relative)}
     else
       _other -> :error
     end
-  end
-
-  defp legacy_input_entry(config, camera, path) do
-    config
-    |> legacy_input_camera_paths(camera)
-    |> Enum.reduce_while(:ignore, fn input_camera_path, _acc ->
-      case StorageLayout.segment_entry_from_path(input_camera_path, path) do
-        {:ok, %{layout: :legacy_m4s} = entry} -> {:halt, {:ok, entry}}
-        {:ok, %{layout: _other_layout}} -> {:halt, :ignore}
-        :ignore -> {:cont, :ignore}
-      end
-    end)
   end
 
   defp legacy_hour?(%{hour_key: hour_key}) do
