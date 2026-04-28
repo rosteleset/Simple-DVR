@@ -853,6 +853,13 @@ video {
   word-break: break-all;
 }
 
+.log-level-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 .ffmpeg-logs,
 .event-logs {
   display: grid;

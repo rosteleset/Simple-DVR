@@ -3,6 +3,7 @@
   const STREAM_PAGE_SIZE_KEY = "simple-dvr-stream-page-size";
   const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
   const DEFAULT_STREAM_PAGE_SIZE = 50;
+  const EVENT_LOG_LEVELS = ["debug", "info", "warning", "error"];
   const HLS_BUFFER_CONFIG = {
     lowLatencyMode: true,
     backBufferLength: 30,
@@ -39,6 +40,7 @@
     serverConfig: null,
     ffmpegLogs: null,
     eventLogs: [],
+    eventLogLevels: new Set(EVENT_LOG_LEVELS),
     sessions: null,
     bulkSelection: new Set(),
     streamsLoading: false,
@@ -128,6 +130,7 @@
     copyEvents: document.getElementById("copy-events"),
     clearEvents: document.getElementById("clear-events"),
     autoRefreshEvents: document.getElementById("auto-refresh-events"),
+    eventLevelFilters: document.querySelectorAll("[data-event-level-filter]"),
     eventLogs: document.getElementById("event-logs"),
     refreshFfprobe: document.getElementById("refresh-ffprobe"),
     ffprobeInfo: document.getElementById("ffprobe-info"),
@@ -1896,22 +1899,33 @@
   }
 
   function renderEvents(logs) {
-    state.eventLogs = logs;
+    state.eventLogs = Array.isArray(logs) ? logs : [];
+    renderEventRows();
+  }
+
+  function renderEventRows() {
+    const logs = filteredEventLogs();
     els.eventLogs.innerHTML = "";
-    if (logs.length === 0) {
+
+    if (state.eventLogs.length === 0) {
       renderEventLogEmpty("Событий SimpleDVR пока нет");
+      return;
+    }
+
+    if (logs.length === 0) {
+      renderEventLogEmpty("Нет событий для выбранных уровней");
       return;
     }
 
     for (const entry of logs) {
       const row = document.createElement("div");
-      row.className = `log-row is-${entry.level || "info"}`;
+      row.className = `log-row is-${eventLevel(entry)}`;
 
       const meta = document.createElement("span");
       meta.className = "log-meta";
       meta.textContent = [
         formatLogTime(entry.timestamp),
-        entry.level || "info",
+        eventLevel(entry),
         entry.source || ""
       ]
         .filter(Boolean)
@@ -1930,6 +1944,15 @@
     els.eventLogs.scrollTop = els.eventLogs.scrollHeight;
   }
 
+  function filteredEventLogs() {
+    return state.eventLogs.filter((entry) => state.eventLogLevels.has(eventLevel(entry)));
+  }
+
+  function eventLevel(entry) {
+    const level = String((entry && entry.level) || "info").toLowerCase();
+    return EVENT_LOG_LEVELS.includes(level) ? level : "info";
+  }
+
   function eventMessageText(entry) {
     const message = entry.message || "";
     const camera = entry.camera || "";
@@ -1945,16 +1968,30 @@
   }
 
   async function copyEvents() {
-    await copyLogEntries(state.eventLogs, (entry) =>
+    await copyLogEntries(filteredEventLogs(), (entry) =>
       [
         formatLogDateTime(entry.timestamp),
-        entry.level || "info",
+        eventLevel(entry),
         entry.source || "",
         eventMessageText(entry)
       ]
         .filter(Boolean)
         .join(" ")
     );
+  }
+
+  function handleEventLevelFilterChange(event) {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    const level = event.target.dataset.eventLevelFilter;
+    if (!EVENT_LOG_LEVELS.includes(level)) return;
+
+    if (event.target.checked) {
+      state.eventLogLevels.add(level);
+    } else {
+      state.eventLogLevels.delete(level);
+    }
+
+    renderEventRows();
   }
 
   async function copyLogEntries(entries, formatEntry) {
@@ -2511,6 +2548,9 @@
     els.refreshEvents.addEventListener("click", () => guarded(loadEvents));
     els.copyEvents.addEventListener("click", () => guarded(copyEvents));
     els.clearEvents.addEventListener("click", clearEvents);
+    els.eventLevelFilters.forEach((input) => {
+      input.addEventListener("change", handleEventLevelFilterChange);
+    });
     els.playLiveHls.addEventListener("click", () => guarded(playLiveHls));
     els.overlayPlayLiveHls.addEventListener("click", () => guarded(playLiveHls));
     els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));

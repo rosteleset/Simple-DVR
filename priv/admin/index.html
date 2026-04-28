@@ -268,6 +268,12 @@
           <div class="section-head">
             <h3>SimpleDVR лог</h3>
             <div class="button-row">
+              <div class="log-level-filters" id="event-level-filters" aria-label="Фильтр уровней SimpleDVR лога">
+                <label class="inline-check"><input type="checkbox" data-event-level-filter="debug" checked /> debug</label>
+                <label class="inline-check"><input type="checkbox" data-event-level-filter="info" checked /> info</label>
+                <label class="inline-check"><input type="checkbox" data-event-level-filter="warning" checked /> warning</label>
+                <label class="inline-check"><input type="checkbox" data-event-level-filter="error" checked /> error</label>
+              </div>
               <label class="inline-check"><input id="auto-refresh-events" type="checkbox" checked /> Авто</label>
               <button id="refresh-events" type="button">Обновить</button>
               <button id="copy-events" type="button">Скопировать</button>
