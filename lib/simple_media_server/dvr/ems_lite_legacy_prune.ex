@@ -15,11 +15,10 @@ defmodule SimpleMediaServer.DVR.EmsLiteLegacyPrune do
       )
 
     now_unix = Keyword.get(opts, :now_unix, System.system_time(:second))
-    camera_path = Config.segment_camera_path(config, camera.name)
+    archive_camera_path = Config.segment_camera_path(config, camera.name)
 
-    with {:ok, %{layout: :legacy_m4s, unix: unix}} <-
-           StorageLayout.segment_entry_from_path(camera_path, path),
-         true <- prunable?(camera_path, %{unix: unix}, min_age_seconds, now_unix) do
+    with {:ok, %{layout: :legacy_m4s, unix: unix}} <- legacy_input_entry(config, camera, path),
+         true <- prunable?(archive_camera_path, %{unix: unix}, min_age_seconds, now_unix) do
       case File.rm(path) do
         :ok -> :deleted
         {:error, reason} -> {:error, reason}
@@ -27,6 +26,20 @@ defmodule SimpleMediaServer.DVR.EmsLiteLegacyPrune do
     else
       _other -> :kept
     end
+  end
+
+  defp legacy_input_entry(%Config{} = config, %Camera{} = camera, path) do
+    [
+      Config.segment_camera_path(config, camera.name),
+      Config.ffmpeg_ingest_camera_path(config, camera.name)
+    ]
+    |> Enum.reduce_while(:ignore, fn input_camera_path, _acc ->
+      case StorageLayout.segment_entry_from_path(input_camera_path, path) do
+        {:ok, %{layout: :legacy_m4s} = entry} -> {:halt, {:ok, entry}}
+        {:ok, %{layout: _other_layout}} -> {:halt, :ignore}
+        :ignore -> {:cont, :ignore}
+      end
+    end)
   end
 
   def run(%Config{} = config, opts \\ []) do

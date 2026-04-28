@@ -15,9 +15,9 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Starts and supervises one `ffmpeg` process per enabled camera from `config.json`.
 - Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
 - Provides a built-in web panel for stream administration and archive monitoring.
-- Stores segments in `/var/dvr/segments/<camera>/YYYY-MM-DD/HH/*.m4s`.
-- Also indexes the experimental EMS-lite-compatible layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` for the future FFmpeg-to-Membrane ingest migration.
-- Can mirror ffmpeg `.m4s` segments into self-initializing EMS-lite `.fmp4` files in test mode via `emsLiteMirrorEnabled`.
+- Stores durable archive segments under `/var/dvr/segments/<camera>/...`.
+- Can mirror ffmpeg transient `.m4s` segments from `_ingest` into self-initializing EMS-lite `.fmp4` files via `emsLiteMirrorEnabled`.
+- Indexes the EMS-lite-compatible layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` for the future FFmpeg-to-Membrane ingest migration.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
 - Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -94,6 +94,7 @@ Key parameters:
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `emsLiteMirrorEnabled`: experimental mirror from current ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
+- with EMS-lite mirror enabled, ffmpeg writes transient HLS files under `dvrRoot/segments/_ingest/<camera>` and the durable archive remains under `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in cleanup of mirrored legacy `.m4s` files during retention cycles; only cameras with EMS-lite mirror enabled are considered
 - `emsLitePruneMirroredLegacyMinAgeSeconds`: minimum legacy segment age before automatic mirrored legacy cleanup, defaults to 3600 seconds
 - `cleanupIntervalMinutes`: cleanup interval

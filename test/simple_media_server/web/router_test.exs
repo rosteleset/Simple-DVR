@@ -106,6 +106,18 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert segment_conn.resp_body == "segment-a"
   end
 
+  test "does not serve ffmpeg ingest staging files", %{segments_root: segments_root} do
+    staging_path = Path.join([segments_root, "_ingest", "cam1", "2024-02-28", "10"])
+    File.mkdir_p!(staging_path)
+    File.write!(Path.join(staging_path, "20240228_100000.m4s"), "transient")
+
+    conn =
+      conn(:get, "/dvr/_ingest/cam1/2024-02-28/10/20240228_100000.m4s")
+      |> Router.call([])
+
+    assert conn.status == 404
+  end
+
   test "returns observed HLS client sessions", %{camera_name: camera_name} do
     conn(:get, "/#{camera_name}/live.m3u8")
     |> put_req_header("user-agent", "hls-test-client")

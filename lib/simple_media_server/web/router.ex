@@ -147,6 +147,9 @@ defmodule SimpleMediaServer.Web.Router do
       not inside_root?(full_path, expanded_root) ->
         send_resp(conn, 404, "Not found")
 
+      ingest_request?(path_parts) ->
+        send_resp(conn, 404, "Not found")
+
       not File.exists?(full_path) ->
         send_resp(conn, 404, "Not found")
 
@@ -207,6 +210,9 @@ defmodule SimpleMediaServer.Web.Router do
   defp inside_root?(full_path, expanded_root) do
     full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
   end
+
+  defp ingest_request?(["_ingest" | _rest]), do: true
+  defp ingest_request?(_path_parts), do: false
 
   defp maybe_log_request(conn, _opts) do
     if hot_media_request?(conn) do

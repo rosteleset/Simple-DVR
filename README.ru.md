@@ -15,9 +15,9 @@
 - Запускает и супервизит по одному `ffmpeg` процессу на каждую enabled-камеру из `config.json`.
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
-- Сохраняет сегменты в `/var/dvr/segments/<camera>/YYYY-MM-DD/HH/*.m4s`.
-- Индексирует также экспериментальный EMS-lite-совместимый layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` для будущей миграции ingest с FFmpeg на Membrane.
-- Может в тестовом режиме зеркалировать ffmpeg `.m4s` сегменты в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
+- Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
+- Может зеркалировать transient ffmpeg `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
+- Индексирует EMS-lite-совместимый layout `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` для будущей миграции ingest с FFmpeg на Membrane.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -94,6 +94,7 @@ mix run --no-halt
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `emsLiteMirrorEnabled`: экспериментальный mirror из текущих ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
+- при включенном EMS-lite mirror ffmpeg пишет transient HLS-файлы в `dvrRoot/segments/_ingest/<camera>`, а durable archive остается в `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in очистка mirrored legacy `.m4s` во время retention cycles; берутся только камеры с включенным EMS-lite mirror
 - `emsLitePruneMirroredLegacyMinAgeSeconds`: минимальный возраст legacy-сегмента для автоматической очистки, по умолчанию 3600 секунд
 - `cleanupIntervalMinutes`: интервал запуска очистки

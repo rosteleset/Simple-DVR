@@ -85,6 +85,23 @@ defmodule SimpleMediaServer.DVR.EmsLiteLegacyPruneTest do
     File.rm_rf!(root)
   end
 
+  test "prunes one mirrored ingest staging path" do
+    root = tmp_root()
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    config = %Config{dvr_root: root, cameras: [camera]}
+    ingest_path = Config.ffmpeg_ingest_camera_path(config, camera.name)
+    archive_path = Config.segment_camera_path(config, camera.name)
+
+    File.mkdir_p!(ingest_path)
+    segment = write_legacy_segment(ingest_path, "2024-02-28", "10", "20240228_101530.m4s")
+    File.write!(mirrored_path(archive_path, segment), "self-initializing")
+
+    assert EmsLiteLegacyPrune.prune_path(config, camera, segment) == :deleted
+    refute File.exists?(segment)
+
+    File.rm_rf!(root)
+  end
+
   test "keeps one legacy path until the mirror and min age exist" do
     root = tmp_root()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}

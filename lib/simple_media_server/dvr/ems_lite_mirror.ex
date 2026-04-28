@@ -18,21 +18,16 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirror do
   def mirror_segment(_config, _camera, _full_path), do: :ignore
 
   defp do_mirror_segment(%Config{} = config, %Camera{} = camera, full_path) do
-    camera_path = Config.segment_camera_path(config, camera.name)
+    archive_camera_path = Config.segment_camera_path(config, camera.name)
 
-    with {:ok, %{layout: :legacy_m4s, unix: unix}} <-
-           StorageLayout.segment_entry_from_path(camera_path, full_path),
-         init_path =
-           InitMap.init_path_for_segment(Config.segments_root(config), camera.name, unix),
+    with {:ok, %{unix: unix}, init_root} <- legacy_input_entry(config, camera, full_path),
+         init_path = InitMap.init_path_for_segment(init_root, camera.name, unix),
          true <- File.regular?(init_path),
          {:ok, relative} <- StorageLayout.ems_lite_relative_for_unix(unix),
-         output_path = Path.join(camera_path, relative),
+         output_path = Path.join(archive_camera_path, relative),
          :ok <- write_self_initializing_segment(init_path, full_path, output_path) do
       {:ok, output_path}
     else
-      {:ok, %{layout: _other_layout}} ->
-        :ignore
-
       false ->
         {:error, :init_not_found}
 
@@ -42,6 +37,25 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirror do
       {:error, _reason} = error ->
         error
     end
+  end
+
+  defp legacy_input_entry(%Config{} = config, %Camera{} = camera, full_path) do
+    config
+    |> input_roots(camera)
+    |> Enum.reduce_while(:ignore, fn {input_root, input_camera_path}, _acc ->
+      case StorageLayout.segment_entry_from_path(input_camera_path, full_path) do
+        {:ok, %{layout: :legacy_m4s} = entry} -> {:halt, {:ok, entry, input_root}}
+        {:ok, %{layout: _other_layout}} -> {:halt, :ignore}
+        :ignore -> {:cont, :ignore}
+      end
+    end)
+  end
+
+  defp input_roots(%Config{} = config, %Camera{} = camera) do
+    [
+      {Config.segments_root(config), Config.segment_camera_path(config, camera.name)},
+      {Config.ffmpeg_ingest_root(config), Config.ffmpeg_ingest_camera_path(config, camera.name)}
+    ]
   end
 
   defp write_self_initializing_segment(init_path, media_path, output_path) do

@@ -35,6 +35,14 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
              {:ok, "cam1", path}
   end
 
+  test "routes ffmpeg ingest staging segment events to camera name" do
+    dvr_root = "/var/dvr/segments"
+    path = "/var/dvr/segments/_ingest/cam1/2026-04-28/07/20260428_070004.m4s"
+
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:closed]) ==
+             {:ok, "cam1", path}
+  end
+
   test "ignores delete-only and invalid segment events" do
     dvr_root = "/var/dvr/segments"
 

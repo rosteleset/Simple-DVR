@@ -345,13 +345,21 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
     with true <- inside_root?(expanded_full_path, expanded_root),
          relative = Path.relative_to(expanded_full_path, expanded_root),
-         [camera_name | segment_parts] <- Path.split(relative),
+         {:ok, camera_name, segment_parts} <- camera_segment_parts(Path.split(relative)),
          true <- segment_path_shape?(segment_parts) do
       {:ok, camera_name}
     else
       _other -> :error
     end
   end
+
+  defp camera_segment_parts(["_ingest", camera_name | segment_parts]),
+    do: {:ok, camera_name, segment_parts}
+
+  defp camera_segment_parts([camera_name | segment_parts]),
+    do: {:ok, camera_name, segment_parts}
+
+  defp camera_segment_parts(_parts), do: :error
 
   defp segment_path_shape?([day_name, hour_name, filename]) do
     StorageLayout.valid_hour_key?(Path.join([day_name, hour_name])) and
@@ -371,7 +379,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
     with true <- inside_root?(expanded_full_path, expanded_root),
          relative = Path.relative_to(expanded_full_path, expanded_root),
-         [camera_name | hour_parts] <- Path.split(relative),
+         {:ok, camera_name, hour_parts} <- camera_segment_parts(Path.split(relative)),
          true <- hour_parts != [],
          hour_key = Path.join(hour_parts),
          true <- StorageLayout.valid_hour_key?(hour_key) do
@@ -423,13 +431,12 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   defp mirror_recent_legacy_segments(config, camera) do
-    camera_path = Config.segment_camera_path(config, camera.name)
-
     summary =
-      camera_path
-      |> recent_legacy_segment_paths()
+      config
+      |> legacy_input_camera_paths(camera)
+      |> Enum.flat_map(&recent_legacy_segment_paths/1)
       |> Enum.reduce(%{mirrored: 0, indexed: 0, errors: 0}, fn path, summary ->
-        mirror_or_index_recent_legacy_segment(config, camera, camera_path, path, summary)
+        mirror_or_index_recent_legacy_segment(config, camera, path, summary)
       end)
 
     if summary.mirrored > 0 or summary.indexed > 0 or summary.errors > 0 do
@@ -446,6 +453,13 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         }
       )
     end
+  end
+
+  defp legacy_input_camera_paths(config, camera) do
+    [
+      Config.segment_camera_path(config, camera.name),
+      Config.ffmpeg_ingest_camera_path(config, camera.name)
+    ]
   end
 
   defp recent_legacy_segment_paths(camera_path) do
@@ -465,8 +479,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     |> Enum.reverse()
   end
 
-  defp mirror_or_index_recent_legacy_segment(config, camera, camera_path, path, summary) do
-    case mirrored_path_for_legacy(camera_path, path) do
+  defp mirror_or_index_recent_legacy_segment(config, camera, path, summary) do
+    case mirrored_path_for_legacy(config, camera, path) do
       {:ok, mirrored_path} ->
         if File.regular?(mirrored_path) do
           SegmentIndex.segment_created(camera.name, mirrored_path)
@@ -502,14 +516,27 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     end
   end
 
-  defp mirrored_path_for_legacy(camera_path, path) do
-    with {:ok, %{layout: :legacy_m4s, unix: unix}} <-
-           StorageLayout.segment_entry_from_path(camera_path, path),
+  defp mirrored_path_for_legacy(config, camera, path) do
+    archive_camera_path = Config.segment_camera_path(config, camera.name)
+
+    with {:ok, %{layout: :legacy_m4s, unix: unix}} <- legacy_input_entry(config, camera, path),
          {:ok, relative} <- StorageLayout.ems_lite_relative_for_unix(unix) do
-      {:ok, Path.join(camera_path, relative)}
+      {:ok, Path.join(archive_camera_path, relative)}
     else
       _other -> :error
     end
+  end
+
+  defp legacy_input_entry(config, camera, path) do
+    config
+    |> legacy_input_camera_paths(camera)
+    |> Enum.reduce_while(:ignore, fn input_camera_path, _acc ->
+      case StorageLayout.segment_entry_from_path(input_camera_path, path) do
+        {:ok, %{layout: :legacy_m4s} = entry} -> {:halt, {:ok, entry}}
+        {:ok, %{layout: _other_layout}} -> {:halt, :ignore}
+        :ignore -> {:cont, :ignore}
+      end
+    end)
   end
 
   defp legacy_hour?(%{hour_key: hour_key}) do

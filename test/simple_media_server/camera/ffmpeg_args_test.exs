@@ -44,4 +44,35 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsTest do
              "/var/dvr/segments/cam1/index.m3u8"
            ]
   end
+
+  test "writes ffmpeg hls output to ingest staging when EMS-lite mirror is active" do
+    config = %Config{dvr_root: "/var/dvr", segment_duration: 4, ems_lite_mirror_enabled: true}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream"}
+
+    assert {:ok, args} = FFmpegArgs.build(config, camera, "init-123.mp4")
+
+    assert Enum.member?(
+             args,
+             "/var/dvr/segments/_ingest/cam1/%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s"
+           )
+
+    assert List.last(args) == "/var/dvr/segments/_ingest/cam1/index.m3u8"
+  end
+
+  test "uses per-camera EMS-lite mirror override for ingest staging" do
+    config = %Config{dvr_root: "/var/dvr", segment_duration: 4, ems_lite_mirror_enabled: false}
+
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid/stream",
+      ems_lite_mirror_enabled: true
+    }
+
+    assert {:ok, args} = FFmpegArgs.build(config, camera, "init-123.mp4")
+
+    assert Enum.member?(
+             args,
+             "/var/dvr/segments/_ingest/cam1/%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s"
+           )
+  end
 end

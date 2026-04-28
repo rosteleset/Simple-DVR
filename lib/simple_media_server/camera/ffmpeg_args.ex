@@ -6,7 +6,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
 
   def build(%Config{} = config, %Camera{} = camera, init_filename)
       when is_binary(init_filename) do
-    output_dir = Config.segment_camera_path(config, camera.name)
+    output_dir = Config.ffmpeg_output_camera_path(config, camera)
     segment_duration = number_to_string(config.segment_duration)
 
     args =

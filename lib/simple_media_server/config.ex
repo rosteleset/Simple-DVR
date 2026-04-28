@@ -71,6 +71,31 @@ defmodule SimpleMediaServer.Config do
     Path.join(segments_root(config), camera_name)
   end
 
+  def ffmpeg_ingest_root(%__MODULE__{} = config) do
+    Path.join(segments_root(config), "_ingest")
+  end
+
+  def ffmpeg_ingest_camera_path(%__MODULE__{} = config, camera_name)
+      when is_binary(camera_name) do
+    Path.join(ffmpeg_ingest_root(config), camera_name)
+  end
+
+  def ffmpeg_output_root(%__MODULE__{} = config, %Camera{} = camera) do
+    if ems_lite_mirror_enabled?(config, camera) do
+      ffmpeg_ingest_root(config)
+    else
+      segments_root(config)
+    end
+  end
+
+  def ffmpeg_output_camera_path(%__MODULE__{} = config, %Camera{} = camera) do
+    if ems_lite_mirror_enabled?(config, camera) do
+      ffmpeg_ingest_camera_path(config, camera.name)
+    else
+      segment_camera_path(config, camera.name)
+    end
+  end
+
   def preview_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
     Path.join(previews_root(config), camera_name)
   end

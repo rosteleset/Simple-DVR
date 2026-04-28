@@ -34,6 +34,35 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirrorTest do
     File.rm_rf!(root)
   end
 
+  test "mirrors ffmpeg ingest staging segments into archive fmp4 layout" do
+    root = tmp_root()
+
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid",
+      ems_lite_mirror_enabled: true
+    }
+
+    config = %Config{dvr_root: root, cameras: [camera]}
+    ingest_path = Config.ffmpeg_ingest_camera_path(config, camera.name)
+    legacy_path = Path.join([ingest_path, "2024-02-28", "10", "20240228_101530.m4s"])
+
+    File.mkdir_p!(Path.dirname(legacy_path))
+    File.write!(Path.join(ingest_path, "init.mp4"), "init")
+    File.write!(legacy_path, "media")
+
+    assert {:ok, mirrored_path} = EmsLiteMirror.mirror_segment(config, camera, legacy_path)
+    assert File.read!(mirrored_path) == "initmedia"
+
+    {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
+    assert {:ok, expected_relative} = StorageLayout.ems_lite_relative_for_unix(unix)
+
+    assert mirrored_path ==
+             Path.join(Config.segment_camera_path(config, camera.name), expected_relative)
+
+    File.rm_rf!(root)
+  end
+
   test "does nothing when mirror is disabled" do
     root = tmp_root()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
