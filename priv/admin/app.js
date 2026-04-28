@@ -986,7 +986,7 @@
     els.playLiveHls.disabled = !liveAvailable;
     els.overlayPlayLiveHls.disabled = !liveAvailable;
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
-    const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ffmpeg потока не запущен" : "";
+    const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ingest producer не запущен" : "";
     els.playLiveHls.title = liveTitle;
     els.overlayPlayLiveHls.title = liveTitle;
     els.playLiveWebrtc.title =
@@ -1647,7 +1647,7 @@
   async function playWebrtc() {
     const stream = requireStream();
     if (!livePlaybackAvailable(stream)) {
-      throw new Error("Live WebRTC недоступен: ffmpeg потока не запущен");
+      throw new Error("Live WebRTC недоступен: ingest producer не запущен");
     }
     if (!webRtcAvailable(stream)) {
       throw new Error("WebRTC недоступен: у потока не задан rtmpPushUrl/SRS");
@@ -1855,7 +1855,7 @@
   function liveHlsUrl() {
     const stream = requireStream();
     if (!livePlaybackAvailable(stream)) {
-      throw new Error("Live HLS недоступен: ffmpeg потока не запущен");
+      throw new Error("Live HLS недоступен: ingest producer не запущен");
     }
     return withPlaybackAuth(`/${encodeURIComponent(stream.name)}/live.m3u8`, stream);
   }
@@ -1981,7 +1981,7 @@
           apiItem("Массовые операции", "POST", "/api/streams/bulk"),
           apiItem("Статус bulk-задачи", "GET", "/api/streams/bulk/<job-id>"),
           apiItem("Статус потока", "GET", `/api/streams/${name}`),
-          apiItem("Логи FFmpeg", "GET", `/api/streams/${name}/logs`),
+          apiItem("Логи потока", "GET", `/api/streams/${name}/logs`),
           apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
           apiItem("Запустить ffprobe", "POST", `/api/streams/${name}/ffprobe`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
@@ -2092,7 +2092,7 @@
     const logs = filteredFfmpegLogs();
     els.ffmpegLogs.innerHTML = "";
     if (!state.ffmpegLogs) {
-      renderLogEmpty("Выберите поток, чтобы увидеть логи FFmpeg");
+      renderLogEmpty("Выберите поток, чтобы увидеть логи потока");
       return;
     }
     if (state.ffmpegLogs.length === 0) {
@@ -2100,7 +2100,7 @@
       return;
     }
     if (logs.length === 0) {
-      renderLogEmpty("Нет FFmpeg логов для выбранных уровней");
+      renderLogEmpty("Нет логов потока для выбранных уровней");
       return;
     }
 

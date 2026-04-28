@@ -32,7 +32,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "stream-pagination-info"
     assert conn.resp_body =~ "На странице"
     assert conn.resp_body =~ "API методы выбранного потока"
-    assert conn.resp_body =~ "FFmpeg logs"
+    assert conn.resp_body =~ "Stream logs"
     assert conn.resp_body =~ "copy-logs"
     assert conn.resp_body =~ "clear-logs"
     assert conn.resp_body =~ "SimpleDVR лог"
