@@ -234,6 +234,7 @@ defmodule SimpleMediaServer.BeamProfiler do
       String.starts_with?(part, "{:rtmp_h264_parser,") -> ":rtmp_h264_parser"
       String.starts_with?(part, "{:aac_parser,") -> ":aac_parser"
       String.starts_with?(part, "{:rtmp_tee,") -> ":rtmp_tee"
+      String.starts_with?(part, "{:cmaf_muxer,") -> ":cmaf_muxer"
       true -> part
     end
   end
@@ -254,6 +255,7 @@ defmodule SimpleMediaServer.BeamProfiler do
       String.contains?(stage, ":rtmp_tee") -> "Membrane.Tee.Parallel"
       String.contains?(stage, ":rtmp_h264_parser") -> "Membrane.H264.Parser"
       String.contains?(stage, ":aac_parser") -> "Membrane.AAC.Parser"
+      String.contains?(stage, ":cmaf_muxer") -> "Membrane.MP4.Muxer.CMAF"
       true -> nil
     end
   end
@@ -632,6 +634,7 @@ defmodule SimpleMediaServer.BeamProfiler do
   defp component_name({:rtmp_h264_parser, _ref}), do: "rtmp_h264_parser"
   defp component_name({:aac_parser, _track}), do: "aac_parser"
   defp component_name({:rtmp_tee, _track}), do: "rtmp_tee"
+  defp component_name({:cmaf_muxer, _track}), do: "cmaf_muxer"
   defp component_name(nil), do: nil
   defp component_name(value) when is_binary(value), do: value
   defp component_name(value) when is_atom(value), do: Atom.to_string(value)
