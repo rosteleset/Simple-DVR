@@ -13,6 +13,15 @@
 Итог snapshot: 160 проблемных строк, из них 36 `no_first_segment` и 124 `stale_after_threshold`.
 В TSV сохранены `ffprobeSummary.videoCodec`, ошибка ffprobe при наличии, `latestUnix`, `lagSeconds` и `staleAfterSeconds`; source URL туда не включались.
 
+## Разобрано / исправлено
+
+| Камера | ffprobe | Симптом | Итог |
+| --- | --- | --- | --- |
+| `cam109` | h264, 1920x1080, 25fps | Membrane RTSP timeout при старте, хотя raw DESCRIBE/SETUP/PLAY и RTP по TCP работают | Исправлено патчем RTSP transport: пропускаем TCP-interleaved RTP frames, пришедшие до/рядом с RTSP response. После deploy камера пишет архив |
+| `zn.gagar28-cam1` | h264, 1920x1080, 25fps | Membrane RTSP timeout при старте, хотя raw DESCRIBE/SETUP/PLAY и RTP по TCP работают | Исправлено патчем RTSP transport: после deploy камера пишет архив |
+| `zn.gagar30-cam1` | h264, 1920x1080, 25fps | Membrane RTSP timeout при старте, хотя raw DESCRIBE/SETUP/PLAY и RTP по TCP работают | Исправлено патчем RTSP transport: после deploy камера пишет архив |
+| `zn.gagar38-cam1` | h264, 1920x1080, 25fps | Membrane RTSP timeout при старте, хотя raw DESCRIBE/SETUP/PLAY и RTP по TCP работают | Исправлено патчем RTSP transport: после deploy камера пишет архив |
+
 ## Не пишут архив / не дают сегменты
 
 Эти камеры исключены из массовых прогонов. Их нужно разбирать отдельно: источник, протокол, ffprobe, первый сегмент, поведение Membrane circuit breaker.

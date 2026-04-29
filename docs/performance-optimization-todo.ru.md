@@ -45,6 +45,7 @@
 - H264_11 profile после SDP-fix: `11/11` writing, detailed profile total около `6.49M r/s`, stage `element:parser` около `1.34M r/s` (`20.6%`), `rtp_demuxer` около `0.75M r/s`, `tcp_decapsulator` около `0.33M r/s`, `cmaf_muxer` около `0.29M r/s`; OS sample `beam.smp` около `0.463` CPU core. Нормализованно это около `590k r/s` и `0.042` core на writing-поток, но это не чистое сравнение с HEVC_15: все рабочие H264-камеры из этой группы имеют RTMP push, поэтому после RTMP isolation часть pipeline-работы выполняется отдельно для publisher.
 - H264 archive-only A/B: среди `362` RTSP-камер без RTMP push нашлась только одна H264 (`abon-cmvpn3957-969`) с `ffprobe 0x0/0fps`, поэтому честный замер сделали временным `rtmpPushUrl: null` для 11 рабочих H264-камер с последующим восстановлением. Результат: `11/11` writing, total около `3.87M r/s`, `element:parser` около `1.43M r/s` (`36.9%`), `rtp_demuxer` около `0.78M r/s`, `tcp_decapsulator` около `0.35M r/s`, `cmaf_muxer` около `0.31M r/s`; OS sample `beam.smp` около `0.240` CPU core. Нормализованно это около `351k r/s` и `0.0218` core на writing-поток. Даже без RTMP видно `22` parser-процесса на `11` потоков, то есть следующая оптимизация для H264 - убрать двойной parser stage.
 - `RTSP Source parser`: добавлен `parse_tracks?: false` для наших `RtspReadPipeline` и `RtspRtmpPublishPipeline`, чтобы не парсить H264/H265 дважды (`RTSP.Source` и затем `HTTPAdaptiveStream.SinkBin`/RTMP parser). Deploy `8de0d40`: H264 archive-only на тех же 11 камерах остался `11/11` writing, parser-процессов стало `11` вместо `22`, total снизился `3.87M -> 2.64M r/s`, parser stage `1.43M -> 0.70M r/s`, OS sample `0.240 -> 0.201` CPU core. RTMP-enabled smoke на `vas.severnaya89` после патча также прошёл: `writing=true`, `Membrane RTMP publisher pipeline started`, `Membrane RTMP publish enabled: [:video]`.
+- `RTSP Transport interleaved response`: timeout-камеры `cam109`, `zn.gagar28-cam1`, `zn.gagar30-cam1`, `zn.gagar38-cam1` на raw RTSP handshake успешно отвечали на DESCRIBE/SETUP/PLAY и сразу начинали слать TCP-interleaved RTP. Причина timeout была в том, что `Membrane.RTSP.Transport` ждал RTSP response как цельный ответ и не пропускал `$ channel length payload` RTP frames, пришедшие до/рядом с PLAY response. Добавлен skip interleaved RTP при ожидании RTSP response и точное извлечение response без RTP-хвоста. Deploy на `video-server.freedom1.ru`: все 4 камеры дошли до `writing=true`, `Membrane RTSP tracks ready` и `Membrane media stream is playable`; после cleanup сервер вернулся в `desired=0 running=0 writing=0`.
 
 ## Выводы idle CPU эксперимента
 
@@ -64,7 +65,7 @@
 
 1. Membrane/H265 parser follow-up:
    - проверить возможность вынести наиболее горячий H265/H264 parsing path в NIF, если после Elixir fast-path H265 parser всё ещё останется главным CPU bottleneck.
-   - отдельно разобрать timeout-камеры `cam109`, `zn.gagar28-cam1`, `zn.gagar30-cam1`, `zn.gagar38-cam1`.
+   - продолжить оптимизацию parser hot path после повторного профиля full/large порции.
 
 2. RTMP isolation follow-up:
    - при следующем SRS/RTMP инциденте проверить, что падение isolated publisher больше не рестартует основную DVR/HLS pipeline.
