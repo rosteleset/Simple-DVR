@@ -8,6 +8,8 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
   alias Membrane.Pad
   alias SimpleMediaServer.Ingest.Membrane.TrackFingerprint
 
+  @rtsp_keep_alive_interval Membrane.Time.seconds(30)
+
   @doc false
   def start_link(opts) when is_map(opts) do
     Membrane.Pipeline.start_link(__MODULE__, opts)
@@ -37,7 +39,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
         stream_uri: stream_url,
         transport: :tcp,
         allowed_media_types: allowed_media_types,
-        keep_alive_interval: Membrane.Time.hours(24),
+        keep_alive_interval: @rtsp_keep_alive_interval,
         on_connection_closed: :send_eos
       }),
       child(:sink, %Membrane.HTTPAdaptiveStream.SinkBin{
