@@ -34,6 +34,7 @@
 | `abon-znvpn9630-613` | h264 | H264, `latestUnix = nil`, архив не пишет в 350-stream прогоне | Проверить source/SDP и первый keyframe |
 | `bel.bel20-cam2` | hevc | HEVC, `latestUnix = nil`, архив не пишет в 350-stream прогоне | Проверить source/SDP и появление первого keyframe |
 | `bel.bel20-cam4` | hevc | HEVC, `latestUnix = nil`, архив не пишет в 350-stream прогоне | Проверить source/SDP и появление первого keyframe |
+| `sev.sov52-podval1` | ffprobe timed out after 60000ms | После protected deploy pipeline падает с `RTSP connection failed, reason: :timeout`; свежий архив не появляется | Проверить доступность источника и RTSP timeout |
 
 ## RTMP/SRS publish
 
