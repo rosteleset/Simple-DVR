@@ -75,6 +75,14 @@ defmodule Membrane.RTSP.Source do
       keep the session alive.
       """
     ],
+    parse_tracks?: [
+      spec: boolean(),
+      default: true,
+      description: """
+      If true, depayloaded H264/H265/AAC tracks are parsed before leaving the source bin.
+      Disable when the downstream bin already owns codec parsing.
+      """
+    ],
     on_connection_closed: [
       spec: :raise_error | :send_eos,
       default: :raise_error,
@@ -99,6 +107,7 @@ defmodule Membrane.RTSP.Source do
             transport: Source.transport(),
             timeout: Time.t(),
             keep_alive_interval: Time.t(),
+            parse_tracks?: boolean(),
             tracks: [ConnectionManager.track()],
             rtsp_session: Membrane.RTSP.t() | nil,
             keep_alive_timer: reference() | nil,
@@ -123,6 +132,7 @@ defmodule Membrane.RTSP.Source do
                   rtsp_session: nil,
                   keep_alive_timer: nil,
                   keep_alive_method: :get_parameter,
+                  parse_tracks?: true,
                   end_of_stream: false,
                   play_request_sent: false
                 ]
@@ -224,7 +234,7 @@ defmodule Membrane.RTSP.Source do
         ]
       )
       |> depayloader(track)
-      |> parser(track)
+      |> maybe_parser(track, state)
       |> bin_output(pad)
 
     {[spec: spec], state}
@@ -317,6 +327,11 @@ defmodule Membrane.RTSP.Source do
       builder
     end
   end
+
+  @spec maybe_parser(ChildrenSpec.builder(), ConnectionManager.track(), State.t()) ::
+          ChildrenSpec.builder()
+  defp maybe_parser(link_builder, _track, %{parse_tracks?: false}), do: link_builder
+  defp maybe_parser(link_builder, track, _state), do: parser(link_builder, track)
 
   @spec parser(ChildrenSpec.builder(), ConnectionManager.track()) :: ChildrenSpec.builder()
   defp parser(link_builder, %{rtpmap: %{encoding: "H264"}} = track) do

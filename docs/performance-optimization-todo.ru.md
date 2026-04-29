@@ -36,6 +36,7 @@
 - `H264 RTSP compatibility`: причина `:getting_rtsp_description_failed` у части H264 DVR-камер оказалась в SDP, где камера отдаёт некорректную строку `a=framerate:0S`, а затем корректную `a=framerate:25`; `ExSDP.parse/1` падал на первой строке. Добавлен локальный vendor `membrane_rtsp` и retry-парсинг SDP с удалением только нечисловых `a=framerate:` строк.
 - Deploy `d6eac13` на `video-server.freedom1.ru`: direct `Membrane.RTSP.describe/2` для `vas.stavskogo63`, `sev.narod71-cam1`, `vi.proh133` теперь возвращает `status=200 media=1`. Runtime-smoke на прежней H264-группе: `11/15` writing вместо `0/15`; не пишут только timeout-камеры `cam109`, `zn.gagar28-cam1`, `zn.gagar30-cam1`, `zn.gagar38-cam1`.
 - H264_11 profile после SDP-fix: `11/11` writing, detailed profile total около `6.49M r/s`, stage `element:parser` около `1.34M r/s` (`20.6%`), `rtp_demuxer` около `0.75M r/s`, `tcp_decapsulator` около `0.33M r/s`, `cmaf_muxer` около `0.29M r/s`; OS sample `beam.smp` около `0.463` CPU core. Нормализованно это около `590k r/s` и `0.042` core на writing-поток, но это не чистое сравнение с HEVC_15: все рабочие H264-камеры из этой группы имеют RTMP push, поэтому после RTMP isolation часть pipeline-работы выполняется отдельно для publisher.
+- H264 archive-only A/B: среди `362` RTSP-камер без RTMP push нашлась только одна H264 (`abon-cmvpn3957-969`) с `ffprobe 0x0/0fps`, поэтому честный замер сделали временным `rtmpPushUrl: null` для 11 рабочих H264-камер с последующим восстановлением. Результат: `11/11` writing, total около `3.87M r/s`, `element:parser` около `1.43M r/s` (`36.9%`), `rtp_demuxer` около `0.78M r/s`, `tcp_decapsulator` около `0.35M r/s`, `cmaf_muxer` около `0.31M r/s`; OS sample `beam.smp` около `0.240` CPU core. Нормализованно это около `351k r/s` и `0.0218` core на writing-поток. Даже без RTMP видно `22` parser-процесса на `11` потоков, то есть следующая оптимизация для H264 - убрать двойной parser stage.
 
 ## Выводы idle CPU эксперимента
 
@@ -55,7 +56,7 @@
 
 1. Membrane/H265 parser follow-up:
    - проверить возможность вынести наиболее горячий H265/H264 parsing path в NIF, если после Elixir fast-path H265 parser всё ещё останется главным CPU bottleneck.
-   - найти H264-камеры без RTMP push или временно отключить RTMP push для H264-группы, чтобы получить честный H264 archive-only vs HEVC archive-only CPU A/B.
+   - разобраться, почему H264 archive-only pipeline имеет `22` parser-процесса на `11` потоков, и убрать лишний parser stage, если он не нужен для CMAF/HLS.
    - отдельно разобрать timeout-камеры `cam109`, `zn.gagar28-cam1`, `zn.gagar30-cam1`, `zn.gagar38-cam1`.
 
 2. RTMP isolation follow-up:

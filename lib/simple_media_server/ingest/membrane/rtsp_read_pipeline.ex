@@ -44,6 +44,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
         transport: :tcp,
         allowed_media_types: allowed_media_types,
         keep_alive_interval: Membrane.Time.seconds(45),
+        parse_tracks?: false,
         on_connection_closed: :send_eos
       }),
       child(:sink, %Membrane.HTTPAdaptiveStream.SinkBin{
