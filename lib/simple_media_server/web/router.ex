@@ -59,6 +59,10 @@ defmodule SimpleMediaServer.Web.Router do
     SystemController.show(conn)
   end
 
+  get "/api/system/beam_profile" do
+    SystemController.beam_profile(conn)
+  end
+
   get "/api/config" do
     ConfigController.show(conn)
   end

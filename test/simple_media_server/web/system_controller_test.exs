@@ -74,6 +74,38 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert with_token.status == 200
   end
 
+  test "serves BEAM reductions profile" do
+    conn = conn(:get, "/api/system/beam_profile?duration_ms=100&limit=5") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("beamProfile")
+
+    assert is_binary(profile["collectedAt"])
+    assert is_integer(profile["intervalMs"])
+    assert is_integer(profile["totalReductionsDelta"])
+    assert is_list(profile["topProcesses"])
+    assert is_list(profile["byInitialCall"])
+    assert is_list(profile["byCamera"])
+    assert is_list(profile["byComponentModule"])
+    assert is_list(profile["byStage"])
+  end
+
+  test "BEAM reductions profile uses management auth" do
+    Application.put_env(:simple_media_server, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/beam_profile?duration_ms=100") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/beam_profile?duration_ms=100")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
   test "rejects forwarded non-local system status requests" do
     conn =
       conn(:get, "/api/system/status")

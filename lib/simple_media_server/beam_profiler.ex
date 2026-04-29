@@ -1,0 +1,400 @@
+defmodule SimpleMediaServer.BeamProfiler do
+  @moduledoc false
+
+  alias SimpleMediaServer.Config.Camera
+
+  @default_duration_ms 5_000
+  @max_duration_ms 60_000
+  @default_limit 30
+  @max_limit 200
+  @state_get_timeout_ms 20
+
+  def profile(opts \\ []) do
+    duration_ms = opts |> Keyword.get(:duration_ms, @default_duration_ms) |> clamp_duration()
+    limit = opts |> Keyword.get(:limit, @default_limit) |> clamp_limit()
+
+    started_at = System.monotonic_time(:millisecond)
+    before = reduction_samples()
+    Process.sleep(duration_ms)
+    after_samples = reduction_samples()
+    finished_at = System.monotonic_time(:millisecond)
+    interval_ms = finished_at - started_at
+
+    metadata = membrane_metadata(after_samples)
+    deltas = reduction_deltas(before, after_samples, metadata)
+    total_reductions = sum_key(deltas, :reductionsDelta)
+
+    %{
+      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      intervalMs: interval_ms,
+      totalReductionsDelta: total_reductions,
+      totalReductionsPerSecond: per_second(total_reductions, interval_ms),
+      processCount: map_size(after_samples),
+      topProcesses: deltas |> top_by(:reductionsDelta, limit) |> Enum.map(&drop_pid/1),
+      byInitialCall: group_profile(deltas, :initialCall, limit, total_reductions, interval_ms),
+      byCurrentFunction:
+        group_profile(deltas, :currentFunction, limit, total_reductions, interval_ms),
+      byCamera: group_profile(deltas, :camera, limit, total_reductions, interval_ms),
+      byComponentModule:
+        group_profile(deltas, :componentModule, limit, total_reductions, interval_ms),
+      byStage: group_profile(deltas, :stage, limit, total_reductions, interval_ms)
+    }
+  end
+
+  defp clamp_duration(duration_ms) when is_integer(duration_ms) do
+    duration_ms
+    |> max(100)
+    |> min(@max_duration_ms)
+  end
+
+  defp clamp_duration(_duration_ms), do: @default_duration_ms
+
+  defp clamp_limit(limit) when is_integer(limit) do
+    limit
+    |> max(1)
+    |> min(@max_limit)
+  end
+
+  defp clamp_limit(_limit), do: @default_limit
+
+  defp reduction_samples do
+    Process.list()
+    |> Enum.reduce(%{}, fn pid, acc ->
+      case process_sample(pid) do
+        nil -> acc
+        sample -> Map.put(acc, pid, sample)
+      end
+    end)
+  end
+
+  defp process_sample(pid) do
+    case Process.info(pid, [
+           :reductions,
+           :memory,
+           :initial_call,
+           :current_function,
+           :registered_name,
+           :message_queue_len,
+           :dictionary
+         ]) do
+      nil ->
+        nil
+
+      info ->
+        initial_call = process_initial_call(info)
+        dictionary = Keyword.get(info, :dictionary, [])
+
+        %{
+          pid: pid,
+          pidString: inspect(pid),
+          registeredName: registered_name(Keyword.get(info, :registered_name)),
+          memoryBytes: Keyword.get(info, :memory, 0),
+          messageQueueLen: Keyword.get(info, :message_queue_len, 0),
+          reductions: Keyword.get(info, :reductions, 0),
+          initialCallMfa: initial_call,
+          initialCall: mfa_to_string(initial_call),
+          currentFunction: mfa_to_string(Keyword.get(info, :current_function)),
+          membranePath: membrane_path(dictionary)
+        }
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp process_initial_call(info) do
+    info
+    |> Keyword.get(:dictionary, [])
+    |> Keyword.get(:"$initial_call")
+    |> case do
+      nil -> Keyword.get(info, :initial_call)
+      initial_call -> initial_call
+    end
+  end
+
+  defp membrane_path(dictionary) do
+    case Keyword.get(dictionary, :membrane_path) do
+      path when is_list(path) -> Enum.map(path, &to_string/1)
+      _other -> []
+    end
+  end
+
+  defp reduction_deltas(before, after_samples, metadata) do
+    after_samples
+    |> Enum.flat_map(fn {pid, sample} ->
+      case Map.fetch(before, pid) do
+        {:ok, old_sample} ->
+          delta = max(sample.reductions - old_sample.reductions, 0)
+
+          if delta > 0 do
+            meta = Map.get(metadata, pid, %{})
+
+            [
+              sample
+              |> Map.drop([:initialCallMfa, :reductions])
+              |> Map.merge(meta)
+              |> Map.put(:reductionsDelta, delta)
+            ]
+          else
+            []
+          end
+
+        :error ->
+          []
+      end
+    end)
+  end
+
+  defp membrane_metadata(samples) do
+    samples
+    |> membrane_producers()
+    |> Enum.reduce(%{}, fn producer, acc ->
+      acc
+      |> Map.put(producer.pid, producer_metadata(producer))
+      |> maybe_put_pipeline_metadata(producer)
+    end)
+  end
+
+  defp membrane_producers(samples) do
+    samples
+    |> Enum.filter(fn {_pid, sample} ->
+      match?({SimpleMediaServer.Ingest.MembraneProducer, :init, 1}, sample.initialCallMfa)
+    end)
+    |> Enum.flat_map(fn {pid, _sample} ->
+      case get_state(pid) do
+        %{camera: %Camera{} = camera} = state ->
+          [
+            %{
+              pid: pid,
+              camera: camera.name,
+              sourceKind: state |> Map.get(:source_kind) |> atom_to_string(),
+              pipeline: Map.get(state, :pipeline),
+              audioMode: state |> Map.get(:audio_mode) |> atom_to_string(),
+              rtmpPush: camera.rtmp_push_url not in [nil, ""]
+            }
+          ]
+
+        _other ->
+          []
+      end
+    end)
+  end
+
+  defp producer_metadata(producer) do
+    %{
+      camera: producer.camera,
+      sourceKind: producer.sourceKind,
+      audioMode: producer.audioMode,
+      rtmpPush: producer.rtmpPush,
+      componentType: "producer",
+      componentName: "producer",
+      componentModule: "SimpleMediaServer.Ingest.MembraneProducer",
+      stage: "producer"
+    }
+  end
+
+  defp maybe_put_pipeline_metadata(acc, %{pipeline: pid} = producer) when is_pid(pid) do
+    walk_component(pid, producer, acc, MapSet.new())
+  end
+
+  defp maybe_put_pipeline_metadata(acc, _producer), do: acc
+
+  defp walk_component(pid, producer, acc, seen) when is_pid(pid) do
+    if MapSet.member?(seen, pid) do
+      acc
+    else
+      seen = MapSet.put(seen, pid)
+
+      case get_state(pid) do
+        %{__struct__: Membrane.Core.Pipeline.State} = state ->
+          meta = component_metadata(state, producer, "pipeline")
+
+          acc
+          |> Map.put(pid, meta)
+          |> put_component_utilities(state, producer, meta)
+          |> walk_children(state, producer, seen)
+
+        %{__struct__: Membrane.Core.Bin.State} = state ->
+          meta = component_metadata(state, producer, "bin")
+
+          acc
+          |> Map.put(pid, meta)
+          |> put_component_utilities(state, producer, meta)
+          |> walk_children(state, producer, seen)
+
+        %{__struct__: Membrane.Core.Element.State} = state ->
+          meta = component_metadata(state, producer, "element")
+
+          acc
+          |> Map.put(pid, meta)
+          |> put_component_utilities(state, producer, meta)
+
+        _other ->
+          acc
+      end
+    end
+  end
+
+  defp walk_component(_pid, _producer, acc, _seen), do: acc
+
+  defp walk_children(acc, %{children: children}, producer, seen) when is_map(children) do
+    Enum.reduce(children, acc, fn {_name, child}, acc ->
+      walk_component(Map.get(child, :pid), producer, acc, seen)
+    end)
+  end
+
+  defp walk_children(acc, _state, _producer, _seen), do: acc
+
+  defp put_component_utilities(acc, state, producer, component_meta) do
+    acc =
+      acc
+      |> put_utility_pid(Map.get(state, :stalker), producer, component_meta, "stalker")
+      |> put_utility_pid(
+        Map.get(state, :resource_guard),
+        producer,
+        component_meta,
+        "resource_guard"
+      )
+      |> put_utility_pid(
+        Map.get(state, :subprocess_supervisor),
+        producer,
+        component_meta,
+        "supervisor"
+      )
+
+    case get_state(Map.get(state, :subprocess_supervisor)) do
+      %{children: children} when is_map(children) ->
+        Enum.reduce(children, acc, fn {pid, child}, acc ->
+          put_utility_pid(acc, pid, producer, component_meta, utility_name(Map.get(child, :name)))
+        end)
+
+      _other ->
+        acc
+    end
+  end
+
+  defp put_utility_pid(acc, pid, producer, component_meta, utility_name) when is_pid(pid) do
+    Map.put(acc, pid, %{
+      camera: producer.camera,
+      sourceKind: producer.sourceKind,
+      audioMode: producer.audioMode,
+      rtmpPush: producer.rtmpPush,
+      componentType: "utility",
+      componentName: component_meta.componentName,
+      componentModule: component_meta.componentModule,
+      utilityName: utility_name,
+      stage: component_meta.stage <> "/" <> utility_name
+    })
+  end
+
+  defp put_utility_pid(acc, _pid, _producer, _component_meta, _utility_name), do: acc
+
+  defp component_metadata(state, producer, component_type) do
+    name = state |> Map.get(:name) |> component_name()
+    module = state |> Map.get(:module) |> module_to_string()
+
+    %{
+      camera: producer.camera,
+      sourceKind: producer.sourceKind,
+      audioMode: producer.audioMode,
+      rtmpPush: producer.rtmpPush,
+      componentType: component_type,
+      componentName: name,
+      componentModule: module,
+      stage: stage_name(component_type, name, module)
+    }
+  end
+
+  defp stage_name("pipeline", _name, module), do: "pipeline:" <> (module || "unknown")
+  defp stage_name(type, name, module), do: "#{type}:#{name || module || "unknown"}"
+
+  defp get_state(pid) when is_pid(pid) do
+    :sys.get_state(pid, @state_get_timeout_ms)
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp get_state(_pid), do: nil
+
+  defp group_profile(items, key, limit, total_reductions, interval_ms) do
+    items
+    |> Enum.group_by(fn item -> Map.get(item, key) || "unknown" end)
+    |> Enum.map(fn {value, group_items} ->
+      reductions = sum_key(group_items, :reductionsDelta)
+
+      %{
+        key => value,
+        count: length(group_items),
+        reductionsDelta: reductions,
+        reductionsPerSecond: per_second(reductions, interval_ms),
+        percent: percent(reductions, total_reductions),
+        memoryBytes: sum_key(group_items, :memoryBytes),
+        messageQueueLen: sum_key(group_items, :messageQueueLen)
+      }
+    end)
+    |> Enum.sort_by(& &1.reductionsDelta, :desc)
+    |> Enum.take(limit)
+  end
+
+  defp per_second(value, interval_ms) when is_integer(interval_ms) and interval_ms > 0 do
+    Float.round(value * 1_000 / interval_ms, 2)
+  end
+
+  defp per_second(_value, _interval_ms), do: 0.0
+
+  defp percent(_value, 0), do: 0.0
+  defp percent(value, total), do: Float.round(value * 100 / total, 2)
+
+  defp top_by(items, key, limit) do
+    items
+    |> Enum.sort_by(&(Map.get(&1, key) || 0), :desc)
+    |> Enum.take(limit)
+  end
+
+  defp sum_key(items, key) do
+    items
+    |> Enum.map(&(Map.get(&1, key) || 0))
+    |> Enum.sum()
+  end
+
+  defp drop_pid(sample), do: Map.drop(sample, [:pid])
+
+  defp registered_name([]), do: nil
+  defp registered_name(name) when is_atom(name), do: Atom.to_string(name)
+  defp registered_name(name), do: inspect(name)
+
+  defp mfa_to_string({module, function, arity})
+       when is_atom(module) and is_atom(function) and is_integer(arity) do
+    "#{Atom.to_string(module)}.#{function}/#{arity}"
+  end
+
+  defp mfa_to_string({module, function, args})
+       when is_atom(module) and is_atom(function) and is_list(args) do
+    "#{Atom.to_string(module)}.#{function}/#{length(args)}"
+  end
+
+  defp mfa_to_string(nil), do: nil
+  defp mfa_to_string(value), do: inspect(value)
+
+  defp atom_to_string(value) when is_atom(value), do: Atom.to_string(value)
+  defp atom_to_string(value), do: value
+
+  defp module_to_string(module) when is_atom(module), do: Atom.to_string(module)
+  defp module_to_string(value) when is_binary(value), do: value
+  defp module_to_string(nil), do: nil
+  defp module_to_string(value), do: inspect(value)
+
+  defp component_name(nil), do: nil
+  defp component_name(value) when is_binary(value), do: value
+  defp component_name(value) when is_atom(value), do: Atom.to_string(value)
+  defp component_name(value), do: inspect(value)
+
+  defp utility_name({Membrane.Core.SubprocessSupervisor, name}),
+    do: "supervisor:" <> component_name(name)
+
+  defp utility_name(module) when is_atom(module), do: module_to_string(module)
+  defp utility_name(value), do: component_name(value)
+end
