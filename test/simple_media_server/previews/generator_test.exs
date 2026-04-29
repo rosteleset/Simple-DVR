@@ -3,6 +3,27 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
 
   alias SimpleMediaServer.Previews.Generator
 
+  test "builds stable preview keys per minute" do
+    assert Generator.preview_key(%{
+             relative: "2026-04-20/18/20260420_183104.m4s",
+             unix: 1_776_700_864
+           }) == "2026-04-20/18/20260420_1831"
+
+    assert Generator.preview_key(%{
+             relative: "2026-04-20/18/20260420_183108.m4s",
+             unix: 1_776_700_868
+           }) == "2026-04-20/18/20260420_1831"
+  end
+
+  test "builds preview path from entry key" do
+    config = %SimpleMediaServer.Config{dvr_root: "/var/dvr"}
+
+    assert Generator.preview_path(config, "cam2", %{
+             relative: "2026-04-20/18/20260420_183104.m4s",
+             unix: 1_776_700_864
+           }) == "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+  end
+
   test "formats float duration arguments without scientific notation" do
     assert Generator.format_duration_arg(0.2) == "0.2"
     assert Generator.format_duration_arg(1.25) == "1.25"

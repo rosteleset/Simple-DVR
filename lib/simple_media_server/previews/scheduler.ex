@@ -26,7 +26,8 @@ defmodule SimpleMediaServer.Previews.Scheduler do
          current_ref: nil,
          monitor_ref: nil,
          skipped_ticks: 0,
-         latest_seen: %{}
+         latest_seen: %{},
+         last_attempted_at_ms: %{}
        },
        state
      )}
@@ -48,46 +49,64 @@ defmodule SimpleMediaServer.Previews.Scheduler do
     parent = self()
     ref = make_ref()
     latest_seen = prune_latest_seen(state.latest_seen, config.cameras)
+    last_attempted_at_ms = prune_latest_seen(state.last_attempted_at_ms, config.cameras)
 
-    case Task.Supervisor.start_child(SimpleMediaServer.PreviewTaskSupervisor, fn ->
-           Process.flag(:priority, :low)
-           latest_done = run_scan(config, latest_seen)
-           send(parent, {:preview_scan_done, ref, latest_done})
-         end) do
-      {:ok, pid} ->
-        monitor_ref = Process.monitor(pid)
-        schedule_tick(config.preview_check_interval)
+    if config.preview_enabled == false do
+      schedule_tick(config.preview_check_interval)
 
-        {:noreply,
-         %{
-           state
-           | running?: true,
-             current_ref: ref,
-             monitor_ref: monitor_ref,
-             latest_seen: latest_seen
-         }}
+      {:noreply,
+       %{
+         state
+         | latest_seen: latest_seen,
+           last_attempted_at_ms: last_attempted_at_ms
+       }}
+    else
+      case Task.Supervisor.start_child(SimpleMediaServer.PreviewTaskSupervisor, fn ->
+             Process.flag(:priority, :low)
+             result = run_scan(config, latest_seen, last_attempted_at_ms)
+             send(parent, {:preview_scan_done, ref, result})
+           end) do
+        {:ok, pid} ->
+          monitor_ref = Process.monitor(pid)
+          schedule_tick(config.preview_check_interval)
 
-      {:error, reason} ->
-        Logger.warning("failed to start preview scan: #{inspect(reason)}")
+          {:noreply,
+           %{
+             state
+             | running?: true,
+               current_ref: ref,
+               monitor_ref: monitor_ref,
+               latest_seen: latest_seen,
+               last_attempted_at_ms: last_attempted_at_ms
+           }}
 
-        EventLogStore.append(:warning, "Failed to start preview scan: #{inspect(reason)}", %{
-          source: "preview_scheduler",
-          event: "preview_scan_start_failed",
-          reason: inspect(reason)
-        })
+        {:error, reason} ->
+          Logger.warning("failed to start preview scan: #{inspect(reason)}")
 
-        schedule_tick(config.preview_check_interval)
-        {:noreply, %{state | latest_seen: latest_seen}}
+          EventLogStore.append(:warning, "Failed to start preview scan: #{inspect(reason)}", %{
+            source: "preview_scheduler",
+            event: "preview_scan_start_failed",
+            reason: inspect(reason)
+          })
+
+          schedule_tick(config.preview_check_interval)
+
+          {:noreply,
+           %{state | latest_seen: latest_seen, last_attempted_at_ms: last_attempted_at_ms}}
+      end
     end
   end
 
   @impl true
-  def handle_info({:preview_scan_done, ref, latest_done}, %{current_ref: ref} = state) do
+  def handle_info({:preview_scan_done, ref, result}, %{current_ref: ref} = state) do
     if state.monitor_ref, do: Process.demonitor(state.monitor_ref, [:flush])
 
     if state.skipped_ticks > 0 do
       Logger.debug("preview scan completed after #{state.skipped_ticks} skipped tick(s)")
     end
+
+    latest_done = Map.get(result, :latest_seen, %{})
+    attempted_done = Map.get(result, :last_attempted_at_ms, %{})
 
     {:noreply,
      %{
@@ -96,7 +115,8 @@ defmodule SimpleMediaServer.Previews.Scheduler do
          current_ref: nil,
          monitor_ref: nil,
          skipped_ticks: 0,
-         latest_seen: Map.merge(state.latest_seen, latest_done)
+         latest_seen: Map.merge(state.latest_seen, latest_done),
+         last_attempted_at_ms: Map.merge(state.last_attempted_at_ms, attempted_done)
      }}
   end
 
@@ -128,49 +148,82 @@ defmodule SimpleMediaServer.Previews.Scheduler do
     {:noreply, state}
   end
 
-  defp run_scan(config, latest_seen) do
-    config.cameras
-    |> preview_candidates(latest_seen)
-    |> Task.async_stream(
-      fn {camera, latest_key} ->
-        Process.flag(:priority, :low)
-        _ = Generator.generate(camera.name)
-        {camera.name, latest_key}
-      end,
-      max_concurrency: max(config.preview_max_concurrency, 1),
-      timeout: :infinity
-    )
-    |> Enum.reduce(%{}, fn
-      {:ok, {camera_name, latest_key}}, acc -> Map.put(acc, camera_name, latest_key)
-      _other, acc -> acc
-    end)
+  defp run_scan(config, latest_seen, last_attempted_at_ms) do
+    started_at_ms = System.monotonic_time(:millisecond)
+
+    candidates =
+      preview_candidates(
+        config.cameras,
+        latest_seen,
+        last_attempted_at_ms,
+        started_at_ms,
+        config.preview_min_interval_ms
+      )
+
+    latest_done =
+      candidates
+      |> Task.async_stream(
+        fn {camera, latest_key} ->
+          Process.flag(:priority, :low)
+          _ = Generator.generate(camera.name)
+          {camera.name, latest_key}
+        end,
+        max_concurrency: max(config.preview_max_concurrency, 1),
+        timeout: :infinity
+      )
+      |> Enum.reduce(%{}, fn
+        {:ok, {camera_name, latest_key}}, acc -> Map.put(acc, camera_name, latest_key)
+        _other, acc -> acc
+      end)
+
+    %{
+      latest_seen: latest_done,
+      last_attempted_at_ms:
+        Map.new(candidates, fn {camera, _latest_key} ->
+          {camera.name, started_at_ms}
+        end)
+    }
   end
 
-  defp preview_candidates(cameras, latest_seen) do
+  defp preview_candidates(cameras, latest_seen, last_attempted_at_ms, now_ms, min_interval_ms) do
+    min_interval_ms = max(min_interval_ms, 0)
+
     cameras
     |> Enum.filter(& &1.enabled)
     |> Enum.flat_map(fn camera ->
-      case latest_segment_key(camera.name) do
+      case latest_preview_key(camera.name) do
         nil ->
           []
 
         latest_key ->
-          if Map.get(latest_seen, camera.name) == latest_key do
-            []
-          else
-            [{camera, latest_key}]
+          cond do
+            Map.get(latest_seen, camera.name) == latest_key ->
+              []
+
+            throttled?(Map.get(last_attempted_at_ms, camera.name), now_ms, min_interval_ms) ->
+              []
+
+            true ->
+              [{camera, latest_key}]
           end
       end
     end)
   end
 
-  defp latest_segment_key(camera_name) do
+  defp latest_preview_key(camera_name) do
     case SegmentIndex.latest_entry(camera_name) do
-      %{relative: relative, unix: unix} -> {unix, relative}
+      %{relative: _relative, unix: _unix} = entry -> Generator.preview_key(entry)
       _other -> nil
     end
   catch
     :exit, _reason -> nil
+  end
+
+  defp throttled?(nil, _now_ms, _min_interval_ms), do: false
+  defp throttled?(_last_attempted_at_ms, _now_ms, 0), do: false
+
+  defp throttled?(last_attempted_at_ms, now_ms, min_interval_ms) do
+    now_ms - last_attempted_at_ms < min_interval_ms
   end
 
   defp prune_latest_seen(latest_seen, cameras) do

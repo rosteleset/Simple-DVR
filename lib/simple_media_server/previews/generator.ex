@@ -12,10 +12,48 @@ defmodule SimpleMediaServer.Previews.Generator do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Profiling
 
+  @ffmpeg_executable_key {__MODULE__, :ffmpeg_executable}
+  @preview_minute_key_regex ~r/^\d{8}_\d{4}$/
+
   def generate(camera_name) when is_binary(camera_name) do
     Profiling.span("previews.generator.generate", %{camera: camera_name}, fn ->
       do_generate(camera_name)
     end)
+  end
+
+  def preview_key(%{relative: relative, unix: unix})
+      when is_binary(relative) and is_integer(unix) do
+    if StorageLayout.self_initializing?(relative) do
+      preview_key_from_unix(unix)
+    else
+      preview_key_from_relative(relative)
+    end
+  end
+
+  def preview_key(_entry), do: nil
+
+  def preview_path(%Config{} = config, camera_name, entry) when is_binary(camera_name) do
+    case preview_key(entry) do
+      nil -> nil
+      key -> Path.join(Config.preview_camera_path(config, camera_name), "#{key}_preview.mp4")
+    end
+  end
+
+  def ffmpeg_executable do
+    case :persistent_term.get(@ffmpeg_executable_key, :unset) do
+      :unset ->
+        case System.find_executable("ffmpeg") do
+          nil ->
+            nil
+
+          executable ->
+            :persistent_term.put(@ffmpeg_executable_key, executable)
+            executable
+        end
+
+      executable ->
+        executable
+    end
   end
 
   defp do_generate(camera_name) do
@@ -25,33 +63,35 @@ defmodule SimpleMediaServer.Previews.Generator do
       nil ->
         :ok
 
-      %{relative: relative, full_path: full_path, unix: unix} ->
+      %{relative: relative, full_path: full_path, unix: unix} = entry ->
         if StorageLayout.self_initializing?(relative) do
-          preview_path = preview_path_from_unix(config, camera_name, unix)
+          case preview_path(config, camera_name, entry) do
+            nil ->
+              :ok
 
-          if File.exists?(preview_path) do
-            :ok
-          else
-            with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
-              run_self_initializing_preview_ffmpeg(
-                camera_name,
-                config.preview_duration,
-                full_path,
-                preview_path
-              )
-            end
+            preview_path ->
+              if File.exists?(preview_path) do
+                :ok
+              else
+                with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
+                  run_self_initializing_preview_ffmpeg(
+                    camera_name,
+                    config.preview_duration,
+                    full_path,
+                    preview_path
+                  )
+                end
+              end
           end
         else
           init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
-          base_name = Path.basename(relative, ".m4s")
-          minute_key = String.slice(base_name, 0, 13)
-          preview_name = "#{minute_key}_preview.mp4"
-          camera_path = Config.preview_camera_path(config, camera_name)
-          preview_dir = Path.join(camera_path, Path.dirname(relative))
-          preview_path = Path.join(preview_dir, preview_name)
+          preview_path = preview_path(config, camera_name, entry)
           init_path = InitMap.init_path_for_segment(init_resolver, unix)
 
           cond do
+            is_nil(preview_path) ->
+              :ok
+
             File.exists?(preview_path) ->
               :ok
 
@@ -59,7 +99,7 @@ defmodule SimpleMediaServer.Previews.Generator do
               :ok
 
             true ->
-              with :ok <- File.mkdir_p(preview_dir) do
+              with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
                 run_preview_ffmpeg(
                   camera_name,
                   config.preview_duration,
@@ -73,25 +113,32 @@ defmodule SimpleMediaServer.Previews.Generator do
     end
   end
 
-  defp preview_path_from_unix(config, camera_name, unix) do
-    datetime = DateTime.from_unix!(unix)
+  defp preview_key_from_unix(unix) do
+    with {:ok, datetime} <- DateTime.from_unix(unix),
+         {:ok, preview_parts} <-
+           Timestamps.preview_local_from_utc_parts(
+             datetime.year,
+             datetime.month,
+             datetime.day,
+             datetime.hour,
+             datetime.minute,
+             datetime.second
+           ) do
+      Path.join([preview_parts.day_dir, preview_parts.hour_dir, preview_parts.minute_key])
+    else
+      _other -> nil
+    end
+  end
 
-    {:ok, preview_parts} =
-      Timestamps.preview_local_from_utc_parts(
-        datetime.year,
-        datetime.month,
-        datetime.day,
-        datetime.hour,
-        datetime.minute,
-        datetime.second
-      )
+  defp preview_key_from_relative(relative) do
+    minute_key =
+      relative
+      |> Path.basename(".m4s")
+      |> String.slice(0, 13)
 
-    Path.join([
-      Config.preview_camera_path(config, camera_name),
-      preview_parts.day_dir,
-      preview_parts.hour_dir,
-      "#{preview_parts.minute_key}_preview.mp4"
-    ])
+    if String.match?(minute_key, @preview_minute_key_regex) do
+      Path.join(Path.dirname(relative), minute_key)
+    end
   end
 
   def format_duration_arg(value) when is_integer(value), do: Integer.to_string(value)
@@ -166,7 +213,7 @@ defmodule SimpleMediaServer.Previews.Generator do
   end
 
   defp run_ffmpeg_args(camera_name, args, segment_path, preview_path) do
-    case System.find_executable("ffmpeg") do
+    case ffmpeg_executable() do
       nil ->
         Logger.error("ffmpeg executable not found while generating preview")
 

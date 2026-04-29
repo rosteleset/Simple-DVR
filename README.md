@@ -93,6 +93,8 @@ See [config.example.json](./config.example.json).
 Key parameters:
 
 - `dvrRoot`: base DVR storage directory (defaults to `/var/dvr`); segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`
+- `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
+- `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `ingestProducer`: ingest producer, `membrane` by default for RTSP sources; set `ffmpeg` globally or per camera to force the ffmpeg producer

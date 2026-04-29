@@ -2,7 +2,7 @@
   const state = {
     previous: null,
     timer: null,
-    refreshMs: 2000
+    refreshMs: 10000
   };
 
   const els = {
@@ -637,7 +637,7 @@
     applyQueryToken();
     els.refreshNow.addEventListener("click", () => guarded(loadStatus));
     els.refreshInterval.addEventListener("change", () => {
-      state.refreshMs = Number(els.refreshInterval.value) || 2000;
+      state.refreshMs = Number(els.refreshInterval.value) || 10000;
       restartTimer();
     });
     const dashboardNav = document.querySelector('[data-page="dashboard"]');

@@ -93,6 +93,8 @@ mix run --no-halt
 Ключевые параметры:
 
 - `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`
+- `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
+- `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `ingestProducer`: ingest producer, по умолчанию `membrane` для RTSP-источников; `ffmpeg` можно задать глобально или на камере для принудительного ffmpeg producer

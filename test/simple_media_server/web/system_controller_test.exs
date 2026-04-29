@@ -53,10 +53,20 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_list(body["processes"]["beam"]["topMemory"])
     assert is_list(body["processes"]["beam"]["byInitialCall"])
     assert is_list(body["processes"]["beam"]["countsByModule"])
-    assert is_list(body["processes"]["beam"]["topStateSize"])
-    assert is_list(body["processes"]["samples"])
+    refute Map.has_key?(body["processes"]["beam"], "topStateSize")
+    refute Map.has_key?(body["processes"], "samples")
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
+  end
+
+  test "serves debug system status fields on demand" do
+    conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert is_list(body["processes"]["beam"]["topStateSize"])
+    assert is_list(body["processes"]["samples"])
   end
 
   test "system status uses management auth" do

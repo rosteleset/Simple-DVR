@@ -7,6 +7,8 @@ defmodule SimpleMediaServer.Config.WriterTest do
 
   test "serializes Membrane H265 repeat parameter set flags" do
     config = %Config{
+      preview_enabled: false,
+      preview_min_interval_ms: 45_000,
       membrane_h265_repeat_parameter_sets: false,
       cameras: [
         %Camera{
@@ -21,6 +23,8 @@ defmodule SimpleMediaServer.Config.WriterTest do
     encoded = Writer.to_map(config)
 
     assert encoded["membraneH265RepeatParameterSets"] == false
+    assert encoded["previewEnabled"] == false
+    assert encoded["previewMinIntervalMs"] == 45_000
     assert Enum.at(encoded["cameras"], 0)["membraneH265RepeatParameterSets"] == true
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneH265RepeatParameterSets")
   end

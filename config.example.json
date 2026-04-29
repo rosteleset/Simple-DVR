@@ -1,5 +1,9 @@
 {
   "dvrRoot": "/var/dvr",
+  "previewEnabled": true,
+  "previewCheckInterval": 15000,
+  "previewMaxConcurrency": 1,
+  "previewMinIntervalMs": 60000,
   "segmentDuration": 4,
   "liveWindow": 6,
   "ingestProducer": "membrane",

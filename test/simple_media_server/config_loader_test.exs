@@ -11,6 +11,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
       path,
       Jason.encode!(%{
         "dvrRoot" => "/var/custom",
+        "previewEnabled" => false,
+        "previewMinIntervalMs" => 45_000,
         "segmentDuration" => 6,
         "liveWindow" => 10,
         "ingestProducer" => "membrane",
@@ -64,6 +66,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.dvr_root == "/var/custom"
     assert Config.segments_root(config) == "/var/custom/segments"
     assert Config.previews_root(config) == "/var/custom/previews"
+    assert config.preview_enabled == false
+    assert config.preview_min_interval_ms == 45_000
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "membrane"

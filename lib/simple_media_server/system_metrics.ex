@@ -5,11 +5,53 @@ defmodule SimpleMediaServer.SystemMetrics do
 
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
+  @snapshot_cache_key {__MODULE__, :snapshot_cache}
+  @snapshot_cache_ttl_ms 5_000
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
 
-  def snapshot do
+  def snapshot(opts \\ []) do
+    opts = snapshot_opts(opts)
+
+    if opts.cache_ttl_ms > 0 do
+      cached_snapshot(opts)
+    else
+      build_snapshot(opts)
+    end
+  end
+
+  defp snapshot_opts(opts) do
+    %{
+      cache_ttl_ms: Keyword.get(opts, :cache_ttl_ms, @snapshot_cache_ttl_ms),
+      include_process_samples: Keyword.get(opts, :include_process_samples, false),
+      include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false)
+    }
+  end
+
+  defp cached_snapshot(opts) do
+    now_ms = System.monotonic_time(:millisecond)
+    key = {opts.include_process_samples, opts.include_beam_state_size}
+    cache = :persistent_term.get(@snapshot_cache_key, %{})
+
+    case Map.get(cache, key) do
+      %{cached_at_ms: cached_at_ms, snapshot: snapshot}
+      when now_ms - cached_at_ms <= opts.cache_ttl_ms ->
+        snapshot
+
+      _other ->
+        snapshot = build_snapshot(opts)
+
+        :persistent_term.put(
+          @snapshot_cache_key,
+          Map.put(cache, key, %{cached_at_ms: now_ms, snapshot: snapshot})
+        )
+
+        snapshot
+    end
+  end
+
+  defp build_snapshot(opts) do
     processes = process_samples()
 
     %{
@@ -18,7 +60,7 @@ defmodule SimpleMediaServer.SystemMetrics do
       hardware: hardware_snapshot(),
       cpu: cpu_snapshot(),
       memory: memory_snapshot(),
-      processes: process_snapshot(processes),
+      processes: process_snapshot(processes, opts),
       network: network_snapshot(),
       disks: disk_snapshot()
     }
@@ -536,13 +578,13 @@ defmodule SimpleMediaServer.SystemMetrics do
     ]
   end
 
-  defp process_snapshot(processes) do
+  defp process_snapshot(processes, opts) do
     state_counts =
       processes
       |> Enum.map(&(&1.state || "?"))
       |> Enum.frequencies()
 
-    %{
+    snapshot = %{
       summary: %{
         total: length(processes),
         threads: processes |> Enum.map(&(&1.threads || 0)) |> Enum.sum(),
@@ -555,16 +597,21 @@ defmodule SimpleMediaServer.SystemMetrics do
       },
       topMemory: top_by(processes, :rssBytes, 10),
       topCpuTime: top_by(processes, :cpuTimeJiffies, 10),
-      beam: beam_process_snapshot(),
-      samples: processes
+      beam: beam_process_snapshot(opts)
     }
+
+    if opts.include_process_samples do
+      Map.put(snapshot, :samples, processes)
+    else
+      snapshot
+    end
   end
 
-  defp beam_process_snapshot do
+  defp beam_process_snapshot(opts) do
     samples = beam_process_samples()
     top_memory = top_by(samples, :memoryBytes, @beam_top_limit)
 
-    %{
+    snapshot = %{
       summary: %{
         total: length(samples),
         totalMemoryBytes: sum_key(samples, :memoryBytes),
@@ -572,9 +619,14 @@ defmodule SimpleMediaServer.SystemMetrics do
       },
       topMemory: Enum.map(top_memory, &drop_internal_process_fields/1),
       byInitialCall: grouped_by_initial_call(samples),
-      countsByModule: counts_by_module(samples),
-      topStateSize: top_state_size_samples(top_memory)
+      countsByModule: counts_by_module(samples)
     }
+
+    if opts.include_beam_state_size do
+      Map.put(snapshot, :topStateSize, top_state_size_samples(top_memory))
+    else
+      snapshot
+    end
   end
 
   defp beam_process_samples do

@@ -8,7 +8,13 @@ defmodule SimpleMediaServer.Web.SystemController do
   import Plug.Conn
 
   def show(conn) do
-    ControllerHelpers.send_json(conn, 200, SystemMetrics.snapshot())
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(
+      conn,
+      200,
+      SystemMetrics.snapshot(snapshot_opts(conn.query_params))
+    )
   end
 
   def beam_profile(conn) do
@@ -31,4 +37,29 @@ defmodule SimpleMediaServer.Web.SystemController do
   end
 
   defp parse_int(_value), do: nil
+
+  defp snapshot_opts(params) do
+    debug? = truthy?(params["debug"])
+
+    [
+      cache_ttl_ms: parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) || 5_000,
+      include_process_samples:
+        debug? or truthy?(params["samples"]) or truthy?(params["includeSamples"]),
+      include_beam_state_size:
+        debug? or truthy?(params["state_size"]) or truthy?(params["stateSize"]) or
+          truthy?(params["topStateSize"])
+    ]
+  end
+
+  defp truthy?(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.downcase()
+    |> case do
+      value when value in ["1", "true", "yes", "on"] -> true
+      _other -> false
+    end
+  end
+
+  defp truthy?(_value), do: false
 end
