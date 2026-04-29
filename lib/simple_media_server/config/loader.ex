@@ -38,7 +38,7 @@ defmodule SimpleMediaServer.Config.Loader do
          preview_min_interval_ms: integer_value(raw, "previewMinIntervalMs", 60_000),
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
-         ingest_producer: ingest_producer_value(raw, "ingestProducer", "membrane"),
+         ingest_producer: ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
          membrane_storage: membrane_storage_value(raw, "membraneStorage", "archive"),
          membrane_h265_repeat_parameter_sets:
            boolean_value(raw, "membraneH265RepeatParameterSets", true),
@@ -95,6 +95,9 @@ defmodule SimpleMediaServer.Config.Loader do
       is_nil(name) ->
         {:error, :missing_name}
 
+      invalid_camera_name?(name) ->
+        {:error, :invalid_name}
+
       is_nil(source) ->
         {:error, :missing_source}
 
@@ -124,6 +127,10 @@ defmodule SimpleMediaServer.Config.Loader do
   end
 
   def build_camera(_raw), do: {:error, :invalid_camera_format}
+
+  defp invalid_camera_name?(name) do
+    String.contains?(name, "/") or name in [".", ".."]
+  end
 
   defp source_value(raw) do
     optional_string(raw, "source") || optional_string(raw, "rtsp")
@@ -179,6 +186,7 @@ defmodule SimpleMediaServer.Config.Loader do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
       "membrane" -> "membrane"
       "ffmpeg" -> "ffmpeg"
+      "ffmpegcli" -> "ffmpeg"
       "ffmpegnif" -> "ffmpeg_nif"
       _other -> default
     end

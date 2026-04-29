@@ -1,0 +1,511 @@
+name	status	video	resolution	fps	audio	bitrate	rtmp	recommended	reason	inputArgs	ffmpegArgs	error
+abon--621	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon--622	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-013ap0_9msc-462	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-013ap0_9msc-463	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn5118-466	ok	hevc	1920x1080	12.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn5205-1000	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-afvpn5303-499	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-afvpn5303-500	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-afvpn5316-659	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn5408-568	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn5408-569	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn5444-844	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn5444-845	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn5459-821	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-afvpn5908-1083	ok	hevc	1920x1080	12.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn6441-840	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn6441-842	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn7198-1116	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn7199-1117	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-afvpn7258-1176	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-afvpn8158-1485	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-azvpn3815-1142	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-azvpn4458-1345	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-azvpn4475-1050	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-azvpn4475-1051	ok	hevc	1920x1080	25.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+abon-azvpn4475-1052	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-azvpn4556-1478	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-cmvpn3518-1086	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn3912-796	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn3912-797	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn3957-969	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn4171-512	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-cmvpn4171-513	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-cmvpn4864-1462	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-cmvpn4920-766	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn4944-691	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn5059-709	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn5194-535	ok	hevc	1920x1080	25.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn5343-1057	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-cmvpn5394-942	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn5394-943	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn5465-1526	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-cmvpn5736-985	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-cmvpn5736-986	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-cmvpn5749-748	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-cmvpn5981-1422	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-cmvpn5981-1423	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-druzb-cam11	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-drvpn23-1548	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ekvpn317-1096	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+abon-eliseev-1177	ok	h264	1920x1080	20.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-eliseev-1178	ok	h264	1920x1080	20.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-eliseev-1179	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-eliseev-1180	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-eliseev-1398	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-eliseev-1399	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-eliseev-1401	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-grvpn3140-1156	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-grvpn3140-1157	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-grvpn3140-1159	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn3973-587	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn3973-834	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn4485-562	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn4599-720	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-ilvpn5283-1036	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn5283-1220	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn5300-1134	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn5368-813	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn5368-835	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn6051-588	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn6051-589	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn6582-1470	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn6657-565	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn6657-566	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn6738-1507	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn6792-1412	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn6792-1413	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn6923-1146	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn7027-1203	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-ilvpn7266-1020	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn7326-478	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn7510-523	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn7510-524	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+abon-ilvpn7812-1452	ok	h264	1280x720	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-ilvpn7872-1076	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn7872-1077	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn8106-1058	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-ilvpn8106-1059	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn8322-955	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn8538-1009	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ilvpn8546-1001	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn8546-1002	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn8546-1003	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn8548-994	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn9094-1512	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ilvpn9131-1541	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-kkvpn20-1297	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-kkvpn20-1298	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-levpn1832-382	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-levpn4462-1004	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-levpn4462-1074	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-levpn4559-1341	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-levpn4559-1487	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-levpn4559-1488	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-lvvpn4414-1049	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-lvvpn4414-948	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ocvpn4055-1149	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ppp74-325	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+abon-ppp74-326	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ppp74-327	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-rpras-317	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+abon-rpras-318	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+abon-savpn382-864	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-savpn382-866	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-savpn477-786	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-savpn477-799	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-savpn671-1276	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn10227-1355	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn1122-708	ok	hevc	2560x1440	20.0			False	ffmpeg_nif	compatible	0		
+abon-sevpn1539-746	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn3940-1221	ok	h264	1280x960		pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-sevpn4038-1087	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn4038-1098	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn6113-1126	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn6113-1127	ok	hevc	1920x1080	25.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn6165-638	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn6165-639	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn6244-1018	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn6244-576	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn6483-489	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-sevpn7327-827	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn7452-483	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn7468-460	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-sevpn7474-545	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn7597-550	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-sevpn7755-925	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn7907-529	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn7919-1147	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn8008-953	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn8008-954	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn8109-737	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn8368-1227	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn8368-883	ok	hevc	1920x1080	25.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn8712-831	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn8712-832	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn8712-833	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn8892-862	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn9038-1015	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9038-1016	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9339-1120	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9339-626	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-sevpn9437-1522	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9456-1073	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn9523-910	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn9523-974	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sevpn9603-1035	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9748-1045	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9748-1046	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9996-1182	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9996-1183	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sevpn9996-1184	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-smvpn3812-1433	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-smvpn4366-792	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-smvpn4407-628	ok	h264	1920x1080	24.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-smvpn4408-340	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-smvpn4579-1124	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-smvpn4659-884	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-smvpn4751-1113	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-smvpn4751-1175	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn4217-1229	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn4308-1025	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn4308-946	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn4336-1336	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn4336-1337	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn4336-1338	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn4508-514	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+abon-sovpn4526-501	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn4637-867	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn4691-1374	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn4691-1375	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn4691-1376	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5038-1482	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5159-1443	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5322-1150	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn5439-713	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-sovpn5439-714	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5446-1542	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5446-1543	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5446-1544	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5451-1396	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5451-1397	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5617-1065	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn5873-1214	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5873-1215	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn5873-1216	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-sovpn5935-477	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-sovpn6040-1133	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6078-1508	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6078-1509	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6148-574	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn6176-642	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn6177-1201	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6193-727	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-sovpn6193-728	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-sovpn6250-932	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn6346-1026	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn6346-1027	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn6400-1084	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn6400-1144	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-sovpn6511-1231	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6534-1437	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6705-1484	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6751-1538	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-sovpn6760-1546	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ulvpn2133-578	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2133-579	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2133-580	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2190-505	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2190-507	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2190-510	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2365-517	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2365-519	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2500-1195	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ulvpn2500-1196	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ulvpn2628-998	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2883-654	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2894-741	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn2920-1499	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ulvpn2955-1139	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ulvpn2961-655	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-ulvpn3028-912	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn3115-999	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-ulvpn3769-1334	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ulvpn3769-1335	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-ulvpn4141-1503	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vkvpn4009-697	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vkvpn4009-698	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vkvpn4015-710	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-vkvpn4065-1351	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vkvpn4065-525	ok	hevc	1920x1080	25.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vkvpn4181-644	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vnvpn1384-977	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vnvpn1389-949	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vnvpn1521-1498	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vnvpn1521-1529	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vnvpn1555-1402	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vnvpn1555-1403	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vnvpn1555-1404	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vnvpn1578-1501	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vnvpn27-368	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+abon-vnvpn707-918	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vnvpn940-1194	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vsvpn008-923	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vsvpn008-924	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vsvpn12714-1089	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-vsvpn12714-1129	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-vsvpn12725-1155	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vsvpn1419-1161	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vsvpn1419-1162	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-vsvpn5965-377	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-znvpn10096-1446	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn10096-1447	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn10392-889	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn10395-919	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn10395-920	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn10588-1037	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn10629-1151	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn10761-1218	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn10761-1219	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn10779-1173	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn10779-1174	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn11027-1456	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn11075-1468	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn4368-1421	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn5040-1132	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn5394-818	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn5394-819	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-znvpn6011-685	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn6334-385	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+abon-znvpn6334-387	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+abon-znvpn6897-422	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn6953-1514	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-znvpn7103-1459	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn7940-1466	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn8150-448	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn8150-826	ok	hevc	1920x1080	30.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn8344-913	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+abon-znvpn9476-976	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn9490-726	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn9630-613	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+abon-znvpn9807-520	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn9807-521	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn9807-522	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+abon-znvpn9898-971	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn9898-972	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn9898-973	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn9959-1463	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+abon-znvpn9959-1464	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+af.50let104-domofon-p2	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let104-domofon-p3	ok	h264	1280x720	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let104_1-domofon-p1	ok	h264	1280x720	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let104_domofon_p1	ok	h264	1280x720	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109-domofon-p1	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109-domofon-p2	ok	h264	1280x720	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109-domofon-p3	ok	h264	1280x720		pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_1-domofon-p1	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam1	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam10	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam11	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam12	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam2	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam3	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam4	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam5	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam6	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam7	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam8	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let109_cam9	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let40_2-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let40_2-dm2	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let44-1-domofon	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let44-domofon-p1	ok	h264	1280x720	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let44_2-domofon-p1	ok	h264	1280x720		pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let44_2-domofon-p2	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let46_1-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.50let46_2-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17-dm3	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17_1-domofon-p1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17_1-domofon-p3	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17_1-domofon-p4	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17_2-domofon	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17_2-domofon-p2	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed17_2-domofon-p3	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_1-dm2	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_1-dm3	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_2-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_2-dm2	ok	h264	1920x1080	30.0	pcm_mulaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_2-dm3	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_2-dm4	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_3-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_3-dm2	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_3-dm3	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed22_3-dm4	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobed40_1-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobedy1a	ok	h264	2560x1440	20.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pobel22_1-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.poded17-dm2	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.push111	ok	h264	2560x1440	20.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pushkina115-dm1	ok	h264	1920x1080		pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.pushkina115-dm2	ok	h264	1280x720		pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.sof-nab7_cam1	ok	h264	1920x1080				True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.sof-nab7_cam2	ok	h264	1920x1080				True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.sof-nab7_cam3	ok	h264	1920x1080				True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.sof-nab7_cam4	ok	h264	1920x1080				True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+af.sof-nab7_cam5	ok	h264	1920x1080				True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+az.detskaya_ploshadka-cam	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+az.vodonaporka-cam	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+ba.lenin60a-adm1	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+ba.lenin60a-adm2	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+ba.lenin60a-adm3	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+ba.lenin60a-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+bel.bel20-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+bel.bel20-cam4	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+cam109	ok	h264	1920x1080	25.0			True	ffmpeg	custom_input_args	4	-bsf:v dump_extra -max_interleave_delta 0	
+cam115	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+cam128	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+cam46	ok	hevc	1920x1080				False	ffmpeg	custom_ffmpeg_args	0	-bsf:v dump_extra -max_interleave_delta 0	
+che.servernay.cam2	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+che.servernaya	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+che.servernaya.cam3	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+dor.centr-cam	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+dor.centr_abric-cam	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+dor.centr_oreh-cam	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+dor.centr_osn-cam	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+dor.centr_sever-cam	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+dor.vost_sever-cam	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+dor.yuojnaya_kuban-cam	ok	hevc	1920x1080	30.0			False	ffmpeg_nif	compatible	0		
+fa.pobed_22_dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+fa.pobed_22_dm2	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+fa.pobed_22_dm3	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+fa.pobed_22_dm4	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+gri.barrel-cam2	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+gri.barrel-cam3	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+gri.barrel-cam4	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+il.dlinnaya-most	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+il.mir232	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+il.new-toulet-generator	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+il.new-tuoilet	ok	hevc	1920x1080	25.0	aac		False	ffmpeg_nif	compatible	0		
+il.oktyab-dlinnaya	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+il.pervom119.domofon-p1	ok	h264	1280x720		pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+il.pervom119.domofon-p2	ok	h264	1920x1080		pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+il.pervom119_1.domofon-p1	ok	h264	1280x960	24.417	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+il.sis_lenina-cam	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+il.sverd_dlin-cam	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+il.sverdlova188-domofon	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+pri.parkovaya4-cam1	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+pri.parkovaya5a-cam2	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+pri.shosse2_a-cam1	ok	h264	1920x1080	20.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+prm.bend1-cam	ok	hevc	2560x1440	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+prm.bend2-cam	ok	hevc	2560x1440	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+prm.detpl-cam1	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+prm.dubr8-cam	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+ps.school5	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+sar.cam1	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sar.cam2	ok	h264	2560x1440	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sar.cam3	ok	h264	2560x1440	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sar.cam4	ok	h264	2560x1440	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sar.monument	ok	h264	1920x1080	25.0	pcm_alaw	64000	True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.50lo29-cam1	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+sev.50lo29-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+sev.maslozavod-cam	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+sev.narod71-cam1	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.narod71-cam2	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+sev.petrov6a-dm1	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.petrov6a-dm2	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.pobed30-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.pobed32	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+sev.pobed32-cam2	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+sev.pobed32-cam3	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+sev.pobed32-cam4	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+sev.pobed32-cam5	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+sev.pobed32-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.sov52-dvor1	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+sev.sov52-dvor3	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+sev.sov52-dvor4	ok	h264	1920x1080	24.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+sev.sov52-dvor5	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+sev.sov52-podval1	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+sev.sov52-podval2	ok	hevc	1920x1080	25.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+sev.tka8-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.tkacheva1-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.tkacheva2-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.tkacheva3-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.tkacheva4-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.tkacheva5-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.tkacheva6-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.tkacheva7-dm	ok	h264	1920x1080	30.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+sev.ukrainskaya_trassa-cam	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+sev.zapor52-dvor	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+smol.sever75-cam	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+snt.belaya_chaika	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+snt.belaya_chaika2	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+snt.belaya_chaika3	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+snt.druzhba-cam1	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+snt.druzhba-cam2	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+snt.grusha-cam1	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+snt.grusha-cam2	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+snt.neftehimik-cam1	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+snt.neftehimik-cam2	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+snt.rassvet-cam3	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+snt.rassvet-cam4	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+snt.rassvet2-cam4	ok	hevc	2560x1440	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+snt.sadovod-2-cam1	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+snt.sadovod-2-cam2	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+st.adm-skver-cam1	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+st.adm-skver-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+vas.severnaya89	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+vas.stavskogo63	ok	h264	1920x1080	16.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+vas.vodonaporka-cam1	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+vas.vodonaporka-cam2	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -tag:v 7 -max_interleave_delta 0	
+vi.plamya.klubnichnaya426-cam1	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+vi.plamya.klubnichnaya426-cam2	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+vi.plamya1	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+vi.pribrejny-cam1	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+vi.pribrejny-cam2	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+vi.pribrejny-cam3	ok	h264	1920x1080				True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+vi.pribrejny-cam4	ok	h264	1920x1080	15.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+vi.pribrejny-cam6	ok	h264	1920x1080	15.0	aac		True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+vi.proh133	ok	h264	1920x1080	16.0			True	ffmpeg	custom_input_args	2	-bsf:v dump_extra -max_interleave_delta 0	
+vi.snt-pashkovskoe-tenistaya-beregovaya	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+vi.snt-ubileyaniy-cam3	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+vi.tenis523	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+vi.tenis523_1	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+vi.tihaya241	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+vi.vostok-cam1	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+vi.vostok-cam2	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+vi.vostok-cam3	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+vi.vostok-cam4	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+vos.tolst22.cam	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.avtomobilist-cam2	ok	hevc	1920x1080	15.0	aac		False	ffmpeg_nif	compatible	0		
+zn.avtomobilist-cam3	ok	hevc	1920x1080	25.0	pcm_alaw	64000	False	ffmpeg_nif	compatible	0		
+zn.avtomobilist-cam4	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+zn.biolog_cam1	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+zn.feod23_l1-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.feod23_l1-cam4	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+zn.feod23_l2-cam1	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.feod23_l4-cam1	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.feod23_l4-cam3	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.gag32	ok	hevc	1920x1080	15.0	pcm_mulaw	64000	False	ffmpeg_nif	compatible	0		
+zn.gag36	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+zn.gagar24-cam1	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.gagar28-cam1	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+zn.gagar30-cam1	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+zn.gagar38-cam1	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+zn.lotos1	ok	h264	1920x1080	25.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+zn.lotos2	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+zn.lotos4	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		
+zn.prigorodny-cam2	ok	hevc	1920x1080				False	ffmpeg_nif	compatible	0		
+zn.prm4a_5-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.prm4a_5-cam3	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.prm4a_5-cam4	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.prm4a_6-cam1	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.prm4a_6-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.prm4a_7-cam1	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.prm4a_7-cam2	ok	hevc	1920x1080	25.0			False	ffmpeg_nif	compatible	0		
+zn.serb1-cam	ok	hevc	1920x1080	30.0			False	ffmpeg_nif	compatible	0		
+zn.serb3-cam	ok	hevc	1920x1080	30.0			False	ffmpeg_nif	compatible	0		
+zn.severnaya2	ok	hevc	1920x1080	30.0			False	ffmpeg_nif	compatible	0		
+zn.veteran3	ok	h264	1920x1080	24.0			True	ffmpeg_nif	compatible	0	-bsf:v dump_extra -max_interleave_delta 0	
+zn.zapad42-cam1	ok	hevc	1920x1080	15.0			False	ffmpeg_nif	compatible	0		

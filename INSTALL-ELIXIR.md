@@ -4,7 +4,7 @@
 
 Simple DVR is an Elixir service that keeps:
 
-- Membrane as the default ingest engine for RTSP and direct HTTP(S) MPEG-TS `.ts` sources, ffmpeg as fallback/override for unsupported sources, and experimental `ffmpeg_nif` for A/B testing without one external `ffmpeg` OS process per stream
+- `ffmpeg_nif` as the default ingest engine without one external `ffmpeg` OS process per compatible stream, regular ffmpeg CLI as fallback/override, and Membrane as an explicit backend for supported RTSP and direct HTTP(S) MPEG-TS `.ts` sources
 - `config.json` based configuration
 - the DVR file layout under `dvrRoot/segments` and `dvrRoot/previews`
 - HTTP endpoints for live, archive, preview, export, and status
@@ -14,8 +14,8 @@ Simple DVR is an Elixir service that keeps:
 
 - Elixir 1.19+
 - Erlang/OTP 28+
-- `ffmpeg` for archive export, preview generation, and streams explicitly using `ingestProducer: "ffmpeg"`
-- for experimental `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` for bindgen, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); if the NIF is not built or cannot be loaded, the service falls back to the regular `ffmpeg` producer
+- `ffmpeg` for archive export, preview generation, explicit `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` streams, and fallback when `ffmpeg_nif` cannot handle a camera
+- for default `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` for bindgen, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); if the NIF is not built or cannot be loaded, the service falls back to the regular `ffmpeg` producer
 - `inotifywait` from `inotify-tools` on Linux for event-driven archive indexing
 - `nginx` for the usual production `/dvr/` alias setup
 - `SRS` if you use the current RTMP/WebRTC flow
@@ -120,7 +120,7 @@ That makes local loopback archive export work even without nginx, although nginx
 
 ## Runtime stream management
 
-Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `authMode`, and `authToken`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `authMode`, and `authToken`. `name` is used in API paths and archive paths; `/`, `.`, and `..` are rejected, so use `_` or `-` instead of path separators. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
 
 Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor, ingest producer runner, and optional SRS monitor are started lazily; disabling the stream stops them again. Segment indexes are managed separately so archive metadata can still be read without holding per-camera runtime processes.
 
@@ -128,7 +128,7 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 SimpleDVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (300 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
 
-SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `membrane` for RTSP and direct HTTP(S) MPEG-TS `.ts` sources; the Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` and can publish H.264/AAC streams to `rtmpPushUrl`. Set `ingestProducer: "ffmpeg"` globally or per camera to force the ffmpeg producer; unsupported sources fall back to ffmpeg automatically. The experimental `ingestProducer: "ffmpeg_nif"` uses FFmpeg libraries through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process; it does not support `rtmpPushUrl`, custom `ffmpegInputArgs`/`ffmpegArgs`, or arbitrary audio transcoding, so those cameras select the regular ffmpeg producer. If the `.so` is not built or cannot be loaded, `ffmpeg_nif` also delegates startup to regular ffmpeg. H.265/HEVC RTSP streams keep DVR recording in Membrane, but RTMP/SRS publish is skipped unless the camera or ffmpeg transcodes to H.264. When EMS-lite mirror is enabled for ffmpeg/ffmpeg_nif ingest, the producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
+SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process and can also publish H.264 video with audio disabled or known AAC audio copy to `rtmpPushUrl` through a native libavformat `tee` output. It does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding, so those cameras select the regular ffmpeg CLI producer. If the `.so` is not built or cannot be loaded, `ffmpeg_nif` also delegates startup to regular ffmpeg. Set `ingestProducer: "ffmpeg"` or `"ffmpeg_cli"` globally or per camera to force the CLI ffmpeg producer. Set `ingestProducer: "membrane"` to force Membrane for supported RTSP and direct HTTP(S) MPEG-TS `.ts` sources; the Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` and can publish H.264/AAC streams to `rtmpPushUrl`. Keep `rtmpPushUrl` disabled for H.265/HEVC cameras unless the camera or another component transcodes to H.264. When EMS-lite mirror is enabled for ffmpeg/ffmpeg_nif ingest, the producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
 
 `membraneStorage` defaults to `archive`. Set it to `blackhole` only for profiling/debugging: the Membrane ingest pipeline still runs, but video segments are discarded instead of being written to the archive or indexed.
 
@@ -252,7 +252,7 @@ WebRTC note:
 - Streams without `rtmpPushUrl` are not available through WebRTC.
 - `SRS publish ok` means RTMP publish is visible in SRS and ffprobe reported H.264. It does not guarantee browser playback. Distinguish SRS publish, WHEP session establishment, and actual decoded video frames.
 - For SRS WebRTC without transcoding, prefer H.264 Baseline or Constrained Baseline and a 2-5 second GOP/keyframe interval. Do not set `rtmpPushUrl` for H.265/HEVC cameras unless you transcode them to H.264.
-- H.264 WebRTC cameras usually need only `rtmpPushUrl` when the source is supported by Membrane. If a camera is forced to `ingestProducer: "ffmpeg"`, start with `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. Add `ffmpegInputArgs: ["-fflags","+genpts"]` only for cameras with timestamp problems. HLS/fMP4-only flags such as `-tag:v hvc1` must not be used on an ffmpeg camera that also writes RTMP/FLV through `tee`.
+- H.264 WebRTC cameras usually need only `rtmpPushUrl` with the default `ffmpeg_nif` backend when audio is disabled or AAC-copy compatible. If a camera is forced to `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"`, start with `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. Add `ffmpegInputArgs: ["-fflags","+genpts"]` only for cameras with timestamp problems. HLS/fMP4-only flags such as `-tag:v hvc1` must not be used on an ffmpeg camera that also writes RTMP/FLV through `tee`.
 
 ## Production build
 

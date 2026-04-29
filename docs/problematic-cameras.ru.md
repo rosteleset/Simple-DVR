@@ -13,6 +13,17 @@
 Итог snapshot: 160 проблемных строк, из них 36 `no_first_segment` и 124 `stale_after_threshold`.
 В TSV сохранены `ffprobeSummary.videoCodec`, ошибка ffprobe при наличии, `latestUnix`, `lagSeconds` и `staleAfterSeconds`; source URL туда не включались.
 
+## Snapshot 2026-04-29 ffmpeg_nif full-start
+
+После ffprobe-аудита всех 510 потоков на `video-server.freedom1.ru` все камеры были переведены на `ingestProducer: "ffmpeg_nif"`. Raw audit без source URL сохранён здесь:
+[stream-audit-2026-04-29-video-server.tsv](./stream-audit-2026-04-29-video-server.tsv).
+
+Итог ffprobe: 510/510 `ok`, из них 148 H.264 и 362 HEVC. После массового runtime start все 510 стартовали без внешних OS-процессов `ffmpeg`; через 3 минуты архив писали 480 потоков. 30 потоков без первого сегмента остановлены, чтобы убрать restart churn; snapshot сохранён здесь:
+[problematic-cameras-2026-04-29-ffmpeg-nif-full-start.tsv](./problematic-cameras-2026-04-29-ffmpeg-nif-full-start.tsv).
+
+После остановки этих 30 проблемных потоков сервер стабилен на `running=480`, `runtimeDesired=480`, `archiveStatus.writing=480`, `restarting=0`, `external ffmpeg=0`. Отдельно 13 H.264/RTMP потоков пишут архив, но не видны активными в SRS; список для отдельной проверки RTMP publish:
+[rtmp-missing-2026-04-29-ffmpeg-nif-full-start.tsv](./rtmp-missing-2026-04-29-ffmpeg-nif-full-start.tsv).
+
 ## Разобрано / исправлено
 
 | Камера | ffprobe | Симптом | Итог |

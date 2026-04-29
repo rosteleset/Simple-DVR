@@ -12,12 +12,13 @@ SimpleDVR — это Elixir supervision tree вокруг ingest камер, и�
 admin API. Файловая система под `dvrRoot` остаётся источником истины; базы
 данных нет.
 
-Membrane является default ingest producer для RTSP и прямых HTTP(S) MPEG-TS
-`.ts` источников. `ffmpeg` остаётся доступен через `ingestProducer: "ffmpeg"` и
-используется как fallback для неподдержанных source URL. Экспериментальный
-`ingestProducer: "ffmpeg_nif"` использует FFmpeg libraries через Rustler NIF для
-HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg`; при недоступном `.so` или
-неподдержанных опциях камера откатывается к обычному ffmpeg producer. Имя модуля
+`ffmpeg_nif` является default ingest producer. Он использует FFmpeg libraries
+через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg`; при
+недоступном `.so` или неподдержанных опциях камера откатывается к обычному
+ffmpeg CLI producer. Membrane остаётся доступен через
+`ingestProducer: "membrane"` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников, а
+`ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` принудительно включает CLI producer.
+Имя модуля
 `SimpleMediaServer.Camera.FFmpegRunner` историческое: сейчас он управляет
 жизненным циклом выбранного ingest producer, а не обязательно OS-процессом
 `ffmpeg`.
@@ -102,7 +103,11 @@ index.m3u8
 
 `ffmpeg_nif` на текущем этапе пишет такой же HLS/fMP4 output через libavformat,
 но делает это из native thread внутри BEAM OS process, а не через отдельный
-процесс `ffmpeg`. Если для `ffmpeg`/`ffmpeg_nif`-потока включен
+процесс `ffmpeg`. Для H.264 потоков с отключенным audio или известным AAC audio
+copy он может через native libavformat `tee` output одновременно писать HLS/fMP4
+и публиковать вторую FLV/RTMP копию в `rtmpPushUrl`; для H.265/HEVC RTMP должен
+оставаться выключенным, если другой компонент не транскодирует поток в H.264. Если для
+`ffmpeg`/`ffmpeg_nif`-потока включен
 `emsLiteMirrorEnabled`, producer пишет этот legacy output в
 `dvrRoot/segments/_ingest/<camera>/...`; root segment watcher зеркалирует
 завершенные `.m4s` fragments в durable self-initializing `.fmp4` файлы под
@@ -119,13 +124,14 @@ dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
 
 1. `Camera.FFmpegRunner` обновляет config и выбирает producer через
    `Ingest.ProducerSelector`.
-2. `Ingest.MembraneProducer` запускает RTSP или HTTP MPEG-TS Membrane pipeline
-   для поддержанных источников. H.264/AAC потоки могут публиковаться в
-   `rtmpPushUrl`; HEVC потоки пишутся в архив, но RTMP/SRS publish
-   пропускается, если камера или `ffmpeg` override не транскодирует в H.264.
-   `Ingest.FFmpegNifProducer` является opt-in A/B path для простого HLS/fMP4
-   ingest без `rtmpPushUrl`, custom ffmpeg args и аудио-транскодирования; для
-   остальных случаев используется `Ingest.FFmpegProducer`.
+2. `Ingest.FFmpegNifProducer` является default path для простого HLS/fMP4
+   ingest и H.264 RTMP push с отключенным audio или известным AAC copy без
+   custom input args и аудио-транскодирования; для неподдержанных случаев
+   используется `Ingest.FFmpegProducer`. `Ingest.MembraneProducer` можно выбрать
+   явно для RTSP или HTTP MPEG-TS источников. H.264/AAC потоки могут
+   публиковаться в `rtmpPushUrl`; HEVC потоки пишутся в архив, но RTMP/SRS
+   publish пропускается, если камера или `ffmpeg` override не транскодирует в
+   H.264.
 3. `Ingest.Membrane.EmsLiteStorage` атомарно пишет каждый завершенный segment
    как `[init, media]` iodata в EMS-lite `.fmp4` path и после `File.rename/2`
    отправляет `SegmentIndex.segment_created(camera, path)`.
@@ -229,16 +235,16 @@ Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
   indexes.
 - `Camera.FFmpegRunner`: владелец lifecycle выбранного ingest producer; хранит
   bounded status/log state и hibernate'ится после idle work.
-- `Ingest.ProducerSelector`: выбирает `membrane` для RTSP и прямых HTTP(S)
-  MPEG-TS `.ts` sources, поддерживает opt-in `ffmpeg_nif`, иначе fallback'ится
-  к `ffmpeg`.
+- `Ingest.ProducerSelector`: выбирает default `ffmpeg_nif`, явный `membrane`
+  для RTSP и прямых HTTP(S) MPEG-TS `.ts` sources и fallback'ится к CLI
+  `ffmpeg` для неподдержанных опций или явных `ffmpeg`/`ffmpeg_cli`.
 - `Ingest.MembraneProducer`: владеет Membrane pipeline process, reconnect
   backoff, RTMP failure classification и segment watchdog.
 - `Ingest.Membrane.EmsLiteStorage`: пишет self-initializing EMS-lite `.fmp4`
   archive segments и сообщает created paths runner'у.
 - `Ingest.FFmpegProducer` и `Camera.FFmpegArgs`: legacy/fallback `ffmpeg`
   producer и CLI builder.
-- `Ingest.FFmpegNifProducer` и `Native.FFmpegIngest`: экспериментальный
+- `Ingest.FFmpegNifProducer` и `Native.FFmpegIngest`: default
   libavformat/libavcodec ingest через Rustler NIF с fallback к `FFmpegProducer`.
 - `DVR.SegmentWatcher`: один root `inotifywait` watcher для
   `dvrRoot/segments`.

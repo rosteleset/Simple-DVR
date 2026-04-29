@@ -1,9 +1,11 @@
 #![allow(non_local_definitions)]
 
-use ffmpeg::{codec, encoder, format, log, media, Dictionary, Rational};
+use ffmpeg::{codec, encoder, ffi, format, log, media, Dictionary, Rational};
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::{Atom, Env, Error, NifResult, ResourceArc, Term};
+use std::ffi::CString;
+use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -28,6 +30,7 @@ struct IngestConfig {
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
+    rtmp_url: Option<String>,
 }
 
 struct SharedState {
@@ -76,6 +79,7 @@ fn nif_start(
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
+    rtmp_url: Option<String>,
 ) -> NifResult<(Atom, ResourceArc<IngestResource>)> {
     if let Err(e) = &*FFMPEG_INIT {
         return Err(Error::Term(Box::new(e.clone())));
@@ -93,6 +97,7 @@ fn nif_start(
         },
         rtsp_transport_tcp,
         copy_audio,
+        rtmp_url: non_empty_string(rtmp_url),
     };
 
     let shared = Arc::new(SharedState {
@@ -193,8 +198,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut ictx = format::input_with_dictionary(&config.source, input_options)
         .map_err(|e| format!("input_open_failed:{e}"))?;
 
-    let mut octx = format::output_as(&config.playlist_path, "hls")
-        .map_err(|e| format!("output_open_failed:{e}"))?;
+    let (mut octx, output_options) = output_context(&config)?;
 
     let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
     let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
@@ -238,20 +242,10 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         return Err("no_video_stream".to_string());
     }
 
-    let mut output_options = Dictionary::new();
-    output_options.set(
-        "hls_time",
-        &format_segment_duration(config.segment_duration),
-    );
-    output_options.set("hls_segment_type", "fmp4");
-    output_options.set("hls_playlist_type", "event");
-    output_options.set("hls_fmp4_init_filename", &config.init_filename);
-    output_options.set("strftime", "1");
-    output_options.set("strftime_mkdir", "1");
-    output_options.set("hls_segment_filename", &config.segment_pattern);
-
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;
+
+    let mut last_output_dts = vec![None; ost_index as usize];
 
     for (stream, mut packet) in ictx.packets() {
         if shared.stop.load(Ordering::Relaxed) {
@@ -272,6 +266,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
         packet.set_position(-1);
         packet.set_stream(mapped as usize);
+        normalize_packet_timestamps(&mut packet, &mut last_output_dts[mapped as usize]);
 
         packet
             .write_interleaved(&mut octx)
@@ -282,6 +277,124 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
 
     Ok(())
+}
+
+fn normalize_packet_timestamps(packet: &mut ffmpeg::Packet, last_dts: &mut Option<i64>) {
+    // Match ffmpeg CLI muxing behavior for RTSP cameras that emit slightly
+    // non-monotonic DTS; libavformat alone rejects those packets in a NIF.
+    if packet.dts().is_none() {
+        packet.set_dts(packet.pts());
+    }
+
+    let Some(mut dts) = packet.dts() else {
+        return;
+    };
+
+    if let Some(previous_dts) = *last_dts {
+        if dts <= previous_dts {
+            let adjusted_dts = previous_dts.saturating_add(1);
+            let delta = adjusted_dts.saturating_sub(dts);
+            dts = adjusted_dts;
+            packet.set_dts(Some(adjusted_dts));
+
+            if let Some(pts) = packet.pts() {
+                packet.set_pts(Some(pts.saturating_add(delta)));
+            }
+        }
+    }
+
+    match packet.pts() {
+        Some(pts) if pts < dts => packet.set_pts(Some(dts)),
+        None => packet.set_pts(Some(dts)),
+        _ => {}
+    }
+
+    *last_dts = Some(dts);
+}
+
+fn output_context(
+    config: &IngestConfig,
+) -> Result<(format::context::Output, Dictionary<'_>), String> {
+    if let Some(rtmp_url) = &config.rtmp_url {
+        let mut output_options = Dictionary::new();
+        output_options.set("use_fifo", "1");
+
+        let hls_options = [
+            ("f", "hls".to_string()),
+            ("onfail", "ignore".to_string()),
+            ("hls_time", format_segment_duration(config.segment_duration)),
+            ("hls_segment_type", "fmp4".to_string()),
+            ("hls_playlist_type", "event".to_string()),
+            ("hls_fmp4_init_filename", config.init_filename.to_string()),
+            ("strftime", "1".to_string()),
+            ("strftime_mkdir", "1".to_string()),
+            ("hls_segment_filename", config.segment_pattern.to_string()),
+        ];
+
+        let tee_url = format!(
+            "[{}]{}|[f=flv:onfail=ignore]{}",
+            hls_options
+                .iter()
+                .map(|(key, value)| format!("{key}={}", tee_escape_option_value(value)))
+                .collect::<Vec<_>>()
+                .join(":"),
+            tee_escape_slave_url(&config.playlist_path),
+            tee_escape_slave_url(rtmp_url)
+        );
+
+        let octx = output_context_without_io(&tee_url, "tee")?;
+
+        Ok((octx, output_options))
+    } else {
+        let mut output_options = Dictionary::new();
+        output_options.set(
+            "hls_time",
+            &format_segment_duration(config.segment_duration),
+        );
+        output_options.set("hls_segment_type", "fmp4");
+        output_options.set("hls_playlist_type", "event");
+        output_options.set("hls_fmp4_init_filename", &config.init_filename);
+        output_options.set("strftime", "1");
+        output_options.set("strftime_mkdir", "1");
+        output_options.set("hls_segment_filename", &config.segment_pattern);
+
+        let octx = format::output_as(&config.playlist_path, "hls")
+            .map_err(|e| format!("output_open_failed:{e}"))?;
+
+        Ok((octx, output_options))
+    }
+}
+
+fn output_context_without_io(
+    url: &str,
+    format_name: &str,
+) -> Result<format::context::Output, String> {
+    let url = CString::new(url).map_err(|_| "output_url_contains_nul".to_string())?;
+    let format_name =
+        CString::new(format_name).map_err(|_| "output_format_contains_nul".to_string())?;
+
+    unsafe {
+        let mut context = ptr::null_mut();
+        let result = ffi::avformat_alloc_output_context2(
+            &mut context,
+            ptr::null_mut(),
+            format_name.as_ptr(),
+            url.as_ptr(),
+        );
+
+        if result < 0 {
+            return Err(format!(
+                "output_open_failed:{}",
+                ffmpeg::Error::from(result)
+            ));
+        }
+
+        if context.is_null() {
+            return Err("output_open_failed:null_context".to_string());
+        }
+
+        Ok(format::context::Output::wrap(context))
+    }
 }
 
 fn format_segment_duration(duration: f64) -> String {
@@ -297,6 +410,30 @@ fn format_segment_duration(duration: f64) -> String {
         }
         value
     }
+}
+
+fn non_empty_string(value: Option<String>) -> Option<String> {
+    value.and_then(|value| {
+        let trimmed = value.trim();
+
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+fn tee_escape_option_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace(':', "\\:")
+        .replace('|', "\\|")
+        .replace(']', "\\]")
+}
+
+fn tee_escape_slave_url(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('|', "\\|")
 }
 
 rustler::init!("Elixir.SimpleMediaServer.Native.FFmpegIngest", load = load);

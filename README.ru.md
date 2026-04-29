@@ -16,10 +16,10 @@
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
-- Использует Membrane как default ingest producer для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников; ffmpeg доступен через `ingestProducer: "ffmpeg"` и как fallback для неподдержанных источников. Экспериментальный `ingestProducer: "ffmpeg_nif"` использует libavformat/libavcodec через Rustler NIF вместо отдельного OS-процесса `ffmpeg` для поддержанного HLS/fMP4 ingest path.
-- Публикует RTSP и HTTP MPEG-TS H.264/AAC потоки в `rtmpPushUrl` через Membrane; H.265/HEVC потоки продолжают писать DVR, но для SRS/WebRTC требуют ffmpeg или транскодирование на стороне камеры.
+- Использует `ffmpeg_nif` как default ingest producer: FFmpeg libraries работают через Rustler NIF вместо отдельного OS-процесса `ffmpeg` на совместимый поток, а неподдержанные опции камеры или недоступная native library откатываются к обычному ffmpeg CLI producer.
+- Membrane остаётся доступен через `ingestProducer: "membrane"` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников. Он может публиковать H.264/AAC потоки в `rtmpPushUrl`; H.265/HEVC потоки продолжают писать DVR, но для SRS/WebRTC требуют ffmpeg или транскодирование на стороне камеры.
 - Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
-- ffmpeg producer по-прежнему может зеркалировать transient `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
+- ffmpeg и ffmpeg_nif producers могут зеркалировать transient `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -97,7 +97,7 @@ mix run --no-halt
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
-- `ingestProducer`: ingest producer, по умолчанию `membrane` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников; `ffmpeg` можно задать глобально или на камере для принудительного ffmpeg producer; `ffmpeg_nif` — экспериментальный native ingest через FFmpeg libraries/Rustler NIF
+- `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; неподдержанные опции или недоступная native library откатываются к обычному ffmpeg CLI producer; `ffmpeg`/`ffmpeg_cli` можно задать глобально или на камере для принудительного CLI ffmpeg, `membrane` — для принудительного Membrane на поддержанных RTSP и прямых HTTP(S) MPEG-TS `.ts` источниках
 - `membraneStorage`: режим хранилища Membrane, по умолчанию `archive`; `blackhole` — debug/profile режим, в котором Membrane ingest path работает, но сегменты не пишутся в архив
 - `emsLiteMirrorEnabled`: экспериментальный mirror из ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
 - при включенном EMS-lite mirror ffmpeg producer пишет transient HLS-файлы в `dvrRoot/segments/_ingest/<camera>`, а durable archive остается в `dvrRoot/segments/<camera>`
@@ -108,6 +108,7 @@ mix run --no-halt
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
 - `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
@@ -120,7 +121,7 @@ mix run --no-halt
 - `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ingest producer
 - `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
-`ffmpeg_nif` сейчас предназначен только для A/B и не включается по умолчанию. Он не поддерживает `rtmpPushUrl`, `ffmpegInputArgs`, `ffmpegArgs` и произвольное аудио-транскодирование; такие камеры автоматически выбирают обычный `ffmpeg` producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
+`ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path и H.264 RTMP push с отключенным audio или известным AAC audio copy через native libavformat `tee` output. Для H.265/HEVC камер оставляйте `rtmpPushUrl` выключенным, если другой компонент не транскодирует их в H.264. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
 
 ```bash
 scripts/build-ffmpeg-ingest-nif.sh

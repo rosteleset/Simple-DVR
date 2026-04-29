@@ -6,7 +6,7 @@
   "previewMinIntervalMs": 60000,
   "segmentDuration": 4,
   "liveWindow": 6,
-  "ingestProducer": "membrane",
+  "ingestProducer": "ffmpeg_nif",
   "membraneStorage": "archive",
   "emsLiteMirrorEnabled": false,
   "emsLitePruneMirroredLegacyEnabled": false,
@@ -29,7 +29,7 @@
       "enabled": true,
       "retentionDays": 1,
       "authMode": "none",
-      "audioArgs": ["-c:a", "aac", "-b:a", "96k"]
+      "audioArgs": ["-an"]
     },
     {
       "name": "cam2",

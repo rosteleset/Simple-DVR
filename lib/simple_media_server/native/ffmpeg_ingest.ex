@@ -24,7 +24,8 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
       Map.fetch!(opts, :init_filename),
       Map.fetch!(opts, :segment_duration),
       Map.get(opts, :rtsp_transport_tcp, false),
-      Map.get(opts, :copy_audio, true)
+      Map.get(opts, :copy_audio, true),
+      Map.get(opts, :rtmp_url)
     )
   rescue
     error -> {:error, error}
@@ -66,7 +67,8 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
          _init_filename,
          _duration,
          _rtsp,
-         _audio
+         _audio,
+         _rtmp_url
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

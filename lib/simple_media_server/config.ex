@@ -13,7 +13,7 @@ defmodule SimpleMediaServer.Config do
             preview_min_interval_ms: 60_000,
             segment_duration: 4,
             live_window: 6,
-            ingest_producer: "membrane",
+            ingest_producer: "ffmpeg_nif",
             membrane_storage: "archive",
             membrane_h265_repeat_parameter_sets: true,
             ems_lite_mirror_enabled: false,

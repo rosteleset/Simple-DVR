@@ -20,13 +20,15 @@ defmodule SimpleMediaServer.Ingest.ProducerSelector do
   defp requested_name(%Config{} = config, %Camera{} = camera) do
     case camera.ingest_producer do
       value when is_binary(value) -> normalize(value, config.ingest_producer)
-      _other -> normalize(config.ingest_producer, "membrane")
+      _other -> normalize(config.ingest_producer, "ffmpeg_nif")
     end
   end
 
   defp normalize(value, default) when is_binary(value) do
     case value |> String.trim() |> String.downcase() do
       "ffmpeg" -> "ffmpeg"
+      "ffmpeg_cli" -> "ffmpeg"
+      "ffmpegcli" -> "ffmpeg"
       "ffmpeg_nif" -> "ffmpeg_nif"
       "ffmpegnif" -> "ffmpeg_nif"
       "membrane" -> "membrane"

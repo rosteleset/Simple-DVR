@@ -86,7 +86,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["ingestProducer"] == nil
     assert stream["membraneStorage"] == nil
     assert stream["effectiveMembraneStorage"] == "archive"
-    assert stream["effectiveIngestProducer"] == "ffmpeg"
+    assert stream["effectiveIngestProducer"] == "ffmpeg_nif"
     assert Map.has_key?(stream, "ffprobeSummary")
 
     assert %{
@@ -111,7 +111,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "ingestProducer" => nil,
              "membraneStorage" => nil,
              "effectiveMembraneStorage" => "archive",
-             "effectiveIngestProducer" => "ffmpeg",
+             "effectiveIngestProducer" => "ffmpeg_nif",
              "archiveStatus" => %{"writing" => false}
            } =
              Jason.decode!(show_conn.resp_body)
@@ -399,7 +399,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "ingestProducer" => nil,
              "membraneStorage" => "archive",
              "effectiveMembraneStorage" => "archive",
-             "effectiveIngestProducer" => "ffmpeg",
+             "effectiveIngestProducer" => "ffmpeg_nif",
              "srsStreamName" => srs_stream_name,
              "authMode" => "authBackend",
              "authToken" => nil

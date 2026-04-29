@@ -4,6 +4,28 @@ defmodule SimpleMediaServer.Config.LoaderTest do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Loader
 
+  test "defaults to ffmpeg_nif ingest producer" do
+    path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "cameras" => [
+          %{
+            "name" => "cam1",
+            "source" => "rtsp://example.invalid"
+          }
+        ]
+      })
+    )
+
+    assert {:ok, config} = Loader.load(path)
+    assert config.ingest_producer == "ffmpeg_nif"
+    assert [%{ingest_producer: nil}] = config.cameras
+
+    File.rm(path)
+  end
+
   test "normalizes ffmpeg_nif ingest producer" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 
@@ -24,6 +46,50 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert {:ok, config} = Loader.load(path)
     assert config.ingest_producer == "ffmpeg_nif"
     assert [%{ingest_producer: "ffmpeg_nif"}] = config.cameras
+
+    File.rm(path)
+  end
+
+  test "normalizes ffmpeg_cli ingest producer alias" do
+    path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "ingestProducer" => "ffmpeg_cli",
+        "cameras" => [
+          %{
+            "name" => "cam1",
+            "source" => "rtsp://example.invalid",
+            "ingestProducer" => "ffmpeg-cli"
+          }
+        ]
+      })
+    )
+
+    assert {:ok, config} = Loader.load(path)
+    assert config.ingest_producer == "ffmpeg"
+    assert [%{ingest_producer: "ffmpeg"}] = config.cameras
+
+    File.rm(path)
+  end
+
+  test "rejects camera names with slash" do
+    path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "cameras" => [
+          %{
+            "name" => "building/floor1",
+            "source" => "rtsp://example.invalid"
+          }
+        ]
+      })
+    )
+
+    assert {:error, {:invalid_camera, 0, :invalid_name}} = Loader.load(path)
 
     File.rm(path)
   end

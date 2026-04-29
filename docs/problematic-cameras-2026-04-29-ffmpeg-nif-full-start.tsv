@@ -1,0 +1,31 @@
+name	codec	running	restarting	latestUnix	lagSeconds	staleAfterSeconds	rtmp	srsPresent	srsPublishActive
+zn.serb1-cam	hevc	False	True			300	False		
+zn.serb3-cam	hevc	False	True			300	False		
+dor.yuojnaya_kuban-cam	hevc	False	True			300	False		
+abon-znvpn6897-422	hevc	False	True			300	False		
+abon-cmvpn3912-796	hevc	False	True			300	False		
+abon-savpn477-799	hevc	False	True			300	False		
+abon-ilvpn5368-813	hevc	False	True			300	False		
+abon-znvpn8150-826	hevc	False	True			300	False		
+abon-ilvpn3973-834	hevc	False	True			300	False		
+abon-afvpn6441-840	hevc	False	True			300	False		
+af.50let44_2-domofon-p1	h264	True	False			300	True	True	True
+af.50let44_2-domofon-p2	h264	True	False			300	True	True	True
+abon-smvpn4659-884	hevc	False	True			300	False		
+abon-znvpn10392-889	hevc	False	True			300	False		
+abon-ulvpn3028-912	hevc	False	True			300	False		
+abon-vsvpn008-923	hevc	False	True			300	False		
+abon-sevpn8008-953	hevc	False	True			300	False		
+abon-cmvpn3957-969	hevc	False	True			300	False		
+abon-ulvpn2628-998	hevc	False	True			300	False		
+abon-levpn4462-1004	hevc	False	True			300	False		
+abon-sovpn4308-1025	hevc	False	True			300	False		
+abon-sovpn6346-1027	hevc	False	True			300	False		
+abon-ilvpn8106-1059	hevc	False	True			300	False		
+abon-sovpn5617-1065	hevc	False	True			300	False		
+abon-sovpn6400-1084	hevc	False	True			300	False		
+abon-afvpn7198-1116	hevc	False	True			300	False		
+abon-smvpn4579-1124	hevc	False	True			300	False		
+af.50let109_1-domofon-p1	h264	True	False			300	True	True	True
+zn.severnaya2	hevc	False	True			300	False		
+abon-znvpn7103-1459	hevc	False	True			300	False		
