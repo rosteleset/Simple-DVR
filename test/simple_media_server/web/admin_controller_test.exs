@@ -222,6 +222,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "simple-dvr-token"
     assert js_conn.resp_body =~ "renderCpu"
     assert js_conn.resp_body =~ "renderBeam"
+    assert js_conn.resp_body =~ "usagePercent"
+    assert js_conn.resp_body =~ "topCpu"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]

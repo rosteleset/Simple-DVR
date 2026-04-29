@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.SystemMetrics do
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
   @snapshot_cache_key {__MODULE__, :snapshot_cache}
+  @usage_cache_key {__MODULE__, :usage_cache}
   @snapshot_cache_ttl_ms 5_000
   @beam_top_limit 20
   @beam_state_sample_limit 20
@@ -53,12 +54,13 @@ defmodule SimpleMediaServer.SystemMetrics do
 
   defp build_snapshot(opts) do
     processes = process_samples()
+    {cpu, processes} = cpu_and_process_usage(cpu_snapshot(), processes)
 
     %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
       host: host_snapshot(),
       hardware: hardware_snapshot(),
-      cpu: cpu_snapshot(),
+      cpu: cpu,
       memory: memory_snapshot(),
       processes: process_snapshot(processes, opts),
       network: network_snapshot(),
@@ -330,6 +332,139 @@ defmodule SimpleMediaServer.SystemMetrics do
     }
   end
 
+  defp cpu_and_process_usage(cpu, processes) do
+    current = usage_sample(cpu, processes)
+    previous = :persistent_term.get(@usage_cache_key, nil)
+    :persistent_term.put(@usage_cache_key, current)
+
+    {annotate_cpu_usage(cpu, previous),
+     annotate_process_usage(processes, previous, current, logical_core_count(cpu))}
+  end
+
+  defp usage_sample(cpu, processes) do
+    %{
+      aggregate: Map.get(cpu, :aggregate),
+      cores: cpu |> Map.get(:cores, []) |> Map.new(&{&1.name, &1}),
+      processCpuTimeByPid:
+        processes
+        |> Enum.flat_map(fn
+          %{pid: pid, cpuTimeJiffies: cpu_time} when is_integer(pid) and is_integer(cpu_time) ->
+            [{pid, cpu_time}]
+
+          _process ->
+            []
+        end)
+        |> Map.new()
+    }
+  end
+
+  defp annotate_cpu_usage(cpu, nil), do: annotate_cpu_usage(cpu, %{})
+
+  defp annotate_cpu_usage(cpu, previous) do
+    aggregate = Map.get(cpu, :aggregate)
+    previous_aggregate = Map.get(previous, :aggregate)
+    cores = Map.get(cpu, :cores, [])
+    previous_cores = Map.get(previous, :cores, %{})
+
+    %{
+      cpu
+      | aggregate:
+          put_usage_percent(
+            aggregate,
+            cpu_usage_percent(aggregate, previous_aggregate)
+          ),
+        cores:
+          Enum.map(cores, fn core ->
+            put_usage_percent(core, cpu_usage_percent(core, Map.get(previous_cores, core.name)))
+          end)
+    }
+  end
+
+  defp put_usage_percent(nil, _usage_percent), do: nil
+  defp put_usage_percent(sample, usage_percent), do: Map.put(sample, :usagePercent, usage_percent)
+
+  defp cpu_usage_percent(%{total: total, busy: busy}, %{
+         total: previous_total,
+         busy: previous_busy
+       })
+       when is_integer(total) and is_integer(busy) and is_integer(previous_total) and
+              is_integer(previous_busy) do
+    total_delta = total - previous_total
+    busy_delta = busy - previous_busy
+
+    if total_delta > 0 do
+      busy_delta
+      |> Kernel./(total_delta)
+      |> Kernel.*(100)
+      |> clamp_percent()
+    end
+  end
+
+  defp cpu_usage_percent(_current, _previous), do: nil
+
+  defp annotate_process_usage(processes, nil, _current, _cores),
+    do: annotate_process_usage(processes, %{}, %{}, nil)
+
+  defp annotate_process_usage(processes, previous, current, cores) do
+    current_aggregate = Map.get(current, :aggregate)
+    previous_aggregate = Map.get(previous, :aggregate)
+    total_delta = counter_delta(current_aggregate, previous_aggregate, :total)
+    previous_process_cpu = Map.get(previous, :processCpuTimeByPid, %{})
+
+    Enum.map(processes, fn process ->
+      cpu_percent =
+        process_cpu_percent(
+          process,
+          Map.get(previous_process_cpu, process.pid),
+          total_delta,
+          cores
+        )
+
+      Map.put(process, :cpuPercent, cpu_percent)
+    end)
+  end
+
+  defp process_cpu_percent(
+         %{cpuTimeJiffies: current_cpu_time},
+         previous_cpu_time,
+         total_delta,
+         cores
+       )
+       when is_integer(current_cpu_time) and is_integer(previous_cpu_time) and
+              is_integer(total_delta) and
+              total_delta > 0 and is_integer(cores) and cores > 0 do
+    cpu_delta = max(current_cpu_time - previous_cpu_time, 0)
+
+    cpu_delta
+    |> Kernel./(total_delta)
+    |> Kernel.*(cores * 100)
+    |> max(0)
+  end
+
+  defp process_cpu_percent(_process, _previous_cpu_time, _total_delta, _cores), do: nil
+
+  defp counter_delta(current, previous, key) when is_map(current) and is_map(previous) do
+    current_value = Map.get(current, key)
+    previous_value = Map.get(previous, key)
+
+    if is_integer(current_value) and is_integer(previous_value) do
+      current_value - previous_value
+    end
+  end
+
+  defp counter_delta(_current, _previous, _key), do: nil
+
+  defp logical_core_count(%{logicalCores: cores}) when is_integer(cores) and cores > 0, do: cores
+
+  defp logical_core_count(%{cores: cores}) when is_list(cores) and length(cores) > 0 do
+    length(cores)
+  end
+
+  defp logical_core_count(_cpu), do: 1
+
+  defp clamp_percent(value) when is_number(value), do: min(max(value, 0), 100)
+  defp clamp_percent(_value), do: nil
+
   defp logical_cores do
     case :erlang.system_info(:logical_processors_available) do
       count when is_integer(count) and count > 0 -> count
@@ -595,6 +730,7 @@ defmodule SimpleMediaServer.SystemMetrics do
         zombie: Map.get(state_counts, "Z", 0),
         stateCounts: state_counts
       },
+      topCpu: top_by(processes, :cpuPercent, 10),
       topMemory: top_by(processes, :rssBytes, 10),
       topCpuTime: top_by(processes, :cpuTimeJiffies, 10),
       beam: beam_process_snapshot(opts)

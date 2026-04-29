@@ -6,7 +6,8 @@
     lastCpuUsage: {
       aggregate: null,
       cores: new Map()
-    }
+    },
+    lastProcessCpu: new Map()
   };
 
   const els = {
@@ -88,12 +89,12 @@
   }
 
   function render(snapshot, previous) {
-    renderHost(snapshot.host);
+    renderHost(snapshot.host || {});
     renderHardware(snapshot.hardware || {});
-    renderCpu(snapshot.cpu, previous && previous.cpu);
-    renderMemory(snapshot.memory);
-    renderProcesses(snapshot.processes, snapshot.cpu, previous);
-    renderNetwork(snapshot.network, snapshot, previous);
+    renderCpu(snapshot.cpu || {}, previous && previous.cpu);
+    renderMemory(snapshot.memory || {});
+    renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
+    renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || []);
     renderBeam(snapshot);
   }
@@ -230,9 +231,12 @@
   }
 
   function renderCpu(cpu, previousCpu) {
+    const aggregate = cpu.aggregate || null;
+    const cores = Array.isArray(cpu.cores) ? cpu.cores : [];
     const aggregateUsage = cachedCpuUsage(
       "aggregate",
-      cpuUsage(cpu.aggregate, previousCpu && previousCpu.aggregate)
+      numberOrNull(aggregate && aggregate.usagePercent) ??
+        cpuUsage(aggregate, previousCpu && previousCpu.aggregate)
     );
     const load = cpu.loadAverage;
     const loadText = load
@@ -242,15 +246,17 @@
 
     renderMetricGrid(els.cpuOverview, [
       { label: "CPU", value: formatPercent(aggregateUsage), detail: "загрузка" },
-      { label: "Ядра", value: cpu.logicalCores || cpu.cores.length || "-", detail: `${cpu.schedulersOnline || "-"} schedulers` },
+      { label: "Ядра", value: cpu.logicalCores || cores.length || "-", detail: `${cpu.schedulersOnline || "-"} schedulers` },
       { label: "Load avg", value: loadText, detail: "1 / 5 / 15 мин" },
       { label: "Runnable", value: processText, detail: "processes" }
     ]);
 
     els.cpuCores.innerHTML = "";
-    for (const core of cpu.cores || []) {
-      const prevCore = previousCpu && (previousCpu.cores || []).find((item) => item.name === core.name);
-      els.cpuCores.appendChild(barRow(core.name, cachedCpuUsage(core.name, cpuUsage(core, prevCore))));
+    for (const core of cores) {
+      const previousCores = previousCpu && Array.isArray(previousCpu.cores) ? previousCpu.cores : [];
+      const prevCore = previousCores.find((item) => item.name === core.name);
+      const usage = numberOrNull(core.usagePercent) ?? cpuUsage(core, prevCore);
+      els.cpuCores.appendChild(barRow(core.name, cachedCpuUsage(core.name, usage)));
     }
   }
 
@@ -315,15 +321,19 @@
 
   function topProcessRows(processes, cpu, previous) {
     const samples = processes.samples || [];
-    const rows = samples.length > 0 ? samples : uniqueProcessRows([processes.topCpuTime, processes.topMemory]);
+    const rows = samples.length > 0 ? samples : uniqueProcessRows([processes.topCpu, processes.topCpuTime, processes.topMemory]);
 
     if (!previous || !previous.processes || !previous.cpu || !cpu.aggregate || !previous.cpu.aggregate) {
-      return rows.map((item) => ({ ...item, cpuPercent: null }));
+      return rows
+        .map((item) => ({ ...item, cpuPercent: cachedProcessCpu(item.pid, numberOrNull(item.cpuPercent)) }))
+        .sort(compareProcessRows);
     }
 
     const previousSamples = previous.processes.samples || [];
     const previousRows =
-      samples.length > 0 ? previousSamples : uniqueProcessRows([previous.processes.topCpuTime, previous.processes.topMemory]);
+      samples.length > 0
+        ? previousSamples
+        : uniqueProcessRows([previous.processes.topCpu, previous.processes.topCpuTime, previous.processes.topMemory]);
     const previousByPid = new Map(previousRows.map((item) => [item.pid, item]));
     const totalDelta = cpu.aggregate.total - previous.cpu.aggregate.total;
     const cores = cpu.logicalCores || (cpu.cores || []).length || 1;
@@ -332,14 +342,27 @@
       .map((item) => {
         const prev = previousByPid.get(item.pid);
         const delta = prev ? item.cpuTimeJiffies - prev.cpuTimeJiffies : null;
-        const cpuPercent = delta != null && totalDelta > 0 ? Math.max((delta / totalDelta) * cores * 100, 0) : null;
+        const computedCpuPercent = delta != null && totalDelta > 0 ? Math.max((delta / totalDelta) * cores * 100, 0) : null;
+        const cpuPercent = cachedProcessCpu(item.pid, numberOrNull(item.cpuPercent) ?? computedCpuPercent);
         return { ...item, cpuPercent };
       })
-      .sort((left, right) => {
-        const cpuDiff = (right.cpuPercent || 0) - (left.cpuPercent || 0);
-        if (cpuDiff !== 0) return cpuDiff;
-        return (right.rssBytes || 0) - (left.rssBytes || 0);
-      });
+      .sort(compareProcessRows);
+  }
+
+  function compareProcessRows(left, right) {
+    const cpuDiff = (right.cpuPercent || 0) - (left.cpuPercent || 0);
+    if (cpuDiff !== 0) return cpuDiff;
+    return (right.rssBytes || 0) - (left.rssBytes || 0);
+  }
+
+  function cachedProcessCpu(pid, value) {
+    if (pid == null) return value;
+    const key = String(pid);
+    if (value != null) {
+      state.lastProcessCpu.set(key, value);
+      return value;
+    }
+    return state.lastProcessCpu.get(key) ?? null;
   }
 
   function uniqueProcessRows(groups) {
@@ -580,6 +603,11 @@
     }
 
     return key === "aggregate" ? state.lastCpuUsage.aggregate : state.lastCpuUsage.cores.get(key) ?? null;
+  }
+
+  function numberOrNull(value) {
+    const number = Number(value);
+    return value == null || Number.isNaN(number) ? null : number;
   }
 
   function percent(used, total) {

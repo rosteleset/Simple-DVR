@@ -49,6 +49,7 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_map(body["memory"])
     assert is_map(body["memory"]["erlangMemory"])
     assert is_map(body["processes"]["summary"])
+    assert is_list(body["processes"]["topCpu"])
     assert is_map(body["processes"]["beam"]["summary"])
     assert is_list(body["processes"]["beam"]["topMemory"])
     assert is_list(body["processes"]["beam"]["byInitialCall"])
@@ -57,6 +58,28 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     refute Map.has_key?(body["processes"], "samples")
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
+  end
+
+  test "system status includes backend CPU deltas for stable dashboard rendering" do
+    conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+    Process.sleep(50)
+
+    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+
+    if is_map(body["cpu"]["aggregate"]) do
+      assert Map.has_key?(body["cpu"]["aggregate"], "usagePercent")
+    end
+
+    assert is_list(body["processes"]["topCpu"])
+
+    case body["processes"]["topCpu"] do
+      [process | _rest] -> assert Map.has_key?(process, "cpuPercent")
+      [] -> :ok
+    end
   end
 
   test "serves debug system status fields on demand" do
