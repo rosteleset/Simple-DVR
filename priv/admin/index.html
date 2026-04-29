@@ -212,6 +212,7 @@
                     Ingest producer
                     <select id="stream-ingest-producer" name="ingestProducer">
                       <option value="">inherit</option>
+                      <option value="ffmpeg_nif">ffmpeg_nif</option>
                       <option value="membrane">membrane</option>
                       <option value="ffmpeg">ffmpeg</option>
                     </select>
@@ -500,15 +501,114 @@
                 <button type="button" id="clear-whep-base">Сброс</button>
               </div>
             </form>
-            <form class="auth-backend-form" id="auth-backend-form">
-              <label for="auth-backend-input">Auth backend URL</label>
-              <div class="input-row">
-                <input id="auth-backend-input" type="url" placeholder="https://auth.example/play" />
-                <button type="submit">Сохранить</button>
-                <button type="button" id="clear-auth-backend">Сброс</button>
-              </div>
-            </form>
           </div>
+          <form class="global-config-form" id="global-config-form">
+            <div class="section-head">
+              <h4>Global config</h4>
+              <button type="submit">Сохранить</button>
+            </div>
+            <div class="global-settings-grid">
+              <label>
+                DVR root
+                <input data-global-config-field="dvrRoot" type="text" />
+              </label>
+              <label>
+                Ingest producer
+                <select data-global-config-field="ingestProducer">
+                  <option value="ffmpeg_nif">ffmpeg_nif</option>
+                  <option value="ffmpeg">ffmpeg</option>
+                  <option value="membrane">membrane</option>
+                </select>
+              </label>
+              <label>
+                Membrane storage
+                <select data-global-config-field="membraneStorage">
+                  <option value="archive">archive</option>
+                  <option value="blackhole">blackhole</option>
+                </select>
+              </label>
+              <label>
+                Auth backend URL
+                <input data-global-config-field="authBackendUrl" type="url" placeholder="https://auth.example/play" />
+              </label>
+              <label>
+                SRS API URL
+                <input data-global-config-field="srsApiUrl" type="url" />
+              </label>
+              <label>
+                Segment duration
+                <input data-global-config-field="segmentDuration" type="number" min="0.1" step="0.1" />
+              </label>
+              <label>
+                Live window
+                <input data-global-config-field="liveWindow" type="number" min="1" step="1" />
+              </label>
+              <label>
+                FFmpeg restart delay ms
+                <input data-global-config-field="ffmpegRestartDelayMs" type="number" min="0" step="1" />
+              </label>
+              <label>
+                Camera stop timeout ms
+                <input data-global-config-field="cameraStopTimeoutMs" type="number" min="0" step="1" />
+              </label>
+              <label>
+                Preview duration
+                <input data-global-config-field="previewDuration" type="number" min="0" step="0.01" />
+              </label>
+              <label>
+                Preview check interval ms
+                <input data-global-config-field="previewCheckInterval" type="number" min="0" step="1" />
+              </label>
+              <label>
+                Preview max concurrency
+                <input data-global-config-field="previewMaxConcurrency" type="number" min="0" step="1" />
+              </label>
+              <label>
+                Preview min interval ms
+                <input data-global-config-field="previewMinIntervalMs" type="number" min="0" step="1" />
+              </label>
+              <label>
+                Cleanup interval minutes
+                <input data-global-config-field="cleanupIntervalMinutes" type="number" min="1" step="1" />
+              </label>
+              <label>
+                Archive stale restart after seconds
+                <input data-global-config-field="archiveStaleRestartAfterSeconds" type="number" min="0" step="1" />
+              </label>
+              <label>
+                EMS-lite prune legacy min age seconds
+                <input data-global-config-field="emsLitePruneMirroredLegacyMinAgeSeconds" type="number" min="0" step="1" />
+              </label>
+              <label>
+                SRS monitor initial delay ms
+                <input data-global-config-field="srsStreamMonitorInitialDelayMs" type="number" min="0" step="1" />
+              </label>
+              <label>
+                SRS monitor interval ms
+                <input data-global-config-field="srsStreamMonitorIntervalMs" type="number" min="0" step="1" />
+              </label>
+              <label>
+                SRS monitor missing threshold
+                <input data-global-config-field="srsStreamMonitorMissingThreshold" type="number" min="0" step="1" />
+              </label>
+              <label>
+                SRS monitor timeout ms
+                <input data-global-config-field="srsStreamMonitorRequestTimeoutMs" type="number" min="0" step="1" />
+              </label>
+              <label>
+                SRS monitor restart grace ms
+                <input data-global-config-field="srsStreamMonitorRestartGraceMs" type="number" min="0" step="1" />
+              </label>
+            </div>
+            <div class="settings-checks">
+              <label><input data-global-config-field="previewEnabled" type="checkbox" /> Preview enabled</label>
+              <label><input data-global-config-field="archiveStaleRestartEnabled" type="checkbox" /> Archive stale restart</label>
+              <label><input data-global-config-field="membraneH265RepeatParameterSets" type="checkbox" /> Membrane H265 repeat parameter sets</label>
+              <label><input data-global-config-field="emsLiteMirrorEnabled" type="checkbox" /> EMS-lite mirror enabled</label>
+              <label><input data-global-config-field="emsLitePruneMirroredLegacyEnabled" type="checkbox" /> EMS-lite prune mirrored legacy</label>
+              <label><input data-global-config-field="srsStreamMonitorEnabled" type="checkbox" /> SRS stream monitor enabled</label>
+            </div>
+          </form>
         </section>
       </section>
     </main>

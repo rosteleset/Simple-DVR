@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.Web.ConfigController do
   @moduledoc false
 
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.Config.Writer
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Web.ControllerHelpers
 
@@ -9,33 +10,24 @@ defmodule SimpleMediaServer.Web.ConfigController do
 
   def show(conn) do
     config = Store.get()
-    ControllerHelpers.send_json(conn, 200, %{authBackendUrl: config.auth_backend_url})
+    ControllerHelpers.send_json(conn, 200, Writer.global_to_map(config))
   end
 
   def update(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, auth_backend_url} <- auth_backend_url(body),
-         {:ok, config} <- Store.set_auth_backend_url(auth_backend_url) do
-      EventLogStore.append(:info, "Global config updated: authBackendUrl", %{
+         {:ok, config} <- Store.update_global_config(body) do
+      EventLogStore.append(:info, "Global config updated", %{
         source: "config",
         event: "config_updated",
-        field: "authBackendUrl",
-        set: is_binary(config.auth_backend_url) and config.auth_backend_url != ""
+        fields: Enum.sort(Map.keys(body))
       })
 
-      ControllerHelpers.send_json(conn, 200, %{authBackendUrl: config.auth_backend_url})
+      ControllerHelpers.send_json(conn, 200, Writer.global_to_map(config))
     else
       {:error, reason, conn} -> send_error(conn, reason)
       {:error, reason} -> send_error(conn, reason)
     end
   end
-
-  defp auth_backend_url(%{"authBackendUrl" => value}) when is_binary(value) or is_nil(value) do
-    {:ok, value}
-  end
-
-  defp auth_backend_url(%{"authBackendUrl" => _value}), do: {:error, :invalid_auth_backend_url}
-  defp auth_backend_url(_body), do: {:ok, nil}
 
   defp read_json_object(conn) do
     with {:ok, body, conn} <- read_body(conn, ""),
@@ -86,8 +78,22 @@ defmodule SimpleMediaServer.Web.ConfigController do
     ControllerHelpers.send_json(conn, 413, %{error: "body_too_large"})
   end
 
-  defp send_error(conn, :invalid_auth_backend_url) do
-    ControllerHelpers.send_json(conn, 422, %{error: "invalid_auth_backend_url"})
+  defp send_error(conn, {:unknown_global_config_fields, fields}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "unknown_global_config_fields",
+      fields: fields
+    })
+  end
+
+  defp send_error(conn, :invalid_global_config_value) do
+    ControllerHelpers.send_json(conn, 422, %{error: "invalid_global_config_value"})
+  end
+
+  defp send_error(conn, {:invalid_global_config, reason}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "invalid_global_config",
+      reason: inspect(reason)
+    })
   end
 
   defp send_error(conn, {:body_read_failed, reason}) do

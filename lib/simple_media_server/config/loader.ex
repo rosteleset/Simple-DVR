@@ -24,6 +24,9 @@ defmodule SimpleMediaServer.Config.Loader do
     end
   end
 
+  def from_map(%{} = raw), do: build_config(raw)
+  def from_map(_raw), do: {:error, :invalid_config_format}
+
   defp build_config(%{} = raw) do
     with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])) do
       {:ok,

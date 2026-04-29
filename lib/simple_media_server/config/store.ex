@@ -43,6 +43,10 @@ defmodule SimpleMediaServer.Config.Store do
     GenServer.call(__MODULE__, {:set_auth_backend_url, normalize_optional_string(url)})
   end
 
+  def update_global_config(updates) when is_map(updates) do
+    GenServer.call(__MODULE__, {:update_global_config, updates})
+  end
+
   @impl true
   def init(_state) do
     {:ok, Loader.load!()}
@@ -136,6 +140,154 @@ defmodule SimpleMediaServer.Config.Store do
     next_config = %{config | auth_backend_url: url}
     persist_and_reply(next_config, {:ok, next_config}, config)
   end
+
+  @impl true
+  def handle_call({:update_global_config, updates}, _from, config) do
+    case normalize_global_updates(updates) do
+      {:ok, normalized_updates} ->
+        next_raw =
+          config
+          |> Writer.to_map()
+          |> Map.merge(normalized_updates)
+
+        case Loader.from_map(next_raw) do
+          {:ok, next_config} -> persist_and_reply(next_config, {:ok, next_config}, config)
+          {:error, reason} -> {:reply, {:error, {:invalid_global_config, reason}}, config}
+        end
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, config}
+    end
+  end
+
+  @string_global_keys MapSet.new(["dvrRoot", "srsApiUrl"])
+  @optional_string_global_keys MapSet.new(["authBackendUrl"])
+
+  @integer_global_keys MapSet.new([
+                         "ffmpegRestartDelayMs",
+                         "cameraStopTimeoutMs",
+                         "previewCheckInterval",
+                         "previewMaxConcurrency",
+                         "previewMinIntervalMs",
+                         "liveWindow",
+                         "emsLitePruneMirroredLegacyMinAgeSeconds",
+                         "cleanupIntervalMinutes",
+                         "archiveStaleRestartAfterSeconds",
+                         "srsStreamMonitorInitialDelayMs",
+                         "srsStreamMonitorIntervalMs",
+                         "srsStreamMonitorMissingThreshold",
+                         "srsStreamMonitorRequestTimeoutMs",
+                         "srsStreamMonitorRestartGraceMs"
+                       ])
+
+  @number_global_keys MapSet.new(["previewDuration", "segmentDuration"])
+
+  @boolean_global_keys MapSet.new([
+                         "previewEnabled",
+                         "membraneH265RepeatParameterSets",
+                         "emsLiteMirrorEnabled",
+                         "emsLitePruneMirroredLegacyEnabled",
+                         "archiveStaleRestartEnabled",
+                         "srsStreamMonitorEnabled"
+                       ])
+
+  @enum_global_values %{
+    "ingestProducer" => ["ffmpeg_nif", "ffmpeg", "membrane"],
+    "membraneStorage" => ["archive", "blackhole"]
+  }
+
+  @global_config_keys MapSet.union(
+                        MapSet.union(
+                          MapSet.union(@string_global_keys, @optional_string_global_keys),
+                          MapSet.union(@integer_global_keys, @number_global_keys)
+                        ),
+                        MapSet.union(
+                          @boolean_global_keys,
+                          MapSet.new(Map.keys(@enum_global_values))
+                        )
+                      )
+
+  defp normalize_global_updates(updates) do
+    unknown_keys =
+      updates
+      |> Map.keys()
+      |> Enum.reject(&MapSet.member?(@global_config_keys, &1))
+
+    if unknown_keys == [] do
+      updates
+      |> Enum.reduce_while({:ok, %{}}, fn {key, value}, {:ok, acc} ->
+        case normalize_global_update(key, value) do
+          {:ok, normalized_value} -> {:cont, {:ok, Map.put(acc, key, normalized_value)}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+    else
+      {:error, {:unknown_global_config_fields, Enum.sort(unknown_keys)}}
+    end
+  end
+
+  defp normalize_global_update(key, value) do
+    cond do
+      MapSet.member?(@string_global_keys, key) ->
+        normalize_required_string(value)
+
+      MapSet.member?(@optional_string_global_keys, key) ->
+        {:ok, normalize_optional_string(value)}
+
+      MapSet.member?(@integer_global_keys, key) ->
+        normalize_integer(key, value)
+
+      MapSet.member?(@number_global_keys, key) ->
+        normalize_number(key, value)
+
+      MapSet.member?(@boolean_global_keys, key) ->
+        normalize_boolean(value)
+
+      Map.has_key?(@enum_global_values, key) ->
+        normalize_enum(value, Map.fetch!(@enum_global_values, key))
+    end
+  end
+
+  defp normalize_required_string(value) when is_binary(value) do
+    value = String.trim(value)
+    if value == "", do: {:error, :invalid_global_config_value}, else: {:ok, value}
+  end
+
+  defp normalize_required_string(_value), do: {:error, :invalid_global_config_value}
+
+  defp normalize_integer(key, value) when is_integer(value) do
+    if valid_integer?(key, value), do: {:ok, value}, else: {:error, :invalid_global_config_value}
+  end
+
+  defp normalize_integer(_key, _value), do: {:error, :invalid_global_config_value}
+
+  defp normalize_number(key, value) when is_integer(value) do
+    if valid_number?(key, value), do: {:ok, value}, else: {:error, :invalid_global_config_value}
+  end
+
+  defp normalize_number(key, value) when is_float(value) do
+    if valid_number?(key, value), do: {:ok, value}, else: {:error, :invalid_global_config_value}
+  end
+
+  defp normalize_number(_key, _value), do: {:error, :invalid_global_config_value}
+
+  defp normalize_boolean(value) when is_boolean(value), do: {:ok, value}
+  defp normalize_boolean(_value), do: {:error, :invalid_global_config_value}
+
+  defp normalize_enum(value, allowed) when is_binary(value) do
+    value = String.trim(value)
+    if value in allowed, do: {:ok, value}, else: {:error, :invalid_global_config_value}
+  end
+
+  defp normalize_enum(_value, _allowed), do: {:error, :invalid_global_config_value}
+
+  defp valid_integer?("liveWindow", value), do: value > 0
+  defp valid_integer?("previewMaxConcurrency", value), do: value >= 0
+  defp valid_integer?("cleanupIntervalMinutes", value), do: value > 0
+  defp valid_integer?(_key, value), do: value >= 0
+
+  defp valid_number?("segmentDuration", value), do: value > 0
+  defp valid_number?(_key, value), do: value >= 0
 
   defp normalize_optional_string(nil), do: nil
 

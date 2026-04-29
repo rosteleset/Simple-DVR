@@ -55,6 +55,13 @@ defmodule SimpleMediaServer.Config.Writer do
     |> put_optional("authBackendUrl", config.auth_backend_url)
   end
 
+  def global_to_map(%Config{} = config) do
+    config
+    |> to_map()
+    |> Map.delete("cameras")
+    |> Map.put("authBackendUrl", config.auth_backend_url)
+  end
+
   def camera_to_map(%Camera{} = camera) do
     %{
       "name" => camera.name,

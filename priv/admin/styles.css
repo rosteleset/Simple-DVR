@@ -139,8 +139,41 @@ label {
 
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(240px, 1fr));
+  grid-template-columns: repeat(2, minmax(240px, 1fr));
   gap: 12px;
+}
+
+.global-config-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.global-config-form h4 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.global-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.settings-checks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(220px, 1fr));
+  gap: 10px 12px;
+}
+
+.settings-checks label {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+}
+
+.settings-checks input {
+  width: auto;
 }
 
 .input-row,
@@ -1211,7 +1244,9 @@ video {
     flex: 1 1 120px;
   }
 
-  .settings-grid {
+  .settings-grid,
+  .global-settings-grid,
+  .settings-checks {
     grid-template-columns: 1fr;
   }
 

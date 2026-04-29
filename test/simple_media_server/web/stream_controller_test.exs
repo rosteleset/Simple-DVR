@@ -515,26 +515,62 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     show_conn = conn(:get, "/api/config") |> Router.call([])
 
     assert show_conn.status == 200
-    assert %{"authBackendUrl" => nil} = Jason.decode!(show_conn.resp_body)
+
+    assert %{
+             "authBackendUrl" => nil,
+             "dvrRoot" => dvr_root,
+             "ingestProducer" => "ffmpeg_nif",
+             "segmentDuration" => 4
+           } = Jason.decode!(show_conn.resp_body)
+
+    assert dvr_root == Store.get().dvr_root
 
     update_conn =
       conn(
         :patch,
         "/api/config",
-        Jason.encode!(%{"authBackendUrl" => "https://auth.example.test/play"})
+        Jason.encode!(%{
+          "authBackendUrl" => "https://auth.example.test/play",
+          "ingestProducer" => "membrane",
+          "segmentDuration" => 6.5,
+          "previewEnabled" => false
+        })
       )
       |> put_json_content_type()
       |> Router.call([])
 
     assert update_conn.status == 200
 
-    assert %{"authBackendUrl" => "https://auth.example.test/play"} =
-             Jason.decode!(update_conn.resp_body)
+    assert %{
+             "authBackendUrl" => "https://auth.example.test/play",
+             "ingestProducer" => "membrane",
+             "segmentDuration" => 6.5,
+             "previewEnabled" => false
+           } = Jason.decode!(update_conn.resp_body)
 
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
+    assert Store.get().ingest_producer == "membrane"
+    assert Store.get().segment_duration == 6.5
+    assert Store.get().preview_enabled == false
 
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
+    assert persisted["ingestProducer"] == "membrane"
+    assert persisted["segmentDuration"] == 6.5
+    assert persisted["previewEnabled"] == false
+    assert is_list(persisted["cameras"])
+  end
+
+  test "rejects unknown global admin config fields" do
+    conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"cameras" => []}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+
+    assert %{"error" => "unknown_global_config_fields", "fields" => ["cameras"]} =
+             Jason.decode!(conn.resp_body)
   end
 
   test "rejects management requests forwarded from non-local clients" do

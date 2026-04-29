@@ -8,6 +8,35 @@
   const HLS_MAX_RECOVERY_ATTEMPTS = 3;
   const HLS_MAX_AUTO_RESTARTS = 3;
   const HLS_RESTART_RESET_MS = 30000;
+  const GLOBAL_CONFIG_FIELD_TYPES = {
+    dvrRoot: "string",
+    ffmpegRestartDelayMs: "integer",
+    cameraStopTimeoutMs: "integer",
+    previewEnabled: "boolean",
+    previewDuration: "number",
+    previewCheckInterval: "integer",
+    previewMaxConcurrency: "integer",
+    previewMinIntervalMs: "integer",
+    segmentDuration: "number",
+    liveWindow: "integer",
+    ingestProducer: "string",
+    membraneStorage: "string",
+    membraneH265RepeatParameterSets: "boolean",
+    emsLiteMirrorEnabled: "boolean",
+    emsLitePruneMirroredLegacyEnabled: "boolean",
+    emsLitePruneMirroredLegacyMinAgeSeconds: "integer",
+    cleanupIntervalMinutes: "integer",
+    archiveStaleRestartEnabled: "boolean",
+    archiveStaleRestartAfterSeconds: "integer",
+    authBackendUrl: "optional-string",
+    srsApiUrl: "string",
+    srsStreamMonitorEnabled: "boolean",
+    srsStreamMonitorInitialDelayMs: "integer",
+    srsStreamMonitorIntervalMs: "integer",
+    srsStreamMonitorMissingThreshold: "integer",
+    srsStreamMonitorRequestTimeoutMs: "integer",
+    srsStreamMonitorRestartGraceMs: "integer"
+  };
   const HLS_BUFFER_CONFIG = {
     lowLatencyMode: true,
     liveSyncDurationCount: 3,
@@ -85,9 +114,8 @@
     whepForm: document.getElementById("whep-form"),
     whepBaseInput: document.getElementById("whep-base-input"),
     clearWhepBase: document.getElementById("clear-whep-base"),
-    authBackendForm: document.getElementById("auth-backend-form"),
-    authBackendInput: document.getElementById("auth-backend-input"),
-    clearAuthBackend: document.getElementById("clear-auth-backend"),
+    globalConfigForm: document.getElementById("global-config-form"),
+    globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
     streamSummary: document.getElementById("stream-summary"),
@@ -255,16 +283,64 @@
   async function loadServerConfig() {
     const data = await api("/api/config");
     state.serverConfig = data || {};
-    els.authBackendInput.value = state.serverConfig.authBackendUrl || "";
+    renderServerConfig();
   }
 
   async function saveServerConfig(event) {
     event.preventDefault();
-    const authBackendUrl = els.authBackendInput.value.trim() || null;
-    const data = await jsonApi("/api/config", "PATCH", { authBackendUrl });
+    const data = await jsonApi("/api/config", "PATCH", serverConfigPayload());
     state.serverConfig = data || {};
-    els.authBackendInput.value = state.serverConfig.authBackendUrl || "";
+    renderServerConfig();
+    await loadStreams(true, { forceRender: true, refreshRanges: false });
     toast("Глобальные настройки сохранены");
+  }
+
+  function renderServerConfig() {
+    els.globalConfigFields.forEach((field) => {
+      const key = field.dataset.globalConfigField;
+      const type = GLOBAL_CONFIG_FIELD_TYPES[key] || "string";
+      const value = state.serverConfig ? state.serverConfig[key] : null;
+
+      if (type === "boolean") {
+        field.checked = value === true;
+      } else {
+        field.value = value == null ? "" : String(value);
+      }
+    });
+  }
+
+  function serverConfigPayload() {
+    const payload = {};
+    els.globalConfigFields.forEach((field) => {
+      const key = field.dataset.globalConfigField;
+      const type = GLOBAL_CONFIG_FIELD_TYPES[key] || "string";
+      payload[key] = globalConfigFieldValue(field, key, type);
+    });
+    return payload;
+  }
+
+  function globalConfigFieldValue(field, key, type) {
+    if (type === "boolean") return field.checked;
+
+    const value = field.value.trim();
+    if (type === "optional-string") return value || null;
+    if (type === "string") {
+      if (!value) throw new Error(`${key}: empty value`);
+      return value;
+    }
+    if (type === "integer") {
+      if (!value) throw new Error(`${key}: empty value`);
+      const parsed = Number(value);
+      if (!Number.isInteger(parsed)) throw new Error(`${key}: expected integer`);
+      return parsed;
+    }
+    if (type === "number") {
+      if (!value) throw new Error(`${key}: empty value`);
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed)) throw new Error(`${key}: expected number`);
+      return parsed;
+    }
+    return value;
   }
 
   function toast(message) {
@@ -448,6 +524,7 @@
         title: "Потоки, где runtime нужен, но ingest producer не жив"
       },
       { label: "Membrane", value: stats.membrane, status: "producer", filter: "producer-membrane" },
+      { label: "FFmpeg NIF", value: stats.ffmpegNif, status: "producer", filter: "producer-ffmpeg-nif" },
       { label: "FFmpeg", value: stats.ffmpeg, status: "producer", filter: "producer-ffmpeg" },
       {
         label: "Ffprobe error",
@@ -497,6 +574,7 @@
       ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
       membrane: searched.filter((stream) => effectiveIngestProducer(stream) === "membrane").length,
+      ffmpegNif: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
       ffmpeg: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg").length,
       ffprobeError: searched.filter(ffprobeError).length,
       restarting: searched.filter((stream) => stream.restarting).length,
@@ -896,6 +974,8 @@
         return Boolean(stream.runtimeDesired && !stream.running);
       case "producer-membrane":
         return effectiveIngestProducer(stream) === "membrane";
+      case "producer-ffmpeg-nif":
+        return effectiveIngestProducer(stream) === "ffmpeg_nif";
       case "producer-ffmpeg":
         return effectiveIngestProducer(stream) === "ffmpeg";
       case "ffprobe-error":
@@ -926,7 +1006,7 @@
   }
 
   function effectiveIngestProducer(stream) {
-    return String(stream.effectiveIngestProducer || stream.ingestProducer || "ffmpeg").trim().toLowerCase();
+    return String(stream.effectiveIngestProducer || stream.ingestProducer || "ffmpeg_nif").trim().toLowerCase();
   }
 
   function renderStreamEmpty(message) {
@@ -2847,13 +2927,7 @@
       toast("WHEP base URL сброшен");
       renderApiLinksIfOpen(selectedStream());
     });
-    els.authBackendForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
-    els.clearAuthBackend.addEventListener("click", () => guarded(async () => {
-      els.authBackendInput.value = "";
-      await jsonApi("/api/config", "PATCH", { authBackendUrl: null });
-      state.serverConfig = { authBackendUrl: null };
-      toast("Auth backend URL сброшен");
-    }));
+    els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
       state.streamPage = 1;

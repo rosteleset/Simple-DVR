@@ -17,6 +17,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "/dashboard/styles.css"
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
+    assert conn.resp_body =~ "Global config"
+    assert conn.resp_body =~ ~s(data-global-config-field="ingestProducer")
+    assert conn.resp_body =~ ~s(data-global-config-field="segmentDuration")
+    assert conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
     assert conn.resp_body =~ "/dashboard"
     assert conn.resp_body =~ ~s(data-page="main")
     assert conn.resp_body =~ ~s(data-page="dashboard")
@@ -61,6 +65,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "stream-auth-token"
     assert conn.resp_body =~ "stream-ingest-producer"
     assert conn.resp_body =~ "Ingest producer"
+    assert conn.resp_body =~ "ffmpeg_nif"
   end
 
   test "serves admin assets" do
@@ -98,6 +103,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "Глобальный лог SimpleDVR"
     assert js_conn.resp_body =~ "/api/config"
     assert js_conn.resp_body =~ "loadServerConfig"
+    assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
+    assert js_conn.resp_body =~ "serverConfigPayload"
+    assert js_conn.resp_body =~ "globalConfigFields"
     assert js_conn.resp_body =~ "loadSessions"
     assert js_conn.resp_body =~ "renderSessions"
     assert js_conn.resp_body =~ "ffprobeSummary"
@@ -120,6 +128,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "effectiveIngestProducer"
     assert js_conn.resp_body =~ "producerTagSpec"
     assert js_conn.resp_body =~ "producer-membrane"
+    assert js_conn.resp_body =~ "producer-ffmpeg-nif"
     assert js_conn.resp_body =~ "producer-ffmpeg"
     assert js_conn.resp_body =~ "formatDurationSeconds"
     assert js_conn.resp_body =~ "livePlaybackAvailable"
@@ -179,6 +188,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".topnav-item"
     assert css_conn.resp_body =~ ".top-page"
     assert css_conn.resp_body =~ ".settings-grid"
+    assert css_conn.resp_body =~ ".global-settings-grid"
+    assert css_conn.resp_body =~ ".settings-checks"
     assert css_conn.resp_body =~ ".stream-tags"
     assert css_conn.resp_body =~ ".stream-tag.is-good"
     assert css_conn.resp_body =~ ".bulk-toolbar"
