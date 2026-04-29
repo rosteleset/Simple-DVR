@@ -180,6 +180,9 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
       status: "ok",
       timestamp: Map.get(info, :timestamp),
       videoCodec: stream_codec(video),
+      videoWidth: stream_int(video, "width"),
+      videoHeight: stream_int(video, "height"),
+      videoFps: stream_fps(video),
       audioCodec: stream_codec(audio),
       bitRate: bitrate(format, streams)
     }
@@ -195,6 +198,17 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
   defp stream_codec(nil), do: nil
   defp stream_codec(stream), do: blank_to_nil(Map.get(stream, "codec_name"))
+
+  defp stream_int(nil, _key), do: nil
+  defp stream_int(stream, key), do: parse_int(Map.get(stream, key))
+
+  defp stream_fps(nil), do: nil
+
+  defp stream_fps(stream) do
+    stream
+    |> Map.get("avg_frame_rate")
+    |> parse_ratio()
+  end
 
   defp bitrate(format, streams) do
     parse_int(Map.get(format, "bit_rate")) || stream_bitrate(streams)
@@ -222,6 +236,27 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   end
 
   defp parse_int(_value), do: nil
+
+  defp parse_ratio(value) when is_binary(value) do
+    case String.split(value, "/", parts: 2) do
+      [numerator, denominator] ->
+        with {num, ""} <- Float.parse(numerator),
+             {den, ""} <- Float.parse(denominator),
+             true <- den > 0 do
+          Float.round(num / den, 2)
+        else
+          _other -> nil
+        end
+
+      [number] ->
+        case Float.parse(number) do
+          {fps, ""} when fps > 0 -> Float.round(fps, 2)
+          _other -> nil
+        end
+    end
+  end
+
+  defp parse_ratio(_value), do: nil
 
   defp blank_to_nil(nil), do: nil
   defp blank_to_nil(""), do: nil

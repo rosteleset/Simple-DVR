@@ -1,6 +1,7 @@
 defmodule SimpleMediaServer.BeamProfiler do
   @moduledoc false
 
+  alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config.Camera
 
   @default_duration_ms 5_000
@@ -200,6 +201,7 @@ defmodule SimpleMediaServer.BeamProfiler do
       componentModule: module_from_path(path),
       stage: stage
     }
+    |> Map.merge(media_metadata(producer))
   end
 
   defp pipeline_path_ref(pid) when is_pid(pid) do
@@ -257,6 +259,22 @@ defmodule SimpleMediaServer.BeamProfiler do
           []
       end
     end)
+    |> with_ffprobe_summaries()
+  end
+
+  defp with_ffprobe_summaries(producers) do
+    summaries =
+      producers
+      |> Enum.map(& &1.camera)
+      |> FFprobeStore.summaries()
+
+    Enum.map(producers, fn producer ->
+      Map.put(producer, :ffprobeSummary, Map.get(summaries, producer.camera))
+    end)
+  rescue
+    _error -> producers
+  catch
+    :exit, _reason -> producers
   end
 
   defp actual_pipeline_pid(pid) when is_pid(pid) do
@@ -303,6 +321,7 @@ defmodule SimpleMediaServer.BeamProfiler do
       componentModule: "SimpleMediaServer.Ingest.MembraneProducer",
       stage: "producer"
     }
+    |> Map.merge(media_metadata(producer))
   end
 
   defp maybe_put_pipeline_metadata(acc, %{pipeline: pid} = producer) when is_pid(pid) do
@@ -415,7 +434,27 @@ defmodule SimpleMediaServer.BeamProfiler do
       componentModule: module,
       stage: stage_name(component_type, name, module)
     }
+    |> Map.merge(media_metadata(producer))
   end
+
+  defp media_metadata(%{ffprobeSummary: %{status: "ok"} = summary}) do
+    %{
+      videoCodec: Map.get(summary, :videoCodec),
+      videoWidth: Map.get(summary, :videoWidth),
+      videoHeight: Map.get(summary, :videoHeight),
+      videoFps: Map.get(summary, :videoFps),
+      audioCodec: Map.get(summary, :audioCodec),
+      bitRate: Map.get(summary, :bitRate)
+    }
+  end
+
+  defp media_metadata(%{ffprobeSummary: %{status: "error"} = summary}) do
+    %{
+      ffprobeError: Map.get(summary, :error)
+    }
+  end
+
+  defp media_metadata(_producer), do: %{}
 
   defp stage_name("pipeline", _name, module), do: "pipeline:" <> (module || "unknown")
   defp stage_name(type, name, module), do: "#{type}:#{name || module || "unknown"}"
@@ -445,10 +484,34 @@ defmodule SimpleMediaServer.BeamProfiler do
         memoryBytes: sum_key(group_items, :memoryBytes),
         messageQueueLen: sum_key(group_items, :messageQueueLen)
       }
+      |> Map.merge(group_metadata(key, group_items))
     end)
     |> Enum.sort_by(& &1.reductionsDelta, :desc)
     |> Enum.take(limit)
   end
+
+  defp group_metadata(:camera, group_items) do
+    case Enum.find(group_items, &Map.has_key?(&1, :camera)) do
+      nil ->
+        %{}
+
+      item ->
+        Map.take(item, [
+          :sourceKind,
+          :audioMode,
+          :rtmpPush,
+          :videoCodec,
+          :videoWidth,
+          :videoHeight,
+          :videoFps,
+          :audioCodec,
+          :bitRate,
+          :ffprobeError
+        ])
+    end
+  end
+
+  defp group_metadata(_key, _group_items), do: %{}
 
   defp per_second(value, interval_ms) when is_integer(interval_ms) and interval_ms > 0 do
     Float.round(value * 1_000 / interval_ms, 2)

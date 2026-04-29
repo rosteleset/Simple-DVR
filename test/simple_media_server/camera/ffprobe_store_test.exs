@@ -30,6 +30,9 @@ defmodule SimpleMediaServer.Camera.FFprobeStoreTest do
              status: "ok",
              timestamp: nil,
              videoCodec: "h264",
+             videoWidth: nil,
+             videoHeight: nil,
+             videoFps: nil,
              audioCodec: "aac",
              bitRate: 3_128_000
            }
@@ -39,6 +42,9 @@ defmodule SimpleMediaServer.Camera.FFprobeStoreTest do
                status: "ok",
                timestamp: nil,
                videoCodec: "h264",
+               videoWidth: nil,
+               videoHeight: nil,
+               videoFps: nil,
                audioCodec: "aac",
                bitRate: 3_128_000
              }
