@@ -10,6 +10,7 @@ defmodule Membrane.H265.NALuParser do
 
   alias Membrane.H265.NALuParser.Schemes
   alias Membrane.H265.NALuTypes
+  alias Membrane.H26x.ExpGolombConverter
   alias Membrane.H26x.NALuParser.SchemeParser
 
   @impl true
@@ -38,25 +39,165 @@ defmodule Membrane.H265.NALuParser do
   end
 
   defp do_parse_proper_nalu_type(nalu_body, nalu_type, state) do
-    # delete prevention emulation 3 bytes
-    nalu_body = :binary.split(nalu_body, <<0, 0, 3>>, [:global]) |> Enum.join(<<0, 0>>)
-
     case nalu_type do
       :vps ->
+        nalu_body = remove_emulation_prevention_bytes(nalu_body)
         SchemeParser.parse_with_scheme(nalu_body, Schemes.VPS, state)
 
       :sps ->
+        nalu_body = remove_emulation_prevention_bytes(nalu_body)
         SchemeParser.parse_with_scheme(nalu_body, Schemes.SPS, state)
 
       :pps ->
+        nalu_body = remove_emulation_prevention_bytes(nalu_body)
         SchemeParser.parse_with_scheme(nalu_body, Schemes.PPS, state)
 
       type ->
         if NALuTypes.is_vcl_nalu_type(type) do
-          SchemeParser.parse_with_scheme(nalu_body, Schemes.Slice, state)
+          parse_slice_header_fast(nalu_body, state)
         else
           {SchemeParser.get_local_state(state), state}
         end
     end
+  end
+
+  defp parse_slice_header_fast(nalu_body, state) do
+    nalu_body = remove_emulation_prevention_bytes(nalu_body)
+
+    try do
+      nal_unit_type = Map.fetch!(state.__local__, :nal_unit_type)
+      <<first_slice_segment_in_pic_flag::1, rest::bitstring>> = nalu_body
+
+      {no_output_of_prior_pics_flag, rest} =
+        if nal_unit_type in 16..23 do
+          <<no_output_of_prior_pics_flag::1, rest::bitstring>> = rest
+          {no_output_of_prior_pics_flag, rest}
+        else
+          {0, rest}
+        end
+
+      {pic_parameter_set_id, rest} = ExpGolombConverter.to_integer(rest)
+
+      local_state =
+        Schemes.Slice.defaults()
+        |> Map.new()
+        |> Map.merge(state.__local__)
+        |> Map.merge(%{
+          first_slice_segment_in_pic_flag: first_slice_segment_in_pic_flag,
+          no_output_of_prior_pics_flag: no_output_of_prior_pics_flag,
+          pic_parameter_set_id: pic_parameter_set_id
+        })
+
+      state = %{state | __local__: local_state}
+      {pps, sps} = fetch_slice_parameter_sets!(state, pic_parameter_set_id)
+
+      local_state =
+        local_state
+        |> Map.merge(
+          Map.take(sps, [
+            :separate_colour_plane_flag,
+            :segment_addr_length,
+            :log2_max_pic_order_cnt_lsb_minus4
+          ])
+        )
+        |> Map.merge(
+          Map.take(pps, [
+            :dependent_slice_segments_enabled_flag,
+            :output_flag_present_flag,
+            :num_extra_slice_header_bits
+          ])
+        )
+
+      {local_state, rest} =
+        if first_slice_segment_in_pic_flag == 0 do
+          {local_state, rest} =
+            if Map.get(local_state, :dependent_slice_segments_enabled_flag, 0) == 1 do
+              {dependent_slice_segment_flag, rest} = take_bits(rest, 1)
+
+              local_state =
+                Map.put(local_state, :dependent_slice_segment_flag, dependent_slice_segment_flag)
+
+              {local_state, rest}
+            else
+              {local_state, rest}
+            end
+
+          {_, rest} = take_bits(rest, Map.get(local_state, :segment_addr_length, 0))
+          {local_state, rest}
+        else
+          {local_state, rest}
+        end
+
+      {local_state, _rest} = parse_independent_slice_fields(local_state, rest, nal_unit_type)
+      state = %{state | __local__: local_state}
+
+      {SchemeParser.get_local_state(state), state}
+    rescue
+      _error -> throw(state)
+    end
+  end
+
+  defp fetch_slice_parameter_sets!(state, pic_parameter_set_id) do
+    with pps when not is_nil(pps) <- Map.get(state.__global__, {:pps, pic_parameter_set_id}),
+         seq_parameter_set_id when not is_nil(seq_parameter_set_id) <-
+           Map.get(pps, :seq_parameter_set_id),
+         sps when not is_nil(sps) <- Map.get(state.__global__, {:sps, seq_parameter_set_id}) do
+      {pps, sps}
+    else
+      _missing -> throw(state)
+    end
+  end
+
+  defp parse_independent_slice_fields(
+         %{dependent_slice_segment_flag: 1} = local_state,
+         rest,
+         _nal_unit_type
+       ) do
+    {local_state, rest}
+  end
+
+  defp parse_independent_slice_fields(local_state, rest, nal_unit_type) do
+    {_, rest} = take_bits(rest, Map.get(local_state, :num_extra_slice_header_bits, 0))
+    {slice_type, rest} = ExpGolombConverter.to_integer(rest)
+    local_state = Map.put(local_state, :slice_type, slice_type)
+
+    {pic_output_flag, rest} =
+      if Map.get(local_state, :output_flag_present_flag, 0) == 1 do
+        take_bits(rest, 1)
+      else
+        {Map.get(local_state, :pic_output_flag, 1), rest}
+      end
+
+    local_state = Map.put(local_state, :pic_output_flag, pic_output_flag)
+
+    rest =
+      if Map.get(local_state, :separate_colour_plane_flag, 0) == 1 do
+        {_colour_plane_id, rest} = take_bits(rest, 2)
+        rest
+      else
+        rest
+      end
+
+    {pic_order_cnt_lsb, rest} =
+      if nal_unit_type not in [19, 20] do
+        take_bits(rest, Map.get(local_state, :log2_max_pic_order_cnt_lsb_minus4, 0) + 4)
+      else
+        {Map.get(local_state, :pic_order_cnt_lsb, 0), rest}
+      end
+
+    {Map.put(local_state, :pic_order_cnt_lsb, pic_order_cnt_lsb), rest}
+  end
+
+  defp take_bits(rest, 0), do: {0, rest}
+
+  defp take_bits(rest, bit_count) do
+    <<value::size(bit_count), rest::bitstring>> = rest
+    {value, rest}
+  end
+
+  defp remove_emulation_prevention_bytes(payload) do
+    payload
+    |> :binary.split(<<0, 0, 3>>, [:global])
+    |> Enum.join(<<0, 0>>)
   end
 end

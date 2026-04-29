@@ -27,6 +27,8 @@
 - `RTMP sink robustness`: `MembraneProducer` отдельно классифицирует падения child `:rtmp_sink` и применяет отдельный reconnect backoff 30s -> 5min с reset после 10 минут без RTMP failures. Finite `max_attempts` внутри RTMP sink оставлен намеренно: `Membrane.Tee.Parallel` ограничивается самой медленной веткой, поэтому бесконечные попытки подключения к SRS внутри sink могут подвесить HLS/DVR ветку.
 - `SegmentIndex combine/merge`: `combine_entries_and_ranges` и `merge_sorted_entries` больше не прогоняют уже канонические historical/recent списки через полный `canonical_entries` с map+sort. Теперь эти paths делают linear merge с дедупликацией по `unix`, а полный rebuild остаётся только там, где вход действительно неканонический.
 - Deploy `a6da9d5` на `video-server.freedom1.ru`: на временной порции 50 runtime-потоков (`47` writing, `3` not writing из известных проблемных камер) detailed BEAM profile за 5 секунд показал `SegmentIndex.init/1` около `44.7k r/s` и `0.36%`. Основной CPU остался в Membrane elements: `Membrane.H265.Parser` около `38.1%`, `RTP.Demuxer` около `17.5%`, `MP4.Muxer.CMAF` около `9.7%`, `RTSP.TCP.Decapsulator` около `8.3%`, `H264.Parser` около `8.3%`. OS sample на этой порции: `beam.smp` около `0.9` CPU core.
+- H265 A/B на `video-server.freedom1.ru`: на порции 50 HEVC runtime-потоков `membraneH265RepeatParameterSets=false` не снизил CPU. При `true` профиль был около `10.24M r/s`, `H265.Parser` около `62.1%`, `beam.smp` около `0.86` core; при `false` профиль вырос до `10.86M r/s`, `H265.Parser` около `60.3%`, `beam.smp` около `0.89` core. Вывод: default `true` оставляем, потому что дорогая часть находится до `repeat_parameter_sets` - в разборе каждого VCL slice.
+- `Membrane.H265.NALuParser`: VCL slice path переведён на минимальный fast parse (`first_slice_segment_in_pic_flag`, `pic_parameter_set_id`, проверка PPS/SPS) вместо полного `Schemes.Slice` для каждого кадра. Это должно снизить долю `H265.Parser` без изменения HLS/DVR контракта; требуется runtime-проверка на HEVC-порции после deploy.
 
 ## Выводы idle CPU эксперимента
 
@@ -45,7 +47,7 @@
 ## Следующие задачи
 
 1. Membrane/H265 parser follow-up:
-   - продолжить A/B по HEVC: проверить влияние `repeat_parameter_sets` и возможное удешевление H265 parser path в `membrane_http_adaptive_stream_plugin`;
+   - задеплоить H265 VCL fast parse и сравнить ту же HEVC-порцию 50 потоков с результатом до патча;
    - отдельно сравнить CPU на H264-only и HEVC-heavy порциях одинакового размера.
 
 2. RTMP isolation follow-up:
