@@ -15,9 +15,12 @@ there is no database.
 Membrane is the default ingest producer for RTSP and direct HTTP(S) MPEG-TS
 `.ts` sources. `ffmpeg` remains available through `ingestProducer: "ffmpeg"`
 and is also used as the automatic fallback for unsupported source URLs. The
-module name `SimpleMediaServer.Camera.FFmpegRunner` is historical: it now owns
-the lifecycle of the selected ingest producer, not necessarily an `ffmpeg` OS
-process.
+experimental `ingestProducer: "ffmpeg_nif"` uses FFmpeg libraries through a
+Rustler NIF for HLS/fMP4 ingest without a separate `ffmpeg` OS process; when
+the `.so` is unavailable or camera options are unsupported, it falls back to
+the regular ffmpeg producer. The module name
+`SimpleMediaServer.Camera.FFmpegRunner` is historical: it now owns the lifecycle
+of the selected ingest producer, not necessarily an `ffmpeg` OS process.
 
 ## Supervision Topology
 
@@ -60,7 +63,8 @@ Camera.Supervisor(<camera>)
 └─ Camera.FFmpegRunner
    └─ selected ingest producer:
       ├─ Ingest.MembraneProducer
-      └─ Ingest.FFmpegProducer
+      ├─ Ingest.FFmpegProducer
+      └─ Ingest.FFmpegNifProducer
 ```
 
 Disabled or runtime-stopped streams keep their `SegmentIndex` available for
@@ -96,11 +100,14 @@ init_map.json
 index.m3u8
 ```
 
-When `emsLiteMirrorEnabled` is enabled for an `ffmpeg` stream, the producer
-writes that legacy output under `dvrRoot/segments/_ingest/<camera>/...`; the
-root segment watcher mirrors completed `.m4s` fragments into durable
-self-initializing `.fmp4` files under `dvrRoot/segments/<camera>/...`.
-`_ingest` is transient and is not served by the `/dvr/` HTTP handler.
+At this stage `ffmpeg_nif` writes the same HLS/fMP4 output through libavformat,
+but from a native thread inside the BEAM OS process instead of a separate
+`ffmpeg` process. When `emsLiteMirrorEnabled` is enabled for an
+`ffmpeg`/`ffmpeg_nif` stream, the producer writes that legacy output under
+`dvrRoot/segments/_ingest/<camera>/...`; the root segment watcher mirrors
+completed `.m4s` fragments into durable self-initializing `.fmp4` files under
+`dvrRoot/segments/<camera>/...`. `_ingest` is transient and is not served by the
+`/dvr/` HTTP handler.
 
 Preview files are separate from archive segments:
 
@@ -116,6 +123,9 @@ dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
    for supported sources. H.264/AAC streams can be published to `rtmpPushUrl`;
    HEVC streams are still archived, but RTMP/SRS publishing is skipped unless
    the camera or an `ffmpeg` override transcodes to H.264.
+   `Ingest.FFmpegNifProducer` is an opt-in A/B path for simple HLS/fMP4 ingest
+   without `rtmpPushUrl`, custom ffmpeg args, or audio transcoding; all other
+   cases use `Ingest.FFmpegProducer`.
 3. `Ingest.Membrane.EmsLiteStorage` writes each completed segment atomically as
    `[init, media]` iodata to the EMS-lite `.fmp4` path and sends
    `SegmentIndex.segment_created(camera, path)` after `File.rename/2`.
@@ -220,13 +230,17 @@ noticeable CPU.
 - `Camera.FFmpegRunner`: lifecycle owner for the selected ingest producer;
   keeps bounded status/log state and hibernates after idle work.
 - `Ingest.ProducerSelector`: chooses `membrane` for RTSP and direct HTTP(S)
-  MPEG-TS `.ts` sources, otherwise falls back to `ffmpeg`.
+  MPEG-TS `.ts` sources, supports opt-in `ffmpeg_nif`, otherwise falls back to
+  `ffmpeg`.
 - `Ingest.MembraneProducer`: owns the Membrane pipeline process, reconnect
   backoff, RTMP failure classification, and segment watchdog.
 - `Ingest.Membrane.EmsLiteStorage`: writes self-initializing EMS-lite `.fmp4`
   archive segments and reports created paths to the runner.
 - `Ingest.FFmpegProducer` and `Camera.FFmpegArgs`: legacy/fallback `ffmpeg`
   producer and CLI builder.
+- `Ingest.FFmpegNifProducer` and `Native.FFmpegIngest`: experimental
+  libavformat/libavcodec ingest through Rustler NIF with fallback to
+  `FFmpegProducer`.
 - `DVR.SegmentWatcher`: one root `inotifywait` watcher for `dvrRoot/segments`.
 - `DVR.SegmentIndex`: per-camera in-memory archive index with snapshots,
   event-driven append, targeted reconciliation, and hibernation.

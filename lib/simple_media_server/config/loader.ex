@@ -179,6 +179,7 @@ defmodule SimpleMediaServer.Config.Loader do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
       "membrane" -> "membrane"
       "ffmpeg" -> "ffmpeg"
+      "ffmpegnif" -> "ffmpeg_nif"
       _other -> default
     end
   end

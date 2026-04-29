@@ -1,0 +1,144 @@
+defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
+  @moduledoc false
+
+  @behaviour SimpleMediaServer.Ingest.Producer
+
+  alias SimpleMediaServer.Config
+  alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.DVR.InitMap
+  alias SimpleMediaServer.Ingest.FFmpegProducer
+  alias SimpleMediaServer.Ingest.FileContract
+  alias SimpleMediaServer.Native.FFmpegIngest
+
+  @impl true
+  def name, do: "ffmpeg_nif"
+
+  @impl true
+  def log_source, do: "ffmpeg_nif"
+
+  def compatible?(%Camera{} = camera) do
+    rtmp_push_blank?(camera.rtmp_push_url) and
+      camera.ffmpeg_input_args == [] and
+      camera.ffmpeg_args == [] and
+      supported_audio_args?(camera)
+  end
+
+  @impl true
+  def start(%Config{} = config, %Camera{} = camera, start_unix) when is_integer(start_unix) do
+    cond do
+      not compatible?(camera) ->
+        {:error, :unsupported_camera_options}
+
+      not FFmpegIngest.available?() ->
+        start_ffmpeg_fallback(config, camera, start_unix)
+
+      true ->
+        with producer_root = FileContract.producer_root(config, camera),
+             output_dir = FileContract.producer_camera_path(config, camera),
+             {:ok, %{init_filename: init_filename}} <-
+               InitMap.start_epoch(producer_root, camera.name, start_unix),
+             opts = ingest_opts(config, camera, output_dir, init_filename),
+             {:ok, ref} <- FFmpegIngest.start(opts) do
+          {:ok,
+           %{
+             producer: :ffmpeg_nif,
+             ref: ref,
+             args: compact_args(opts),
+             started_at_unix: start_unix
+           }}
+        end
+    end
+  end
+
+  @impl true
+  def stop(nil, _timeout_ms, _signal_poll_ms), do: :ok
+
+  def stop(%{producer: :ffmpeg, handle: handle}, timeout_ms, signal_poll_ms) do
+    FFmpegProducer.stop(handle, timeout_ms, signal_poll_ms)
+  end
+
+  def stop(%{ref: ref}, _timeout_ms, _signal_poll_ms) do
+    _ = FFmpegIngest.stop(ref)
+    :ok
+  end
+
+  def stop(_handle, _timeout_ms, _signal_poll_ms), do: :ok
+
+  @impl true
+  def alive?(%{producer: :ffmpeg, handle: handle}) do
+    FFmpegProducer.alive?(handle)
+  end
+
+  def alive?(%{ref: ref}) do
+    FFmpegIngest.alive?(ref)
+  rescue
+    _error -> false
+  end
+
+  def alive?(_handle), do: false
+
+  @impl true
+  def runtime_info(%{producer: :ffmpeg, handle: handle}) do
+    FFmpegProducer.runtime_info(handle)
+  end
+
+  def runtime_info(%{ref: _ref, args: args, started_at_unix: started_at_unix}) do
+    %{
+      port: nil,
+      os_pid: nil,
+      args: args,
+      started_at_unix: started_at_unix
+    }
+  end
+
+  def runtime_info(_handle) do
+    %{port: nil, os_pid: nil, args: [], started_at_unix: nil}
+  end
+
+  defp start_ffmpeg_fallback(%Config{} = config, %Camera{} = camera, start_unix) do
+    with {:ok, handle} <- FFmpegProducer.start(config, camera, start_unix) do
+      {:ok, %{producer: :ffmpeg, handle: handle}}
+    end
+  end
+
+  defp ingest_opts(%Config{} = config, %Camera{} = camera, output_dir, init_filename) do
+    %{
+      source: camera.source,
+      playlist_path: Path.join(output_dir, "index.m3u8"),
+      segment_pattern: Path.join(output_dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s"),
+      init_filename: init_filename,
+      segment_duration: config.segment_duration,
+      rtsp_transport_tcp: rtsp_source?(camera.source),
+      copy_audio: copy_audio?(camera)
+    }
+  end
+
+  defp compact_args(opts) do
+    [
+      "ffmpeg_nif",
+      "--source",
+      Map.fetch!(opts, :source),
+      "--hls-time",
+      to_string(Map.fetch!(opts, :segment_duration)),
+      "--hls-segment-filename",
+      Map.fetch!(opts, :segment_pattern),
+      Map.fetch!(opts, :playlist_path)
+    ]
+  end
+
+  defp copy_audio?(%Camera{disable_audio: true}), do: false
+  defp copy_audio?(%Camera{audio_args: ["-an"]}), do: false
+  defp copy_audio?(_camera), do: true
+
+  defp supported_audio_args?(%Camera{audio_args: []}), do: true
+  defp supported_audio_args?(%Camera{audio_args: ["-an"]}), do: true
+  defp supported_audio_args?(_camera), do: false
+
+  defp rtmp_push_blank?(nil), do: true
+  defp rtmp_push_blank?(""), do: true
+  defp rtmp_push_blank?(url) when is_binary(url), do: String.trim(url) == ""
+  defp rtmp_push_blank?(_url), do: true
+
+  defp rtsp_source?(source) when is_binary(source), do: String.match?(source, ~r/^rtsps?:\/\//i)
+  defp rtsp_source?(_source), do: false
+end

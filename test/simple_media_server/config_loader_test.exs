@@ -4,6 +4,30 @@ defmodule SimpleMediaServer.Config.LoaderTest do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Loader
 
+  test "normalizes ffmpeg_nif ingest producer" do
+    path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "ingestProducer" => "ffmpeg_nif",
+        "cameras" => [
+          %{
+            "name" => "cam1",
+            "source" => "rtsp://example.invalid",
+            "ingestProducer" => "ffmpeg-nif"
+          }
+        ]
+      })
+    )
+
+    assert {:ok, config} = Loader.load(path)
+    assert config.ingest_producer == "ffmpeg_nif"
+    assert [%{ingest_producer: "ffmpeg_nif"}] = config.cameras
+
+    File.rm(path)
+  end
+
   test "loads source and legacy rtsp fields" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 

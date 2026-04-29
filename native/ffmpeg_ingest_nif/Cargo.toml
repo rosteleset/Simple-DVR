@@ -1,0 +1,14 @@
+[package]
+name = "ffmpeg_ingest_nif"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "ffmpeg_ingest_nif"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+ffmpeg-next = "8"
+once_cell = "1"
+rustler = "0.37"

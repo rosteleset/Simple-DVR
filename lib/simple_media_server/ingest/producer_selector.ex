@@ -11,6 +11,9 @@ defmodule SimpleMediaServer.Ingest.ProducerSelector do
 
       "ffmpeg" ->
         "ffmpeg"
+
+      "ffmpeg_nif" ->
+        "ffmpeg_nif"
     end
   end
 
@@ -24,6 +27,8 @@ defmodule SimpleMediaServer.Ingest.ProducerSelector do
   defp normalize(value, default) when is_binary(value) do
     case value |> String.trim() |> String.downcase() do
       "ffmpeg" -> "ffmpeg"
+      "ffmpeg_nif" -> "ffmpeg_nif"
+      "ffmpegnif" -> "ffmpeg_nif"
       "membrane" -> "membrane"
       _other -> normalize(default, "ffmpeg")
     end

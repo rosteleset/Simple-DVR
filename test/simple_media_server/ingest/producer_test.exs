@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Ingest.FFmpegNifProducer
   alias SimpleMediaServer.Ingest.FFmpegProducer
   alias SimpleMediaServer.Ingest.MembraneProducer
   alias SimpleMediaServer.Ingest.Producer
@@ -26,6 +27,32 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
   test "selects ffmpeg with per-camera override" do
     config = %Config{ingest_producer: "membrane"}
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid", ingest_producer: "ffmpeg"}
+
+    assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
+  end
+
+  test "selects ffmpeg_nif when requested and compatible" do
+    config = %Config{ingest_producer: "membrane"}
+
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid",
+      ingest_producer: "ffmpeg_nif"
+    }
+
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
+  end
+
+  test "falls back to ffmpeg when ffmpeg_nif camera needs RTMP push" do
+    config = %Config{ingest_producer: "ffmpeg_nif"}
+
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid",
+      rtmp_push_url: "rtmp://127.0.0.1/live/cam1"
+    }
 
     assert Producer.module(config, camera) == FFmpegProducer
     assert Producer.name(config, camera) == "ffmpeg"

@@ -4,7 +4,7 @@
 
 Simple DVR — Elixir-сервис, который использует:
 
-- Membrane как default ingest engine для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников, а ffmpeg как fallback/override для неподдержанных источников
+- Membrane как default ingest engine для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников, ffmpeg как fallback/override для неподдержанных источников, и экспериментальный `ffmpeg_nif` для A/B без отдельного OS-процесса `ffmpeg` на поток
 - конфигурацию через `config.json`
 - файловую структуру DVR под `dvrRoot/segments` и `dvrRoot/previews`
 - HTTP endpoint для live, archive, preview, export и status
@@ -17,6 +17,7 @@ Simple DVR — Elixir-сервис, который использует:
 - Elixir 1.19+
 - Erlang/OTP 28+
 - `ffmpeg` для archive export, preview generation и потоков с явным `ingestProducer: "ffmpeg"`
+- для экспериментального `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config` и FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); если NIF не собран или не загрузился, сервис откатывается к обычному `ffmpeg` producer
 - `inotifywait` из `inotify-tools` на Linux для event-driven индексации архива
 - `nginx` для production-схемы с `/dvr/` alias
 - `SRS` если нужен текущий RTMP/WebRTC сценарий
@@ -141,7 +142,7 @@ Payload для создания или обновления потока исп�
 
 SimpleDVR также запускает runtime reconciler и health-check внутри ingest producer runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если runner жив, но внутри него нет producer process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR. Если producer жив, но архив stale и новые сегменты не появляются дольше `archiveStaleRestartAfterSeconds` (по умолчанию 300 секунд), reconciler перезапускает producer и пишет событие `archive_stale_restart`.
 
-SimpleDVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `membrane` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников; Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` и может публиковать H.264/AAC потоки в `rtmpPushUrl`. Чтобы принудительно использовать ffmpeg producer, задайте `ingestProducer: "ffmpeg"` глобально или на камере; неподдержанные источники автоматически откатываются на ffmpeg. H.265/HEVC RTSP-потоки продолжают писать DVR в Membrane, но RTMP/SRS publish пропускается без транскодирования камерой или ffmpeg в H.264. При включенном EMS-lite mirror для ffmpeg ingest ffmpeg producer пишет transient HLS/fMP4 output в `dvrRoot/segments/_ingest/<camera>/...`; watcher зеркалирует эти media-only `.m4s` в durable self-initializing `.fmp4` archive-файлы. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments` и не отдаёт `_ingest`.
+SimpleDVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `membrane` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников; Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` и может публиковать H.264/AAC потоки в `rtmpPushUrl`. Чтобы принудительно использовать ffmpeg producer, задайте `ingestProducer: "ffmpeg"` глобально или на камере; неподдержанные источники автоматически откатываются на ffmpeg. Экспериментальный `ingestProducer: "ffmpeg_nif"` использует FFmpeg libraries через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg`; он не поддерживает `rtmpPushUrl`, custom `ffmpegInputArgs`/`ffmpegArgs` и произвольное аудио-транскодирование, поэтому для таких камер выбирается обычный ffmpeg producer. Если `.so` не собрана или не загрузилась, `ffmpeg_nif` также делегирует запуск обычному ffmpeg. H.265/HEVC RTSP-потоки продолжают писать DVR в Membrane, но RTMP/SRS publish пропускается без транскодирования камерой или ffmpeg в H.264. При включенном EMS-lite mirror для ffmpeg/ffmpeg_nif ingest producer пишет transient HLS/fMP4 output в `dvrRoot/segments/_ingest/<camera>/...`; watcher зеркалирует эти media-only `.m4s` в durable self-initializing `.fmp4` archive-файлы. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments` и не отдаёт `_ingest`.
 
 `membraneStorage` по умолчанию равен `archive`. Значение `blackhole` использовать только для profiling/debugging: Membrane ingest pipeline работает, но video-сегменты отбрасываются и не попадают в архив/индекс.
 

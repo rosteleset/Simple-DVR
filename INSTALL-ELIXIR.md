@@ -4,7 +4,7 @@
 
 Simple DVR is an Elixir service that keeps:
 
-- Membrane as the default ingest engine for RTSP and direct HTTP(S) MPEG-TS `.ts` sources, with ffmpeg available as fallback/override for unsupported sources
+- Membrane as the default ingest engine for RTSP and direct HTTP(S) MPEG-TS `.ts` sources, ffmpeg as fallback/override for unsupported sources, and experimental `ffmpeg_nif` for A/B testing without one external `ffmpeg` OS process per stream
 - `config.json` based configuration
 - the DVR file layout under `dvrRoot/segments` and `dvrRoot/previews`
 - HTTP endpoints for live, archive, preview, export, and status
@@ -15,6 +15,7 @@ Simple DVR is an Elixir service that keeps:
 - Elixir 1.19+
 - Erlang/OTP 28+
 - `ffmpeg` for archive export, preview generation, and streams explicitly using `ingestProducer: "ffmpeg"`
+- for experimental `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); if the NIF is not built or cannot be loaded, the service falls back to the regular `ffmpeg` producer
 - `inotifywait` from `inotify-tools` on Linux for event-driven archive indexing
 - `nginx` for the usual production `/dvr/` alias setup
 - `SRS` if you use the current RTMP/WebRTC flow
@@ -127,7 +128,7 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 SimpleDVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (300 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
 
-SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `membrane` for RTSP and direct HTTP(S) MPEG-TS `.ts` sources; the Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` and can publish H.264/AAC streams to `rtmpPushUrl`. Set `ingestProducer: "ffmpeg"` globally or per camera to force the ffmpeg producer; unsupported sources fall back to ffmpeg automatically. H.265/HEVC RTSP streams keep DVR recording in Membrane, but RTMP/SRS publish is skipped unless the camera or ffmpeg transcodes to H.264. When EMS-lite mirror is enabled for ffmpeg ingest, the ffmpeg producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
+SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `membrane` for RTSP and direct HTTP(S) MPEG-TS `.ts` sources; the Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` and can publish H.264/AAC streams to `rtmpPushUrl`. Set `ingestProducer: "ffmpeg"` globally or per camera to force the ffmpeg producer; unsupported sources fall back to ffmpeg automatically. The experimental `ingestProducer: "ffmpeg_nif"` uses FFmpeg libraries through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process; it does not support `rtmpPushUrl`, custom `ffmpegInputArgs`/`ffmpegArgs`, or arbitrary audio transcoding, so those cameras select the regular ffmpeg producer. If the `.so` is not built or cannot be loaded, `ffmpeg_nif` also delegates startup to regular ffmpeg. H.265/HEVC RTSP streams keep DVR recording in Membrane, but RTMP/SRS publish is skipped unless the camera or ffmpeg transcodes to H.264. When EMS-lite mirror is enabled for ffmpeg/ffmpeg_nif ingest, the producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
 
 `membraneStorage` defaults to `archive`. Set it to `blackhole` only for profiling/debugging: the Membrane ingest pipeline still runs, but video segments are discarded instead of being written to the archive or indexed.
 

@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Ingest.Producer do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Ingest.FFmpegNifProducer
   alias SimpleMediaServer.Ingest.FFmpegProducer
   alias SimpleMediaServer.Ingest.MembraneProducer
   alias SimpleMediaServer.Ingest.ProducerSelector
@@ -16,9 +17,17 @@ defmodule SimpleMediaServer.Ingest.Producer do
 
   def module(%Config{} = config, %Camera{} = camera) do
     case ProducerSelector.effective_name(config, camera) do
-      "ffmpeg" -> FFmpegProducer
-      "membrane" -> MembraneProducer
-      _other -> FFmpegProducer
+      "ffmpeg_nif" ->
+        if FFmpegNifProducer.compatible?(camera), do: FFmpegNifProducer, else: FFmpegProducer
+
+      "ffmpeg" ->
+        FFmpegProducer
+
+      "membrane" ->
+        MembraneProducer
+
+      _other ->
+        FFmpegProducer
     end
   end
 
