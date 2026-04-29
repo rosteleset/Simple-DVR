@@ -38,7 +38,13 @@ defmodule SimpleMediaServer.BeamProfiler do
       byCamera: group_profile(deltas, :camera, limit, total_reductions, interval_ms),
       byComponentModule:
         group_profile(deltas, :componentModule, limit, total_reductions, interval_ms),
-      byStage: group_profile(deltas, :stage, limit, total_reductions, interval_ms)
+      byStage: group_profile(deltas, :stage, limit, total_reductions, interval_ms),
+      byVideoCodec: group_profile(deltas, :videoCodec, limit, total_reductions, interval_ms),
+      byResolution: group_profile(deltas, :resolution, limit, total_reductions, interval_ms),
+      byVideoFps: group_profile(deltas, :videoFpsLabel, limit, total_reductions, interval_ms),
+      byRtmpPush: group_profile(deltas, :rtmpPush, limit, total_reductions, interval_ms),
+      byAudioMode: group_profile(deltas, :audioMode, limit, total_reductions, interval_ms),
+      byMediaProfile: group_profile(deltas, :mediaProfile, limit, total_reductions, interval_ms)
     }
   end
 
@@ -214,7 +220,25 @@ defmodule SimpleMediaServer.BeamProfiler do
   defp pipeline_path_ref(_pid), do: nil
 
   defp path_stage([]), do: "pipeline"
-  defp path_stage(path), do: Enum.join(path, "")
+
+  defp path_stage(path) do
+    path
+    |> Enum.map(&normalize_path_part/1)
+    |> Enum.join("")
+  end
+
+  defp normalize_path_part(part) when is_binary(part) do
+    cond do
+      String.starts_with?(part, "{:parser,") -> ":parser"
+      String.starts_with?(part, "{:depayloader,") -> ":depayloader"
+      String.starts_with?(part, "{:rtmp_h264_parser,") -> ":rtmp_h264_parser"
+      String.starts_with?(part, "{:aac_parser,") -> ":aac_parser"
+      String.starts_with?(part, "{:rtmp_tee,") -> ":rtmp_tee"
+      true -> part
+    end
+  end
+
+  defp normalize_path_part(part), do: to_string(part)
 
   defp module_from_path(path) do
     stage = path_stage(path)
@@ -438,23 +462,54 @@ defmodule SimpleMediaServer.BeamProfiler do
   end
 
   defp media_metadata(%{ffprobeSummary: %{status: "ok"} = summary}) do
+    width = Map.get(summary, :videoWidth)
+    height = Map.get(summary, :videoHeight)
+    resolution = resolution(width, height)
+    codec = Map.get(summary, :videoCodec)
+    fps = Map.get(summary, :videoFps)
+    audio_codec = Map.get(summary, :audioCodec)
+
     %{
-      videoCodec: Map.get(summary, :videoCodec),
-      videoWidth: Map.get(summary, :videoWidth),
-      videoHeight: Map.get(summary, :videoHeight),
-      videoFps: Map.get(summary, :videoFps),
-      audioCodec: Map.get(summary, :audioCodec),
-      bitRate: Map.get(summary, :bitRate)
+      videoCodec: codec,
+      videoWidth: width,
+      videoHeight: height,
+      resolution: resolution,
+      videoFps: fps,
+      videoFpsLabel: fps_label(fps),
+      audioCodec: audio_codec,
+      bitRate: Map.get(summary, :bitRate),
+      mediaProfile: media_profile(codec, resolution, fps, audio_codec)
     }
   end
 
   defp media_metadata(%{ffprobeSummary: %{status: "error"} = summary}) do
     %{
-      ffprobeError: Map.get(summary, :error)
+      ffprobeError: Map.get(summary, :error),
+      mediaProfile: "ffprobe_error"
     }
   end
 
-  defp media_metadata(_producer), do: %{}
+  defp media_metadata(_producer), do: %{mediaProfile: "ffprobe_unknown"}
+
+  defp resolution(width, height) when is_integer(width) and is_integer(height) do
+    "#{width}x#{height}"
+  end
+
+  defp resolution(_width, _height), do: nil
+
+  defp media_profile(codec, resolution, fps, audio_codec) do
+    [
+      codec || "codec_unknown",
+      resolution || "resolution_unknown",
+      fps_label(fps),
+      "audio=#{audio_codec || "none"}"
+    ]
+    |> Enum.join(" ")
+  end
+
+  defp fps_label(fps) when is_float(fps), do: "fps=#{:erlang.float_to_binary(fps, decimals: 2)}"
+  defp fps_label(fps) when is_integer(fps), do: "fps=#{fps}"
+  defp fps_label(_fps), do: "fps=unknown"
 
   defp stage_name("pipeline", _name, module), do: "pipeline:" <> (module || "unknown")
   defp stage_name(type, name, module), do: "#{type}:#{name || module || "unknown"}"
@@ -503,10 +558,13 @@ defmodule SimpleMediaServer.BeamProfiler do
           :videoCodec,
           :videoWidth,
           :videoHeight,
+          :resolution,
           :videoFps,
+          :videoFpsLabel,
           :audioCodec,
           :bitRate,
-          :ffprobeError
+          :ffprobeError,
+          :mediaProfile
         ])
     end
   end
@@ -561,6 +619,11 @@ defmodule SimpleMediaServer.BeamProfiler do
   defp module_to_string(nil), do: nil
   defp module_to_string(value), do: inspect(value)
 
+  defp component_name({:parser, _ref}), do: "parser"
+  defp component_name({:depayloader, _ref}), do: "depayloader"
+  defp component_name({:rtmp_h264_parser, _ref}), do: "rtmp_h264_parser"
+  defp component_name({:aac_parser, _track}), do: "aac_parser"
+  defp component_name({:rtmp_tee, _track}), do: "rtmp_tee"
   defp component_name(nil), do: nil
   defp component_name(value) when is_binary(value), do: value
   defp component_name(value) when is_atom(value), do: Atom.to_string(value)

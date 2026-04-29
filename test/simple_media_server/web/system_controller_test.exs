@@ -89,6 +89,12 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_list(profile["byCamera"])
     assert is_list(profile["byComponentModule"])
     assert is_list(profile["byStage"])
+    assert is_list(profile["byVideoCodec"])
+    assert is_list(profile["byResolution"])
+    assert is_list(profile["byVideoFps"])
+    assert is_list(profile["byRtmpPush"])
+    assert is_list(profile["byAudioMode"])
+    assert is_list(profile["byMediaProfile"])
   end
 
   test "BEAM reductions profile uses management auth" do
