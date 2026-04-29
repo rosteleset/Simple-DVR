@@ -25,6 +25,7 @@
 - Проверка после deploy `SegmentIndex recent reconciliation` на `video-server.freedom1.ru`: через 90 секунд после старта `455` desired-потоков было `447` writing; detailed BEAM profile на 5 секунд показал `Membrane.Core.Element.init/1` около `97%`, `SegmentIndex.init/1` около `0.5%`. Coarse OS CPU остался около `14-15` ядер, значит при активной записи основной потребитель теперь не индекс, а сами Membrane pipeline elements.
 - `Membrane storage`: добавлен `EmsLiteStorage` для `Membrane.HTTPAdaptiveStream`, который пишет self-initializing EMS-lite segment прямо из storage callback и отправляет `MembraneProducer` только `{segment_created, path, metadata}` без полного payload; `MembraneProducer` больше не хранит init headers/track_kind и не пишет segment data сам.
 - `RTMP sink robustness`: `MembraneProducer` отдельно классифицирует падения child `:rtmp_sink` и применяет отдельный reconnect backoff 30s -> 5min с reset после 10 минут без RTMP failures. Finite `max_attempts` внутри RTMP sink оставлен намеренно: `Membrane.Tee.Parallel` ограничивается самой медленной веткой, поэтому бесконечные попытки подключения к SRS внутри sink могут подвесить HLS/DVR ветку.
+- `SegmentIndex combine/merge`: `combine_entries_and_ranges` и `merge_sorted_entries` больше не прогоняют уже канонические historical/recent списки через полный `canonical_entries` с map+sort. Теперь эти paths делают linear merge с дедупликацией по `unix`, а полный rebuild остаётся только там, где вход действительно неканонический.
 
 ## Выводы idle CPU эксперимента
 
@@ -42,8 +43,8 @@
 
 ## Следующие задачи
 
-1. Более глубокий SegmentIndex follow-up:
-   - проверить на live-профиле, остались ли заметные `combine_entries_and_ranges`/`RangeBuilder.from_entries` вне reconciliation/full refresh/replacement/cleanup.
+1. Проверить `SegmentIndex combine/merge` после deploy:
+   - на live-профиле убедиться, что `combine_entries_and_ranges` ушёл ниже шума; `RangeBuilder.from_entries` должен оставаться заметным только на reconciliation/full refresh/replacement/cleanup.
 
 2. RTMP isolation follow-up:
    - текущий патч снижает restart storm, но RTMP branch всё ещё находится внутри общего Membrane pipeline;

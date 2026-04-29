@@ -1769,7 +1769,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
          segment_duration
        ) do
     recent_entries = flatten_hour_entries(recent_hour_entries)
-    entries = canonical_entries(historical_entries ++ recent_entries)
+    entries = merge_canonical_entries(historical_entries, recent_entries)
 
     %{
       entries_array: :array.from_list(entries),
@@ -1797,10 +1797,73 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp merge_sorted_entries(entries, []), do: entries
 
+  defp merge_sorted_entries([], new_entries), do: canonical_entries(new_entries)
+
   defp merge_sorted_entries(entries, new_entries) do
-    (entries ++ new_entries)
-    |> canonical_entries()
+    merge_canonical_entries(entries, canonical_entries(new_entries))
   end
+
+  defp merge_canonical_entries([], entries), do: entries
+  defp merge_canonical_entries(entries, []), do: entries
+
+  defp merge_canonical_entries(left_entries, right_entries) do
+    left_entries
+    |> do_merge_canonical_entries(right_entries, [])
+    |> Enum.reverse()
+  end
+
+  defp do_merge_canonical_entries([], right_entries, acc) do
+    finish_merge_entries(right_entries, acc)
+  end
+
+  defp do_merge_canonical_entries(left_entries, [], acc) do
+    finish_merge_entries(left_entries, acc)
+  end
+
+  defp do_merge_canonical_entries(
+         [left | left_tail] = left_entries,
+         [right | right_tail] = right_entries,
+         acc
+       ) do
+    cond do
+      same_entry_unix?(left, right) ->
+        do_merge_canonical_entries(
+          left_tail,
+          right_tail,
+          prepend_merged_entry(preferred_entry(left, right), acc)
+        )
+
+      StorageLayout.entry_sort_key(left) <= StorageLayout.entry_sort_key(right) ->
+        do_merge_canonical_entries(
+          left_tail,
+          right_entries,
+          prepend_merged_entry(left, acc)
+        )
+
+      true ->
+        do_merge_canonical_entries(
+          left_entries,
+          right_tail,
+          prepend_merged_entry(right, acc)
+        )
+    end
+  end
+
+  defp finish_merge_entries([], acc), do: acc
+
+  defp finish_merge_entries([entry | rest], acc) do
+    finish_merge_entries(rest, prepend_merged_entry(entry, acc))
+  end
+
+  defp prepend_merged_entry(%{unix: unix} = entry, [%{unix: unix} = existing | rest])
+       when is_integer(unix) do
+    [preferred_entry(existing, entry) | rest]
+  end
+
+  defp prepend_merged_entry(entry, acc), do: [entry | acc]
+
+  defp same_entry_unix?(%{unix: unix}, %{unix: unix}) when is_integer(unix), do: true
+  defp same_entry_unix?(_left, _right), do: false
 
   defp insert_sorted_entry([], entry), do: [entry]
 
