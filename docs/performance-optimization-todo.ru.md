@@ -34,6 +34,8 @@
 - HEVC_15 reference после `9f23aeb`: `15/15` writing, detailed profile total около `2.48M r/s`, `H265.Parser` около `1.15M r/s` (`46.3%`), `RTP.Demuxer` около `0.42M r/s`, `MP4.Muxer.CMAF` около `0.29M r/s`; OS sample `beam.smp` около `0.178` CPU core. Нормализованно это около `165k r/s` и `0.0119` core на writing-поток, что близко к HEVC_50 после fast-path.
 - `RTMP isolation`: RTMP publish вынесен из основной DVR/HLS Membrane pipeline в отдельные `RtspRtmpPublishPipeline` / `HttpMpegTsRtmpPublishPipeline`. Основная pipeline запускается без `rtmp_url` и отвечает только за архив; RTMP publisher стартует отдельно после обнаружения H264 video track и имеет собственный monitor/reconnect timer. Runtime-smoke после deploy `608f75e` на `video-server.freedom1.ru`: RTMP/H264 камера `vas.severnaya89` дошла до `writing=true`, stream logs показали `Membrane RTMP publisher pipeline started` и `Membrane RTMP publish enabled: [:video]`; после cleanup сервер вернулся в `desired=0 running=0 writing=0`.
 - `H264 RTSP compatibility`: причина `:getting_rtsp_description_failed` у части H264 DVR-камер оказалась в SDP, где камера отдаёт некорректную строку `a=framerate:0S`, а затем корректную `a=framerate:25`; `ExSDP.parse/1` падал на первой строке. Добавлен локальный vendor `membrane_rtsp` и retry-парсинг SDP с удалением только нечисловых `a=framerate:` строк.
+- Deploy `d6eac13` на `video-server.freedom1.ru`: direct `Membrane.RTSP.describe/2` для `vas.stavskogo63`, `sev.narod71-cam1`, `vi.proh133` теперь возвращает `status=200 media=1`. Runtime-smoke на прежней H264-группе: `11/15` writing вместо `0/15`; не пишут только timeout-камеры `cam109`, `zn.gagar28-cam1`, `zn.gagar30-cam1`, `zn.gagar38-cam1`.
+- H264_11 profile после SDP-fix: `11/11` writing, detailed profile total около `6.49M r/s`, stage `element:parser` около `1.34M r/s` (`20.6%`), `rtp_demuxer` около `0.75M r/s`, `tcp_decapsulator` около `0.33M r/s`, `cmaf_muxer` около `0.29M r/s`; OS sample `beam.smp` около `0.463` CPU core. Нормализованно это около `590k r/s` и `0.042` core на writing-поток, но это не чистое сравнение с HEVC_15: все рабочие H264-камеры из этой группы имеют RTMP push, поэтому после RTMP isolation часть pipeline-работы выполняется отдельно для publisher.
 
 ## Выводы idle CPU эксперимента
 
@@ -53,7 +55,8 @@
 
 1. Membrane/H265 parser follow-up:
    - проверить возможность вынести наиболее горячий H265/H264 parsing path в NIF, если после Elixir fast-path H265 parser всё ещё останется главным CPU bottleneck.
-   - после deploy SDP-fix повторить H264-only runtime-smoke на 15 H264-камерах и затем H264-only vs HEVC_15 CPU A/B, если группа начнёт писать.
+   - найти H264-камеры без RTMP push или временно отключить RTMP push для H264-группы, чтобы получить честный H264 archive-only vs HEVC archive-only CPU A/B.
+   - отдельно разобрать timeout-камеры `cam109`, `zn.gagar28-cam1`, `zn.gagar30-cam1`, `zn.gagar38-cam1`.
 
 2. RTMP isolation follow-up:
    - при следующем SRS/RTMP инциденте проверить, что падение isolated publisher больше не рестартует основную DVR/HLS pipeline.
