@@ -99,6 +99,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         reconcile_check_interval_ms: SimpleMediaServer.segment_index_reconcile_check_ms(),
         event_driven: event_driven,
         polling_enabled: not event_driven,
+        historical_entries: [],
         historical_ranges: nil,
         recent_hour_entries: %{},
         recent_hour_keys: [],
@@ -986,6 +987,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | historical_ranges: data.historical_ranges,
+        historical_entries: data.historical_entries,
         recent_hour_entries: data.recent_hour_entries,
         recent_hour_keys: data.recent_hour_keys,
         hour_metadata: current_hour_metadata(state.camera_path),
@@ -1010,10 +1012,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         end
       )
 
-    historical_entries =
-      state
-      |> historical_entries_from_state()
-      |> merge_sorted_entries(dropped_hour_entries)
+    historical_entries = merge_sorted_entries(state.historical_entries, dropped_hour_entries)
 
     historical_ranges =
       Profiling.span(
@@ -1052,6 +1051,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | historical_ranges: historical_ranges,
+        historical_entries: historical_entries,
         recent_hour_entries: data.recent_hour_entries,
         recent_hour_keys: data.recent_hour_keys,
         entries_array: combined.entries_array,
@@ -1082,6 +1082,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | historical_ranges: historical_ranges,
+        historical_entries: historical_entries,
         recent_hour_entries: recent_hour_entries,
         recent_hour_keys: recent_hour_keys,
         entries_array: combined.entries_array,
@@ -1092,12 +1093,32 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp replace_hour_entries(state, hour_key, entries) do
-    current_entries =
-      entries_array_to_list(state.entries_array)
-      |> Enum.reject(&(entry_hour_key(&1) == hour_key))
-      |> merge_sorted_entries(entries)
+    entries = canonical_entries(entries)
 
-    rebuild_from_entries(state, current_entries)
+    if hour_key in state.recent_hour_keys do
+      recent_hour_entries = put_hour_entries(state.recent_hour_entries, {hour_key, entries})
+
+      rebuild_recent_entries(
+        state,
+        state.historical_entries,
+        state.historical_ranges,
+        recent_hour_entries
+      )
+    else
+      historical_entries =
+        state.historical_entries
+        |> Enum.reject(&(entry_hour_key(&1) == hour_key))
+        |> merge_sorted_entries(entries)
+
+      historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
+
+      rebuild_recent_entries(
+        state,
+        historical_entries,
+        historical_ranges,
+        state.recent_hour_entries
+      )
+    end
   end
 
   defp apply_pending_segment_paths(%{pending_segment_paths: pending_segment_paths} = state) do
@@ -1175,10 +1196,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         |> Map.take(state.recent_hour_keys -- recent_hour_keys)
         |> flatten_hour_entries()
 
-      historical_entries =
-        state
-        |> historical_entries_from_state()
-        |> merge_sorted_entries(dropped_hour_entries)
+      historical_entries = merge_sorted_entries(state.historical_entries, dropped_hour_entries)
 
       historical_ranges =
         merge_ranges(state.historical_ranges, dropped_hour_entries, state.segment_duration)
@@ -1196,6 +1214,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       %{
         state
         | historical_ranges: historical_ranges,
+          historical_entries: historical_entries,
           recent_hour_entries: recent_hour_entries,
           recent_hour_keys: recent_hour_keys,
           entries_array: combined.entries_array,
@@ -1257,14 +1276,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       StorageLayout.entry_sort_key(state.latest_entry) >= StorageLayout.entry_sort_key(entry) ->
         :fallback
 
-      not normal_append_delta?(state.latest_entry, entry, state.segment_duration) ->
-        :fallback
-
       not latest_entry_in_last_range?(state.ranges, state.latest_entry) ->
         :fallback
 
       true ->
-        previous_entry = entry_with_inferred_duration(state.latest_entry, entry)
+        previous_entry =
+          previous_entry_for_monotonic_append(state.latest_entry, entry, state.segment_duration)
+
         entry = entry_with_default_duration(entry, state.segment_duration)
         previous_hour_key = entry_hour_key(previous_entry)
 
@@ -1287,7 +1305,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
              total_count: state.total_count + 1,
              latest_entry: entry,
              ranges:
-               extend_last_range_for_append(
+               update_ranges_for_monotonic_append(
                  state.ranges,
                  previous_entry,
                  entry,
@@ -1306,17 +1324,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     rebuild_recent_entries(
       state,
-      historical_entries_from_state(state),
+      state.historical_entries,
       state.historical_ranges,
       recent_hour_entries
     )
   end
 
   defp put_historical_segment_entry(state, entry) do
-    historical_entries =
-      state
-      |> historical_entries_from_state()
-      |> insert_sorted_entry(entry)
+    historical_entries = insert_sorted_entry(state.historical_entries, entry)
 
     historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
 
@@ -1340,6 +1355,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | historical_ranges: historical_ranges,
+        historical_entries: historical_entries,
         recent_hour_entries: recent_hour_entries,
         entries_array: combined.entries_array,
         total_count: combined.total_count,
@@ -1361,6 +1377,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     Map.put(previous_entry, :duration, entry.unix - previous_entry.unix)
   end
 
+  defp previous_entry_for_monotonic_append(previous_entry, entry, segment_duration) do
+    if normal_append_delta?(previous_entry, entry, segment_duration) do
+      entry_with_inferred_duration(previous_entry, entry)
+    else
+      entry_with_default_duration(previous_entry, segment_duration)
+    end
+  end
+
   defp entry_with_default_duration(entry, segment_duration) do
     Map.put_new(entry, :duration, max(segment_duration, 1))
   end
@@ -1374,15 +1398,30 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     entry.unix >= last_range.from and entry.unix <= range_end
   end
 
-  defp extend_last_range_for_append(nil, previous_entry, entry, segment_duration) do
+  defp update_ranges_for_monotonic_append(nil, previous_entry, entry, segment_duration) do
     RangeBuilder.from_entries([previous_entry, entry], segment_duration)
   end
 
-  defp extend_last_range_for_append([], previous_entry, entry, segment_duration) do
+  defp update_ranges_for_monotonic_append([], previous_entry, entry, segment_duration) do
     RangeBuilder.from_entries([previous_entry, entry], segment_duration)
   end
 
-  defp extend_last_range_for_append(ranges, previous_entry, entry, _segment_duration) do
+  defp update_ranges_for_monotonic_append(ranges, previous_entry, entry, segment_duration) do
+    if continuous_append?(previous_entry, entry, segment_duration) do
+      extend_last_range_for_append(ranges, previous_entry, entry)
+    else
+      ranges ++ [%{from: entry.unix, duration: entry.duration}]
+    end
+  end
+
+  defp continuous_append?(previous_entry, entry, segment_duration) do
+    previous_end = previous_entry.unix + previous_entry.duration
+    allowed_gap = max(max(entry.duration, segment_duration) * 0.5, 2)
+
+    entry.unix - previous_end <= allowed_gap
+  end
+
+  defp extend_last_range_for_append(ranges, previous_entry, entry) do
     {leading_ranges, [last_range]} = Enum.split(ranges, length(ranges) - 1)
     previous_end = previous_entry.unix + previous_entry.duration
     entry_end = entry.unix + entry.duration
@@ -1749,16 +1788,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp hydrate_entry(entry, _state), do: entry
 
-  defp historical_entries_from_state(state) do
-    {_recent_hour_entries, historical_hour_entries} =
-      state.entries_array
-      |> entries_array_to_list()
-      |> group_entries_by_hour()
-      |> split_hour_entries(state.recent_hour_keys)
-
-    flatten_hour_entries(historical_hour_entries)
-  end
-
   defp entries_array_to_list(entries_array) do
     :array.to_list(entries_array)
   end
@@ -1918,6 +1947,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp replace_historical_entry(state, index, existing, replacement) do
+    historical_entries =
+      Enum.map(state.historical_entries, fn
+        %{unix: unix} when unix == existing.unix -> replacement
+        entry -> entry
+      end)
+
     latest_entry =
       case state.latest_entry do
         %{unix: unix} when unix == existing.unix -> replacement
@@ -1926,7 +1961,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     %{
       state
-      | entries_array: :array.set(index, replacement, state.entries_array),
+      | historical_entries: historical_entries,
+        entries_array: :array.set(index, replacement, state.entries_array),
         latest_entry: latest_entry
     }
   end

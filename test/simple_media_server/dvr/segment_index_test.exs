@@ -147,6 +147,37 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "appends monotonic recent segments after a gap as a new range", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = current_hour_base()
+
+    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 60)
+    write_segment(dvr_root, camera.name, current_hour, 64)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 2)
+
+    gap_segment_path = write_segment(dvr_root, camera.name, current_hour, 120)
+    SegmentIndex.segment_created(camera.name, gap_segment_path)
+    wait_for_total_count(camera.name, 3)
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
+    {:ok, gap_unix} = Timestamps.parse_segment_filename(Path.basename(gap_segment_path))
+    state = :sys.get_state(pid)
+    entries = :array.to_list(state.entries_array)
+
+    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 4]
+
+    assert SegmentIndex.ranges(camera.name) == [
+             %{from: first_unix, duration: 8},
+             %{from: gap_unix, duration: 4}
+           ]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "reconciles recent segments when watcher events are missed", %{
     dvr_root: dvr_root,
     camera: camera
@@ -338,10 +369,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     state = :sys.get_state(pid)
     entries = :array.to_list(state.entries_array)
 
-    refute Map.has_key?(state, :historical_entries)
     refute Map.has_key?(state, :segment_relatives)
     assert [%{relative: relative} = compact_entry] = entries
     refute Map.has_key?(compact_entry, :full_path)
+    assert Enum.all?(state.historical_entries, &(not Map.has_key?(&1, :full_path)))
 
     assert [%{full_path: ^segment_path, relative: ^relative}] =
              SegmentIndex.entries_in_range(camera.name, 0, 9_999_999_999)
