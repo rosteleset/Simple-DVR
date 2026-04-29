@@ -343,6 +343,7 @@ RBT_HOST=rbt SERVICE=simple-dvr scripts/rbt-smoke-check.sh
 
 - `WorkingDirectory` указывает на реальную директорию проекта.
 - `ExecStart` указывает на release executable в `_build/prod/rel/simple_media_server/bin/simple_media_server`.
+- Production unit обязательно должен задавать `Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none`. Это отключает BEAM scheduler busy-wait; на хостах с сотнями потоков включенный busy-wait может давать заметную загрузку CPU даже у пустого `beam.smp`.
 
 ## Лицензия
 

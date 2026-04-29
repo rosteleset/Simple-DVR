@@ -129,7 +129,7 @@ SimpleDVR also runs a runtime reconciler and an ingest producer health check. If
 
 SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `membrane` for RTSP and direct HTTP(S) MPEG-TS `.ts` sources; the Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` and can publish H.264/AAC streams to `rtmpPushUrl`. Set `ingestProducer: "ffmpeg"` globally or per camera to force the ffmpeg producer; unsupported sources fall back to ffmpeg automatically. H.265/HEVC RTSP streams keep DVR recording in Membrane, but RTMP/SRS publish is skipped unless the camera or ffmpeg transcodes to H.264. When EMS-lite mirror is enabled for ffmpeg ingest, the ffmpeg producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
 
-SimpleDVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by either archive path or `_ingest` path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan, and the segment index checks current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
+SimpleDVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by either archive path or `_ingest` path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan. For `ffmpeg` and fallback producers, the segment index checks current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Membrane streams do not run this frequent recent check because the Membrane storage callback writes the archive segment and immediately sends `SegmentIndex.segment_created(...)` itself. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
 
 By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` through nginx unless remote management is intentionally enabled.
 
@@ -410,6 +410,7 @@ Group=www-data
 WorkingDirectory=/opt/simple-dvr
 Environment=PORT=3000
 Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json
+Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
 ExecStart=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server start
 ExecStop=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server stop
 Restart=always
@@ -418,6 +419,8 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 ```
+
+The `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
 
 ## nginx
 
