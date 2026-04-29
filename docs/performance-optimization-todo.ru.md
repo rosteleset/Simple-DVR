@@ -14,25 +14,20 @@
 - `Preview generator`: minute-key дедупликация, per-camera throttle через `previewMinIntervalMs`, config-флаг `previewEnabled`, кэш `System.find_executable("ffmpeg")`.
 - `Dashboard/System metrics`: кэш snapshot `/api/system/status`, debug-only `topStateSize` и `samples`, default refresh Dashboard 10 секунд.
 - `Runtime status polling`: runner status публикуется в ETS snapshot через `RuntimeState`, `Streams.list` больше не делает GenServer call в каждый runner; `/api/streams` переиспользует fresh SRS lookup из `SRS.StreamMonitor`.
+- `Retention cleanup`: частичные часы/preview-директории обходятся в sorted-порядке с остановом на первом non-expired файле; имя файла парсится до `File.regular?`; добавлен per-camera deletion budget (`:retention_max_expired_dirs_per_camera`, `:retention_max_expired_files_per_camera`); рекурсивный prune пустых директорий запускается только после реального удаления; `SegmentIndex.archive_changed` остается одним событием на камеру после пачки удалений.
 
 ## Следующие задачи
 
-1. Retention cleanup:
-   - прекращать проход по sorted files после первого non-expired файла;
-   - сначала парсить имя файла, `File.regular?` делать только для кандидатов на удаление;
-   - выполнять cleanup батчами/курсором;
-   - коалесить `SegmentIndex.archive_changed` после массового удаления.
-
-2. Более глубокий SegmentIndex follow-up:
+1. Более глубокий SegmentIndex follow-up:
    - хранить historical entries отдельно от recent entries, если fast-path даст недостаточный эффект;
    - поддерживать ranges инкрементально для большего числа случаев;
    - полный rebuild оставлять только для reconcile/full refresh/replacement/cleanup.
 
-3. Membrane storage follow-up:
+2. Membrane storage follow-up:
    - рассмотреть custom storage/sink, который пишет EMS-lite segment прямо на диск;
    - `MembraneProducer` должен получать только `{segment_created, path, metadata}`, а не полный payload.
 
-4. RTMP sink robustness:
+3. RTMP sink robustness:
    - разобрать однократные `rtmp_sink crashed: writing video frame failed with reason: "Invalid argument"` на `af.sof-nab7_cam1..5` после массового старта;
    - по возможности не перезапускать весь DVR pipeline из-за временной ошибки RTMP branch;
    - добавить backoff/classification для RTMP sink errors отдельно от RTSP/DVR errors.

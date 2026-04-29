@@ -11,6 +11,8 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
   @day_ms 24 * 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.mp4$/
+  @default_max_expired_dirs_per_camera 24
+  @default_max_expired_files_per_camera 2_000
 
   def cleanup(dvr_root, cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -85,15 +87,24 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
     deleted? =
       if File.dir?(base_dir) do
-        deleted? =
+        result =
           base_dir
           |> StorageLayout.list_hour_dirs()
-          |> Enum.reduce(false, fn hour_dir, deleted? ->
-            cleanup_archive_hour(hour_dir, retention_ms, now_ms) or deleted?
+          |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
+            result = cleanup_archive_hour(hour_dir, retention_ms, now_ms, result)
+
+            if cleanup_budget_exhausted?(result) do
+              {:halt, result}
+            else
+              {:cont, result}
+            end
           end)
 
-        prune_empty_child_dirs(base_dir)
-        deleted?
+        if result.deleted? do
+          prune_empty_child_dirs(base_dir)
+        end
+
+        result.deleted?
       else
         false
       end
@@ -129,11 +140,20 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
     deleted? =
       if File.dir?(base_dir) do
-        base_dir
-        |> safe_ls()
-        |> Enum.reduce(false, fn day_name, deleted? ->
-          cleanup_preview_day(base_dir, day_name, retention_ms, now_ms) or deleted?
-        end)
+        result =
+          base_dir
+          |> safe_ls()
+          |> Enum.reduce_while(new_cleanup_result(), fn day_name, result ->
+            result = cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result)
+
+            if cleanup_budget_exhausted?(result) do
+              {:halt, result}
+            else
+              {:cont, result}
+            end
+          end)
+
+        result.deleted?
       else
         false
       end
@@ -152,107 +172,125 @@ defmodule SimpleMediaServer.Retention.Cleaner do
     end
   end
 
-  defp cleanup_archive_hour(%{hour_key: hour_key, path: hour_path}, retention_ms, now_ms) do
+  defp cleanup_archive_hour(%{hour_key: hour_key, path: hour_path}, retention_ms, now_ms, result) do
     case StorageLayout.hour_end_ms(hour_key) do
       {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-        rm_rf_deleted?(hour_path)
+        delete_expired_dir(hour_path, result)
 
       {:ok, _hour_end_ms} ->
         hour_path
         |> safe_ls()
-        |> Enum.reduce(false, fn file_name, deleted? ->
-          cleanup_segment(hour_path, file_name, retention_ms, now_ms) or deleted?
+        |> Enum.reduce_while(result, fn file_name, result ->
+          case cleanup_segment(hour_path, file_name, retention_ms, now_ms, result) do
+            {:cont, result} -> {:cont, result}
+            {:halt, result} -> {:halt, result}
+          end
         end)
 
       {:error, _reason} ->
-        false
+        result
     end
   end
 
-  defp cleanup_segment(hour_path, file_name, retention_ms, now_ms) do
-    segment_path = Path.join(hour_path, file_name)
+  defp cleanup_segment(hour_path, file_name, retention_ms, now_ms, result) do
+    case Timestamps.parse_segment_filename(file_name) do
+      {:ok, segment_unix} when now_ms - segment_unix * 1_000 > retention_ms ->
+        result = delete_expired_file(Path.join(hour_path, file_name), result)
 
-    if File.regular?(segment_path) do
-      case Timestamps.parse_segment_filename(file_name) do
-        {:ok, segment_unix} when now_ms - segment_unix * 1_000 > retention_ms ->
-          File.rm(segment_path) == :ok
+        if cleanup_budget_exhausted?(result) do
+          {:halt, result}
+        else
+          {:cont, result}
+        end
 
-        _other ->
-          false
-      end
-    else
-      false
+      {:ok, _segment_unix} ->
+        {:halt, result}
+
+      {:error, _reason} ->
+        {:cont, result}
     end
   end
 
-  defp cleanup_preview_day(base_dir, day_name, retention_ms, now_ms) do
+  defp cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result) do
     day_path = Path.join(base_dir, day_name)
 
     if File.dir?(day_path) and String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
       case day_end_ms(day_name) do
         {:ok, day_end_ms} when now_ms - day_end_ms > retention_ms ->
-          rm_rf_deleted?(day_path)
+          delete_expired_dir(day_path, result)
 
         {:ok, _day_end_ms} ->
-          deleted? =
+          result =
             day_path
             |> safe_ls()
-            |> Enum.reduce(false, fn hour_name, deleted? ->
-              cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms) or
-                deleted?
+            |> Enum.reduce_while(result, fn hour_name, result ->
+              result =
+                cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms, result)
+
+              if cleanup_budget_exhausted?(result) do
+                {:halt, result}
+              else
+                {:cont, result}
+              end
             end)
 
           remove_empty_dir(day_path)
-          deleted?
+          result
 
         {:error, _reason} ->
-          false
+          result
       end
     else
-      false
+      result
     end
   end
 
-  defp cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms) do
+  defp cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms, result) do
     hour_path = Path.join(day_path, hour_name)
 
     if File.dir?(hour_path) and String.match?(hour_name, ~r/^\d{2}$/) do
       case hour_end_ms(day_name, hour_name) do
         {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-          rm_rf_deleted?(hour_path)
+          delete_expired_dir(hour_path, result)
 
         {:ok, _hour_end_ms} ->
-          deleted? =
+          result =
             hour_path
             |> safe_ls()
-            |> Enum.reduce(false, fn file_name, deleted? ->
-              cleanup_preview_file(hour_path, file_name, retention_ms, now_ms) or deleted?
+            |> Enum.reduce_while(result, fn file_name, result ->
+              case cleanup_preview_file(hour_path, file_name, retention_ms, now_ms, result) do
+                {:cont, result} -> {:cont, result}
+                {:halt, result} -> {:halt, result}
+              end
             end)
 
           remove_empty_dir(hour_path)
-          deleted?
+          result
 
         {:error, _reason} ->
-          false
+          result
       end
     else
-      false
+      result
     end
   end
 
-  defp cleanup_preview_file(hour_path, file_name, retention_ms, now_ms) do
-    preview_path = Path.join(hour_path, file_name)
+  defp cleanup_preview_file(hour_path, file_name, retention_ms, now_ms, result) do
+    case preview_unix(file_name) do
+      {:ok, preview_unix} when now_ms - preview_unix * 1_000 > retention_ms ->
+        result = delete_expired_file(Path.join(hour_path, file_name), result)
 
-    if File.regular?(preview_path) do
-      case preview_unix(file_name) do
-        {:ok, preview_unix} when now_ms - preview_unix * 1_000 > retention_ms ->
-          File.rm(preview_path) == :ok
+        if cleanup_budget_exhausted?(result) do
+          {:halt, result}
+        else
+          {:cont, result}
+        end
 
-        _other ->
-          false
-      end
-    else
-      false
+      {:ok, _preview_unix} ->
+        {:halt, result}
+
+      {:error, _reason} ->
+        {:cont, result}
     end
   end
 
@@ -295,10 +333,53 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
   defp log_mirrored_legacy_cleanup(_summary), do: :ok
 
-  defp rm_rf_deleted?(path) do
+  defp new_cleanup_result do
+    %{
+      deleted?: false,
+      expired_dirs_left:
+        Application.get_env(
+          :simple_media_server,
+          :retention_max_expired_dirs_per_camera,
+          @default_max_expired_dirs_per_camera
+        ),
+      expired_files_left:
+        Application.get_env(
+          :simple_media_server,
+          :retention_max_expired_files_per_camera,
+          @default_max_expired_files_per_camera
+        )
+    }
+  end
+
+  defp cleanup_budget_exhausted?(%{expired_dirs_left: dirs, expired_files_left: files}) do
+    dirs <= 0 or files <= 0
+  end
+
+  defp delete_expired_dir(_path, %{expired_dirs_left: dirs_left} = result)
+       when dirs_left <= 0 do
+    result
+  end
+
+  defp delete_expired_dir(path, result) do
     case File.rm_rf(path) do
-      {:ok, [_deleted | _rest]} -> true
-      _other -> false
+      {:ok, [_deleted | _rest]} ->
+        %{result | deleted?: true, expired_dirs_left: result.expired_dirs_left - 1}
+
+      _other ->
+        result
+    end
+  end
+
+  defp delete_expired_file(_path, %{expired_files_left: files_left} = result)
+       when files_left <= 0 do
+    result
+  end
+
+  defp delete_expired_file(path, result) do
+    if File.regular?(path) and File.rm(path) == :ok do
+      %{result | deleted?: true, expired_files_left: result.expired_files_left - 1}
+    else
+      result
     end
   end
 
@@ -348,7 +429,7 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
   defp safe_ls(path) do
     case File.ls(path) do
-      {:ok, entries} -> entries
+      {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
   end

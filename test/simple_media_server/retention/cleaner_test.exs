@@ -1,5 +1,5 @@
 defmodule SimpleMediaServer.Retention.CleanerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
@@ -75,6 +75,47 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     Cleaner.cleanup(dvr_root, [camera], now_ms)
 
     refute File.exists?(expired)
+    assert File.exists?(retained)
+  end
+
+  test "limits expired file deletions per camera and resumes on the next cleanup", %{
+    dvr_root: dvr_root
+  } do
+    old_files = Application.get_env(:simple_media_server, :retention_max_expired_files_per_camera)
+    old_dirs = Application.get_env(:simple_media_server, :retention_max_expired_dirs_per_camera)
+
+    Application.put_env(:simple_media_server, :retention_max_expired_files_per_camera, 2)
+    Application.put_env(:simple_media_server, :retention_max_expired_dirs_per_camera, 100)
+
+    on_exit(fn ->
+      restore_app_env(:retention_max_expired_files_per_camera, old_files)
+      restore_app_env(:retention_max_expired_dirs_per_camera, old_dirs)
+    end)
+
+    camera = %Camera{
+      name: "cam-budget",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    now = ~N[2026-04-27 12:30:00]
+    now_ms = unix_ms!(now)
+
+    expired_a = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
+    expired_b = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:04])
+    expired_c = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:08])
+    retained = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
+
+    Cleaner.cleanup(dvr_root, [camera], now_ms)
+
+    refute File.exists?(expired_a)
+    refute File.exists?(expired_b)
+    assert File.exists?(expired_c)
+    assert File.exists?(retained)
+
+    Cleaner.cleanup(dvr_root, [camera], now_ms)
+
+    refute File.exists?(expired_c)
     assert File.exists?(retained)
   end
 
@@ -211,4 +252,7 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     |> Integer.to_string()
     |> String.pad_leading(size, "0")
   end
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
+  defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
 end
