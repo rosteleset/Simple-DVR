@@ -214,6 +214,8 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
     let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
+    let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
+    let mut generated_next_dts = vec![None; ictx.nb_streams() as usize];
     let mut ost_index = 0i32;
     let mut video_selected = false;
     let mut audio_selected = false;
@@ -238,6 +240,8 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
         stream_mapping[ist_index] = ost_index;
         ist_time_bases[ist_index] = ist.time_base();
+        generated_durations[ist_index] =
+            estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
         ost_index += 1;
 
         let mut ost = octx
@@ -245,9 +249,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             .map_err(|e| format!("output_stream_create_failed:{e}"))?;
         ost.set_parameters(ist.parameters());
 
-        unsafe {
-            (*ost.parameters().as_mut_ptr()).codec_tag = 0;
-        }
+        set_output_codec_tag(&mut ost, ist.parameters().id());
     }
 
     if !video_selected {
@@ -275,6 +277,11 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             .stream(mapped as usize)
             .ok_or_else(|| "output_stream_missing".to_string())?;
 
+        fill_missing_input_timestamps(
+            &mut packet,
+            &mut generated_next_dts[ist_index],
+            generated_durations[ist_index],
+        );
         packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
         packet.set_position(-1);
         packet.set_stream(mapped as usize);
@@ -289,6 +296,64 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
 
     Ok(())
+}
+
+fn fill_missing_input_timestamps(
+    packet: &mut ffmpeg::Packet,
+    next_dts: &mut Option<i64>,
+    estimated_duration: i64,
+) {
+    let duration = if packet.duration() > 0 {
+        packet.duration()
+    } else {
+        estimated_duration.max(1)
+    };
+
+    let timestamp = match (packet.dts(), packet.pts()) {
+        (Some(dts), _pts) => dts,
+        (_dts, Some(pts)) => pts,
+        (None, None) => next_dts.unwrap_or(0),
+    };
+
+    if packet.dts().is_none() {
+        packet.set_dts(Some(timestamp));
+    }
+
+    if packet.pts().is_none() {
+        packet.set_pts(Some(timestamp));
+    }
+
+    if packet.duration() <= 0 {
+        packet.set_duration(duration);
+    }
+
+    *next_dts = Some(timestamp.saturating_add(duration));
+}
+
+fn estimated_frame_duration(time_base: Rational, avg_frame_rate: Rational, rate: Rational) -> i64 {
+    let frame_rate = if avg_frame_rate.numerator() > 0 && avg_frame_rate.denominator() > 0 {
+        avg_frame_rate
+    } else {
+        rate
+    };
+
+    if time_base.numerator() <= 0
+        || time_base.denominator() <= 0
+        || frame_rate.numerator() <= 0
+        || frame_rate.denominator() <= 0
+    {
+        return 1;
+    }
+
+    let numerator = i128::from(frame_rate.denominator()) * i128::from(time_base.denominator());
+    let denominator = i128::from(frame_rate.numerator()) * i128::from(time_base.numerator());
+
+    if denominator <= 0 {
+        return 1;
+    }
+
+    let rounded = (numerator + denominator / 2) / denominator;
+    rounded.clamp(1, i128::from(i64::MAX)) as i64
 }
 
 fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
@@ -329,9 +394,7 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
             .map_err(|e| format!("output_stream_create_failed:{e}"))?;
         ost.set_parameters(ist.parameters());
 
-        unsafe {
-            (*ost.parameters().as_mut_ptr()).codec_tag = 0;
-        }
+        set_output_codec_tag(&mut ost, ist.parameters().id());
     }
 
     if !video_selected {
@@ -405,6 +468,19 @@ fn normalize_packet_timestamps(packet: &mut ffmpeg::Packet, last_dts: &mut Optio
     }
 
     *last_dts = Some(dts);
+}
+
+fn set_output_codec_tag(ost: &mut ffmpeg::format::stream::StreamMut<'_>, codec_id: codec::Id) {
+    let codec_tag = match codec_id {
+        // Fragmented MP4/HLS rejects some HEVC RTSP streams unless the output
+        // sample entry is explicitly marked as hvc1, matching ffmpeg -tag:v hvc1.
+        codec::Id::HEVC => u32::from_le_bytes(*b"hvc1"),
+        _other => 0,
+    };
+
+    unsafe {
+        (*ost.parameters().as_mut_ptr()).codec_tag = codec_tag;
+    }
 }
 
 fn output_context(

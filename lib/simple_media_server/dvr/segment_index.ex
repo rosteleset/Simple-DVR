@@ -10,6 +10,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.LocalPlaylist
   alias SimpleMediaServer.DVR.RangeBuilder
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.StorageLayout
@@ -44,11 +45,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     GenServer.call(Names.segment_index(camera_name), :ranges)
   end
 
-  def segment_created(camera_name, full_path)
+  def segment_created(camera_name, full_path, metadata \\ %{})
       when is_binary(camera_name) and is_binary(full_path) do
     case lookup_segment_index(camera_name) do
-      [{pid, _value}] -> GenServer.cast(pid, {:segment_created, full_path})
-      [] -> :ok
+      [{pid, _value}] ->
+        GenServer.cast(pid, {:segment_created, full_path, segment_metadata(metadata)})
+
+      [] ->
+        :ok
     end
   end
 
@@ -87,6 +91,29 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   catch
     :exit, _reason -> []
   end
+
+  defp segment_metadata(metadata) when is_map(metadata) do
+    metadata
+    |> Map.take([:duration])
+    |> normalize_segment_metadata()
+  end
+
+  defp segment_metadata(metadata) when is_list(metadata) do
+    metadata
+    |> Enum.into(%{})
+    |> segment_metadata()
+  rescue
+    _error -> %{}
+  end
+
+  defp segment_metadata(_metadata), do: %{}
+
+  defp normalize_segment_metadata(%{duration: duration})
+       when is_number(duration) and duration > 0 do
+    %{duration: duration * 1.0}
+  end
+
+  defp normalize_segment_metadata(_metadata), do: %{}
 
   defp runtime_active?(%Camera{} = camera) do
     RuntimeState.runtime_enabled?(camera.name, camera.enabled)
@@ -127,7 +154,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         recent_hour_entries: %{},
         recent_hour_keys: [],
         entries_array: :array.new(),
-        pending_segment_paths: MapSet.new(),
+        pending_segment_paths: %{},
         segment_apply_scheduled: false,
         hour_metadata: %{},
         reconciliation_in_progress: false,
@@ -231,19 +258,38 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:segment_created, full_path}, %{refresh_in_progress: true} = state) do
-    {:noreply,
-     %{state | pending_segment_paths: MapSet.put(state.pending_segment_paths, full_path)}}
+    handle_cast({:segment_created, full_path, %{}}, %{state | refresh_in_progress: true})
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path, metadata}, %{refresh_in_progress: true} = state) do
+    {:noreply, put_pending_segment_path(state, full_path, metadata)}
   end
 
   @impl true
   def handle_cast({:segment_created, full_path}, %{reconciliation_in_progress: true} = state) do
-    {:noreply,
-     %{state | pending_segment_paths: MapSet.put(state.pending_segment_paths, full_path)}}
+    handle_cast(
+      {:segment_created, full_path, %{}},
+      %{state | reconciliation_in_progress: true}
+    )
+  end
+
+  @impl true
+  def handle_cast(
+        {:segment_created, full_path, metadata},
+        %{reconciliation_in_progress: true} = state
+      ) do
+    {:noreply, put_pending_segment_path(state, full_path, metadata)}
   end
 
   @impl true
   def handle_cast({:segment_created, full_path}, state) do
-    {:noreply, enqueue_segment_path(state, full_path)}
+    handle_cast({:segment_created, full_path, %{}}, state)
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path, metadata}, state) do
+    {:noreply, enqueue_segment_path(state, full_path, metadata)}
   end
 
   @impl true
@@ -386,7 +432,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       |> apply_pending_segment_path_batch()
 
     state =
-      if MapSet.size(state.pending_segment_paths) > 0 do
+      if map_size(state.pending_segment_paths) > 0 do
         schedule_segment_apply(state)
       else
         state
@@ -1209,11 +1255,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp apply_pending_segment_paths(%{pending_segment_paths: pending_segment_paths} = state) do
     pending_segment_paths
-    |> Enum.sort()
+    |> Enum.sort_by(fn {full_path, _metadata} -> full_path end)
     |> Enum.reduce(
-      %{state | pending_segment_paths: MapSet.new(), segment_apply_scheduled: false},
-      fn full_path, acc ->
-        apply_segment_path(acc, full_path)
+      %{state | pending_segment_paths: %{}, segment_apply_scheduled: false},
+      fn {full_path, metadata}, acc ->
+        apply_segment_path(acc, full_path, metadata)
       end
     )
   end
@@ -1221,19 +1267,32 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp apply_pending_segment_path_batch(%{pending_segment_paths: pending_segment_paths} = state) do
     {batch, remaining} =
       pending_segment_paths
-      |> Enum.sort()
+      |> Enum.sort_by(fn {full_path, _metadata} -> full_path end)
       |> Enum.split(@segment_apply_batch_size)
 
-    Enum.reduce(batch, %{state | pending_segment_paths: MapSet.new(remaining)}, fn full_path,
-                                                                                   acc ->
-      apply_segment_path(acc, full_path)
+    Enum.reduce(batch, %{state | pending_segment_paths: Map.new(remaining)}, fn {full_path,
+                                                                                 metadata},
+                                                                                acc ->
+      apply_segment_path(acc, full_path, metadata)
     end)
   end
 
-  defp enqueue_segment_path(state, full_path) do
+  defp enqueue_segment_path(state, full_path, metadata) do
     state
-    |> Map.update!(:pending_segment_paths, &MapSet.put(&1, full_path))
+    |> put_pending_segment_path(full_path, metadata)
     |> schedule_segment_apply()
+  end
+
+  defp put_pending_segment_path(state, full_path, metadata) do
+    metadata = segment_metadata(metadata)
+
+    Map.update!(state, :pending_segment_paths, fn pending ->
+      Map.update(pending, full_path, metadata, &merge_segment_metadata(&1, metadata))
+    end)
+  end
+
+  defp merge_segment_metadata(existing, metadata) do
+    Map.merge(segment_metadata(existing), segment_metadata(metadata))
   end
 
   defp schedule_segment_apply(%{segment_apply_scheduled: true} = state), do: state
@@ -1243,18 +1302,47 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{state | segment_apply_scheduled: true}
   end
 
-  defp apply_segment_path(state, full_path) do
+  defp apply_segment_path(state, full_path, metadata) do
     Profiling.span(
       "dvr.segment_index.apply_segment_path",
       %{camera: state.camera.name, path: full_path},
       fn ->
         case StorageLayout.segment_entry_from_path(state.camera_path, full_path) do
-          {:ok, entry} -> add_segment_entry(state, compact_entry(entry))
-          :ignore -> state
+          {:ok, entry} ->
+            entry =
+              entry
+              |> apply_segment_metadata(state, full_path, metadata)
+              |> compact_entry()
+
+            add_segment_entry(state, entry)
+
+          :ignore ->
+            state
         end
       end
     )
   end
+
+  defp apply_segment_metadata(entry, state, full_path, metadata) do
+    case segment_metadata(metadata) do
+      %{duration: duration} ->
+        Map.put(entry, :duration, duration)
+
+      _metadata ->
+        maybe_put_local_playlist_duration(entry, state, full_path)
+    end
+  end
+
+  defp maybe_put_local_playlist_duration(%{layout: :legacy_m4s} = entry, state, full_path) do
+    playlist_path = Path.join(state.camera_path, "index.m3u8")
+
+    case LocalPlaylist.segment_duration(playlist_path, full_path) do
+      {:ok, duration} -> Map.put(entry, :duration, duration)
+      :error -> entry
+    end
+  end
+
+  defp maybe_put_local_playlist_duration(entry, _state, _full_path), do: entry
 
   defp add_segment_entry(state, entry) do
     cond do
@@ -1588,7 +1676,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp entry_with_inferred_duration(previous_entry, entry) do
-    Map.put(previous_entry, :duration, entry.unix - previous_entry.unix)
+    if exact_duration?(previous_entry) do
+      previous_entry
+    else
+      Map.put(previous_entry, :duration, entry.unix - previous_entry.unix)
+    end
   end
 
   defp previous_entry_for_monotonic_append(previous_entry, entry, segment_duration) do
@@ -1602,6 +1694,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp entry_with_default_duration(entry, segment_duration) do
     Map.put_new(entry, :duration, max(segment_duration, 1))
   end
+
+  defp exact_duration?(%{duration: duration}) when is_float(duration) and duration > 0, do: true
+  defp exact_duration?(_entry), do: false
 
   defp latest_entry_in_last_range?(nil, _entry), do: false
   defp latest_entry_in_last_range?([], _entry), do: false

@@ -178,6 +178,60 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "stores exact segment duration from segment events", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = current_hour_base()
+
+    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 60)
+    write_segment(dvr_root, camera.name, current_hour, 64)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 2)
+
+    third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
+    SegmentIndex.segment_created(camera.name, third_segment_path, duration: 3.5)
+    wait_for_total_count(camera.name, 3)
+
+    fourth_segment_path = write_segment(dvr_root, camera.name, current_hour, 72)
+    SegmentIndex.segment_created(camera.name, fourth_segment_path, duration: 4.25)
+    wait_for_total_count(camera.name, 4)
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
+    state = :sys.get_state(pid)
+    entries = :array.to_list(state.entries_array)
+
+    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 3.5, 4.25]
+    assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 16.25}]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "reads exact m4s duration from local ffmpeg playlist", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = current_hour_base()
+
+    write_segment(dvr_root, camera.name, current_hour, 60)
+    write_segment(dvr_root, camera.name, current_hour, 64)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 2)
+
+    third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
+    write_playlist(dvr_root, camera.name, [{3.75, third_segment_path}])
+
+    SegmentIndex.segment_created(camera.name, third_segment_path)
+    wait_for_total_count(camera.name, 3)
+
+    latest_entry = SegmentIndex.latest_entry(camera.name)
+    assert latest_entry.duration == 3.75
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "inserts out-of-order recent segments without rebuilding historical entries", %{
     dvr_root: dvr_root,
     camera: camera
@@ -266,6 +320,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
     Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
 
+    camera = %{camera | ingest_producer: "membrane"}
     current_hour = local_hour_dir(0)
 
     write_segment(dvr_root, camera.name, current_hour, 0)
@@ -725,6 +780,18 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     segment_path = Path.join(segment_dir, segment_filename(segment_time, 0))
     File.write!(segment_path, "segment")
     segment_path
+  end
+
+  defp write_playlist(dvr_root, camera_name, segments) do
+    playlist_path = Path.join([dvr_root, camera_name, "index.m3u8"])
+
+    lines =
+      Enum.flat_map(segments, fn {duration, segment_path} ->
+        relative = Path.relative_to(segment_path, Path.dirname(playlist_path))
+        ["#EXTINF:#{:erlang.float_to_binary(duration, decimals: 3)},", relative]
+      end)
+
+    File.write!(playlist_path, Enum.join(["#EXTM3U" | lines], "\n"))
   end
 
   defp write_ems_lite_segment(dvr_root, camera_name, %DateTime{} = datetime, second_offset) do

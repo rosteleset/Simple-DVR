@@ -78,6 +78,17 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
 
   def alive?(_handle), do: false
 
+  def failure_reason(%{ref: ref}) do
+    case FFmpegIngest.status(ref) do
+      {:failed, reason} when is_binary(reason) and reason != "" -> reason
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  def failure_reason(_handle), do: nil
+
   @impl true
   def runtime_info(%{producer: :ffmpeg, handle: handle}) do
     FFmpegProducer.runtime_info(handle)
@@ -119,7 +130,7 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
     args = [
       "ffmpeg_nif",
       "--source",
-      Map.fetch!(opts, :source),
+      redact_url(Map.fetch!(opts, :source)),
       "--hls-time",
       to_string(Map.fetch!(opts, :segment_duration)),
       "--hls-segment-filename",
@@ -128,8 +139,18 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
     ]
 
     case Map.get(opts, :rtmp_url) do
-      url when is_binary(url) and url != "" -> args ++ ["--rtmp", url]
+      url when is_binary(url) and url != "" -> args ++ ["--rtmp", redact_url(url)]
       _other -> args
+    end
+  end
+
+  defp redact_url(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{userinfo: userinfo} = uri when is_binary(userinfo) ->
+        URI.to_string(%URI{uri | userinfo: "<redacted>"})
+
+      _other ->
+        url
     end
   end
 

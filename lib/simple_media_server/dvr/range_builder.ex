@@ -57,8 +57,12 @@ defmodule SimpleMediaServer.DVR.RangeBuilder do
     |> Enum.zip(next_entries)
     |> Enum.map(fn {entry, next_entry} ->
       duration =
-        case next_entry do
-          %{unix: next_unix} ->
+        cond do
+          exact_duration?(entry) ->
+            entry.duration
+
+          match?(%{unix: _next_unix}, next_entry) ->
+            %{unix: next_unix} = next_entry
             delta = next_unix - entry.unix
 
             if normal_delta?(delta, expected_duration) do
@@ -67,7 +71,7 @@ defmodule SimpleMediaServer.DVR.RangeBuilder do
               expected_duration
             end
 
-          nil ->
+          true ->
             Map.get(entry, :duration, expected_duration)
         end
 
@@ -112,6 +116,9 @@ defmodule SimpleMediaServer.DVR.RangeBuilder do
   defp normal_delta?(delta, expected_duration) do
     delta > 0 and delta <= expected_duration * 1.5
   end
+
+  defp exact_duration?(%{duration: duration}) when is_float(duration) and duration > 0, do: true
+  defp exact_duration?(_entry), do: false
 
   defp continuous?(current_end, next_start, next_duration, segment_duration) do
     allowed_gap = max(max(next_duration, segment_duration) * 0.5, 2)

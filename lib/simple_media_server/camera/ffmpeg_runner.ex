@@ -300,11 +300,18 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         %{state | port: nil, os_pid: nil, producer_handle: nil, ffmpeg_started_at_unix: nil}
 
       true ->
-        log_event(
-          state.camera.name,
-          :warning,
-          "ingest producer health check found no process and no scheduled restart"
-        )
+        reason = producer_failure_reason(state)
+
+        message =
+          case reason do
+            reason when is_binary(reason) and reason != "" ->
+              "ingest producer exited (#{reason}), restarting"
+
+            _other ->
+              "ingest producer health check found no process and no scheduled restart"
+          end
+
+        log_event(state.camera.name, :warning, message)
 
         state
         |> Map.put(:port, nil)
@@ -354,6 +361,18 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     state
     |> producer_module()
     |> then(fn module -> module.alive?(producer_handle(state)) end)
+  end
+
+  defp producer_failure_reason(state) do
+    module = producer_module(state)
+
+    if function_exported?(module, :failure_reason, 1) do
+      module.failure_reason(producer_handle(state))
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
   end
 
   defp producer_module(%{producer_module: producer_module}) when is_atom(producer_module) do

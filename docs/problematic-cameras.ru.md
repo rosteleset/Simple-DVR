@@ -18,11 +18,13 @@
 После ffprobe-аудита всех 510 потоков на `video-server.freedom1.ru` все камеры были переведены на `ingestProducer: "ffmpeg_nif"`. Raw audit без source URL сохранён здесь:
 [stream-audit-2026-04-29-video-server.tsv](./stream-audit-2026-04-29-video-server.tsv).
 
-Итог ffprobe: 510/510 `ok`, из них 148 H.264 и 362 HEVC. После массового runtime start все 510 стартовали без внешних OS-процессов `ffmpeg`; через 3 минуты архив писали 480 потоков. 30 потоков без первого сегмента остановлены, чтобы убрать restart churn; snapshot сохранён здесь:
+Итог ffprobe: 510/510 `ok`, из них 148 H.264 и 362 HEVC. После массового runtime start все 510 стартовали без внешних OS-процессов `ffmpeg`; через 3 минуты архив писали 480 потоков. 30 потоков без первого сегмента были остановлены, чтобы убрать restart churn; snapshot сохранён здесь:
 [problematic-cameras-2026-04-29-ffmpeg-nif-full-start.tsv](./problematic-cameras-2026-04-29-ffmpeg-nif-full-start.tsv).
 
-После остановки этих 30 проблемных потоков сервер стабилен на `running=480`, `runtimeDesired=480`, `archiveStatus.writing=480`, `restarting=0`, `external ffmpeg=0`. Отдельно 13 H.264/RTMP потоков пишут архив, но не видны активными в SRS; список для отдельной проверки RTMP publish:
+После исходной остановки этих 30 проблемных потоков сервер был стабилен на `running=480`, `runtimeDesired=480`, `archiveStatus.writing=480`, `restarting=0`, `external ffmpeg=0`. Отдельно 13 H.264/RTMP потоков писали архив, но не были видны активными в SRS; список для отдельной проверки RTMP publish:
 [rtmp-missing-2026-04-29-ffmpeg-nif-full-start.tsv](./rtmp-missing-2026-04-29-ffmpeg-nif-full-start.tsv).
+
+Follow-up по 30 `no_first_segment`: 3 H.264/RTMP потока уже писали архив отдельно, а 27 HEVC падали в `ffmpeg_nif` до первого сегмента. Изолированный NIF-smoke показал `write_packet_failed:Invalid argument`: HLS/fMP4 muxer требовал HEVC sample entry `hvc1`, а у части входных RTSP packets не было PTS/DTS. Патч в `ffmpeg_ingest_nif` теперь выставляет HEVC `codec_tag=hvc1` и синтезирует монотонные input PTS/DTS/duration из FPS/time_base перед muxing. После deploy на `video-server.freedom1.ru` все 30 runtime-потоков держались в состоянии `writing=30`, `running=30`, `restarting=0` на срезах 15s, 60s и 120s; lag архива был около 4-7 секунд. Дополнительно `FFmpegRunner` теперь пишет конкретную native failure reason, а `FFmpegNifProducer` редактирует URL credentials в `Args:` логах.
 
 ## Разобрано / исправлено
 
