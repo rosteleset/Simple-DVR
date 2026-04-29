@@ -526,7 +526,7 @@ defmodule SimpleMediaServer.BeamProfiler do
 
   defp group_profile(items, key, limit, total_reductions, interval_ms) do
     items
-    |> Enum.group_by(fn item -> Map.get(item, key) || "unknown" end)
+    |> Enum.group_by(&group_value(&1, key))
     |> Enum.map(fn {value, group_items} ->
       reductions = sum_key(group_items, :reductionsDelta)
 
@@ -543,6 +543,14 @@ defmodule SimpleMediaServer.BeamProfiler do
     end)
     |> Enum.sort_by(& &1.reductionsDelta, :desc)
     |> Enum.take(limit)
+  end
+
+  defp group_value(item, key) do
+    case Map.fetch(item, key) do
+      {:ok, nil} -> "unknown"
+      {:ok, value} -> value
+      :error -> "unknown"
+    end
   end
 
   defp group_metadata(:camera, group_items) do
