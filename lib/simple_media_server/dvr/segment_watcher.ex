@@ -33,7 +33,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   def route_segment_event(dvr_root, path, events)
       when is_binary(dvr_root) and is_binary(path) and is_list(events) do
-    with true <- segment_event?(path, events),
+    with true <- segment_event?(dvr_root, path, events),
          {:ok, camera_name} <- camera_name_from_path(dvr_root, path) do
       {:ok, camera_name, Path.expand(path)}
     else
@@ -294,11 +294,48 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     :exit, _reason -> :ok
   end
 
-  defp segment_event?(path, events) when is_binary(path) and is_list(events) do
-    StorageLayout.segment_file?(path) and Enum.any?(events, &segment_write_event?/1)
+  defp segment_event?(dvr_root, path, events)
+       when is_binary(dvr_root) and is_binary(path) and is_list(events) do
+    StorageLayout.segment_file?(path) and
+      not self_indexed_archive_segment?(dvr_root, path) and
+      Enum.any?(events, &segment_write_event?/1)
   end
 
-  defp segment_event?(_path, _events), do: false
+  defp segment_event?(_dvr_root, _path, _events), do: false
+
+  defp self_indexed_archive_segment?(dvr_root, path) do
+    with true <- String.ends_with?(String.downcase(Path.basename(path)), ".fmp4"),
+         expanded_root = Path.expand(dvr_root),
+         expanded_path = Path.expand(path),
+         true <- inside_root?(expanded_path, expanded_root),
+         relative = Path.relative_to(expanded_path, expanded_root),
+         false <- transient_relative?(relative),
+         {:ok, %{layout: :ems_lite_fmp4}} <- ems_lite_suffix_entry(relative) do
+      true
+    else
+      _other -> false
+    end
+  end
+
+  defp transient_relative?(relative) do
+    case Path.split(relative) do
+      [first | _rest] -> first == FileContract.transient_dir_name()
+      _other -> false
+    end
+  end
+
+  defp ems_lite_suffix_entry(relative) do
+    relative
+    |> Path.split()
+    |> Enum.take(-5)
+    |> case do
+      [year, month, day, hour, filename] ->
+        StorageLayout.segment_entry_from_relative(Path.join([year, month, day, hour, filename]))
+
+      _other ->
+        :ignore
+    end
+  end
 
   defp segment_write_event?(event), do: event in @segment_write_events
 

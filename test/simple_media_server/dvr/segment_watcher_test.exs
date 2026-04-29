@@ -27,12 +27,18 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
              {:ok, "abon-1", path}
   end
 
-  test "routes EMS-lite fmp4 segment events" do
+  test "ignores archive EMS-lite fmp4 segment events because producers index them directly" do
     dvr_root = "/var/dvr/segments"
     path = "/var/dvr/segments/cam1/2026/04/28/07/1777363204000.fmp4"
 
-    assert SegmentWatcher.route_segment_event(dvr_root, path, [:closed]) ==
-             {:ok, "cam1", path}
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:closed]) == :ignore
+  end
+
+  test "ignores archive EMS-lite fmp4 segment events for nested camera paths" do
+    dvr_root = "/var/dvr/segments"
+    path = "/var/dvr/segments/af.50let109/1-domofon-p1/2026/04/28/07/1777363204000.fmp4"
+
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:moved_to]) == :ignore
   end
 
   test "routes ffmpeg ingest staging segment events to camera name" do
