@@ -24,6 +24,12 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     GenServer.start_link(__MODULE__, [], name: __MODULE__, hibernate_after: @hibernate_after_ms)
   end
 
+  def lookup(max_age_ms \\ 30_000) when is_integer(max_age_ms) do
+    GenServer.call(__MODULE__, {:lookup, max(max_age_ms, 0)}, 500)
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   @impl true
   def init(_opts) do
     Process.flag(:fullsweep_after, 10)
@@ -37,8 +43,17 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
       event: "srs_monitor_started"
     })
 
-    {:ok, %{targets: %{}, timer: schedule_check(config.srs_stream_monitor_initial_delay_ms)},
-     :hibernate}
+    {:ok,
+     %{
+       targets: %{},
+       last_lookup: nil,
+       timer: schedule_check(config.srs_stream_monitor_initial_delay_ms)
+     }, :hibernate}
+  end
+
+  @impl true
+  def handle_call({:lookup, max_age_ms}, _from, state) do
+    {:reply, cached_lookup(state.last_lookup, max_age_ms), state, :hibernate}
   end
 
   @impl true
@@ -69,13 +84,20 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     if active_targets == [] do
       state
     else
-      case Client.list_stream_names(
+      case Client.list_streams(
              config.srs_api_url,
              config.srs_stream_monitor_request_timeout_ms
            ) do
-        {:ok, stream_names} ->
-          Enum.reduce(active_targets, state, fn target, acc ->
-            check_target(acc, config, target, stream_names)
+        {:ok, streams} ->
+          streams_by_name = Map.new(streams, &{&1.name, &1})
+          stream_names = streams_by_name |> Map.keys() |> MapSet.new()
+
+          state
+          |> put_lookup({:ok, streams_by_name}, now_ms)
+          |> then(fn state ->
+            Enum.reduce(active_targets, state, fn target, acc ->
+              check_target(acc, config, target, stream_names)
+            end)
           end)
 
         {:error, reason} ->
@@ -87,9 +109,23 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
             reason: inspect(reason)
           })
 
-          state
+          put_lookup(state, {:error, reason}, now_ms)
       end
     end
+  end
+
+  defp cached_lookup(nil, _max_age_ms), do: :miss
+
+  defp cached_lookup(%{updated_at_ms: updated_at_ms, result: result}, max_age_ms) do
+    if System.monotonic_time(:millisecond) - updated_at_ms <= max_age_ms do
+      result
+    else
+      :stale
+    end
+  end
+
+  defp put_lookup(state, result, now_ms) do
+    %{state | last_lookup: %{updated_at_ms: now_ms, result: result}}
   end
 
   defp check_target(state, config, target, stream_names) do

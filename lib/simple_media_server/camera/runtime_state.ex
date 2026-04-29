@@ -3,14 +3,31 @@ defmodule SimpleMediaServer.Camera.RuntimeState do
 
   use Agent
 
+  alias SimpleMediaServer.Config.Camera
+
   @type override :: :started | :stopped
+  @status_table __MODULE__.Status
 
   def start_link(_opts) do
-    Agent.start_link(fn -> %{} end, name: __MODULE__)
+    Agent.start_link(
+      fn ->
+        ensure_status_table()
+        %{}
+      end,
+      name: __MODULE__
+    )
   end
 
   def get(camera_name) when is_binary(camera_name) do
     Agent.get(__MODULE__, &Map.get(&1, camera_name))
+  end
+
+  def overrides(camera_names) when is_list(camera_names) do
+    names = MapSet.new(camera_names)
+
+    Agent.get(__MODULE__, fn overrides ->
+      Map.filter(overrides, fn {camera_name, _override} -> MapSet.member?(names, camera_name) end)
+    end)
   end
 
   def set(camera_name, override)
@@ -28,6 +45,157 @@ defmodule SimpleMediaServer.Camera.RuntimeState do
       :started -> true
       :stopped -> false
       _other -> config_enabled
+    end
+  end
+
+  def put_status(camera_name, status) when is_binary(camera_name) and is_map(status) do
+    case status_table() do
+      nil ->
+        :ok
+
+      table ->
+        :ets.insert(table, {camera_name, compact_status(status)})
+        :ok
+    end
+  end
+
+  def clear_status(camera_name) when is_binary(camera_name) do
+    case status_table() do
+      nil -> :ok
+      table -> :ets.delete(table, camera_name)
+    end
+  end
+
+  def status(camera_name) when is_binary(camera_name) do
+    case status_table() do
+      nil ->
+        nil
+
+      table ->
+        case :ets.lookup(table, camera_name) do
+          [{^camera_name, status}] -> live_status(status)
+          [] -> nil
+        end
+    end
+  end
+
+  def statuses(camera_names) when is_list(camera_names) do
+    case status_table() do
+      nil ->
+        Map.new(camera_names, &{&1, nil})
+
+      table ->
+        Map.new(camera_names, fn camera_name ->
+          status =
+            case :ets.lookup(table, camera_name) do
+              [{^camera_name, status}] -> live_status(status)
+              [] -> nil
+            end
+
+          {camera_name, status}
+        end)
+    end
+  end
+
+  def runtime_statuses(cameras) when is_list(cameras) do
+    names = Enum.map(cameras, & &1.name)
+    statuses = statuses(names)
+    overrides = overrides(names)
+
+    Map.new(cameras, fn %Camera{name: name} = camera ->
+      {name, runtime_status(camera, statuses, overrides)}
+    end)
+  end
+
+  def runtime_status(%Camera{} = camera) do
+    runtime_status(camera, %{camera.name => status(camera.name)}, %{
+      camera.name => get(camera.name)
+    })
+  end
+
+  def runtime_status(%Camera{} = camera, statuses, overrides)
+      when is_map(statuses) and is_map(overrides) do
+    runner_status = Map.get(statuses, camera.name) || default_status()
+    override = Map.get(overrides, camera.name)
+    running = Map.get(runner_status, :running) == true
+    started_at_unix = if running, do: Map.get(runner_status, :ffmpeg_started_at_unix)
+
+    runner_status
+    |> Map.merge(%{
+      running: running,
+      restarting: Map.get(runner_status, :restarting) == true,
+      supervisor_running: not is_nil(Map.get(statuses, camera.name)),
+      runtime_desired: runtime_enabled_from_override(override, camera.enabled),
+      runtime_override: override && Atom.to_string(override),
+      ffmpeg_started_at_unix: started_at_unix,
+      ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix)
+    })
+    |> Map.delete(:runner_pid)
+  end
+
+  defp runtime_enabled_from_override(:started, _config_enabled), do: true
+  defp runtime_enabled_from_override(:stopped, _config_enabled), do: false
+  defp runtime_enabled_from_override(_override, config_enabled), do: config_enabled == true
+
+  defp ffmpeg_uptime_seconds(true, started_at_unix) when is_integer(started_at_unix) do
+    max(System.system_time(:second) - started_at_unix, 0)
+  end
+
+  defp ffmpeg_uptime_seconds(_running, _started_at_unix), do: nil
+
+  defp default_status do
+    %{
+      enabled: false,
+      running: false,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: nil,
+      ffmpeg_uptime_seconds: nil,
+      last_args: []
+    }
+  end
+
+  defp compact_status(status) do
+    status
+    |> Map.take([
+      :enabled,
+      :running,
+      :restarting,
+      :os_pid,
+      :ffmpeg_started_at_unix,
+      :last_args,
+      :runner_pid
+    ])
+    |> Map.put_new(:runner_pid, self())
+  end
+
+  defp live_status(%{runner_pid: pid} = status) when is_pid(pid) do
+    if Process.alive?(pid), do: status, else: nil
+  end
+
+  defp live_status(status), do: status
+
+  defp ensure_status_table do
+    case :ets.whereis(@status_table) do
+      :undefined ->
+        :ets.new(@status_table, [
+          :named_table,
+          :public,
+          read_concurrency: true,
+          write_concurrency: true
+        ])
+
+        :ok
+
+      _table ->
+        :ok
+    end
+  end
+
+  defp status_table do
+    case :ets.whereis(@status_table) do
+      :undefined -> nil
+      table -> table
     end
   end
 end

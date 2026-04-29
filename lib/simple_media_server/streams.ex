@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Producer
   alias SimpleMediaServer.SRS.Client, as: SRSClient
+  alias SimpleMediaServer.SRS.StreamMonitor
   alias SimpleMediaServer.SRS.StreamName
   alias SimpleMediaServer.Streams.BulkJobStore
 
@@ -40,8 +41,12 @@ defmodule SimpleMediaServer.Streams do
     config = Store.get()
     srs_lookup = srs_lookup(config.cameras, config)
     ffprobe_summaries = FFprobeStore.summaries(Enum.map(config.cameras, & &1.name))
+    runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
 
-    Enum.map(config.cameras, &stream_status(&1, config, srs_lookup, ffprobe_summaries))
+    Enum.map(
+      config.cameras,
+      &stream_status(&1, config, srs_lookup, ffprobe_summaries, runtime_statuses)
+    )
   end
 
   def fetch(name) when is_binary(name) do
@@ -50,9 +55,15 @@ defmodule SimpleMediaServer.Streams do
     case Store.fetch_camera(name) do
       {:ok, camera} ->
         {:ok,
-         stream_status(camera, config, srs_lookup([camera], config), %{
-           name => FFprobeStore.summary(name)
-         })}
+         stream_status(
+           camera,
+           config,
+           srs_lookup([camera], config),
+           %{
+             name => FFprobeStore.summary(name)
+           },
+           RuntimeState.runtime_statuses([camera])
+         )}
 
       :error ->
         {:error, :not_found}
@@ -230,13 +241,19 @@ defmodule SimpleMediaServer.Streams do
   def disable(name) when is_binary(name), do: set_enabled(name, false)
 
   def stream_status(%Camera{} = camera) do
-    stream_status(camera, Store.get(), :skip_srs, %{
-      camera.name => FFprobeStore.summary(camera.name)
-    })
+    stream_status(
+      camera,
+      Store.get(),
+      :skip_srs,
+      %{
+        camera.name => FFprobeStore.summary(camera.name)
+      },
+      RuntimeState.runtime_statuses([camera])
+    )
   end
 
-  defp stream_status(%Camera{} = camera, config, srs_lookup, ffprobe_summaries) do
-    runtime = Manager.runtime_status(camera)
+  defp stream_status(%Camera{} = camera, config, srs_lookup, ffprobe_summaries, runtime_statuses) do
+    runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     srs_stream_name = StreamName.from_rtmp_url(camera.rtmp_push_url)
 
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
@@ -276,18 +293,34 @@ defmodule SimpleMediaServer.Streams do
 
   defp srs_lookup(cameras, config) do
     if Enum.any?(cameras, &is_binary(&1.rtmp_push_url)) do
-      case SRSClient.list_streams(
-             config.srs_api_url,
-             config.srs_stream_monitor_request_timeout_ms
-           ) do
-        {:ok, streams} ->
-          {:ok, Map.new(streams, &{&1.name, &1})}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
+      cached_srs_lookup(config) || fetch_srs_lookup(config)
     else
       :skip_srs
+    end
+  end
+
+  defp cached_srs_lookup(%{srs_stream_monitor_enabled: true} = config) do
+    max_age_ms = max(config.srs_stream_monitor_interval_ms * 2, 5_000)
+
+    case StreamMonitor.lookup(max_age_ms) do
+      {:ok, _streams_by_name} = ok -> ok
+      {:error, _reason} = error -> error
+      _miss_or_stale -> nil
+    end
+  end
+
+  defp cached_srs_lookup(_config), do: nil
+
+  defp fetch_srs_lookup(config) do
+    case SRSClient.list_streams(
+           config.srs_api_url,
+           config.srs_stream_monitor_request_timeout_ms
+         ) do
+      {:ok, streams} ->
+        {:ok, Map.new(streams, &{&1.name, &1})}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

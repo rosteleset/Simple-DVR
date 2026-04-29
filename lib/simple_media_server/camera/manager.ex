@@ -1,7 +1,6 @@
 defmodule SimpleMediaServer.Camera.Manager do
   @moduledoc false
 
-  alias SimpleMediaServer.Camera.FFmpegRunner
   alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
@@ -69,6 +68,8 @@ defmodule SimpleMediaServer.Camera.Manager do
       [{pid, _value}] ->
         case DynamicSupervisor.terminate_child(SimpleMediaServer.CameraDynamicSupervisor, pid) do
           :ok ->
+            RuntimeState.clear_status(camera_name)
+
             EventLogStore.append(:info, "Camera runtime supervisor stopped: #{camera_name}", %{
               source: "manager",
               event: "camera_supervisor_stopped",
@@ -85,6 +86,7 @@ defmodule SimpleMediaServer.Camera.Manager do
         end
 
       [] ->
+        RuntimeState.clear_status(camera_name)
         :ok
     end
   end
@@ -149,32 +151,12 @@ defmodule SimpleMediaServer.Camera.Manager do
   end
 
   def runtime_status(%Camera{} = camera) do
-    runtime_override = RuntimeState.get(camera.name)
+    runtime = RuntimeState.runtime_status(camera)
 
-    runner_status =
-      case FFmpegRunner.status(camera.name) do
-        {:ok, status} ->
-          status
-
-        {:error, _reason} ->
-          %{
-            running: false,
-            restarting: false,
-            os_pid: nil,
-            ffmpeg_started_at_unix: nil,
-            ffmpeg_uptime_seconds: nil,
-            last_args: []
-          }
-      end
-
-    Map.merge(
-      %{
-        supervisor_running: supervisor_running?(camera.name),
-        runtime_desired: RuntimeState.runtime_enabled?(camera.name, camera.enabled),
-        runtime_override: runtime_override && Atom.to_string(runtime_override)
-      },
-      runner_status
-    )
+    %{
+      runtime
+      | supervisor_running: runtime.supervisor_running or supervisor_running?(camera.name)
+    }
   end
 
   defp ensure_camera_dir(camera_name) do
