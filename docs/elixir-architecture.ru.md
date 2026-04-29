@@ -171,6 +171,13 @@ Live и archive playlists синтезируются Elixir'ом из `SegmentIn
 binary-search bounds в `SegmentIndex.entries_in_range/3`, поэтому archive
 playlist request не копирует и не сканирует весь список сегментов.
 
+MP4 archive export сначала использует `Native.FFmpegIngest.export_mp4/2`: Rustler
+NIF открывает сгенерированный archive HLS playlist через libavformat и remux'ит
+его в MP4 с packet copy и `faststart`. Если NIF недоступен или remux падает,
+`Archive.Export` откатывается к обычному CLI `ffmpeg`. Export requests проходят
+тот же `PlaybackAuth`, что и archive HLS playlists, и передают исходный query
+string во внутренний playlist URL.
+
 ## Runtime-управление
 
 `SimpleMediaServer.Streams` — domain API за admin UI, HTTP management endpoints и
@@ -245,7 +252,8 @@ Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
 - `Ingest.FFmpegProducer` и `Camera.FFmpegArgs`: legacy/fallback `ffmpeg`
   producer и CLI builder.
 - `Ingest.FFmpegNifProducer` и `Native.FFmpegIngest`: default
-  libavformat/libavcodec ingest через Rustler NIF с fallback к `FFmpegProducer`.
+  libavformat/libavcodec ingest через Rustler NIF с fallback к `FFmpegProducer`;
+  также даёт основной MP4 archive export remuxer.
 - `DVR.SegmentWatcher`: один root `inotifywait` watcher для
   `dvrRoot/segments`.
 - `DVR.SegmentIndex`: per-camera in-memory archive index со snapshots,

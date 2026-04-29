@@ -13,6 +13,8 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.PlaybackAuth
 
+  @mp4_export_cleanup_delay_ms :timer.minutes(30)
+
   def playlist_from_query(conn, camera_name, params) do
     case {Map.get(params, "start"), Map.get(params, "end")} do
       {nil, _end_at} ->
@@ -103,42 +105,58 @@ defmodule SimpleMediaServer.Web.ArchiveController do
 
   defp do_export_mp4(conn, camera_name, from, duration) do
     case ControllerHelpers.fetch_camera(camera_name) do
-      {:ok, _config, _camera} ->
-        task =
-          Task.Supervisor.async_nolink(SimpleMediaServer.ArchiveTaskSupervisor, fn ->
-            Export.create(camera_name, from, duration, SimpleMediaServer.archive_base_url())
-          end)
-
-        case Task.await(task, :infinity) do
-          {:ok, tmp_file} ->
-            with {:ok, stats} <- File.stat(tmp_file) do
-              conn =
-                conn
-                |> put_resp_content_type("video/mp4", nil)
-                |> put_resp_header(
-                  "content-disposition",
-                  ~s(attachment; filename="#{camera_name}-#{from}-#{duration}.mp4")
-                )
-                |> put_resp_header("content-length", Integer.to_string(stats.size))
-                |> send_file(200, tmp_file)
-
-              Task.start(fn ->
-                Process.sleep(1_000)
-                _ = File.rm(tmp_file)
-              end)
-
-              conn
-            else
-              {:error, _reason} ->
-                send_resp(conn, 500, "Error")
-            end
-
-          {:error, _reason} ->
-            send_resp(conn, 500, "Error")
+      {:ok, _config, camera} ->
+        with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true) do
+          send_mp4_export(conn, camera_name, from, duration)
+        else
+          {:error, conn, status, body} -> send_resp(conn, status, body)
         end
 
       :error ->
         send_resp(conn, 404, "Camera not found")
+    end
+  end
+
+  defp send_mp4_export(conn, camera_name, from, duration) do
+    query_string = conn.query_string
+
+    task =
+      Task.Supervisor.async_nolink(SimpleMediaServer.ArchiveTaskSupervisor, fn ->
+        Export.create(
+          camera_name,
+          from,
+          duration,
+          SimpleMediaServer.archive_base_url(),
+          query_string
+        )
+      end)
+
+    case Task.await(task, :infinity) do
+      {:ok, tmp_file} ->
+        with {:ok, stats} <- File.stat(tmp_file) do
+          conn =
+            conn
+            |> put_resp_content_type("video/mp4", nil)
+            |> put_resp_header(
+              "content-disposition",
+              ~s(attachment; filename="#{camera_name}-#{from}-#{duration}.mp4")
+            )
+            |> put_resp_header("content-length", Integer.to_string(stats.size))
+            |> send_file(200, tmp_file)
+
+          Task.start(fn ->
+            Process.sleep(@mp4_export_cleanup_delay_ms)
+            _ = File.rm(tmp_file)
+          end)
+
+          conn
+        else
+          {:error, _reason} ->
+            send_resp(conn, 500, "Error")
+        end
+
+      {:error, _reason} ->
+        send_resp(conn, 500, "Error")
     end
   end
 end

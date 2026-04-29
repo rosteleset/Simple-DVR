@@ -3,7 +3,7 @@
 use ffmpeg::{codec, encoder, ffi, format, log, media, Dictionary, Rational};
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
-use rustler::{Atom, Env, Error, NifResult, ResourceArc, Term};
+use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
 use std::ffi::CString;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,6 +164,18 @@ fn nif_status(resource: ResourceArc<IngestResource>) -> (Atom, String) {
     }
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_export_mp4<'a>(env: Env<'a>, input_url: String, output_path: String) -> NifResult<Term<'a>> {
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    match export_mp4(&input_url, &output_path) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
 fn status(resource: &IngestResource) -> IngestStatus {
     resource
         .shared
@@ -252,6 +264,89 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             break;
         }
 
+        let ist_index = stream.index();
+        let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+
+        if mapped < 0 {
+            continue;
+        }
+
+        let ost = octx
+            .stream(mapped as usize)
+            .ok_or_else(|| "output_stream_missing".to_string())?;
+
+        packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
+        packet.set_position(-1);
+        packet.set_stream(mapped as usize);
+        normalize_packet_timestamps(&mut packet, &mut last_output_dts[mapped as usize]);
+
+        packet
+            .write_interleaved(&mut octx)
+            .map_err(|e| format!("write_packet_failed:{e}"))?;
+    }
+
+    octx.write_trailer()
+        .map_err(|e| format!("write_trailer_failed:{e}"))?;
+
+    Ok(())
+}
+
+fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
+    let mut input_options = Dictionary::new();
+    input_options.set("fflags", "+genpts");
+
+    let mut ictx = format::input_with_dictionary(input_url, input_options)
+        .map_err(|e| format!("input_open_failed:{e}"))?;
+
+    let mut octx =
+        format::output_as(output_path, "mp4").map_err(|e| format!("output_open_failed:{e}"))?;
+
+    let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
+    let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
+    let mut ost_index = 0i32;
+    let mut video_selected = false;
+
+    for (ist_index, ist) in ictx.streams().enumerate() {
+        let include = match ist.parameters().medium() {
+            media::Type::Video => {
+                video_selected = true;
+                true
+            }
+            media::Type::Audio => true,
+            _ => false,
+        };
+
+        if !include {
+            continue;
+        }
+
+        stream_mapping[ist_index] = ost_index;
+        ist_time_bases[ist_index] = ist.time_base();
+        ost_index += 1;
+
+        let mut ost = octx
+            .add_stream(encoder::find(codec::Id::None))
+            .map_err(|e| format!("output_stream_create_failed:{e}"))?;
+        ost.set_parameters(ist.parameters());
+
+        unsafe {
+            (*ost.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+    }
+
+    if !video_selected {
+        return Err("no_video_stream".to_string());
+    }
+
+    let mut output_options = Dictionary::new();
+    output_options.set("movflags", "faststart");
+    octx.set_metadata(ictx.metadata().to_owned());
+    octx.write_header_with(output_options)
+        .map_err(|e| format!("write_header_failed:{e}"))?;
+
+    let mut last_output_dts = vec![None; ost_index as usize];
+
+    for (stream, mut packet) in ictx.packets() {
         let ist_index = stream.index();
         let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
 

@@ -117,6 +117,43 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
   end
 
+  test "checks static auth on archive MP4 export and forwards query to internal playlist", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    args_file = install_fake_ffmpeg()
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    denied_conn =
+      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4")
+      |> Router.call([])
+
+    assert denied_conn.status == 403
+    refute File.exists?(args_file)
+
+    allowed_conn =
+      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4?token=secret-token")
+      |> Router.call([])
+
+    assert allowed_conn.status == 200
+    assert allowed_conn.resp_body == "fake-mp4"
+
+    assert File.read!(args_file) =~
+             "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?token=secret-token"
+  end
+
   test "does not serve ffmpeg ingest staging files", %{segments_root: segments_root} do
     staging_path = Path.join([segments_root, "_ingest", "cam1", "2024-02-28", "10"])
     File.mkdir_p!(staging_path)
@@ -362,5 +399,44 @@ defmodule SimpleMediaServer.Web.RouterTest do
   defp box(type, payload) do
     payload = IO.iodata_to_binary(payload)
     <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
+  end
+
+  defp install_fake_ffmpeg do
+    old_path = System.get_env("PATH") || ""
+    old_args_file = System.get_env("FFMPEG_ARGS_FILE")
+    dir = Path.join(System.tmp_dir!(), "sms_fake_ffmpeg_#{System.unique_integer([:positive])}")
+    args_file = Path.join(dir, "args.txt")
+    ffmpeg = Path.join(dir, "ffmpeg")
+
+    File.mkdir_p!(dir)
+
+    File.write!(ffmpeg, """
+    #!/bin/sh
+    printf '%s\\n' "$@" > "$FFMPEG_ARGS_FILE"
+    out=""
+    for arg in "$@"; do
+      out="$arg"
+    done
+    printf 'fake-mp4' > "$out"
+    exit 0
+    """)
+
+    File.chmod!(ffmpeg, 0o755)
+    System.put_env("FFMPEG_ARGS_FILE", args_file)
+    System.put_env("PATH", dir <> ":" <> old_path)
+
+    on_exit(fn ->
+      System.put_env("PATH", old_path)
+
+      if old_args_file do
+        System.put_env("FFMPEG_ARGS_FILE", old_args_file)
+      else
+        System.delete_env("FFMPEG_ARGS_FILE")
+      end
+
+      File.rm_rf!(dir)
+    end)
+
+    args_file
   end
 end
