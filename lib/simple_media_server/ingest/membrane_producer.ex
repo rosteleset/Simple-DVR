@@ -40,6 +40,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       {:ok, pid} ->
         args = ["membrane", "--#{source_flag(camera.source)}-source", camera.name]
         args = if rtmp_push?(camera.rtmp_push_url), do: args ++ ["--rtmp-push"], else: args
+        args = args ++ h265_repeat_parameter_sets_args(config, camera)
 
         {:ok,
          %{
@@ -264,15 +265,20 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     segment_seconds = state.config.segment_duration |> round() |> max(1)
     chunk_seconds = segment_seconds |> Kernel.*(2) |> max(6) |> min(120)
 
-    opts = %{
-      parent: self(),
-      stream_id: state.camera.name,
-      stream_url: state.camera.source,
-      rtmp_url: state.camera.rtmp_push_url,
-      audio_mode: state.audio_mode,
-      segment_duration: Membrane.Time.seconds(segment_seconds),
-      chunk_target_duration: Membrane.Time.seconds(chunk_seconds)
-    }
+    opts =
+      %{
+        parent: self(),
+        stream_id: state.camera.name,
+        stream_url: state.camera.source,
+        rtmp_url: state.camera.rtmp_push_url,
+        audio_mode: state.audio_mode,
+        segment_duration: Membrane.Time.seconds(segment_seconds),
+        chunk_target_duration: Membrane.Time.seconds(chunk_seconds)
+      }
+      |> Map.put(
+        :h265_repeat_parameter_sets?,
+        Config.membrane_h265_repeat_parameter_sets?(state.config, state.camera)
+      )
 
     case pipeline_module(state).start_link(opts) do
       {:ok, pid, _sup_pid} -> pipeline_started(state, pid)
@@ -311,6 +317,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     %Config{
       dvr_root: config.dvr_root,
       segment_duration: config.segment_duration,
+      membrane_h265_repeat_parameter_sets: config.membrane_h265_repeat_parameter_sets,
       ems_lite_mirror_enabled: config.ems_lite_mirror_enabled
     }
   end
@@ -322,6 +329,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       disable_audio: camera.disable_audio,
       audio_args: camera.audio_args,
       rtmp_push_url: camera.rtmp_push_url,
+      membrane_h265_repeat_parameter_sets: camera.membrane_h265_repeat_parameter_sets,
       ems_lite_mirror_enabled: camera.ems_lite_mirror_enabled
     }
   end
@@ -535,6 +543,14 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   defp rtmp_push?(url) when is_binary(url), do: String.trim(url) != ""
   defp rtmp_push?(_url), do: false
+
+  defp h265_repeat_parameter_sets_args(config, camera) do
+    if Config.membrane_h265_repeat_parameter_sets?(config, camera) do
+      []
+    else
+      ["--h265-repeat-parameter-sets=false"]
+    end
+  end
 
   defp pipeline_module(%{source_kind: :http_mpeg_ts}), do: HttpMpegTsReadPipeline
   defp pipeline_module(_state), do: RtspReadPipeline

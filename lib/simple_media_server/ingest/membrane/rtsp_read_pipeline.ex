@@ -19,6 +19,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
     stream_id = Map.fetch!(opts, :stream_id)
     parent = Map.fetch!(opts, :parent)
     audio_mode = Map.get(opts, :audio_mode, :asis)
+    h265_repeat_parameter_sets? = Map.get(opts, :h265_repeat_parameter_sets?, true)
 
     allowed_media_types =
       case audio_mode do
@@ -44,6 +45,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
         manifest_module: Membrane.HTTPAdaptiveStream.HLS,
         mode: :live,
         target_window_duration: Membrane.Time.seconds(120),
+        h265_repeat_parameter_sets?: h265_repeat_parameter_sets?,
         storage: storage
       })
     ]

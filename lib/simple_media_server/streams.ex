@@ -261,6 +261,7 @@ defmodule SimpleMediaServer.Streams do
       rtmpPushUrl: camera.rtmp_push_url,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
+      membraneH265RepeatParameterSets: camera.membrane_h265_repeat_parameter_sets,
       emsLiteMirrorEnabled: camera.ems_lite_mirror_enabled,
       emsLiteMirrorActive: SimpleMediaServer.Config.ems_lite_mirror_enabled?(config, camera),
       emsLiteMirrorStats: EmsLiteMirrorStats.get(camera.name),

@@ -18,6 +18,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
     stream_id = Map.fetch!(opts, :stream_id)
     parent = Map.fetch!(opts, :parent)
     audio_mode = Map.get(opts, :audio_mode, :asis)
+    h265_repeat_parameter_sets? = Map.get(opts, :h265_repeat_parameter_sets?, true)
     segment_duration = Map.fetch!(opts, :segment_duration)
     chunk_target_duration = Map.get(opts, :chunk_target_duration)
     rtmp_url = normalize_rtmp_url(Map.get(opts, :rtmp_url))
@@ -37,6 +38,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
         manifest_module: Membrane.HTTPAdaptiveStream.HLS,
         mode: :live,
         target_window_duration: Membrane.Time.seconds(120),
+        h265_repeat_parameter_sets?: h265_repeat_parameter_sets?,
         storage: storage
       })
     ]

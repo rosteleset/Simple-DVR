@@ -37,6 +37,8 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ingest_producer: ingest_producer_value(raw, "ingestProducer", "membrane"),
+         membrane_h265_repeat_parameter_sets:
+           boolean_value(raw, "membraneH265RepeatParameterSets", true),
          ems_lite_mirror_enabled: boolean_value(raw, "emsLiteMirrorEnabled", false),
          ems_lite_prune_mirrored_legacy_enabled:
            boolean_value(raw, "emsLitePruneMirroredLegacyEnabled", false),
@@ -107,6 +109,8 @@ defmodule SimpleMediaServer.Config.Loader do
              ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
              rtmp_push_url: rtmp_push_url_value(raw, name),
              ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
+             membrane_h265_repeat_parameter_sets:
+               optional_boolean(raw, "membraneH265RepeatParameterSets"),
              ems_lite_mirror_enabled: optional_boolean(raw, "emsLiteMirrorEnabled"),
              auth_mode: auth_mode_value(raw),
              auth_token: optional_string(raw, "authToken")
