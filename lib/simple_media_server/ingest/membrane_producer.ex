@@ -19,6 +19,10 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   @reconnect_base_ms 500
   @reconnect_max_ms 30_000
+  @segment_watchdog_ms 15_000
+  @segment_stall_ms 90_000
+  @no_segment_failure_threshold 3
+  @no_segment_reconnect_ms 5 * 60_000
   @hibernate_after_ms 5_000
 
   @impl true
@@ -94,7 +98,10 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       pipeline: nil,
       monitor_ref: nil,
       reconnect_timer: nil,
+      segment_watchdog_ref: schedule_segment_watchdog(),
+      pipeline_started_monotonic_ms: nil,
       failures: 0,
+      last_segment_monotonic_ms: nil,
       headers: %{},
       track_kind: %{},
       last_fingerprint: nil,
@@ -117,8 +124,34 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   end
 
   @impl true
+  def handle_info(:segment_watchdog, state) do
+    state = %{state | segment_watchdog_ref: schedule_segment_watchdog()}
+
+    if segment_stalled?(state) do
+      log(
+        state,
+        :warning,
+        "Membrane segment watchdog restart: no video segment for #{segment_gap_seconds(state)}s"
+      )
+
+      state =
+        state
+        |> dismiss_pipeline()
+        |> Map.put(:await_recovery_log, true)
+
+      {:noreply, schedule_reconnect(state), :hibernate}
+    else
+      {:noreply, state, :hibernate}
+    end
+  end
+
+  @impl true
   def handle_info({:DOWN, ref, :process, pid, reason}, %{monitor_ref: ref, pipeline: pid} = state) do
-    log(state, :warning, "Membrane #{source_label(state)} pipeline exited: #{inspect(reason)}")
+    log(
+      state,
+      :warning,
+      "Membrane #{source_label(state)} pipeline exited: #{compact_exit_reason(reason)}"
+    )
 
     state =
       state
@@ -140,7 +173,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       state
       |> Map.put(:track_kind, track_kind)
       |> detect_codec_change(fingerprint)
-      |> Map.put(:failures, 0)
       |> maybe_log_recovery(summaries)
 
     log(
@@ -212,6 +244,8 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     {:noreply, state}
   end
 
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state, :hibernate}
+
   def handle_info(other, state) do
     log(state, :info, "Membrane ignored message: #{inspect(other)}")
     {:noreply, state}
@@ -254,7 +288,8 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       state
       | pipeline: pid,
         monitor_ref: ref,
-        reconnect_timer: nil
+        reconnect_timer: nil,
+        pipeline_started_monotonic_ms: System.monotonic_time(:millisecond)
     }
   end
 
@@ -293,7 +328,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     end
 
     stop_pipeline(state.pipeline)
-    %{state | pipeline: nil, monitor_ref: nil}
+    %{state | pipeline: nil, monitor_ref: nil, pipeline_started_monotonic_ms: nil}
   end
 
   defp stop_pipeline(nil), do: :ok
@@ -308,15 +343,57 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   defp schedule_reconnect(state) do
     cancel_timer(state.reconnect_timer)
+    failures = state.failures + 1
 
     delay =
-      @reconnect_base_ms
-      |> Kernel.*(Bitwise.bsl(1, min(state.failures, 6)))
-      |> min(@reconnect_max_ms)
+      if failures >= @no_segment_failure_threshold and no_recent_segments?(state) do
+        @no_segment_reconnect_ms
+      else
+        @reconnect_base_ms
+        |> Kernel.*(Bitwise.bsl(1, min(state.failures, 6)))
+        |> min(@reconnect_max_ms)
+      end
 
     log(state, :warning, "Membrane reconnect in #{delay}ms")
     ref = Process.send_after(self(), :reconnect, delay)
-    %{state | reconnect_timer: ref, failures: state.failures + 1}
+    %{state | reconnect_timer: ref, failures: failures}
+  end
+
+  defp no_recent_segments?(%{last_segment_monotonic_ms: nil}), do: true
+
+  defp no_recent_segments?(state) do
+    System.monotonic_time(:millisecond) - state.last_segment_monotonic_ms >=
+      @segment_stall_ms
+  end
+
+  defp schedule_segment_watchdog do
+    Process.send_after(self(), :segment_watchdog, @segment_watchdog_ms)
+  end
+
+  defp segment_stalled?(%{pipeline: nil}), do: false
+
+  defp segment_stalled?(state) do
+    case segment_gap_ms(state) do
+      nil -> false
+      gap_ms -> gap_ms >= @segment_stall_ms
+    end
+  end
+
+  defp segment_gap_seconds(state) do
+    state
+    |> segment_gap_ms()
+    |> case do
+      nil -> 0
+      gap_ms -> div(gap_ms, 1_000)
+    end
+  end
+
+  defp segment_gap_ms(state) do
+    started_at = state.last_segment_monotonic_ms || state.pipeline_started_monotonic_ms
+
+    if started_at do
+      System.monotonic_time(:millisecond) - started_at
+    end
   end
 
   defp cancel_timer(nil), do: :ok
@@ -341,7 +418,12 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
           case write_self_initializing_segment(state, init, media, DateTime.utc_now()) do
             {:ok, path} ->
               SegmentIndex.segment_created(state.camera.name, path)
-              state
+
+              %{
+                state
+                | failures: 0,
+                  last_segment_monotonic_ms: System.monotonic_time(:millisecond)
+              }
 
             {:error, reason} ->
               log(state, :error, "Membrane DVR segment write failed: #{inspect(reason)}")
@@ -468,4 +550,20 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       camera: state.camera.name
     })
   end
+
+  defp compact_exit_reason(
+         {:membrane_child_crash, child, {%RuntimeError{message: message}, _stack}}
+       ) do
+    "child #{inspect(child)} crashed: #{message}"
+  end
+
+  defp compact_exit_reason({:membrane_child_crash, child, {%module{} = exception, _stack}}) do
+    "child #{inspect(child)} crashed: #{Exception.message(exception)} (#{inspect(module)})"
+  end
+
+  defp compact_exit_reason({:membrane_child_crash, child, reason}) do
+    "child #{inspect(child)} crashed: #{inspect(reason)}"
+  end
+
+  defp compact_exit_reason(reason), do: inspect(reason)
 end

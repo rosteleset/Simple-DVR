@@ -102,7 +102,7 @@ Key parameters:
 - `emsLitePruneMirroredLegacyMinAgeSeconds`: minimum legacy segment age before automatic mirrored legacy cleanup, defaults to 3600 seconds
 - `cleanupIntervalMinutes`: cleanup interval
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
-- `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 120 seconds
+- `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
 - `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `source`: input URL or path for the camera stream

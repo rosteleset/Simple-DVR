@@ -10,10 +10,15 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.SRS.Client
 
   @hibernate_after_ms 5_000
+  @min_archive_fresh_seconds 300
+  @min_restart_grace_ms 5 * 60_000
+  @max_missing_restarts 1
+  @missing_restart_suppression_ms 30 * 60_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, [], name: __MODULE__, hibernate_after: @hibernate_after_ms)
@@ -40,11 +45,12 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   def handle_info(:check, state) do
     config = Store.get()
     targets = monitored_targets(config)
+    now_ms = System.monotonic_time(:millisecond)
 
     next_state =
       state
       |> Map.put(:timer, nil)
-      |> prune_targets(targets)
+      |> sync_targets(targets, now_ms)
 
     next_state =
       if config.srs_stream_monitor_enabled and targets != [] do
@@ -86,11 +92,11 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     end
   end
 
-  defp check_target(state, _config, target, stream_names) do
+  defp check_target(state, config, target, stream_names) do
     if MapSet.member?(stream_names, target.stream_name) do
       mark_present(state, target)
     else
-      mark_missing(state, target)
+      mark_missing(state, config, target)
     end
   end
 
@@ -112,10 +118,16 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
       )
     end
 
-    put_target_state(state, target, %{previous | consecutive_missing: 0, grace_until_ms: nil})
+    put_target_state(state, target, %{
+      previous
+      | consecutive_missing: 0,
+        grace_until_ms: nil,
+        suppressed_until_ms: nil,
+        restart_attempts: 0
+    })
   end
 
-  defp mark_missing(state, target) do
+  defp mark_missing(state, config, target) do
     previous = Map.get(state.targets, target.camera_name, target_state(target))
     missing = previous.consecutive_missing + 1
     threshold = max(target.missing_threshold, 1)
@@ -127,7 +139,7 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     }
 
     if missing >= threshold do
-      restart_missing_stream(state, target, next_target_state)
+      restart_missing_stream(state, config, target, next_target_state)
     else
       Logger.warning(
         "SRS stream #{target.stream_name} missing for #{target.camera_name} " <>
@@ -138,7 +150,72 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     end
   end
 
-  defp restart_missing_stream(state, target, target_state) do
+  defp restart_missing_stream(state, config, target, target_state) do
+    cond do
+      not archive_fresh?(target.camera_name, config) ->
+        return_missing_stream_waiting_for_archive(state, target, target_state)
+
+      target_state.restart_attempts >= @max_missing_restarts ->
+        suppress_missing_stream_restart(state, target, target_state)
+
+      true ->
+        do_restart_missing_stream(state, target, target_state)
+    end
+  end
+
+  defp suppress_missing_stream_restart(state, target, target_state) do
+    Logger.warning(
+      "SRS stream #{target.stream_name} missing for #{target.camera_name}, " <>
+        "suppressing repeated ingest restarts"
+    )
+
+    EventLogStore.append(
+      :warning,
+      "#{target.camera_name}: SRS stream missing, suppressing repeated ingest restarts",
+      %{
+        source: "srs_monitor",
+        event: "srs_stream_missing_restart_suppressed",
+        camera: target.camera_name,
+        stream: target.stream_name,
+        restartAttempts: target_state.restart_attempts,
+        missingChecks: target_state.consecutive_missing
+      }
+    )
+
+    put_target_state(state, target, %{
+      target_state
+      | consecutive_missing: 0,
+        grace_until_ms: nil,
+        suppressed_until_ms: System.monotonic_time(:millisecond) + @missing_restart_suppression_ms
+    })
+  end
+
+  defp return_missing_stream_waiting_for_archive(state, target, target_state) do
+    Logger.warning(
+      "SRS stream #{target.stream_name} missing for #{target.camera_name}, " <>
+        "waiting for fresh archive before restart"
+    )
+
+    EventLogStore.append(
+      :warning,
+      "#{target.camera_name}: SRS stream missing, waiting for fresh archive before restart",
+      %{
+        source: "srs_monitor",
+        event: "srs_stream_missing_waiting_for_archive",
+        camera: target.camera_name,
+        stream: target.stream_name,
+        missingChecks: target_state.consecutive_missing
+      }
+    )
+
+    put_target_state(state, target, %{
+      target_state
+      | consecutive_missing: 0,
+        grace_until_ms: System.monotonic_time(:millisecond) + target.restart_grace_ms
+    })
+  end
+
+  defp do_restart_missing_stream(state, target, target_state) do
     reason =
       "SRS stream #{target.stream_name} missing for #{target_state.consecutive_missing} checks, restarting ingest producer"
 
@@ -179,6 +256,32 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     })
   end
 
+  defp archive_fresh?(camera_name, config) do
+    case latest_archive_unix(camera_name) do
+      unix when is_integer(unix) ->
+        System.system_time(:second) - unix <= archive_fresh_after_seconds(config)
+
+      _other ->
+        false
+    end
+  end
+
+  defp latest_archive_unix(camera_name) do
+    case SegmentIndex.latest_entry(camera_name) do
+      %{unix: unix} when is_integer(unix) -> unix
+      _entry -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp archive_fresh_after_seconds(config) do
+    case config.archive_stale_restart_after_seconds do
+      value when is_integer(value) and value > 0 -> max(value, @min_archive_fresh_seconds)
+      _other -> @min_archive_fresh_seconds
+    end
+  end
+
   defp monitored_targets(%Config{cameras: cameras} = config) do
     if config.srs_stream_monitor_enabled do
       cameras
@@ -199,7 +302,7 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
           camera_name: name,
           stream_name: stream_name,
           missing_threshold: config.srs_stream_monitor_missing_threshold,
-          restart_grace_ms: max(config.srs_stream_monitor_restart_grace_ms, 1_000)
+          restart_grace_ms: max(config.srs_stream_monitor_restart_grace_ms, @min_restart_grace_ms)
         }
       ]
     else
@@ -210,26 +313,54 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   defp target_from_camera(_config, _camera), do: []
 
   defp in_grace?(state, target, now_ms) do
-    case get_in(state.targets, [target.camera_name, :grace_until_ms]) do
-      grace_until_ms when is_integer(grace_until_ms) -> now_ms < grace_until_ms
-      _other -> false
-    end
+    target_state = Map.get(state.targets, target.camera_name, %{})
+
+    within_deadline?(target_state[:grace_until_ms], now_ms) or
+      within_deadline?(target_state[:suppressed_until_ms], now_ms)
   end
 
-  defp prune_targets(state, targets) do
+  defp within_deadline?(deadline_ms, now_ms) when is_integer(deadline_ms),
+    do: now_ms < deadline_ms
+
+  defp within_deadline?(_deadline_ms, _now_ms), do: false
+
+  defp sync_targets(state, targets, now_ms) do
     active_names = targets |> Enum.map(& &1.camera_name) |> MapSet.new()
-    %{state | targets: Map.take(state.targets, MapSet.to_list(active_names))}
+
+    synced_targets =
+      state.targets
+      |> Map.take(MapSet.to_list(active_names))
+      |> then(fn existing ->
+        Enum.reduce(targets, existing, fn target, acc ->
+          case Map.get(acc, target.camera_name) do
+            %{stream_name: stream_name} when stream_name == target.stream_name ->
+              acc
+
+            _missing_or_changed ->
+              Map.put(acc, target.camera_name, target_state(target, now_ms))
+          end
+        end)
+      end)
+
+    %{state | targets: synced_targets}
   end
 
   defp put_target_state(state, target, target_state) do
     %{state | targets: Map.put(state.targets, target.camera_name, target_state)}
   end
 
-  defp target_state(target) do
+  defp target_state(target, now_ms \\ nil) do
+    grace_until_ms =
+      if is_integer(now_ms) do
+        now_ms + target.restart_grace_ms
+      end
+
     %{
       stream_name: target.stream_name,
       consecutive_missing: 0,
-      grace_until_ms: nil
+      grace_until_ms: grace_until_ms,
+      suppressed_until_ms: nil,
+      restart_attempts: 0
     }
   end
 

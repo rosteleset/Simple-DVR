@@ -1,0 +1,161 @@
+snapshot	class	name	codec	resolution	ffprobe_error	latestUnix	lagSeconds	staleAfterSeconds
+2026-04-29-full-start	stale_after_threshold	abon-afvpn5459-821	hevc			1777418390	911	900
+2026-04-29-full-start	stale_after_threshold	abon-afvpn7258-1176	hevc			1777418289	1012	900
+2026-04-29-full-start	stale_after_threshold	abon-azvpn3815-1142	hevc			1777418238	1063	900
+2026-04-29-full-start	stale_after_threshold	abon-azvpn4458-1345	hevc			1777418400	901	900
+2026-04-29-full-start	stale_after_threshold	abon-azvpn4475-1051	hevc			1777418319	982	900
+2026-04-29-full-start	stale_after_threshold	abon-azvpn4475-1052	hevc			1777418198	1103	900
+2026-04-29-full-start	stale_after_threshold	abon-azvpn4556-1478	hevc			1777418268	1033	900
+2026-04-29-full-start	stale_after_threshold	abon-cmvpn4864-1462	hevc			1777418208	1093	900
+2026-04-29-full-start	stale_after_threshold	abon-cmvpn5343-1057	hevc			1777418369	932	900
+2026-04-29-full-start	stale_after_threshold	abon-cmvpn5465-1526	hevc			1777418329	972	900
+2026-04-29-full-start	stale_after_threshold	abon-cmvpn5981-1422	hevc			1777418238	1063	900
+2026-04-29-full-start	stale_after_threshold	abon-cmvpn5981-1423	hevc			1777418359	942	900
+2026-04-29-full-start	stale_after_threshold	abon-druzb-cam11	hevc			1777418299	1002	900
+2026-04-29-full-start	stale_after_threshold	abon-drvpn23-1548	hevc			1777418208	1093	900
+2026-04-29-full-start	stale_after_threshold	abon-eliseev-1179	hevc			1777418359	942	900
+2026-04-29-full-start	stale_after_threshold	abon-eliseev-1180	hevc			1777418157	1144	900
+2026-04-29-full-start	stale_after_threshold	abon-eliseev-1398	hevc			1777418359	942	900
+2026-04-29-full-start	stale_after_threshold	abon-eliseev-1399	hevc			1777418258	1043	900
+2026-04-29-full-start	stale_after_threshold	abon-eliseev-1401	hevc			1777418218	1083	900
+2026-04-29-full-start	stale_after_threshold	abon-grvpn3140-1156	hevc			1777418167	1134	900
+2026-04-29-full-start	stale_after_threshold	abon-grvpn3140-1157	hevc			1777418268	1033	900
+2026-04-29-full-start	stale_after_threshold	abon-grvpn3140-1159	hevc			1777418319	982	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn5283-1220	hevc			1777418389	912	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn5300-1134	hevc			1777418400	901	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn6582-1470	hevc			1777418278	1023	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn6738-1507	hevc			1777418178	1123	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn6792-1412	hevc			1777418167	1134	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn7872-1076	hevc			1777418248	1053	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn8546-1001	hevc			1777418248	1053	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn8546-1003	hevc			1777418147	1154	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn9094-1512	hevc			1777418178	1123	900
+2026-04-29-full-start	stale_after_threshold	abon-ilvpn9131-1541	hevc			1777418369	932	900
+2026-04-29-full-start	stale_after_threshold	abon-levpn4559-1341	hevc			1777418208	1093	900
+2026-04-29-full-start	stale_after_threshold	abon-levpn4559-1487	hevc			1777418369	932	900
+2026-04-29-full-start	stale_after_threshold	abon-levpn4559-1488	hevc			1777418157	1144	900
+2026-04-29-full-start	stale_after_threshold	abon-savpn671-1276	hevc			1777418198	1103	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn10227-1355	hevc			1777418289	1012	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn4038-1087	hevc			1777418289	1012	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn4038-1098	hevc			1777418137	1164	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn6113-1126	hevc			1777418400	901	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn7919-1147	hevc			1777418258	1043	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9038-1015	hevc			1777418248	1053	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9038-1016	hevc			1777418369	932	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9339-1120	hevc			1777418319	982	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9437-1522	hevc			1777418218	1083	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9748-1045	hevc			1777418218	1083	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9748-1046	hevc			1777418389	912	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9996-1182	hevc			1777418339	962	900
+2026-04-29-full-start	stale_after_threshold	abon-sevpn9996-1184	hevc			1777418177	1124	900
+2026-04-29-full-start	stale_after_threshold	abon-smvpn4751-1113	hevc			1777418137	1164	900
+2026-04-29-full-start	stale_after_threshold	abon-smvpn4751-1175	hevc			1777418228	1073	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn4217-1229	hevc			1777418309	992	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn4336-1336	hevc			1777418268	1033	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn4336-1337	hevc			1777418319	982	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn4336-1338	hevc			1777418289	1012	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn4691-1374	hevc			1777418167	1134	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn4691-1375	hevc			1777418339	962	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn4691-1376	hevc			1777418198	1103	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5038-1482	hevc			1777418157	1144	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5159-1443	hevc			1777418309	992	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5446-1542	hevc			1777418309	992	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5446-1543	hevc			1777418178	1123	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5446-1544	hevc			1777418289	1012	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5451-1396	hevc			1777418359	942	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5451-1397	hevc			1777418147	1154	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5873-1214	hevc			1777418157	1144	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn5873-1215	hevc			1777418248	1053	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn6040-1133	hevc			1777418198	1103	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn6078-1508	hevc			1777418278	1023	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn6078-1509	hevc			1777418178	1123	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn6177-1201	hevc			1777418299	1002	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn6511-1231	hevc			1777418238	1063	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn6534-1437	hevc			1777418238	1063	900
+2026-04-29-full-start	stale_after_threshold	abon-sovpn6760-1546	hevc			1777418188	1113	900
+2026-04-29-full-start	stale_after_threshold	abon-ulvpn2500-1195	hevc			1777418157	1144	900
+2026-04-29-full-start	stale_after_threshold	abon-ulvpn2500-1196	hevc			1777418349	952	900
+2026-04-29-full-start	stale_after_threshold	abon-ulvpn2920-1499	hevc			1777418268	1033	900
+2026-04-29-full-start	stale_after_threshold	abon-ulvpn2955-1139	hevc			1777418349	952	900
+2026-04-29-full-start	stale_after_threshold	abon-ulvpn3769-1334	hevc			1777418167	1134	900
+2026-04-29-full-start	stale_after_threshold	abon-ulvpn3769-1335	hevc			1777418359	942	900
+2026-04-29-full-start	stale_after_threshold	abon-vnvpn1521-1498	hevc			1777418188	1113	900
+2026-04-29-full-start	stale_after_threshold	abon-vnvpn1521-1529	hevc			1777418309	992	900
+2026-04-29-full-start	stale_after_threshold	abon-vnvpn1555-1402	hevc			1777418208	1093	900
+2026-04-29-full-start	stale_after_threshold	abon-vnvpn1555-1403	hevc			1777418258	1043	900
+2026-04-29-full-start	stale_after_threshold	abon-vnvpn1555-1404	hevc			1777418137	1164	900
+2026-04-29-full-start	stale_after_threshold	abon-vnvpn1578-1501	hevc			1777418258	1043	900
+2026-04-29-full-start	stale_after_threshold	abon-vnvpn940-1194	hevc			1777418369	932	900
+2026-04-29-full-start	stale_after_threshold	abon-vsvpn12725-1155	hevc			1777418188	1113	900
+2026-04-29-full-start	stale_after_threshold	abon-vsvpn1419-1162	hevc			1777418228	1073	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn10096-1447	hevc			1777418390	911	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn10588-1037	hevc			1777418238	1063	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn10629-1151	hevc			1777418278	1023	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn10761-1218	hevc			1777418147	1154	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn10761-1219	hevc			1777418218	1083	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn10779-1173	hevc			1777418147	1154	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn11027-1456	hevc			1777418188	1113	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn4368-1421	hevc			1777418268	1033	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn5040-1132	hevc			1777418198	1103	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn7940-1466	hevc			1777418329	972	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn9898-971	hevc			1777418349	952	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn9898-972	hevc			1777418228	1073	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn9898-973	hevc			1777418167	1134	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn9959-1463	hevc			1777418400	901	900
+2026-04-29-full-start	stale_after_threshold	abon-znvpn9959-1464	hevc			1777418258	1043	900
+2026-04-29-full-start	stale_after_threshold	ba.lenin60a-adm1	hevc			1777418339	962	900
+2026-04-29-full-start	stale_after_threshold	ba.lenin60a-adm3	hevc			1777418380	921	900
+2026-04-29-full-start	no_first_segment	cam109	h264					300
+2026-04-29-full-start	stale_after_threshold	cam115	hevc			1777418349	952	900
+2026-04-29-full-start	stale_after_threshold	che.servernay.cam2	hevc			1777418379	922	900
+2026-04-29-full-start	no_first_segment	che.servernaya	hevc					300
+2026-04-29-full-start	no_first_segment	che.servernaya.cam3	hevc					300
+2026-04-29-full-start	stale_after_threshold	dor.centr_osn-cam	hevc			1777418147	1154	900
+2026-04-29-full-start	stale_after_threshold	gri.barrel-cam2	hevc			1777418228	1073	900
+2026-04-29-full-start	stale_after_threshold	gri.barrel-cam3	hevc			1777418228	1073	900
+2026-04-29-full-start	stale_after_threshold	gri.barrel-cam4	hevc			1777418299	1002	900
+2026-04-29-full-start	stale_after_threshold	prm.bend1-cam	hevc			1777418339	962	900
+2026-04-29-full-start	stale_after_threshold	prm.bend2-cam	hevc			1777418400	901	900
+2026-04-29-full-start	stale_after_threshold	prm.detpl-cam1	hevc			1777418299	1002	900
+2026-04-29-full-start	stale_after_threshold	ps.school5	hevc			1777418218	1083	900
+2026-04-29-full-start	no_first_segment	sev.50lo29-cam1	hevc					300
+2026-04-29-full-start	no_first_segment	sev.50lo29-cam2	hevc					300
+2026-04-29-full-start	no_first_segment	sev.narod71-cam1	h264					300
+2026-04-29-full-start	no_first_segment	sev.narod71-cam2	h264					300
+2026-04-29-full-start	stale_after_threshold	sev.pobed32	hevc			1777418188	1113	900
+2026-04-29-full-start	stale_after_threshold	sev.pobed32-cam2	hevc			1777418299	1002	900
+2026-04-29-full-start	stale_after_threshold	sev.pobed32-cam4	hevc			1777418339	962	900
+2026-04-29-full-start	stale_after_threshold	sev.pobed32-cam5	hevc			1777418349	952	900
+2026-04-29-full-start	no_first_segment	sev.sov52-dvor4	h264					300
+2026-04-29-full-start	no_first_segment	sev.zapor52-dvor	hevc					300
+2026-04-29-full-start	no_first_segment	snt.belaya_chaika	hevc					300
+2026-04-29-full-start	stale_after_threshold	snt.rassvet-cam3	hevc			1777418278	1023	900
+2026-04-29-full-start	stale_after_threshold	snt.rassvet-cam4	hevc			1777418208	1093	900
+2026-04-29-full-start	stale_after_threshold	snt.rassvet2-cam4	hevc			1777418380	921	900
+2026-04-29-full-start	no_first_segment	snt.sadovod-2-cam2	unknown		ffprobe timed out after 60000ms			300
+2026-04-29-full-start	no_first_segment	vas.stavskogo63	h264					300
+2026-04-29-full-start	no_first_segment	vas.vodonaporka-cam1	h264					300
+2026-04-29-full-start	no_first_segment	vas.vodonaporka-cam2	h264					300
+2026-04-29-full-start	no_first_segment	vi.pribrejny-cam1	h264					300
+2026-04-29-full-start	no_first_segment	vi.pribrejny-cam2	h264					300
+2026-04-29-full-start	no_first_segment	vi.proh133	h264					300
+2026-04-29-full-start	no_first_segment	vos.tolst22.cam	hevc					300
+2026-04-29-full-start	stale_after_threshold	zn.avtomobilist-cam3	hevc			1777418278	1023	900
+2026-04-29-full-start	no_first_segment	zn.feod23_l1-cam2	hevc					300
+2026-04-29-full-start	no_first_segment	zn.feod23_l2-cam1	hevc					300
+2026-04-29-full-start	no_first_segment	zn.feod23_l4-cam1	hevc					300
+2026-04-29-full-start	no_first_segment	zn.feod23_l4-cam3	hevc					300
+2026-04-29-full-start	no_first_segment	zn.gagar28-cam1	h264					300
+2026-04-29-full-start	no_first_segment	zn.gagar30-cam1	h264					300
+2026-04-29-full-start	no_first_segment	zn.gagar38-cam1	h264					300
+2026-04-29-full-start	no_first_segment	zn.lotos1	h264					300
+2026-04-29-full-start	no_first_segment	zn.lotos2	hevc					300
+2026-04-29-full-start	no_first_segment	zn.prm4a_5-cam2	hevc					300
+2026-04-29-full-start	no_first_segment	zn.prm4a_5-cam3	hevc					300
+2026-04-29-full-start	no_first_segment	zn.prm4a_5-cam4	hevc					300
+2026-04-29-full-start	no_first_segment	zn.prm4a_6-cam1	hevc					300
+2026-04-29-full-start	no_first_segment	zn.prm4a_6-cam2	hevc					300
+2026-04-29-full-start	no_first_segment	zn.prm4a_7-cam1	hevc					300
+2026-04-29-full-start	no_first_segment	zn.prm4a_7-cam2	hevc					300
+2026-04-29-full-start	no_first_segment	zn.veteran3	h264					300
+2026-04-29-full-start	no_first_segment	zn.zapad42-cam1	hevc					300

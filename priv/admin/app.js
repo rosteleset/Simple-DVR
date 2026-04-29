@@ -93,6 +93,7 @@
     streamSummary: document.getElementById("stream-summary"),
     bulkCount: document.getElementById("bulk-count"),
     selectVisibleStreams: document.getElementById("select-visible-streams"),
+    selectAllStreams: document.getElementById("select-all-streams"),
     clearStreamSelection: document.getElementById("clear-stream-selection"),
     bulkActionButtons: document.querySelectorAll("[data-bulk-action]"),
     streamPaginationInfo: document.getElementById("stream-pagination-info"),
@@ -426,15 +427,17 @@
     const stats = streamStats();
     const items = [
       { label: "Всего", value: stats.total, status: "total", filter: "all", title: "Показать все потоки" },
-      { label: "Включены", value: stats.enabled, status: "enabled", filter: "enabled" },
-      { label: "Отключены", value: stats.disabled, status: "disabled", filter: "disabled" },
+      { label: "Config on", value: stats.enabled, status: "enabled", filter: "enabled" },
+      { label: "Config off", value: stats.disabled, status: "disabled", filter: "disabled" },
+      { label: "Runtime on", value: stats.runtimeDesired, status: "ffmpeg-running", filter: "runtime-on" },
+      { label: "Runtime off", value: stats.runtimeStopped, status: "disabled", filter: "runtime-off" },
       { label: "Пишут архив", value: stats.archiveWriting, status: "archive", filter: "archive-writing" },
       {
         label: "Не пишут архив",
         value: stats.archiveNotWriting,
         status: "archive-missing",
         filter: "archive-not-writing",
-        title: "Включённые потоки без активной записи архива"
+        title: "Потоки, где runtime нужен, но архив сейчас не пишется"
       },
       { label: "Ingest ok", value: stats.ffmpegRunning, status: "ffmpeg-running", filter: "ffmpeg-running" },
       {
@@ -481,13 +484,16 @@
   function streamStats() {
     const searched = searchFilteredStreams();
     const enabledStreams = searched.filter((stream) => stream.enabled);
+    const runtimeStreams = searched.filter((stream) => stream.runtimeDesired);
     const srsStreams = searched.map((stream) => stream.srs).filter(Boolean);
     return {
       total: state.streams.length,
       enabled: enabledStreams.length,
       disabled: searched.filter((stream) => !stream.enabled).length,
-      archiveWriting: enabledStreams.filter(archiveWriting).length,
-      archiveNotWriting: enabledStreams.filter((stream) => !archiveWriting(stream)).length,
+      runtimeDesired: runtimeStreams.length,
+      runtimeStopped: searched.filter((stream) => !stream.runtimeDesired).length,
+      archiveWriting: runtimeStreams.filter(archiveWriting).length,
+      archiveNotWriting: runtimeStreams.filter((stream) => !archiveWriting(stream)).length,
       ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
       membrane: searched.filter((stream) => effectiveIngestProducer(stream) === "membrane").length,
@@ -719,6 +725,13 @@
     renderStreams();
   }
 
+  function selectAllStreams() {
+    for (const stream of filteredStreams()) {
+      state.bulkSelection.add(stream.name);
+    }
+    renderStreams();
+  }
+
   function clearBulkSelection() {
     state.bulkSelection.clear();
     renderStreams();
@@ -742,6 +755,7 @@
       : `${selected.length} выбрано`;
     els.clearStreamSelection.disabled = selected.length === 0 || busy;
     els.selectVisibleStreams.disabled = visibleCount === 0 || busy;
+    els.selectAllStreams.disabled = filteredStreams().length === 0 || busy;
     els.bulkActionButtons.forEach((button) => {
       button.disabled = selected.length === 0 || busy;
     });
@@ -868,10 +882,14 @@
         return Boolean(stream.enabled);
       case "disabled":
         return !stream.enabled;
+      case "runtime-on":
+        return Boolean(stream.runtimeDesired);
+      case "runtime-off":
+        return !stream.runtimeDesired;
       case "archive-writing":
         return archiveWriting(stream);
       case "archive-not-writing":
-        return Boolean(stream.enabled && !archiveWriting(stream));
+        return Boolean(stream.runtimeDesired && !archiveWriting(stream));
       case "ffmpeg-running":
         return Boolean(stream.runtimeDesired && stream.running);
       case "ffmpeg-failed":
@@ -900,7 +918,7 @@
   }
 
   function archiveWriting(stream) {
-    return Boolean(stream.enabled && stream.archiveStatus && stream.archiveStatus.writing);
+    return Boolean(stream.runtimeDesired && stream.archiveStatus && stream.archiveStatus.writing);
   }
 
   function ffprobeError(stream) {
@@ -2848,6 +2866,7 @@
     els.lastStreamPage.addEventListener("click", () => setStreamPage(totalStreamPages()));
     els.streamPageSize.addEventListener("change", () => setStreamPageSize(els.streamPageSize.value));
     els.selectVisibleStreams.addEventListener("click", selectVisibleStreams);
+    els.selectAllStreams.addEventListener("click", selectAllStreams);
     els.clearStreamSelection.addEventListener("click", clearBulkSelection);
     els.bulkActionButtons.forEach((button) => {
       button.addEventListener("click", () => guarded(() => bulkAction(button.dataset.bulkAction)));

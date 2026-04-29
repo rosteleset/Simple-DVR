@@ -17,7 +17,7 @@ defmodule SimpleMediaServer.Config do
             ems_lite_prune_mirrored_legacy_min_age_seconds: 3_600,
             cleanup_interval_minutes: 5,
             archive_stale_restart_enabled: true,
-            archive_stale_restart_after_seconds: 120,
+            archive_stale_restart_after_seconds: 300,
             auth_backend_url: nil,
             srs_api_url: "http://127.0.0.1:1985",
             srs_stream_monitor_enabled: false,
@@ -25,7 +25,7 @@ defmodule SimpleMediaServer.Config do
             srs_stream_monitor_interval_ms: 15_000,
             srs_stream_monitor_missing_threshold: 3,
             srs_stream_monitor_request_timeout_ms: 2_000,
-            srs_stream_monitor_restart_grace_ms: 30_000,
+            srs_stream_monitor_restart_grace_ms: 300_000,
             cameras: []
 
   defmodule Camera do

@@ -45,7 +45,7 @@ defmodule SimpleMediaServer.Config.Loader do
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
          archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
          archive_stale_restart_after_seconds:
-           integer_value(raw, "archiveStaleRestartAfterSeconds", 120),
+           integer_value(raw, "archiveStaleRestartAfterSeconds", 300),
          auth_backend_url: optional_string(raw, "authBackendUrl"),
          srs_api_url: string_value(raw, "srsApiUrl", "http://127.0.0.1:1985"),
          srs_stream_monitor_enabled: boolean_value(raw, "srsStreamMonitorEnabled", false),
@@ -57,7 +57,7 @@ defmodule SimpleMediaServer.Config.Loader do
          srs_stream_monitor_request_timeout_ms:
            integer_value(raw, "srsStreamMonitorRequestTimeoutMs", 2_000),
          srs_stream_monitor_restart_grace_ms:
-           integer_value(raw, "srsStreamMonitorRestartGraceMs", 30_000),
+           integer_value(raw, "srsStreamMonitorRestartGraceMs", 300_000),
          cameras: cameras
        }}
     end

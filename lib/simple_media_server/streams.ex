@@ -17,6 +17,9 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.SRS.StreamName
   alias SimpleMediaServer.Streams.BulkJobStore
 
+  @min_archive_stale_seconds 300
+  @hevc_archive_stale_seconds 900
+
   @camera_keys %{
     name: "name",
     source: "source",
@@ -236,6 +239,8 @@ defmodule SimpleMediaServer.Streams do
     runtime = Manager.runtime_status(camera)
     srs_stream_name = StreamName.from_rtmp_url(camera.rtmp_push_url)
 
+    ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
+
     %{
       name: camera.name,
       source: camera.source,
@@ -263,8 +268,8 @@ defmodule SimpleMediaServer.Streams do
       authToken: camera.auth_token,
       srsStreamName: srs_stream_name,
       srs: srs_status(srs_stream_name, srs_lookup),
-      archiveStatus: archive_status(camera, runtime, config),
-      ffprobeSummary: Map.get(ffprobe_summaries, camera.name)
+      archiveStatus: archive_status(camera, runtime, config, ffprobe_summary),
+      ffprobeSummary: ffprobe_summary
     }
   end
 
@@ -302,7 +307,7 @@ defmodule SimpleMediaServer.Streams do
     %{streamName: stream_name, present: nil, error: inspect(reason)}
   end
 
-  defp archive_status(%Camera{} = camera, runtime, config) do
+  defp archive_status(%Camera{} = camera, runtime, config, ffprobe_summary) do
     latest_unix =
       camera.name
       |> latest_archive_entry()
@@ -310,7 +315,7 @@ defmodule SimpleMediaServer.Streams do
 
     now_unix = System.system_time(:second)
     lag_seconds = if latest_unix, do: max(now_unix - latest_unix, 0)
-    stale_after_seconds = archive_stale_after_seconds(config.segment_duration)
+    stale_after_seconds = archive_stale_after_seconds(config, ffprobe_summary, latest_unix)
 
     %{
       writing:
@@ -334,11 +339,45 @@ defmodule SimpleMediaServer.Streams do
   defp latest_entry_unix(%{unix: unix}) when is_integer(unix), do: unix
   defp latest_entry_unix(_entry), do: nil
 
-  defp archive_stale_after_seconds(segment_duration) when is_number(segment_duration) do
+  defp archive_stale_after_seconds(config, ffprobe_summary, latest_unix) do
+    configured =
+      case config.archive_stale_restart_after_seconds do
+        value when is_integer(value) and value > 0 -> value
+        _other -> @min_archive_stale_seconds
+      end
+
+    base =
+      Enum.max([
+        configured,
+        @min_archive_stale_seconds,
+        segment_stale_after_seconds(config.segment_duration)
+      ])
+
+    if is_integer(latest_unix) and hevc?(ffprobe_summary) do
+      max(base, @hevc_archive_stale_seconds)
+    else
+      base
+    end
+  end
+
+  defp hevc?(%{videoCodec: codec}) when is_binary(codec) do
+    codec
+    |> String.trim()
+    |> String.downcase()
+    |> case do
+      "hevc" -> true
+      "h265" -> true
+      _other -> false
+    end
+  end
+
+  defp hevc?(_summary), do: false
+
+  defp segment_stale_after_seconds(segment_duration) when is_number(segment_duration) do
     max(60, ceil(segment_duration * 4))
   end
 
-  defp archive_stale_after_seconds(_segment_duration), do: 60
+  defp segment_stale_after_seconds(_segment_duration), do: 60
 
   defp set_enabled(name, enabled) do
     with {:ok, camera} <- Store.set_camera_enabled(name, enabled),

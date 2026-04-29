@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Application do
   @impl true
   def start(_type, _args) do
     SimpleMediaServer.License.check_startup!()
+    configure_logger()
 
     base_children = [
       {SimpleMediaServer.Config.Store, []},
@@ -52,4 +53,41 @@ defmodule SimpleMediaServer.Application do
       []
     end
   end
+
+  defp configure_logger do
+    # Malformed RTP packets are expected on some field cameras. The Membrane
+    # depayloaders log the full packet payload on every warning, which can fill
+    # syslog and burn CPU while formatting huge buffers.
+    :logger.set_module_level(Membrane.RTP.H264.Depayloader, :error)
+    :logger.set_module_level(Membrane.RTP.H265.Depayloader, :error)
+    :logger.set_module_level(Membrane.Core.ProcessHelper, :critical)
+
+    :logger.remove_primary_filter(:simple_media_server_rtsp_connection_failure_reports)
+
+    :logger.add_primary_filter(
+      :simple_media_server_rtsp_connection_failure_reports,
+      {&drop_rtsp_connection_failure_report/2, []}
+    )
+  end
+
+  defp drop_rtsp_connection_failure_report(%{level: :error, msg: msg}, _config) do
+    if logger_message_contains?(msg, "RTSP connection failed, reason:"), do: :stop, else: :ignore
+  end
+
+  defp drop_rtsp_connection_failure_report(_event, _config), do: :ignore
+
+  defp logger_message_contains?(msg, needle) do
+    msg
+    |> logger_message_to_binary()
+    |> String.contains?(needle)
+  rescue
+    _error -> false
+  end
+
+  defp logger_message_to_binary({:string, message}), do: IO.iodata_to_binary(message)
+  defp logger_message_to_binary({:format, format, args}), do: IO.iodata_to_binary(:io_lib.format(format, args))
+  defp logger_message_to_binary({:report, report}), do: inspect(report)
+  defp logger_message_to_binary(message) when is_binary(message), do: message
+  defp logger_message_to_binary(message) when is_list(message), do: IO.iodata_to_binary(message)
+  defp logger_message_to_binary(message), do: inspect(message)
 end

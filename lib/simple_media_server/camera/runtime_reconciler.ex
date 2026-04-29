@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
   use GenServer
 
   alias SimpleMediaServer.Camera.FFmpegRunner
+  alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Camera
@@ -13,6 +14,11 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
 
   @initial_delay_ms 10_000
   @interval_ms 10_000
+  @min_archive_stale_restart_seconds 300
+  @hevc_archive_stale_restart_seconds 900
+  @max_archive_stale_restarts_per_cycle 5
+  @archive_stale_restart_jitter_seconds 300
+  @archive_stale_restart_cooldown_ms 30 * 60_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -20,22 +26,39 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
 
   @impl true
   def init(state) do
+    seed_rand()
     schedule_reconcile(@initial_delay_ms)
-    {:ok, state}
+
+    {:ok,
+     state
+     |> Map.put_new(:archive_stale_restart_jitter, %{})
+     |> Map.put_new(:archive_stale_restart_cooldown, %{})}
   end
 
   @impl true
   def handle_info(:reconcile, state) do
     config = Store.get()
 
-    config.cameras
-    |> Enum.each(&reconcile_camera(&1, config))
+    cycle =
+      Enum.reduce(config.cameras, new_cycle(state), fn camera, acc ->
+        reconcile_camera(camera, config, acc)
+      end)
 
     schedule_reconcile(@interval_ms)
-    {:noreply, state}
+
+    next_state =
+      state
+      |> Map.put(:last_stale_restarts, cycle.stale_restarts)
+      |> Map.put(:archive_stale_restart_jitter, prune_restart_jitter(cycle.jitter, config))
+      |> Map.put(
+        :archive_stale_restart_cooldown,
+        prune_restart_cooldowns(cycle.cooldowns, config)
+      )
+
+    {:noreply, next_state}
   end
 
-  defp reconcile_camera(%Camera{} = camera, config) do
+  defp reconcile_camera(%Camera{} = camera, config, cycle) do
     desired? = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
     supervisor_running? = Manager.supervisor_running?(camera.name)
 
@@ -53,6 +76,7 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
           )
 
           log_result(camera.name, Manager.start_runtime(camera))
+          cycle
 
         not desired? and supervisor_running? ->
           EventLogStore.append(
@@ -66,46 +90,64 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
           )
 
           log_result(camera.name, Manager.stop_runtime(camera.name))
+          cycle
 
         desired? ->
-          maybe_restart_stale_archive(camera, config)
+          maybe_restart_stale_archive(camera, config, cycle)
 
         true ->
-          :ok
+          cycle
       end
+    else
+      {:error, _reason} ->
+        cycle
     end
   end
 
-  defp maybe_restart_stale_archive(%Camera{} = camera, config) do
+  defp maybe_restart_stale_archive(%Camera{} = camera, config, cycle) do
     runtime = Manager.runtime_status(camera)
+    now_ms = System.monotonic_time(:millisecond)
+    latest_unix = latest_archive_unix(camera.name)
+
+    {threshold, jitter_seconds, cycle} =
+      archive_stale_restart_threshold(config, camera.name, latest_unix, cycle)
 
     cond do
       not config.archive_stale_restart_enabled ->
-        :ok
+        cycle
 
       runtime.running != true ->
-        :ok
+        cycle
 
       runtime.restarting == true ->
-        :ok
+        cycle
 
-      not stale_archive?(camera.name, runtime, config) ->
-        :ok
+      archive_stale_restart_in_cooldown?(camera.name, cycle, now_ms) ->
+        cycle
+
+      not stale_archive?(runtime, latest_unix, threshold) ->
+        cycle
+
+      cycle.stale_restarts >= @max_archive_stale_restarts_per_cycle ->
+        cycle
 
       true ->
-        restart_stale_archive(camera.name, runtime, config)
+        restart_stale_archive(camera.name, runtime, threshold, jitter_seconds, latest_unix)
+
+        cycle
+        |> Map.update!(:stale_restarts, &(&1 + 1))
+        |> put_archive_stale_restart_cooldown(camera.name, now_ms)
     end
   end
 
-  defp stale_archive?(camera_name, runtime, config) do
-    threshold = archive_stale_restart_after_seconds(config)
+  defp stale_archive?(runtime, latest_unix, threshold) do
     uptime = runtime.ffmpeg_uptime_seconds || 0
 
     cond do
       uptime < threshold ->
         false
 
-      latest_unix = latest_archive_unix(camera_name) ->
+      is_integer(latest_unix) ->
         System.system_time(:second) - latest_unix > threshold
 
       true ->
@@ -113,9 +155,7 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
     end
   end
 
-  defp restart_stale_archive(camera_name, runtime, config) do
-    threshold = archive_stale_restart_after_seconds(config)
-    latest_unix = latest_archive_unix(camera_name)
+  defp restart_stale_archive(camera_name, runtime, threshold, jitter_seconds, latest_unix) do
     lag_seconds = latest_unix && max(System.system_time(:second) - latest_unix, 0)
     reason = "archive stale for #{lag_seconds || "no segments"} seconds"
 
@@ -130,6 +170,8 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
         latestUnix: latest_unix,
         lagSeconds: lag_seconds,
         thresholdSeconds: threshold,
+        jitterSeconds: jitter_seconds,
+        cooldownMs: @archive_stale_restart_cooldown_ms,
         ffmpegUptimeSeconds: runtime.ffmpeg_uptime_seconds
       }
     )
@@ -140,10 +182,61 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
   defp archive_stale_restart_after_seconds(config) do
     case config.archive_stale_restart_after_seconds do
       value when is_integer(value) and value > 0 ->
-        max(value, archive_stale_after_seconds(config.segment_duration))
+        Enum.max([
+          value,
+          @min_archive_stale_restart_seconds,
+          archive_stale_after_seconds(config.segment_duration)
+        ])
 
       _other ->
-        max(120, archive_stale_after_seconds(config.segment_duration))
+        max(
+          @min_archive_stale_restart_seconds,
+          archive_stale_after_seconds(config.segment_duration)
+        )
+    end
+  end
+
+  defp archive_stale_restart_threshold(config, camera_name, latest_unix, cycle) do
+    base_threshold =
+      config
+      |> archive_stale_restart_after_seconds()
+      |> maybe_extend_hevc_stale_threshold(camera_name, latest_unix)
+
+    {jitter_seconds, cycle} = archive_stale_restart_jitter(camera_name, cycle)
+    {base_threshold + jitter_seconds, jitter_seconds, cycle}
+  end
+
+  defp maybe_extend_hevc_stale_threshold(base_threshold, camera_name, latest_unix) do
+    if is_integer(latest_unix) and hevc?(FFprobeStore.summary(camera_name)) do
+      max(base_threshold, @hevc_archive_stale_restart_seconds)
+    else
+      base_threshold
+    end
+  catch
+    :exit, _reason -> base_threshold
+  end
+
+  defp hevc?(%{videoCodec: codec}) when is_binary(codec) do
+    codec
+    |> String.trim()
+    |> String.downcase()
+    |> case do
+      "hevc" -> true
+      "h265" -> true
+      _other -> false
+    end
+  end
+
+  defp hevc?(_summary), do: false
+
+  defp archive_stale_restart_jitter(camera_name, %{jitter: jitter} = cycle) do
+    case Map.fetch(jitter, camera_name) do
+      {:ok, jitter_seconds} ->
+        {jitter_seconds, cycle}
+
+      :error ->
+        jitter_seconds = :rand.uniform(@archive_stale_restart_jitter_seconds + 1) - 1
+        {jitter_seconds, %{cycle | jitter: Map.put(jitter, camera_name, jitter_seconds)}}
     end
   end
 
@@ -160,6 +253,51 @@ defmodule SimpleMediaServer.Camera.RuntimeReconciler do
     end
   catch
     :exit, _reason -> nil
+  end
+
+  defp new_cycle(state) do
+    %{
+      stale_restarts: 0,
+      jitter: Map.get(state, :archive_stale_restart_jitter, %{}),
+      cooldowns: Map.get(state, :archive_stale_restart_cooldown, %{})
+    }
+  end
+
+  defp prune_restart_jitter(jitter, config) do
+    active_names = config.cameras |> Enum.map(& &1.name) |> MapSet.new()
+    Map.take(jitter, MapSet.to_list(active_names))
+  end
+
+  defp prune_restart_cooldowns(cooldowns, config) do
+    active_names = config.cameras |> Enum.map(& &1.name) |> MapSet.new()
+    now_ms = System.monotonic_time(:millisecond)
+
+    cooldowns
+    |> Map.take(MapSet.to_list(active_names))
+    |> Enum.reject(fn {_camera_name, cooldown_until_ms} ->
+      is_integer(cooldown_until_ms) and cooldown_until_ms <= now_ms
+    end)
+    |> Map.new()
+  end
+
+  defp archive_stale_restart_in_cooldown?(camera_name, cycle, now_ms) do
+    case Map.get(cycle.cooldowns, camera_name) do
+      cooldown_until_ms when is_integer(cooldown_until_ms) -> cooldown_until_ms > now_ms
+      _other -> false
+    end
+  end
+
+  defp put_archive_stale_restart_cooldown(cycle, camera_name, now_ms) do
+    cooldown_until_ms = now_ms + @archive_stale_restart_cooldown_ms
+    %{cycle | cooldowns: Map.put(cycle.cooldowns, camera_name, cooldown_until_ms)}
+  end
+
+  defp seed_rand do
+    :rand.seed(:exsss, {
+      System.unique_integer([:positive]),
+      System.monotonic_time(),
+      :erlang.phash2({node(), self()})
+    })
   end
 
   defp ensure_index(camera) do

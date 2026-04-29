@@ -91,7 +91,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "writing" => false,
              "latestUnix" => nil,
              "lagSeconds" => nil,
-             "staleAfterSeconds" => 60
+             "staleAfterSeconds" => 300
            } = stream["archiveStatus"]
 
     show_conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
