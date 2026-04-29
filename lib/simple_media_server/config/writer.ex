@@ -34,6 +34,7 @@ defmodule SimpleMediaServer.Config.Writer do
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "ingestProducer" => config.ingest_producer,
+      "membraneStorage" => config.membrane_storage,
       "membraneH265RepeatParameterSets" => config.membrane_h265_repeat_parameter_sets,
       "emsLiteMirrorEnabled" => config.ems_lite_mirror_enabled,
       "emsLitePruneMirroredLegacyEnabled" => config.ems_lite_prune_mirrored_legacy_enabled,
@@ -67,6 +68,7 @@ defmodule SimpleMediaServer.Config.Writer do
     |> put_optional("retentionDays", camera.retention_days)
     |> put_optional("rtmpPushUrl", camera.rtmp_push_url)
     |> put_optional("ingestProducer", camera.ingest_producer)
+    |> put_optional("membraneStorage", camera.membrane_storage)
     |> put_optional("membraneH265RepeatParameterSets", camera.membrane_h265_repeat_parameter_sets)
     |> put_optional("emsLiteMirrorEnabled", camera.ems_lite_mirror_enabled)
     |> put_optional("authMode", camera.auth_mode)

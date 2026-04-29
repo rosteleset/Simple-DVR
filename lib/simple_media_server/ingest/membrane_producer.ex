@@ -12,6 +12,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.Ingest.Membrane.BlackholeStorage
   alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
   alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsRtmpPublishPipeline
   alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline
@@ -43,6 +44,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       {:ok, pid} ->
         args = ["membrane", "--#{source_flag(camera.source)}-source", camera.name]
         args = if rtmp_push?(camera.rtmp_push_url), do: args ++ ["--rtmp-push"], else: args
+        args = args ++ storage_args(config, camera)
         args = args ++ h265_repeat_parameter_sets_args(config, camera)
 
         {:ok,
@@ -252,6 +254,18 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
      }}
   end
 
+  def handle_info({BlackholeStorage, :segment_discarded, _metadata}, state) do
+    now = System.monotonic_time(:millisecond)
+
+    {:noreply,
+     %{
+       state
+       | failures: 0,
+         last_segment_monotonic_ms: now,
+         pipeline_last_segment_monotonic_ms: now
+     }}
+  end
+
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state, :hibernate}
 
   def handle_info(other, state) do
@@ -281,6 +295,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
         config: state.config,
         camera: state.camera,
         audio_mode: state.audio_mode,
+        storage_mode: Config.membrane_storage_mode(state.config, state.camera),
         segment_duration: Membrane.Time.seconds(segment_seconds),
         chunk_target_duration: Membrane.Time.seconds(chunk_seconds)
       }
@@ -365,6 +380,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     %Config{
       dvr_root: config.dvr_root,
       segment_duration: config.segment_duration,
+      membrane_storage: config.membrane_storage,
       membrane_h265_repeat_parameter_sets: config.membrane_h265_repeat_parameter_sets,
       ems_lite_mirror_enabled: config.ems_lite_mirror_enabled
     }
@@ -377,6 +393,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       disable_audio: camera.disable_audio,
       audio_args: camera.audio_args,
       rtmp_push_url: camera.rtmp_push_url,
+      membrane_storage: camera.membrane_storage,
       membrane_h265_repeat_parameter_sets: camera.membrane_h265_repeat_parameter_sets,
       ems_lite_mirror_enabled: camera.ems_lite_mirror_enabled
     }
@@ -598,6 +615,13 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   defp rtmp_push?(url) when is_binary(url), do: String.trim(url) != ""
   defp rtmp_push?(_url), do: false
+
+  defp storage_args(config, camera) do
+    case Config.membrane_storage_mode(config, camera) do
+      "blackhole" -> ["--storage=blackhole"]
+      _other -> []
+    end
+  end
 
   defp h265_repeat_parameter_sets_args(config, camera) do
     if Config.membrane_h265_repeat_parameter_sets?(config, camera) do

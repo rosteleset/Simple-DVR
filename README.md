@@ -98,6 +98,7 @@ Key parameters:
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `ingestProducer`: ingest producer, `membrane` by default for RTSP and direct HTTP(S) MPEG-TS `.ts` sources; set `ffmpeg` globally or per camera to force the ffmpeg producer
+- `membraneStorage`: Membrane storage mode, `archive` by default; `blackhole` is a profiling/debug mode that runs the Membrane ingest path but discards segments instead of writing archive files
 - `emsLiteMirrorEnabled`: experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
 - with EMS-lite mirror enabled, the ffmpeg producer writes transient HLS files under `dvrRoot/segments/_ingest/<camera>` and the durable archive remains under `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in cleanup of mirrored legacy `.m4s` files during retention cycles; only cameras with EMS-lite mirror enabled are considered
@@ -106,7 +107,7 @@ Key parameters:
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`

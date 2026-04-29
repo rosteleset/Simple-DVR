@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.Config do
             segment_duration: 4,
             live_window: 6,
             ingest_producer: "membrane",
+            membrane_storage: "archive",
             membrane_h265_repeat_parameter_sets: true,
             ems_lite_mirror_enabled: false,
             ems_lite_prune_mirrored_legacy_enabled: false,
@@ -44,6 +45,7 @@ defmodule SimpleMediaServer.Config do
               ffmpeg_args: [],
               rtmp_push_url: nil,
               ingest_producer: nil,
+              membrane_storage: nil,
               membrane_h265_repeat_parameter_sets: nil,
               ems_lite_mirror_enabled: nil,
               auth_mode: "none",
@@ -94,4 +96,14 @@ defmodule SimpleMediaServer.Config do
       _other -> config.membrane_h265_repeat_parameter_sets != false
     end
   end
+
+  def membrane_storage_mode(%__MODULE__{} = config, %Camera{} = camera) do
+    case camera.membrane_storage do
+      value when value in ["archive", "blackhole"] -> value
+      _other -> normalize_membrane_storage(config.membrane_storage)
+    end
+  end
+
+  defp normalize_membrane_storage(value) when value in ["archive", "blackhole"], do: value
+  defp normalize_membrane_storage(_value), do: "archive"
 end

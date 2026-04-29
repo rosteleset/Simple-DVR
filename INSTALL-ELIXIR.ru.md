@@ -133,7 +133,7 @@ Endpoint для runtime-management:
 
 ## Runtime-управление потоками
 
-Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `authMode` и `authToken`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
+Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `authMode` и `authToken`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
 Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor и ingest producer runner стартуют лениво; при отключении снова останавливаются. Root segment watcher и общий SRS monitor живут на уровне приложения, а segment index управляется отдельно, чтобы metadata архива оставалась доступной без runtime-процессов на каждую отключенную камеру.
 
@@ -142,6 +142,8 @@ Payload для создания или обновления потока исп�
 SimpleDVR также запускает runtime reconciler и health-check внутри ingest producer runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если runner жив, но внутри него нет producer process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR. Если producer жив, но архив stale и новые сегменты не появляются дольше `archiveStaleRestartAfterSeconds` (по умолчанию 300 секунд), reconciler перезапускает producer и пишет событие `archive_stale_restart`.
 
 SimpleDVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `membrane` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников; Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` и может публиковать H.264/AAC потоки в `rtmpPushUrl`. Чтобы принудительно использовать ffmpeg producer, задайте `ingestProducer: "ffmpeg"` глобально или на камере; неподдержанные источники автоматически откатываются на ffmpeg. H.265/HEVC RTSP-потоки продолжают писать DVR в Membrane, но RTMP/SRS publish пропускается без транскодирования камерой или ffmpeg в H.264. При включенном EMS-lite mirror для ffmpeg ingest ffmpeg producer пишет transient HLS/fMP4 output в `dvrRoot/segments/_ingest/<camera>/...`; watcher зеркалирует эти media-only `.m4s` в durable self-initializing `.fmp4` archive-файлы. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments` и не отдаёт `_ingest`.
+
+`membraneStorage` по умолчанию равен `archive`. Значение `blackhole` использовать только для profiling/debugging: Membrane ingest pipeline работает, но video-сегменты отбрасываются и не попадают в архив/индекс.
 
 SimpleDVR запускает один root segment watcher на `dvrRoot/segments`, а не отдельный watcher на каждую камеру. На Linux он запускает `inotifywait` напрямую и подписывается только на `close_write`, `moved_to` и `create`, поэтому шум от `modify` во время записи `.m4s` не попадает в mailbox BEAM. Завершенные `.m4s` события маршрутизируются по archive path или `_ingest` path, а новые archive hour-директории запускают targeted reconciliation архива. Если `inotifywait` не смог смотреть `dvrRoot/segments`, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива. Для `ffmpeg` и fallback producer segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если archive-файлы появились без watcher event, индекс пересобирается с диска. Для Membrane-потоков эта частая проверка не запускается, потому что Membrane storage callback сам пишет archive-сегмент и сразу отправляет `SegmentIndex.segment_created(...)`. Preview пишутся вне дерева сегментов, поэтому создание preview-файлов не меняет metadata watched hour-директорий.
 
@@ -224,7 +226,7 @@ http://127.0.0.1:3000/dashboard
 Панель также использует endpoints мониторинга и воспроизведения:
 
 - `GET /api/streams` для config и runtime status потоков
-- stream responses включают `runtimeDesired` и `runtimeOverride`; `runtimeOverride` равен `started` или `stopped` только после временного runtime-only start/stop
+- stream responses включают top-level поля `runtimeDesired`, `runtimeOverride` и `running`; `runtimeOverride` равен `started` или `stopped` только после временного runtime-only start/stop, а `running=true` означает, что ingest producer сейчас запущен
 - stream responses включают `ffmpegStartedAtUnix` и `ffmpegUptimeSeconds` для текущего запущенного ingest producer; admin panel показывает этот uptime в списке потоков и status pills выбранного потока
 - stream responses включают `ffprobeSummary` с video codec, audio codec и bitrate из последнего сохранённого `ffprobe`; admin panel показывает эти значения и готовность SRS/WebRTC publish тегами в списке потоков
 - stream responses включают `archiveStatus`; `writing=true` означает, что ingest producer запущен и последний проиндексированный сегмент ещё свежий
@@ -527,6 +529,7 @@ systemctl status simple-dvr --no-pager
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса
+- `membraneStorage: "blackhole"` — profiling/debug режим для Membrane-потоков; он отбрасывает archive-сегменты и не должен использоваться для production-записи
 - `emsLiteMirrorEnabled` включает экспериментальное зеркалирование ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; флаг можно задать глобально или на конкретной камере
 - `emsLitePruneMirroredLegacyEnabled` разрешает retention cycles автоматически удалять mirrored legacy `.m4s` после проверки mirror
 - `emsLitePruneMirroredLegacyMinAgeSeconds` задаёт минимальный возраст для автоматического prune; по умолчанию 3600 секунд

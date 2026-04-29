@@ -7,6 +7,7 @@
   "segmentDuration": 4,
   "liveWindow": 6,
   "ingestProducer": "membrane",
+  "membraneStorage": "archive",
   "emsLiteMirrorEnabled": false,
   "emsLitePruneMirroredLegacyEnabled": false,
   "emsLitePruneMirroredLegacyMinAgeSeconds": 3600,

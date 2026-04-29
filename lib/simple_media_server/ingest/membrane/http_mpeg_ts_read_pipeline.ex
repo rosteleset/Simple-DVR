@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
   require Logger
 
   alias Membrane.Pad
+  alias SimpleMediaServer.Ingest.Membrane.BlackholeStorage
   alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
 
   @doc false
@@ -24,11 +25,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
     chunk_target_duration = Map.get(opts, :chunk_target_duration)
     rtmp_url = normalize_rtmp_url(Map.get(opts, :rtmp_url))
 
-    storage = %EmsLiteStorage{
-      destination: parent,
-      config: Map.fetch!(opts, :config),
-      camera: Map.fetch!(opts, :camera)
-    }
+    storage = storage(opts, parent)
 
     spec = [
       child(:source, %Membrane.Hackney.Source{
@@ -228,6 +225,16 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
           ]
       end
     end)
+  end
+
+  defp storage(%{storage_mode: "blackhole"}, parent), do: %BlackholeStorage{destination: parent}
+
+  defp storage(opts, parent) do
+    %EmsLiteStorage{
+      destination: parent,
+      config: Map.fetch!(opts, :config),
+      camera: Map.fetch!(opts, :camera)
+    }
   end
 
   defp demuxer_output(track) do

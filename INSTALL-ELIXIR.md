@@ -119,7 +119,7 @@ That makes local loopback archive export work even without nginx, although nginx
 
 ## Runtime stream management
 
-Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `authMode`, and `authToken`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `authMode`, and `authToken`. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
 
 Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor, ingest producer runner, and optional SRS monitor are started lazily; disabling the stream stops them again. Segment indexes are managed separately so archive metadata can still be read without holding per-camera runtime processes.
 
@@ -128,6 +128,8 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 SimpleDVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (300 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
 
 SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `membrane` for RTSP and direct HTTP(S) MPEG-TS `.ts` sources; the Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4` and can publish H.264/AAC streams to `rtmpPushUrl`. Set `ingestProducer: "ffmpeg"` globally or per camera to force the ffmpeg producer; unsupported sources fall back to ffmpeg automatically. H.265/HEVC RTSP streams keep DVR recording in Membrane, but RTMP/SRS publish is skipped unless the camera or ffmpeg transcodes to H.264. When EMS-lite mirror is enabled for ffmpeg ingest, the ffmpeg producer writes transient HLS/fMP4 output under `dvrRoot/segments/_ingest/<camera>/...`; the watcher mirrors those media-only `.m4s` files into durable self-initializing `.fmp4` archive files. Public HLS segment URLs still use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments` and does not serve `_ingest`.
+
+`membraneStorage` defaults to `archive`. Set it to `blackhole` only for profiling/debugging: the Membrane ingest pipeline still runs, but video segments are discarded instead of being written to the archive or indexed.
 
 SimpleDVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by either archive path or `_ingest` path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan. For `ffmpeg` and fallback producers, the segment index checks current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Membrane streams do not run this frequent recent check because the Membrane storage callback writes the archive segment and immediately sends `SegmentIndex.segment_created(...)` itself. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
 
@@ -210,7 +212,7 @@ They are static UIs served from the Elixir app. Stream edits, runtime start/stop
 The panel also reads monitoring and playback endpoints:
 
 - `GET /api/streams` for stream config and runtime status
-- stream responses include `runtimeDesired` and `runtimeOverride`; `runtimeOverride` is `started` or `stopped` only after a temporary runtime-only start/stop
+- stream responses include top-level `runtimeDesired`, `runtimeOverride`, and `running` fields; `runtimeOverride` is `started` or `stopped` only after a temporary runtime-only start/stop, while `running=true` means the ingest producer is currently running
 - stream responses include `ffmpegStartedAtUnix` and `ffmpegUptimeSeconds` for the currently running ingest producer; the admin panel shows this uptime in the stream list and selected-stream status pills
 - stream responses include `ffprobeSummary` with video codec, audio codec, and bitrate from the last saved `ffprobe`; the admin panel shows these values and SRS/WebRTC publish readiness as tags in the stream list
 - stream responses include `archiveStatus`, where `writing=true` means the ingest producer is running and the latest indexed segment is still fresh
@@ -509,6 +511,7 @@ The final `find` in `segments` should normally print nothing: preview files shou
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts
+- `membraneStorage: "blackhole"` is a profiling/debug mode for Membrane streams; it discards archive segments and must not be used for production recording
 - `emsLiteMirrorEnabled` enables the experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; it can be set globally or per camera
 - `emsLitePruneMirroredLegacyEnabled` lets retention cycles prune mirrored legacy `.m4s` files automatically after verification
 - `emsLitePruneMirroredLegacyMinAgeSeconds` controls the minimum automatic prune age; default is 3600 seconds

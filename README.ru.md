@@ -98,6 +98,7 @@ mix run --no-halt
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `ingestProducer`: ingest producer, по умолчанию `membrane` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников; `ffmpeg` можно задать глобально или на камере для принудительного ffmpeg producer
+- `membraneStorage`: режим хранилища Membrane, по умолчанию `archive`; `blackhole` — debug/profile режим, в котором Membrane ingest path работает, но сегменты не пишутся в архив
 - `emsLiteMirrorEnabled`: экспериментальный mirror из ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
 - при включенном EMS-lite mirror ffmpeg producer пишет transient HLS-файлы в `dvrRoot/segments/_ingest/<camera>`, а durable archive остается в `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in очистка mirrored legacy `.m4s` во время retention cycles; берутся только камеры с включенным EMS-lite mirror
@@ -106,7 +107,7 @@ mix run --no-halt
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`

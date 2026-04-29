@@ -27,6 +27,25 @@ defmodule SimpleMediaServer.Ingest.RtspTcpDecapsulatorTest do
     assert state.unprocessed_data == <<>>
   end
 
+  test "handles consecutive clean interleaved RTP packets" do
+    first_payload = rtp_payload(10)
+    second_payload = rtp_payload(11)
+    payload = interleaved_packet(first_payload) <> interleaved_packet(second_payload)
+
+    {actions, state} = handle_payload(payload)
+
+    assert [
+             buffer:
+               {:output,
+                [
+                  %Buffer{payload: ^first_payload, metadata: %{camera: "cam1"}},
+                  %Buffer{payload: ^second_payload, metadata: %{camera: "cam1"}}
+                ]}
+           ] = actions
+
+    assert state.unprocessed_data == <<>>
+  end
+
   test "keeps partial RTSP marker while dropping unrelated bytes" do
     {[], state} = Decapsulator.handle_init(%{}, %Decapsulator{rtsp_session: self()})
 

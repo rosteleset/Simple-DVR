@@ -32,6 +32,7 @@ defmodule SimpleMediaServer.Streams do
     ffmpeg_args: "ffmpegArgs",
     rtmp_push_url: "rtmpPushUrl",
     ingest_producer: "ingestProducer",
+    membrane_storage: "membraneStorage",
     ems_lite_mirror_enabled: "emsLiteMirrorEnabled",
     auth_mode: "authMode",
     auth_token: "authToken"
@@ -278,6 +279,8 @@ defmodule SimpleMediaServer.Streams do
       rtmpPushUrl: camera.rtmp_push_url,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
+      membraneStorage: camera.membrane_storage,
+      effectiveMembraneStorage: SimpleMediaServer.Config.membrane_storage_mode(config, camera),
       membraneH265RepeatParameterSets: camera.membrane_h265_repeat_parameter_sets,
       emsLiteMirrorEnabled: camera.ems_lite_mirror_enabled,
       emsLiteMirrorActive: SimpleMediaServer.Config.ems_lite_mirror_enabled?(config, camera),
@@ -342,6 +345,11 @@ defmodule SimpleMediaServer.Streams do
   end
 
   defp archive_status(%Camera{} = camera, runtime, config, ffprobe_summary) do
+    membrane_storage_mode = SimpleMediaServer.Config.membrane_storage_mode(config, camera)
+
+    blackhole_storage? =
+      Producer.name(config, camera) == "membrane" and membrane_storage_mode == "blackhole"
+
     latest_unix =
       camera.name
       |> latest_archive_entry()
@@ -353,11 +361,12 @@ defmodule SimpleMediaServer.Streams do
 
     %{
       writing:
-        runtime.running == true and is_integer(lag_seconds) and
+        not blackhole_storage? and runtime.running == true and is_integer(lag_seconds) and
           lag_seconds <= stale_after_seconds,
       latestUnix: latest_unix,
       lagSeconds: lag_seconds,
-      staleAfterSeconds: stale_after_seconds
+      staleAfterSeconds: stale_after_seconds,
+      membraneStorage: membrane_storage_mode
     }
   end
 

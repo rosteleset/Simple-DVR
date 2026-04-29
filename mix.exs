@@ -25,6 +25,7 @@ defmodule SimpleMediaServer.MixProject do
       {:jason, "~> 1.4"},
       {:membrane_core, "~> 1.1"},
       {:membrane_rtsp, path: "vendor/membrane_rtsp", override: true},
+      {:membrane_rtp_plugin, path: "vendor/membrane_rtp_plugin", override: true},
       {:membrane_rtsp_plugin, path: "vendor/membrane_rtsp_plugin"},
       {:membrane_http_adaptive_stream_plugin,
        path: "vendor/membrane_http_adaptive_stream_plugin"},

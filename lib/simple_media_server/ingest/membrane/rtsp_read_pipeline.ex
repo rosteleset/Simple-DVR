@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
   require Logger
 
   alias Membrane.Pad
+  alias SimpleMediaServer.Ingest.Membrane.BlackholeStorage
   alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
   alias SimpleMediaServer.Ingest.Membrane.TrackFingerprint
 
@@ -32,11 +33,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
     chunk_target_duration = Map.get(opts, :chunk_target_duration)
     rtmp_url = normalize_rtmp_url(Map.get(opts, :rtmp_url))
 
-    storage = %EmsLiteStorage{
-      destination: parent,
-      config: Map.fetch!(opts, :config),
-      camera: Map.fetch!(opts, :camera)
-    }
+    storage = storage(opts, parent)
 
     spec = [
       child(:source, %Membrane.RTSP.Source{
@@ -228,6 +225,16 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
         max_attempts: 5
       })
     ]
+  end
+
+  defp storage(%{storage_mode: "blackhole"}, parent), do: %BlackholeStorage{destination: parent}
+
+  defp storage(opts, parent) do
+    %EmsLiteStorage{
+      destination: parent,
+      config: Map.fetch!(opts, :config),
+      camera: Map.fetch!(opts, :camera)
+    }
   end
 
   defp rtmp_tracks(_supported, %{rtmp_url: nil}), do: []

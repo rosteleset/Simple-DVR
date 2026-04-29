@@ -39,6 +39,7 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ingest_producer: ingest_producer_value(raw, "ingestProducer", "membrane"),
+         membrane_storage: membrane_storage_value(raw, "membraneStorage", "archive"),
          membrane_h265_repeat_parameter_sets:
            boolean_value(raw, "membraneH265RepeatParameterSets", true),
          ems_lite_mirror_enabled: boolean_value(raw, "emsLiteMirrorEnabled", false),
@@ -111,6 +112,7 @@ defmodule SimpleMediaServer.Config.Loader do
              ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
              rtmp_push_url: rtmp_push_url_value(raw, name),
              ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
+             membrane_storage: optional_membrane_storage(raw, "membraneStorage"),
              membrane_h265_repeat_parameter_sets:
                optional_boolean(raw, "membraneH265RepeatParameterSets"),
              ems_lite_mirror_enabled: optional_boolean(raw, "emsLiteMirrorEnabled"),
@@ -177,6 +179,33 @@ defmodule SimpleMediaServer.Config.Loader do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
       "membrane" -> "membrane"
       "ffmpeg" -> "ffmpeg"
+      _other -> default
+    end
+  end
+
+  defp membrane_storage_value(raw, key, default) do
+    raw
+    |> optional_string(key)
+    |> normalize_membrane_storage(default)
+  end
+
+  defp optional_membrane_storage(raw, key) do
+    raw
+    |> optional_string(key)
+    |> normalize_optional_membrane_storage()
+  end
+
+  defp normalize_optional_membrane_storage(nil), do: nil
+  defp normalize_optional_membrane_storage(value), do: normalize_membrane_storage(value, nil)
+
+  defp normalize_membrane_storage(nil, default), do: default
+
+  defp normalize_membrane_storage(value, default) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
+      "archive" -> "archive"
+      "default" -> "archive"
+      "blackhole" -> "blackhole"
+      "discard" -> "blackhole"
       _other -> default
     end
   end

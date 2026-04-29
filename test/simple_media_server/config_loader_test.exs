@@ -16,6 +16,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "segmentDuration" => 6,
         "liveWindow" => 10,
         "ingestProducer" => "membrane",
+        "membraneStorage" => "blackhole",
         "membraneH265RepeatParameterSets" => false,
         "emsLiteMirrorEnabled" => true,
         "emsLitePruneMirroredLegacyEnabled" => true,
@@ -49,6 +50,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             "ffmpegArgs" => ["-bsf:v", "dump_extra"],
             "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam2",
             "ingestProducer" => "ffmpeg",
+            "membraneStorage" => "archive",
             "membraneH265RepeatParameterSets" => true,
             "emsLiteMirrorEnabled" => false
           },
@@ -71,6 +73,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "membrane"
+    assert config.membrane_storage == "blackhole"
     assert config.membrane_h265_repeat_parameter_sets == false
     assert config.ems_lite_mirror_enabled == true
     assert config.ems_lite_prune_mirrored_legacy_enabled == true
@@ -98,6 +101,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
     assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg"
+    assert Enum.at(config.cameras, 1).membrane_storage == "archive"
     assert Enum.at(config.cameras, 1).membrane_h265_repeat_parameter_sets == true
     assert Enum.at(config.cameras, 1).ems_lite_mirror_enabled == false
 
@@ -105,6 +109,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
              false
 
     assert Config.membrane_h265_repeat_parameter_sets?(config, Enum.at(config.cameras, 1)) == true
+    assert Config.membrane_storage_mode(config, Enum.at(config.cameras, 0)) == "blackhole"
+    assert Config.membrane_storage_mode(config, Enum.at(config.cameras, 1)) == "archive"
     assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 0)) == true
     assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 1)) == false
     assert Enum.at(config.cameras, 2).retention_days == 0.125

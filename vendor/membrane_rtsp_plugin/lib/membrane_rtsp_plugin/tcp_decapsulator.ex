@@ -56,15 +56,54 @@ defmodule Membrane.RTSP.TCP.Decapsulator do
 
   @impl true
   def handle_buffer(:input, %Buffer{payload: payload, metadata: metadata}, _ctx, state) do
-    packets_binary = state.unprocessed_data <> payload
+    if state.unprocessed_data == <<>> do
+      case fast_complete_interleaved_packets(payload) do
+        {:ok, complete_packets_binaries} ->
+          packets_buffers = packets_to_buffers(complete_packets_binaries, metadata)
+          {[buffer: {:output, packets_buffers}], state}
 
+        :fallback ->
+          parse_buffer(payload, metadata, state)
+      end
+    else
+      parse_buffer(state.unprocessed_data <> payload, metadata, state)
+    end
+  end
+
+  defp parse_buffer(packets_binary, metadata, state) do
     {unprocessed_data, complete_packets_binaries} =
       get_complete_packets(packets_binary, state.rtsp_session)
 
-    packets_buffers =
-      Enum.map(complete_packets_binaries, &%Buffer{payload: &1, metadata: metadata})
-
+    packets_buffers = packets_to_buffers(complete_packets_binaries, metadata)
     {[buffer: {:output, packets_buffers}], %{state | unprocessed_data: unprocessed_data}}
+  end
+
+  defp fast_complete_interleaved_packets(packets_binary) do
+    fast_complete_interleaved_packets(packets_binary, [])
+  end
+
+  defp fast_complete_interleaved_packets(<<>>, complete_packets) do
+    {:ok, Enum.reverse(complete_packets)}
+  end
+
+  defp fast_complete_interleaved_packets(
+         <<"$", channel_id, payload_length::size(16), packet::binary-size(payload_length),
+           rest::binary>>,
+         complete_packets
+       )
+       when channel_id <= @max_interleaved_channel_id and payload_length > 0 and
+              payload_length <= @max_interleaved_payload_length do
+    if rtp_or_rtcp_packet?(packet) do
+      fast_complete_interleaved_packets(rest, [packet | complete_packets])
+    else
+      :fallback
+    end
+  end
+
+  defp fast_complete_interleaved_packets(_packets_binary, _complete_packets), do: :fallback
+
+  defp packets_to_buffers(complete_packets_binaries, metadata) do
+    Enum.map(complete_packets_binaries, &%Buffer{payload: &1, metadata: metadata})
   end
 
   @spec get_complete_packets(binary(), RTSP.t() | nil, [binary()]) ::

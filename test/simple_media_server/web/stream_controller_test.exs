@@ -84,6 +84,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["ffmpegStartedAtUnix"] == nil
     assert stream["ffmpegUptimeSeconds"] == nil
     assert stream["ingestProducer"] == nil
+    assert stream["membraneStorage"] == nil
+    assert stream["effectiveMembraneStorage"] == "archive"
     assert stream["effectiveIngestProducer"] == "ffmpeg"
     assert Map.has_key?(stream, "ffprobeSummary")
 
@@ -107,6 +109,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "ffmpegStartedAtUnix" => nil,
              "ffmpegUptimeSeconds" => nil,
              "ingestProducer" => nil,
+             "membraneStorage" => nil,
+             "effectiveMembraneStorage" => "archive",
              "effectiveIngestProducer" => "ffmpeg",
              "archiveStatus" => %{"writing" => false}
            } =
@@ -337,6 +341,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "enabled" => false,
           "retentionDays" => "6h",
           "ingestProducer" => "ffmpeg",
+          "membraneStorage" => "blackhole",
           "authMode" => "static",
           "authToken" => "stream-secret"
         })
@@ -351,7 +356,10 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "enabled" => false,
              "supervisorRunning" => false,
              "ingestProducer" => "ffmpeg",
+             "membraneStorage" => "blackhole",
+             "effectiveMembraneStorage" => "blackhole",
              "effectiveIngestProducer" => "ffmpeg",
+             "archiveStatus" => %{"membraneStorage" => "blackhole"},
              "authMode" => "static",
              "authToken" => "stream-secret"
            } =
@@ -360,6 +368,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert {:ok, added} = Store.fetch_camera(name)
     assert added.retention_days == 0.25
     assert added.ingest_producer == "ffmpeg"
+    assert added.membrane_storage == "blackhole"
     assert added.auth_mode == "static"
     assert added.auth_token == "stream-secret"
 
@@ -373,6 +382,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "retensionDays" => "180m",
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
+          "membraneStorage" => "archive",
           "authMode" => "authBackend",
           "authToken" => nil
         })
@@ -387,6 +397,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "audioArgs" => ["-an"],
              "rtmpPushUrl" => updated_rtmp,
              "ingestProducer" => nil,
+             "membraneStorage" => "archive",
+             "effectiveMembraneStorage" => "archive",
              "effectiveIngestProducer" => "ffmpeg",
              "srsStreamName" => srs_stream_name,
              "authMode" => "authBackend",
@@ -403,6 +415,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert updated.audio_args == ["-an"]
     assert updated.retention_days == 0.125
     assert updated.ingest_producer == nil
+    assert updated.membrane_storage == "archive"
     assert updated.auth_mode == "authBackend"
     assert updated.auth_token == nil
 
