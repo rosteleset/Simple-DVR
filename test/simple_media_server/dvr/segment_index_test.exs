@@ -233,6 +233,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
     Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
 
+    camera = %{camera | ingest_producer: "ffmpeg"}
     current_hour = local_hour_dir(0)
 
     write_segment(dvr_root, camera.name, current_hour, 0)
@@ -258,6 +259,40 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "does not reconcile missed recent segments for membrane producer", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
+
+    current_hour = local_hour_dir(0)
+
+    write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+
+    assert :sys.get_state(pid).recent_reconciliation_enabled == false
+
+    Process.sleep(1_100)
+    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 4)
+    Process.sleep(100)
+
+    assert total_count(camera.name) == 1
+
+    SegmentIndex.segment_created(camera.name, second_segment_path)
+    wait_for_total_count(camera.name, 2)
+
+    refute Enum.any?(
+             EventLogStore.list(200),
+             &(&1.event == "segment_index_recent_reconcile_needed" and
+                 &1.camera == camera.name)
+           )
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "logs newly added recent hour as a normal reconciliation", %{
     dvr_root: dvr_root,
     camera: camera
@@ -265,6 +300,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
     Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
 
+    camera = %{camera | ingest_producer: "ffmpeg"}
     previous_hour = local_hour_dir(-3_600)
     current_hour = local_hour_dir(0)
 

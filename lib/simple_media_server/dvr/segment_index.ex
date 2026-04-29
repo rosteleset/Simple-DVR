@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.Ingest.ProducerSelector
   alias SimpleMediaServer.Names
   alias SimpleMediaServer.Profiling
 
@@ -95,6 +96,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     :exit, _reason -> camera.enabled
   end
 
+  defp recent_reconciliation_enabled?(%Config{} = config, %Camera{} = camera) do
+    ProducerSelector.effective_name(config, camera) != "membrane"
+  end
+
   @impl true
   def init(%Camera{} = camera) do
     Process.flag(:fullsweep_after, 10)
@@ -116,6 +121,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         event_driven: event_driven,
         polling_enabled: not event_driven,
         runtime_active: runtime_active?(camera),
+        recent_reconciliation_enabled: recent_reconciliation_enabled?(config, camera),
         historical_entries: [],
         historical_ranges: nil,
         recent_hour_entries: %{},
@@ -142,7 +148,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     if state.runtime_active do
       send(self(), :refresh)
-      schedule_reconcile_check(state.reconcile_check_interval_ms)
+      schedule_reconcile_check(state)
     end
 
     {:ok, state, :hibernate}
@@ -464,14 +470,19 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_info(:reconcile_check, %{recent_reconciliation_enabled: false} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
   def handle_info(:reconcile_check, %{refresh_in_progress: true} = state) do
-    schedule_reconcile_check(state.reconcile_check_interval_ms)
+    schedule_reconcile_check(state)
     {:noreply, state}
   end
 
   @impl true
   def handle_info(:reconcile_check, %{reconciliation_in_progress: true} = state) do
-    schedule_reconcile_check(state.reconcile_check_interval_ms)
+    schedule_reconcile_check(state)
     {:noreply, state}
   end
 
@@ -487,7 +498,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
           start_reconciliation(state, "recent metadata changed: #{reason.summary}")
       end
 
-    schedule_reconcile_check(next_state.reconcile_check_interval_ms)
+    schedule_reconcile_check(next_state)
     {:noreply, next_state}
   end
 
@@ -2073,8 +2084,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     Process.send_after(self(), :refresh, interval_ms)
   end
 
-  defp schedule_reconcile_check(interval_ms) do
-    Process.send_after(self(), :reconcile_check, interval_ms)
+  defp schedule_reconcile_check(
+         %{runtime_active: true, recent_reconciliation_enabled: true} = state
+       ) do
+    Process.send_after(self(), :reconcile_check, state.reconcile_check_interval_ms)
+  end
+
+  defp schedule_reconcile_check(_state) do
+    :ok
   end
 
   defp preferred_existing_entry?(state, %{unix: unix} = entry) when is_integer(unix) do
