@@ -26,6 +26,7 @@
 - `Membrane storage`: добавлен `EmsLiteStorage` для `Membrane.HTTPAdaptiveStream`, который пишет self-initializing EMS-lite segment прямо из storage callback и отправляет `MembraneProducer` только `{segment_created, path, metadata}` без полного payload; `MembraneProducer` больше не хранит init headers/track_kind и не пишет segment data сам.
 - `RTMP sink robustness`: `MembraneProducer` отдельно классифицирует падения child `:rtmp_sink` и применяет отдельный reconnect backoff 30s -> 5min с reset после 10 минут без RTMP failures. Finite `max_attempts` внутри RTMP sink оставлен намеренно: `Membrane.Tee.Parallel` ограничивается самой медленной веткой, поэтому бесконечные попытки подключения к SRS внутри sink могут подвесить HLS/DVR ветку.
 - `SegmentIndex combine/merge`: `combine_entries_and_ranges` и `merge_sorted_entries` больше не прогоняют уже канонические historical/recent списки через полный `canonical_entries` с map+sort. Теперь эти paths делают linear merge с дедупликацией по `unix`, а полный rebuild остаётся только там, где вход действительно неканонический.
+- Deploy `a6da9d5` на `video-server.freedom1.ru`: на временной порции 50 runtime-потоков (`47` writing, `3` not writing из известных проблемных камер) detailed BEAM profile за 5 секунд показал `SegmentIndex.init/1` около `44.7k r/s` и `0.36%`. Основной CPU остался в Membrane elements: `Membrane.H265.Parser` около `38.1%`, `RTP.Demuxer` около `17.5%`, `MP4.Muxer.CMAF` около `9.7%`, `RTSP.TCP.Decapsulator` около `8.3%`, `H264.Parser` около `8.3%`. OS sample на этой порции: `beam.smp` около `0.9` CPU core.
 
 ## Выводы idle CPU эксперимента
 
@@ -43,8 +44,9 @@
 
 ## Следующие задачи
 
-1. Проверить `SegmentIndex combine/merge` после deploy:
-   - на live-профиле убедиться, что `combine_entries_and_ranges` ушёл ниже шума; `RangeBuilder.from_entries` должен оставаться заметным только на reconciliation/full refresh/replacement/cleanup.
+1. Membrane/H265 parser follow-up:
+   - продолжить A/B по HEVC: проверить влияние `repeat_parameter_sets` и возможное удешевление H265 parser path в `membrane_http_adaptive_stream_plugin`;
+   - отдельно сравнить CPU на H264-only и HEVC-heavy порциях одинакового размера.
 
 2. RTMP isolation follow-up:
    - текущий патч снижает restart storm, но RTMP branch всё ещё находится внутри общего Membrane pipeline;
