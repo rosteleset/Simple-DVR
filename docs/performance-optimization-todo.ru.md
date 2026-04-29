@@ -18,13 +18,13 @@
 - `SegmentIndex follow-up`: historical entries теперь хранятся отдельно в state и поддерживаются при full/incremental refresh, recent-hour rotation, reconciliation и historical replacement; обычные операции больше не восстанавливают historical часть через полный `entries_array`.
 - `SegmentIndex ranges`: monotonic append после реального gap теперь обслуживается fast-path и добавляет новый range инкрементально, без fallback rebuild recent части.
 - `Membrane storage`: добавлен `EmsLiteStorage` для `Membrane.HTTPAdaptiveStream`, который пишет self-initializing EMS-lite segment прямо из storage callback и отправляет `MembraneProducer` только `{segment_created, path, metadata}` без полного payload; `MembraneProducer` больше не хранит init headers/track_kind и не пишет segment data сам.
+- `RTMP sink robustness`: `MembraneProducer` отдельно классифицирует падения child `:rtmp_sink` и применяет отдельный reconnect backoff 30s -> 5min с reset после 10 минут без RTMP failures. Finite `max_attempts` внутри RTMP sink оставлен намеренно: `Membrane.Tee.Parallel` ограничивается самой медленной веткой, поэтому бесконечные попытки подключения к SRS внутри sink могут подвесить HLS/DVR ветку.
 
 ## Следующие задачи
 
 1. Более глубокий SegmentIndex follow-up:
    - полный rebuild оставлять только для reconcile/full refresh/replacement/cleanup.
 
-2. RTMP sink robustness:
-   - разобрать однократные `rtmp_sink crashed: writing video frame failed with reason: "Invalid argument"` на `af.sof-nab7_cam1..5` после массового старта;
-   - по возможности не перезапускать весь DVR pipeline из-за временной ошибки RTMP branch;
-   - добавить backoff/classification для RTMP sink errors отдельно от RTSP/DVR errors.
+2. RTMP isolation follow-up:
+   - текущий патч снижает restart storm, но RTMP branch всё ещё находится внутри общего Membrane pipeline;
+   - если RTMP failures останутся заметными, вынести RTMP publish в отдельный publisher/branch, чтобы временная ошибка RTMP не перезапускала DVR/HLS часть.

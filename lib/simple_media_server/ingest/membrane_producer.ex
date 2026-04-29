@@ -14,10 +14,12 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
   alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline
+  alias SimpleMediaServer.Ingest.Membrane.RtmpFailure
   alias SimpleMediaServer.Ingest.Membrane.RtspReadPipeline
 
   @reconnect_base_ms 500
   @reconnect_max_ms 30_000
+  @rtmp_failure_reset_ms 10 * 60_000
   @segment_watchdog_ms 15_000
   @segment_stall_ms 90_000
   @no_segment_failure_threshold 3
@@ -102,6 +104,8 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       pipeline_started_monotonic_ms: nil,
       pipeline_last_segment_monotonic_ms: nil,
       failures: 0,
+      rtmp_failures: 0,
+      last_rtmp_failure_monotonic_ms: nil,
       last_segment_monotonic_ms: nil,
       last_fingerprint: nil,
       await_recovery_log: false,
@@ -146,10 +150,12 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   @impl true
   def handle_info({:DOWN, ref, :process, pid, reason}, %{monitor_ref: ref, pipeline: pid} = state) do
+    failure_class = RtmpFailure.classify_exit(reason)
+
     log(
       state,
       :warning,
-      "Membrane #{source_label(state)} pipeline exited: #{compact_exit_reason(reason)}"
+      "Membrane #{source_label(state)} pipeline exited#{failure_class_suffix(failure_class)}: #{compact_exit_reason(reason)}"
     )
 
     state =
@@ -157,7 +163,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       |> dismiss_pipeline()
       |> Map.put(:await_recovery_log, true)
 
-    {:noreply, schedule_reconnect(state), :hibernate}
+    {:noreply, schedule_reconnect(state, failure_class), :hibernate}
   end
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
@@ -333,7 +339,28 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     :ok
   end
 
-  defp schedule_reconnect(state) do
+  defp schedule_reconnect(state), do: schedule_reconnect(state, :media)
+
+  defp schedule_reconnect(state, :rtmp_sink) do
+    cancel_timer(state.reconnect_timer)
+
+    now = System.monotonic_time(:millisecond)
+    previous_failures = recent_rtmp_failures(state, now)
+    failures = previous_failures + 1
+    delay = RtmpFailure.reconnect_delay_ms(failures)
+
+    log(state, :warning, "Membrane RTMP reconnect in #{delay}ms")
+    ref = Process.send_after(self(), :reconnect, delay)
+
+    %{
+      state
+      | reconnect_timer: ref,
+        rtmp_failures: failures,
+        last_rtmp_failure_monotonic_ms: now
+    }
+  end
+
+  defp schedule_reconnect(state, _failure_class) do
     cancel_timer(state.reconnect_timer)
     failures = state.failures + 1
 
@@ -349,6 +376,16 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     log(state, :warning, "Membrane reconnect in #{delay}ms")
     ref = Process.send_after(self(), :reconnect, delay)
     %{state | reconnect_timer: ref, failures: failures}
+  end
+
+  defp recent_rtmp_failures(%{last_rtmp_failure_monotonic_ms: nil}, _now), do: 0
+
+  defp recent_rtmp_failures(state, now) do
+    if now - state.last_rtmp_failure_monotonic_ms <= @rtmp_failure_reset_ms do
+      state.rtmp_failures
+    else
+      0
+    end
   end
 
   defp no_recent_segments?(%{last_segment_monotonic_ms: nil}), do: true
@@ -427,6 +464,9 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   end
 
   defp maybe_log_recovery(state, _summaries), do: state
+
+  defp failure_class_suffix(:rtmp_sink), do: " after RTMP sink failure"
+  defp failure_class_suffix(_failure_class), do: ""
 
   defp audio_mode(%Camera{disable_audio: true}), do: :off
   defp audio_mode(%Camera{audio_args: ["-an"]}), do: :off
