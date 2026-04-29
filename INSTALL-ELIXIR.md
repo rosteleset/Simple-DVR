@@ -15,7 +15,7 @@ Simple DVR is an Elixir service that keeps:
 - Elixir 1.19+
 - Erlang/OTP 28+
 - `ffmpeg` for archive export, preview generation, and streams explicitly using `ingestProducer: "ffmpeg"`
-- for experimental `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); if the NIF is not built or cannot be loaded, the service falls back to the regular `ffmpeg` producer
+- for experimental `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` for bindgen, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); if the NIF is not built or cannot be loaded, the service falls back to the regular `ffmpeg` producer
 - `inotifywait` from `inotify-tools` on Linux for event-driven archive indexing
 - `nginx` for the usual production `/dvr/` alias setup
 - `SRS` if you use the current RTMP/WebRTC flow

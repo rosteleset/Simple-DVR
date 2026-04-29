@@ -3,6 +3,15 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+if [[ -z "${CARGO:-}" && -x "${HOME:-}/.cargo/bin/cargo" ]]; then
+  CARGO="${HOME}/.cargo/bin/cargo"
+fi
+
+if [[ -z "${RUSTC:-}" && -x "${HOME:-}/.cargo/bin/rustc" ]]; then
+  RUSTC="${HOME}/.cargo/bin/rustc"
+  export RUSTC
+fi
+
 if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
   if [[ -z "${CARGO:-}" && -x /opt/homebrew/bin/cargo ]]; then
     CARGO=/opt/homebrew/bin/cargo
@@ -22,6 +31,16 @@ if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
     PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
     export PKG_CONFIG_PATH
   fi
+fi
+
+if [[ "$(uname -s)" == "Linux" && -z "${LIBCLANG_PATH:-}" ]]; then
+  for clang_dir in /usr/lib/llvm-*/lib; do
+    if [[ -e "$clang_dir/libclang.so" || -e "$clang_dir/libclang.so.1" ]]; then
+      LIBCLANG_PATH="$clang_dir"
+      export LIBCLANG_PATH
+      break
+    fi
+  done
 fi
 
 CARGO_BIN="${CARGO:-cargo}"
