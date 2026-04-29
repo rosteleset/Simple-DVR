@@ -106,6 +106,12 @@ defmodule SimpleMediaServer.Config.Loader do
 
       true ->
         with {:ok, retention_days} <- retention_days_value(raw) do
+          {ffmpeg_input_args, ffmpeg_args} =
+            normalize_ffmpeg_args(
+              string_list_value(raw, "ffmpegInputArgs"),
+              string_list_value(raw, "ffmpegArgs")
+            )
+
           {:ok,
            %Camera{
              name: name,
@@ -114,8 +120,8 @@ defmodule SimpleMediaServer.Config.Loader do
              retention_days: retention_days,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
              audio_args: string_list_value(raw, "audioArgs"),
-             ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
-             ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
+             ffmpeg_input_args: ffmpeg_input_args,
+             ffmpeg_args: ffmpeg_args,
              rtmp_push_url: rtmp_push_url_value(raw, name),
              ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
              membrane_storage: optional_membrane_storage(raw, "membraneStorage"),
@@ -130,6 +136,30 @@ defmodule SimpleMediaServer.Config.Loader do
   end
 
   def build_camera(_raw), do: {:error, :invalid_camera_format}
+
+  defp normalize_ffmpeg_args(input_args, ffmpeg_args) when is_list(input_args) and is_list(ffmpeg_args) do
+    cond do
+      ffmpeg_args == [] and legacy_input_arg_bundle?(input_args) ->
+        {[], input_args}
+
+      true ->
+        {input_args, ffmpeg_args}
+    end
+  end
+
+  defp legacy_input_arg_bundle?(["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]), do: true
+
+  defp legacy_input_arg_bundle?([
+         "-bsf:v",
+         "dump_extra",
+         "-tag:v",
+         "7",
+         "-max_interleave_delta",
+         "0"
+       ]),
+       do: true
+
+  defp legacy_input_arg_bundle?(_), do: false
 
   defp invalid_camera_name?(name) do
     String.contains?(name, "/") or name in [".", ".."]

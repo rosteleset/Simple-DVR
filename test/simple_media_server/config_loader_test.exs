@@ -208,4 +208,43 @@ defmodule SimpleMediaServer.Config.LoaderTest do
 
     File.rm(path)
   end
+
+  test "migrates legacy ffmpegInputArgs to ffmpegArgs" do
+    path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "cameras" => [
+          %{
+            "name" => "cam1",
+            "source" => "rtsp://example.invalid",
+            "ffmpegInputArgs" => ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
+          },
+          %{
+            "name" => "cam2",
+            "source" => "rtsp://example.invalid",
+            "ffmpegInputArgs" => ["-re", "-timeout", "100"],
+            "ffmpegArgs" => ["-tag:v", "7"]
+          },
+          %{
+            "name" => "cam3",
+            "source" => "rtsp://example.invalid",
+            "ffmpegInputArgs" => ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
+          }
+        ]
+      })
+    )
+
+    assert {:ok, config} = Loader.load(path)
+
+    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_input_args) == []
+    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_args) == ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
+    assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_input_args) == ["-re", "-timeout", "100"]
+    assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_args) == ["-tag:v", "7"]
+    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_input_args) == []
+    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_args) == ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
+
+    File.rm(path)
+  end
 end
