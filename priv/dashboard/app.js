@@ -2,7 +2,11 @@
   const state = {
     previous: null,
     timer: null,
-    refreshMs: 10000
+    refreshMs: 10000,
+    lastCpuUsage: {
+      aggregate: null,
+      cores: new Map()
+    }
   };
 
   const els = {
@@ -226,7 +230,10 @@
   }
 
   function renderCpu(cpu, previousCpu) {
-    const aggregateUsage = cpuUsage(cpu.aggregate, previousCpu && previousCpu.aggregate);
+    const aggregateUsage = cachedCpuUsage(
+      "aggregate",
+      cpuUsage(cpu.aggregate, previousCpu && previousCpu.aggregate)
+    );
     const load = cpu.loadAverage;
     const loadText = load
       ? `${formatNumber(load.oneMinute)} / ${formatNumber(load.fiveMinute)} / ${formatNumber(load.fifteenMinute)}`
@@ -243,7 +250,7 @@
     els.cpuCores.innerHTML = "";
     for (const core of cpu.cores || []) {
       const prevCore = previousCpu && (previousCpu.cores || []).find((item) => item.name === core.name);
-      els.cpuCores.appendChild(barRow(core.name, cpuUsage(core, prevCore)));
+      els.cpuCores.appendChild(barRow(core.name, cachedCpuUsage(core.name, cpuUsage(core, prevCore))));
     }
   }
 
@@ -308,15 +315,20 @@
 
   function topProcessRows(processes, cpu, previous) {
     const samples = processes.samples || [];
+    const rows = samples.length > 0 ? samples : uniqueProcessRows([processes.topCpuTime, processes.topMemory]);
+
     if (!previous || !previous.processes || !previous.cpu || !cpu.aggregate || !previous.cpu.aggregate) {
-      return (processes.topMemory || samples).map((item) => ({ ...item, cpuPercent: null }));
+      return rows.map((item) => ({ ...item, cpuPercent: null }));
     }
 
-    const previousByPid = new Map((previous.processes.samples || []).map((item) => [item.pid, item]));
+    const previousSamples = previous.processes.samples || [];
+    const previousRows =
+      samples.length > 0 ? previousSamples : uniqueProcessRows([previous.processes.topCpuTime, previous.processes.topMemory]);
+    const previousByPid = new Map(previousRows.map((item) => [item.pid, item]));
     const totalDelta = cpu.aggregate.total - previous.cpu.aggregate.total;
     const cores = cpu.logicalCores || (cpu.cores || []).length || 1;
 
-    return samples
+    return rows
       .map((item) => {
         const prev = previousByPid.get(item.pid);
         const delta = prev ? item.cpuTimeJiffies - prev.cpuTimeJiffies : null;
@@ -328,6 +340,22 @@
         if (cpuDiff !== 0) return cpuDiff;
         return (right.rssBytes || 0) - (left.rssBytes || 0);
       });
+  }
+
+  function uniqueProcessRows(groups) {
+    const rows = [];
+    const seen = new Set();
+
+    for (const group of groups || []) {
+      for (const item of group || []) {
+        const key = item.pid == null ? `${item.name || ""}:${item.rssBytes || ""}` : String(item.pid);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push(item);
+      }
+    }
+
+    return rows;
   }
 
   function renderNetwork(network, snapshot, previous) {
@@ -539,6 +567,19 @@
     const busyDelta = current.busy - previous.busy;
     if (totalDelta <= 0) return null;
     return clamp((busyDelta / totalDelta) * 100, 0, 100);
+  }
+
+  function cachedCpuUsage(key, value) {
+    if (value != null) {
+      if (key === "aggregate") {
+        state.lastCpuUsage.aggregate = value;
+      } else {
+        state.lastCpuUsage.cores.set(key, value);
+      }
+      return value;
+    }
+
+    return key === "aggregate" ? state.lastCpuUsage.aggregate : state.lastCpuUsage.cores.get(key) ?? null;
   }
 
   function percent(used, total) {
