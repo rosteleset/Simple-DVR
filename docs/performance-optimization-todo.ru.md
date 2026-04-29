@@ -17,17 +17,14 @@
 - `Retention cleanup`: частичные часы/preview-директории обходятся в sorted-порядке с остановом на первом non-expired файле; имя файла парсится до `File.regular?`; добавлен per-camera deletion budget (`:retention_max_expired_dirs_per_camera`, `:retention_max_expired_files_per_camera`); рекурсивный prune пустых директорий запускается только после реального удаления; `SegmentIndex.archive_changed` остается одним событием на камеру после пачки удалений.
 - `SegmentIndex follow-up`: historical entries теперь хранятся отдельно в state и поддерживаются при full/incremental refresh, recent-hour rotation, reconciliation и historical replacement; обычные операции больше не восстанавливают historical часть через полный `entries_array`.
 - `SegmentIndex ranges`: monotonic append после реального gap теперь обслуживается fast-path и добавляет новый range инкрементально, без fallback rebuild recent части.
+- `Membrane storage`: добавлен `EmsLiteStorage` для `Membrane.HTTPAdaptiveStream`, который пишет self-initializing EMS-lite segment прямо из storage callback и отправляет `MembraneProducer` только `{segment_created, path, metadata}` без полного payload; `MembraneProducer` больше не хранит init headers/track_kind и не пишет segment data сам.
 
 ## Следующие задачи
 
 1. Более глубокий SegmentIndex follow-up:
    - полный rebuild оставлять только для reconcile/full refresh/replacement/cleanup.
 
-2. Membrane storage follow-up:
-   - рассмотреть custom storage/sink, который пишет EMS-lite segment прямо на диск;
-   - `MembraneProducer` должен получать только `{segment_created, path, metadata}`, а не полный payload.
-
-3. RTMP sink robustness:
+2. RTMP sink robustness:
    - разобрать однократные `rtmp_sink crashed: writing video frame failed with reason: "Invalid argument"` на `af.sof-nab7_cam1..5` после массового старта;
    - по возможности не перезапускать весь DVR pipeline из-за временной ошибки RTMP branch;
    - добавить backoff/classification для RTMP sink errors отдельно от RTSP/DVR errors.

@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
   require Logger
 
   alias Membrane.Pad
+  alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
   alias SimpleMediaServer.Ingest.Membrane.TrackFingerprint
 
   @doc false
@@ -31,7 +32,11 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
     chunk_target_duration = Map.get(opts, :chunk_target_duration)
     rtmp_url = normalize_rtmp_url(Map.get(opts, :rtmp_url))
 
-    storage = %Membrane.HTTPAdaptiveStream.Storages.SendStorage{destination: parent}
+    storage = %EmsLiteStorage{
+      destination: parent,
+      config: Map.fetch!(opts, :config),
+      camera: Map.fetch!(opts, :camera)
+    }
 
     spec = [
       child(:source, %Membrane.RTSP.Source{

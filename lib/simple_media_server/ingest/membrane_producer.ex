@@ -7,13 +7,12 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   require Logger
 
-  alias Membrane.HTTPAdaptiveStream.Storages.SendStorage
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.EventLogStore
-  alias SimpleMediaServer.Ingest.FileContract
+  alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
   alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline
   alias SimpleMediaServer.Ingest.Membrane.RtspReadPipeline
 
@@ -104,8 +103,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       pipeline_last_segment_monotonic_ms: nil,
       failures: 0,
       last_segment_monotonic_ms: nil,
-      headers: %{},
-      track_kind: %{},
       last_fingerprint: nil,
       await_recovery_log: false,
       source_kind: source_kind(camera.source),
@@ -166,14 +163,8 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
 
   def handle_info({:sms_membrane, :tracks_ready, _stream_id, fingerprint, summaries}, state) do
-    track_kind =
-      summaries
-      |> Enum.map(fn summary -> {normalize_track_id(summary.control_path), summary.type} end)
-      |> Map.new()
-
     state =
       state
-      |> Map.put(:track_kind, track_kind)
       |> detect_codec_change(fingerprint)
       |> maybe_log_recovery(summaries)
 
@@ -213,37 +204,17 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     {:noreply, schedule_reconnect(state), :hibernate}
   end
 
-  def handle_info({SendStorage, :store, %{type: :manifest}}, state), do: {:noreply, state}
-  def handle_info({SendStorage, :store, %{type: :partial_segment}}, state), do: {:noreply, state}
-  def handle_info({SendStorage, :remove, _msg}, state), do: {:noreply, state}
+  def handle_info({EmsLiteStorage, :segment_created, %{path: path}}, state) do
+    SegmentIndex.segment_created(state.camera.name, path)
+    now = System.monotonic_time(:millisecond)
 
-  def handle_info(
-        {SendStorage, :store, %{type: :header, parent_id: track_id, contents: data}},
-        state
-      ) do
-    track_id = normalize_track_id(track_id)
-    header = IO.iodata_to_binary(data)
-
-    headers =
-      case Map.get(state.headers, track_id) do
-        nil -> Map.put(state.headers, track_id, header)
-        ^header -> state.headers
-        _other -> state.headers
-      end
-
-    {:noreply, %{state | headers: headers}}
-  end
-
-  def handle_info(
-        {SendStorage, :store, %{type: :segment, parent_id: track_id, contents: data}},
-        state
-      ) do
-    {:noreply, maybe_write_segment(state, track_id, data)}
-  end
-
-  def handle_info({SendStorage, :store, msg}, state) do
-    log(state, :info, "Membrane ignored storage message: #{inspect(Map.take(msg, [:type]))}")
-    {:noreply, state}
+    {:noreply,
+     %{
+       state
+       | failures: 0,
+         last_segment_monotonic_ms: now,
+         pipeline_last_segment_monotonic_ms: now
+     }}
   end
 
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state, :hibernate}
@@ -271,6 +242,8 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
         stream_id: state.camera.name,
         stream_url: state.camera.source,
         rtmp_url: state.camera.rtmp_push_url,
+        config: state.config,
+        camera: state.camera,
         audio_mode: state.audio_mode,
         segment_duration: Membrane.Time.seconds(segment_seconds),
         chunk_target_duration: Membrane.Time.seconds(chunk_seconds)
@@ -434,86 +407,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     :ok
   end
 
-  defp maybe_write_segment(state, track_id, data) do
-    track_id = normalize_track_id(track_id)
-
-    if video_track?(state, track_id) do
-      case Map.get(state.headers, track_id) do
-        nil ->
-          log(state, :warning, "Membrane received video segment before init; skipping")
-          state
-
-        init ->
-          case write_self_initializing_segment(state, init, data, DateTime.utc_now()) do
-            {:ok, path} ->
-              SegmentIndex.segment_created(state.camera.name, path)
-              now = System.monotonic_time(:millisecond)
-
-              %{
-                state
-                | failures: 0,
-                  last_segment_monotonic_ms: now,
-                  pipeline_last_segment_monotonic_ms: now
-              }
-
-            {:error, reason} ->
-              log(state, :error, "Membrane DVR segment write failed: #{inspect(reason)}")
-              state
-          end
-      end
-    else
-      state
-    end
-  end
-
-  defp video_track?(state, track_id) do
-    case Map.get(state.track_kind, track_id) do
-      :video -> true
-      :audio -> false
-      nil -> state.audio_mode == :off
-    end
-  end
-
-  defp write_self_initializing_segment(state, init, media, %DateTime{} = at) do
-    unix_ms = DateTime.to_unix(at, :millisecond)
-
-    case FileContract.archive_segment_path(state.config, state.camera, unix_ms) do
-      {:ok, path} ->
-        tmp_path = tmp_path(path)
-
-        case write_segment(path, tmp_path, init, media) do
-          :ok ->
-            {:ok, path}
-
-          {:error, reason} ->
-            _ = File.rm(tmp_path)
-            {:error, reason}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp write_segment(path, tmp_path, init, media) do
-    with :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(tmp_path, [init, media]),
-         :ok <- File.rename(tmp_path, path) do
-      :ok
-    end
-  end
-
-  defp tmp_path(path) do
-    Path.join(
-      Path.dirname(path),
-      ".#{Path.basename(path)}.#{System.unique_integer([:positive])}.tmp"
-    )
-  end
-
-  defp normalize_track_id(track_id) when is_binary(track_id), do: track_id
-  defp normalize_track_id(track_id) when is_reference(track_id), do: inspect(track_id)
-  defp normalize_track_id(track_id), do: to_string(track_id)
-
   defp detect_codec_change(state, fingerprint) do
     case state.last_fingerprint do
       nil ->
@@ -524,7 +417,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
       _old ->
         log(state, :warning, "Membrane SDP codec/parameter change detected")
-        %{state | last_fingerprint: fingerprint, headers: %{}}
+        %{state | last_fingerprint: fingerprint}
     end
   end
 

@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
   require Logger
 
   alias Membrane.Pad
+  alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
 
   @doc false
   def start_link(opts) when is_map(opts) do
@@ -23,7 +24,11 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
     chunk_target_duration = Map.get(opts, :chunk_target_duration)
     rtmp_url = normalize_rtmp_url(Map.get(opts, :rtmp_url))
 
-    storage = %Membrane.HTTPAdaptiveStream.Storages.SendStorage{destination: parent}
+    storage = %EmsLiteStorage{
+      destination: parent,
+      config: Map.fetch!(opts, :config),
+      camera: Map.fetch!(opts, :camera)
+    }
 
     spec = [
       child(:source, %Membrane.Hackney.Source{
