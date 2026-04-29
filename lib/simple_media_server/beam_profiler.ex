@@ -7,7 +7,7 @@ defmodule SimpleMediaServer.BeamProfiler do
   @max_duration_ms 60_000
   @default_limit 30
   @max_limit 200
-  @state_get_timeout_ms 20
+  @state_get_timeout_ms 50
 
   def profile(opts \\ []) do
     duration_ms = opts |> Keyword.get(:duration_ms, @default_duration_ms) |> clamp_duration()
@@ -149,11 +149,87 @@ defmodule SimpleMediaServer.BeamProfiler do
   defp membrane_metadata(samples) do
     samples
     |> membrane_producers()
-    |> Enum.reduce(%{}, fn producer, acc ->
-      acc
-      |> Map.put(producer.pid, producer_metadata(producer))
-      |> maybe_put_pipeline_metadata(producer)
+    |> then(fn producers ->
+      path_metadata = membrane_path_metadata(samples, producers)
+
+      Enum.reduce(producers, path_metadata, fn producer, acc ->
+        acc
+        |> Map.put(producer.pid, producer_metadata(producer))
+        |> maybe_put_pipeline_metadata(producer)
+      end)
     end)
+  end
+
+  defp membrane_path_metadata(samples, producers) do
+    producers_by_pipeline_ref =
+      producers
+      |> Enum.flat_map(fn producer ->
+        case pipeline_path_ref(producer.pipeline) do
+          nil -> []
+          ref -> [{ref, producer}]
+        end
+      end)
+      |> Map.new()
+
+    samples
+    |> Enum.flat_map(fn {pid, sample} ->
+      case sample.membranePath do
+        [pipeline_ref | path] ->
+          case Map.fetch(producers_by_pipeline_ref, pipeline_ref) do
+            {:ok, producer} -> [{pid, path_metadata(producer, path)}]
+            :error -> []
+          end
+
+        _other ->
+          []
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp path_metadata(producer, path) do
+    stage = path_stage(path)
+
+    %{
+      camera: producer.camera,
+      sourceKind: producer.sourceKind,
+      audioMode: producer.audioMode,
+      rtmpPush: producer.rtmpPush,
+      componentType: "membrane",
+      componentName: List.last(path) || "pipeline",
+      componentModule: module_from_path(path),
+      stage: stage
+    }
+  end
+
+  defp pipeline_path_ref(pid) when is_pid(pid) do
+    pid
+    |> inspect()
+    |> String.replace_prefix("#PID", "")
+    |> Kernel.<>("/")
+  end
+
+  defp pipeline_path_ref(_pid), do: nil
+
+  defp path_stage([]), do: "pipeline"
+  defp path_stage(path), do: Enum.join(path, "")
+
+  defp module_from_path(path) do
+    stage = path_stage(path)
+
+    cond do
+      String.ends_with?(stage, ":source/") -> "Membrane.RTSP.Source"
+      String.ends_with?(stage, ":sink/") -> "Membrane.HTTPAdaptiveStream.SinkBin"
+      String.contains?(stage, ":rtp_demuxer") -> "Membrane.RTP.Demuxer"
+      String.contains?(stage, ":tcp_source") -> "Membrane.TCP.Source"
+      String.contains?(stage, ":tcp_decapsulator") -> "Membrane.RTSP.TCP.Decapsulator"
+      String.contains?(stage, ":demuxer") -> "Membrane.MPEG.TS.Demuxer"
+      String.contains?(stage, ":rtmp_sink") -> "Membrane.RTMP.Sink"
+      String.contains?(stage, ":rtmp_tee") -> "Membrane.Tee.Parallel"
+      String.contains?(stage, ":rtmp_h264_parser") -> "Membrane.H264.Parser"
+      String.contains?(stage, ":aac_parser") -> "Membrane.AAC.Parser"
+      true -> nil
+    end
   end
 
   defp membrane_producers(samples) do
@@ -164,12 +240,14 @@ defmodule SimpleMediaServer.BeamProfiler do
     |> Enum.flat_map(fn {pid, _sample} ->
       case get_state(pid) do
         %{camera: %Camera{} = camera} = state ->
+          pipeline = state |> Map.get(:pipeline) |> actual_pipeline_pid()
+
           [
             %{
               pid: pid,
               camera: camera.name,
               sourceKind: state |> Map.get(:source_kind) |> atom_to_string(),
-              pipeline: Map.get(state, :pipeline),
+              pipeline: pipeline,
               audioMode: state |> Map.get(:audio_mode) |> atom_to_string(),
               rtmpPush: camera.rtmp_push_url not in [nil, ""]
             }
@@ -179,6 +257,39 @@ defmodule SimpleMediaServer.BeamProfiler do
           []
       end
     end)
+  end
+
+  defp actual_pipeline_pid(pid) when is_pid(pid) do
+    cond do
+      pipeline_pid?(pid) ->
+        pid
+
+      true ->
+        pid
+        |> supervisor_child_pids()
+        |> Enum.find(&pipeline_pid?/1)
+    end
+  end
+
+  defp actual_pipeline_pid(_pid), do: nil
+
+  defp pipeline_pid?(pid) when is_pid(pid) do
+    match?(%{__struct__: Membrane.Core.Pipeline.State}, get_state(pid))
+  end
+
+  defp pipeline_pid?(_pid), do: false
+
+  defp supervisor_child_pids(pid) do
+    pid
+    |> Supervisor.which_children()
+    |> Enum.flat_map(fn
+      {_id, child, _type, _modules} when is_pid(child) -> [child]
+      _other -> []
+    end)
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
   end
 
   defp producer_metadata(producer) do
