@@ -43,6 +43,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
         stream_uri: stream_url,
         transport: :tcp,
         allowed_media_types: allowed_media_types,
+        allowed_media_encodings: allowed_media_encodings(audio_mode),
         keep_alive_interval: Membrane.Time.seconds(45),
         parse_tracks?: false,
         on_connection_closed: :send_eos
@@ -114,6 +115,12 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspReadPipeline do
   defp track_supported?(%{type: :video} = track), do: h26x?(track)
   defp track_supported?(%{type: :audio} = track), do: aac?(track)
   defp track_supported?(_track), do: false
+
+  defp allowed_media_encodings(:off), do: video_encodings()
+  defp allowed_media_encodings(_audio_mode), do: video_encodings() ++ aac_encodings()
+
+  defp video_encodings, do: ["H264", "H265", "HEVC", "AVC"]
+  defp aac_encodings, do: ["MPEG4-GENERIC", "MP4A-LATM", "AAC"]
 
   defp h26x?(track) do
     encoding = encoding_upper(track)

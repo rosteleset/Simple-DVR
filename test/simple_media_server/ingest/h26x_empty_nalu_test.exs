@@ -47,6 +47,26 @@ defmodule SimpleMediaServer.Ingest.H26xEmptyNaluTest do
     assert nalu.parsed_fields.pic_parameter_set_id == 0
   end
 
+  test "H265 AU splitter keeps NAL unit order while accumulating efficiently" do
+    state = Membrane.H265.AUSplitter.new()
+
+    nalus = [
+      h265_nalu(:vps, 32, "vps"),
+      h265_nalu(:sps, 33, "sps"),
+      h265_nalu(:pps, 34, "pps"),
+      h265_nalu(:trail_r, 1, "slice-1", first_slice?: true),
+      h265_nalu(:trail_r, 1, "slice-1-cont", first_slice?: false),
+      h265_nalu(:aud, 35, "aud"),
+      h265_nalu(:trail_r, 1, "slice-2", first_slice?: true)
+    ]
+
+    assert {[first_au], state} = Membrane.H265.AUSplitter.split(nalus, false, state)
+    assert Enum.map(first_au, & &1.payload) == ["vps", "sps", "pps", "slice-1", "slice-1-cont"]
+
+    assert {[second_au], _state} = Membrane.H265.AUSplitter.split([], true, state)
+    assert Enum.map(second_au, & &1.payload) == ["aud", "slice-2"]
+  end
+
   defp h265_parser_with_parameter_sets do
     state = Membrane.H265.NALuParser.new(:annexb)
 
@@ -63,5 +83,19 @@ defmodule SimpleMediaServer.Ingest.H26xEmptyNaluTest do
 
   defp h265_nalu_payload(nal_unit_type, body) do
     <<0::1, nal_unit_type::6, 0::6, 1::3, body::binary>>
+  end
+
+  defp h265_nalu(type, int_type, payload, opts \\ []) do
+    %Membrane.H26x.NALu{
+      parsed_fields: %{
+        nal_unit_type: int_type,
+        first_slice_segment_in_pic_flag:
+          if(Keyword.get(opts, :first_slice?, false), do: 1, else: 0)
+      },
+      type: type,
+      stripped_prefix: <<>>,
+      payload: payload,
+      status: :valid
+    }
   end
 end

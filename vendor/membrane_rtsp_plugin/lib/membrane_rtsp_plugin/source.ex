@@ -52,6 +52,14 @@ defmodule Membrane.RTSP.Source do
       The media type to accept from the RTSP server.
       """
     ],
+    allowed_media_encodings: [
+      spec: nil | [binary()],
+      default: nil,
+      description: """
+      RTP encoding names to accept from the RTSP server. When set, tracks with other
+      encodings are ignored before SETUP, so the source does not receive unused RTP streams.
+      """
+    ],
     transport: [
       spec: transport(),
       default: :tcp,
@@ -104,6 +112,7 @@ defmodule Membrane.RTSP.Source do
     @type t :: %__MODULE__{
             stream_uri: binary(),
             allowed_media_types: ConnectionManager.media_types(),
+            allowed_media_encodings: [binary()] | nil,
             transport: Source.transport(),
             timeout: Time.t(),
             keep_alive_interval: Time.t(),
@@ -131,6 +140,7 @@ defmodule Membrane.RTSP.Source do
                   ssrc_to_track: %{},
                   rtsp_session: nil,
                   keep_alive_timer: nil,
+                  allowed_media_encodings: nil,
                   keep_alive_method: :get_parameter,
                   parse_tracks?: true,
                   end_of_stream: false,

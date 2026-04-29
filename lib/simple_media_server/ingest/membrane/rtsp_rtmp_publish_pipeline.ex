@@ -31,6 +31,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspRtmpPublishPipeline do
         stream_uri: stream_url,
         transport: :tcp,
         allowed_media_types: allowed_media_types,
+        allowed_media_encodings: allowed_media_encodings(audio_mode),
         keep_alive_interval: Membrane.Time.seconds(45),
         parse_tracks?: false,
         on_connection_closed: :send_eos
@@ -90,6 +91,12 @@ defmodule SimpleMediaServer.Ingest.Membrane.RtspRtmpPublishPipeline do
   end
 
   defp rtmp_parser(link_builder, _track), do: link_builder
+
+  defp allowed_media_encodings(:off), do: video_encodings()
+  defp allowed_media_encodings(_audio_mode), do: video_encodings() ++ aac_encodings()
+
+  defp video_encodings, do: ["H264", "H265", "HEVC", "AVC"]
+  defp aac_encodings, do: ["MPEG4-GENERIC", "MP4A-LATM", "AAC"]
 
   defp rtmp_sink_spec(rtmp_tracks, state) do
     track_types = rtmp_tracks |> Enum.map(& &1.type) |> Enum.uniq()

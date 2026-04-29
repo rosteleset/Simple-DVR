@@ -68,10 +68,11 @@ defmodule Membrane.H265.AUSplitter do
 
     {aus, state} =
       if assume_au_aligned do
-        {state.access_units_to_output ++ [state.nalus_acc],
+        {[current_access_unit(state) | state.access_units_to_output] |> Enum.reverse(),
          %__MODULE__{state | access_units_to_output: [], nalus_acc: []}}
       else
-        {state.access_units_to_output, %__MODULE__{state | access_units_to_output: []}}
+        {Enum.reverse(state.access_units_to_output),
+         %__MODULE__{state | access_units_to_output: []}}
       end
 
     {Enum.reject(aus, &Enum.empty?/1), state}
@@ -84,7 +85,7 @@ defmodule Membrane.H265.AUSplitter do
           rest_nalus,
           %__MODULE__{
             state
-            | nalus_acc: state.nalus_acc ++ [first_nalu],
+            | nalus_acc: [first_nalu | state.nalus_acc],
               fsm_state: :second,
               previous_nalu: first_nalu
           }
@@ -96,7 +97,7 @@ defmodule Membrane.H265.AUSplitter do
           NALu.int_type(first_nalu) in 48..55 ->
         do_split(
           rest_nalus,
-          %__MODULE__{state | nalus_acc: state.nalus_acc ++ [first_nalu]}
+          %__MODULE__{state | nalus_acc: [first_nalu | state.nalus_acc]}
         )
 
       true ->
@@ -116,7 +117,7 @@ defmodule Membrane.H265.AUSplitter do
             state
             | nalus_acc: [first_nalu],
               fsm_state: :first,
-              access_units_to_output: state.access_units_to_output ++ [state.nalus_acc]
+              access_units_to_output: [current_access_unit(state) | state.access_units_to_output]
           }
         )
 
@@ -127,7 +128,7 @@ defmodule Membrane.H265.AUSplitter do
             state
             | nalus_acc: [first_nalu],
               previous_nalu: first_nalu,
-              access_units_to_output: state.access_units_to_output ++ [state.nalus_acc]
+              access_units_to_output: [current_access_unit(state) | state.access_units_to_output]
           }
         )
 
@@ -139,7 +140,7 @@ defmodule Membrane.H265.AUSplitter do
           rest_nalus,
           %__MODULE__{
             state
-            | nalus_acc: state.nalus_acc ++ [first_nalu],
+            | nalus_acc: [first_nalu | state.nalus_acc],
               previous_nalu: first_nalu
           }
         )
@@ -158,4 +159,6 @@ defmodule Membrane.H265.AUSplitter do
     NALuTypes.is_vcl_nalu_type(nalu.type) and
       nalu.parsed_fields[:first_slice_segment_in_pic_flag] == 1
   end
+
+  defp current_access_unit(%__MODULE__{nalus_acc: nalus_acc}), do: Enum.reverse(nalus_acc)
 end

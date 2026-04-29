@@ -12,7 +12,11 @@ defmodule Membrane.RTSP.Source.ConnectionManager do
 
   @type t() :: pid()
   @type media_types :: [:video | :audio | :application]
-  @type connection_opts :: %{stream_uri: binary(), allowed_media_types: media_types()}
+  @type connection_opts :: %{
+          stream_uri: binary(),
+          allowed_media_types: media_types(),
+          allowed_media_encodings: [binary()] | nil
+        }
   @type track_transport ::
           {:tcp, :gen_tcp.socket()}
           | {:udp, rtp_port :: :inet.port_number(), rtcp_port :: :inet.port_number()}
@@ -178,7 +182,7 @@ defmodule Membrane.RTSP.Source.ConnectionManager do
 
     case RTSP.describe(rtsp_session, @content_type_header) do
       {:ok, %{status: 200} = response} ->
-        tracks = get_tracks(response, state.allowed_media_types)
+        tracks = get_tracks(response, state.allowed_media_types, state.allowed_media_encodings)
         {:ok, %{state | tracks: tracks}}
 
       _result ->
@@ -300,8 +304,13 @@ defmodule Membrane.RTSP.Source.ConnectionManager do
     raise "RTSP connection failed, reason: #{inspect(reason)}"
   end
 
-  @spec get_tracks(RTSP.Response.t(), media_types()) :: [track()]
-  defp get_tracks(%{body: %ExSDP{media: media_list}}, stream_types) do
+  @doc false
+  @spec get_tracks(RTSP.Response.t(), media_types(), [binary()] | nil) :: [track()]
+  def get_tracks(response, stream_types, allowed_encodings \\ nil)
+
+  def get_tracks(%{body: %ExSDP{media: media_list}}, stream_types, allowed_encodings) do
+    allowed_encodings = normalize_allowed_encodings(allowed_encodings)
+
     media_list
     |> Enum.filter(&(&1.type in stream_types))
     |> Enum.map(fn media ->
@@ -314,6 +323,7 @@ defmodule Membrane.RTSP.Source.ConnectionManager do
         transport: nil
       }
     end)
+    |> Enum.filter(&encoding_allowed?(&1, allowed_encodings))
   end
 
   @spec get_attribute(ExSDP.Media.t(), ExSDP.Attribute.key(), default) ::
@@ -326,4 +336,29 @@ defmodule Membrane.RTSP.Source.ConnectionManager do
       _other -> default
     end
   end
+
+  defp normalize_allowed_encodings(nil), do: nil
+
+  defp normalize_allowed_encodings(encodings) when is_list(encodings) do
+    encodings
+    |> Enum.map(&normalize_encoding/1)
+    |> Enum.reject(&(&1 == ""))
+    |> MapSet.new()
+  end
+
+  defp encoding_allowed?(_track, nil), do: true
+
+  defp encoding_allowed?(%{rtpmap: %{encoding: encoding}}, allowed_encodings) do
+    MapSet.member?(allowed_encodings, normalize_encoding(encoding))
+  end
+
+  defp encoding_allowed?(_track, _allowed_encodings), do: false
+
+  defp normalize_encoding(encoding) when is_binary(encoding) do
+    encoding
+    |> String.trim()
+    |> String.upcase()
+  end
+
+  defp normalize_encoding(_encoding), do: ""
 end
