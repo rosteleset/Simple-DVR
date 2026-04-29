@@ -107,6 +107,17 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_list(profile["byMediaProfile"])
   end
 
+  test "serves lightweight BEAM reductions profile" do
+    conn = conn(:get, "/api/system/beam_profile?duration_ms=100&light=true") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("beamProfile")
+
+    assert is_integer(profile["totalReductionsDelta"])
+    assert is_list(profile["byInitialCall"])
+  end
+
   test "BEAM reductions profile uses management auth" do
     Application.put_env(:simple_media_server, :management_token, "secret-token")
 

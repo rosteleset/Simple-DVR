@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @segment_apply_batch_size 100
   @hibernate_after_ms 5_000
 
+  alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
@@ -57,6 +58,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end
   end
 
+  def runtime_stopped(camera_name) when is_binary(camera_name) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] -> GenServer.cast(pid, :runtime_stopped)
+      [] -> :ok
+    end
+  end
+
   def watcher_available(camera_name) when is_binary(camera_name) do
     case lookup_segment_index(camera_name) do
       [{pid, _value}] -> GenServer.cast(pid, :watcher_available)
@@ -79,6 +87,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     :exit, _reason -> []
   end
 
+  defp runtime_active?(%Camera{} = camera) do
+    RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+  rescue
+    _reason -> camera.enabled
+  catch
+    :exit, _reason -> camera.enabled
+  end
+
   @impl true
   def init(%Camera{} = camera) do
     Process.flag(:fullsweep_after, 10)
@@ -99,6 +115,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         reconcile_check_interval_ms: SimpleMediaServer.segment_index_reconcile_check_ms(),
         event_driven: event_driven,
         polling_enabled: not event_driven,
+        runtime_active: runtime_active?(camera),
         historical_entries: [],
         historical_ranges: nil,
         recent_hour_entries: %{},
@@ -123,8 +140,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       }
       |> load_snapshot()
 
-    send(self(), :refresh)
-    schedule_reconcile_check(state.reconcile_check_interval_ms)
+    if state.runtime_active do
+      send(self(), :refresh)
+      schedule_reconcile_check(state.reconcile_check_interval_ms)
+    end
+
     {:ok, state, :hibernate}
   end
 
@@ -190,11 +210,17 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @impl true
   def handle_cast({:watcher_unavailable, _reason}, state) do
     if state.event_driven do
-      schedule_refresh(state.refresh_interval_ms)
-      {:noreply, %{state | polling_enabled: true}}
+      next_state = %{state | polling_enabled: true}
+      schedule_next_refresh(next_state)
+      {:noreply, next_state}
     else
       {:noreply, state}
     end
+  end
+
+  @impl true
+  def handle_cast(:runtime_stopped, state) do
+    {:noreply, %{state | runtime_active: false}, :hibernate}
   end
 
   @impl true
@@ -220,15 +246,29 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_cast({:archive_changed, reason}, %{runtime_active: false} = state)
+      when reason == :watcher_started or is_binary(reason) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
   def handle_cast({:archive_changed, reason}, %{refresh_in_progress: true} = state) do
     log_archive_changed(state, "queued during refresh", reason)
-    {:noreply, queue_archive_change(state, reason)}
+
+    {:noreply,
+     state
+     |> apply_archive_change_reason(reason)
+     |> queue_archive_change(reason)}
   end
 
   @impl true
   def handle_cast({:archive_changed, reason}, %{reconciliation_in_progress: true} = state) do
     log_archive_changed(state, "queued during reconciliation", reason)
-    {:noreply, queue_archive_change(state, reason)}
+
+    {:noreply,
+     state
+     |> apply_archive_change_reason(reason)
+     |> queue_archive_change(reason)}
   end
 
   @impl true
@@ -237,8 +277,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     {:noreply,
      state
+     |> apply_archive_change_reason(reason)
      |> clear_archive_change()
      |> start_reconciliation("archive changed: #{archive_change_reason(reason)}")}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{runtime_active: false} = state) do
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -410,6 +456,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @impl true
   def handle_info(:reconcile_tick, state) do
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{runtime_active: false} = state) do
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -617,6 +668,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp clear_archive_change(state) do
     %{state | archive_change_pending: false, archive_change_reasons: []}
   end
+
+  defp apply_archive_change_reason(state, :runtime_start) do
+    %{state | runtime_active: true}
+  end
+
+  defp apply_archive_change_reason(state, _reason), do: state
 
   defp pending_archive_change_reason(state) do
     case state.archive_change_reasons do
@@ -1998,6 +2055,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     else
       do_upper_bound(entries_array, left, mid, target_unix)
     end
+  end
+
+  defp schedule_next_refresh(%{runtime_active: false}) do
+    :ok
   end
 
   defp schedule_next_refresh(%{polling_enabled: true} = state) do

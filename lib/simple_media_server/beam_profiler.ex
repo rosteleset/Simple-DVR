@@ -13,7 +13,16 @@ defmodule SimpleMediaServer.BeamProfiler do
   def profile(opts \\ []) do
     duration_ms = opts |> Keyword.get(:duration_ms, @default_duration_ms) |> clamp_duration()
     limit = opts |> Keyword.get(:limit, @default_limit) |> clamp_limit()
+    include_metadata = Keyword.get(opts, :include_metadata, true)
 
+    if include_metadata do
+      detailed_profile(duration_ms, limit)
+    else
+      lightweight_profile(duration_ms)
+    end
+  end
+
+  defp detailed_profile(duration_ms, limit) do
     started_at = System.monotonic_time(:millisecond)
     before = reduction_samples()
     Process.sleep(duration_ms)
@@ -48,6 +57,36 @@ defmodule SimpleMediaServer.BeamProfiler do
     }
   end
 
+  defp lightweight_profile(duration_ms) do
+    started_at = System.monotonic_time(:millisecond)
+    {before_reductions, _since_last_call} = :erlang.statistics(:reductions)
+    Process.sleep(duration_ms)
+    {after_reductions, _since_last_call} = :erlang.statistics(:reductions)
+    finished_at = System.monotonic_time(:millisecond)
+    interval_ms = finished_at - started_at
+    total_reductions = max(after_reductions - before_reductions, 0)
+
+    %{
+      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      intervalMs: interval_ms,
+      totalReductionsDelta: total_reductions,
+      totalReductionsPerSecond: per_second(total_reductions, interval_ms),
+      processCount: :erlang.system_info(:process_count),
+      topProcesses: [],
+      byInitialCall: [],
+      byCurrentFunction: [],
+      byCamera: [],
+      byComponentModule: [],
+      byStage: [],
+      byVideoCodec: [],
+      byResolution: [],
+      byVideoFps: [],
+      byRtmpPush: [],
+      byAudioMode: [],
+      byMediaProfile: []
+    }
+  end
+
   defp clamp_duration(duration_ms) when is_integer(duration_ms) do
     duration_ms
     |> max(100)
@@ -75,15 +114,7 @@ defmodule SimpleMediaServer.BeamProfiler do
   end
 
   defp process_sample(pid) do
-    case Process.info(pid, [
-           :reductions,
-           :memory,
-           :initial_call,
-           :current_function,
-           :registered_name,
-           :message_queue_len,
-           :dictionary
-         ]) do
+    case Process.info(pid, process_sample_keys()) do
       nil ->
         nil
 
@@ -108,6 +139,18 @@ defmodule SimpleMediaServer.BeamProfiler do
     _error -> nil
   catch
     :exit, _reason -> nil
+  end
+
+  defp process_sample_keys do
+    [
+      :reductions,
+      :memory,
+      :initial_call,
+      :current_function,
+      :registered_name,
+      :message_queue_len,
+      :dictionary
+    ]
   end
 
   defp process_initial_call(info) do

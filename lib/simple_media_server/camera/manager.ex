@@ -69,6 +69,7 @@ defmodule SimpleMediaServer.Camera.Manager do
         case DynamicSupervisor.terminate_child(SimpleMediaServer.CameraDynamicSupervisor, pid) do
           :ok ->
             RuntimeState.clear_status(camera_name)
+            SegmentIndex.runtime_stopped(camera_name)
 
             EventLogStore.append(:info, "Camera runtime supervisor stopped: #{camera_name}", %{
               source: "manager",
@@ -87,6 +88,7 @@ defmodule SimpleMediaServer.Camera.Manager do
 
       [] ->
         RuntimeState.clear_status(camera_name)
+        SegmentIndex.runtime_stopped(camera_name)
         :ok
     end
   end

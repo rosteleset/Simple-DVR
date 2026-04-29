@@ -24,7 +24,8 @@ defmodule SimpleMediaServer.Web.SystemController do
       beamProfile:
         BeamProfiler.profile(
           duration_ms: parse_int(conn.query_params["duration_ms"]),
-          limit: parse_int(conn.query_params["limit"])
+          limit: parse_int(conn.query_params["limit"]),
+          include_metadata: not truthy?(conn.query_params["light"])
         )
     })
   end

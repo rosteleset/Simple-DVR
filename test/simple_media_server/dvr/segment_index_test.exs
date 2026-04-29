@@ -294,6 +294,69 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "keeps disabled camera indexes idle until runtime starts", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
+
+    camera = %{camera | enabled: false}
+    current_hour = local_hour_dir(0)
+
+    write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    Process.sleep(100)
+
+    assert total_count(camera.name) == 0
+    assert :sys.get_state(pid).runtime_active == false
+
+    SegmentIndex.archive_changed(camera.name, :watcher_started)
+    Process.sleep(100)
+
+    assert total_count(camera.name) == 0
+    assert :sys.get_state(pid).runtime_active == false
+
+    SegmentIndex.archive_changed(camera.name, :runtime_start)
+    wait_for_total_count(camera.name, 1)
+
+    assert :sys.get_state(pid).runtime_active == true
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "runtime_stopped disables missed-event reconciliation until runtime starts again", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
+
+    current_hour = local_hour_dir(0)
+
+    write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+    wait_for_index_idle(pid)
+
+    SegmentIndex.runtime_stopped(camera.name)
+    Process.sleep(1_100)
+    write_segment(dvr_root, camera.name, current_hour, 4)
+    Process.sleep(100)
+
+    assert total_count(camera.name) == 1
+    assert :sys.get_state(pid).runtime_active == false
+
+    SegmentIndex.archive_changed(camera.name, :runtime_start)
+    wait_for_total_count(camera.name, 2)
+
+    assert :sys.get_state(pid).runtime_active == true
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "loads a persisted snapshot before filesystem reconciliation", %{
     dvr_root: dvr_root,
     camera: camera
