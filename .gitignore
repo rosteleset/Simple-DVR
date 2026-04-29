@@ -11,3 +11,7 @@ simple-dvr-license-private.pem
 simple-dvr-license.json
 **/.segment_index.term
 **/.segment_index.term.tmp
+native/h26x_nif/target*/
+priv/native/*.so
+priv/native/*.dylib
+priv/native/*.dll

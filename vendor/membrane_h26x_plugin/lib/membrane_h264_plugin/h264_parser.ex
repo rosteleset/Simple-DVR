@@ -50,7 +50,10 @@ defmodule Membrane.H264.Parser do
   require Membrane.Logger
 
   alias Membrane.{H264, RemoteStream}
+  alias Membrane.H26x.NALuSplitter
   alias Membrane.H264.{AUSplitter, AUTimestampGenerator, DecoderConfigurationRecord, NALuParser}
+
+  @compile {:no_warn_undefined, SimpleMediaServer.Native.H26x}
 
   @nalu_length_size 4
   @metadata_key :h264
@@ -175,25 +178,43 @@ defmodule Membrane.H264.Parser do
       |> Map.put(:output_stream_structure, output_stream_structure)
       |> Map.put(:initial_parameter_sets, initial_parameter_sets)
 
-    Membrane.H26x.Parser.handle_init(
-      ctx,
-      opts,
-      __MODULE__,
-      AUTimestampGenerator,
-      NALuParser,
-      AUSplitter,
-      @metadata_key
-    )
+    {actions, state} =
+      Membrane.H26x.Parser.handle_init(
+        ctx,
+        opts,
+        __MODULE__,
+        AUTimestampGenerator,
+        NALuParser,
+        AUSplitter,
+        @metadata_key
+      )
+
+    {actions,
+     Map.merge(state, %{
+       native_h264_parser: nil,
+       native_h264_parser?: false
+     })}
   end
 
   @impl true
   def handle_stream_format(:input, stream_format, ctx, state) do
-    Membrane.H26x.Parser.handle_stream_format(stream_format, ctx, state)
+    {actions, state} = Membrane.H26x.Parser.handle_stream_format(stream_format, ctx, state)
+    {actions, maybe_configure_native_h264_parser(state)}
   end
 
   @impl true
   def handle_buffer(:input, %Membrane.Buffer{} = buffer, ctx, state) do
-    Membrane.H26x.Parser.handle_buffer(buffer, ctx, state)
+    if Map.get(state, :native_h264_parser?) do
+      handle_native_h264_buffer(buffer, ctx, state)
+    else
+      Membrane.H26x.Parser.handle_buffer(buffer, ctx, state)
+    end
+  end
+
+  @impl true
+  def handle_end_of_stream(:input, ctx, %{native_h264_parser?: true} = state)
+      when ctx.pads.input.start_of_stream? do
+    handle_native_h264_end_of_stream(ctx, state)
   end
 
   @impl true
@@ -205,6 +226,107 @@ defmodule Membrane.H264.Parser do
   @impl true
   def handle_end_of_stream(_pad, _ctx, state) do
     {[end_of_stream: :output], state}
+  end
+
+  defp maybe_configure_native_h264_parser(state) do
+    if native_h264_parser_compatible?(state) do
+      case SimpleMediaServer.Native.H26x.h264_parser_new() do
+        :error ->
+          disable_native_h264_parser(state)
+
+        parser ->
+          seed_native_h264_parser(parser, state)
+
+          %{state | native_h264_parser: parser, native_h264_parser?: true}
+      end
+    else
+      disable_native_h264_parser(state)
+    end
+  end
+
+  defp native_h264_parser_compatible?(state) do
+    SimpleMediaServer.Native.H26x.h264_native_parser_enabled?() and
+      state.mode == :nalu_aligned and
+      state.input_stream_structure == :annexb and
+      state.output_alignment == :au
+  end
+
+  defp disable_native_h264_parser(state) do
+    %{state | native_h264_parser: nil, native_h264_parser?: false}
+  end
+
+  defp seed_native_h264_parser(parser, state) do
+    if state.module.remove_parameter_sets_from_stream?(state.output_stream_structure) do
+      state.initial_parameter_sets
+      |> flatten_parameter_sets()
+      |> Enum.each(fn payload ->
+        SimpleMediaServer.Native.H26x.h264_parser_parse_nalu(parser, payload, nil, nil)
+      end)
+    end
+
+    parser
+  end
+
+  defp handle_native_h264_buffer(%Membrane.Buffer{} = buffer, ctx, state) do
+    original_state = state
+
+    {payload, state} =
+      case state.frame_prefix do
+        <<>> -> {buffer.payload, state}
+        prefix -> {prefix <> buffer.payload, %{state | frame_prefix: <<>>}}
+      end
+
+    {nalus_payloads, nalu_splitter} = NALuSplitter.split(payload, true, state.nalu_splitter)
+
+    case parse_native_h264_nalus(
+           nalus_payloads,
+           {buffer.pts, buffer.dts},
+           state.native_h264_parser
+         ) do
+      {:ok, access_units} ->
+        state = %{
+          state
+          | nalu_splitter: nalu_splitter,
+            previous_buffer_timestamps: {buffer.pts || buffer.dts, buffer.dts || buffer.pts}
+        }
+
+        Membrane.H26x.Parser.prepare_actions_for_aus(access_units, ctx, state)
+
+      :error ->
+        Membrane.Logger.warning("Native H264 parser failed; falling back to Elixir parser")
+
+        Membrane.H26x.Parser.handle_buffer(
+          buffer,
+          ctx,
+          disable_native_h264_parser(original_state)
+        )
+    end
+  end
+
+  defp parse_native_h264_nalus(nalus_payloads, {pts, dts}, parser) do
+    nalus_payloads
+    |> Enum.reduce_while({:ok, []}, fn payload, {:ok, acc} ->
+      case SimpleMediaServer.Native.H26x.h264_parser_parse_nalu(parser, payload, pts, dts) do
+        {:ok, access_units} -> {:cont, {:ok, [access_units | acc]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, access_unit_chunks} -> {:ok, Enum.reverse(access_unit_chunks) |> Enum.flat_map(& &1)}
+      :error -> :error
+    end
+  end
+
+  defp handle_native_h264_end_of_stream(ctx, state) do
+    case SimpleMediaServer.Native.H26x.h264_parser_flush(state.native_h264_parser) do
+      {:ok, access_units} ->
+        {actions, state} = Membrane.H26x.Parser.prepare_actions_for_aus(access_units, ctx, state)
+        actions = if Membrane.H26x.Parser.stream_format_sent?(actions, ctx), do: actions, else: []
+        {actions ++ [end_of_stream: :output], state}
+
+      :error ->
+        Membrane.H26x.Parser.handle_end_of_stream(ctx, disable_native_h264_parser(state))
+    end
   end
 
   @impl true
@@ -287,4 +409,10 @@ defmodule Membrane.H264.Parser do
 
   @impl true
   def keyframe?(au), do: Enum.any?(au, &(&1.type == :idr))
+
+  defp flatten_parameter_sets(parameter_sets) do
+    parameter_sets
+    |> Tuple.to_list()
+    |> List.flatten()
+  end
 end

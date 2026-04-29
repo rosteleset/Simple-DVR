@@ -321,7 +321,7 @@ defmodule Membrane.H26x.Parser do
           state()
         ) ::
           callback_return()
-  defp prepare_actions_for_aus(aus, ctx, state) do
+  def prepare_actions_for_aus(aus, ctx, state) do
     Enum.flat_map_reduce(aus, state, fn au, state ->
       {au, stream_format, state} = process_au_parameter_sets(au, ctx, state)
       {buffers_actions, state} = prepare_actions_for_au(au, state.module.keyframe?(au), state)
@@ -388,10 +388,10 @@ defmodule Membrane.H26x.Parser do
   end
 
   @spec stream_format_sent?([action()], callback_context()) :: boolean()
-  defp stream_format_sent?(actions, %{pads: %{output: %{stream_format: nil}}}),
+  def stream_format_sent?(actions, %{pads: %{output: %{stream_format: nil}}}),
     do: Enum.any?(actions, &match?({:stream_format, _stream_format}, &1))
 
-  defp stream_format_sent?(_actions, _ctx), do: true
+  def stream_format_sent?(_actions, _ctx), do: true
 
   @spec clean_state(state(), callback_context()) :: {[AUSplitter.access_unit()], state()}
   def clean_state(state, ctx) do

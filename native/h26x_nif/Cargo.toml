@@ -1,0 +1,12 @@
+[package]
+name = "h26x_nif"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "h26x_nif"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = "0.37"
