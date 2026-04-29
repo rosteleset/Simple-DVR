@@ -49,3 +49,8 @@
 7. Membrane storage follow-up:
    - рассмотреть custom storage/sink, который пишет EMS-lite segment прямо на диск;
    - `MembraneProducer` должен получать только `{segment_created, path, metadata}`, а не полный payload.
+
+8. RTMP sink robustness:
+   - разобрать однократные `rtmp_sink crashed: writing video frame failed with reason: "Invalid argument"` на `af.sof-nab7_cam1..5` после массового старта;
+   - по возможности не перезапускать весь DVR pipeline из-за временной ошибки RTMP branch;
+   - добавить backoff/classification для RTMP sink errors отдельно от RTSP/DVR errors.
