@@ -100,6 +100,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       reconnect_timer: nil,
       segment_watchdog_ref: schedule_segment_watchdog(),
       pipeline_started_monotonic_ms: nil,
+      pipeline_last_segment_monotonic_ms: nil,
       failures: 0,
       last_segment_monotonic_ms: nil,
       headers: %{},
@@ -131,7 +132,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       log(
         state,
         :warning,
-        "Membrane segment watchdog restart: no video segment for #{segment_gap_seconds(state)}s"
+        "Membrane segment watchdog restart: #{segment_watchdog_summary(state)}"
       )
 
       state =
@@ -284,12 +285,15 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     ref = Process.monitor(pid)
     log(state, :info, "Membrane #{source_label(state)} pipeline started")
 
+    now = System.monotonic_time(:millisecond)
+
     %{
       state
       | pipeline: pid,
         monitor_ref: ref,
         reconnect_timer: nil,
-        pipeline_started_monotonic_ms: System.monotonic_time(:millisecond)
+        pipeline_started_monotonic_ms: now,
+        pipeline_last_segment_monotonic_ms: nil
     }
   end
 
@@ -328,7 +332,14 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     end
 
     stop_pipeline(state.pipeline)
-    %{state | pipeline: nil, monitor_ref: nil, pipeline_started_monotonic_ms: nil}
+
+    %{
+      state
+      | pipeline: nil,
+        monitor_ref: nil,
+        pipeline_started_monotonic_ms: nil,
+        pipeline_last_segment_monotonic_ms: nil
+    }
   end
 
   defp stop_pipeline(nil), do: :ok
@@ -379,21 +390,33 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     end
   end
 
-  defp segment_gap_seconds(state) do
-    state
-    |> segment_gap_ms()
-    |> case do
-      nil -> 0
-      gap_ms -> div(gap_ms, 1_000)
-    end
-  end
-
   defp segment_gap_ms(state) do
-    started_at = state.last_segment_monotonic_ms || state.pipeline_started_monotonic_ms
+    started_at = state.pipeline_last_segment_monotonic_ms || state.pipeline_started_monotonic_ms
 
     if started_at do
       System.monotonic_time(:millisecond) - started_at
     end
+  end
+
+  defp segment_watchdog_summary(state) do
+    now = System.monotonic_time(:millisecond)
+
+    "no video segment for #{seconds_since(segment_gap_ms(state))}s " <>
+      "(pipeline_age=#{seconds_since(monotonic_age_ms(state.pipeline_started_monotonic_ms, now))}s, " <>
+      "last_segment=#{last_segment_label(state.last_segment_monotonic_ms, now)}, " <>
+      "failures=#{state.failures}, source=#{source_label(state)})"
+  end
+
+  defp monotonic_age_ms(nil, _now), do: nil
+  defp monotonic_age_ms(monotonic_ms, now), do: now - monotonic_ms
+
+  defp seconds_since(nil), do: 0
+  defp seconds_since(ms), do: div(ms, 1_000)
+
+  defp last_segment_label(nil, _now), do: "never"
+
+  defp last_segment_label(monotonic_ms, now) do
+    "#{seconds_since(now - monotonic_ms)}s ago"
   end
 
   defp cancel_timer(nil), do: :ok
@@ -418,11 +441,13 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
           case write_self_initializing_segment(state, init, media, DateTime.utc_now()) do
             {:ok, path} ->
               SegmentIndex.segment_created(state.camera.name, path)
+              now = System.monotonic_time(:millisecond)
 
               %{
                 state
                 | failures: 0,
-                  last_segment_monotonic_ms: System.monotonic_time(:millisecond)
+                  last_segment_monotonic_ms: now,
+                  pipeline_last_segment_monotonic_ms: now
               }
 
             {:error, reason} ->
