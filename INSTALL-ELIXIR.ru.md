@@ -135,7 +135,7 @@ Endpoint для runtime-management:
 
 Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `authMode` и `authToken`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
-Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor, ingest producer runner, segment watcher и опциональный SRS monitor стартуют лениво; при отключении снова останавливаются. Segment index управляется отдельно, чтобы metadata архива оставалась доступной без watcher-процессов на каждую отключенную камеру.
+Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor и ingest producer runner стартуют лениво; при отключении снова останавливаются. Root segment watcher и общий SRS monitor живут на уровне приложения, а segment index управляется отдельно, чтобы metadata архива оставалась доступной без runtime-процессов на каждую отключенную камеру.
 
 `start` и `stop` — runtime-only операции. Они не обновляют `config.json`: `start` может временно запустить disabled-поток, а `stop` может временно остановить enabled-поток. `enable` и `disable` — persistent операции: меняют `enabled` в config, сбрасывают временный runtime override и синхронизируют runtime с новым желаемым состоянием.
 
@@ -263,7 +263,7 @@ http://127.0.0.1:3000/dashboard
 - Потоки без `rtmpPushUrl` недоступны через WebRTC.
 - `SRS publish ok` означает, что RTMP publish виден в SRS и ffprobe увидел H.264. Это не гарантирует browser playback. Разделяйте SRS publish, установление WHEP-сессии и реальные декодированные video frames.
 - Для SRS WebRTC без транскодирования лучше использовать H.264 Baseline или Constrained Baseline и GOP/keyframe interval 2-5 секунд. Не задавайте `rtmpPushUrl` для H.265/HEVC камер без транскодирования в H.264.
-- Для H.264 WebRTC камер начинайте с `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. `ffmpegInputArgs: ["-fflags","+genpts"]` добавляйте только камерам с timestamp-проблемами. HLS/fMP4-only flags вроде `-tag:v hvc1` нельзя применять к камере, которая через `tee` одновременно пишет RTMP/FLV.
+- Для H.264 WebRTC камер Membrane обычно не требует `ffmpegArgs`: достаточно `rtmpPushUrl`, если source поддержан Membrane. Если камера принудительно переведена на `ingestProducer: "ffmpeg"`, начинайте с `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. `ffmpegInputArgs: ["-fflags","+genpts"]` добавляйте только камерам с timestamp-проблемами. HLS/fMP4-only flags вроде `-tag:v hvc1` нельзя применять к ffmpeg-камере, которая через `tee` одновременно пишет RTMP/FLV.
 
 ## Production-сборка
 

@@ -249,7 +249,7 @@ WebRTC note:
 - Streams without `rtmpPushUrl` are not available through WebRTC.
 - `SRS publish ok` means RTMP publish is visible in SRS and ffprobe reported H.264. It does not guarantee browser playback. Distinguish SRS publish, WHEP session establishment, and actual decoded video frames.
 - For SRS WebRTC without transcoding, prefer H.264 Baseline or Constrained Baseline and a 2-5 second GOP/keyframe interval. Do not set `rtmpPushUrl` for H.265/HEVC cameras unless you transcode them to H.264.
-- For H.264 WebRTC cameras, start with `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. Add `ffmpegInputArgs: ["-fflags","+genpts"]` only for cameras with timestamp problems. HLS/fMP4-only flags such as `-tag:v hvc1` must not be used on a camera that also writes RTMP/FLV through `tee`.
+- H.264 WebRTC cameras usually need only `rtmpPushUrl` when the source is supported by Membrane. If a camera is forced to `ingestProducer: "ffmpeg"`, start with `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. Add `ffmpegInputArgs: ["-fflags","+genpts"]` only for cameras with timestamp problems. HLS/fMP4-only flags such as `-tag:v hvc1` must not be used on an ffmpeg camera that also writes RTMP/FLV through `tee`.
 
 ## Production build
 

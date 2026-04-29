@@ -97,7 +97,7 @@ Key parameters:
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
-- `ingestProducer`: ingest producer, `membrane` by default for RTSP sources; set `ffmpeg` globally or per camera to force the ffmpeg producer
+- `ingestProducer`: ingest producer, `membrane` by default for RTSP and direct HTTP(S) MPEG-TS `.ts` sources; set `ffmpeg` globally or per camera to force the ffmpeg producer
 - `emsLiteMirrorEnabled`: experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
 - with EMS-lite mirror enabled, the ffmpeg producer writes transient HLS files under `dvrRoot/segments/_ingest/<camera>` and the durable archive remains under `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in cleanup of mirrored legacy `.m4s` files during retention cycles; only cameras with EMS-lite mirror enabled are considered

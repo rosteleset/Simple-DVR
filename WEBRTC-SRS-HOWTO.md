@@ -14,7 +14,7 @@ Result: one camera source, HLS archive in `Simple-DVR`, live WebRTC via `SRS`.
 
 ```text
 Camera source
-   -> Simple-DVR (ffmpeg)
+   -> Simple-DVR (Membrane by default, ffmpeg optional)
       -> HLS archive (/var/dvr/segments/<camera>/...)
       -> RTMP publish -> SRS (rtmp://127.0.0.1/live/<camera>)
 SRS
@@ -112,7 +112,7 @@ rtc_server {
     candidate demo.example.net;
 }
 
-# ffmpeg publishes to rtmp://127.0.0.1/live/<camera>, so SRS sees vhost=127.0.0.1.
+# Simple-DVR publishes to rtmp://127.0.0.1/live/<camera>, so SRS sees vhost=127.0.0.1.
 vhost 127.0.0.1 {
     rtc {
         enabled on;
@@ -149,9 +149,10 @@ The current code in this repository already supports:
 - `source` as the primary input field
 - legacy fallback to `rtsp`
 - `rtmpPushUrl`
-- `tee` output for `HLS + RTMP`
+- Membrane RTMP publish for supported H.264/AAC RTSP and HTTP MPEG-TS sources
+- optional ffmpeg `tee` output for `HLS + RTMP` when `ingestProducer: "ffmpeg"` is set
 - optional SRS stream watchdog through `srsStreamMonitorEnabled`
-- explicit `-map 0:v:0`
+- explicit `-map 0:v:0` in the ffmpeg producer
 
 ### WebRTC status model
 
@@ -159,7 +160,7 @@ Do not treat `SRS publish ok` in the admin panel as proof that the browser will 
 
 Separate these states when debugging:
 
-- SRS publish OK: ffmpeg is publishing RTMP and SRS sees the stream.
+- SRS publish OK: Simple-DVR is publishing RTMP and SRS sees the stream.
 - WHEP session OK: the browser created a WebRTC session through WHEP, ICE/DTLS connected, and SRS is sending RTP.
 - Playback OK: the browser received a track, video frames are being decoded, and the video element is actually playing.
 
@@ -169,13 +170,17 @@ A stream can pass the first two checks and still show a spinner if the browser c
 
 For WebRTC through this SRS RTMP-to-RTC flow, prefer camera-side H.264 Baseline or Constrained Baseline with `packetization-mode=1`. Avoid High/Main profiles when this SRS/browser combination cannot decode them reliably. A known failure mode is a camera sending H.264 Main level 4.2 while SRS announces a lower `profile-level-id` in SDP: WHEP may establish successfully and RTP may flow, but the browser can still fail to render frames.
 
-Simple-DVR normally uses `-c:v copy`; without transcoding it cannot fix an incompatible H.264 profile, level, SPS/PPS, or GOP structure. If the camera allows it, set the keyframe/GOP interval to 2-5 seconds.
+Simple-DVR normally copies video; without transcoding it cannot fix an incompatible H.264 profile, level, SPS/PPS, or GOP structure. If the camera allows it, set the keyframe/GOP interval to 2-5 seconds.
 
 Do not use `rtmpPushUrl` for H.265/HEVC streams unless you add transcoding to H.264. H.265 may be archived as HLS/fMP4 with copy-stream, but RTMP/FLV plus SRS WebRTC should be treated as H.264-only in this setup.
 
 ### Important ffmpeg args
 
-Recommended baseline for H.264 cameras with SRS/WebRTC:
+These options apply only to cameras forced to `ingestProducer: "ffmpeg"`. For
+Membrane-supported H.264/AAC sources, start with only `rtmpPushUrl` and camera
+codec settings.
+
+Recommended ffmpeg baseline for H.264 cameras with SRS/WebRTC:
 
 ```json
 "ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
@@ -198,7 +203,7 @@ Argument placement matters:
 - HLS/fMP4-only args are safe only for cameras without `rtmpPushUrl` in the current config model.
 - RTMP/FLV-only args cannot currently be targeted separately through `ffmpegArgs`; avoid mixing output-specific flags unless the code is extended with per-output args.
 
-### Example working `config.json`
+### Example working Membrane `config.json`
 
 ```json
 {
@@ -219,6 +224,31 @@ Argument placement matters:
       "source": "https://streams.example.test/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/video1.ts",
       "retentionDays": 1,
       "audioArgs": ["-an"],
+      "rtmpPushUrl": "rtmp://127.0.0.1/live/example-camera"
+    }
+  ]
+}
+```
+
+### Example ffmpeg override
+
+Use this shape only when you intentionally need ffmpeg-specific arguments or an
+unsupported source:
+
+```json
+{
+  "dvrRoot": "/var/dvr",
+  "segmentDuration": 4,
+  "liveWindow": 6,
+  "cleanupIntervalMinutes": 5,
+  "srsApiUrl": "http://127.0.0.1:1985",
+  "srsStreamMonitorEnabled": true,
+  "cameras": [
+    {
+      "name": "example-camera",
+      "source": "rtsp://camera.example.test/stream1",
+      "ingestProducer": "ffmpeg",
+      "retentionDays": 1,
       "rtmpPushUrl": "rtmp://127.0.0.1/live/example-camera",
       "ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
     }
@@ -229,17 +259,17 @@ Argument placement matters:
 Important:
 
 - do not duplicate `-map 0:v:0` inside `ffmpegArgs` if the code already adds it
-- for H.264 cameras with WebRTC, start with the baseline `ffmpegArgs` shown above, then add timestamp input args only for cameras that need them
+- for ffmpeg H.264 cameras with WebRTC, start with the baseline `ffmpegArgs` shown above, then add timestamp input args only for cameras that need them
 - for H.265 cameras without transcoding, do not set `rtmpPushUrl`; archive them as HLS/fMP4 only, and apply `-tag:v hvc1` only to HLS/fMP4 output when ffmpeg asks for it
 - camera names or RTMP stream path segments containing dots or other unsafe characters are normalized before publishing to SRS, for example `vi.pribrejny-cam4` becomes `vi-pribrejny-cam4`; use the `srsStreamName` value from `GET /api/streams` for WHEP URLs when it differs from the camera name
-- keep `srsStreamMonitorEnabled` enabled for SRS deployments: if the RTMP slave in ffmpeg `tee` drops after an SRS restart, the watchdog detects the missing stream in SRS API and restarts ffmpeg
+- keep `srsStreamMonitorEnabled` enabled for SRS deployments: if a publisher disappears from SRS after an SRS restart, the watchdog detects the missing stream in SRS API and restarts the ingest producer
 - prefer running `simple-dvr` as `www-data:www-data` to avoid `root:root` files inside `/var/dvr`
 
 Restart and verify:
 
 ```bash
 sudo systemctl restart simple-dvr
-sudo journalctl -u simple-dvr -n 120 --no-pager -o cat | grep -E 'Args:|ffmpeg exited|example-camera'
+sudo journalctl -u simple-dvr -n 120 --no-pager -o cat | grep -E 'Starting (membrane|ffmpeg)|ingest producer exited|example-camera'
 curl -sS http://127.0.0.1:1985/api/v1/streams/ | grep -E '"name":"example-camera"|"publish"|"video"|"clients"'
 ```
 
@@ -262,7 +292,7 @@ server {
         alias /var/dvr/segments/;
         types {
             application/vnd.apple.mpegurl m3u8;
-            video/mp4 mp4 m4s;
+            video/mp4 mp4 m4s fmp4;
         }
         access_log off;
         add_header Cache-Control no-cache;
@@ -290,7 +320,7 @@ server {
         alias /var/dvr/segments/;
         types {
             application/vnd.apple.mpegurl m3u8;
-            video/mp4 mp4 m4s;
+            video/mp4 mp4 m4s fmp4;
         }
         access_log off;
         add_header Cache-Control no-cache;
