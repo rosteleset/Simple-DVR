@@ -30,7 +30,7 @@ defmodule Membrane.H264.AUSplitter do
             nalus_acc: [NALu.t()],
             fsm_state: :first | :second,
             previous_primary_coded_picture_nalu: NALu.t() | nil,
-            access_units_to_output: AUSplitter.access_unit()
+            access_units_to_output: [AUSplitter.access_unit()]
           }
   @enforce_keys [
     :nalus_acc,
@@ -80,10 +80,11 @@ defmodule Membrane.H264.AUSplitter do
 
     {aus, state} =
       if assume_au_aligned do
-        {state.access_units_to_output ++ [state.nalus_acc],
+        {[current_access_unit(state) | state.access_units_to_output] |> Enum.reverse(),
          %__MODULE__{state | access_units_to_output: [], nalus_acc: []}}
       else
-        {state.access_units_to_output, %__MODULE__{state | access_units_to_output: []}}
+        {Enum.reverse(state.access_units_to_output),
+         %__MODULE__{state | access_units_to_output: []}}
       end
 
     {Enum.reject(aus, &Enum.empty?/1), state}
@@ -96,7 +97,7 @@ defmodule Membrane.H264.AUSplitter do
           rest_nalus,
           %__MODULE__{
             state
-            | nalus_acc: state.nalus_acc ++ [first_nalu],
+            | nalus_acc: [first_nalu | state.nalus_acc],
               fsm_state: :second,
               previous_primary_coded_picture_nalu: first_nalu
           }
@@ -105,7 +106,7 @@ defmodule Membrane.H264.AUSplitter do
       first_nalu.type in @non_vcl_nalu_types_at_au_beginning ->
         do_split(
           rest_nalus,
-          %__MODULE__{state | nalus_acc: state.nalus_acc ++ [first_nalu]}
+          %__MODULE__{state | nalus_acc: [first_nalu | state.nalus_acc]}
         )
 
       first_nalu.type == :filler_data ->
@@ -132,7 +133,7 @@ defmodule Membrane.H264.AUSplitter do
           rest_nalus,
           %__MODULE__{
             state
-            | nalus_acc: state.nalus_acc ++ [first_nalu]
+            | nalus_acc: [first_nalu | state.nalus_acc]
           }
         )
 
@@ -143,7 +144,7 @@ defmodule Membrane.H264.AUSplitter do
             state
             | nalus_acc: [first_nalu],
               fsm_state: :first,
-              access_units_to_output: state.access_units_to_output ++ [state.nalus_acc]
+              access_units_to_output: [current_access_unit(state) | state.access_units_to_output]
           }
         )
 
@@ -154,14 +155,14 @@ defmodule Membrane.H264.AUSplitter do
             state
             | nalus_acc: [first_nalu],
               previous_primary_coded_picture_nalu: first_nalu,
-              access_units_to_output: state.access_units_to_output ++ [state.nalus_acc]
+              access_units_to_output: [current_access_unit(state) | state.access_units_to_output]
           }
         )
 
       NALuTypes.is_vcl_nalu_type(first_nalu.type) or first_nalu.type == :filler_data ->
         do_split(
           rest_nalus,
-          %__MODULE__{state | nalus_acc: state.nalus_acc ++ [first_nalu]}
+          %__MODULE__{state | nalus_acc: [first_nalu | state.nalus_acc]}
         )
 
       true ->
@@ -249,4 +250,6 @@ defmodule Membrane.H264.AUSplitter do
   defp new_primary_coded_vcl_nalu?(_nalu, _last_nalu) do
     false
   end
+
+  defp current_access_unit(%__MODULE__{nalus_acc: nalus_acc}), do: Enum.reverse(nalus_acc)
 end

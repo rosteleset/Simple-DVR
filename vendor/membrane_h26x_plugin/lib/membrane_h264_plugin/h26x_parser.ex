@@ -465,9 +465,11 @@ defmodule Membrane.H26x.Parser do
           state()
         ) :: Buffer.t() | [Buffer.t()]
   defp wrap_into_buffer(access_unit, pts, dts, key_frame?, %{output_alignment: :au} = state) do
-    Enum.reduce(access_unit, <<>>, fn nalu, acc ->
-      acc <> state.nalu_parser_mod.get_prefixed_nalu_payload(nalu, state.output_stream_structure)
-    end)
+    access_unit
+    |> Enum.map(
+      &state.nalu_parser_mod.get_prefixed_nalu_payload(&1, state.output_stream_structure)
+    )
+    |> IO.iodata_to_binary()
     |> then(fn payload ->
       %Buffer{
         payload: payload,
@@ -494,6 +496,8 @@ defmodule Membrane.H26x.Parser do
 
   @spec prepare_au_metadata(AUSplitter.access_unit(), boolean(), atom()) :: Buffer.metadata()
   defp prepare_au_metadata(nalus, is_keyframe?, metadata_key) do
+    last_idx = length(nalus) - 1
+
     nalus =
       nalus
       |> Enum.with_index()
@@ -506,7 +510,7 @@ defmodule Membrane.H26x.Parser do
           })
         )
         |> Bunch.then_if(
-          i == length(nalus) - 1,
+          i == last_idx,
           &put_in(&1, [:metadata, metadata_key, :end_access_unit], true)
         )
       end)
@@ -516,6 +520,8 @@ defmodule Membrane.H26x.Parser do
 
   @spec prepare_nalus_metadata(AUSplitter.access_unit(), boolean(), atom()) :: [Buffer.metadata()]
   defp prepare_nalus_metadata(nalus, is_keyframe?, metadata_key) do
+    last_idx = length(nalus) - 1
+
     Enum.with_index(nalus)
     |> Enum.map(fn {nalu, i} ->
       Map.put(%{}, metadata_key, %{type: nalu.type})
@@ -524,7 +530,7 @@ defmodule Membrane.H26x.Parser do
         &put_in(&1, [metadata_key, :new_access_unit], %{key_frame?: is_keyframe?})
       )
       |> Bunch.then_if(
-        i == length(nalus) - 1,
+        i == last_idx,
         &put_in(&1, [metadata_key, :end_access_unit], true)
       )
     end)
