@@ -178,6 +178,54 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "inserts out-of-order recent segments without rebuilding historical entries", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 60_000)
+
+    historical_hour = local_hour_dir(-3 * 3_600)
+    current_hour = current_hour_base()
+
+    historical_path = write_segment(dvr_root, camera.name, historical_hour, 0)
+    first_path = write_segment(dvr_root, camera.name, current_hour, 60)
+    third_path = write_segment(dvr_root, camera.name, current_hour, 68)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 3)
+    wait_for_index_idle(pid)
+
+    before_state = :sys.get_state(pid)
+    before_historical_entries = before_state.historical_entries
+    before_historical_ranges = before_state.historical_ranges
+
+    assert Enum.map(before_historical_entries, &Path.basename(&1.relative)) == [
+             Path.basename(historical_path)
+           ]
+
+    second_path = write_segment(dvr_root, camera.name, current_hour, 64)
+    SegmentIndex.segment_created(camera.name, second_path)
+    wait_for_total_count(camera.name, 4)
+
+    state = :sys.get_state(pid)
+    entries = :array.to_list(state.entries_array)
+
+    assert state.historical_entries == before_historical_entries
+    assert state.historical_ranges == before_historical_ranges
+
+    assert Enum.map(entries, &Path.basename(&1.relative)) == [
+             Path.basename(historical_path),
+             Path.basename(first_path),
+             Path.basename(second_path),
+             Path.basename(third_path)
+           ]
+
+    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 4, 4]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "reconciles recent segments when watcher events are missed", %{
     dvr_root: dvr_root,
     camera: camera
@@ -527,6 +575,24 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
       _other ->
         Process.sleep(25)
         wait_for_entry_layout(camera_name, unix, layout, attempts - 1)
+    end
+  end
+
+  defp wait_for_index_idle(pid, attempts \\ 40)
+
+  defp wait_for_index_idle(_pid, 0) do
+    flunk("segment index did not become idle in time")
+  end
+
+  defp wait_for_index_idle(pid, attempts) do
+    state = :sys.get_state(pid)
+
+    if state.refresh_in_progress == false and state.reconciliation_in_progress == false and
+         state.reconcile_current == nil and state.reconcile_queue == [] do
+      :ok
+    else
+      Process.sleep(25)
+      wait_for_index_idle(pid, attempts - 1)
     end
   end
 

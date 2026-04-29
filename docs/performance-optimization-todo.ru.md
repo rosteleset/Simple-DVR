@@ -17,13 +17,14 @@
 - `Retention cleanup`: частичные часы/preview-директории обходятся в sorted-порядке с остановом на первом non-expired файле; имя файла парсится до `File.regular?`; добавлен per-camera deletion budget (`:retention_max_expired_dirs_per_camera`, `:retention_max_expired_files_per_camera`); рекурсивный prune пустых директорий запускается только после реального удаления; `SegmentIndex.archive_changed` остается одним событием на камеру после пачки удалений.
 - `SegmentIndex follow-up`: historical entries теперь хранятся отдельно в state и поддерживаются при full/incremental refresh, recent-hour rotation, reconciliation и historical replacement; обычные операции больше не восстанавливают historical часть через полный `entries_array`.
 - `SegmentIndex ranges`: monotonic append после реального gap теперь обслуживается fast-path и добавляет новый range инкрементально, без fallback rebuild recent части.
+- `SegmentIndex deeper follow-up`: initial event-driven reconciliation сначала актуализирует recent-hour окно, чтобы свежие часы не попадали в historical bucket после старта без snapshot; out-of-order recent insert теперь заменяет только slice соответствующего часа в `entries_array` и пересчитывает ranges только по recent окну; late historical segment event переводится в targeted reconciliation по часу вместо синхронной перестройки индекса в cast обработчике.
 - `Membrane storage`: добавлен `EmsLiteStorage` для `Membrane.HTTPAdaptiveStream`, который пишет self-initializing EMS-lite segment прямо из storage callback и отправляет `MembraneProducer` только `{segment_created, path, metadata}` без полного payload; `MembraneProducer` больше не хранит init headers/track_kind и не пишет segment data сам.
 - `RTMP sink robustness`: `MembraneProducer` отдельно классифицирует падения child `:rtmp_sink` и применяет отдельный reconnect backoff 30s -> 5min с reset после 10 минут без RTMP failures. Finite `max_attempts` внутри RTMP sink оставлен намеренно: `Membrane.Tee.Parallel` ограничивается самой медленной веткой, поэтому бесконечные попытки подключения к SRS внутри sink могут подвесить HLS/DVR ветку.
 
 ## Следующие задачи
 
 1. Более глубокий SegmentIndex follow-up:
-   - полный rebuild оставлять только для reconcile/full refresh/replacement/cleanup.
+   - проверить на live-профиле, остались ли заметные `combine_entries_and_ranges`/`RangeBuilder.from_entries` вне reconciliation/full refresh/replacement/cleanup.
 
 2. RTMP isolation follow-up:
    - текущий патч снижает restart storm, но RTMP branch всё ещё находится внутри общего Membrane pipeline;

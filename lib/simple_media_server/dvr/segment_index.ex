@@ -502,6 +502,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp start_reconciliation(state, reason) do
+    state = rotate_recent_hours(state)
+
     queue =
       Profiling.span(
         "dvr.segment_index.reconciliation_queue",
@@ -509,6 +511,22 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         fn -> reconciliation_queue(state) end
       )
 
+    start_reconciliation_with_queue(state, queue, reason)
+  end
+
+  defp start_reconciliation_for_hour(state, hour_key, reason) do
+    state = rotate_recent_hours(state)
+
+    queue =
+      case StorageLayout.hour_dir_for_key(state.camera_path, hour_key) do
+        {:ok, hour_dir} -> [{:scan, hour_dir}]
+        :error -> [{:missing, hour_key}]
+      end
+
+    start_reconciliation_with_queue(state, queue, reason)
+  end
+
+  defp start_reconciliation_with_queue(state, queue, reason) do
     case queue do
       [] ->
         next_state =
@@ -1235,16 +1253,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         |> maybe_persist_snapshot()
 
       :fallback ->
-        next_state =
-          if hour_key in state.recent_hour_keys do
-            put_recent_segment_entry(state, hour_key, entry)
-          else
-            put_historical_segment_entry(state, entry)
-          end
-
-        next_state
-        |> update_hour_metadata_for_entry(entry)
-        |> maybe_persist_snapshot()
+        if hour_key in state.recent_hour_keys do
+          state
+          |> put_recent_segment_entry(hour_key, entry)
+          |> update_hour_metadata_for_entry(entry)
+          |> maybe_persist_snapshot()
+        else
+          put_historical_segment_entry(state, hour_key)
+        end
     end
   end
 
@@ -1316,31 +1332,161 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp put_recent_segment_entry(state, hour_key, entry) do
-    recent_hour_entries =
-      Map.update(state.recent_hour_entries, hour_key, [entry], fn entries ->
-        insert_sorted_entry(entries, entry)
-      end)
-      |> Map.update!(hour_key, &RangeBuilder.with_inferred_durations(&1, state.segment_duration))
+    old_hour_entries = Map.get(state.recent_hour_entries, hour_key, [])
 
-    rebuild_recent_entries(
-      state,
-      state.historical_entries,
-      state.historical_ranges,
-      recent_hour_entries
-    )
+    new_hour_entries =
+      old_hour_entries
+      |> insert_sorted_entry(entry)
+      |> RangeBuilder.with_inferred_durations(state.segment_duration)
+
+    recent_hour_entries =
+      put_hour_entries(state.recent_hour_entries, {hour_key, new_hour_entries})
+
+    case replace_recent_hour_entries_in_array(state, old_hour_entries, new_hour_entries) do
+      {:ok, entries_array, total_count} ->
+        rebuild_recent_views(state, recent_hour_entries, entries_array, total_count)
+
+      :fallback ->
+        rebuild_recent_entries(
+          state,
+          state.historical_entries,
+          state.historical_ranges,
+          recent_hour_entries
+        )
+    end
   end
 
-  defp put_historical_segment_entry(state, entry) do
-    historical_entries = insert_sorted_entry(state.historical_entries, entry)
+  defp put_historical_segment_entry(state, hour_key) do
+    start_reconciliation_for_hour(state, hour_key, "historical segment event: #{hour_key}")
+  end
 
-    historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
+  defp rebuild_recent_views(state, recent_hour_entries, entries_array, total_count) do
+    recent_entries = flatten_hour_entries(recent_hour_entries)
 
-    rebuild_recent_entries(
-      state,
-      historical_entries,
-      historical_ranges,
-      state.recent_hour_entries
-    )
+    %{
+      state
+      | recent_hour_entries: recent_hour_entries,
+        entries_array: entries_array,
+        total_count: total_count,
+        latest_entry: latest_entry(state.historical_entries, recent_entries),
+        ranges: merge_ranges(state.historical_ranges, recent_entries, state.segment_duration)
+    }
+  end
+
+  defp replace_recent_hour_entries_in_array(state, old_entries, new_entries) do
+    old_count = length(old_entries)
+    new_count = length(new_entries)
+
+    with {:ok, start_index} <- recent_hour_slice_start(state, old_entries, new_entries),
+         true <- entries_array_slice_matches?(state.entries_array, start_index, old_entries) do
+      entries_array =
+        replace_entries_array_slice(
+          state.entries_array,
+          state.total_count,
+          start_index,
+          old_count,
+          new_entries
+        )
+
+      {:ok, entries_array, state.total_count + new_count - old_count}
+    else
+      _other -> :fallback
+    end
+  end
+
+  defp recent_hour_slice_start(state, [], [first_entry | _rest]) do
+    {:ok, lower_bound(state.entries_array, state.total_count, first_entry.unix)}
+  end
+
+  defp recent_hour_slice_start(state, [first_old | _rest], _new_entries) do
+    {:ok, lower_bound(state.entries_array, state.total_count, first_old.unix)}
+  end
+
+  defp recent_hour_slice_start(_state, [], []), do: :error
+
+  defp entries_array_slice_matches?(_entries_array, _start_index, []), do: true
+
+  defp entries_array_slice_matches?(entries_array, start_index, old_entries) do
+    old_entries
+    |> Enum.with_index(start_index)
+    |> Enum.all?(fn {old_entry, index} ->
+      entries_array_entry_matches?(entries_array, index, old_entry)
+    end)
+  end
+
+  defp entries_array_entry_matches?(entries_array, index, old_entry) do
+    same_entry_identity?(array_get(entries_array, index), old_entry)
+  rescue
+    _exception -> false
+  catch
+    _kind, _reason -> false
+  end
+
+  defp replace_entries_array_slice(
+         entries_array,
+         total_count,
+         start_index,
+         old_count,
+         new_entries
+       ) do
+    new_count = length(new_entries)
+    delta = new_count - old_count
+
+    entries_array =
+      cond do
+        delta > 0 ->
+          entries_array
+          |> array_resize(total_count + delta)
+          |> shift_entries_right(start_index + old_count, total_count - 1, delta)
+
+        delta < 0 ->
+          entries_array
+          |> shift_entries_left(start_index + old_count, total_count - 1, -delta)
+          |> array_resize(total_count + delta)
+
+        true ->
+          entries_array
+      end
+
+    set_entries(entries_array, start_index, new_entries)
+  end
+
+  defp shift_entries_right(entries_array, first_index, last_index, _delta)
+       when first_index > last_index do
+    entries_array
+  end
+
+  defp shift_entries_right(entries_array, first_index, last_index, delta) do
+    Enum.reduce(last_index..first_index, entries_array, fn index, acc ->
+      array_set(acc, index + delta, array_get(acc, index))
+    end)
+  end
+
+  defp shift_entries_left(entries_array, first_index, last_index, _delta)
+       when first_index > last_index do
+    entries_array
+  end
+
+  defp shift_entries_left(entries_array, first_index, last_index, delta) do
+    Enum.reduce(first_index..last_index, entries_array, fn index, acc ->
+      array_set(acc, index - delta, array_get(acc, index))
+    end)
+  end
+
+  defp set_entries(entries_array, start_index, entries) do
+    entries
+    |> Enum.with_index(start_index)
+    |> Enum.reduce(entries_array, fn {entry, index}, acc ->
+      array_set(acc, index, entry)
+    end)
+  end
+
+  defp same_entry_identity?(left, right) do
+    entry_identity(left) == entry_identity(right)
+  end
+
+  defp entry_identity(entry) do
+    Map.take(entry, [:layout, :relative, :unix, :unix_ms])
   end
 
   defp rebuild_recent_entries(state, historical_entries, historical_ranges, recent_hour_entries) do
