@@ -115,6 +115,38 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "appends monotonic recent segments without rebuilding the full index", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = current_hour_base()
+
+    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 60)
+    write_segment(dvr_root, camera.name, current_hour, 64)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 2)
+
+    third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
+    SegmentIndex.segment_created(camera.name, third_segment_path)
+    wait_for_total_count(camera.name, 3)
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
+    state = :sys.get_state(pid)
+    entries = :array.to_list(state.entries_array)
+
+    assert Enum.map(entries, &Path.basename(&1.relative)) == [
+             Path.basename(first_segment_path),
+             segment_filename(current_hour, 64),
+             Path.basename(third_segment_path)
+           ]
+
+    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 4]
+    assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 12}]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "reconciles recent segments when watcher events are missed", %{
     dvr_root: dvr_root,
     camera: camera
@@ -471,6 +503,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     NaiveDateTime.local_now()
     |> NaiveDateTime.add(offset_seconds, :second)
     |> NaiveDateTime.truncate(:second)
+  end
+
+  defp current_hour_base do
+    now = NaiveDateTime.local_now() |> NaiveDateTime.truncate(:second)
+    %{now | minute: 0, second: 0}
   end
 
   defp segment_hour_key(dvr_root, camera_name, segment_path) do

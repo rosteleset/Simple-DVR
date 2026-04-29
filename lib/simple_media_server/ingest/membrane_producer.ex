@@ -444,9 +444,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
           state
 
         init ->
-          media = IO.iodata_to_binary(data)
-
-          case write_self_initializing_segment(state, init, media, DateTime.utc_now()) do
+          case write_self_initializing_segment(state, init, data, DateTime.utc_now()) do
             {:ok, path} ->
               SegmentIndex.segment_created(state.camera.name, path)
               now = System.monotonic_time(:millisecond)

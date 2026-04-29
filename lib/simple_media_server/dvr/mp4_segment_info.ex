@@ -2,11 +2,12 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfo do
   @moduledoc false
 
   @container_boxes MapSet.new(["moof", "traf"])
+  @cache_table __MODULE__
+  @cache_max_entries 100_000
 
   def for_file(path) when is_binary(path) do
-    with {:ok, %{size: size}} when size > 0 <- File.stat(path),
-         {:ok, result} <- File.open(path, [:read, :binary], &parse_file(&1, size)) do
-      result
+    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- File.stat(path) do
+      cached_or_parse(path, size, mtime)
     else
       {:ok, %{size: _size}} -> {:error, :empty_file}
       {:error, reason} -> {:error, reason}
@@ -14,6 +15,64 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfo do
   end
 
   def for_file(_path), do: {:error, :invalid_path}
+
+  def clear_cache do
+    table = cache_table()
+    :ets.delete_all_objects(table)
+    :ok
+  end
+
+  defp cached_or_parse(path, size, mtime) do
+    table = cache_table()
+    key = {path, size, mtime}
+
+    case :ets.lookup(table, key) do
+      [{^key, result}] ->
+        result
+
+      [] ->
+        result = parse_path(path, size)
+
+        if match?({:ok, _info}, result) do
+          prune_cache_if_needed(table)
+          :ets.insert(table, {key, result})
+        end
+
+        result
+    end
+  end
+
+  defp parse_path(path, size) do
+    with {:ok, result} <- File.open(path, [:read, :binary], &parse_file(&1, size)) do
+      result
+    end
+  end
+
+  defp cache_table do
+    case :ets.whereis(@cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@cache_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @cache_table
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp prune_cache_if_needed(table) do
+    if :ets.info(table, :size) >= @cache_max_entries do
+      :ets.delete_all_objects(table)
+    end
+  end
 
   defp parse_file(io, size) do
     with {:ok, boxes} <- read_boxes(io, 0, size, []),

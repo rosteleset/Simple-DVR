@@ -1,7 +1,12 @@
 defmodule SimpleMediaServer.DVR.MP4SegmentInfoTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SimpleMediaServer.DVR.MP4SegmentInfo
+
+  setup do
+    MP4SegmentInfo.clear_cache()
+    :ok
+  end
 
   test "extracts init and media byte ranges from self-initializing fmp4" do
     path =
@@ -34,6 +39,20 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfoTest do
                 media: %{offset: init_length, length: media_length},
                 base_decode_time: 123
               }}
+  end
+
+  test "caches parsed byte ranges by path size and mtime" do
+    path =
+      Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}.fmp4")
+
+    File.write!(path, [box("ftyp", "isom"), box("moov", "metadata"), box("mdat", "media")])
+
+    on_exit(fn -> File.rm(path) end)
+
+    assert {:ok, info} = MP4SegmentInfo.for_file(path)
+    assert :ets.info(MP4SegmentInfo, :size) == 1
+    assert MP4SegmentInfo.for_file(path) == {:ok, info}
+    assert :ets.info(MP4SegmentInfo, :size) == 1
   end
 
   test "returns an error when moov is missing" do
