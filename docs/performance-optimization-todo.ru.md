@@ -30,6 +30,9 @@
 - H265 A/B на `video-server.freedom1.ru`: на порции 50 HEVC runtime-потоков `membraneH265RepeatParameterSets=false` не снизил CPU. При `true` профиль был около `10.24M r/s`, `H265.Parser` около `62.1%`, `beam.smp` около `0.86` core; при `false` профиль вырос до `10.86M r/s`, `H265.Parser` около `60.3%`, `beam.smp` около `0.89` core. Вывод: default `true` оставляем, потому что дорогая часть находится до `repeat_parameter_sets` - в разборе каждого VCL slice.
 - `Membrane.H265.NALuParser`: VCL slice path переведён на минимальный fast parse (`first_slice_segment_in_pic_flag`, `pic_parameter_set_id`, проверка PPS/SPS) вместо полного `Schemes.Slice` для каждого кадра. Это должно снизить долю `H265.Parser` без изменения HLS/DVR контракта; требуется runtime-проверка на HEVC-порции после deploy.
 - Deploy `9f23aeb` на `video-server.freedom1.ru`: на HEVC-порции 50 runtime-потоков (`48` writing, `2` not writing: `abon-ilvpn7872-1076`, `abon-ilvpn6738-1507`) detailed BEAM profile показал total около `7.15M r/s`, `H265.Parser` около `3.48M r/s` (`48.7%`), `RTP.Demuxer` около `1.15M r/s`, `MP4.Muxer.CMAF` около `0.81M r/s`; OS sample `beam.smp` около `0.56` CPU core. По сравнению с baseline `repeat_parameter_sets=true`, normalized на writing-поток: total примерно `204.8k -> 148.9k r/s` (`-27%`), `H265.Parser` примерно `127.2k -> 72.5k r/s` (`-43%`), `beam.smp` примерно `0.0173 -> 0.0117` core/stream (`-32%`).
+- H264-only vs HEVC-heavy comparison на `video-server.freedom1.ru`: равный размер ограничен `15` H264-камерами из TSV. Все 15 H264 cameras имеют `effectiveIngestProducer=membrane`, но при runtime start не дошли до записи: `writing=0`, логи Membrane RTSP показывали `:getting_rtsp_description_failed` или `:timeout`, хотя `ffprobe` для части источников видит `video h264 1920x1080`. Значит CPU A/B по H264 на текущем стенде заблокирован RTSP compatibility, а не производительностью.
+- HEVC_15 reference после `9f23aeb`: `15/15` writing, detailed profile total около `2.48M r/s`, `H265.Parser` около `1.15M r/s` (`46.3%`), `RTP.Demuxer` около `0.42M r/s`, `MP4.Muxer.CMAF` около `0.29M r/s`; OS sample `beam.smp` около `0.178` CPU core. Нормализованно это около `165k r/s` и `0.0119` core на writing-поток, что близко к HEVC_50 после fast-path.
+- `RTMP isolation`: RTMP publish вынесен из основной DVR/HLS Membrane pipeline в отдельные `RtspRtmpPublishPipeline` / `HttpMpegTsRtmpPublishPipeline`. Основная pipeline запускается без `rtmp_url` и отвечает только за архив; RTMP publisher стартует отдельно после обнаружения H264 video track и имеет собственный monitor/reconnect timer. Это должно убрать рестарт DVR/HLS при падении RTMP/SRS branch. Runtime-проверка на `video-server.freedom1.ru` ограничена тем, что текущие H264+RTMP камеры не проходят Membrane RTSP setup.
 
 ## Выводы idle CPU эксперимента
 
@@ -48,8 +51,8 @@
 ## Следующие задачи
 
 1. Membrane/H265 parser follow-up:
-   - отдельно сравнить CPU на H264-only и HEVC-heavy порциях одинакового размера.
+   - проверить возможность вынести наиболее горячий H265/H264 parsing path в NIF, если после Elixir fast-path H265 parser всё ещё останется главным CPU bottleneck.
+   - отдельно разобраться с H264 Membrane RTSP compatibility на 15 H264-камерах (`:getting_rtsp_description_failed` / `:timeout`), чтобы позже повторить H264-only CPU A/B на реально пишущей группе.
 
 2. RTMP isolation follow-up:
-   - текущий патч снижает restart storm, но RTMP branch всё ещё находится внутри общего Membrane pipeline;
-   - если RTMP failures останутся заметными, вынести RTMP publish в отдельный publisher/branch, чтобы временная ошибка RTMP не перезапускала DVR/HLS часть.
+   - задеплоить RTMP isolation и проверить, что HEVC+RTMP камеры логируют skip без отдельного publisher, а H264+RTMP после исправления RTSP compatibility публикуются через isolated publisher без рестарта DVR/HLS.
