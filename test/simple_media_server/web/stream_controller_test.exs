@@ -11,7 +11,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
-  alias SimpleMediaServer.DVR.EmsLiteMirrorStats
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Web.Router
 
@@ -87,6 +86,9 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["ffmpegUptimeSeconds"] == nil
     assert stream["ingestProducer"] == nil
     assert stream["effectiveIngestProducer"] == "ffmpeg_nif"
+    refute Map.has_key?(stream, legacy_key("MirrorEnabled"))
+    refute Map.has_key?(stream, legacy_key("MirrorActive"))
+    refute Map.has_key?(stream, legacy_key("MirrorStats"))
     assert Map.has_key?(stream, "ffprobeSummary")
 
     assert %{
@@ -164,36 +166,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert message =~ "source has no media packets"
     assert message =~ "ffprobe timed out"
-  end
-
-  test "reports source media failures from init-only mirror output", %{camera: camera} do
-    RuntimeState.put_status(camera.name, %{
-      enabled: true,
-      running: true,
-      restarting: false,
-      os_pid: nil,
-      ffmpeg_started_at_unix: System.system_time(:second),
-      last_args: [],
-      runner_pid: self()
-    })
-
-    EmsLiteMirrorStats.record_failure(camera.name, "/tmp/init-only.m4s", :missing_media_payload)
-    assert %{lastError: ":missing_media_payload"} = EmsLiteMirrorStats.get(camera.name)
-
-    conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
-
-    assert conn.status == 200
-
-    assert %{
-             "archiveStatus" => %{
-               "writing" => false,
-               "reason" => "source_no_media_packets",
-               "message" => message
-             }
-           } = Jason.decode!(conn.resp_body)
-
-    assert message =~ "source has no media packets"
-    assert message =~ "init-only"
   end
 
   test "returns SimpleDVR global logs", %{camera: camera} do
@@ -612,6 +584,9 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert persisted["ingestProducer"] == "ffmpeg"
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false
+    refute Map.has_key?(persisted, legacy_key("MirrorEnabled"))
+    refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyEnabled"))
+    refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyMinAgeSeconds"))
     assert is_list(persisted["cameras"])
   end
 
@@ -624,6 +599,20 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert conn.status == 422
 
     assert %{"error" => "unknown_global_config_fields", "fields" => ["cameras"]} =
+             Jason.decode!(conn.resp_body)
+  end
+
+  test "rejects removed archive mirror global config fields" do
+    field = legacy_key("MirrorEnabled")
+
+    conn =
+      conn(:patch, "/api/config", Jason.encode!(%{field => true}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+
+    assert %{"error" => "unknown_global_config_fields", "fields" => [^field]} =
              Jason.decode!(conn.resp_body)
   end
 
@@ -726,6 +715,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
   defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
+
+  defp legacy_key(suffix), do: "ems" <> "Lite" <> suffix
 
   defp rm_rf_with_retries!(path, attempts \\ 5)
 

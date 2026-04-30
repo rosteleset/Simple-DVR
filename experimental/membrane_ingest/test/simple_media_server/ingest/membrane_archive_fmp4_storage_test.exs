@@ -1,15 +1,15 @@
-defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorageTest do
+defmodule SimpleMediaServer.Ingest.Membrane.ArchiveFmp4StorageTest do
   use ExUnit.Case, async: true
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
-  alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
+  alias SimpleMediaServer.Ingest.Membrane.ArchiveFmp4Storage
 
   setup do
     root =
       Path.join(
         System.tmp_dir!(),
-        "sms_membrane_ems_lite_storage_#{System.unique_integer([:positive])}"
+        "sms_membrane_archive_fmp4_storage_#{System.unique_integer([:positive])}"
       )
 
     on_exit(fn -> File.rm_rf!(root) end)
@@ -26,14 +26,14 @@ defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorageTest do
     camera: camera
   } do
     storage =
-      EmsLiteStorage.init(%EmsLiteStorage{
+      ArchiveFmp4Storage.init(%ArchiveFmp4Storage{
         destination: self(),
         config: config,
         camera: camera
       })
 
     {:ok, storage} =
-      EmsLiteStorage.store(
+      ArchiveFmp4Storage.store(
         "video-track",
         "video_header_video_track_part_0.mp4",
         ["init"],
@@ -43,7 +43,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorageTest do
       )
 
     {:ok, _storage} =
-      EmsLiteStorage.store(
+      ArchiveFmp4Storage.store(
         "video-track",
         "video_segment_0_video_track.m4s",
         ["media"],
@@ -52,7 +52,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorageTest do
         storage
       )
 
-    assert_receive {EmsLiteStorage, :segment_created, %{path: path} = message}
+    assert_receive {ArchiveFmp4Storage, :segment_created, %{path: path} = message}
     refute Map.has_key?(message, :contents)
     assert message.metadata == %{duration: 4, sequence_number: 0, independent?: true}
     assert path =~ Path.join([root, "segments", camera.name])
@@ -66,14 +66,14 @@ defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorageTest do
     camera: camera
   } do
     storage =
-      EmsLiteStorage.init(%EmsLiteStorage{
+      ArchiveFmp4Storage.init(%ArchiveFmp4Storage{
         destination: self(),
         config: config,
         camera: camera
       })
 
     {:ok, storage} =
-      EmsLiteStorage.store(
+      ArchiveFmp4Storage.store(
         "audio-track",
         "audio_header_audio_track_part_0.mp4",
         "init",
@@ -83,7 +83,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorageTest do
       )
 
     {:ok, _storage} =
-      EmsLiteStorage.store(
+      ArchiveFmp4Storage.store(
         "audio-track",
         "audio_segment_0_audio_track.m4s",
         "media",
@@ -92,7 +92,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorageTest do
         storage
       )
 
-    refute_receive {EmsLiteStorage, :segment_created, _message}, 20
+    refute_receive {ArchiveFmp4Storage, :segment_created, _message}, 20
     refute File.exists?(Path.join([root, "segments", camera.name]))
   end
 end

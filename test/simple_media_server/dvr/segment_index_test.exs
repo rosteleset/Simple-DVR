@@ -547,13 +547,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "indexes EMS-lite self-initializing fmp4 segments", %{
+  test "indexes archive fMP4 self-initializing fmp4 segments", %{
     dvr_root: dvr_root,
     camera: camera
   } do
     base = DateTime.utc_now() |> DateTime.truncate(:second)
-    first_path = write_ems_lite_segment(dvr_root, camera.name, base, 0)
-    second_path = write_ems_lite_segment(dvr_root, camera.name, base, 4)
+    first_path = write_archive_fmp4_segment(dvr_root, camera.name, base, 0)
+    second_path = write_archive_fmp4_segment(dvr_root, camera.name, base, 4)
 
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 2)
@@ -567,7 +567,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
 
     first_unix = DateTime.to_unix(base)
 
-    assert [%{relative: relative, layout: :ems_lite_fmp4} | _rest] =
+    assert [%{relative: relative, layout: :archive_fmp4} | _rest] =
              SegmentIndex.entries_in_range(camera.name, first_unix, first_unix + 4)
 
     assert relative =~ ".fmp4"
@@ -575,13 +575,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "ignores init-only EMS-lite fmp4 segments", %{
+  test "ignores init-only archive fMP4 fmp4 segments", %{
     dvr_root: dvr_root,
     camera: camera
   } do
     base = DateTime.utc_now() |> DateTime.truncate(:second)
-    valid_path = write_ems_lite_segment(dvr_root, camera.name, base, 0)
-    init_only_path = write_init_only_ems_lite_segment(dvr_root, camera.name, base, 4)
+    valid_path = write_archive_fmp4_segment(dvr_root, camera.name, base, 0)
+    init_only_path = write_init_only_archive_fmp4_segment(dvr_root, camera.name, base, 4)
 
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 1)
@@ -598,14 +598,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "prefers EMS-lite fmp4 over legacy m4s with the same timestamp", %{
+  test "prefers archive fMP4 fmp4 over HLS fMP4 m4s with the same timestamp", %{
     dvr_root: dvr_root,
     camera: camera
   } do
     current_hour = local_hour_dir(0)
     legacy_path = write_segment(dvr_root, camera.name, current_hour, 0)
     {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
-    fmp4_path = write_ems_lite_segment_at_unix(dvr_root, camera.name, unix)
+    fmp4_path = write_archive_fmp4_segment_at_unix(dvr_root, camera.name, unix)
 
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 1)
@@ -613,13 +613,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     live_snapshot = SegmentIndex.live_entries(camera.name, 1)
 
     assert live_snapshot.total_count == 1
-    assert [%{relative: relative, layout: :ems_lite_fmp4}] = live_snapshot.entries
+    assert [%{relative: relative, layout: :archive_fmp4}] = live_snapshot.entries
     assert Path.basename(relative) == Path.basename(fmp4_path)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "replaces historical legacy entries with EMS-lite segment events", %{
+  test "replaces HLS fMP4 entries with archive fMP4 segment events", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -631,10 +631,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     wait_for_total_count(camera.name, 1)
     ranges_before = SegmentIndex.ranges(camera.name)
 
-    fmp4_path = write_ems_lite_segment_at_unix(dvr_root, camera.name, unix)
+    fmp4_path = write_archive_fmp4_segment_at_unix(dvr_root, camera.name, unix)
     SegmentIndex.segment_created(camera.name, fmp4_path)
 
-    entry = wait_for_entry_layout(camera.name, unix, :ems_lite_fmp4)
+    entry = wait_for_entry_layout(camera.name, unix, :archive_fmp4)
 
     assert total_count(camera.name) == 1
     assert SegmentIndex.ranges(camera.name) == ranges_before
@@ -782,12 +782,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     File.write!(playlist_path, Enum.join(["#EXTM3U" | lines], "\n"))
   end
 
-  defp write_ems_lite_segment(dvr_root, camera_name, %DateTime{} = datetime, second_offset) do
+  defp write_archive_fmp4_segment(dvr_root, camera_name, %DateTime{} = datetime, second_offset) do
     segment_time = DateTime.add(datetime, second_offset, :second)
-    write_ems_lite_segment_at_unix(dvr_root, camera_name, DateTime.to_unix(segment_time))
+    write_archive_fmp4_segment_at_unix(dvr_root, camera_name, DateTime.to_unix(segment_time))
   end
 
-  defp write_ems_lite_segment_at_unix(dvr_root, camera_name, unix) do
+  defp write_archive_fmp4_segment_at_unix(dvr_root, camera_name, unix) do
     segment_time = DateTime.from_unix!(unix)
 
     segment_dir =
@@ -807,7 +807,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     segment_path
   end
 
-  defp write_init_only_ems_lite_segment(
+  defp write_init_only_archive_fmp4_segment(
          dvr_root,
          camera_name,
          %DateTime{} = datetime,

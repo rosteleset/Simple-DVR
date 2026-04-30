@@ -7,9 +7,6 @@
   "segmentDuration": 4,
   "liveWindow": 6,
   "ingestProducer": "ffmpeg_nif",
-  "emsLiteMirrorEnabled": false,
-  "emsLitePruneMirroredLegacyEnabled": false,
-  "emsLitePruneMirroredLegacyMinAgeSeconds": 3600,
   "cleanupIntervalMinutes": 5,
   "archiveStaleRestartEnabled": true,
   "archiveStaleRestartAfterSeconds": 120,
@@ -38,7 +35,6 @@
       "authMode": "static",
       "authToken": "change-this-token",
       "audioArgs": ["-an"],
-      "emsLiteMirrorEnabled": false,
       "ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
       "rtmpPushUrl": "rtmp://127.0.0.1/live/cam2"
     }

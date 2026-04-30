@@ -12,8 +12,8 @@ defmodule SimpleMediaServer.DVR.PlaylistEntriesTest do
 
     entries =
       PlaylistEntries.build(config, camera_name, [
-        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :ems_lite_fmp4},
-        %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :ems_lite_fmp4}
+        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :archive_fmp4},
+        %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :archive_fmp4}
       ])
 
     first_init_length = first.init_length
@@ -48,9 +48,9 @@ defmodule SimpleMediaServer.DVR.PlaylistEntriesTest do
 
     entries =
       PlaylistEntries.build(config, camera_name, [
-        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :ems_lite_fmp4},
-        %{relative: "2024/06/15/14/1018.fmp4", unix: 1018, duration: 4, layout: :ems_lite_fmp4},
-        %{relative: "2024/06/15/14/1022.fmp4", unix: 1022, duration: 4, layout: :ems_lite_fmp4}
+        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :archive_fmp4},
+        %{relative: "2024/06/15/14/1018.fmp4", unix: 1018, duration: 4, layout: :archive_fmp4},
+        %{relative: "2024/06/15/14/1022.fmp4", unix: 1022, duration: 4, layout: :archive_fmp4}
       ])
 
     assert [first, gap, reset] = entries
@@ -67,8 +67,8 @@ defmodule SimpleMediaServer.DVR.PlaylistEntriesTest do
 
     entries =
       PlaylistEntries.build(config, camera_name, [
-        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :ems_lite_fmp4},
-        %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :ems_lite_fmp4}
+        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :archive_fmp4},
+        %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :archive_fmp4}
       ])
 
     assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4"}] = entries

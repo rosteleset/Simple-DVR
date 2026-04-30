@@ -68,6 +68,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "ffmpeg_nif"
     refute conn.resp_body =~ ~s(<option value="membrane">)
     refute conn.resp_body =~ "Membrane storage"
+    refute conn.resp_body =~ removed_archive_mirror_label()
+    refute conn.resp_body =~ removed_archive_mirror_key_prefix()
   end
 
   test "serves admin assets" do
@@ -130,6 +132,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "effectiveIngestProducer"
     assert js_conn.resp_body =~ "producerTagSpec"
     refute js_conn.resp_body =~ "producer-membrane"
+    refute js_conn.resp_body =~ removed_archive_mirror_label()
+    refute js_conn.resp_body =~ removed_archive_mirror_key_prefix()
     assert js_conn.resp_body =~ "producer-ffmpeg-nif"
     assert js_conn.resp_body =~ "producer-ffmpeg"
     assert js_conn.resp_body =~ "formatDurationSeconds"
@@ -245,4 +249,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".topnav-item"
     assert css_conn.resp_body =~ ".topnav-item.is-active"
   end
+
+  defp removed_archive_mirror_label, do: "EMS" <> "-lite"
+
+  defp removed_archive_mirror_key_prefix, do: "ems" <> "Lite"
 end

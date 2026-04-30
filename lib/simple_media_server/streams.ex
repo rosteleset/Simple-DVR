@@ -10,7 +10,6 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
-  alias SimpleMediaServer.DVR.EmsLiteMirrorStats
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Producer
   alias SimpleMediaServer.SRS.Client, as: SRSClient
@@ -32,7 +31,6 @@ defmodule SimpleMediaServer.Streams do
     ffmpeg_args: "ffmpegArgs",
     rtmp_push_url: "rtmpPushUrl",
     ingest_producer: "ingestProducer",
-    ems_lite_mirror_enabled: "emsLiteMirrorEnabled",
     auth_mode: "authMode",
     auth_token: "authToken"
   }
@@ -258,8 +256,6 @@ defmodule SimpleMediaServer.Streams do
 
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
 
-    ems_lite_mirror_stats = EmsLiteMirrorStats.get(camera.name)
-
     %{
       name: camera.name,
       source: camera.source,
@@ -281,15 +277,11 @@ defmodule SimpleMediaServer.Streams do
       rtmpPushUrl: camera.rtmp_push_url,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
-      emsLiteMirrorEnabled: camera.ems_lite_mirror_enabled,
-      emsLiteMirrorActive: SimpleMediaServer.Config.ems_lite_mirror_enabled?(config, camera),
-      emsLiteMirrorStats: ems_lite_mirror_stats,
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
       srsStreamName: srs_stream_name,
       srs: srs_status(srs_stream_name, srs_lookup),
-      archiveStatus:
-        archive_status(camera, runtime, config, ffprobe_summary, ems_lite_mirror_stats),
+      archiveStatus: archive_status(camera, runtime, config, ffprobe_summary),
       ffprobeSummary: ffprobe_summary
     }
   end
@@ -348,8 +340,7 @@ defmodule SimpleMediaServer.Streams do
          %Camera{} = camera,
          runtime,
          config,
-         ffprobe_summary,
-         ems_lite_mirror_stats
+         ffprobe_summary
        ) do
     latest_unix =
       camera.name
@@ -371,8 +362,7 @@ defmodule SimpleMediaServer.Streams do
         latest_unix,
         lag_seconds,
         stale_after_seconds,
-        ffprobe_summary,
-        ems_lite_mirror_stats
+        ffprobe_summary
       )
 
     %{
@@ -391,14 +381,13 @@ defmodule SimpleMediaServer.Streams do
          _latest_unix,
          _lag,
          _stale,
-         _summary,
-         _mirror_stats
+         _summary
        ) do
     nil
   end
 
-  defp archive_problem(_writing, %{running: true}, nil, _lag, _stale, summary, stats) do
-    source_archive_problem(summary, stats) ||
+  defp archive_problem(_writing, %{running: true}, nil, _lag, _stale, summary) do
+    source_archive_problem(summary) ||
       %{code: "no_valid_archive_segments", message: "no valid archive segments have been indexed"}
   end
 
@@ -408,12 +397,11 @@ defmodule SimpleMediaServer.Streams do
          _latest_unix,
          lag_seconds,
          stale_after_seconds,
-         ffprobe_summary,
-         ems_lite_mirror_stats
+         ffprobe_summary
        )
        when is_integer(lag_seconds) and is_integer(stale_after_seconds) and
               lag_seconds > stale_after_seconds do
-    source_archive_problem(ffprobe_summary, ems_lite_mirror_stats) ||
+    source_archive_problem(ffprobe_summary) ||
       %{
         code: "archive_stale",
         message: "archive is stale; no valid media segments have been indexed recently"
@@ -426,13 +414,12 @@ defmodule SimpleMediaServer.Streams do
          _latest_unix,
          _lag,
          _stale,
-         _summary,
-         _stats
+         _summary
        ) do
     %{code: "ingest_not_running", message: "ingest producer is not running"}
   end
 
-  defp source_archive_problem(%{status: "error"} = summary, _ems_lite_mirror_stats) do
+  defp source_archive_problem(%{status: "error"} = summary) do
     message = source_error_message(summary)
 
     %{
@@ -441,16 +428,7 @@ defmodule SimpleMediaServer.Streams do
     }
   end
 
-  defp source_archive_problem(_summary, %{lastError: error}) when is_binary(error) do
-    if String.contains?(error, "missing_media_payload") do
-      %{
-        code: "source_no_media_packets",
-        message: "source has no media packets; mirror rejected init-only or empty media segment"
-      }
-    end
-  end
-
-  defp source_archive_problem(_summary, _ems_lite_mirror_stats), do: nil
+  defp source_archive_problem(_summary), do: nil
 
   defp source_error_message(%{error: error}) when is_binary(error) and error != "", do: error
   defp source_error_message(_summary), do: nil

@@ -289,8 +289,8 @@ defmodule SimpleMediaServer.Web.RouterTest do
     segments_root: segments_root
   } do
     {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
-    {:ok, first_relative} = StorageLayout.ems_lite_relative_for_unix(first_unix + 8)
-    {:ok, second_relative} = StorageLayout.ems_lite_relative_for_unix(first_unix + 12)
+    {:ok, first_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 8)
+    {:ok, second_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 12)
 
     first = write_fmp4(segments_root, camera_name, first_relative, 100)
     second = write_fmp4(segments_root, camera_name, second_relative, 200)

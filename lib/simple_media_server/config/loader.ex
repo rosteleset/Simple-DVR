@@ -42,11 +42,6 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ingest_producer: ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
-         ems_lite_mirror_enabled: boolean_value(raw, "emsLiteMirrorEnabled", false),
-         ems_lite_prune_mirrored_legacy_enabled:
-           boolean_value(raw, "emsLitePruneMirroredLegacyEnabled", false),
-         ems_lite_prune_mirrored_legacy_min_age_seconds:
-           integer_value(raw, "emsLitePruneMirroredLegacyMinAgeSeconds", 3_600),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
          archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
          archive_stale_restart_after_seconds:
@@ -121,7 +116,6 @@ defmodule SimpleMediaServer.Config.Loader do
              ffmpeg_args: ffmpeg_args,
              rtmp_push_url: rtmp_push_url_value(raw, name),
              ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
-             ems_lite_mirror_enabled: optional_boolean(raw, "emsLiteMirrorEnabled"),
              auth_mode: auth_mode_value(raw),
              auth_token: optional_string(raw, "authToken")
            }}
@@ -266,13 +260,6 @@ defmodule SimpleMediaServer.Config.Loader do
     case Map.get(raw, key) do
       value when is_boolean(value) -> value
       _other -> default
-    end
-  end
-
-  defp optional_boolean(raw, key) do
-    case Map.get(raw, key) do
-      value when is_boolean(value) -> value
-      _other -> nil
     end
   end
 

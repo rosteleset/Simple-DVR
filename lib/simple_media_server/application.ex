@@ -11,7 +11,6 @@ defmodule SimpleMediaServer.Application do
     base_children = [
       {SimpleMediaServer.Config.Store, []},
       {SimpleMediaServer.EventLogStore, []},
-      {SimpleMediaServer.DVR.EmsLiteMirrorStats, []},
       {SimpleMediaServer.Camera.RuntimeState, []},
       {SimpleMediaServer.Camera.FFmpegLogStore, []},
       {SimpleMediaServer.Camera.FFprobeStore, []},

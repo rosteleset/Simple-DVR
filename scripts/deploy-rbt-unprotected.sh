@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RBT_HOST="${RBT_HOST:-rbt}"
+RBT_HOST="${RBT_HOST:-openclaw@rbt.sesameware.com}"
 REMOTE_DIR="${REMOTE_DIR:-/opt/simple-dvr}"
 REMOTE_CONFIG_PATH="${REMOTE_CONFIG_PATH:-$REMOTE_DIR/config.json}"
-SERVICE="${SERVICE:-simple-dvr}"
+SERVICE="${SERVICE:-simple-media-server}"
 PORT="${PORT:-3000}"
-LICENSE_PATH="${LICENSE_PATH:-/var/lib/simple-dvr/unprotected-license-disabled.json}"
+LICENSE_PATH="${LICENSE_PATH:-$REMOTE_DIR/unprotected-license-disabled.json}"
 BUILD_TMP_DIR="${BUILD_TMP_DIR:-/var/dvr/tmp}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +20,7 @@ rsync -az --delete \
   --exclude "cover/" \
   --exclude "doc/" \
   --exclude "config.json" \
+  --exclude "license.json" \
   --exclude "*.tar" \
   --exclude "**/.segment_index.term" \
   --exclude "**/.segment_index.term.tmp" \
@@ -50,6 +51,31 @@ mkdir -p "$TMPDIR"
 if ! [ -w "$TMPDIR" ]; then
   echo "Build temp dir is not writable: $TMPDIR" >&2
   exit 4
+fi
+
+if [ ! -f priv/native/ffmpeg_ingest_nif.so ] && command -v cargo >/dev/null 2>&1; then
+  TMP_DIR="$BUILD_TMP_DIR" scripts/build-ffmpeg-ingest-nif.sh
+fi
+
+if [ ! -f priv/native/ffmpeg_ingest_nif.so ]; then
+  nif_candidate=""
+  if [ -d "$REMOTE_DIR/_build/prod/rel" ]; then
+    nif_candidate="$(find "$REMOTE_DIR/_build/prod/rel" \
+      -path "*/lib/simple_media_server-*/priv/native/ffmpeg_ingest_nif.so" \
+      -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
+  fi
+
+  if [ -n "$nif_candidate" ] && [ -f "$nif_candidate" ]; then
+    mkdir -p priv/native
+    cp "$nif_candidate" priv/native/ffmpeg_ingest_nif.so
+    echo "Reused existing Linux ffmpeg_ingest_nif.so from $nif_candidate"
+  fi
+fi
+
+if [ -f priv/native/ffmpeg_ingest_nif.so ]; then
+  file priv/native/ffmpeg_ingest_nif.so || true
+else
+  echo "WARNING: priv/native/ffmpeg_ingest_nif.so is missing; ffmpeg_nif will fall back to ffmpeg CLI." >&2
 fi
 
 mix deps.get --only prod </dev/null

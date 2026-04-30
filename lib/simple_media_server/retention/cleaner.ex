@@ -1,9 +1,7 @@
 defmodule SimpleMediaServer.Retention.Cleaner do
   @moduledoc false
 
-  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
-  alias SimpleMediaServer.DVR.EmsLiteLegacyPrune
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
@@ -39,38 +37,6 @@ defmodule SimpleMediaServer.Retention.Cleaner do
 
     :ok
   end
-
-  def cleanup_mirrored_legacy(%Config{} = config) do
-    cleanup_mirrored_legacy(config, System.system_time(:millisecond))
-  end
-
-  def cleanup_mirrored_legacy(
-        %Config{ems_lite_prune_mirrored_legacy_enabled: true} = config,
-        now_ms
-      )
-      when is_integer(now_ms) do
-    camera_names =
-      config.cameras
-      |> Enum.filter(&Config.ems_lite_mirror_enabled?(config, &1))
-      |> Enum.map(& &1.name)
-
-    if camera_names == [] do
-      :ok
-    else
-      config
-      |> EmsLiteLegacyPrune.run(
-        cameras: camera_names,
-        dry_run: false,
-        min_age_seconds: config.ems_lite_prune_mirrored_legacy_min_age_seconds,
-        now_unix: div(now_ms, 1_000)
-      )
-      |> log_mirrored_legacy_cleanup()
-    end
-
-    :ok
-  end
-
-  def cleanup_mirrored_legacy(%Config{} = _config, now_ms) when is_integer(now_ms), do: :ok
 
   defp cleanup_camera(_dvr_root, %Camera{retention_days: retention_days}, _now_ms)
        when not is_number(retention_days) or retention_days < 0 do
@@ -293,45 +259,6 @@ defmodule SimpleMediaServer.Retention.Cleaner do
         {:cont, result}
     end
   end
-
-  defp log_mirrored_legacy_cleanup(%{cameras: cameras} = summary) when is_map(cameras) do
-    Enum.each(cameras, fn {camera_name, camera_summary} ->
-      deleted = Map.get(camera_summary, :deleted, 0)
-      errors = Map.get(camera_summary, :errors, 0)
-
-      if deleted > 0 do
-        EventLogStore.append(
-          :info,
-          "EMS-lite cleanup pruned mirrored legacy archive data: #{camera_name}",
-          %{
-            source: "retention",
-            event: "ems_lite_legacy_pruned",
-            camera: camera_name,
-            deleted: deleted,
-            skipped: Map.get(camera_summary, :skipped, 0),
-            minAgeSeconds: Map.get(summary, :minAgeSeconds)
-          }
-        )
-
-        SegmentIndex.archive_changed(camera_name, :ems_lite_legacy_pruned)
-      end
-
-      if errors > 0 do
-        EventLogStore.append(
-          :warning,
-          "EMS-lite cleanup failed to prune some mirrored legacy archive data: #{camera_name}",
-          %{
-            source: "retention",
-            event: "ems_lite_legacy_prune_failed",
-            camera: camera_name,
-            errors: errors
-          }
-        )
-      end
-    end)
-  end
-
-  defp log_mirrored_legacy_cleanup(_summary), do: :ok
 
   defp new_cleanup_result do
     %{

@@ -13,7 +13,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   alias SimpleMediaServer.DVR.SegmentIndex
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Membrane.BlackholeStorage
-  alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
+  alias SimpleMediaServer.Ingest.Membrane.ArchiveFmp4Storage
   alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsRtmpPublishPipeline
   alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline
   alias SimpleMediaServer.Ingest.Membrane.RtmpFailure
@@ -241,7 +241,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     {:noreply, schedule_reconnect(state), :hibernate}
   end
 
-  def handle_info({EmsLiteStorage, :segment_created, %{path: path}}, state) do
+  def handle_info({ArchiveFmp4Storage, :segment_created, %{path: path}}, state) do
     SegmentIndex.segment_created(state.camera.name, path)
     now = System.monotonic_time(:millisecond)
 
@@ -381,8 +381,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       dvr_root: config.dvr_root,
       segment_duration: config.segment_duration,
       membrane_storage: config.membrane_storage,
-      membrane_h265_repeat_parameter_sets: config.membrane_h265_repeat_parameter_sets,
-      ems_lite_mirror_enabled: config.ems_lite_mirror_enabled
+      membrane_h265_repeat_parameter_sets: config.membrane_h265_repeat_parameter_sets
     }
   end
 
@@ -394,8 +393,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       audio_args: camera.audio_args,
       rtmp_push_url: camera.rtmp_push_url,
       membrane_storage: camera.membrane_storage,
-      membrane_h265_repeat_parameter_sets: camera.membrane_h265_repeat_parameter_sets,
-      ems_lite_mirror_enabled: camera.ems_lite_mirror_enabled
+      membrane_h265_repeat_parameter_sets: camera.membrane_h265_repeat_parameter_sets
     }
   end
 

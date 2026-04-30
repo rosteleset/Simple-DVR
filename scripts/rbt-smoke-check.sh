@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RBT_HOST="${RBT_HOST:-rbt}"
+RBT_HOST="${RBT_HOST:-openclaw@rbt.sesameware.com}"
 SERVICE="${SERVICE:-simple-media-server}"
 DVR_ROOT="${DVR_ROOT:-/var/dvr}"
 PORT="${PORT:-3000}"
 WAIT_SECONDS="${WAIT_SECONDS:-45}"
 CAMERAS="${CAMERAS:-}"
-CONFIG_PATH="${CONFIG_PATH:-/opt/dvr-server/config.json}"
+CONFIG_PATH="${CONFIG_PATH:-/opt/simple-dvr/config.json}"
 TMP_DIR="${TMP_DIR:-/tmp}"
 
 quote() {
@@ -73,17 +73,13 @@ effective_producer_from_config() {
 
   if [ -f "$CONFIG_PATH" ] && command -v jq >/dev/null 2>&1; then
     jq -r --arg camera "$camera" '
-      (.ingestProducer // "membrane") as $global |
+      (.ingestProducer // "ffmpeg_nif") as $global |
       .cameras[]? | select(.name == $camera) |
       (.ingestProducer // $global) as $configured |
-      (.source // .rtsp // "") as $source |
-      if $configured == "ffmpeg" then
-        "ffmpeg"
-      elif ($source | test("^rtsps?://"; "i")) or
-           (($source | test("^https?://"; "i")) and ($source | split("?")[0] | test("\\.ts$"; "i"))) then
-        "membrane"
+      if $configured == "ffmpeg" or $configured == "ffmpeg_nif" then
+        $configured
       else
-        "ffmpeg"
+        "ffmpeg_nif"
       end
     ' "$CONFIG_PATH"
   else
@@ -159,7 +155,7 @@ done
 echo "recent_producers"
 if sudo -n true 2>/dev/null; then
   sudo -n journalctl -u "$SERVICE" --since "$since" --no-pager |
-    grep -E "Starting (membrane|ffmpeg) for|Membrane ((RTSP|HTTP MPEG-TS) pipeline started|media stream is playable|RTMP publish enabled|RTMP publish skipped|DVR segment write failed|found no supported|(RTSP|HTTP MPEG-TS) pipeline start failed|(RTSP|HTTP MPEG-TS) pipeline exited|received video segment before init)" |
+    grep -E "Starting (ffmpeg_nif|ffmpeg) for|ffprobe (completed|failed)|archive stale|SRS stream .*missing" |
     tail -n 50 || true
 
   debug_lines=$(
@@ -169,7 +165,7 @@ if sudo -n true 2>/dev/null; then
   error_like_lines=$(
     sudo -n journalctl -u "$SERVICE" --since "$since" --no-pager |
       grep -Eiv "Args:|\[debug\]" |
-      grep -Eic "\[error\]|exception|crash|DVR segment write failed|no supported (RTSP|HTTP MPEG-TS) tracks" || true
+      grep -Eic "\[error\]|exception|crash" || true
   )
 else
   echo "journal_skipped=sudo_unavailable"

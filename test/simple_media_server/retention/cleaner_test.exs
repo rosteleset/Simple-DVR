@@ -1,9 +1,7 @@
 defmodule SimpleMediaServer.Retention.CleanerTest do
   use ExUnit.Case, async: false
 
-  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
-  alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.Retention.Cleaner
 
@@ -64,13 +62,13 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     assert File.exists?(retained)
   end
 
-  test "removes expired EMS-lite fmp4 segments", %{dvr_root: dvr_root} do
+  test "removes expired archive fmp4 segments", %{dvr_root: dvr_root} do
     camera = %Camera{name: "cam4", source: "rtsp://example.invalid/stream", retention_days: 0.125}
     now = ~U[2026-04-27 12:30:00Z]
     now_ms = DateTime.to_unix(now, :millisecond)
 
-    expired = write_ems_lite_segment(dvr_root, camera.name, ~U[2026-04-27 09:29:00Z])
-    retained = write_ems_lite_segment(dvr_root, camera.name, ~U[2026-04-27 09:31:00Z])
+    expired = write_archive_fmp4_segment(dvr_root, camera.name, ~U[2026-04-27 09:29:00Z])
+    retained = write_archive_fmp4_segment(dvr_root, camera.name, ~U[2026-04-27 09:31:00Z])
 
     Cleaner.cleanup(dvr_root, [camera], now_ms)
 
@@ -119,66 +117,6 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     assert File.exists?(retained)
   end
 
-  test "prunes mirrored legacy segments for mirror-enabled cameras when configured", %{
-    dvr_root: dvr_root
-  } do
-    mirrored_camera = %Camera{
-      name: "cam5",
-      source: "rtsp://example.invalid/stream",
-      ems_lite_mirror_enabled: true
-    }
-
-    mirror_disabled_camera = %Camera{
-      name: "cam6",
-      source: "rtsp://example.invalid/stream",
-      ems_lite_mirror_enabled: false
-    }
-
-    config = %Config{
-      dvr_root: dvr_root,
-      ems_lite_prune_mirrored_legacy_enabled: true,
-      ems_lite_prune_mirrored_legacy_min_age_seconds: 60,
-      cameras: [mirrored_camera, mirror_disabled_camera]
-    }
-
-    segments_root = Config.segments_root(config)
-    now = ~N[2026-04-27 12:30:00]
-    now_ms = unix_ms!(now)
-
-    old_mirrored = write_segment(segments_root, mirrored_camera.name, ~N[2026-04-27 12:28:00])
-    young_mirrored = write_segment(segments_root, mirrored_camera.name, ~N[2026-04-27 12:29:30])
-
-    old_disabled =
-      write_segment(segments_root, mirror_disabled_camera.name, ~N[2026-04-27 12:28:00])
-
-    old_mirror =
-      write_mirrored_segment(
-        Config.segment_camera_path(config, mirrored_camera.name),
-        old_mirrored
-      )
-
-    young_mirror =
-      write_mirrored_segment(
-        Config.segment_camera_path(config, mirrored_camera.name),
-        young_mirrored
-      )
-
-    disabled_mirror =
-      write_mirrored_segment(
-        Config.segment_camera_path(config, mirror_disabled_camera.name),
-        old_disabled
-      )
-
-    Cleaner.cleanup_mirrored_legacy(config, now_ms)
-
-    refute File.exists?(old_mirrored)
-    assert File.exists?(old_mirror)
-    assert File.exists?(young_mirrored)
-    assert File.exists?(young_mirror)
-    assert File.exists?(old_disabled)
-    assert File.exists?(disabled_mirror)
-  end
-
   defp write_segment(dvr_root, camera_name, naive) do
     day_dir = Date.to_iso8601(NaiveDateTime.to_date(naive))
     hour_dir = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
@@ -189,15 +127,6 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     segment_path = Path.join(segment_dir, segment_filename(naive))
     File.write!(segment_path, "segment")
     segment_path
-  end
-
-  defp write_mirrored_segment(camera_path, legacy_path) do
-    {:ok, %{unix: unix}} = StorageLayout.segment_entry_from_path(camera_path, legacy_path)
-    {:ok, relative} = StorageLayout.ems_lite_relative_for_unix(unix)
-    mirrored_path = Path.join(camera_path, relative)
-    File.mkdir_p!(Path.dirname(mirrored_path))
-    File.write!(mirrored_path, "ftypmoovmoofmdat")
-    mirrored_path
   end
 
   defp segment_filename(naive) do
@@ -218,7 +147,7 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     preview_path
   end
 
-  defp write_ems_lite_segment(dvr_root, camera_name, %DateTime{} = datetime) do
+  defp write_archive_fmp4_segment(dvr_root, camera_name, %DateTime{} = datetime) do
     segment_dir =
       Path.join([
         dvr_root,

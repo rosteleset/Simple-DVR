@@ -7,7 +7,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
 
   alias Membrane.Pad
   alias SimpleMediaServer.Ingest.Membrane.BlackholeStorage
-  alias SimpleMediaServer.Ingest.Membrane.EmsLiteStorage
+  alias SimpleMediaServer.Ingest.Membrane.ArchiveFmp4Storage
 
   @doc false
   def start_link(opts) when is_map(opts) do
@@ -230,7 +230,7 @@ defmodule SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline do
   defp storage(%{storage_mode: "blackhole"}, parent), do: %BlackholeStorage{destination: parent}
 
   defp storage(opts, parent) do
-    %EmsLiteStorage{
+    %ArchiveFmp4Storage{
       destination: parent,
       config: Map.fetch!(opts, :config),
       camera: Map.fetch!(opts, :camera)

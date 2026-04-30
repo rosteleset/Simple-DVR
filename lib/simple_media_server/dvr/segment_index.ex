@@ -743,9 +743,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp archive_change_reason(:runtime_start), do: "runtime start; ensure archive state"
   defp archive_change_reason(:retention_deleted), do: "retention cleanup deleted archive data"
 
-  defp archive_change_reason(:ems_lite_legacy_pruned),
-    do: "EMS-lite cleanup pruned mirrored legacy archive data"
-
   defp archive_change_reason(:external), do: "external archive change notification"
   defp archive_change_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp archive_change_reason(reason) when is_binary(reason), do: reason
@@ -1337,7 +1334,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end
   end
 
-  defp maybe_put_local_playlist_duration(%{layout: :legacy_m4s} = entry, state, full_path) do
+  defp maybe_put_local_playlist_duration(%{layout: :hls_fmp4_m4s} = entry, state, full_path) do
     playlist_path = Path.join(state.camera_path, "index.m3u8")
 
     case LocalPlaylist.segment_duration(playlist_path, full_path) do
@@ -2160,7 +2157,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     Enum.filter(entries, &valid_segment_entry?(&1, camera_path))
   end
 
-  defp valid_segment_entry?(%{layout: :ems_lite_fmp4} = entry, camera_path) do
+  defp valid_segment_entry?(%{layout: :archive_fmp4} = entry, camera_path) do
     entry
     |> full_path_for_entry(camera_path)
     |> case do
@@ -2404,7 +2401,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     if entry_priority(right) > entry_priority(left), do: right, else: left
   end
 
-  defp entry_priority(%{layout: :ems_lite_fmp4}), do: 2
+  defp entry_priority(%{layout: :archive_fmp4}), do: 2
 
   defp entry_priority(%{relative: relative}) when is_binary(relative) do
     if String.ends_with?(String.downcase(relative), ".fmp4"), do: 2, else: 1

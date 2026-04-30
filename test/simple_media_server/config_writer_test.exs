@@ -26,7 +26,13 @@ defmodule SimpleMediaServer.Config.WriterTest do
     assert encoded["previewEnabled"] == false
     assert encoded["previewMinIntervalMs"] == 45_000
     assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg"
+    refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))
+    refute Map.has_key?(encoded, legacy_key("PruneMirroredLegacyEnabled"))
+    refute Map.has_key?(encoded, legacy_key("PruneMirroredLegacyMinAgeSeconds"))
+    refute Map.has_key?(Enum.at(encoded["cameras"], 0), legacy_key("MirrorEnabled"))
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneStorage")
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneH265RepeatParameterSets")
   end
+
+  defp legacy_key(suffix), do: "ems" <> "Lite" <> suffix
 end

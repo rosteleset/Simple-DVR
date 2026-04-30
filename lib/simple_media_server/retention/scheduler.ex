@@ -45,7 +45,6 @@ defmodule SimpleMediaServer.Retention.Scheduler do
 
     Cleaner.cleanup(Config.segments_root(latest_config), latest_config.cameras, now_ms)
     Cleaner.cleanup_previews(Config.previews_root(latest_config), latest_config.cameras, now_ms)
-    Cleaner.cleanup_mirrored_legacy(latest_config, now_ms)
     schedule_tick(Store.get().cleanup_interval_minutes)
     {:noreply, state}
   end

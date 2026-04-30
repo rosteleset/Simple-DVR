@@ -27,26 +27,25 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
              {:ok, "abon-1", path}
   end
 
-  test "ignores archive EMS-lite fmp4 segment events because producers index them directly" do
+  test "ignores archive fmp4 segment events because producers index them directly" do
     dvr_root = "/var/dvr/segments"
     path = "/var/dvr/segments/cam1/2026/04/28/07/1777363204000.fmp4"
 
     assert SegmentWatcher.route_segment_event(dvr_root, path, [:closed]) == :ignore
   end
 
-  test "ignores archive EMS-lite fmp4 segment events for renamed camera paths" do
+  test "ignores archive fmp4 segment events for renamed camera paths" do
     dvr_root = "/var/dvr/segments"
     path = "/var/dvr/segments/af.50let109_1-domofon-p1/2026/04/28/07/1777363204000.fmp4"
 
     assert SegmentWatcher.route_segment_event(dvr_root, path, [:moved_to]) == :ignore
   end
 
-  test "routes ffmpeg ingest staging segment events to camera name" do
+  test "ignores removed ffmpeg ingest staging segment events" do
     dvr_root = "/var/dvr/segments"
     path = "/var/dvr/segments/_ingest/cam1/2026-04-28/07/20260428_070004.m4s"
 
-    assert SegmentWatcher.route_segment_event(dvr_root, path, [:closed]) ==
-             {:ok, "cam1", path}
+    assert SegmentWatcher.route_segment_event(dvr_root, path, [:closed]) == :ignore
   end
 
   test "ignores delete-only and invalid segment events" do
@@ -79,7 +78,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcherTest do
              {:hour_dir, "cam1", "2026-04-28/09"}
   end
 
-  test "routes EMS-lite hour directory creation events" do
+  test "routes archive fmp4 hour directory creation events" do
     dvr_root = "/var/dvr/segments"
     path = "/var/dvr/segments/cam1/2026/04/28/09"
 

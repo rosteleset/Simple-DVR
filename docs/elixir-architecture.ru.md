@@ -3,8 +3,8 @@
 English version: [elixir-architecture.md](./elixir-architecture.md)
 
 Этот документ описывает текущее состояние Elixir runtime после работ по
-`ffmpeg_nif`, EMS-lite mirror, dashboard и оптимизации CPU. Старый Membrane
-ingest backend сейчас сохранён только как экспериментальный reference-код в
+`ffmpeg_nif`, dashboard и оптимизации CPU. Старый Membrane ingest backend
+сейчас сохранён только как экспериментальный reference-код в
 `experimental/membrane_ingest/` и не входит в default build/runtime.
 
 ## Обзор рантайма
@@ -32,7 +32,6 @@ ffmpeg CLI producer. `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` принудит�
 SimpleMediaServer.Supervisor
 ├─ Config.Store
 ├─ EventLogStore
-├─ DVR.EmsLiteMirrorStats
 ├─ Camera.RuntimeState
 ├─ Camera.FFmpegLogStore
 ├─ Camera.FFprobeStore / FFprobeRetry
@@ -81,8 +80,7 @@ reconciliation loops.
 /var/dvr/previews/<camera>/...
 ```
 
-При включенном EMS-lite mirror durable archive-сегменты используют
-EMS-lite-compatible layout:
+Self-initializing archive fMP4 segments используют durable layout:
 
 ```text
 dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4
@@ -92,7 +90,7 @@ dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4
 MP4 init boxes и media fragment. Публичные URL сегментов остаются
 `/dvr/<camera>/...`.
 
-Legacy `ffmpeg` HLS/fMP4 output использует:
+Текущий `ffmpeg_nif` и `ffmpeg` HLS/fMP4 output использует:
 
 ```text
 YYYY-MM-DD/HH/YYYYMMDD_HHMMSS.m4s
@@ -107,13 +105,7 @@ index.m3u8
 процесс `ffmpeg`. Для H.264 потоков с отключенным audio или известным AAC audio
 copy он может через native libavformat `tee` output одновременно писать HLS/fMP4
 и публиковать вторую FLV/RTMP копию в `rtmpPushUrl`; для H.265/HEVC RTMP должен
-оставаться выключенным, если другой компонент не транскодирует поток в H.264. Если для
-`ffmpeg`/`ffmpeg_nif`-потока включен
-`emsLiteMirrorEnabled`, producer пишет этот legacy output в
-`dvrRoot/segments/_ingest/<camera>/...`; root segment watcher зеркалирует
-завершенные `.m4s` fragments в durable self-initializing `.fmp4` файлы под
-`dvrRoot/segments/<camera>/...`. `_ingest` является transient-деревом и не
-отдается `/dvr/` HTTP handler'ом.
+оставаться выключенным, если другой компонент не транскодирует поток в H.264.
 
 Preview-файлы отделены от archive segments:
 
@@ -131,13 +123,10 @@ dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
    используется `Ingest.FFmpegProducer`. H.264/AAC потоки могут публиковаться в
    `rtmpPushUrl`; HEVC потоки пишутся в архив, но RTMP/SRS publish пропускается,
    если камера или `ffmpeg` override не транскодирует в H.264.
-3. Если включен `emsLiteMirrorEnabled`, `DVR.EmsLiteMirror` превращает
-   завершенные media-only `.m4s` fragments в durable self-initializing `.fmp4`
-   файлы.
-4. `DVR.SegmentWatcher` запускается один раз на всё дерево `dvrRoot/segments`.
+3. `DVR.SegmentWatcher` запускается один раз на всё дерево `dvrRoot/segments`.
    Он маршрутизирует завершенные `.m4s`/`.fmp4` файлы и события новых
    hour-директорий к нужной камере.
-5. `DVR.SegmentIndex` применяет обычные monotonic append events через fast-path,
+4. `DVR.SegmentIndex` применяет обычные monotonic append events через fast-path,
    инкрементально обновляет recent ranges и сохраняет компактные snapshots.
    Full или targeted reconciliation остаются для runtime start,
    retention/archive events, watcher fallback и debug/recovery.
@@ -150,7 +139,7 @@ Segment index по-прежнему раз в 10 секунд проверяет
 Live и archive playlists синтезируются Elixir'ом из `SegmentIndex`, а не
 отдаются из producer-written playlists.
 
-Для self-initializing EMS-lite `.fmp4` segments:
+Для self-initializing archive `.fmp4` segments:
 
 - `DVR.MP4SegmentInfo` парсит и кеширует top-level MP4 box ranges по
   `{path, size, mtime}`;
@@ -160,7 +149,7 @@ Live и archive playlists синтезируются Elixir'ом из `SegmentIn
 - discontinuity вставляется при реальном archive gap между соседними entries
   или reset MP4 decode timeline.
 
-Для legacy `.m4s` segments playlist по-прежнему использует `DVR.InitMap`, чтобы
+Для HLS fMP4 `.m4s` segments playlist использует `DVR.InitMap`, чтобы
 найти правильный `init-<from>.mp4` epoch и вставить `#EXT-X-MAP` при смене init.
 
 `LiveController` читает только хвост live window. `ArchiveController` использует
@@ -251,11 +240,11 @@ Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
   `dvrRoot/segments`.
 - `DVR.SegmentIndex`: per-camera in-memory archive index со snapshots,
   event-driven append, targeted reconciliation и hibernation.
-- `DVR.StorageLayout`: парсит и EMS-lite `.fmp4`, и legacy `.m4s` layouts.
+- `DVR.StorageLayout`: парсит archive `.fmp4` и HLS fMP4 `.m4s` layouts.
 - `DVR.PlaylistEntries`, `DVR.PlaylistBuilder`, `DVR.MP4SegmentInfo`:
   преобразуют indexed segment entries в HLS playlists, включая byte-range
   playlists для self-initializing `.fmp4`.
-- `DVR.InitMap`: legacy epoch-init support для `.m4s` archives.
+- `DVR.InitMap`: init-map epoch support для `.m4s` archives.
 - `Previews.Scheduler` и `Previews.Generator`: bounded preview generation.
-- `Retention.Cleaner`: cleanup archive, preview и mirrored legacy data.
+- `Retention.Cleaner`: cleanup archive и preview data.
 - `SystemMetrics` и `BeamProfiler`: dashboard и BEAM CPU diagnostics.

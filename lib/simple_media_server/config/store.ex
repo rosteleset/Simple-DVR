@@ -170,7 +170,6 @@ defmodule SimpleMediaServer.Config.Store do
                          "previewMaxConcurrency",
                          "previewMinIntervalMs",
                          "liveWindow",
-                         "emsLitePruneMirroredLegacyMinAgeSeconds",
                          "cleanupIntervalMinutes",
                          "archiveStaleRestartAfterSeconds",
                          "srsStreamMonitorInitialDelayMs",
@@ -184,8 +183,6 @@ defmodule SimpleMediaServer.Config.Store do
 
   @boolean_global_keys MapSet.new([
                          "previewEnabled",
-                         "emsLiteMirrorEnabled",
-                         "emsLitePruneMirroredLegacyEnabled",
                          "archiveStaleRestartEnabled",
                          "srsStreamMonitorEnabled"
                        ])

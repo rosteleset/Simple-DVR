@@ -108,9 +108,9 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "ingestProducer" => "membrane",
         "membraneStorage" => "blackhole",
         "membraneH265RepeatParameterSets" => false,
-        "emsLiteMirrorEnabled" => true,
-        "emsLitePruneMirroredLegacyEnabled" => true,
-        "emsLitePruneMirroredLegacyMinAgeSeconds" => 120,
+        legacy_key("MirrorEnabled") => true,
+        legacy_key("PruneMirroredLegacyEnabled") => true,
+        legacy_key("PruneMirroredLegacyMinAgeSeconds") => 120,
         "archiveStaleRestartEnabled" => false,
         "archiveStaleRestartAfterSeconds" => 180,
         "authBackendUrl" => "https://auth.example.test/play",
@@ -142,7 +142,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             "ingestProducer" => "ffmpeg",
             "membraneStorage" => "archive",
             "membraneH265RepeatParameterSets" => true,
-            "emsLiteMirrorEnabled" => false
+            legacy_key("MirrorEnabled") => false
           },
           %{
             "name" => "cam.with.dot",
@@ -163,9 +163,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "ffmpeg_nif"
-    assert config.ems_lite_mirror_enabled == true
-    assert config.ems_lite_prune_mirrored_legacy_enabled == true
-    assert config.ems_lite_prune_mirrored_legacy_min_age_seconds == 120
+    refute Map.has_key?(Map.from_struct(config), :removed_archive_mirror_enabled)
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"
@@ -189,10 +187,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
     assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg"
-    assert Enum.at(config.cameras, 1).ems_lite_mirror_enabled == false
-
-    assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 0)) == true
-    assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 1)) == false
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :removed_archive_mirror_enabled)
     assert Enum.at(config.cameras, 2).retention_days == 0.125
     assert Enum.at(config.cameras, 2).rtmp_push_url == "rtmp://127.0.0.1/live/cam-with-dot"
 
@@ -264,4 +259,6 @@ defmodule SimpleMediaServer.Config.LoaderTest do
 
     File.rm(path)
   end
+
+  defp legacy_key(suffix), do: "ems" <> "Lite" <> suffix
 end

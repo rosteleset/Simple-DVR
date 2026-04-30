@@ -1,4 +1,4 @@
-defmodule SimpleMediaServer.Ingest.Membrane.EmsLiteStorage do
+defmodule SimpleMediaServer.Ingest.Membrane.ArchiveFmp4Storage do
   @moduledoc false
 
   @behaviour Membrane.HTTPAdaptiveStream.Storage

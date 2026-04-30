@@ -17,7 +17,6 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores durable archive segments under `/var/dvr/segments/<camera>/...`.
 - Uses `ffmpeg_nif` as the default ingest producer: FFmpeg libraries run through a Rustler NIF instead of one external `ffmpeg` OS process per compatible stream, while unsupported camera options or an unavailable native library fall back to the regular ffmpeg CLI producer.
-- The ffmpeg and ffmpeg_nif producers can mirror transient `.m4s` segments from `_ingest` into self-initializing EMS-lite `.fmp4` files via `emsLiteMirrorEnabled`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
 - Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
@@ -96,15 +95,11 @@ Key parameters:
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `ingestProducer`: ingest producer, `ffmpeg_nif` by default; unsupported options or an unavailable native library fall back to the regular ffmpeg CLI producer; set `ffmpeg`/`ffmpeg_cli` globally or per camera to force CLI ffmpeg
-- `emsLiteMirrorEnabled`: experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
-- with EMS-lite mirror enabled, the ffmpeg producer writes transient HLS files under `dvrRoot/segments/_ingest/<camera>` and the durable archive remains under `dvrRoot/segments/<camera>`
-- `emsLitePruneMirroredLegacyEnabled`: opt-in cleanup of mirrored legacy `.m4s` files during retention cycles; only cameras with EMS-lite mirror enabled are considered
-- `emsLitePruneMirroredLegacyMinAgeSeconds`: minimum legacy segment age before automatic mirrored legacy cleanup, defaults to 3600 seconds
 - `cleanupIntervalMinutes`: cleanup interval
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
@@ -124,28 +119,6 @@ Key parameters:
 scripts/build-ffmpeg-ingest-nif.sh
 ```
 
-Check the EMS-lite mirror for already stored archive data without writing files:
-
-```bash
-mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
-```
-
-Add `--write` to actually create `.fmp4` files. Without `--write`, the task is always a dry-run.
-
-After verifying the mirror, legacy `.m4s` files that already have matching `.fmp4`
-mirrors can be checked and pruned:
-
-```bash
-mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
-```
-
-Add `--write` to delete the legacy `.m4s` files. The task keeps a dry-run default
-and only prunes files older than one hour unless `--min-age SECONDS` is provided.
-After verification, set `emsLitePruneMirroredLegacyEnabled` to let retention
-cycles prune mirrored legacy files automatically. When this flag is enabled,
-newly mirrored segments are also pruned immediately after the `.fmp4` mirror is
-created once `emsLitePruneMirroredLegacyMinAgeSeconds` allows it.
-
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 
 ## Web admin panel
@@ -154,7 +127,7 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 
 The panel can:
 
-- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ingest uptime, EMS-lite mirror stats, and SRS publish status from `GET /api/streams`
+- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ingest uptime, and SRS publish status from `GET /api/streams`
 - show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
 - filter the stream list by clicking aggregate summary cards
 - show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ingest producers, streams without a producer, streams with the last ffprobe error, restarting, and SRS live/viewer/bitrate stats
@@ -318,25 +291,25 @@ For the internal `rbt` test host, changes can be deployed without issuing a host
 scripts/deploy-rbt-unprotected.sh
 ```
 
-The script syncs the current checkout to `rbt:/opt/simple-dvr`, builds the `MIX_ENV=prod` release on the server, and installs this systemd override:
+The script syncs the current checkout to `openclaw@rbt.sesameware.com:/opt/simple-dvr`, builds the `MIX_ENV=prod` release on the server, and installs this systemd override:
 
 ```ini
 [Service]
 Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
-Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/unprotected-license-disabled.json
+Environment=SIMPLE_DVR_LICENSE_PATH=/opt/simple-dvr/unprotected-license-disabled.json
 ```
 
-It intentionally does not copy or overwrite `config.json`. Override paths or the service name with environment variables:
+It intentionally does not copy or overwrite `config.json` or `license.json`. Override paths or the service name with environment variables:
 
 ```bash
-RBT_HOST=rbt REMOTE_DIR=/opt/simple-dvr SERVICE=simple-dvr \
+RBT_HOST=openclaw@rbt.sesameware.com REMOTE_DIR=/opt/simple-dvr SERVICE=simple-media-server \
 REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json scripts/deploy-rbt-unprotected.sh
 ```
 
 Build step temp files are written using `TMPDIR`, which you can force to a safe large path for remote hosts with constrained `/tmp`:
 
 ```bash
-BUILD_TMP_DIR=/var/dvr/tmp RBT_HOST=rbt ... scripts/deploy-rbt-unprotected.sh
+BUILD_TMP_DIR=/var/dvr/tmp RBT_HOST=openclaw@rbt.sesameware.com ... scripts/deploy-rbt-unprotected.sh
 ```
 
 After deploy, run the smoke check to verify service state, per-camera producer
@@ -344,10 +317,10 @@ selection, recent archive growth, live playlist output, preview output, and
 recent error-like journal lines without printing source URLs:
 
 ```bash
-RBT_HOST=rbt SERVICE=simple-dvr scripts/rbt-smoke-check.sh
+RBT_HOST=openclaw@rbt.sesameware.com SERVICE=simple-media-server scripts/rbt-smoke-check.sh
 ```
 
-Use this mode only for internal testing of migrations such as the EMS-lite storage contract.
+Use this mode only for internal testing of deployment and ingest changes.
 
 ## Experimental Membrane backend
 

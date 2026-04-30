@@ -142,9 +142,9 @@ Payload для создания или обновления потока исп�
 
 SimpleDVR также запускает runtime reconciler и health-check внутри ingest producer runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если runner жив, но внутри него нет producer process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR. Если producer жив, но архив stale и новые сегменты не появляются дольше `archiveStaleRestartAfterSeconds` (по умолчанию 300 секунд), reconciler перезапускает producer и пишет событие `archive_stale_restart`.
 
-SimpleDVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `ffmpeg_nif`: FFmpeg libraries работают через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg` и могут публиковать H.264 video с отключенным audio или известным AAC audio copy в `rtmpPushUrl` через native libavformat `tee` output. Он не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding, поэтому для таких камер выбирается обычный ffmpeg CLI producer. Если `.so` не собрана или не загрузилась, `ffmpeg_nif` также делегирует запуск обычному ffmpeg. Чтобы принудительно использовать CLI ffmpeg producer, задайте `ingestProducer: "ffmpeg"` или `"ffmpeg_cli"` глобально или на камере. Для H.265/HEVC камер держите `rtmpPushUrl` выключенным, если камера или другой компонент не транскодирует поток в H.264. При включенном EMS-lite mirror для ffmpeg/ffmpeg_nif ingest producer пишет transient HLS/fMP4 output в `dvrRoot/segments/_ingest/<camera>/...`; watcher зеркалирует эти media-only `.m4s` в durable self-initializing `.fmp4` archive-файлы. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments` и не отдаёт `_ingest`.
+SimpleDVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `ffmpeg_nif`: FFmpeg libraries работают через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg` и могут публиковать H.264 video с отключенным audio или известным AAC audio copy в `rtmpPushUrl` через native libavformat `tee` output. Он не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding, поэтому для таких камер выбирается обычный ffmpeg CLI producer. Если `.so` не собрана или не загрузилась, `ffmpeg_nif` также делегирует запуск обычному ffmpeg. Чтобы принудительно использовать CLI ffmpeg producer, задайте `ingestProducer: "ffmpeg"` или `"ffmpeg_cli"` глобально или на камере. Для H.265/HEVC камер держите `rtmpPushUrl` выключенным, если камера или другой компонент не транскодирует поток в H.264. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments`.
 
-SimpleDVR запускает один root segment watcher на `dvrRoot/segments`, а не отдельный watcher на каждую камеру. На Linux он запускает `inotifywait` напрямую и подписывается только на `close_write`, `moved_to` и `create`, поэтому шум от `modify` во время записи `.m4s` не попадает в mailbox BEAM. Завершенные `.m4s` события маршрутизируются по archive path или `_ingest` path, а новые archive hour-директории запускают targeted reconciliation архива. Если `inotifywait` не смог смотреть `dvrRoot/segments`, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива. Segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если archive-файлы появились без watcher event, индекс пересобирается с диска. Preview пишутся вне дерева сегментов, поэтому создание preview-файлов не меняет metadata watched hour-директорий.
+SimpleDVR запускает один root segment watcher на `dvrRoot/segments`, а не отдельный watcher на каждую камеру. На Linux он запускает `inotifywait` напрямую и подписывается только на `close_write`, `moved_to` и `create`, поэтому шум от `modify` во время записи `.m4s` не попадает в mailbox BEAM. Завершенные `.m4s` события маршрутизируются по archive path, а новые archive hour-директории запускают targeted reconciliation архива. Если `inotifywait` не смог смотреть `dvrRoot/segments`, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива. Segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если archive-файлы появились без watcher event, индекс пересобирается с диска. Preview пишутся вне дерева сегментов, поэтому создание preview-файлов не меняет metadata watched hour-директорий.
 
 Предыдущий Membrane ingest producer сохранён только как экспериментальный reference-код в `experimental/membrane_ingest/`. Он находится вне default Mix build, недоступен в admin UI/API config и не используется текущим runtime проекта. Поддерживаемые значения `ingestProducer`: `ffmpeg_nif` и `ffmpeg`/`ffmpeg_cli`.
 
@@ -384,39 +384,39 @@ scripts/deploy-rbt-unprotected.sh
 
 Скрипт:
 
-- синхронизирует текущий checkout на `rbt:/opt/simple-dvr`;
-- не копирует и не перезаписывает `config.json`;
+- синхронизирует текущий checkout на `openclaw@rbt.sesameware.com:/opt/simple-dvr`;
+- не копирует и не перезаписывает `config.json` или `license.json`;
 - собирает `MIX_ENV=prod` release на самом `rbt`;
 - ставит systemd override `zz-unprotected-rbt.conf`;
-- перезапускает unit `simple-dvr`.
+- перезапускает unit `simple-media-server`.
 
-Override явно отключает обязательность лицензии и уводит путь лицензии в заведомо отдельный файл, чтобы стенд не зависел от старого `/var/lib/simple-dvr/license.json`:
+Override явно отключает обязательность лицензии и уводит путь лицензии в заведомо отдельный файл внутри install directory:
 
 ```ini
 [Service]
 Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
-Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/unprotected-license-disabled.json
+Environment=SIMPLE_DVR_LICENSE_PATH=/opt/simple-dvr/unprotected-license-disabled.json
 ```
 
 Если на стенде отличаются host, путь установки, config path, service name или порт:
 
 ```bash
-RBT_HOST=rbt \
+RBT_HOST=openclaw@rbt.sesameware.com \
 REMOTE_DIR=/opt/simple-dvr \
 REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json \
-SERVICE=simple-dvr \
+SERVICE=simple-media-server \
 PORT=3000 \
 BUILD_TMP_DIR=/var/dvr/tmp \
 scripts/deploy-rbt-unprotected.sh
 ```
 
-Этот режим используйте только для внутреннего тестирования, например для проверки EMS-lite-compatible DVR layout и изменений ffmpeg ingest.
+Этот режим используйте только для внутреннего тестирования deploy и изменений ffmpeg ingest.
 
 После deploy можно запустить smoke-check из source tree:
 
 ```bash
-RBT_HOST=rbt \
-SERVICE=simple-dvr \
+RBT_HOST=openclaw@rbt.sesameware.com \
+SERVICE=simple-media-server \
 scripts/rbt-smoke-check.sh
 ```
 
@@ -472,11 +472,10 @@ WantedBy=multi-user.target
 
 Если обновить код и nginx alias без миграции, старый архив в `/var/dvr/<camera>/...` не будет найден. Миграцию нужно делать при остановленном SimpleDVR, чтобы ffmpeg не писал файлы в старое дерево во время переноса.
 
-Команды для стандартного `dvrRoot=/var/dvr`. Задайте имя systemd unit, который реально запускает Elixir-сервис: в новых установках это обычно `simple-dvr`, на некоторых старых стендах может быть `simple-media-server`.
+Команды для стандартного `dvrRoot=/var/dvr`. Задайте имя systemd unit, который реально запускает Elixir-сервис; на rbt staging это `simple-media-server`.
 
 ```bash
-SERVICE=simple-dvr
-# SERVICE=simple-media-server
+SERVICE=simple-media-server
 
 sudo systemctl stop "$SERVICE"
 
@@ -539,34 +538,7 @@ systemctl status simple-dvr --no-pager
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса
-- `emsLiteMirrorEnabled` включает экспериментальное зеркалирование ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; флаг можно задать глобально или на конкретной камере
-- `emsLitePruneMirroredLegacyEnabled` разрешает retention cycles автоматически удалять mirrored legacy `.m4s` после проверки mirror
-- `emsLitePruneMirroredLegacyMinAgeSeconds` задаёт минимальный возраст для автоматического prune; по умолчанию 3600 секунд
 - большинство глобальных runtime-настроек всё ещё читается при старте приложения
 - cleanup на каждом цикле перечитывает `config.json`, чтобы подхватывать изменения `retentionDays`
 
 Изменения камер, источников и per-stream параметров больше не требуют рестарта, если сделаны через management API или CLI. Для изменения глобальных интервалов сервис всё ещё нужно перезапустить.
-
-Для уже накопленного legacy-архива есть dry-run backfill:
-
-```bash
-mix simple_media_server.dvr.mirror_backfill --camera cam1 --limit 100
-```
-
-Фактическая запись `.fmp4` включается только флагом `--write`.
-
-После проверки mirror сначала сделайте dry-run удаления mirrored legacy `.m4s`:
-
-```bash
-mix simple_media_server.dvr.prune_mirrored_legacy --camera cam1 --limit 1000
-```
-
-Фактическое удаление включается только флагом `--write`. По умолчанию задача берёт
-только mirrored legacy-файлы старше одного часа; при необходимости задайте
-`--min-age SECONDS`.
-
-После успешной проверки dry-run/write включите
-`emsLitePruneMirroredLegacyEnabled`, чтобы новые mirrored legacy-файлы не
-накапливались при штатных retention cycles. При включенном флаге watcher также
-удаляет новый `.m4s` сразу после создания соответствующего `.fmp4`, как только
-это разрешает `emsLitePruneMirroredLegacyMinAgeSeconds`.

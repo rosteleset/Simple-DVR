@@ -3,6 +3,27 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
   use GenServer
 
+  require Logger
+
+  alias SimpleMediaServer.Config.Camera
+
+  @cache_version 1
+  @top_level_info_keys [
+    :status,
+    :timestamp,
+    :source,
+    :args,
+    :exitStatus,
+    :timeoutMs,
+    :streams,
+    :programs,
+    :chapters,
+    :format,
+    :stderr,
+    :output,
+    :error
+  ]
+
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
@@ -35,12 +56,24 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
     GenServer.call(__MODULE__, {:get, camera_name})
   end
 
+  def get_current(%Camera{} = camera) do
+    GenServer.call(__MODULE__, {:get_current, camera})
+  end
+
   def summary(camera_name) when is_binary(camera_name) do
     GenServer.call(__MODULE__, {:summary, camera_name})
   end
 
+  def summary_current(%Camera{} = camera) do
+    GenServer.call(__MODULE__, {:summary_current, camera})
+  end
+
   def summaries(camera_names) when is_list(camera_names) do
     GenServer.call(__MODULE__, {:summaries, camera_names})
+  end
+
+  def summaries_current(cameras) when is_list(cameras) do
+    GenServer.call(__MODULE__, {:summaries_current, cameras})
   end
 
   def clear(camera_name) when is_binary(camera_name) do
@@ -48,7 +81,10 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   end
 
   @impl true
-  def init(state), do: {:ok, state}
+  def init(_opts) do
+    path = SimpleMediaServer.ffprobe_cache_path()
+    {:ok, %{entries: load_entries(path), path: path}}
+  end
 
   @impl true
   def handle_call(
@@ -56,7 +92,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
         _from,
         state
       ) do
-    entry = Map.get(state, camera_name, %{})
+    entry = Map.get(state.entries, camera_name, %{})
     now_ms = System.monotonic_time(:millisecond)
 
     cond do
@@ -75,36 +111,36 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
           |> Map.put(:running, true)
           |> Map.put(:started_at_ms, now_ms)
 
-        {:reply, :ok, Map.put(state, camera_name, next_entry)}
+        {:reply, :ok, put_entry(state, camera_name, next_entry, persist?: false)}
     end
   end
 
   @impl true
   def handle_call({:put, camera_name, info}, _from, state) do
     next_entry =
-      state
+      state.entries
       |> Map.get(camera_name, %{})
-      |> Map.put(:info, info)
+      |> Map.put(:info, normalize_info(info))
       |> Map.put(:running, false)
       |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
-    {:reply, :ok, Map.put(state, camera_name, next_entry)}
+    {:reply, :ok, put_entry(state, camera_name, next_entry)}
   end
 
   @impl true
   def handle_call({:complete, camera_name, source, ffmpeg_input_args, info}, _from, state) do
-    entry = Map.get(state, camera_name, %{})
+    entry = Map.get(state.entries, camera_name, %{})
 
     if entry == %{} or same_probe?(entry, source, ffmpeg_input_args) do
       next_entry =
         entry
         |> Map.put(:source, source)
         |> Map.put(:ffmpeg_input_args, ffmpeg_input_args)
-        |> Map.put(:info, info)
+        |> Map.put(:info, normalize_info(info))
         |> Map.put(:running, false)
         |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
-      {:reply, :ok, Map.put(state, camera_name, next_entry)}
+      {:reply, :ok, put_entry(state, camera_name, next_entry)}
     else
       {:reply, :ok, state}
     end
@@ -112,10 +148,10 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
   @impl true
   def handle_call({:cancel, camera_name, source, ffmpeg_input_args}, _from, state) do
-    entry = Map.get(state, camera_name, %{})
+    entry = Map.get(state.entries, camera_name, %{})
 
     if same_probe?(entry, source, ffmpeg_input_args) do
-      {:reply, :ok, Map.put(state, camera_name, Map.put(entry, :running, false))}
+      {:reply, :ok, put_entry(state, camera_name, Map.put(entry, :running, false))}
     else
       {:reply, :ok, state}
     end
@@ -123,14 +159,26 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
   @impl true
   def handle_call({:get, camera_name}, _from, state) do
-    entry = Map.get(state, camera_name, %{})
+    entry = Map.get(state.entries, camera_name, %{})
     {:reply, Map.get(entry, :info), state}
   end
 
   @impl true
+  def handle_call({:get_current, %Camera{} = camera}, _from, state) do
+    entry = Map.get(state.entries, camera.name, %{})
+    {:reply, current_info(entry, camera), state}
+  end
+
+  @impl true
   def handle_call({:summary, camera_name}, _from, state) do
-    entry = Map.get(state, camera_name, %{})
+    entry = Map.get(state.entries, camera_name, %{})
     {:reply, summarize_info(Map.get(entry, :info)), state}
+  end
+
+  @impl true
+  def handle_call({:summary_current, %Camera{} = camera}, _from, state) do
+    entry = Map.get(state.entries, camera.name, %{})
+    {:reply, summarize_info(current_info(entry, camera)), state}
   end
 
   @impl true
@@ -139,7 +187,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
       camera_names
       |> Enum.filter(&is_binary/1)
       |> Map.new(fn camera_name ->
-        entry = Map.get(state, camera_name, %{})
+        entry = Map.get(state.entries, camera_name, %{})
         {camera_name, summarize_info(Map.get(entry, :info))}
       end)
 
@@ -147,8 +195,49 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   end
 
   @impl true
+  def handle_call({:summaries_current, cameras}, _from, state) do
+    summaries =
+      cameras
+      |> Enum.filter(&match?(%Camera{}, &1))
+      |> Map.new(fn %Camera{} = camera ->
+        entry = Map.get(state.entries, camera.name, %{})
+        {camera.name, summarize_info(current_info(entry, camera))}
+      end)
+
+    {:reply, summaries, state}
+  end
+
+  @impl true
   def handle_call({:clear, camera_name}, _from, state) do
-    {:reply, :ok, Map.delete(state, camera_name)}
+    next_state = %{state | entries: Map.delete(state.entries, camera_name)}
+    persist_entries(next_state)
+    {:reply, :ok, next_state}
+  end
+
+  defp put_entry(state, camera_name, entry, opts \\ []) do
+    next_state = %{state | entries: Map.put(state.entries, camera_name, entry)}
+
+    if Keyword.get(opts, :persist?, true) do
+      persist_entries(next_state)
+    end
+
+    next_state
+  end
+
+  defp current_info(entry, %Camera{} = camera) do
+    cond do
+      entry == %{} ->
+        nil
+
+      not Map.has_key?(entry, :source) ->
+        Map.get(entry, :info)
+
+      same_probe?(entry, camera.source, camera.ffmpeg_input_args) ->
+        Map.get(entry, :info)
+
+      true ->
+        nil
+    end
   end
 
   defp same_probe?(entry, source, ffmpeg_input_args) do
@@ -261,4 +350,122 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   defp blank_to_nil(nil), do: nil
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(value), do: value
+
+  defp load_entries(path) do
+    case File.read(path) do
+      {:ok, raw} ->
+        case Jason.decode(raw) do
+          {:ok, %{"entries" => entries}} when is_map(entries) ->
+            Map.new(entries, fn {camera_name, entry} ->
+              {camera_name, normalize_entry(entry)}
+            end)
+
+          {:ok, entries} when is_map(entries) ->
+            Map.new(entries, fn {camera_name, info} ->
+              {camera_name, %{info: normalize_info(info), running: false}}
+            end)
+
+          {:ok, _other} ->
+            %{}
+
+          {:error, reason} ->
+            Logger.warning("failed to decode ffprobe cache #{path}: #{Exception.message(reason)}")
+            %{}
+        end
+
+      {:error, :enoent} ->
+        %{}
+
+      {:error, reason} ->
+        Logger.warning("failed to read ffprobe cache #{path}: #{inspect(reason)}")
+        %{}
+    end
+  end
+
+  defp persist_entries(%{entries: entries, path: path}) do
+    serializable_entries =
+      entries
+      |> Enum.reject(fn {_camera_name, entry} -> is_nil(Map.get(entry, :info)) end)
+      |> Map.new(fn {camera_name, entry} -> {camera_name, serializable_entry(entry)} end)
+
+    payload = %{
+      "version" => @cache_version,
+      "entries" => serializable_entries
+    }
+
+    path = Path.expand(path)
+    dir = Path.dirname(path)
+    tmp_path = Path.join(dir, ".#{Path.basename(path)}.#{System.unique_integer([:positive])}.tmp")
+
+    with :ok <- File.mkdir_p(dir),
+         {:ok, json} <- Jason.encode(payload, pretty: true),
+         :ok <- File.write(tmp_path, json <> "\n"),
+         :ok <- File.rename(tmp_path, path) do
+      :ok
+    else
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        Logger.warning("failed to persist ffprobe cache #{path}: #{inspect(reason)}")
+        :ok
+    end
+  end
+
+  defp normalize_entry(entry) when is_map(entry) do
+    %{
+      source: string_key(entry, "source"),
+      ffmpeg_input_args: string_list_key(entry, "ffmpegInputArgs"),
+      info: normalize_info(map_key(entry, "info")),
+      running: false,
+      completed_at_ms: System.monotonic_time(:millisecond)
+    }
+    |> drop_nil_entry_fields()
+  end
+
+  defp normalize_entry(_entry), do: %{}
+
+  defp drop_nil_entry_fields(entry) do
+    Enum.reduce(entry, %{}, fn
+      {_key, nil}, acc -> acc
+      {key, value}, acc -> Map.put(acc, key, value)
+    end)
+  end
+
+  defp serializable_entry(entry) do
+    %{
+      "source" => Map.get(entry, :source),
+      "ffmpegInputArgs" => Map.get(entry, :ffmpeg_input_args, []),
+      "info" => Map.get(entry, :info)
+    }
+  end
+
+  defp normalize_info(info) when is_map(info) do
+    Enum.reduce(@top_level_info_keys, %{}, fn key, acc ->
+      case info_value(info, key) do
+        nil -> acc
+        value -> Map.put(acc, key, value)
+      end
+    end)
+  end
+
+  defp normalize_info(_info), do: nil
+
+  defp info_value(info, key) do
+    Map.get(info, key) || Map.get(info, Atom.to_string(key))
+  end
+
+  defp map_key(map, key), do: Map.get(map, key) || Map.get(map, String.to_atom(key))
+
+  defp string_key(map, key) do
+    case map_key(map, key) do
+      value when is_binary(value) -> value
+      _other -> nil
+    end
+  end
+
+  defp string_list_key(map, key) do
+    case map_key(map, key) do
+      values when is_list(values) -> Enum.filter(values, &is_binary/1)
+      _other -> []
+    end
+  end
 end

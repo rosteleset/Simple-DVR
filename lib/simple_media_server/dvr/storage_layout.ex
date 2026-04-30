@@ -3,11 +3,11 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
 
   alias SimpleMediaServer.DVR.Timestamps
 
-  @legacy_day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
+  @hls_fmp4_day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
   @hour_dir_regex ~r/^\d{2}$/
   @year_dir_regex ~r/^\d{4}$/
   @month_day_dir_regex ~r/^\d{2}$/
-  @ems_lite_segment_regex ~r/^(\d+)\.fmp4$/i
+  @archive_fmp4_segment_regex ~r/^(\d+)\.fmp4$/i
 
   def segment_file?(path) when is_binary(path) do
     basename = Path.basename(path)
@@ -20,12 +20,12 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     segment_file?(path)
   end
 
-  def self_initializing?(%{layout: :ems_lite_fmp4}), do: true
+  def self_initializing?(%{layout: :archive_fmp4}), do: true
   def self_initializing?(%{relative: relative}), do: self_initializing?(relative)
 
   def self_initializing?(relative) when is_binary(relative) do
     case segment_entry_from_relative(relative) do
-      {:ok, %{layout: :ems_lite_fmp4}} -> true
+      {:ok, %{layout: :archive_fmp4}} -> true
       _other -> false
     end
   end
@@ -52,10 +52,10 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
   def segment_entry_from_relative(relative) when is_binary(relative) do
     case Path.split(relative) do
       [day_name, hour_name, filename] ->
-        legacy_entry(relative, day_name, hour_name, filename)
+        hls_fmp4_m4s_entry(relative, day_name, hour_name, filename)
 
       [year, month, day, hour_name, filename] ->
-        ems_lite_entry(relative, year, month, day, hour_name, filename)
+        archive_fmp4_entry(relative, year, month, day, hour_name, filename)
 
       _other ->
         :ignore
@@ -74,13 +74,13 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
   def hour_key_from_relative(_relative), do: nil
 
   def valid_hour_key?(hour_key) when is_binary(hour_key) do
-    legacy_hour_key?(hour_key) or ems_lite_hour_key?(hour_key)
+    hls_fmp4_hour_key?(hour_key) or archive_fmp4_hour_key?(hour_key)
   end
 
   def valid_hour_key?(_hour_key), do: false
 
   def list_hour_dirs(camera_path) when is_binary(camera_path) do
-    (legacy_hour_dirs(camera_path) ++ ems_lite_hour_dirs(camera_path))
+    (hls_fmp4_hour_dirs(camera_path) ++ archive_fmp4_hour_dirs(camera_path))
     |> Enum.sort_by(& &1.hour_key)
   end
 
@@ -105,17 +105,17 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
   def hour_dir_for_key(_camera_path, _hour_key), do: :error
 
   def recent_hour_keys do
-    (legacy_recent_hour_keys() ++ ems_lite_recent_hour_keys())
+    (hls_fmp4_recent_hour_keys() ++ archive_fmp4_recent_hour_keys())
     |> Enum.uniq()
   end
 
   def hour_end_ms(hour_key) when is_binary(hour_key) do
     cond do
-      legacy_hour_key?(hour_key) ->
-        legacy_hour_end_ms(hour_key)
+      hls_fmp4_hour_key?(hour_key) ->
+        hls_fmp4_hour_end_ms(hour_key)
 
-      ems_lite_hour_key?(hour_key) ->
-        ems_lite_hour_end_ms(hour_key)
+      archive_fmp4_hour_key?(hour_key) ->
+        archive_fmp4_hour_end_ms(hour_key)
 
       true ->
         {:error, :bad_hour}
@@ -124,13 +124,13 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
 
   def hour_end_ms(_hour_key), do: {:error, :bad_hour}
 
-  def ems_lite_relative_for_unix(unix) when is_integer(unix) and unix >= 0 do
-    ems_lite_relative_for_unix_ms(unix * 1_000)
+  def archive_fmp4_relative_for_unix(unix) when is_integer(unix) and unix >= 0 do
+    archive_fmp4_relative_for_unix_ms(unix * 1_000)
   end
 
-  def ems_lite_relative_for_unix(_unix), do: {:error, :bad_unix}
+  def archive_fmp4_relative_for_unix(_unix), do: {:error, :bad_unix}
 
-  def ems_lite_relative_for_unix_ms(unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
+  def archive_fmp4_relative_for_unix_ms(unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
     case DateTime.from_unix(unix_ms, :millisecond) do
       {:ok, datetime} ->
         {:ok,
@@ -147,7 +147,7 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  def ems_lite_relative_for_unix_ms(_unix_ms), do: {:error, :bad_unix}
+  def archive_fmp4_relative_for_unix_ms(_unix_ms), do: {:error, :bad_unix}
 
   def entry_sort_key(%{unix: unix, relative: relative}) when is_integer(unix) do
     {unix, relative}
@@ -156,14 +156,14 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
   def entry_sort_key(%{relative: relative}), do: {0, relative}
   def entry_sort_key(_entry), do: {0, ""}
 
-  defp legacy_entry(relative, day_name, hour_name, filename) do
-    with true <- legacy_day_dir?(day_name),
+  defp hls_fmp4_m4s_entry(relative, day_name, hour_name, filename) do
+    with true <- hls_fmp4_day_dir?(day_name),
          true <- hour_dir?(hour_name),
          true <- String.ends_with?(String.downcase(filename), ".m4s"),
          {:ok, unix} <- Timestamps.parse_segment_filename(filename) do
       {:ok,
        %{
-         layout: :legacy_m4s,
+         layout: :hls_fmp4_m4s,
          relative: relative,
          unix: unix,
          hour_key: Path.join([day_name, hour_name])
@@ -173,16 +173,16 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp ems_lite_entry(relative, year, month, day, hour_name, filename) do
+  defp archive_fmp4_entry(relative, year, month, day, hour_name, filename) do
     with true <- year_dir?(year),
          true <- month_day_dir?(month),
          true <- month_day_dir?(day),
          true <- hour_dir?(hour_name),
          {:ok, _date} <- valid_date(year, month, day),
-         {:ok, unix_ms} <- ems_lite_unix_ms(filename) do
+         {:ok, unix_ms} <- archive_fmp4_unix_ms(filename) do
       {:ok,
        %{
-         layout: :ems_lite_fmp4,
+         layout: :archive_fmp4,
          relative: relative,
          unix: div(unix_ms, 1_000),
          unix_ms: unix_ms,
@@ -193,14 +193,14 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp legacy_hour_dirs(camera_path) do
+  defp hls_fmp4_hour_dirs(camera_path) do
     if File.dir?(camera_path) do
       camera_path
       |> safe_ls()
       |> Enum.flat_map(fn day_name ->
         day_path = Path.join(camera_path, day_name)
 
-        with true <- legacy_day_dir?(day_name),
+        with true <- hls_fmp4_day_dir?(day_name),
              {:ok, %{type: :directory}} <- File.stat(day_path) do
           day_path
           |> safe_ls()
@@ -224,7 +224,7 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp ems_lite_hour_dirs(camera_path) do
+  defp archive_fmp4_hour_dirs(camera_path) do
     if File.dir?(camera_path) do
       camera_path
       |> safe_ls()
@@ -235,7 +235,7 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
              {:ok, %{type: :directory}} <- File.stat(year_path) do
           year_path
           |> safe_ls()
-          |> Enum.flat_map(&ems_lite_month_dirs(year_path, year, &1))
+          |> Enum.flat_map(&archive_fmp4_month_dirs(year_path, year, &1))
         else
           _other -> []
         end
@@ -245,20 +245,20 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp ems_lite_month_dirs(year_path, year, month) do
+  defp archive_fmp4_month_dirs(year_path, year, month) do
     month_path = Path.join(year_path, month)
 
     with true <- month_day_dir?(month),
          {:ok, %{type: :directory}} <- File.stat(month_path) do
       month_path
       |> safe_ls()
-      |> Enum.flat_map(&ems_lite_day_dirs(month_path, year, month, &1))
+      |> Enum.flat_map(&archive_fmp4_day_dirs(month_path, year, month, &1))
     else
       _other -> []
     end
   end
 
-  defp ems_lite_day_dirs(month_path, year, month, day) do
+  defp archive_fmp4_day_dirs(month_path, year, month, day) do
     day_path = Path.join(month_path, day)
 
     with true <- month_day_dir?(day),
@@ -266,13 +266,13 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
          {:ok, %{type: :directory}} <- File.stat(day_path) do
       day_path
       |> safe_ls()
-      |> Enum.flat_map(&ems_lite_hour_dir(day_path, year, month, day, &1))
+      |> Enum.flat_map(&archive_fmp4_hour_dir(day_path, year, month, day, &1))
     else
       _other -> []
     end
   end
 
-  defp ems_lite_hour_dir(day_path, year, month, day, hour_name) do
+  defp archive_fmp4_hour_dir(day_path, year, month, day, hour_name) do
     hour_path = Path.join(day_path, hour_name)
     hour_key = Path.join([year, month, day, hour_name])
 
@@ -284,27 +284,27 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp legacy_recent_hour_keys do
+  defp hls_fmp4_recent_hour_keys do
     now = NaiveDateTime.local_now() |> NaiveDateTime.truncate(:second)
 
     [NaiveDateTime.add(now, -3_600, :second), now]
-    |> Enum.map(&legacy_hour_key/1)
+    |> Enum.map(&hls_fmp4_hour_key/1)
   end
 
-  defp ems_lite_recent_hour_keys do
+  defp archive_fmp4_recent_hour_keys do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     [DateTime.add(now, -3_600, :second), now]
-    |> Enum.map(&ems_lite_hour_key/1)
+    |> Enum.map(&archive_fmp4_hour_key/1)
   end
 
-  defp legacy_hour_key(%NaiveDateTime{} = naive) do
+  defp hls_fmp4_hour_key(%NaiveDateTime{} = naive) do
     day = naive |> NaiveDateTime.to_date() |> Date.to_iso8601()
     hour = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
     Path.join([day, hour])
   end
 
-  defp ems_lite_hour_key(%DateTime{} = datetime) do
+  defp archive_fmp4_hour_key(%DateTime{} = datetime) do
     Path.join([
       pad(datetime.year, 4),
       pad(datetime.month),
@@ -313,7 +313,7 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     ])
   end
 
-  defp legacy_hour_end_ms(hour_key) do
+  defp hls_fmp4_hour_end_ms(hour_key) do
     with [day_name, hour_name] <- String.split(hour_key, "/", trim: true),
          [year, month, day] <- String.split(day_name, "-", trim: true),
          {:ok, naive} <- naive_hour_end(year, month, day, hour_name),
@@ -324,7 +324,7 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp ems_lite_hour_end_ms(hour_key) do
+  defp archive_fmp4_hour_end_ms(hour_key) do
     with [year, month, day, hour_name] <- String.split(hour_key, "/", trim: true),
          {:ok, naive} <- naive_hour_end(year, month, day, hour_name),
          {:ok, datetime} <- DateTime.from_naive(naive, "Etc/UTC") do
@@ -345,14 +345,14 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp legacy_hour_key?(hour_key) do
+  defp hls_fmp4_hour_key?(hour_key) do
     case String.split(hour_key, "/", trim: true) do
-      [day_name, hour_name] -> legacy_day_dir?(day_name) and hour_dir?(hour_name)
+      [day_name, hour_name] -> hls_fmp4_day_dir?(day_name) and hour_dir?(hour_name)
       _other -> false
     end
   end
 
-  defp ems_lite_hour_key?(hour_key) do
+  defp archive_fmp4_hour_key?(hour_key) do
     case String.split(hour_key, "/", trim: true) do
       [year, month, day, hour_name] ->
         year_dir?(year) and month_day_dir?(month) and month_day_dir?(day) and
@@ -363,8 +363,8 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     end
   end
 
-  defp ems_lite_unix_ms(filename) do
-    case Regex.run(@ems_lite_segment_regex, filename, capture: :all_but_first) do
+  defp archive_fmp4_unix_ms(filename) do
+    case Regex.run(@archive_fmp4_segment_regex, filename, capture: :all_but_first) do
       [raw] ->
         case Integer.parse(raw) do
           {unix_ms, ""} when unix_ms >= 0 -> {:ok, unix_ms}
@@ -394,7 +394,9 @@ defmodule SimpleMediaServer.DVR.StorageLayout do
     full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
   end
 
-  defp legacy_day_dir?(value), do: is_binary(value) and Regex.match?(@legacy_day_dir_regex, value)
+  defp hls_fmp4_day_dir?(value),
+    do: is_binary(value) and Regex.match?(@hls_fmp4_day_dir_regex, value)
+
   defp year_dir?(value), do: is_binary(value) and Regex.match?(@year_dir_regex, value)
   defp month_day_dir?(value), do: is_binary(value) and Regex.match?(@month_day_dir_regex, value)
   defp hour_dir?(value), do: is_binary(value) and Regex.match?(@hour_dir_regex, value)

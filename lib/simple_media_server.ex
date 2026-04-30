@@ -12,6 +12,7 @@ defmodule SimpleMediaServer do
   @default_segment_index_reconcile_check_ms 10_000
   @default_segment_index_snapshot_flush_segments 100
   @default_management_allow_remote false
+  @default_state_dir "/var/lib/simple-dvr"
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
@@ -27,6 +28,30 @@ defmodule SimpleMediaServer do
         :simple_media_server,
         :config_path,
         Path.join(File.cwd!(), "config.json")
+      )
+  end
+
+  def state_dir do
+    env_path("SIMPLE_MEDIA_SERVER_STATE_DIR") ||
+      Application.get_env(:simple_media_server, :state_dir) ||
+      default_state_dir()
+  end
+
+  def ffprobe_cache_path do
+    env_path("SIMPLE_MEDIA_SERVER_FFPROBE_CACHE_PATH") ||
+      Application.get_env(
+        :simple_media_server,
+        :ffprobe_cache_path,
+        Path.join(state_dir(), "ffprobe-cache.json")
+      )
+  end
+
+  def ffmpeg_args_rules_path do
+    env_path("SIMPLE_MEDIA_SERVER_FFMPEG_ARGS_RULES_PATH") ||
+      Application.get_env(
+        :simple_media_server,
+        :ffmpeg_args_rules_path,
+        Path.join(state_dir(), "ffmpeg-args-rules.json")
       )
   end
 
@@ -138,6 +163,14 @@ defmodule SimpleMediaServer do
   def management_token do
     env_path("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN") ||
       Application.get_env(:simple_media_server, :management_token)
+  end
+
+  defp default_state_dir do
+    if File.exists?(@default_state_dir) do
+      @default_state_dir
+    else
+      config_path() |> Path.expand() |> Path.dirname()
+    end
   end
 
   defp env_int(name) do

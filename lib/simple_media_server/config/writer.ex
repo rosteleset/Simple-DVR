@@ -34,10 +34,6 @@ defmodule SimpleMediaServer.Config.Writer do
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "ingestProducer" => config.ingest_producer,
-      "emsLiteMirrorEnabled" => config.ems_lite_mirror_enabled,
-      "emsLitePruneMirroredLegacyEnabled" => config.ems_lite_prune_mirrored_legacy_enabled,
-      "emsLitePruneMirroredLegacyMinAgeSeconds" =>
-        config.ems_lite_prune_mirrored_legacy_min_age_seconds,
       "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
@@ -73,7 +69,6 @@ defmodule SimpleMediaServer.Config.Writer do
     |> put_optional("retentionDays", camera.retention_days)
     |> put_optional("rtmpPushUrl", camera.rtmp_push_url)
     |> put_optional("ingestProducer", camera.ingest_producer)
-    |> put_optional("emsLiteMirrorEnabled", camera.ems_lite_mirror_enabled)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)
   end
