@@ -184,7 +184,6 @@ defmodule SimpleMediaServer.Config.Store do
 
   @boolean_global_keys MapSet.new([
                          "previewEnabled",
-                         "membraneH265RepeatParameterSets",
                          "emsLiteMirrorEnabled",
                          "emsLitePruneMirroredLegacyEnabled",
                          "archiveStaleRestartEnabled",
@@ -192,8 +191,7 @@ defmodule SimpleMediaServer.Config.Store do
                        ])
 
   @enum_global_values %{
-    "ingestProducer" => ["ffmpeg_nif", "ffmpeg", "membrane"],
-    "membraneStorage" => ["archive", "blackhole"]
+    "ingestProducer" => ["ffmpeg_nif", "ffmpeg"]
   }
 
   @global_config_keys MapSet.union(

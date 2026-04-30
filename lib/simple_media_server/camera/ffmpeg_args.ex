@@ -5,6 +5,8 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Ingest.FileContract
 
+  @hls_list_size "120"
+
   def build(%Config{} = config, %Camera{} = camera, init_filename)
       when is_binary(init_filename) do
     output_dir = FileContract.producer_camera_path(config, camera)
@@ -50,7 +52,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
     if camera.rtmp_push_url do
       tee_outputs =
         [
-          "[f=hls:onfail=ignore:hls_time=#{segment_duration}:hls_segment_type=fmp4:hls_playlist_type=event:hls_fmp4_init_filename=#{init_filename}:strftime=1:strftime_mkdir=1:hls_segment_filename=#{common_hls_segment_path}]#{output_dir}/index.m3u8",
+          "[f=hls:onfail=ignore:hls_time=#{segment_duration}:hls_segment_type=fmp4:hls_list_size=#{@hls_list_size}:hls_fmp4_init_filename=#{init_filename}:strftime=1:strftime_mkdir=1:hls_segment_filename=#{common_hls_segment_path}]#{output_dir}/index.m3u8",
           "[f=flv:onfail=ignore]#{camera.rtmp_push_url}"
         ]
         |> Enum.join("|")
@@ -65,8 +67,8 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
           segment_duration,
           "-hls_segment_type",
           "fmp4",
-          "-hls_playlist_type",
-          "event",
+          "-hls_list_size",
+          @hls_list_size,
           "-hls_fmp4_init_filename",
           init_filename,
           "-strftime",

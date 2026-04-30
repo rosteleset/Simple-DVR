@@ -6,7 +6,6 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Ingest.FFmpegNifProducer
   alias SimpleMediaServer.Ingest.FFmpegProducer
-  alias SimpleMediaServer.Ingest.MembraneProducer
   alias SimpleMediaServer.Ingest.Producer
 
   test "selects ffmpeg_nif by default when camera options are compatible" do
@@ -42,7 +41,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
   end
 
   test "selects ffmpeg with per-camera override" do
-    config = %Config{ingest_producer: "membrane"}
+    config = %Config{ingest_producer: "ffmpeg_nif"}
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid", ingest_producer: "ffmpeg"}
 
     assert Producer.module(config, camera) == FFmpegProducer
@@ -50,7 +49,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
   end
 
   test "selects ffmpeg_nif when requested and compatible" do
-    config = %Config{ingest_producer: "membrane"}
+    config = %Config{ingest_producer: "ffmpeg"}
 
     camera = %Camera{
       name: "cam1",
@@ -154,41 +153,38 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
-  test "falls back to ffmpeg for non-RTSP sources" do
+  test "normalizes removed membrane setting to ffmpeg_nif default" do
     config = %Config{ingest_producer: "membrane"}
     camera = %Camera{name: "file_cam", source: "/tmp/missing-input.mp4"}
 
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "uses membrane for HTTP MPEG-TS sources" do
-    config = %Config{ingest_producer: "membrane"}
-    camera = %Camera{name: "ts_cam", source: "https://example.invalid/video1.ts?token=secret"}
-
-    assert Producer.module(config, camera) == MembraneProducer
-    assert Producer.name(config, camera) == "membrane"
-  end
-
-  test "falls back to ffmpeg for other HTTP sources" do
-    config = %Config{ingest_producer: "membrane"}
-    camera = %Camera{name: "hls_cam", source: "https://example.invalid/index.m3u8"}
-
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
-  end
-
-  test "uses membrane for RTSP RTMP push cameras" do
-    config = %Config{ingest_producer: "membrane"}
+  test "normalizes removed membrane per-camera setting to ffmpeg_nif default" do
+    config = %Config{}
 
     camera = %Camera{
-      name: "srs_cam",
-      source: "rtsp://example.invalid",
-      rtmp_push_url: "rtmp://127.0.0.1/live/srs_cam"
+      name: "ts_cam",
+      source: "https://example.invalid/video1.ts?token=secret",
+      ingest_producer: "membrane"
     }
 
-    assert Producer.module(config, camera) == MembraneProducer
-    assert Producer.name(config, camera) == "membrane"
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
+  end
+
+  test "normalizes invalid per-camera setting through supported global setting" do
+    config = %Config{ingest_producer: "ffmpeg"}
+
+    camera = %Camera{
+      name: "hls_cam",
+      source: "https://example.invalid/index.m3u8",
+      ingest_producer: "membrane"
+    }
+
+    assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
   end
 
   defp unique_camera_name(prefix), do: "#{prefix}_#{System.unique_integer([:positive])}"

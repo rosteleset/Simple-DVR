@@ -22,11 +22,13 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirrorTest do
     legacy_path = Path.join([camera_path, "2024-02-28", "10", "20240228_101530.m4s"])
 
     File.mkdir_p!(Path.dirname(legacy_path))
-    File.write!(Path.join(camera_path, "init.mp4"), "init")
-    File.write!(legacy_path, "media")
+    init = init_fragment()
+    media = media_fragment()
+    File.write!(Path.join(camera_path, "init.mp4"), init)
+    File.write!(legacy_path, media)
 
     assert {:ok, mirrored_path} = EmsLiteMirror.mirror_segment(config, camera, legacy_path)
-    assert File.read!(mirrored_path) == "initmedia"
+    assert File.read!(mirrored_path) == IO.iodata_to_binary([init, media])
 
     {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
     assert {:ok, expected_relative} = StorageLayout.ems_lite_relative_for_unix(unix)
@@ -49,11 +51,13 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirrorTest do
     legacy_path = Path.join([ingest_path, "2024-02-28", "10", "20240228_101530.m4s"])
 
     File.mkdir_p!(Path.dirname(legacy_path))
-    File.write!(Path.join(ingest_path, "init.mp4"), "init")
-    File.write!(legacy_path, "media")
+    init = init_fragment()
+    media = media_fragment()
+    File.write!(Path.join(ingest_path, "init.mp4"), init)
+    File.write!(legacy_path, media)
 
     assert {:ok, mirrored_path} = EmsLiteMirror.mirror_segment(config, camera, legacy_path)
-    assert File.read!(mirrored_path) == "initmedia"
+    assert File.read!(mirrored_path) == IO.iodata_to_binary([init, media])
 
     {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
     assert {:ok, expected_relative} = StorageLayout.ems_lite_relative_for_unix(unix)
@@ -96,7 +100,55 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirrorTest do
     File.rm_rf!(root)
   end
 
+  test "rejects init-only media fragments" do
+    root = tmp_root()
+
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid",
+      ems_lite_mirror_enabled: true
+    }
+
+    config = %Config{dvr_root: root, cameras: [camera]}
+    camera_path = Config.segment_camera_path(config, camera.name)
+    legacy_path = Path.join([camera_path, "2024-02-28", "10", "20240228_101530.m4s"])
+
+    File.mkdir_p!(Path.dirname(legacy_path))
+    File.write!(Path.join(camera_path, "init.mp4"), init_fragment())
+    File.write!(legacy_path, box("styp", "msdh"))
+
+    assert {:error, :missing_media_payload} =
+             EmsLiteMirror.mirror_segment(config, camera, legacy_path)
+
+    refute File.exists?(mirrored_path(camera_path, legacy_path))
+
+    File.rm_rf!(root)
+  end
+
   defp tmp_root do
     Path.join(System.tmp_dir!(), "sms_ems_lite_mirror_#{System.unique_integer([:positive])}")
+  end
+
+  defp mirrored_path(camera_path, legacy_path) do
+    {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
+    {:ok, relative} = StorageLayout.ems_lite_relative_for_unix(unix)
+    Path.join(camera_path, relative)
+  end
+
+  defp init_fragment do
+    [box("ftyp", "isom"), box("moov", "metadata")]
+  end
+
+  defp media_fragment do
+    [
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
+      box("mdat", "media")
+    ]
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
   end
 end

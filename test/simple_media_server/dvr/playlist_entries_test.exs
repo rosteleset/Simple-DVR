@@ -59,6 +59,21 @@ defmodule SimpleMediaServer.DVR.PlaylistEntriesTest do
     assert reset.discontinuity == true
   end
 
+  test "skips init-only self-initializing fmp4 segments" do
+    {config, camera_name, root} = config_fixture()
+
+    write_fmp4(root, camera_name, "2024/06/15/14/1000.fmp4", 100)
+    write_init_only_fmp4(root, camera_name, "2024/06/15/14/1004.fmp4")
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :ems_lite_fmp4},
+        %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :ems_lite_fmp4}
+      ])
+
+    assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4"}] = entries
+  end
+
   defp config_fixture do
     root =
       Path.join(System.tmp_dir!(), "sms_playlist_entries_#{System.unique_integer([:positive])}")
@@ -84,6 +99,13 @@ defmodule SimpleMediaServer.DVR.PlaylistEntriesTest do
       init_length: byte_size(ftyp) + byte_size(moov),
       media_length: byte_size(styp) + byte_size(moof) + byte_size(mdat)
     }
+  end
+
+  defp write_init_only_fmp4(root, camera_name, relative) do
+    path = Path.join([Config.segments_root(%Config{dvr_root: root}), camera_name, relative])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, [box("ftyp", "isom"), box("moov", "metadata"), box("styp", "msdh")])
+    path
   end
 
   defp box(type, payload) do

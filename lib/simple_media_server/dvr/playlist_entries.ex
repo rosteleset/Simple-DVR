@@ -11,7 +11,7 @@ defmodule SimpleMediaServer.DVR.PlaylistEntries do
     init_resolver = InitMap.resolver(segments_root, camera_name)
 
     segment_entries
-    |> Enum.map(&playlist_entry(camera_name, segments_root, init_resolver, &1))
+    |> Enum.flat_map(&playlist_entry(camera_name, segments_root, init_resolver, &1))
     |> mark_discontinuities(config.segment_duration)
   end
 
@@ -23,6 +23,7 @@ defmodule SimpleMediaServer.DVR.PlaylistEntries do
     |> Map.take([:duration, :unix])
     |> Map.put(:segment_uri, segment_uri)
     |> put_init(camera_name, segments_root, init_resolver, entry, segment_uri)
+    |> List.wrap()
   end
 
   defp put_init(playlist_entry, camera_name, segments_root, init_resolver, entry, segment_uri) do
@@ -39,7 +40,7 @@ defmodule SimpleMediaServer.DVR.PlaylistEntries do
           |> maybe_put_base_decode_time(info.base_decode_time)
 
         {:error, _reason} ->
-          Map.put(playlist_entry, :init_uri, nil)
+          nil
       end
     else
       init_uri = InitMap.init_uri_for_segment(init_resolver, entry.unix)

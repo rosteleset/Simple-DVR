@@ -213,7 +213,6 @@
                     <select id="stream-ingest-producer" name="ingestProducer">
                       <option value="">inherit</option>
                       <option value="ffmpeg_nif">ffmpeg_nif</option>
-                      <option value="membrane">membrane</option>
                       <option value="ffmpeg">ffmpeg</option>
                     </select>
                   </label>
@@ -517,14 +516,6 @@
                 <select data-global-config-field="ingestProducer">
                   <option value="ffmpeg_nif">ffmpeg_nif</option>
                   <option value="ffmpeg">ffmpeg</option>
-                  <option value="membrane">membrane</option>
-                </select>
-              </label>
-              <label>
-                Membrane storage
-                <select data-global-config-field="membraneStorage">
-                  <option value="archive">archive</option>
-                  <option value="blackhole">blackhole</option>
                 </select>
               </label>
               <label>
@@ -603,7 +594,6 @@
             <div class="settings-checks">
               <label><input data-global-config-field="previewEnabled" type="checkbox" /> Preview enabled</label>
               <label><input data-global-config-field="archiveStaleRestartEnabled" type="checkbox" /> Archive stale restart</label>
-              <label><input data-global-config-field="membraneH265RepeatParameterSets" type="checkbox" /> Membrane H265 repeat parameter sets</label>
               <label><input data-global-config-field="emsLiteMirrorEnabled" type="checkbox" /> EMS-lite mirror enabled</label>
               <label><input data-global-config-field="emsLitePruneMirroredLegacyEnabled" type="checkbox" /> EMS-lite prune mirrored legacy</label>
               <label><input data-global-config-field="srsStreamMonitorEnabled" type="checkbox" /> SRS stream monitor enabled</label>

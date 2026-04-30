@@ -17,28 +17,56 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfo do
   def for_file(_path), do: {:error, :invalid_path}
 
   def clear_cache do
-    table = cache_table()
-    :ets.delete_all_objects(table)
+    case :ets.whereis(@cache_table) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
+    end
+
     :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp cached_or_parse(path, size, mtime) do
+    cached_or_parse(path, size, mtime, true)
+  end
+
+  defp cached_or_parse(path, size, mtime, retry?) do
     table = cache_table()
     key = {path, size, mtime}
 
-    case :ets.lookup(table, key) do
-      [{^key, result}] ->
-        result
+    try do
+      case :ets.lookup(table, key) do
+        [{^key, result}] ->
+          result
 
-      [] ->
-        result = parse_path(path, size)
+        [] ->
+          result = parse_path(path, size)
 
-        if match?({:ok, _info}, result) do
-          prune_cache_if_needed(table)
-          :ets.insert(table, {key, result})
+          if match?({:ok, _info}, result) do
+            prune_cache_if_needed(table)
+            :ets.insert(table, {key, result})
+          end
+
+          result
+      end
+    rescue
+      ArgumentError ->
+        if retry? do
+          cached_or_parse(path, size, mtime, false)
+        else
+          parse_path(path, size)
         end
+    end
+  end
 
-        result
+  defp prune_cache_if_needed(table) do
+    case :ets.info(table, :size) do
+      size when is_integer(size) and size >= @cache_max_entries ->
+        :ets.delete_all_objects(table)
+
+      _size ->
+        :ok
     end
   end
 
@@ -68,15 +96,10 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfo do
     end
   end
 
-  defp prune_cache_if_needed(table) do
-    if :ets.info(table, :size) >= @cache_max_entries do
-      :ets.delete_all_objects(table)
-    end
-  end
-
   defp parse_file(io, size) do
     with {:ok, boxes} <- read_boxes(io, 0, size, []),
          {:ok, moov_end} <- moov_end(boxes),
+         :ok <- validate_media_boxes(io, boxes),
          true <- moov_end < size do
       {:ok,
        %{
@@ -89,6 +112,25 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfo do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp validate_media_boxes(io, boxes) do
+    with %{end_offset: media_start} <- Enum.find(boxes, &(&1.type == "moov")),
+         media_boxes = Enum.filter(boxes, &(&1.offset >= media_start)),
+         true <- Enum.any?(media_boxes, &(&1.type == "moof")),
+         true <- Enum.any?(media_boxes, &media_mdat?(io, &1)) do
+      :ok
+    else
+      false -> {:error, :missing_media_payload}
+      nil -> {:error, :missing_moov}
+    end
+  end
+
+  defp media_mdat?(_io, %{type: "mdat", size: size, header_size: header_size})
+       when size > header_size do
+    true
+  end
+
+  defp media_mdat?(_io, _box), do: false
 
   defp moov_end(boxes) do
     case Enum.find(boxes, &(&1.type == "moov")) do

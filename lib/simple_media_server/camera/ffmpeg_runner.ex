@@ -21,6 +21,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @hibernate_after_ms 5_000
   @max_last_args 80
   @max_arg_bytes 512
+  @restart_backoff_max_ms 5 * 60_000
+  @restart_success_reset_seconds 120
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -70,6 +72,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       os_pid: nil,
       ffmpeg_started_at_unix: nil,
       restart_timer: nil,
+      restart_failures: 0,
       restart_delay_ms: config.ffmpeg_restart_delay_ms,
       camera_stop_timeout_ms: config.camera_stop_timeout_ms,
       last_args: [],
@@ -255,8 +258,21 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   defp schedule_restart(state) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
-    timer = Process.send_after(self(), :start_ffmpeg, restart_delay_ms(state))
-    %{state | restart_timer: timer}
+    restart_failures = restart_failures(state) + 1
+    restart_delay_ms = restart_backoff_ms(state, restart_failures)
+    timer = Process.send_after(self(), :start_ffmpeg, restart_delay_ms)
+
+    if restart_delay_ms > restart_delay_ms(state) do
+      log_event(
+        state.camera.name,
+        :warning,
+        "ingest producer restart backoff: #{restart_delay_ms}ms after #{restart_failures} failures"
+      )
+    end
+
+    state
+    |> Map.put(:restart_timer, timer)
+    |> Map.put(:restart_failures, restart_failures)
   end
 
   defp schedule_health_check do
@@ -270,31 +286,31 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       log_event(state.camera.name, :info, "ingest producer health check stopped disabled runtime")
       stop_ffmpeg(state)
 
-      %{
-        state
-        | port: nil,
-          os_pid: nil,
-          producer_handle: nil,
-          ffmpeg_started_at_unix: nil,
-          restart_timer: nil,
-          log_partial: ""
-      }
+      Map.merge(state, %{
+        port: nil,
+        os_pid: nil,
+        producer_handle: nil,
+        ffmpeg_started_at_unix: nil,
+        restart_timer: nil,
+        restart_failures: 0,
+        log_partial: ""
+      })
     else
-      %{
-        state
-        | port: nil,
-          os_pid: nil,
-          producer_handle: nil,
-          ffmpeg_started_at_unix: nil,
-          restart_timer: nil
-      }
+      Map.merge(state, %{
+        port: nil,
+        os_pid: nil,
+        producer_handle: nil,
+        ffmpeg_started_at_unix: nil,
+        restart_timer: nil,
+        restart_failures: 0
+      })
     end
   end
 
   defp recover_missing_ffmpeg(state) do
     cond do
       producer_alive?(state) ->
-        state
+        maybe_reset_restart_backoff(state)
 
       state.restart_timer ->
         %{state | port: nil, os_pid: nil, producer_handle: nil, ffmpeg_started_at_unix: nil}
@@ -419,6 +435,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       enabled: Map.get(state, :recording_enabled, false),
       running: running,
       restarting: not is_nil(state.restart_timer),
+      restart_failures: restart_failures(state),
       os_pid: Map.get(state, :os_pid),
       ffmpeg_started_at_unix: started_at_unix,
       ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix),
@@ -536,6 +553,34 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   end
 
   defp restart_delay_ms(_state), do: 5_000
+
+  defp restart_failures(%{restart_failures: failures}) when is_integer(failures) and failures > 0,
+    do: failures
+
+  defp restart_failures(_state), do: 0
+
+  defp restart_backoff_ms(state, restart_failures) do
+    base_delay_ms = max(restart_delay_ms(state), 1)
+    exponent = restart_failures |> max(1) |> Kernel.-(1) |> min(10)
+    factor = Integer.pow(2, exponent)
+
+    min(base_delay_ms * factor, @restart_backoff_max_ms)
+  end
+
+  defp maybe_reset_restart_backoff(state) do
+    if restart_failures(state) > 0 and stable_uptime?(state) do
+      Map.put(state, :restart_failures, 0)
+    else
+      state
+    end
+  end
+
+  defp stable_uptime?(state) do
+    case runtime_status(state).ffmpeg_uptime_seconds do
+      seconds when is_integer(seconds) and seconds >= @restart_success_reset_seconds -> true
+      _other -> false
+    end
+  end
 
   defp camera_stop_timeout_ms(%{camera_stop_timeout_ms: timeout_ms})
        when is_integer(timeout_ms) do

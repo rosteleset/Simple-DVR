@@ -45,7 +45,7 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfoTest do
     path =
       Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}.fmp4")
 
-    File.write!(path, [box("ftyp", "isom"), box("moov", "metadata"), box("mdat", "media")])
+    File.write!(path, valid_fmp4())
 
     on_exit(fn -> File.rm(path) end)
 
@@ -64,6 +64,27 @@ defmodule SimpleMediaServer.DVR.MP4SegmentInfoTest do
     on_exit(fn -> File.rm(path) end)
 
     assert MP4SegmentInfo.for_file(path) == {:error, :missing_moov}
+  end
+
+  test "returns an error for init-only fmp4 without media payload" do
+    path =
+      Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}.fmp4")
+
+    File.write!(path, [box("ftyp", "isom"), box("moov", "metadata"), box("styp", "msdh")])
+
+    on_exit(fn -> File.rm(path) end)
+
+    assert MP4SegmentInfo.for_file(path) == {:error, :missing_media_payload}
+  end
+
+  defp valid_fmp4 do
+    [
+      box("ftyp", "isom"),
+      box("moov", "metadata"),
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
+      box("mdat", "media")
+    ]
   end
 
   defp box(type, payload) do

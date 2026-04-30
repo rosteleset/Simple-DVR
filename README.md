@@ -1,6 +1,6 @@
 # Simple DVR
 
-A lightweight DVR service built with Elixir + Membrane/FFmpeg for:
+A lightweight DVR service built with Elixir + FFmpeg for:
 
 - live HLS streaming from cameras and other video source URLs;
 - archive playback by time range;
@@ -17,8 +17,6 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores durable archive segments under `/var/dvr/segments/<camera>/...`.
 - Uses `ffmpeg_nif` as the default ingest producer: FFmpeg libraries run through a Rustler NIF instead of one external `ffmpeg` OS process per compatible stream, while unsupported camera options or an unavailable native library fall back to the regular ffmpeg CLI producer.
-- Membrane remains available through `ingestProducer: "membrane"` for RTSP and direct HTTP(S) MPEG-TS `.ts` sources. It can publish H.264/AAC streams to `rtmpPushUrl`; H.265/HEVC streams keep DVR recording but need ffmpeg or camera-side transcoding for SRS/WebRTC.
-- The Membrane producer writes self-initializing EMS-lite `.fmp4` archive files directly under `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - The ffmpeg and ffmpeg_nif producers can mirror transient `.m4s` segments from `_ingest` into self-initializing EMS-lite `.fmp4` files via `emsLiteMirrorEnabled`.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
@@ -97,8 +95,7 @@ Key parameters:
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
-- `ingestProducer`: ingest producer, `ffmpeg_nif` by default; unsupported options or an unavailable native library fall back to the regular ffmpeg CLI producer; set `ffmpeg`/`ffmpeg_cli` globally or per camera to force CLI ffmpeg, or `membrane` to force Membrane for supported RTSP and direct HTTP(S) MPEG-TS `.ts` sources
-- `membraneStorage`: Membrane storage mode, `archive` by default; `blackhole` is a profiling/debug mode that runs the Membrane ingest path but discards segments instead of writing archive files
+- `ingestProducer`: ingest producer, `ffmpeg_nif` by default; unsupported options or an unavailable native library fall back to the regular ffmpeg CLI producer; set `ffmpeg`/`ffmpeg_cli` globally or per camera to force CLI ffmpeg
 - `emsLiteMirrorEnabled`: experimental mirror from ffmpeg `.m4s` + init into EMS-lite-compatible self-initializing `.fmp4`; can be set globally or overridden per camera
 - with EMS-lite mirror enabled, the ffmpeg producer writes transient HLS files under `dvrRoot/segments/_ingest/<camera>` and the durable archive remains under `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in cleanup of mirrored legacy `.m4s` files during retention cycles; only cameras with EMS-lite mirror enabled are considered
@@ -107,7 +104,7 @@ Key parameters:
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
@@ -115,7 +112,7 @@ Key parameters:
 - `audioArgs`: per-camera audio args passed to ffmpeg (e.g. `["-an"]` or `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: extra input args inserted before `-i` for this source
 - `ffmpegArgs`: extra output args inserted before final playlist path for this camera when the ffmpeg producer is used
-- `rtmpPushUrl`: optional RTMP endpoint; unsafe SRS stream path characters such as dots are normalized to a safe stream name. Membrane publishes only H.264 video with optional AAC audio to RTMP.
+- `rtmpPushUrl`: optional RTMP endpoint; unsafe SRS stream path characters such as dots are normalized to a safe stream name. `ffmpeg_nif` supports H.264 RTMP push with audio disabled or known AAC audio copy; unsupported cases use the ffmpeg CLI producer.
 - `authMode`: playback authorization mode for HLS playlists and the Simple-DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
 - `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ingest producer restart
@@ -350,7 +347,11 @@ recent error-like journal lines without printing source URLs:
 RBT_HOST=rbt SERVICE=simple-dvr scripts/rbt-smoke-check.sh
 ```
 
-Use this mode only for internal testing of migrations such as the EMS-lite/Membrane storage contract.
+Use this mode only for internal testing of migrations such as the EMS-lite storage contract.
+
+## Experimental Membrane backend
+
+The old Membrane ingest producer code is kept under `experimental/membrane_ingest/` for reference and future prototyping. It is not part of the default Mix build, is not exposed by the admin UI/API config, and is not used by the project runtime. Current supported ingest producers are only `ffmpeg_nif` and `ffmpeg`.
 
 ## Systemd notes
 

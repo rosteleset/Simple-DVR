@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirror do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.DVR.InitMap
+  alias SimpleMediaServer.DVR.MP4SegmentInfo
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.Ingest.FileContract
 
@@ -43,10 +44,12 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirror do
 
   defp write_self_initializing_segment(init_path, media_path, output_path) do
     cond do
-      File.regular?(output_path) ->
+      valid_self_initializing_segment?(output_path) ->
         :ok
 
       true ->
+        if File.regular?(output_path), do: File.rm(output_path)
+
         tmp_path =
           Path.join(
             Path.dirname(output_path),
@@ -57,6 +60,7 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirror do
              {:ok, init} <- File.read(init_path),
              {:ok, media} <- File.read(media_path),
              :ok <- File.write(tmp_path, [init, media]),
+             {:ok, _info} <- MP4SegmentInfo.for_file(tmp_path),
              :ok <- File.rename(tmp_path, output_path) do
           :ok
         else
@@ -65,5 +69,9 @@ defmodule SimpleMediaServer.DVR.EmsLiteMirror do
             error
         end
     end
+  end
+
+  defp valid_self_initializing_segment?(path) do
+    File.regular?(path) and match?({:ok, _info}, MP4SegmentInfo.for_file(path))
   end
 end

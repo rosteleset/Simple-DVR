@@ -20,8 +20,6 @@
     segmentDuration: "number",
     liveWindow: "integer",
     ingestProducer: "string",
-    membraneStorage: "string",
-    membraneH265RepeatParameterSets: "boolean",
     emsLiteMirrorEnabled: "boolean",
     emsLitePruneMirroredLegacyEnabled: "boolean",
     emsLitePruneMirroredLegacyMinAgeSeconds: "integer",
@@ -523,7 +521,6 @@
         filter: "ffmpeg-failed",
         title: "Потоки, где runtime нужен, но ingest producer не жив"
       },
-      { label: "Membrane", value: stats.membrane, status: "producer", filter: "producer-membrane" },
       { label: "FFmpeg NIF", value: stats.ffmpegNif, status: "producer", filter: "producer-ffmpeg-nif" },
       { label: "FFmpeg", value: stats.ffmpeg, status: "producer", filter: "producer-ffmpeg" },
       {
@@ -573,7 +570,6 @@
       archiveNotWriting: runtimeStreams.filter((stream) => !archiveWriting(stream)).length,
       ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
-      membrane: searched.filter((stream) => effectiveIngestProducer(stream) === "membrane").length,
       ffmpegNif: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
       ffmpeg: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg").length,
       ffprobeError: searched.filter(ffprobeError).length,
@@ -620,6 +616,8 @@
         stream.archiveStatus ? (stream.archiveStatus.writing ? 1 : 0) : "",
         stream.archiveStatus ? stream.archiveStatus.latestUnix || "" : "",
         stream.archiveStatus ? stream.archiveStatus.lagSeconds || "" : "",
+        stream.archiveStatus ? stream.archiveStatus.reason || "" : "",
+        stream.archiveStatus ? stream.archiveStatus.message || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.status || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.videoCodec || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.audioCodec || "" : "",
@@ -712,6 +710,8 @@
     const summary = stream.ffprobeSummary || null;
     const specs = [];
     specs.push(producerTagSpec(stream));
+    const archiveProblem = archiveProblemTagSpec(stream);
+    if (archiveProblem) specs.push(archiveProblem);
     if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
       specs.push({
         label: `${effectiveIngestProducer(stream)} ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`,
@@ -735,9 +735,34 @@
     const configured = stream.ingestProducer || "inherit";
     return {
       label: producer,
-      status: producer === "membrane" ? "producer" : "media",
+      status: "media",
       title: configured === "inherit" ? "inherits global producer setting" : `configured ${configured}`
     };
+  }
+
+  function archiveProblemTagSpec(stream) {
+    const status = stream.archiveStatus || null;
+    if (!stream.runtimeDesired || !status || status.writing) return null;
+    return {
+      label: archiveProblemLabel(status.reason),
+      status: "bad",
+      title: status.message || "archive is not receiving valid media segments"
+    };
+  }
+
+  function archiveProblemLabel(reason) {
+    switch (reason) {
+      case "source_no_media_packets":
+        return "source no media";
+      case "archive_stale":
+        return "archive stale";
+      case "no_valid_archive_segments":
+        return "no archive";
+      case "ingest_not_running":
+        return "ingest нет";
+      default:
+        return "archive нет";
+    }
   }
 
   function streamTag({ label, status = "media", title = "" }) {
@@ -972,8 +997,6 @@
         return Boolean(stream.runtimeDesired && stream.running);
       case "ffmpeg-failed":
         return Boolean(stream.runtimeDesired && !stream.running);
-      case "producer-membrane":
-        return effectiveIngestProducer(stream) === "membrane";
       case "producer-ffmpeg-nif":
         return effectiveIngestProducer(stream) === "ffmpeg_nif";
       case "producer-ffmpeg":
@@ -1038,11 +1061,22 @@
     }
     addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
+    renderArchivePill(stream);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
     renderSrsPills(stream);
     fillForm(stream);
     setButtons(stream);
     renderApiLinksIfOpen(stream);
+  }
+
+  function renderArchivePill(stream) {
+    const status = stream.archiveStatus || null;
+    if (!stream.runtimeDesired || !status) return;
+    if (status.writing) {
+      addPill("archive writing", true);
+    } else {
+      addPill(archiveProblemLabel(status.reason), false, status.message || "");
+    }
   }
 
   function renderSrsPills(stream) {
@@ -1065,10 +1099,11 @@
     }
   }
 
-  function addPill(text, good) {
+  function addPill(text, good, title = "") {
     const pill = document.createElement("span");
     pill.className = `pill ${good ? "is-good" : "is-bad"}`;
     pill.textContent = text;
+    if (title) pill.title = title;
     els.statusPills.appendChild(pill);
   }
 

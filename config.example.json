@@ -7,7 +7,6 @@
   "segmentDuration": 4,
   "liveWindow": 6,
   "ingestProducer": "ffmpeg_nif",
-  "membraneStorage": "archive",
   "emsLiteMirrorEnabled": false,
   "emsLitePruneMirroredLegacyEnabled": false,
   "emsLitePruneMirroredLegacyMinAgeSeconds": 3600,

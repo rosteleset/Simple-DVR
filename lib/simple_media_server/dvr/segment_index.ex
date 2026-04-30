@@ -11,11 +11,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.DVR.LocalPlaylist
+  alias SimpleMediaServer.DVR.MP4SegmentInfo
   alias SimpleMediaServer.DVR.RangeBuilder
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.EventLogStore
-  alias SimpleMediaServer.Ingest.ProducerSelector
   alias SimpleMediaServer.Names
   alias SimpleMediaServer.Profiling
 
@@ -123,9 +123,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     :exit, _reason -> camera.enabled
   end
 
-  defp recent_reconciliation_enabled?(%Config{} = config, %Camera{} = camera) do
-    ProducerSelector.effective_name(config, camera) != "membrane"
-  end
+  defp recent_reconciliation_enabled?(%Config{}, %Camera{}), do: true
 
   @impl true
   def init(%Camera{} = camera) do
@@ -587,6 +585,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
     case result do
       {:ok, %{entries: entries, hour_metadata: hour_metadata}} ->
+        entries = filter_valid_entries(state.camera_path, entries)
+
         EventLogStore.append(:info, "Segment index snapshot loaded: #{state.camera.name}", %{
           source: "segment_index",
           event: "segment_index_snapshot_loaded",
@@ -1309,12 +1309,16 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       fn ->
         case StorageLayout.segment_entry_from_path(state.camera_path, full_path) do
           {:ok, entry} ->
-            entry =
-              entry
-              |> apply_segment_metadata(state, full_path, metadata)
-              |> compact_entry()
+            if valid_segment_entry?(entry, state.camera_path) do
+              entry =
+                entry
+                |> apply_segment_metadata(state, full_path, metadata)
+                |> compact_entry()
 
-            add_segment_entry(state, entry)
+              add_segment_entry(state, entry)
+            else
+              state
+            end
 
           :ignore ->
             state
@@ -2121,8 +2125,15 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
           full_path = Path.join(hour_path, filename)
 
           case StorageLayout.segment_entry_from_path(camera_path, full_path) do
-            {:ok, entry} -> [compact_entry(entry) | acc]
-            :ignore -> acc
+            {:ok, entry} ->
+              if valid_segment_entry?(entry, camera_path) do
+                [compact_entry(entry) | acc]
+              else
+                acc
+              end
+
+            :ignore ->
+              acc
           end
         end)
         |> canonical_entries()
@@ -2144,6 +2155,32 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp compact_entry(entry) when is_map(entry) do
     Map.drop(entry, [:full_path])
   end
+
+  defp filter_valid_entries(camera_path, entries) do
+    Enum.filter(entries, &valid_segment_entry?(&1, camera_path))
+  end
+
+  defp valid_segment_entry?(%{layout: :ems_lite_fmp4} = entry, camera_path) do
+    entry
+    |> full_path_for_entry(camera_path)
+    |> case do
+      path when is_binary(path) -> match?({:ok, _info}, MP4SegmentInfo.for_file(path))
+      _other -> false
+    end
+  end
+
+  defp valid_segment_entry?(_entry, _camera_path), do: true
+
+  defp full_path_for_entry(%{full_path: full_path}, _camera_path) when is_binary(full_path) do
+    full_path
+  end
+
+  defp full_path_for_entry(%{relative: relative}, camera_path)
+       when is_binary(relative) and is_binary(camera_path) do
+    Path.join(camera_path, relative)
+  end
+
+  defp full_path_for_entry(_entry, _camera_path), do: nil
 
   defp hydrate_entries(entries, state) do
     Enum.map(entries, &hydrate_entry(&1, state))

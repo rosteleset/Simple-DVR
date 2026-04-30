@@ -14,7 +14,8 @@ defmodule SimpleMediaServer.DVR.EmsLiteBackfillTest do
     camera_path = Config.segment_camera_path(config, camera.name)
 
     File.mkdir_p!(camera_path)
-    File.write!(Path.join(camera_path, "init.mp4"), "init")
+    init = init_fragment()
+    File.write!(Path.join(camera_path, "init.mp4"), init)
 
     first = write_legacy_segment(camera_path, "2024-02-28", "10", "20240228_101530.m4s")
     second = write_legacy_segment(camera_path, "2024-02-28", "10", "20240228_101534.m4s")
@@ -38,7 +39,9 @@ defmodule SimpleMediaServer.DVR.EmsLiteBackfillTest do
              errors: 0
            } = EmsLiteBackfill.run(config, dry_run: false, limit: 1)
 
-    assert File.read!(mirrored_path(camera_path, first)) == "initmedia"
+    assert File.read!(mirrored_path(camera_path, first)) ==
+             IO.iodata_to_binary([init, media_fragment()])
+
     refute File.exists?(mirrored_path(camera_path, second))
 
     assert %{
@@ -63,8 +66,8 @@ defmodule SimpleMediaServer.DVR.EmsLiteBackfillTest do
 
     File.mkdir_p!(cam1_path)
     File.mkdir_p!(cam2_path)
-    File.write!(Path.join(cam1_path, "init.mp4"), "init")
-    File.write!(Path.join(cam2_path, "init.mp4"), "init")
+    File.write!(Path.join(cam1_path, "init.mp4"), init_fragment())
+    File.write!(Path.join(cam2_path, "init.mp4"), init_fragment())
 
     old = write_legacy_segment(cam1_path, "2024-02-28", "10", "20240228_101530.m4s")
     selected = write_legacy_segment(cam1_path, "2024-02-28", "10", "20240228_101534.m4s")
@@ -88,7 +91,7 @@ defmodule SimpleMediaServer.DVR.EmsLiteBackfillTest do
     File.mkdir_p!(segment_dir)
 
     path = Path.join(segment_dir, filename)
-    File.write!(path, "media")
+    File.write!(path, media_fragment())
     path
   end
 
@@ -100,5 +103,22 @@ defmodule SimpleMediaServer.DVR.EmsLiteBackfillTest do
 
   defp tmp_root do
     Path.join(System.tmp_dir!(), "sms_ems_lite_backfill_#{System.unique_integer([:positive])}")
+  end
+
+  defp init_fragment do
+    [box("ftyp", "isom"), box("moov", "metadata")]
+  end
+
+  defp media_fragment do
+    [
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
+      box("mdat", "media")
+    ]
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
   end
 end

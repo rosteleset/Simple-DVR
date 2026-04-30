@@ -162,9 +162,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.preview_min_interval_ms == 45_000
     assert config.segment_duration == 6
     assert config.live_window == 10
-    assert config.ingest_producer == "membrane"
-    assert config.membrane_storage == "blackhole"
-    assert config.membrane_h265_repeat_parameter_sets == false
+    assert config.ingest_producer == "ffmpeg_nif"
     assert config.ems_lite_mirror_enabled == true
     assert config.ems_lite_prune_mirrored_legacy_enabled == true
     assert config.ems_lite_prune_mirrored_legacy_min_age_seconds == 120
@@ -191,16 +189,8 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
     assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg"
-    assert Enum.at(config.cameras, 1).membrane_storage == "archive"
-    assert Enum.at(config.cameras, 1).membrane_h265_repeat_parameter_sets == true
     assert Enum.at(config.cameras, 1).ems_lite_mirror_enabled == false
 
-    assert Config.membrane_h265_repeat_parameter_sets?(config, Enum.at(config.cameras, 0)) ==
-             false
-
-    assert Config.membrane_h265_repeat_parameter_sets?(config, Enum.at(config.cameras, 1)) == true
-    assert Config.membrane_storage_mode(config, Enum.at(config.cameras, 0)) == "blackhole"
-    assert Config.membrane_storage_mode(config, Enum.at(config.cameras, 1)) == "archive"
     assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 0)) == true
     assert Config.ems_lite_mirror_enabled?(config, Enum.at(config.cameras, 1)) == false
     assert Enum.at(config.cameras, 2).retention_days == 0.125
@@ -230,7 +220,14 @@ defmodule SimpleMediaServer.Config.LoaderTest do
           %{
             "name" => "cam3",
             "source" => "rtsp://example.invalid",
-            "ffmpegInputArgs" => ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
+            "ffmpegInputArgs" => [
+              "-bsf:v",
+              "dump_extra",
+              "-tag:v",
+              "7",
+              "-max_interleave_delta",
+              "0"
+            ]
           }
         ]
       })
@@ -239,11 +236,31 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert {:ok, config} = Loader.load(path)
 
     assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_input_args) == []
-    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_args) == ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
-    assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_input_args) == ["-re", "-timeout", "100"]
+
+    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_args) == [
+             "-bsf:v",
+             "dump_extra",
+             "-max_interleave_delta",
+             "0"
+           ]
+
+    assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_input_args) == [
+             "-re",
+             "-timeout",
+             "100"
+           ]
+
     assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_args) == ["-tag:v", "7"]
     assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_input_args) == []
-    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_args) == ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
+
+    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_args) == [
+             "-bsf:v",
+             "dump_extra",
+             "-tag:v",
+             "7",
+             "-max_interleave_delta",
+             "0"
+           ]
 
     File.rm(path)
   end

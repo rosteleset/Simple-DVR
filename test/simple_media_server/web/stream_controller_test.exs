@@ -6,10 +6,12 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobeStore
+  alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.DVR.EmsLiteMirrorStats
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Web.Router
 
@@ -84,8 +86,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert stream["ffmpegStartedAtUnix"] == nil
     assert stream["ffmpegUptimeSeconds"] == nil
     assert stream["ingestProducer"] == nil
-    assert stream["membraneStorage"] == nil
-    assert stream["effectiveMembraneStorage"] == "archive"
     assert stream["effectiveIngestProducer"] == "ffmpeg_nif"
     assert Map.has_key?(stream, "ffprobeSummary")
 
@@ -109,8 +109,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "ffmpegStartedAtUnix" => nil,
              "ffmpegUptimeSeconds" => nil,
              "ingestProducer" => nil,
-             "membraneStorage" => nil,
-             "effectiveMembraneStorage" => "archive",
              "effectiveIngestProducer" => "ffmpeg_nif",
              "archiveStatus" => %{"writing" => false}
            } =
@@ -131,6 +129,71 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert name == camera.name
     assert message == "sample ffmpeg error"
+  end
+
+  test "reports source media failures when runtime is alive but no archive is indexed", %{
+    camera: camera
+  } do
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      last_args: [],
+      runner_pid: self()
+    })
+
+    FFprobeStore.put(camera.name, %{
+      status: "error",
+      timestamp: "2026-04-30T09:23:02Z",
+      error: "ffprobe timed out after 60000ms"
+    })
+
+    conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveStatus" => %{
+               "writing" => false,
+               "reason" => "source_no_media_packets",
+               "message" => message
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert message =~ "source has no media packets"
+    assert message =~ "ffprobe timed out"
+  end
+
+  test "reports source media failures from init-only mirror output", %{camera: camera} do
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      last_args: [],
+      runner_pid: self()
+    })
+
+    EmsLiteMirrorStats.record_failure(camera.name, "/tmp/init-only.m4s", :missing_media_payload)
+    assert %{lastError: ":missing_media_payload"} = EmsLiteMirrorStats.get(camera.name)
+
+    conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveStatus" => %{
+               "writing" => false,
+               "reason" => "source_no_media_packets",
+               "message" => message
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert message =~ "source has no media packets"
+    assert message =~ "init-only"
   end
 
   test "returns SimpleDVR global logs", %{camera: camera} do
@@ -341,7 +404,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "enabled" => false,
           "retentionDays" => "6h",
           "ingestProducer" => "ffmpeg",
-          "membraneStorage" => "blackhole",
           "authMode" => "static",
           "authToken" => "stream-secret"
         })
@@ -356,10 +418,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "enabled" => false,
              "supervisorRunning" => false,
              "ingestProducer" => "ffmpeg",
-             "membraneStorage" => "blackhole",
-             "effectiveMembraneStorage" => "blackhole",
              "effectiveIngestProducer" => "ffmpeg",
-             "archiveStatus" => %{"membraneStorage" => "blackhole"},
              "authMode" => "static",
              "authToken" => "stream-secret"
            } =
@@ -368,7 +427,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert {:ok, added} = Store.fetch_camera(name)
     assert added.retention_days == 0.25
     assert added.ingest_producer == "ffmpeg"
-    assert added.membrane_storage == "blackhole"
     assert added.auth_mode == "static"
     assert added.auth_token == "stream-secret"
 
@@ -382,7 +440,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
           "retensionDays" => "180m",
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
-          "membraneStorage" => "archive",
           "authMode" => "authBackend",
           "authToken" => nil
         })
@@ -397,8 +454,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "audioArgs" => ["-an"],
              "rtmpPushUrl" => updated_rtmp,
              "ingestProducer" => nil,
-             "membraneStorage" => "archive",
-             "effectiveMembraneStorage" => "archive",
              "effectiveIngestProducer" => "ffmpeg_nif",
              "srsStreamName" => srs_stream_name,
              "authMode" => "authBackend",
@@ -415,7 +470,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert updated.audio_args == ["-an"]
     assert updated.retention_days == 0.125
     assert updated.ingest_producer == nil
-    assert updated.membrane_storage == "archive"
     assert updated.auth_mode == "authBackend"
     assert updated.auth_token == nil
 
@@ -531,7 +585,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
         "/api/config",
         Jason.encode!(%{
           "authBackendUrl" => "https://auth.example.test/play",
-          "ingestProducer" => "membrane",
+          "ingestProducer" => "ffmpeg",
           "segmentDuration" => 6.5,
           "previewEnabled" => false
         })
@@ -543,19 +597,19 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert %{
              "authBackendUrl" => "https://auth.example.test/play",
-             "ingestProducer" => "membrane",
+             "ingestProducer" => "ffmpeg",
              "segmentDuration" => 6.5,
              "previewEnabled" => false
            } = Jason.decode!(update_conn.resp_body)
 
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
-    assert Store.get().ingest_producer == "membrane"
+    assert Store.get().ingest_producer == "ffmpeg"
     assert Store.get().segment_duration == 6.5
     assert Store.get().preview_enabled == false
 
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
-    assert persisted["ingestProducer"] == "membrane"
+    assert persisted["ingestProducer"] == "ffmpeg"
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false
     assert is_list(persisted["cameras"])
@@ -571,6 +625,16 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert %{"error" => "unknown_global_config_fields", "fields" => ["cameras"]} =
              Jason.decode!(conn.resp_body)
+  end
+
+  test "rejects unsupported global ingest producer values" do
+    conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"ingestProducer" => "membrane"}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+    assert %{"error" => "invalid_global_config_value"} = Jason.decode!(conn.resp_body)
   end
 
   test "rejects management requests forwarded from non-local clients" do

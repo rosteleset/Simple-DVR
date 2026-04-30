@@ -584,7 +584,11 @@ defmodule SimpleMediaServer.SystemMetrics do
           %{pendingSegments: pending, staleMessageDrops: stale_drops}
 
         _other ->
-          %{pendingSegments: 0, staleMessageDrops: 0, error: "unexpected_segment_watcher_response"}
+          %{
+            pendingSegments: 0,
+            staleMessageDrops: 0,
+            error: "unexpected_segment_watcher_response"
+          }
       end
     catch
       _kind, _reason ->

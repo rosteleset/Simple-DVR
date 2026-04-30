@@ -13,7 +13,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "Deploying unprotected test build to ${RBT_HOST}:${REMOTE_DIR}"
 
-rsync -az \
+rsync -az --delete \
   --exclude ".git/" \
   --exclude "_build/" \
   --exclude "deps/" \

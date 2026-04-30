@@ -1,6 +1,6 @@
 #![allow(non_local_definitions)]
 
-use ffmpeg::{codec, encoder, ffi, format, log, media, Dictionary, Rational};
+use ffmpeg::{codec, encoder, ffi, format, log, media, Dictionary, Rational, Rescale};
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
@@ -10,6 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const HLS_LIST_SIZE: &str = "120";
+const NIF_THREAD_STACK_SIZE: usize = 1024 * 1024;
+const RTSP_IO_TIMEOUT_US: &str = "15000000";
+const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
+const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 
 mod atoms {
     rustler::atoms! {
@@ -48,6 +54,14 @@ enum IngestStatus {
 struct IngestResource {
     shared: Arc<SharedState>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+#[derive(Default)]
+struct TimestampState {
+    base_dts: Option<i64>,
+    last_dts: Option<i64>,
+    last_raw_dts: Option<i64>,
+    wrap_offset: i64,
 }
 
 static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
@@ -106,24 +120,28 @@ fn nif_start(
     });
 
     let thread_shared = Arc::clone(&shared);
-    let handle = thread::spawn(move || {
-        let result = run_ingest(config, Arc::clone(&thread_shared));
+    let handle = thread::Builder::new()
+        .name("ffmpeg_nif_ingest".to_string())
+        .stack_size(NIF_THREAD_STACK_SIZE)
+        .spawn(move || {
+            let result = run_ingest(config, Arc::clone(&thread_shared));
 
-        let next_status = match result {
-            Ok(()) => IngestStatus::Stopped,
-            Err(reason) => {
-                if thread_shared.stop.load(Ordering::Relaxed) {
-                    IngestStatus::Stopped
-                } else {
-                    IngestStatus::Failed(reason)
+            let next_status = match result {
+                Ok(()) => IngestStatus::Stopped,
+                Err(reason) => {
+                    if thread_shared.stop.load(Ordering::Relaxed) {
+                        IngestStatus::Stopped
+                    } else {
+                        IngestStatus::Failed(reason)
+                    }
                 }
-            }
-        };
+            };
 
-        if let Ok(mut status) = thread_shared.status.lock() {
-            *status = next_status;
-        }
-    });
+            if let Ok(mut status) = thread_shared.status.lock() {
+                *status = next_status;
+            }
+        })
+        .map_err(|e| Error::Term(Box::new(format!("thread_spawn_failed:{e}"))))?;
 
     let resource = ResourceArc::new(IngestResource {
         shared,
@@ -133,7 +151,7 @@ fn nif_start(
     Ok((atoms::ok(), resource))
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_stop(resource: ResourceArc<IngestResource>) -> Atom {
     resource.shared.stop.store(true, Ordering::Relaxed);
 
@@ -205,6 +223,8 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     if config.rtsp_transport_tcp {
         input_options.set("rtsp_transport", "tcp");
+        input_options.set("stimeout", RTSP_IO_TIMEOUT_US);
+        input_options.set("rw_timeout", RTSP_IO_TIMEOUT_US);
     }
 
     let mut ictx = format::input_with_dictionary(&config.source, input_options)
@@ -259,43 +279,67 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;
 
-    let mut last_output_dts = vec![None; ost_index as usize];
+    let mut timestamp_states = (0..ost_index)
+        .map(|_| TimestampState::default())
+        .collect::<Vec<_>>();
+    let mut pending_packets = (0..ost_index).map(|_| None).collect::<Vec<_>>();
+
+    let mut ingest_result = Ok(());
 
     for (stream, mut packet) in ictx.packets() {
         if shared.stop.load(Ordering::Relaxed) {
             break;
         }
 
-        let ist_index = stream.index();
-        let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+        let packet_result = (|| -> Result<(), String> {
+            let ist_index = stream.index();
+            let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
 
-        if mapped < 0 {
-            continue;
+            if mapped < 0 {
+                return Ok(());
+            }
+
+            let ost = octx
+                .stream(mapped as usize)
+                .ok_or_else(|| "output_stream_missing".to_string())?;
+
+            fill_missing_input_timestamps(
+                &mut packet,
+                &mut generated_next_dts[ist_index],
+                generated_durations[ist_index],
+            );
+            packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
+            normalize_packet_duration(
+                &mut packet,
+                ist_time_bases[ist_index],
+                ost.time_base(),
+                generated_durations[ist_index],
+            );
+            packet.set_position(-1);
+            packet.set_stream(mapped as usize);
+            normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped as usize]);
+
+            write_packet_with_next_duration(
+                packet,
+                &mut pending_packets[mapped as usize],
+                &mut octx,
+            )
+        })();
+
+        if let Err(reason) = packet_result {
+            ingest_result = Err(reason);
+            break;
         }
-
-        let ost = octx
-            .stream(mapped as usize)
-            .ok_or_else(|| "output_stream_missing".to_string())?;
-
-        fill_missing_input_timestamps(
-            &mut packet,
-            &mut generated_next_dts[ist_index],
-            generated_durations[ist_index],
-        );
-        packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
-        packet.set_position(-1);
-        packet.set_stream(mapped as usize);
-        normalize_packet_timestamps(&mut packet, &mut last_output_dts[mapped as usize]);
-
-        packet
-            .write_interleaved(&mut octx)
-            .map_err(|e| format!("write_packet_failed:{e}"))?;
     }
 
-    octx.write_trailer()
-        .map_err(|e| format!("write_trailer_failed:{e}"))?;
+    let stopping = shared.stop.load(Ordering::Relaxed);
+    let cleanup_result = finish_output(&mut pending_packets, &mut octx);
 
-    Ok(())
+    if stopping {
+        return Ok(());
+    }
+
+    ingest_result.and(cleanup_result)
 }
 
 fn fill_missing_input_timestamps(
@@ -303,11 +347,7 @@ fn fill_missing_input_timestamps(
     next_dts: &mut Option<i64>,
     estimated_duration: i64,
 ) {
-    let duration = if packet.duration() > 0 {
-        packet.duration()
-    } else {
-        estimated_duration.max(1)
-    };
+    let duration = sane_duration(packet.duration(), estimated_duration.max(1));
 
     let timestamp = match (packet.dts(), packet.pts()) {
         (Some(dts), _pts) => dts,
@@ -323,7 +363,7 @@ fn fill_missing_input_timestamps(
         packet.set_pts(Some(timestamp));
     }
 
-    if packet.duration() <= 0 {
+    if packet.duration() != duration {
         packet.set_duration(duration);
     }
 
@@ -356,6 +396,37 @@ fn estimated_frame_duration(time_base: Rational, avg_frame_rate: Rational, rate:
     rounded.clamp(1, i128::from(i64::MAX)) as i64
 }
 
+fn normalize_packet_duration(
+    packet: &mut ffmpeg::Packet,
+    input_time_base: Rational,
+    output_time_base: Rational,
+    estimated_input_duration: i64,
+) {
+    let estimated_output_duration = estimated_input_duration
+        .max(1)
+        .rescale(input_time_base, output_time_base)
+        .max(1);
+
+    let duration = sane_duration(packet.duration(), estimated_output_duration);
+
+    if packet.duration() != duration {
+        packet.set_duration(duration);
+    }
+}
+
+fn sane_duration(duration: i64, estimated_duration: i64) -> i64 {
+    let estimated_duration = estimated_duration.max(1);
+    let max_reasonable = estimated_duration
+        .saturating_mul(10_000)
+        .max(estimated_duration);
+
+    if duration <= 0 || duration > max_reasonable {
+        estimated_duration
+    } else {
+        duration
+    }
+}
+
 fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
     let mut input_options = Dictionary::new();
     input_options.set("fflags", "+genpts");
@@ -368,6 +439,7 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
 
     let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
     let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
+    let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
     let mut ost_index = 0i32;
     let mut video_selected = false;
 
@@ -387,6 +459,8 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
 
         stream_mapping[ist_index] = ost_index;
         ist_time_bases[ist_index] = ist.time_base();
+        generated_durations[ist_index] =
+            estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
         ost_index += 1;
 
         let mut ost = octx
@@ -407,7 +481,10 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;
 
-    let mut last_output_dts = vec![None; ost_index as usize];
+    let mut timestamp_states = (0..ost_index)
+        .map(|_| TimestampState::default())
+        .collect::<Vec<_>>();
+    let mut pending_packets = (0..ost_index).map(|_| None).collect::<Vec<_>>();
 
     for (stream, mut packet) in ictx.packets() {
         let ist_index = stream.index();
@@ -422,14 +499,20 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
             .ok_or_else(|| "output_stream_missing".to_string())?;
 
         packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
+        normalize_packet_duration(
+            &mut packet,
+            ist_time_bases[ist_index],
+            ost.time_base(),
+            generated_durations[ist_index],
+        );
         packet.set_position(-1);
         packet.set_stream(mapped as usize);
-        normalize_packet_timestamps(&mut packet, &mut last_output_dts[mapped as usize]);
+        normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped as usize]);
 
-        packet
-            .write_interleaved(&mut octx)
-            .map_err(|e| format!("write_packet_failed:{e}"))?;
+        write_packet_with_next_duration(packet, &mut pending_packets[mapped as usize], &mut octx)?;
     }
+
+    flush_pending_packets(&mut pending_packets, &mut octx)?;
 
     octx.write_trailer()
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
@@ -437,37 +520,139 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn normalize_packet_timestamps(packet: &mut ffmpeg::Packet, last_dts: &mut Option<i64>) {
+fn normalize_packet_timestamps(packet: &mut ffmpeg::Packet, state: &mut TimestampState) {
     // Match ffmpeg CLI muxing behavior for RTSP cameras that emit slightly
-    // non-monotonic DTS; libavformat alone rejects those packets in a NIF.
+    // non-monotonic or near-wrap RTP timestamps; libavformat alone rejects
+    // those packets in a NIF or passes oversized fMP4 timestamps to movenc.
     if packet.dts().is_none() {
         packet.set_dts(packet.pts());
     }
 
-    let Some(mut dts) = packet.dts() else {
+    let Some(raw_dts) = packet.dts() else {
         return;
     };
 
-    if let Some(previous_dts) = *last_dts {
+    if packet.pts().is_none() {
+        packet.set_pts(Some(raw_dts));
+    }
+
+    let unwrapped_dts = unwrap_dts(raw_dts, state);
+    let base_dts = *state.base_dts.get_or_insert(unwrapped_dts);
+    let mut dts = unwrapped_dts.saturating_sub(base_dts);
+
+    let mut pts = packet
+        .pts()
+        .map(|pts| unwrap_pts(pts, state.wrap_offset, unwrapped_dts))
+        .unwrap_or(unwrapped_dts)
+        .saturating_sub(base_dts);
+
+    if let Some(previous_dts) = state.last_dts {
         if dts <= previous_dts {
             let adjusted_dts = previous_dts.saturating_add(1);
             let delta = adjusted_dts.saturating_sub(dts);
             dts = adjusted_dts;
-            packet.set_dts(Some(adjusted_dts));
-
-            if let Some(pts) = packet.pts() {
-                packet.set_pts(Some(pts.saturating_add(delta)));
-            }
+            pts = pts.saturating_add(delta);
         }
     }
 
-    match packet.pts() {
-        Some(pts) if pts < dts => packet.set_pts(Some(dts)),
-        None => packet.set_pts(Some(dts)),
-        _ => {}
+    if pts < dts {
+        pts = dts;
     }
 
-    *last_dts = Some(dts);
+    packet.set_dts(Some(dts));
+    packet.set_pts(Some(pts));
+    state.last_dts = Some(dts);
+}
+
+fn write_packet_with_next_duration(
+    packet: ffmpeg::Packet,
+    pending_packet: &mut Option<ffmpeg::Packet>,
+    octx: &mut format::context::Output,
+) -> Result<(), String> {
+    let current_dts = packet.dts();
+
+    if let Some(mut previous_packet) = pending_packet.replace(packet) {
+        let duration = duration_from_next_dts(
+            previous_packet.dts(),
+            current_dts,
+            previous_packet.duration(),
+        );
+        previous_packet.set_duration(duration);
+        previous_packet
+            .write_interleaved(octx)
+            .map_err(|e| format!("write_packet_failed:{e}"))?;
+    }
+
+    Ok(())
+}
+
+fn flush_pending_packets(
+    pending_packets: &mut [Option<ffmpeg::Packet>],
+    octx: &mut format::context::Output,
+) -> Result<(), String> {
+    for pending_packet in pending_packets {
+        if let Some(packet) = pending_packet.take() {
+            packet
+                .write_interleaved(octx)
+                .map_err(|e| format!("write_packet_failed:{e}"))?;
+        }
+    }
+
+    Ok(())
+}
+
+fn finish_output(
+    pending_packets: &mut [Option<ffmpeg::Packet>],
+    octx: &mut format::context::Output,
+) -> Result<(), String> {
+    let flush_result = flush_pending_packets(pending_packets, octx);
+    let trailer_result = octx
+        .write_trailer()
+        .map_err(|e| format!("write_trailer_failed:{e}"));
+
+    flush_result.and(trailer_result)
+}
+
+fn duration_from_next_dts(
+    previous_dts: Option<i64>,
+    current_dts: Option<i64>,
+    fallback: i64,
+) -> i64 {
+    let fallback = fallback.max(1);
+
+    match (previous_dts, current_dts) {
+        (Some(previous_dts), Some(current_dts)) if current_dts > previous_dts => {
+            sane_duration(current_dts.saturating_sub(previous_dts), fallback)
+        }
+        _other => fallback,
+    }
+}
+
+fn unwrap_dts(raw_dts: i64, state: &mut TimestampState) -> i64 {
+    if let Some(last_raw_dts) = state.last_raw_dts {
+        if raw_dts < last_raw_dts
+            && last_raw_dts.saturating_sub(raw_dts) > RTP_TIMESTAMP_WRAP_THRESHOLD
+        {
+            state.wrap_offset = state.wrap_offset.saturating_add(RTP_TIMESTAMP_WRAP);
+        } else if raw_dts > last_raw_dts
+            && raw_dts.saturating_sub(last_raw_dts) > RTP_TIMESTAMP_WRAP_THRESHOLD
+        {
+            state.wrap_offset = state.wrap_offset.saturating_sub(RTP_TIMESTAMP_WRAP);
+        }
+    }
+
+    state.last_raw_dts = Some(raw_dts);
+    raw_dts.saturating_add(state.wrap_offset)
+}
+
+fn unwrap_pts(raw_pts: i64, wrap_offset: i64, unwrapped_dts: i64) -> i64 {
+    let mut pts = raw_pts.saturating_add(wrap_offset);
+
+    if pts.saturating_add(RTP_TIMESTAMP_WRAP_THRESHOLD) < unwrapped_dts {
+        pts = pts.saturating_add(RTP_TIMESTAMP_WRAP);
+    }
+
+    pts
 }
 
 fn set_output_codec_tag(ost: &mut ffmpeg::format::stream::StreamMut<'_>, codec_id: codec::Id) {
@@ -487,15 +672,14 @@ fn output_context(
     config: &IngestConfig,
 ) -> Result<(format::context::Output, Dictionary<'_>), String> {
     if let Some(rtmp_url) = &config.rtmp_url {
-        let mut output_options = Dictionary::new();
-        output_options.set("use_fifo", "1");
+        let output_options = Dictionary::new();
 
         let hls_options = [
             ("f", "hls".to_string()),
             ("onfail", "ignore".to_string()),
             ("hls_time", format_segment_duration(config.segment_duration)),
             ("hls_segment_type", "fmp4".to_string()),
-            ("hls_playlist_type", "event".to_string()),
+            ("hls_list_size", HLS_LIST_SIZE.to_string()),
             ("hls_fmp4_init_filename", config.init_filename.to_string()),
             ("strftime", "1".to_string()),
             ("strftime_mkdir", "1".to_string()),
@@ -523,7 +707,7 @@ fn output_context(
             &format_segment_duration(config.segment_duration),
         );
         output_options.set("hls_segment_type", "fmp4");
-        output_options.set("hls_playlist_type", "event");
+        output_options.set("hls_list_size", HLS_LIST_SIZE);
         output_options.set("hls_fmp4_init_filename", &config.init_filename);
         output_options.set("strftime", "1");
         output_options.set("strftime_mkdir", "1");
@@ -605,6 +789,59 @@ fn tee_escape_option_value(value: &str) -> String {
 
 fn tee_escape_slave_url(value: &str) -> String {
     value.replace('\\', "\\\\").replace('|', "\\|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sane_duration_replaces_invalid_and_oversized_values() {
+        assert_eq!(sane_duration(-600, 3600), 3600);
+        assert_eq!(sane_duration(0, 3600), 3600);
+        assert_eq!(sane_duration(4_065_921_355, 3600), 3600);
+        assert_eq!(sane_duration(7200, 3600), 7200);
+    }
+
+    #[test]
+    fn duration_from_next_dts_prefers_observed_delta() {
+        assert_eq!(
+            duration_from_next_dts(Some(10_000), Some(10_510), 3600),
+            510
+        );
+        assert_eq!(
+            duration_from_next_dts(Some(10_000), Some(10_000), 3600),
+            3600
+        );
+        assert_eq!(duration_from_next_dts(None, Some(10_510), 3600), 3600);
+    }
+
+    #[test]
+    fn unwrap_dts_preserves_monotonic_timestamps_across_rtp_wrap() {
+        let mut state = TimestampState::default();
+
+        assert_eq!(
+            unwrap_dts(RTP_TIMESTAMP_WRAP - 90, &mut state),
+            RTP_TIMESTAMP_WRAP - 90
+        );
+        assert_eq!(unwrap_dts(120, &mut state), RTP_TIMESTAMP_WRAP + 120);
+    }
+
+    #[test]
+    fn unwrap_dts_treats_large_forward_jump_as_wrapped_timestamp_window() {
+        let mut state = TimestampState::default();
+
+        assert_eq!(unwrap_dts(0, &mut state), 0);
+        assert_eq!(unwrap_dts(RTP_TIMESTAMP_WRAP - 90, &mut state), -90);
+    }
+
+    #[test]
+    fn unwrap_pts_uses_current_wrap_window() {
+        assert_eq!(
+            unwrap_pts(240, RTP_TIMESTAMP_WRAP, RTP_TIMESTAMP_WRAP + 120),
+            RTP_TIMESTAMP_WRAP + 240
+        );
+    }
 }
 
 rustler::init!("Elixir.SimpleMediaServer.Native.FFmpegIngest", load = load);

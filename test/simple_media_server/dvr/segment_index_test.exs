@@ -63,7 +63,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_reconcile_pause_ms, reconcile_pause_ms)
       restore_app_env(:segment_index_reconcile_check_ms, reconcile_check_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
-      File.rm_rf!(root)
+      rm_rf_retry!(root)
     end)
 
     {:ok, dvr_root: dvr_root, camera: camera}
@@ -309,41 +309,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     assert event.message =~ "reason="
     assert event.reason =~ expected_hour_key
     assert expected_hour_key in event.changedHours or expected_hour_key in event.addedHours
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "does not reconcile missed recent segments for membrane producer", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
-    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
-
-    camera = %{camera | ingest_producer: "membrane"}
-    current_hour = local_hour_dir(0)
-
-    write_segment(dvr_root, camera.name, current_hour, 0)
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 1)
-
-    assert :sys.get_state(pid).recent_reconciliation_enabled == false
-
-    Process.sleep(1_100)
-    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 4)
-    Process.sleep(100)
-
-    assert total_count(camera.name) == 1
-
-    SegmentIndex.segment_created(camera.name, second_segment_path)
-    wait_for_total_count(camera.name, 2)
-
-    refute Enum.any?(
-             EventLogStore.list(200),
-             &(&1.event == "segment_index_recent_reconcile_needed" and
-                 &1.camera == camera.name)
-           )
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -610,6 +575,29 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "ignores init-only EMS-lite fmp4 segments", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    base = DateTime.utc_now() |> DateTime.truncate(:second)
+    valid_path = write_ems_lite_segment(dvr_root, camera.name, base, 0)
+    init_only_path = write_init_only_ems_lite_segment(dvr_root, camera.name, base, 4)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+
+    assert %{entries: [%{relative: relative}], total_count: 1} =
+             SegmentIndex.live_entries(camera.name, 10)
+
+    assert Path.basename(relative) == Path.basename(valid_path)
+
+    SegmentIndex.segment_created(camera.name, init_only_path)
+    Process.sleep(25)
+    assert SegmentIndex.live_entries(camera.name, 10).total_count == 1
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "prefers EMS-lite fmp4 over legacy m4s with the same timestamp", %{
     dvr_root: dvr_root,
     camera: camera
@@ -815,7 +803,32 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     File.mkdir_p!(segment_dir)
 
     segment_path = Path.join(segment_dir, "#{DateTime.to_unix(segment_time, :millisecond)}.fmp4")
-    File.write!(segment_path, "ftypmoovmoofmdat")
+    File.write!(segment_path, valid_fmp4())
+    segment_path
+  end
+
+  defp write_init_only_ems_lite_segment(
+         dvr_root,
+         camera_name,
+         %DateTime{} = datetime,
+         second_offset
+       ) do
+    segment_time = DateTime.add(datetime, second_offset, :second)
+
+    segment_dir =
+      Path.join([
+        dvr_root,
+        camera_name,
+        pad(segment_time.year, 4),
+        pad(segment_time.month),
+        pad(segment_time.day),
+        pad(segment_time.hour)
+      ])
+
+    File.mkdir_p!(segment_dir)
+
+    segment_path = Path.join(segment_dir, "#{DateTime.to_unix(segment_time, :millisecond)}.fmp4")
+    File.write!(segment_path, init_only_fmp4())
     segment_path
   end
 
@@ -832,6 +845,40 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     |> String.pad_leading(size, "0")
   end
 
+  defp valid_fmp4 do
+    [
+      box("ftyp", "isom"),
+      box("moov", "metadata"),
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
+      box("mdat", "media")
+    ]
+  end
+
+  defp init_only_fmp4 do
+    [box("ftyp", "isom"), box("moov", "metadata"), box("styp", "msdh")]
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
+  end
+
   defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
   defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
+
+  defp rm_rf_retry!(path, attempts \\ 20)
+
+  defp rm_rf_retry!(path, 0), do: File.rm_rf!(path)
+
+  defp rm_rf_retry!(path, attempts) do
+    case File.rm_rf(path) do
+      {:ok, _removed} ->
+        :ok
+
+      {:error, _file, _reason} ->
+        Process.sleep(25)
+        rm_rf_retry!(path, attempts - 1)
+    end
+  end
 end

@@ -66,6 +66,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "stream-ingest-producer"
     assert conn.resp_body =~ "Ingest producer"
     assert conn.resp_body =~ "ffmpeg_nif"
+    refute conn.resp_body =~ ~s(<option value="membrane">)
+    refute conn.resp_body =~ "Membrane storage"
   end
 
   test "serves admin assets" do
@@ -127,7 +129,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "ffmpegUptimeSeconds"
     assert js_conn.resp_body =~ "effectiveIngestProducer"
     assert js_conn.resp_body =~ "producerTagSpec"
-    assert js_conn.resp_body =~ "producer-membrane"
+    refute js_conn.resp_body =~ "producer-membrane"
     assert js_conn.resp_body =~ "producer-ffmpeg-nif"
     assert js_conn.resp_body =~ "producer-ffmpeg"
     assert js_conn.resp_body =~ "formatDurationSeconds"

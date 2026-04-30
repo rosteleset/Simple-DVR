@@ -139,7 +139,7 @@ defmodule SimpleMediaServer.DVR.InitMap do
       {:ok, %File.Stat{} = stat} ->
         version = cache_version(stat)
 
-        case :ets.lookup(@cache_table, path) do
+        case cache_lookup(path) do
           [{^path, ^version, result}] ->
             Profiling.span(
               "dvr.init_map.load_persisted_ranges.cache_hit",
@@ -153,7 +153,7 @@ defmodule SimpleMediaServer.DVR.InitMap do
               %{camera: camera_name, path: path},
               fn ->
                 result = load_persisted_ranges_from_disk(path)
-                :ets.insert(@cache_table, {path, version, result})
+                cache_insert({path, version, result})
                 result
               end
             )
@@ -332,7 +332,7 @@ defmodule SimpleMediaServer.DVR.InitMap do
 
     case File.stat(path, time: :posix) do
       {:ok, %File.Stat{} = stat} ->
-        :ets.insert(@cache_table, {path, cache_version(stat), result})
+        cache_insert({path, cache_version(stat), result})
         :ok
 
       _other ->
@@ -354,6 +354,48 @@ defmodule SimpleMediaServer.DVR.InitMap do
     end
 
     :ok
+  end
+
+  defp cache_lookup(path) do
+    ensure_cache_table()
+
+    try do
+      :ets.lookup(@cache_table, path)
+    rescue
+      ArgumentError ->
+        ensure_cache_table()
+        cache_lookup_or_empty(path)
+    end
+  end
+
+  defp cache_lookup_or_empty(path) do
+    try do
+      :ets.lookup(@cache_table, path)
+    rescue
+      ArgumentError -> []
+    end
+  end
+
+  defp cache_insert(record) do
+    ensure_cache_table()
+
+    try do
+      :ets.insert(@cache_table, record)
+      :ok
+    rescue
+      ArgumentError ->
+        ensure_cache_table()
+        cache_insert_or_ignore(record)
+    end
+  end
+
+  defp cache_insert_or_ignore(record) do
+    try do
+      :ets.insert(@cache_table, record)
+      :ok
+    rescue
+      ArgumentError -> :ok
+    end
   end
 
   defp cache_version(%File.Stat{mtime: mtime, ctime: ctime, size: size, inode: inode}) do

@@ -32,7 +32,6 @@ defmodule SimpleMediaServer.Streams do
     ffmpeg_args: "ffmpegArgs",
     rtmp_push_url: "rtmpPushUrl",
     ingest_producer: "ingestProducer",
-    membrane_storage: "membraneStorage",
     ems_lite_mirror_enabled: "emsLiteMirrorEnabled",
     auth_mode: "authMode",
     auth_token: "authToken"
@@ -259,12 +258,15 @@ defmodule SimpleMediaServer.Streams do
 
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
 
+    ems_lite_mirror_stats = EmsLiteMirrorStats.get(camera.name)
+
     %{
       name: camera.name,
       source: camera.source,
       enabled: camera.enabled,
       running: runtime.running,
       restarting: runtime.restarting,
+      restartFailures: Map.get(runtime, :restart_failures, 0),
       runtimeDesired: runtime.runtime_desired,
       runtimeOverride: runtime.runtime_override,
       supervisorRunning: runtime.supervisor_running,
@@ -279,17 +281,15 @@ defmodule SimpleMediaServer.Streams do
       rtmpPushUrl: camera.rtmp_push_url,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
-      membraneStorage: camera.membrane_storage,
-      effectiveMembraneStorage: SimpleMediaServer.Config.membrane_storage_mode(config, camera),
-      membraneH265RepeatParameterSets: camera.membrane_h265_repeat_parameter_sets,
       emsLiteMirrorEnabled: camera.ems_lite_mirror_enabled,
       emsLiteMirrorActive: SimpleMediaServer.Config.ems_lite_mirror_enabled?(config, camera),
-      emsLiteMirrorStats: EmsLiteMirrorStats.get(camera.name),
+      emsLiteMirrorStats: ems_lite_mirror_stats,
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
       srsStreamName: srs_stream_name,
       srs: srs_status(srs_stream_name, srs_lookup),
-      archiveStatus: archive_status(camera, runtime, config, ffprobe_summary),
+      archiveStatus:
+        archive_status(camera, runtime, config, ffprobe_summary, ems_lite_mirror_stats),
       ffprobeSummary: ffprobe_summary
     }
   end
@@ -344,12 +344,13 @@ defmodule SimpleMediaServer.Streams do
     %{streamName: stream_name, present: nil, error: inspect(reason)}
   end
 
-  defp archive_status(%Camera{} = camera, runtime, config, ffprobe_summary) do
-    membrane_storage_mode = SimpleMediaServer.Config.membrane_storage_mode(config, camera)
-
-    blackhole_storage? =
-      Producer.name(config, camera) == "membrane" and membrane_storage_mode == "blackhole"
-
+  defp archive_status(
+         %Camera{} = camera,
+         runtime,
+         config,
+         ffprobe_summary,
+         ems_lite_mirror_stats
+       ) do
     latest_unix =
       camera.name
       |> latest_archive_entry()
@@ -359,16 +360,110 @@ defmodule SimpleMediaServer.Streams do
     lag_seconds = if latest_unix, do: max(now_unix - latest_unix, 0)
     stale_after_seconds = archive_stale_after_seconds(config, ffprobe_summary, latest_unix)
 
+    writing =
+      runtime.running == true and is_integer(lag_seconds) and
+        lag_seconds <= stale_after_seconds
+
+    problem =
+      archive_problem(
+        writing,
+        runtime,
+        latest_unix,
+        lag_seconds,
+        stale_after_seconds,
+        ffprobe_summary,
+        ems_lite_mirror_stats
+      )
+
     %{
-      writing:
-        not blackhole_storage? and runtime.running == true and is_integer(lag_seconds) and
-          lag_seconds <= stale_after_seconds,
+      writing: writing,
       latestUnix: latest_unix,
       lagSeconds: lag_seconds,
       staleAfterSeconds: stale_after_seconds,
-      membraneStorage: membrane_storage_mode
+      reason: problem_code(problem),
+      message: problem_message(problem)
     }
   end
+
+  defp archive_problem(
+         true,
+         _runtime,
+         _latest_unix,
+         _lag,
+         _stale,
+         _summary,
+         _mirror_stats
+       ) do
+    nil
+  end
+
+  defp archive_problem(_writing, %{running: true}, nil, _lag, _stale, summary, stats) do
+    source_archive_problem(summary, stats) ||
+      %{code: "no_valid_archive_segments", message: "no valid archive segments have been indexed"}
+  end
+
+  defp archive_problem(
+         _writing,
+         %{running: true},
+         _latest_unix,
+         lag_seconds,
+         stale_after_seconds,
+         ffprobe_summary,
+         ems_lite_mirror_stats
+       )
+       when is_integer(lag_seconds) and is_integer(stale_after_seconds) and
+              lag_seconds > stale_after_seconds do
+    source_archive_problem(ffprobe_summary, ems_lite_mirror_stats) ||
+      %{
+        code: "archive_stale",
+        message: "archive is stale; no valid media segments have been indexed recently"
+      }
+  end
+
+  defp archive_problem(
+         _writing,
+         _runtime,
+         _latest_unix,
+         _lag,
+         _stale,
+         _summary,
+         _stats
+       ) do
+    %{code: "ingest_not_running", message: "ingest producer is not running"}
+  end
+
+  defp source_archive_problem(%{status: "error"} = summary, _ems_lite_mirror_stats) do
+    message = source_error_message(summary)
+
+    %{
+      code: "source_no_media_packets",
+      message: "source has no media packets or codec parameters#{message_suffix(message)}"
+    }
+  end
+
+  defp source_archive_problem(_summary, %{lastError: error}) when is_binary(error) do
+    if String.contains?(error, "missing_media_payload") do
+      %{
+        code: "source_no_media_packets",
+        message: "source has no media packets; mirror rejected init-only or empty media segment"
+      }
+    end
+  end
+
+  defp source_archive_problem(_summary, _ems_lite_mirror_stats), do: nil
+
+  defp source_error_message(%{error: error}) when is_binary(error) and error != "", do: error
+  defp source_error_message(_summary), do: nil
+
+  defp message_suffix(nil), do: ""
+  defp message_suffix(""), do: ""
+  defp message_suffix(message), do: ": #{message}"
+
+  defp problem_code(%{code: code}), do: code
+  defp problem_code(_problem), do: nil
+
+  defp problem_message(%{message: message}), do: message
+  defp problem_message(_problem), do: nil
 
   defp latest_archive_entry(camera_name) do
     case Registry.lookup(SimpleMediaServer.Registry, {:segment_index, camera_name}) do

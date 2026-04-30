@@ -247,7 +247,8 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
     put_target_state(state, target, %{
       target_state
       | consecutive_missing: 0,
-        grace_until_ms: System.monotonic_time(:millisecond) + target.restart_grace_ms
+        grace_until_ms: System.monotonic_time(:millisecond) + target.restart_grace_ms,
+        restart_attempts: target_state.restart_attempts + 1
     })
   end
 

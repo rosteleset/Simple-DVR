@@ -5,7 +5,6 @@ defmodule SimpleMediaServer.Ingest.Producer do
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Ingest.FFmpegNifProducer
   alias SimpleMediaServer.Ingest.FFmpegProducer
-  alias SimpleMediaServer.Ingest.MembraneProducer
   alias SimpleMediaServer.Ingest.ProducerSelector
 
   @callback name() :: String.t()
@@ -22,9 +21,6 @@ defmodule SimpleMediaServer.Ingest.Producer do
 
       "ffmpeg" ->
         FFmpegProducer
-
-      "membrane" ->
-        MembraneProducer
 
       _other ->
         FFmpegProducer

@@ -1,6 +1,6 @@
 # Simple DVR
 
-Легковесный DVR-сервис на Elixir + Membrane/FFmpeg для:
+Легковесный DVR-сервис на Elixir + FFmpeg для:
 
 - live HLS-стриминга камер и других URL-источников видео;
 - просмотра архива по диапазону времени;
@@ -17,8 +17,6 @@
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
 - Использует `ffmpeg_nif` как default ingest producer: FFmpeg libraries работают через Rustler NIF вместо отдельного OS-процесса `ffmpeg` на совместимый поток, а неподдержанные опции камеры или недоступная native library откатываются к обычному ffmpeg CLI producer.
-- Membrane остаётся доступен через `ingestProducer: "membrane"` для RTSP и прямых HTTP(S) MPEG-TS `.ts` источников. Он может публиковать H.264/AAC потоки в `rtmpPushUrl`; H.265/HEVC потоки продолжают писать DVR, но для SRS/WebRTC требуют ffmpeg или транскодирование на стороне камеры.
-- Membrane producer пишет self-initializing EMS-lite `.fmp4` archive-файлы напрямую в `/var/dvr/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - ffmpeg и ffmpeg_nif producers могут зеркалировать transient `.m4s` из `_ingest` в self-initializing `.fmp4` EMS-lite layout через `emsLiteMirrorEnabled`.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
@@ -97,8 +95,7 @@ mix run --no-halt
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
-- `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; неподдержанные опции или недоступная native library откатываются к обычному ffmpeg CLI producer; `ffmpeg`/`ffmpeg_cli` можно задать глобально или на камере для принудительного CLI ffmpeg, `membrane` — для принудительного Membrane на поддержанных RTSP и прямых HTTP(S) MPEG-TS `.ts` источниках
-- `membraneStorage`: режим хранилища Membrane, по умолчанию `archive`; `blackhole` — debug/profile режим, в котором Membrane ingest path работает, но сегменты не пишутся в архив
+- `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; неподдержанные опции или недоступная native library откатываются к обычному ffmpeg CLI producer; `ffmpeg`/`ffmpeg_cli` можно задать глобально или на камере для принудительного CLI ffmpeg
 - `emsLiteMirrorEnabled`: экспериментальный mirror из ffmpeg `.m4s` + init в EMS-lite-compatible self-initializing `.fmp4`; можно задать глобально или переопределить на камере
 - при включенном EMS-lite mirror ffmpeg producer пишет transient HLS-файлы в `dvrRoot/segments/_ingest/<camera>`, а durable archive остается в `dvrRoot/segments/<camera>`
 - `emsLitePruneMirroredLegacyEnabled`: opt-in очистка mirrored legacy `.m4s` во время retention cycles; берутся только камеры с включенным EMS-lite mirror
@@ -107,7 +104,7 @@ mix run --no-halt
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `membraneStorage`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `emsLiteMirrorEnabled`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
@@ -115,7 +112,7 @@ mix run --no-halt
 - `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
-- `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream. Membrane публикует в RTMP только H.264 video с опциональным AAC audio.
+- `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream. `ffmpeg_nif` поддерживает RTMP push для H.264 с отключенным audio или известным AAC audio copy; неподдержанные случаи используют ffmpeg CLI producer.
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
 - `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ingest producer
@@ -350,7 +347,11 @@ effective producer по камерам, свежий рост архива, live
 RBT_HOST=rbt SERVICE=simple-dvr scripts/rbt-smoke-check.sh
 ```
 
-Этот режим предназначен только для внутреннего тестирования миграций вроде перехода к EMS-lite/Membrane storage contract.
+Этот режим предназначен только для внутреннего тестирования миграций вроде перехода к EMS-lite storage contract.
+
+## Экспериментальный Membrane backend
+
+Старый код Membrane ingest producer сохранён в `experimental/membrane_ingest/` для справки и будущих прототипов. Он не входит в default Mix build, не показывается в admin UI/API config и не используется runtime проекта. Текущие поддерживаемые ingest producers: только `ffmpeg_nif` и `ffmpeg`.
 
 ## Примечания по systemd
 
