@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.Config do
             segment_duration: 4,
             live_window: 6,
             ingest_producer: "ffmpeg_nif",
+            rtmp_push_enabled: true,
             cleanup_interval_minutes: 5,
             archive_stale_restart_enabled: true,
             archive_stale_restart_after_seconds: 300,

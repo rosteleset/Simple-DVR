@@ -41,7 +41,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
 
   defp add_output_args(
          args,
-         %Config{} = _config,
+         %Config{} = config,
          %Camera{} = camera,
          output_dir,
          segment_duration,
@@ -49,7 +49,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
        ) do
     common_hls_segment_path = "#{output_dir}/%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s"
 
-    if camera.rtmp_push_url do
+    if rtmp_push_enabled?(config, camera) do
       tee_outputs =
         [
           "[f=hls:onfail=ignore:hls_time=#{segment_duration}:hls_segment_type=fmp4:hls_list_size=#{@hls_list_size}:hls_fmp4_init_filename=#{init_filename}:strftime=1:strftime_mkdir=1:hls_segment_filename=#{common_hls_segment_path}]#{output_dir}/index.m3u8",
@@ -84,6 +84,13 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
   defp rtsp_source?(source) do
     String.match?(source, ~r/^rtsps?:\/\//i)
   end
+
+  defp rtmp_push_enabled?(%Config{rtmp_push_enabled: true}, %Camera{rtmp_push_url: url})
+       when is_binary(url) do
+    String.trim(url) != ""
+  end
+
+  defp rtmp_push_enabled?(%Config{}, %Camera{}), do: false
 
   defp number_to_string(value) when is_integer(value), do: Integer.to_string(value)
 

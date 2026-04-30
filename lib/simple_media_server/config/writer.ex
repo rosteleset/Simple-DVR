@@ -34,6 +34,7 @@ defmodule SimpleMediaServer.Config.Writer do
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "ingestProducer" => config.ingest_producer,
+      "rtmpPushEnabled" => config.rtmp_push_enabled,
       "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,

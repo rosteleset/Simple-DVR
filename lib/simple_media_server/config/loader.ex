@@ -42,6 +42,7 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ingest_producer: ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
+         rtmp_push_enabled: boolean_value(raw, "rtmpPushEnabled", true),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
          archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
          archive_stale_restart_after_seconds:

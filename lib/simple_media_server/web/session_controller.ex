@@ -40,6 +40,12 @@ defmodule SimpleMediaServer.Web.SessionController do
   end
 
   defp srs_used?(config) do
-    Enum.any?(config.cameras, &is_binary(&1.rtmp_push_url))
+    config.rtmp_push_enabled and Enum.any?(config.cameras, &rtmp_push_configured?/1)
   end
+
+  defp rtmp_push_configured?(%{rtmp_push_url: url}) when is_binary(url) do
+    String.trim(url) != ""
+  end
+
+  defp rtmp_push_configured?(_camera), do: false
 end

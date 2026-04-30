@@ -320,7 +320,7 @@ defmodule SimpleMediaServer.SRS.StreamMonitor do
   end
 
   defp monitored_targets(%Config{cameras: cameras} = config) do
-    if config.srs_stream_monitor_enabled do
+    if config.srs_stream_monitor_enabled and config.rtmp_push_enabled do
       cameras
       |> Enum.flat_map(&target_from_camera(config, &1))
       |> Enum.sort_by(& &1.camera_name)

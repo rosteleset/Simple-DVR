@@ -34,6 +34,10 @@ production runtime. Исторические заметки по удаленн�
   light/detailed BEAM profile показал примерно `3.1-3.4M reductions/sec`.
   `Config.Store` упал примерно до `65k reductions/sec`, `SegmentWatcher` до
   `193k reductions/sec`; общий OS CPU остался шумным из-за native FFmpeg/RTMP.
+- после проверки RTMP на production обнаружено `145` running RTMP publishers в
+  SRS, суммарно примерно `185 Mbps` входящего RTMP, при этом `viewerClients=0`.
+  Это подтверждает RTMP/SRS push как один из главных кандидатов для экономии
+  native CPU/network, если WebRTC не нужен постоянно.
 
 Актуальные follow-up:
 
@@ -67,9 +71,12 @@ production runtime. Исторические заметки по удаленн�
 - `P1`: профилировать native FFmpeg threads отдельно от BEAM reductions.
   После снижения Elixir reductions общий OS CPU почти полностью доминируется
   `ffmpeg_nif` native threads внутри `beam.smp`.
-- `P1`: проверить стоимость RTMP `tee`/push в `ffmpeg_nif`. Для камер, где
-  RTMP/SRS не нужен или фактически не используется, не создавать второй output.
-  Для H.265/HEVC без транскодирования RTMP должен оставаться выключенным.
+- `P1`, реализован глобальный runtime lever, требуется production A/B: проверить
+  стоимость RTMP `tee`/push в `ffmpeg_nif`. Для камер, где RTMP/SRS не нужен
+  или фактически не используется, можно выключить `rtmpPushEnabled`, не удаляя
+  per-camera `rtmpPushUrl`; после restart affected streams ffmpeg/ffmpeg_nif не
+  создают второй RTMP output. Для H.265/HEVC без транскодирования RTMP должен
+  оставаться выключенным.
 - `P1`: продолжить автоотключение audio там, где звук не нужен или несовместим
   с HLS/RTMP copy. Это уменьшает packet processing и снижает риск fallback на
   CLI/transcoding path.

@@ -137,6 +137,21 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
+  test "ignores RTMP-specific compatibility checks when global RTMP push is disabled" do
+    config = %Config{ingest_producer: "ffmpeg_nif", rtmp_push_enabled: false}
+
+    camera = %Camera{
+      name: unique_camera_name("rtmp_disabled"),
+      source: "rtsp://example.invalid",
+      audio_args: [],
+      rtmp_push_url: "rtmp://127.0.0.1/live/cam1",
+      ffmpeg_args: ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
+    }
+
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
+  end
+
   test "falls back to ffmpeg when ffmpeg_nif RTMP camera would copy non-AAC audio" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
     name = unique_camera_name("pcma_audio")

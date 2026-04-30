@@ -16,7 +16,7 @@ defmodule SimpleMediaServer.Web.WhepController do
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, status, headers, response_body} <-
-               post_whep(config.srs_api_url, camera.rtmp_push_url, body) do
+               post_whep(config, camera.rtmp_push_url, body) do
           conn
           |> put_whep_headers(headers)
           |> send_resp(status, response_body)
@@ -56,11 +56,14 @@ defmodule SimpleMediaServer.Web.WhepController do
     end
   end
 
-  defp post_whep(_srs_api_url, nil, _body), do: {:error, :whep_not_configured}
+  defp post_whep(%{rtmp_push_enabled: false}, _rtmp_push_url, _body),
+    do: {:error, :whep_disabled}
 
-  defp post_whep(srs_api_url, rtmp_push_url, body) do
+  defp post_whep(_config, nil, _body), do: {:error, :whep_not_configured}
+
+  defp post_whep(config, rtmp_push_url, body) do
     with :ok <- ensure_http_client_started() do
-      url = whep_url(srs_api_url, rtmp_push_url)
+      url = whep_url(config.srs_api_url, rtmp_push_url)
 
       request = {
         String.to_charlist(url),
@@ -131,6 +134,10 @@ defmodule SimpleMediaServer.Web.WhepController do
 
   defp send_error(conn, :whep_not_configured) do
     send_resp(conn, 404, "WHEP is not configured for this camera")
+  end
+
+  defp send_error(conn, :whep_disabled) do
+    send_resp(conn, 404, "WHEP is disabled because RTMP push is disabled")
   end
 
   defp send_error(conn, :body_too_large) do

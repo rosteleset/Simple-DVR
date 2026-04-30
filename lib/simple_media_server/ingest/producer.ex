@@ -17,7 +17,9 @@ defmodule SimpleMediaServer.Ingest.Producer do
   def module(%Config{} = config, %Camera{} = camera) do
     case ProducerSelector.effective_name(config, camera) do
       "ffmpeg_nif" ->
-        if FFmpegNifProducer.compatible?(camera), do: FFmpegNifProducer, else: FFmpegProducer
+        if FFmpegNifProducer.compatible?(config, camera),
+          do: FFmpegNifProducer,
+          else: FFmpegProducer
 
       "ffmpeg" ->
         FFmpegProducer

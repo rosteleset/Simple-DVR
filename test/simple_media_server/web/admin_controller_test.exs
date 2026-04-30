@@ -19,6 +19,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
     assert conn.resp_body =~ ~s(data-global-config-field="ingestProducer")
+    assert conn.resp_body =~ ~s(data-global-config-field="rtmpPushEnabled")
     assert conn.resp_body =~ ~s(data-global-config-field="segmentDuration")
     assert conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
     assert conn.resp_body =~ "/dashboard"

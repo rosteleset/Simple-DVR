@@ -106,6 +106,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "segmentDuration" => 6,
         "liveWindow" => 10,
         "ingestProducer" => "membrane",
+        "rtmpPushEnabled" => false,
         "membraneStorage" => "blackhole",
         "membraneH265RepeatParameterSets" => false,
         legacy_key("MirrorEnabled") => true,
@@ -163,6 +164,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "ffmpeg_nif"
+    assert config.rtmp_push_enabled == false
     refute Map.has_key?(Map.from_struct(config), :removed_archive_mirror_enabled)
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
@@ -187,7 +189,12 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
     assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg"
-    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :removed_archive_mirror_enabled)
+
+    refute Map.has_key?(
+             Map.from_struct(Enum.at(config.cameras, 1)),
+             :removed_archive_mirror_enabled
+           )
+
     assert Enum.at(config.cameras, 2).retention_days == 0.125
     assert Enum.at(config.cameras, 2).rtmp_push_url == "rtmp://127.0.0.1/live/cam-with-dot"
 

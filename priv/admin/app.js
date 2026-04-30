@@ -20,6 +20,7 @@
     segmentDuration: "number",
     liveWindow: "integer",
     ingestProducer: "string",
+    rtmpPushEnabled: "boolean",
     cleanupIntervalMinutes: "integer",
     archiveStaleRestartEnabled: "boolean",
     archiveStaleRestartAfterSeconds: "integer",
@@ -799,6 +800,9 @@
     if (!stream.rtmpPushUrl) {
       return { label: "WebRTC нет", status: "bad", title: "RTMP/SRS push URL не настроен" };
     }
+    if (stream.rtmpPushActive === false) {
+      return { label: "RTMP push выкл", status: "bad", title: "RTMP push выключен в глобальных настройках" };
+    }
     if (stream.srs && stream.srs.present === false) {
       return { label: "SRS publish нет", status: "bad", title: "SRS не видит опубликованный поток" };
     }
@@ -1160,7 +1164,7 @@
   }
 
   function webRtcAvailable(stream) {
-    return Boolean(stream && stream.rtmpPushUrl);
+    return Boolean(stream && stream.rtmpPushUrl && stream.rtmpPushActive !== false);
   }
 
   function dotClass(stream) {

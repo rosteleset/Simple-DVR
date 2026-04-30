@@ -295,6 +295,7 @@ defmodule SimpleMediaServer.Streams do
       ffmpegInputArgs: camera.ffmpeg_input_args,
       ffmpegArgs: camera.ffmpeg_args,
       rtmpPushUrl: camera.rtmp_push_url,
+      rtmpPushActive: rtmp_push_active?(config, camera),
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
       authMode: camera.auth_mode,
@@ -307,7 +308,7 @@ defmodule SimpleMediaServer.Streams do
   end
 
   defp srs_lookup(cameras, config) do
-    if Enum.any?(cameras, &is_binary(&1.rtmp_push_url)) do
+    if config.rtmp_push_enabled and Enum.any?(cameras, &rtmp_push_configured?/1) do
       cached_srs_lookup(config) || fetch_srs_lookup(config)
     else
       :skip_srs
@@ -355,6 +356,16 @@ defmodule SimpleMediaServer.Streams do
   defp srs_status(stream_name, {:error, reason}) do
     %{streamName: stream_name, present: nil, error: inspect(reason)}
   end
+
+  defp rtmp_push_active?(config, %Camera{} = camera) do
+    config.rtmp_push_enabled and rtmp_push_configured?(camera)
+  end
+
+  defp rtmp_push_configured?(%Camera{rtmp_push_url: url}) when is_binary(url) do
+    String.trim(url) != ""
+  end
+
+  defp rtmp_push_configured?(%Camera{}), do: false
 
   defp archive_status(
          %Camera{} = camera,
