@@ -38,8 +38,64 @@ production runtime. Исторические заметки по удаленн�
 - проверять memory plateau только на clean window без start/stop churn;
 - при новом росте RSS сравнить allocator tunables или изоляцию ingest в worker
   process.
-- следующий быстрый BEAM-side кандидат: убрать `Config.Store.fetch_camera/1` из
-  hot path `SegmentWatcher` per-segment events через cached camera-name set или
-  индекс `%{name => camera}` в `Config.Store`;
-- следующий NIF-side кандидат: отдельно профилировать native FFmpeg threads,
-  потому что именно они доминируют в OS CPU после снижения Elixir reductions.
+
+Приоритетный список практичных CPU-оптимизаций:
+
+- `P0`, уже применено: держать `ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none`
+  во всех production units. Это снижает idle CPU от BEAM scheduler busy-wait.
+- `P0`, уже применено на `video-server.freedom1.ru`: поднять
+  `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS` с `10000` до `60000`.
+  Если event-driven watcher стабилен, это снижает фоновую BEAM-нагрузку
+  `SegmentIndex` без изменения ingest path.
+- `P1`: сделать `SegmentIndex` watcher-aware. Пока `SegmentWatcher` доступен,
+  recent reconciliation должен быть выключен или сильно замедлен; включать
+  частый fallback только при `watcher_unavailable`, retention/archive events,
+  runtime start и debug/recovery. Текущий grace-period снижает ложные rescan,
+  но не убирает саму периодическую проверку recent hour metadata.
+- `P1`: убрать `Config.Store.fetch_camera/1` из hot path
+  `SegmentWatcher` per-segment events. Варианты: держать cached `MapSet` имен
+  камер в watcher state или добавить быстрый `camera_names_set` API в
+  `Config.Store`.
+- `P1`: добавить индекс `%{name => camera}` в `Config.Store`, чтобы
+  `fetch_camera`, update/delete/set_enabled и частые API/runtime lookups не
+  делали линейный проход по списку из сотен камер.
+- `P1`: профилировать native FFmpeg threads отдельно от BEAM reductions.
+  После снижения Elixir reductions общий OS CPU почти полностью доминируется
+  `ffmpeg_nif` native threads внутри `beam.smp`.
+- `P1`: проверить стоимость RTMP `tee`/push в `ffmpeg_nif`. Для камер, где
+  RTMP/SRS не нужен или фактически не используется, не создавать второй output.
+  Для H.265/HEVC без транскодирования RTMP должен оставаться выключенным.
+- `P1`: продолжить автоотключение audio там, где звук не нужен или несовместим
+  с HLS/RTMP copy. Это уменьшает packet processing и снижает риск fallback на
+  CLI/transcoding path.
+- `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
+  протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
+  научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы
+  runner не опрашивал native resource часто.
+- `P2`: оптимизировать `SegmentWatcher` startup path. Сейчас при старте watcher
+  может рассылать `watcher_available`/`archive_changed(:watcher_started)` для
+  большого количества камер; нужно проверить, можно ли не провоцировать
+  массовые rescans при чистом restart.
+- `P2`: проверить preview generation на production. Если preview не критичен,
+  увеличить `previewCheckInterval`, уменьшить `previewMaxConcurrency` или
+  выключить `previewEnabled`, потому что preview использует отдельный `ffmpeg`
+  с H.264 encode и напрямую тратит CPU.
+- `P2`: упростить retention scheduler. Сейчас cleanup tick перечитывает config
+  через `Loader.load()`; можно читать текущий config из `Config.Store`, если не
+  требуется поддерживать внешнее редактирование файла без API.
+- `P2`: добавить Rust release profile для NIF и сравнить A/B:
+  `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`.
+  Ожидаемый эффект ограничен, потому что основная работа идет в FFmpeg C libs,
+  но wrapper overhead можно проверить дешево.
+- `P2`: `RUSTFLAGS="-C target-cpu=native"` тестировать только для server-local
+  build, не для переносимых release artifacts.
+- `P3`: сравнить сборку FFmpeg libraries, оптимизированную под host CPU/LTO.
+  Потенциально это влияет на native CPU, но maintenance cost выше, а текущий
+  workload в основном stream-copy/remux, не encode.
+- `P3`: рассмотреть перенос ingest из NIF threads в отдельный worker process.
+  Это не обязательно снизит суммарный CPU, но изолирует RSS/CPU ingest от BEAM
+  control plane и упростит диагностику per-stream native load.
+- `P3`: экспериментально проверить `+S N` для ограничения BEAM schedulers
+  только на отдельном A/B окне. Для текущего профиля это не первый кандидат:
+  много CPU находится в native FFmpeg threads, а ограничение schedulers может
+  ухудшить latency HTTP/control plane.
