@@ -30,6 +30,10 @@ production runtime. Исторические заметки по удаленн�
   (`~711%` -> `~702%` на 20-секундном `/proc` sample), потому что основная
   нагрузка процесса сейчас находится в native FFmpeg threads внутри
   `ffmpeg_nif`.
+- после `SegmentWatcher` camera-name cache и индекса камер в `Config.Store`
+  light/detailed BEAM profile показал примерно `3.1-3.4M reductions/sec`.
+  `Config.Store` упал примерно до `65k reductions/sec`, `SegmentWatcher` до
+  `193k reductions/sec`; общий OS CPU остался шумным из-за native FFmpeg/RTMP.
 
 Актуальные follow-up:
 
