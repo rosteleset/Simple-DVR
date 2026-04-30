@@ -145,6 +145,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         reconcile_check_interval_ms: SimpleMediaServer.segment_index_reconcile_check_ms(),
         recent_mtime_grace_ms: SimpleMediaServer.segment_index_recent_mtime_grace_ms(),
         event_driven: event_driven,
+        watcher_available: false,
         polling_enabled: not event_driven,
         runtime_active: runtime_active?(camera),
         recent_reconciliation_enabled: recent_reconciliation_enabled?(config, camera),
@@ -233,7 +234,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @impl true
   def handle_cast(:watcher_available, state) do
     if state.event_driven do
-      {:noreply, %{state | polling_enabled: false}}
+      {:noreply, %{state | watcher_available: true, polling_enabled: false}}
     else
       {:noreply, state}
     end
@@ -242,8 +243,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   @impl true
   def handle_cast({:watcher_unavailable, _reason}, state) do
     if state.event_driven do
-      next_state = %{state | polling_enabled: true}
+      next_state = %{state | watcher_available: false, polling_enabled: true}
       schedule_next_refresh(next_state)
+      schedule_reconcile_check(next_state)
       {:noreply, next_state}
     else
       {:noreply, state}
@@ -516,6 +518,11 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:reconcile_check, %{recent_reconciliation_enabled: false} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{event_driven: true, watcher_available: true} = state) do
     {:noreply, state, :hibernate}
   end
 
@@ -2326,6 +2333,15 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp schedule_refresh(interval_ms) do
     Process.send_after(self(), :refresh, interval_ms)
+  end
+
+  defp schedule_reconcile_check(%{
+         runtime_active: true,
+         recent_reconciliation_enabled: true,
+         event_driven: true,
+         watcher_available: true
+       }) do
+    :ok
   end
 
   defp schedule_reconcile_check(

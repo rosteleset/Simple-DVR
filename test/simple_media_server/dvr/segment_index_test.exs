@@ -359,6 +359,48 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "skips missed-event reconciliation while watcher is available and resumes it on watcher loss",
+       %{
+         dvr_root: dvr_root,
+         camera: camera
+       } do
+    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
+    Application.put_env(:simple_media_server, :segment_index_recent_mtime_grace_ms, 0)
+
+    current_hour = current_hour_base()
+
+    write_segment(dvr_root, camera.name, current_hour, 60)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+    wait_for_index_idle(pid)
+
+    SegmentIndex.watcher_available(camera.name)
+    Process.sleep(75)
+
+    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 64)
+    Process.sleep(150)
+
+    assert total_count(camera.name) == 1
+
+    refute Enum.any?(
+             EventLogStore.list(200),
+             &(&1.event == "segment_index_recent_reconcile_needed" and
+                 &1.camera == camera.name)
+           )
+
+    SegmentIndex.watcher_unavailable(camera.name, :test_watcher_loss)
+    wait_for_total_count(camera.name, 2)
+
+    latest_entry = SegmentIndex.latest_entry(camera.name)
+    assert latest_entry.relative =~ "/#{Path.basename(second_segment_path)}"
+
+    assert wait_for_log_event("segment_index_recent_reconcile_needed", camera.name)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "logs newly added recent hour as a normal reconciliation", %{
     dvr_root: dvr_root,
     camera: camera

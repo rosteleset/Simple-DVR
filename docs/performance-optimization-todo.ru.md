@@ -47,11 +47,11 @@ production runtime. Исторические заметки по удаленн�
   `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS` с `10000` до `60000`.
   Если event-driven watcher стабилен, это снижает фоновую BEAM-нагрузку
   `SegmentIndex` без изменения ingest path.
-- `P1`: сделать `SegmentIndex` watcher-aware. Пока `SegmentWatcher` доступен,
-  recent reconciliation должен быть выключен или сильно замедлен; включать
-  частый fallback только при `watcher_unavailable`, retention/archive events,
-  runtime start и debug/recovery. Текущий grace-period снижает ложные rescan,
-  но не убирает саму периодическую проверку recent hour metadata.
+- `P1`, реализовано в code path, требуется production A/B: сделать
+  `SegmentIndex` watcher-aware. Пока `SegmentWatcher` доступен, recent
+  reconciliation выключается; частый fallback включается снова при
+  `watcher_unavailable`. Retention/archive events, runtime start и
+  debug/recovery по-прежнему запускают targeted reconciliation явно.
 - `P1`: убрать `Config.Store.fetch_camera/1` из hot path
   `SegmentWatcher` per-segment events. Варианты: держать cached `MapSet` имен
   камер в watcher state или добавить быстрый `camera_names_set` API в
