@@ -98,6 +98,7 @@ It also serves:
 Runtime management endpoints:
 
 - `GET /api/system/status`
+- `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
@@ -241,7 +242,7 @@ The panel also reads monitoring and playback endpoints:
 
 For the currently selected stream, the panel also shows the supported playback/archive and management API URLs and can copy them as `METHOD URL`.
 
-The `/dashboard` page polls `GET /api/system/status` and shows CPU/core load, load average, RAM/swap, process counts and top processes, network counters/rates, and disk usage. Linux hosts expose the richest data through `/proc`; non-Linux hosts return the available fallback metrics. It now also exposes `segmentWatcher` diagnostics:
+The `/dashboard` page polls `GET /api/system/status` and `GET /api/system/ingest_profile`, then shows CPU/core load, load average, RAM/swap, process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, and disk usage. Linux hosts expose the richest data through `/proc`; non-Linux hosts return the available fallback metrics. It now also exposes `segmentWatcher` diagnostics:
 `pendingSegments` (active segment debounce entries) and `staleMessageDrops` (discarded stale `segment_ready` events), useful for diagnosing mailbox backpressure on heavy starts.
 Dashboard accepts the same query/session management token as `/admin`, but intentionally does not render a visible token form.
 

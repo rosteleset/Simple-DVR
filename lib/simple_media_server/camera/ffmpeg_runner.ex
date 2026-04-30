@@ -388,6 +388,14 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     :exit, _reason -> nil
   end
 
+  defp producer_runtime_info(state) do
+    producer_module(state).runtime_info(producer_handle(state))
+  rescue
+    _error -> %{native_thread_id: nil, native_thread_name: nil, ingest_stats: %{}}
+  catch
+    :exit, _reason -> %{native_thread_id: nil, native_thread_name: nil, ingest_stats: %{}}
+  end
+
   defp producer_module(%{producer_module: producer_module}) when is_atom(producer_module) do
     producer_module
   end
@@ -427,6 +435,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   defp runtime_status(state) do
     running = producer_alive?(state)
     started_at_unix = if running, do: Map.get(state, :ffmpeg_started_at_unix)
+    module = producer_module(state)
+    runtime_info = if running, do: producer_runtime_info(state), else: %{}
 
     %{
       enabled: Map.get(state, :recording_enabled, false),
@@ -437,6 +447,10 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       ffmpeg_started_at_unix: started_at_unix,
       ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix),
       last_args: Map.get(state, :last_args, []),
+      ingest_producer: module.name(),
+      native_thread_id: Map.get(runtime_info, :native_thread_id),
+      native_thread_name: Map.get(runtime_info, :native_thread_name),
+      ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
       runner_pid: self()
     }
   end

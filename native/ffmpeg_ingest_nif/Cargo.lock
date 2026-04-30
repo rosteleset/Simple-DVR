@@ -107,6 +107,7 @@ name = "ffmpeg_ingest_nif"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
+ "libc",
  "once_cell",
  "rustler",
 ]

@@ -68,9 +68,14 @@ production runtime. Исторические заметки по удаленн�
   `%{name => camera}` в `Config.Store`, чтобы `fetch_camera`,
   update/delete/set_enabled и частые API/runtime lookups не делали линейный
   проход по списку из сотен камер.
-- `P1`: профилировать native FFmpeg threads отдельно от BEAM reductions.
-  После снижения Elixir reductions общий OS CPU почти полностью доминируется
-  `ffmpeg_nif` native threads внутри `beam.smp`.
+- `P1`, реализовано в code path, требуется production A/B: per-camera/per-stage
+  ingest profile для `ffmpeg_nif` и CLI `ffmpeg`. Native thread id привязан к
+  камере, CPU считается по `/proc/<beam_pid>/task/<tid>/stat`, данные отдаются
+  через `GET /api/system/ingest_profile` и показываются в Dashboard-таблице с
+  CPU, packets/sec и stage wall counters (`read`, `timestamp normalize`,
+  `mux/write`). После снижения Elixir reductions общий OS CPU почти полностью
+  доминируется `ffmpeg_nif` native threads внутри `beam.smp`, поэтому это
+  главный инструмент диагностики следующего production A/B.
 - `P1`, реализован глобальный runtime lever, требуется production A/B: проверить
   стоимость RTMP `tee`/push в `ffmpeg_nif`. Для камер, где RTMP/SRS не нужен
   или фактически не используется, можно выключить `rtmpPushEnabled`, не удаляя

@@ -67,6 +67,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /admin` built-in administration, monitoring, and server dashboard panel
 - `GET /dashboard` compatibility redirect to `/admin#dashboard`
 - `GET /api/system/status`
+- `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
@@ -163,7 +164,7 @@ The panel can:
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab and run ffprobe on demand
 - fill `ffmpegArgs`, `disableAudio`, and `audioArgs` from the selected stream's cached codec info and editable JSON rules in Settings
 - show client sessions in the `Clients` tab: SRS playback clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR; Simple-DVR RTMP publisher sessions are hidden and counted separately
-- show server state in the `Dashboard` tab from `GET /api/system/status`: CPU/core load, load average, RAM/swap, OS process counts and top processes, network counters/rates, disk usage, and BEAM memory/process diagnostics
+- show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, and BEAM memory/process diagnostics
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`

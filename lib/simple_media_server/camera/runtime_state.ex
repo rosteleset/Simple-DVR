@@ -152,7 +152,11 @@ defmodule SimpleMediaServer.Camera.RuntimeState do
       os_pid: nil,
       ffmpeg_started_at_unix: nil,
       ffmpeg_uptime_seconds: nil,
-      last_args: []
+      last_args: [],
+      ingest_producer: nil,
+      native_thread_id: nil,
+      native_thread_name: nil,
+      ingest_stats: %{}
     }
   end
 
@@ -166,6 +170,10 @@ defmodule SimpleMediaServer.Camera.RuntimeState do
       :os_pid,
       :ffmpeg_started_at_unix,
       :last_args,
+      :ingest_producer,
+      :native_thread_id,
+      :native_thread_name,
+      :ingest_stats,
       :runner_pid
     ])
     |> Map.put_new(:runner_pid, self())

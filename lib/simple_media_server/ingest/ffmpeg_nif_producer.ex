@@ -96,17 +96,30 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
     FFmpegProducer.runtime_info(handle)
   end
 
-  def runtime_info(%{ref: _ref, args: args, started_at_unix: started_at_unix}) do
+  def runtime_info(%{ref: ref, args: args, started_at_unix: started_at_unix}) do
+    stats = ingest_stats(ref)
+
     %{
       port: nil,
       os_pid: nil,
       args: args,
-      started_at_unix: started_at_unix
+      started_at_unix: started_at_unix,
+      native_thread_id: Map.get(stats, :nativeThreadId),
+      native_thread_name: Map.get(stats, :nativeThreadName),
+      ingest_stats: stats
     }
   end
 
   def runtime_info(_handle) do
-    %{port: nil, os_pid: nil, args: [], started_at_unix: nil}
+    %{
+      port: nil,
+      os_pid: nil,
+      args: [],
+      started_at_unix: nil,
+      native_thread_id: nil,
+      native_thread_name: nil,
+      ingest_stats: %{}
+    }
   end
 
   defp start_ffmpeg_fallback(%Config{} = config, %Camera{} = camera, start_unix) do
@@ -117,6 +130,7 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
 
   defp ingest_opts(%Config{} = config, %Camera{} = camera, output_dir, init_filename) do
     %{
+      camera_name: camera.name,
       source: camera.source,
       playlist_path: Path.join(output_dir, "index.m3u8"),
       segment_pattern: Path.join(output_dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s"),
@@ -126,6 +140,14 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
       copy_audio: copy_audio?(camera),
       rtmp_url: rtmp_url(config, camera)
     }
+  end
+
+  defp ingest_stats(ref) do
+    FFmpegIngest.stats(ref)
+  rescue
+    _error -> %{}
+  catch
+    :exit, _reason -> %{}
   end
 
   defp compact_args(opts) do

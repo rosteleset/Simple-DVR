@@ -35,6 +35,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="page-settings")
     refute conn.resp_body =~ ~s(id="page-system")
     assert conn.resp_body =~ "BEAM"
+    assert conn.resp_body =~ "Ingest CPU"
+    assert conn.resp_body =~ "ingest-table"
     assert conn.resp_body =~ "beam-top-memory"
     assert conn.resp_body =~ "beam-state-sizes"
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
@@ -77,10 +79,19 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
 
   test "serves admin assets" do
     js_conn = conn(:get, "/admin/app.js") |> Router.call([])
+    dashboard_js_conn = conn(:get, "/dashboard/app.js") |> Router.call([])
     css_conn = conn(:get, "/admin/styles.css") |> Router.call([])
 
     assert js_conn.status == 200
+    assert dashboard_js_conn.status == 200
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
+
+    assert get_resp_header(dashboard_js_conn, "content-type") == [
+             "application/javascript; charset=utf-8"
+           ]
+
+    assert dashboard_js_conn.resp_body =~ "/api/system/ingest_profile"
+    assert dashboard_js_conn.resp_body =~ "renderIngestProfile"
     assert js_conn.resp_body =~ "api/streams"
     assert js_conn.resp_body =~ "simple-dvr-whep-base"
     assert js_conn.resp_body =~ "applyQueryToken"

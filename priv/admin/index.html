@@ -371,6 +371,34 @@
             </section>
           </div>
 
+          <section class="section">
+            <div class="section-head">
+              <h2>Ingest CPU</h2>
+            </div>
+            <div class="metric-grid" id="ingest-summary"></div>
+            <details class="ingest-details" open>
+              <summary>Нагрузка по потокам</summary>
+              <div class="table-shell">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Поток</th>
+                      <th>Producer</th>
+                      <th>CPU</th>
+                      <th>Packets/s</th>
+                      <th>Read</th>
+                      <th>TS</th>
+                      <th>Mux/write</th>
+                      <th>RTMP</th>
+                      <th>TID/PID</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ingest-table"></tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+
           <section class="section split">
             <div>
               <div class="section-head">

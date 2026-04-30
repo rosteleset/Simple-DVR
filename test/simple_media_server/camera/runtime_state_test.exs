@@ -22,7 +22,11 @@ defmodule SimpleMediaServer.Camera.RuntimeStateTest do
       restarting: false,
       os_pid: 1234,
       ffmpeg_started_at_unix: started_at_unix,
-      last_args: ["ffmpeg_nif", "--source", camera_name]
+      last_args: ["ffmpeg_nif", "--source", camera_name],
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 4567,
+      native_thread_name: "dvr:cam1",
+      ingest_stats: %{packetsTotal: 12, writePacketNs: 34}
     })
 
     status = RuntimeState.runtime_statuses([camera]) |> Map.fetch!(camera_name)
@@ -36,6 +40,10 @@ defmodule SimpleMediaServer.Camera.RuntimeStateTest do
     assert status.ffmpeg_started_at_unix == started_at_unix
     assert status.ffmpeg_uptime_seconds >= 5
     assert status.last_args == ["ffmpeg_nif", "--source", camera_name]
+    assert status.ingest_producer == "ffmpeg_nif"
+    assert status.native_thread_id == 4567
+    assert status.native_thread_name == "dvr:cam1"
+    assert status.ingest_stats == %{packetsTotal: 12, writePacketNs: 34}
     refute Map.has_key?(status, :runner_pid)
   end
 

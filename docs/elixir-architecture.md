@@ -216,6 +216,12 @@ and BEAM diagnostics. It also reports `segmentWatcher` snapshot with
 Expensive BEAM state-size sampling and full OS process samples are debug-only
 query options.
 
+`GET /api/system/ingest_profile` samples running ingest producers by stream.
+For `ffmpeg_nif` it joins the native Linux thread id exposed by the NIF with
+`/proc/<beam_pid>/task/<tid>/stat`, while CLI `ffmpeg` streams use their OS
+process pid. The response includes per-stream CPU deltas, packet rates, and
+NIF stage counters for input read, timestamp normalization, and mux/write.
+
 `GET /api/system/beam_profile?light=true` performs a low-impact total-reduction
 sample. The detailed profiler can group reductions by process, current
 function, camera, RTMP push, and audio mode, but it can wake hibernated

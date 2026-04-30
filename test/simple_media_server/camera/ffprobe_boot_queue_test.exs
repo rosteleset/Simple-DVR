@@ -52,7 +52,12 @@ defmodule SimpleMediaServer.Camera.FFprobeBootQueueTest do
     assert eventually(fn ->
              if File.exists?(marker_path) do
                lines = File.read!(marker_path) |> String.split("\n", trim: true)
-               lines == [first.source, second.source]
+               first_summary = FFprobeStore.summary_current(first)
+               second_summary = FFprobeStore.summary_current(second)
+
+               lines == [first.source, second.source] and
+                 match?(%{videoCodec: "h264"}, first_summary) and
+                 match?(%{videoCodec: "h264"}, second_summary)
              else
                false
              end

@@ -10,10 +10,10 @@ use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
 use std::ffi::CString;
 use std::fs;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HLS_LIST_SIZE: &str = "120";
 const NIF_THREAD_STACK_SIZE: usize = 1024 * 1024;
@@ -46,6 +46,7 @@ struct IngestConfig {
 struct SharedState {
     stop: AtomicBool,
     status: Mutex<IngestStatus>,
+    stats: IngestStats,
 }
 
 #[derive(Clone)]
@@ -58,6 +59,50 @@ enum IngestStatus {
 struct IngestResource {
     shared: Arc<SharedState>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+struct IngestStats {
+    camera_name: String,
+    thread_name: String,
+    native_thread_id: AtomicI64,
+    rtmp_enabled: bool,
+    copy_audio: bool,
+    packets_total: AtomicU64,
+    video_packets: AtomicU64,
+    audio_packets: AtomicU64,
+    skipped_packets: AtomicU64,
+    input_open_ns: AtomicU64,
+    output_setup_ns: AtomicU64,
+    write_header_ns: AtomicU64,
+    input_read_ns: AtomicU64,
+    timestamp_normalize_ns: AtomicU64,
+    write_packet_ns: AtomicU64,
+    finish_ns: AtomicU64,
+    last_packet_unix_ms: AtomicU64,
+}
+
+impl IngestStats {
+    fn new(camera_name: String, thread_name: String, rtmp_enabled: bool, copy_audio: bool) -> Self {
+        Self {
+            camera_name,
+            thread_name,
+            native_thread_id: AtomicI64::new(0),
+            rtmp_enabled,
+            copy_audio,
+            packets_total: AtomicU64::new(0),
+            video_packets: AtomicU64::new(0),
+            audio_packets: AtomicU64::new(0),
+            skipped_packets: AtomicU64::new(0),
+            input_open_ns: AtomicU64::new(0),
+            output_setup_ns: AtomicU64::new(0),
+            write_header_ns: AtomicU64::new(0),
+            input_read_ns: AtomicU64::new(0),
+            timestamp_normalize_ns: AtomicU64::new(0),
+            write_packet_ns: AtomicU64::new(0),
+            finish_ns: AtomicU64::new(0),
+            last_packet_unix_ms: AtomicU64::new(0),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -90,6 +135,7 @@ fn nif_version() -> NifResult<String> {
 
 #[rustler::nif]
 fn nif_start(
+    camera_name: String,
     source: String,
     playlist_path: String,
     segment_pattern: String,
@@ -103,6 +149,10 @@ fn nif_start(
         return Err(Error::Term(Box::new(e.clone())));
     }
 
+    let camera_name = non_empty_value(&camera_name).unwrap_or_else(|| "unknown".to_string());
+    let rtmp_url = non_empty_string(rtmp_url);
+    let thread_name = ingest_thread_name(&camera_name);
+
     let config = IngestConfig {
         source,
         playlist_path,
@@ -115,19 +165,30 @@ fn nif_start(
         },
         rtsp_transport_tcp,
         copy_audio,
-        rtmp_url: non_empty_string(rtmp_url),
+        rtmp_url,
     };
 
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
         status: Mutex::new(IngestStatus::Running),
+        stats: IngestStats::new(
+            camera_name,
+            thread_name.clone(),
+            config.rtmp_url.is_some(),
+            config.copy_audio,
+        ),
     });
 
     let thread_shared = Arc::clone(&shared);
     let handle = thread::Builder::new()
-        .name("ffmpeg_nif_ingest".to_string())
+        .name(thread_name)
         .stack_size(NIF_THREAD_STACK_SIZE)
         .spawn(move || {
+            thread_shared
+                .stats
+                .native_thread_id
+                .store(native_thread_id(), Ordering::Relaxed);
+
             let result = run_ingest(config, Arc::clone(&thread_shared));
 
             let next_status = match result {
@@ -184,6 +245,51 @@ fn nif_status(resource: ResourceArc<IngestResource>) -> (Atom, String) {
         IngestStatus::Stopped => (atoms::stopped(), String::new()),
         IngestStatus::Failed(reason) => (atoms::failed(), reason),
     }
+}
+
+#[rustler::nif]
+fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResult<Term<'a>> {
+    let stats = &resource.shared.stats;
+
+    Term::map_new(env)
+        .map_put("cameraName", stats.camera_name.clone())?
+        .map_put(
+            "nativeThreadId",
+            stats.native_thread_id.load(Ordering::Relaxed),
+        )?
+        .map_put("nativeThreadName", stats.thread_name.clone())?
+        .map_put("rtmpEnabled", stats.rtmp_enabled)?
+        .map_put("copyAudio", stats.copy_audio)?
+        .map_put("packetsTotal", stats.packets_total.load(Ordering::Relaxed))?
+        .map_put("videoPackets", stats.video_packets.load(Ordering::Relaxed))?
+        .map_put("audioPackets", stats.audio_packets.load(Ordering::Relaxed))?
+        .map_put(
+            "skippedPackets",
+            stats.skipped_packets.load(Ordering::Relaxed),
+        )?
+        .map_put("inputOpenNs", stats.input_open_ns.load(Ordering::Relaxed))?
+        .map_put(
+            "outputSetupNs",
+            stats.output_setup_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "writeHeaderNs",
+            stats.write_header_ns.load(Ordering::Relaxed),
+        )?
+        .map_put("inputReadNs", stats.input_read_ns.load(Ordering::Relaxed))?
+        .map_put(
+            "timestampNormalizeNs",
+            stats.timestamp_normalize_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "writePacketNs",
+            stats.write_packet_ns.load(Ordering::Relaxed),
+        )?
+        .map_put("finishNs", stats.finish_ns.load(Ordering::Relaxed))?
+        .map_put(
+            "lastPacketUnixMs",
+            stats.last_packet_unix_ms.load(Ordering::Relaxed),
+        )
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -247,9 +353,12 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         input_options.set("rw_timeout", RTSP_IO_TIMEOUT_US);
     }
 
+    let input_open_start = Instant::now();
     let mut ictx = format::input_with_dictionary(&config.source, input_options)
         .map_err(|e| format!("input_open_failed:{e}"))?;
+    add_elapsed_ns(&shared.stats.input_open_ns, input_open_start);
 
+    let output_setup_start = Instant::now();
     let (mut octx, output_options) = output_context(&config)?;
 
     let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
@@ -296,8 +405,12 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         return Err("no_video_stream".to_string());
     }
 
+    add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
+
+    let write_header_start = Instant::now();
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;
+    add_elapsed_ns(&shared.stats.write_header_ns, write_header_start);
 
     let mut timestamp_states = (0..ost_index)
         .map(|_| TimestampState::default())
@@ -305,10 +418,35 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut pending_packets = (0..ost_index).map(|_| None).collect::<Vec<_>>();
 
     let mut ingest_result = Ok(());
+    let mut packets = ictx.packets();
 
-    for (stream, mut packet) in ictx.packets() {
+    loop {
         if shared.stop.load(Ordering::Relaxed) {
             break;
+        }
+
+        let input_read_start = Instant::now();
+        let next_packet = packets.next();
+        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+
+        let Some((stream, mut packet)) = next_packet else {
+            break;
+        };
+
+        shared.stats.packets_total.fetch_add(1, Ordering::Relaxed);
+        shared
+            .stats
+            .last_packet_unix_ms
+            .store(unix_epoch_ms(), Ordering::Relaxed);
+
+        match stream.parameters().medium() {
+            media::Type::Video => {
+                shared.stats.video_packets.fetch_add(1, Ordering::Relaxed);
+            }
+            media::Type::Audio => {
+                shared.stats.audio_packets.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
         }
 
         let packet_result = (|| -> Result<(), String> {
@@ -316,6 +454,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
 
             if mapped < 0 {
+                shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
                 return Ok(());
             }
 
@@ -323,6 +462,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
                 .stream(mapped as usize)
                 .ok_or_else(|| "output_stream_missing".to_string())?;
 
+            let timestamp_start = Instant::now();
             fill_missing_input_timestamps(
                 &mut packet,
                 &mut generated_next_dts[ist_index],
@@ -338,12 +478,22 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             packet.set_position(-1);
             packet.set_stream(mapped as usize);
             normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped as usize]);
+            add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
+            let write_start = Instant::now();
             write_packet_with_next_duration(
                 packet,
                 &mut pending_packets[mapped as usize],
                 &mut octx,
             )
+            .map(|result| {
+                add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+                result
+            })
+            .map_err(|reason| {
+                add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+                reason
+            })
         })();
 
         if let Err(reason) = packet_result {
@@ -353,7 +503,9 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     }
 
     let stopping = shared.stop.load(Ordering::Relaxed);
+    let finish_start = Instant::now();
     let cleanup_result = finish_output(&mut pending_packets, &mut octx);
+    add_elapsed_ns(&shared.stats.finish_ns, finish_start);
 
     if stopping {
         return Ok(());
@@ -933,15 +1085,72 @@ fn format_segment_duration(duration: f64) -> String {
 }
 
 fn non_empty_string(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let trimmed = value.trim();
+    value.and_then(|value| non_empty_value(&value))
+}
 
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
+fn non_empty_value(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn ingest_thread_name(camera_name: &str) -> String {
+    let suffix = camera_name
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect::<String>();
+    let suffix = if suffix.is_empty() {
+        "unknown"
+    } else {
+        &suffix
+    };
+    format!("dvr:{}", take_ascii_prefix(suffix, 11))
+}
+
+fn take_ascii_prefix(value: &str, max_len: usize) -> &str {
+    if value.len() <= max_len {
+        return value;
+    }
+
+    let mut end = 0;
+
+    for (index, character) in value.char_indices() {
+        if index >= max_len {
+            break;
         }
-    })
+        end = index + character.len_utf8();
+    }
+
+    &value[..end]
+}
+
+fn add_elapsed_ns(counter: &AtomicU64, start: Instant) {
+    counter.fetch_add(duration_to_ns(start.elapsed()), Ordering::Relaxed);
+}
+
+fn duration_to_ns(duration: Duration) -> u64 {
+    duration.as_nanos().min(u128::from(u64::MAX)) as u64
+}
+
+fn unix_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+fn native_thread_id() -> i64 {
+    unsafe { libc::syscall(libc::SYS_gettid) as i64 }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_thread_id() -> i64 {
+    0
 }
 
 fn tee_escape_option_value(value: &str) -> String {

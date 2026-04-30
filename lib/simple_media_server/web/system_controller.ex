@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.Web.SystemController do
   @moduledoc false
 
   alias SimpleMediaServer.BeamProfiler
+  alias SimpleMediaServer.IngestProfiler
   alias SimpleMediaServer.SystemMetrics
   alias SimpleMediaServer.Version
   alias SimpleMediaServer.Web.ControllerHelpers
@@ -32,6 +33,14 @@ defmodule SimpleMediaServer.Web.SystemController do
           limit: parse_int(conn.query_params["limit"]),
           include_metadata: not truthy?(conn.query_params["light"])
         )
+    })
+  end
+
+  def ingest_profile(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      ingestProfile: IngestProfiler.profile(limit: parse_int(conn.query_params["limit"]))
     })
   end
 

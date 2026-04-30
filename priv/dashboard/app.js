@@ -22,6 +22,8 @@
     memoryOverview: document.getElementById("memory-overview"),
     processSummary: document.getElementById("process-summary"),
     processTable: document.getElementById("process-table"),
+    ingestSummary: document.getElementById("ingest-summary"),
+    ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
     diskList: document.getElementById("disk-list"),
     beamSummary: document.getElementById("beam-summary"),
@@ -81,7 +83,11 @@
   }
 
   async function loadStatus() {
-    const snapshot = await api("/api/system/status");
+    const [snapshot, ingestResponse] = await Promise.all([
+      api("/api/system/status"),
+      api("/api/system/ingest_profile").catch((error) => ({ ingestProfile: { error: error.message || String(error) } }))
+    ]);
+    snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
     render(snapshot, state.previous);
     state.previous = snapshot;
     els.connectionStatus.textContent = "online";
@@ -94,6 +100,7 @@
     renderCpu(snapshot.cpu || {}, previous && previous.cpu);
     renderMemory(snapshot.memory || {});
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
+    renderIngestProfile(snapshot.ingestProfile || {});
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || []);
     renderBeam(snapshot);
@@ -353,6 +360,46 @@
     const cpuDiff = (right.cpuPercent || 0) - (left.cpuPercent || 0);
     if (cpuDiff !== 0) return cpuDiff;
     return (right.rssBytes || 0) - (left.rssBytes || 0);
+  }
+
+  function renderIngestProfile(profile) {
+    if (!els.ingestSummary || !els.ingestTable) return;
+
+    const summary = profile.summary || {};
+    renderMetricGrid(els.ingestSummary, [
+      { label: "Ingest CPU", value: formatPercent(summary.totalCpuPercent), detail: "sampled streams" },
+      { label: "Running", value: summary.runningStreams || 0, detail: `${summary.sampledCpuStreams || 0} with CPU sample` },
+      { label: "Packets", value: formatNumber(summary.totalPacketsPerSecond), detail: "packets/sec" },
+      { label: "Mux/write", value: formatMsPerSecond(summary.totalWritePacketMsPerSecond), detail: "stage wall time" }
+    ]);
+
+    els.ingestTable.innerHTML = "";
+
+    if (profile.error) {
+      emptyRow(els.ingestTable, 9, `Ошибка ingest profile: ${profile.error}`);
+      return;
+    }
+
+    const rows = Array.isArray(profile.streams) ? profile.streams.slice(0, 50) : [];
+
+    if (rows.length === 0) {
+      emptyRow(els.ingestTable, 9, "Нет running ingest streams с CPU sample");
+      return;
+    }
+
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.name || "-");
+      appendCell(tr, row.producer || "-");
+      appendCell(tr, formatPercent(row.cpuPercent));
+      appendCell(tr, formatNumber(row.packetsPerSecond));
+      appendCell(tr, formatMsPerSecond(row.inputReadMsPerSecond));
+      appendCell(tr, formatMsPerSecond(row.timestampNormalizeMsPerSecond));
+      appendCell(tr, formatMsPerSecond(row.writePacketMsPerSecond));
+      appendCell(tr, row.rtmpEnabled ? "yes" : row.rtmpPushConfigured ? "configured" : "no");
+      appendCell(tr, row.nativeThreadId || row.osPid || "-");
+      els.ingestTable.appendChild(tr);
+    }
   }
 
   function cachedProcessCpu(pid, value) {
@@ -646,6 +693,10 @@
 
   function formatPercent(value) {
     return value == null ? "-" : `${formatNumber(value)}%`;
+  }
+
+  function formatMsPerSecond(value) {
+    return value == null ? "-" : `${formatNumber(value)} ms/s`;
   }
 
   function formatNumber(value) {

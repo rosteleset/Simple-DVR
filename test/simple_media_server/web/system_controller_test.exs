@@ -186,6 +186,19 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_list(profile["byInitialCall"])
   end
 
+  test "serves ingest CPU profile" do
+    conn = conn(:get, "/api/system/ingest_profile?limit=5") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("ingestProfile")
+
+    assert is_binary(profile["collectedAt"])
+    assert is_map(profile["summary"])
+    assert is_integer(profile["summary"]["runningStreams"])
+    assert is_list(profile["streams"])
+  end
+
   test "BEAM reductions profile uses management auth" do
     Application.put_env(:simple_media_server, :management_token, "secret-token")
 
@@ -195,6 +208,21 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
 
     with_token =
       conn(:get, "/api/system/beam_profile?duration_ms=100")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "ingest profile uses management auth" do
+    Application.put_env(:simple_media_server, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/ingest_profile") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/ingest_profile")
       |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
       |> Router.call([])
 

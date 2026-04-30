@@ -67,6 +67,7 @@ mix run --no-halt
 - `GET /admin` встроенная панель администрирования, мониторинга и dashboard состояния сервера
 - `GET /dashboard` совместимый redirect на `/admin#dashboard`
 - `GET /api/system/status`
+- `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
@@ -163,7 +164,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
 - заполнять `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: SRS playback clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR; собственные RTMP publisher-сессии Simple-DVR скрываются и считаются отдельно
-- показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
+- показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status` и `GET /api/system/ingest_profile`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, per-stream ingest CPU/stage counters, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`

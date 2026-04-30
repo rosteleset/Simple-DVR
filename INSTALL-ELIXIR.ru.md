@@ -112,6 +112,7 @@ http://127.0.0.1:3000/
 Endpoint для runtime-management:
 
 - `GET /api/system/status`
+- `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
@@ -255,7 +256,7 @@ http://127.0.0.1:3000/dashboard
 
 Для текущего выбранного потока панель также показывает поддерживаемые playback/archive и management API URL и копирует их в формате `METHOD URL`.
 
-Страница `/dashboard` опрашивает `GET /api/system/status` и показывает загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback. Dashboard принимает тот же query/session management token, что и `/admin`, но намеренно не показывает видимую форму ввода токена.
+Страница `/dashboard` опрашивает `GET /api/system/status` и `GET /api/system/ingest_profile`, показывает загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, per-stream ingest CPU/stage counters, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback. Dashboard принимает тот же query/session management token, что и `/admin`, но намеренно не показывает видимую форму ввода токена.
 
 Заметки по безопасности:
 
