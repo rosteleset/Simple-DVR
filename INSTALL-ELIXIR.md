@@ -428,6 +428,8 @@ Type=simple
 User=www-data
 Group=www-data
 WorkingDirectory=/opt/simple-dvr
+StateDirectory=simple-dvr
+StateDirectoryMode=0750
 Environment=PORT=3000
 Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
@@ -441,6 +443,8 @@ WantedBy=multi-user.target
 ```
 
 The quoted `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
+
+`StateDirectory=simple-dvr` creates `/var/lib/simple-dvr` owned by the service user (`www-data` in this example). The SimpleDVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and `ffmpeg-args-rules.json` there, and protected installs often keep `license.json` there too. If the directory is missing or root-owned without write access for the service user, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed` and `:eacces`. If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/simple-dvr`, or point `SIMPLE_MEDIA_SERVER_STATE_DIR` at a writable path.
 
 ## nginx
 

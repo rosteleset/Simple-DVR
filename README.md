@@ -359,6 +359,7 @@ If you run this as a service, verify:
 - `WorkingDirectory` points to the real project directory.
 - `ExecStart` points to the release executable under `_build/prod/rel/simple_media_server/bin/simple_media_server`.
 - Production units must set `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
+- Production units must provide a writable state directory for the service user: preferably `StateDirectory=simple-dvr` with `StateDirectoryMode=0750`, or a manually created `/var/lib/simple-dvr` owned by the service user. By default this directory contains `ffprobe-cache.json`, `ffmpeg-args-rules.json`, and often `license.json`; without write access, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed`.
 
 ## License
 

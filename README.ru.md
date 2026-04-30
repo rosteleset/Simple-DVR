@@ -359,6 +359,7 @@ RBT_HOST=openclaw@rbt.sesameware.com SERVICE=simple-media-server scripts/rbt-smo
 - `WorkingDirectory` указывает на реальную директорию проекта.
 - `ExecStart` указывает на release executable в `_build/prod/rel/simple_media_server/bin/simple_media_server`.
 - Production unit обязательно должен задавать `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. Это отключает BEAM scheduler busy-wait; на хостах с сотнями потоков включенный busy-wait может давать заметную загрузку CPU даже у пустого `beam.smp`.
+- Production unit должен давать service user writable state-dir: предпочтительно `StateDirectory=simple-dvr` и `StateDirectoryMode=0750`, либо вручную созданный `/var/lib/simple-dvr` с владельцем service user. По умолчанию там лежат `ffprobe-cache.json`, `ffmpeg-args-rules.json` и часто `license.json`; без прав записи сохранение FFmpeg args rules в admin UI/API падает с `ffmpeg_args_rules_persist_failed`.
 
 ## Лицензия
 
