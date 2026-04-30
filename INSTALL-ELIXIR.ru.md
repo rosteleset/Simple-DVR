@@ -112,6 +112,7 @@ http://127.0.0.1:3000/
 Endpoint для runtime-management:
 
 - `GET /api/system/status`
+- `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
 - `PUT /api/ffmpeg-args-rules`
@@ -152,7 +153,7 @@ SimpleDVR запускает один root segment watcher на `dvrRoot/segment
 
 Предыдущий Membrane ingest producer сохранён только как экспериментальный reference-код в `experimental/membrane_ingest/`. Он находится вне default Mix build, недоступен в admin UI/API config и не используется текущим runtime проекта. Поддерживаемые значения `ingestProducer`: `ffmpeg_nif` и `ffmpeg`/`ffmpeg_cli`.
 
-По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` через nginx, если remote-управление не включено осознанно.
+По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` через nginx, если remote-управление не включено осознанно.
 
 Playback-авторизация:
 
@@ -261,7 +262,7 @@ http://127.0.0.1:3000/dashboard
 - Локальное использование через `http://127.0.0.1:3000/admin` или `/dashboard` работает в рамках стандартной local-only политики management API.
 - Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
 - Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
-- Не публикуйте `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` без токена.
+- Не публикуйте `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` без токена.
 - Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>` или `/dashboard?token=<token>`. Панели также принимают `management_token` и `managementToken`, сохраняют токен в `sessionStorage` и убирают токен из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
 
 Заметка по WebRTC:
@@ -279,6 +280,7 @@ http://127.0.0.1:3000/dashboard
 
 ```bash
 MIX_ENV=prod mix deps.get --only prod
+scripts/write-version-info.sh
 MIX_ENV=prod mix compile
 MIX_ENV=prod mix release
 ```
@@ -287,9 +289,17 @@ MIX_ENV=prod mix release
 
 ```bash
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix deps.get --only prod
+scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
 ```
+
+`scripts/write-version-info.sh` записывает `priv/server-version.json` из
+текущего Git checkout. Файл попадает в release и отдается через
+`GET /api/system/version`; admin UI показывает commit и дату commit в верхней
+панели. В CI/Gitap Actions генерируйте этот файл в checked-out workspace перед
+сборкой или deploy release. Не коммитьте его обратно в ветку автоматически:
+auto-commit получит другой SHA, чем сборка, которую он описывает.
 
 Запуск release:
 
@@ -558,7 +568,7 @@ systemctl status simple-dvr --no-pager
 ## Важное поведение конфига
 
 - path к `config.json` можно менять через `SIMPLE_MEDIA_SERVER_CONFIG_PATH`
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` и `/api/system/status` bearer/header токеном
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` защищает `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` и `/api/system/*` bearer/header токеном
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса

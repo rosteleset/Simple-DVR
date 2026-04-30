@@ -67,6 +67,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /admin` built-in administration, monitoring, and server dashboard panel
 - `GET /dashboard` compatibility redirect to `/admin#dashboard`
 - `GET /api/system/status`
+- `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
 - `PUT /api/ffmpeg-args-rules`
@@ -173,7 +174,7 @@ The panel can:
 
 The old `/dashboard` URL redirects to `/admin#dashboard` for compatibility.
 
-The static `/admin` page is served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+The static `/admin` page is served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 The panel can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
@@ -280,6 +281,7 @@ openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-
 
 # If the key is rotated, replace priv/license/simple-dvr-license-public.pem.
 # The normal production build embeds this public key in BEAM code.
+scripts/write-version-info.sh
 MIX_ENV=prod mix release
 
 # On the target server, fingerprint can be read without source code through release eval.
@@ -360,6 +362,7 @@ If you run this as a service, verify:
 - `ExecStart` points to the release executable under `_build/prod/rel/simple_media_server/bin/simple_media_server`.
 - Production units must set `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
 - Production units must provide a writable state directory for the service user: preferably `StateDirectory=simple-dvr` with `StateDirectoryMode=0750`, or a manually created `/var/lib/simple-dvr` owned by the service user. By default this directory contains `ffprobe-cache.json`, `ffmpeg-args-rules.json`, and often `license.json`; without write access, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed`.
+- Run `scripts/write-version-info.sh` before production build/deploy. It writes `priv/server-version.json`, which is included in the release and shown in the admin UI through `/api/system/version`.
 
 ## License
 

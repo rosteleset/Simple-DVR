@@ -15,3 +15,4 @@ native/*/target*/
 priv/native/*.so
 priv/native/*.dylib
 priv/native/*.dll
+priv/server-version.json

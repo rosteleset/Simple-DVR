@@ -67,6 +67,7 @@ mix run --no-halt
 - `GET /admin` встроенная панель администрирования, мониторинга и dashboard состояния сервера
 - `GET /dashboard` совместимый redirect на `/admin#dashboard`
 - `GET /api/system/status`
+- `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
 - `PUT /api/ffmpeg-args-rules`
@@ -173,7 +174,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Старый URL `/dashboard` для совместимости перенаправляет на `/admin#dashboard`.
 
-Статическую страницу `/admin` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/status` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+Статическую страницу `/admin` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 Панель может подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
 
@@ -280,6 +281,7 @@ openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-
 
 # Если ключ ротируется, замените priv/license/simple-dvr-license-public.pem.
 # Обычная production-сборка автоматически встраивает этот public key в BEAM-код.
+scripts/write-version-info.sh
 MIX_ENV=prod mix release
 
 # На целевом сервере получить fingerprint можно без исходников через release eval.
@@ -360,6 +362,7 @@ RBT_HOST=openclaw@rbt.sesameware.com SERVICE=simple-media-server scripts/rbt-smo
 - `ExecStart` указывает на release executable в `_build/prod/rel/simple_media_server/bin/simple_media_server`.
 - Production unit обязательно должен задавать `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. Это отключает BEAM scheduler busy-wait; на хостах с сотнями потоков включенный busy-wait может давать заметную загрузку CPU даже у пустого `beam.smp`.
 - Production unit должен давать service user writable state-dir: предпочтительно `StateDirectory=simple-dvr` и `StateDirectoryMode=0750`, либо вручную созданный `/var/lib/simple-dvr` с владельцем service user. По умолчанию там лежат `ffprobe-cache.json`, `ffmpeg-args-rules.json` и часто `license.json`; без прав записи сохранение FFmpeg args rules в admin UI/API падает с `ffmpeg_args_rules_persist_failed`.
+- Перед production build/deploy запускайте `scripts/write-version-info.sh`. Он пишет `priv/server-version.json`, который попадает в release и отображается в admin UI через `/api/system/version`.
 
 ## Лицензия
 

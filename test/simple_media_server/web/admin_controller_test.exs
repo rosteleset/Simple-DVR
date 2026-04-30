@@ -15,6 +15,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "/admin/app.js"
     assert conn.resp_body =~ "/dashboard/app.js"
     assert conn.resp_body =~ "/dashboard/styles.css"
+    assert conn.resp_body =~ ~s(id="server-version")
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
@@ -110,7 +111,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "hiddenPublishers"
     assert js_conn.resp_body =~ "Глобальный лог SimpleDVR"
     assert js_conn.resp_body =~ "/api/config"
+    assert js_conn.resp_body =~ "/api/system/version"
     assert js_conn.resp_body =~ "loadServerConfig"
+    assert js_conn.resp_body =~ "loadServerVersion"
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
     assert js_conn.resp_body =~ "serverConfigPayload"
     assert js_conn.resp_body =~ "globalConfigFields"

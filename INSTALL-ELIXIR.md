@@ -98,6 +98,7 @@ It also serves:
 Runtime management endpoints:
 
 - `GET /api/system/status`
+- `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/ffmpeg-args-rules`
 - `PUT /api/ffmpeg-args-rules`
@@ -138,7 +139,7 @@ SimpleDVR runs one root segment watcher for `dvrRoot/segments` instead of one wa
 
 The previous Membrane ingest producer is preserved only as experimental reference code under `experimental/membrane_ingest/`. It is outside the default Mix build, not available in the admin UI or config API, and not used by the current project runtime. Supported `ingestProducer` values are `ffmpeg_nif` and `ffmpeg`/`ffmpeg_cli`.
 
-By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` through nginx unless remote management is intentionally enabled.
+By default the management API is local-only. Direct `127.0.0.1`/`::1` requests are accepted, while proxied requests with non-local `X-Forwarded-For` or `X-Real-IP` are rejected. Do not publish `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` through nginx unless remote management is intentionally enabled.
 
 Playback authorization:
 
@@ -249,7 +250,7 @@ Security notes:
 - Local use through `http://127.0.0.1:3000/admin` or `/dashboard` follows the default local-only management policy.
 - For production remote use, prefer an SSH tunnel to the local service port.
 - If you intentionally expose remote management through nginx, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
-- Do not expose `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/status` tokenless.
+- Do not expose `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` tokenless.
 - To open a panel with a prefilled token, use `/admin?token=<token>` or `/dashboard?token=<token>`. The panels also accept `management_token` and `managementToken`, save the token to `sessionStorage`, and remove it from the address bar. Query-string tokens can still be logged by proxies before cleanup.
 
 WebRTC note:
@@ -265,6 +266,7 @@ WebRTC note:
 
 ```bash
 MIX_ENV=prod mix deps.get --only prod
+scripts/write-version-info.sh
 MIX_ENV=prod mix compile
 MIX_ENV=prod mix release
 ```
@@ -273,9 +275,17 @@ If `/tmp` is constrained on build hosts, set a larger temp directory explicitly:
 
 ```bash
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix deps.get --only prod
+scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
 ```
+
+`scripts/write-version-info.sh` writes `priv/server-version.json` from the
+current Git checkout. The file is included in the release and is exposed through
+`GET /api/system/version`; the admin UI shows the commit and commit date in the
+top bar. On CI/Gitap Actions, generate this file in the checked-out workspace
+before building or deploying the release. Do not auto-commit it back to the
+branch: the auto-commit would have a different SHA than the build it describes.
 
 Run the release:
 
@@ -542,7 +552,7 @@ The final `find` in `segments` should normally print nothing: preview files shou
 ## Config behavior
 
 - `SIMPLE_MEDIA_SERVER_CONFIG_PATH` changes the config file path
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, and `/api/system/status` with a bearer/header token
+- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, and `/api/system/*` with a bearer/header token
 - `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts

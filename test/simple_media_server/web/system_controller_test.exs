@@ -60,6 +60,51 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_list(body["disks"])
   end
 
+  test "serves server version info" do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_path = System.get_env("SIMPLE_DVR_VERSION_INFO_PATH")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "commit" => "abc123def456",
+        "commitSha" => "abc123def4567890",
+        "commitDate" => "2026-04-30T10:11:12Z",
+        "branch" => "elexir-membrane",
+        "dirty" => true,
+        "generatedAt" => "2026-04-30T10:12:00Z"
+      })
+    )
+
+    System.put_env("SIMPLE_DVR_VERSION_INFO_PATH", path)
+
+    on_exit(fn ->
+      restore_env("SIMPLE_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end)
+
+    conn = conn(:get, "/api/system/version") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "version" => %{
+               "commit" => "abc123def456",
+               "commitSha" => "abc123def4567890",
+               "commitDate" => "2026-04-30T10:11:12Z",
+               "branch" => "elexir-membrane",
+               "dirty" => true,
+               "generatedAt" => "2026-04-30T10:12:00Z",
+               "source" => "file"
+             }
+           } = Jason.decode!(conn.resp_body)
+  end
+
   test "system status includes backend CPU deltas for stable dashboard rendering" do
     conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
     Process.sleep(50)

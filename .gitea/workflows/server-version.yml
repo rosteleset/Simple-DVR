@@ -1,0 +1,27 @@
+name: Server Version
+
+on:
+  push:
+    branches:
+      - elexir-membrane
+
+jobs:
+  version-file:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate server version file
+        run: scripts/write-version-info.sh
+
+      - name: Show server version
+        run: cat priv/server-version.json
+
+      - name: Upload server version artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-version
+          path: priv/server-version.json

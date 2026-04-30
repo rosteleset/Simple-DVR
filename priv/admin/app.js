@@ -82,6 +82,7 @@
     activePage: "main",
     activeTab: "monitor",
     serverConfig: null,
+    serverVersion: null,
     ffmpegLogs: null,
     ffmpegLogLevels: new Set(EVENT_LOG_LEVELS),
     eventLogs: [],
@@ -114,6 +115,7 @@
     clearWhepBase: document.getElementById("clear-whep-base"),
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
+    serverVersion: document.getElementById("server-version"),
     ffmpegArgsRulesForm: document.getElementById("ffmpeg-args-rules-form"),
     ffmpegArgsRulesJson: document.getElementById("ffmpeg-args-rules-json"),
     refreshStreams: document.getElementById("refresh-streams"),
@@ -286,6 +288,43 @@
     state.serverConfig = data || {};
     renderServerConfig();
     if (els.ffmpegArgsRulesJson) await loadFfmpegArgsRules();
+  }
+
+  async function loadServerVersion() {
+    const data = await api("/api/system/version");
+    state.serverVersion = data && data.version ? data.version : {};
+    renderServerVersion();
+  }
+
+  function renderServerVersion() {
+    if (!els.serverVersion) return;
+    const version = state.serverVersion || {};
+    const commit = version.commit || "";
+    const appVersion = version.appVersion || "";
+    const date = formatVersionDate(version.commitDate);
+    const dirty = version.dirty ? "+" : "";
+    const label = commit ? `${commit}${dirty}` : appVersion ? `v${appVersion}` : "";
+
+    els.serverVersion.textContent = label ? `${label}${date ? ` · ${date}` : ""}` : "";
+    els.serverVersion.title = versionTitle(version);
+  }
+
+  function versionTitle(version) {
+    const rows = [
+      ["App", version.appVersion],
+      ["Commit", version.commitSha || version.commit],
+      ["Commit date", version.commitDate],
+      ["Branch", version.branch],
+      ["Generated", version.generatedAt],
+      ["Source", version.source]
+    ].filter(([, value]) => value != null && value !== "");
+
+    return rows.map(([label, value]) => `${label}: ${value}`).join("\n");
+  }
+
+  function formatVersionDate(value) {
+    if (!value || typeof value !== "string") return "";
+    return value.slice(0, 10);
   }
 
   async function saveServerConfig(event) {
@@ -3305,6 +3344,7 @@
   setTimelineControlButtons(false);
   switchPage(initialPage());
   guarded(async () => {
+    await loadServerVersion();
     await loadServerConfig();
     await loadStreams(false);
   });

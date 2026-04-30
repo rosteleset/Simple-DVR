@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Web.SystemController do
 
   alias SimpleMediaServer.BeamProfiler
   alias SimpleMediaServer.SystemMetrics
+  alias SimpleMediaServer.Version
   alias SimpleMediaServer.Web.ControllerHelpers
 
   import Plug.Conn
@@ -15,6 +16,10 @@ defmodule SimpleMediaServer.Web.SystemController do
       200,
       SystemMetrics.snapshot(snapshot_opts(conn.query_params))
     )
+  end
+
+  def version(conn) do
+    ControllerHelpers.send_json(conn, 200, %{version: Version.info()})
   end
 
   def beam_profile(conn) do
