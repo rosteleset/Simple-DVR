@@ -118,6 +118,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "previewJpegAtUrl"
     assert js_conn.resp_body =~ "Latest JPG preview"
     assert js_conn.resp_body =~ "Archive start JPG preview"
+    assert js_conn.resp_body =~ "/preview.jpg"
+    assert js_conn.resp_body =~ "-preview.jpg"
     assert js_conn.resp_body =~ "loadSessions"
     assert js_conn.resp_body =~ "renderSessions"
     assert js_conn.resp_body =~ "ffprobeSummary"

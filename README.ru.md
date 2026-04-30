@@ -19,7 +19,8 @@
 - Использует `ffmpeg_nif` как default ingest producer: FFmpeg libraries работают через Rustler NIF вместо отдельного OS-процесса `ffmpeg` на совместимый поток, а неподдержанные опции камеры или недоступная native library откатываются к обычному ffmpeg CLI producer.
 - Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
 - Отдает live и archive плейлисты по HTTP.
-- Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
+- Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
+  и, если включено, соответствующие JPEG preview.
 - Выполняет retention cleanup внутри Elixir supervision tree.
 
 ## Быстрый старт
@@ -58,7 +59,10 @@ mix run --no-halt
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/embed.html?dvr=true&token=<token>` пользовательский embed-плеер
 - `GET /:camera/recording_status.json`
+- `GET /:camera/preview.mp4` самый свежий MP4 preview
+- `GET /:camera/preview.jpg` самый свежий JPEG preview при включенном `previewJpegEnabled`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
+- `GET /:camera/:timestamp-preview.jpg` JPEG preview, ближайший к Unix timestamp
 - `GET /dvr/...` прямой доступ к DVR-файлам
 - `GET /admin` встроенная панель администрирования, мониторинга и dashboard состояния сервера
 - `GET /dashboard` совместимый redirect на `/admin#dashboard`
@@ -96,6 +100,7 @@ mix run --no-halt
 
 - `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
+- `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)

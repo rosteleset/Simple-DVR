@@ -212,18 +212,21 @@ defmodule SimpleMediaServer.Web.Router do
     PreviewController.latest(conn, camera)
   end
 
-  get "/:camera/:year/:month/:day/:hour/:minute/:resource" do
-    PreviewController.show(conn, camera, year, month, day, hour, minute, resource)
+  get "/:camera/preview.jpg" do
+    PreviewController.latest_jpeg(conn, camera)
   end
 
-  get "/:preview_resource" do
-    PreviewController.jpeg_alias(conn, preview_resource)
+  get "/:camera/:year/:month/:day/:hour/:minute/:resource" do
+    PreviewController.show(conn, camera, year, month, day, hour, minute, resource)
   end
 
   get "/:camera/:resource" do
     cond do
       MapSet.member?(@live_aliases, resource) ->
         LiveController.show(conn, camera)
+
+      String.match?(resource, ~r/^\d+-preview\.jpg$/) ->
+        PreviewController.timestamp_jpeg(conn, camera, resource)
 
       String.starts_with?(resource, "index-") ->
         ArchiveController.playlist_from_resource(conn, camera, resource)
@@ -257,13 +260,19 @@ defmodule SimpleMediaServer.Web.Router do
 
   defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
-
-  defp hot_media_request?(%Plug.Conn{path_info: [resource]}),
-    do: String.ends_with?(resource, "-preview")
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
 
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, resource]}) do
-    MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-")
+    MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-") or
+      String.match?(resource, ~r/^\d+-preview\.jpg$/)
   end
+
+  defp hot_media_request?(%Plug.Conn{
+         path_info: [_camera, _year, _month, _day, _hour, _minute, resource]
+       }),
+       do:
+         String.ends_with?(resource, "-preview.jpg") or
+           String.ends_with?(resource, "-preview.mp4")
 
   defp hot_media_request?(_conn), do: false
 

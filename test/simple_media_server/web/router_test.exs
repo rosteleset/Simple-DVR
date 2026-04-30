@@ -260,8 +260,8 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body == "preview"
   end
 
-  test "serves latest jpeg preview alias", %{camera_name: camera_name} do
-    conn = conn(:get, "/#{camera_name}-preview") |> Router.call([])
+  test "serves latest jpeg preview", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
 
     assert conn.status == 200
     assert conn.resp_body == "jpeg"
@@ -269,7 +269,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert get_resp_header(conn, "accept-ranges") == ["bytes"]
   end
 
-  test "serves latest jpeg preview alias for camera names ending in digits", %{
+  test "serves latest jpeg preview for camera names ending in digits", %{
     previews_root: previews_root
   } do
     camera_name = "cam-318"
@@ -285,23 +285,35 @@ defmodule SimpleMediaServer.Web.RouterTest do
     File.mkdir_p!(preview_dir)
     File.write!(Path.join(preview_dir, "20240228_1000_preview.jpg"), "digits-jpeg")
 
-    conn = conn(:get, "/#{camera_name}-preview") |> Router.call([])
+    conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
 
     assert conn.status == 200
     assert conn.resp_body == "digits-jpeg"
   end
 
-  test "serves timestamp jpeg preview alias", %{camera_name: camera_name} do
+  test "serves timestamp jpeg preview", %{camera_name: camera_name} do
     first_unix = DateTime.to_unix(~U[2024-02-28 10:00:00Z])
 
-    conn = conn(:get, "/#{camera_name}-#{first_unix}-preview") |> Router.call([])
+    conn = conn(:get, "/#{camera_name}/#{first_unix}-preview.jpg") |> Router.call([])
 
     assert conn.status == 200
     assert conn.resp_body == "jpeg"
     assert get_resp_header(conn, "content-type") == ["image/jpeg"]
   end
 
-  test "checks static auth on jpeg preview aliases", %{camera_name: camera_name} do
+  test "serves nearest timestamp jpeg preview when exact minute is missing", %{
+    camera_name: camera_name
+  } do
+    requested_unix = DateTime.to_unix(~U[2024-02-28 10:30:00Z])
+
+    conn = conn(:get, "/#{camera_name}/#{requested_unix}-preview.jpg") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "jpeg"
+    assert get_resp_header(conn, "content-type") == ["image/jpeg"]
+  end
+
+  test "checks static auth on jpeg preview endpoints", %{camera_name: camera_name} do
     :sys.replace_state(Store, fn config ->
       updated_cameras =
         Enum.map(config.cameras, fn
@@ -315,12 +327,27 @@ defmodule SimpleMediaServer.Web.RouterTest do
       %{config | cameras: updated_cameras}
     end)
 
-    denied_conn = conn(:get, "/#{camera_name}-preview") |> Router.call([])
+    denied_conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
     assert denied_conn.status == 403
 
-    allowed_conn = conn(:get, "/#{camera_name}-preview?token=secret-token") |> Router.call([])
+    allowed_conn = conn(:get, "/#{camera_name}/preview.jpg?token=secret-token") |> Router.call([])
     assert allowed_conn.status == 200
     assert allowed_conn.resp_body == "jpeg"
+
+    first_unix = DateTime.to_unix(~U[2024-02-28 10:00:00Z])
+
+    denied_timestamp_conn =
+      conn(:get, "/#{camera_name}/#{first_unix}-preview.jpg")
+      |> Router.call([])
+
+    assert denied_timestamp_conn.status == 403
+
+    allowed_timestamp_conn =
+      conn(:get, "/#{camera_name}/#{first_unix}-preview.jpg?token=secret-token")
+      |> Router.call([])
+
+    assert allowed_timestamp_conn.status == 200
+    assert allowed_timestamp_conn.resp_body == "jpeg"
   end
 
   test "serves archive playlist with init map discontinuity", %{

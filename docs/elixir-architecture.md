@@ -109,7 +109,13 @@ Preview files are separate from archive segments:
 
 ```text
 dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
+dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.jpg
 ```
+
+JPEG previews are generated only when `previewJpegEnabled` is enabled. They are
+served as `/:camera/preview.jpg` for the latest image and
+`/:camera/:timestamp-preview.jpg` for a Unix timestamp; timestamp requests fall
+back to the nearest available JPEG preview when the exact minute is missing.
 
 ## Recording Flow
 

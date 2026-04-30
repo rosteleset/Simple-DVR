@@ -111,7 +111,13 @@ Preview-файлы отделены от archive segments:
 
 ```text
 dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
+dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.jpg
 ```
+
+JPEG preview генерируются только при включенном `previewJpegEnabled`. Они
+отдаются как `/:camera/preview.jpg` для последнего изображения и
+`/:camera/:timestamp-preview.jpg` для Unix timestamp; timestamp-запросы
+возвращают ближайший доступный JPEG preview, если точной минуты нет.
 
 ## Путь записи
 

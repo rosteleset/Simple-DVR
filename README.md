@@ -19,7 +19,8 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Uses `ffmpeg_nif` as the default ingest producer: FFmpeg libraries run through a Rustler NIF instead of one external `ffmpeg` OS process per compatible stream, while unsupported camera options or an unavailable native library fall back to the regular ffmpeg CLI producer.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
-- Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`.
+- Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
+  and, when enabled, matching JPEG previews.
 - Runs retention cleanup inside the Elixir supervision tree.
 
 ## Quick Start
@@ -58,7 +59,10 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/embed.html?dvr=true&token=<token>` user embed player
 - `GET /:camera/recording_status.json`
+- `GET /:camera/preview.mp4` latest MP4 preview
+- `GET /:camera/preview.jpg` latest JPEG preview when `previewJpegEnabled` is enabled
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
+- `GET /:camera/:timestamp-preview.jpg` JPEG preview nearest to the Unix timestamp
 - `GET /dvr/...` direct DVR file access
 - `GET /admin` built-in administration, monitoring, and server dashboard panel
 - `GET /dashboard` compatibility redirect to `/admin#dashboard`
@@ -96,6 +100,7 @@ Key parameters:
 
 - `dvrRoot`: base DVR storage directory (defaults to `/var/dvr`); segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
+- `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)

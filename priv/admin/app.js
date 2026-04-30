@@ -2216,11 +2216,11 @@
   }
 
   function previewJpegLatestUrl(encodedName) {
-    return `/${encodedName}-preview`;
+    return `/${encodedName}/preview.jpg`;
   }
 
   function previewJpegAtUrl(encodedName, unix) {
-    return `/${encodedName}-${Math.floor(unix)}-preview`;
+    return `/${encodedName}/${Math.floor(unix)}-preview.jpg`;
   }
 
   function apiRow(item) {
