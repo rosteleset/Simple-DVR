@@ -46,9 +46,6 @@ production runtime. Исторические заметки по удаленн�
 - проверять memory plateau только на clean window без start/stop churn;
 - при новом росте RSS сравнить allocator tunables или изоляцию ingest в worker
   process.
-- добавить принудительный `ffprobe` для browser-compatible playlist metadata:
-  запускать, если cache пустой, либо если последняя неудачная попытка была
-  более 1 часа назад; до готовности результата отдавать текущий media playlist.
 
 Приоритетный список практичных CPU-оптимизаций:
 
@@ -88,6 +85,10 @@ production runtime. Исторические заметки по удаленн�
   `authMode` и `authToken` теперь обновляет config/runtime state без restart
   ingest producer; input URL, enabled, ingest producer, audio/video args и RTMP
   push по-прежнему перезапускают ingest.
+- `P1`, реализовано в code path, требуется production A/B: для
+  browser-compatible HLS master playlist запускать `ffprobe` в фоне, если
+  current cache пустой, либо если последняя неудачная попытка была более
+  1 часа назад; до готовности результата отдавать текущий media playlist.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы

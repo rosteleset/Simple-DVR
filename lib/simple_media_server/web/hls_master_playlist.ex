@@ -1,10 +1,12 @@
 defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
   @moduledoc false
 
+  alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config.Camera
 
   @fallback_bandwidth 120_000
+  @probe_retry_interval_ms :timer.hours(1)
   @playlist_resources MapSet.new([
                         "dvr.m3u8",
                         "live.m3u8",
@@ -29,7 +31,7 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
 
   def build(%Camera{} = camera, child_uri) when is_binary(child_uri) do
     with true <- output_video_copied?(camera),
-         %{status: "ok"} = info <- FFprobeStore.get_current(camera),
+         %{status: "ok"} = info <- current_or_refresh(camera),
          {:ok, attributes} <- stream_inf_attributes(camera, info) do
       {:ok,
        IO.iodata_to_binary([
@@ -47,6 +49,21 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
   end
 
   def build(_camera, _child_uri), do: :error
+
+  defp current_or_refresh(%Camera{} = camera) do
+    case FFprobeStore.get_current(camera) do
+      nil ->
+        :ok = FFprobe.start_async(camera, min_interval_ms: @probe_retry_interval_ms)
+        nil
+
+      %{status: "error"} = info ->
+        :ok = FFprobe.start_async(camera, min_interval_ms: @probe_retry_interval_ms)
+        info
+
+      info ->
+        info
+    end
+  end
 
   defp playlist_resource?(resource) when is_binary(resource) do
     MapSet.member?(@playlist_resources, resource) or

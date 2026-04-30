@@ -28,6 +28,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     :sys.replace_state(Store, fn _old_state -> config end)
     FFprobeStore.clear(camera.name)
+    put_recent_ffprobe_error(camera)
     HLSSessionStore.clear()
 
     segments_root = Config.segments_root(config)
@@ -621,6 +622,14 @@ defmodule SimpleMediaServer.Web.RouterTest do
         %{"codec_type" => "audio", "codec_name" => "aac", "bit_rate" => "128000"}
       ],
       format: %{"bit_rate" => "3128000"}
+    })
+  end
+
+  defp put_recent_ffprobe_error(%Camera{} = camera) do
+    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+      status: "error",
+      source: camera.source,
+      error: "test ffprobe cache miss throttle"
     })
   end
 
