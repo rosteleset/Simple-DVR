@@ -286,13 +286,17 @@
   }
 
   function appendGaps(visibleRanges, span) {
-    if (visibleRanges.length === 0) return;
+    if (visibleRanges.length === 0) {
+      appendGap(state.viewStart, state.viewEnd, span);
+      return;
+    }
+
     let cursor = state.viewStart;
     for (const range of visibleRanges) {
       if (range.start > cursor) appendGap(cursor, range.start, span);
       cursor = Math.max(cursor, range.end);
     }
-    if (cursor < state.viewEnd && state.viewEnd - cursor > 60) appendGap(cursor, state.viewEnd, span);
+    if (cursor < state.viewEnd) appendGap(cursor, state.viewEnd, span);
   }
 
   function appendGap(start, end, span) {
@@ -883,7 +887,7 @@
   function handleTimelineWheel(event) {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !state.allStart || !state.allEnd) return;
     event.preventDefault();
-    state.liveFollow = false;
+    const followLive = state.mode === "live" && state.liveFollow;
 
     const rect = els.timeline.getBoundingClientRect();
     const ratio = Math.min(Math.max((event.clientX - rect.left) / Math.max(rect.width, 1), 0), 1);
@@ -892,9 +896,23 @@
     const factor = Math.exp(Math.min(Math.max(deltaY, -600), 600) * 0.0015);
     const nextSpan = (state.viewEnd - state.viewStart) * factor;
 
-    setTimelineViewAnchored(anchorUnix, nextSpan, ratio);
+    if (followLive) {
+      setLiveTimelineSpan(nextSpan);
+      centerLiveTimeline(nowUnix());
+    } else {
+      state.liveFollow = false;
+      setTimelineViewAnchored(anchorUnix, nextSpan, ratio);
+    }
+
     renderTimeline();
     updateTimelineTooltip(event, timelineUnix(event));
+  }
+
+  function setLiveTimelineSpan(span) {
+    const now = nowUnix();
+    const maxSpan = Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.round((now - state.allStart) * 2));
+    const safeSpan = Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.min(Math.round(span), maxSpan));
+    state.timelineWindow = String(safeSpan);
   }
 
   function handlePlayheadPointerDown(event) {
