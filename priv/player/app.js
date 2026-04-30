@@ -7,6 +7,13 @@
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const TIMELINE_DRAG_THRESHOLD_PX = 4;
   const LIVE_EDGE_FOLLOW_SECONDS = 15;
+  const TICK_MIN_SPACING_PX = 118;
+  const TICK_INTERVALS = [
+    1, 2, 5, 10, 15, 30,
+    60, 120, 300, 600, 900, 1800,
+    3600, 7200, 10800, 21600, 43200,
+    86400, 172800, 604800, 1209600, 2592000
+  ];
 
   const state = {
     cameraName: cameraNameFromPath(),
@@ -316,16 +323,28 @@
   }
 
   function renderTicks(span) {
-    const count = Math.min(6, Math.max(3, Math.floor(els.timeline.clientWidth / 170)));
-    for (let index = 0; index < count; index += 1) {
-      const ratio = count === 1 ? 0 : index / (count - 1);
-      const unix = Math.round(state.viewStart + span * ratio);
+    const width = Math.max(els.timeline.clientWidth, 1);
+    const interval = tickInterval(span, width);
+    const firstTick = Math.ceil(state.viewStart / interval) * interval;
+    const maxTicks = Math.ceil(width / Math.max(TICK_MIN_SPACING_PX * 0.5, 1)) + 4;
+    let rendered = 0;
+
+    for (let unix = firstTick; unix <= state.viewEnd && rendered < maxTicks; unix += interval) {
+      const ratio = (unix - state.viewStart) / span;
+      if (ratio < -0.02 || ratio > 1.02) continue;
       const tick = document.createElement("span");
       tick.className = "timeline-tick";
       tick.style.left = `${ratio * 100}%`;
-      tick.textContent = formatTick(unix, span);
+      tick.textContent = formatTick(unix, span, interval);
       els.ticks.appendChild(tick);
+      rendered += 1;
     }
+  }
+
+  function tickInterval(span, width) {
+    const secondsPerPixel = span / Math.max(width, 1);
+    const minInterval = secondsPerPixel * TICK_MIN_SPACING_PX;
+    return TICK_INTERVALS.find((interval) => interval >= minInterval) || TICK_INTERVALS[TICK_INTERVALS.length - 1];
   }
 
   function renderMarkers() {
@@ -1215,9 +1234,11 @@
     return `${secs}s`;
   }
 
-  function formatTick(unix, span) {
+  function formatTick(unix, span, interval) {
     const options =
-      span > 36 * 3600
+      interval < 60
+        ? { hour: "2-digit", minute: "2-digit", second: "2-digit" }
+        : span > 36 * 3600
         ? { month: "2-digit", day: "2-digit", hour: "2-digit" }
         : { hour: "2-digit", minute: "2-digit" };
     return new Date(unix * 1000).toLocaleString([], options);
