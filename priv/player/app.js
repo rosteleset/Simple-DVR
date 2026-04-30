@@ -329,13 +329,14 @@
   }
 
   function renderExportSelection() {
-    if (!validExportSelection() || !state.viewStart || !state.viewEnd) {
+    const bounds = currentExportBounds();
+    if (!bounds || !state.viewStart || !state.viewEnd) {
       hideExportSelection();
       return;
     }
 
-    const visibleStart = Math.max(state.exportStart, state.viewStart);
-    const visibleEnd = Math.min(state.exportEnd, state.viewEnd);
+    const visibleStart = Math.max(bounds.start, state.viewStart);
+    const visibleEnd = Math.min(bounds.end, state.viewEnd);
     if (visibleEnd > visibleStart) {
       const span = state.viewEnd - state.viewStart;
       els.timelineSelection.style.left = `${((visibleStart - state.viewStart) / span) * 100}%`;
@@ -345,14 +346,14 @@
       els.timelineSelection.classList.remove("is-visible");
     }
 
-    positionSelectionHandle(els.selectionStart, state.exportStart);
-    positionSelectionHandle(els.selectionEnd, state.exportEnd);
-    els.selectionStart.title = `Начало MP4: ${formatDateTime(state.exportStart)}`;
-    els.selectionEnd.title = `Конец MP4: ${formatDateTime(state.exportEnd)}`;
-    els.selectionStartLabel.textContent = formatHandleTime(state.exportStart);
-    els.selectionEndLabel.textContent = formatHandleTime(state.exportEnd);
+    positionSelectionHandle(els.selectionStart, bounds.start);
+    positionSelectionHandle(els.selectionEnd, bounds.end);
+    els.selectionStart.title = `Начало MP4: ${formatDateTime(bounds.start)}`;
+    els.selectionEnd.title = `Конец MP4: ${formatDateTime(bounds.end)}`;
+    els.selectionStartLabel.textContent = formatHandleTime(bounds.start);
+    els.selectionEndLabel.textContent = formatHandleTime(bounds.end);
     els.exportLabel.textContent =
-      `MP4 ${formatShortDateTime(state.exportStart)} - ${formatShortDateTime(state.exportEnd)} (${formatDuration(state.exportEnd - state.exportStart)})`;
+      `MP4 ${formatShortDateTime(bounds.start)} - ${formatShortDateTime(bounds.end)} (${formatDuration(bounds.duration)})`;
   }
 
   function hideExportSelection() {
@@ -374,7 +375,23 @@
   }
 
   function validExportSelection() {
-    return state.exportStart != null && state.exportEnd != null && state.exportEnd > state.exportStart;
+    return currentExportBounds() != null;
+  }
+
+  function currentExportBounds() {
+    if (state.exportStart == null || state.exportEnd == null) return null;
+    return normalizeExportBounds(state.exportStart, state.exportEnd);
+  }
+
+  function normalizeExportBounds(start, end) {
+    const safeStart = Math.round(Number(start));
+    const safeEnd = Math.round(Number(end));
+    if (!Number.isFinite(safeStart) || !Number.isFinite(safeEnd) || safeEnd <= safeStart) return null;
+    return {
+      start: safeStart,
+      end: safeEnd,
+      duration: safeEnd - safeStart
+    };
   }
 
   function positionMarker(marker, unix, isLive) {
@@ -640,16 +657,21 @@
       event.stopPropagation();
       state.selectionDrag = side;
       handle.setPointerCapture(event.pointerId);
+      const grabbedUnix = side === "start" ? state.exportStart : state.exportEnd;
+      const grabOffset = grabbedUnix - timelineUnix(event);
 
       const move = (moveEvent) => {
         moveEvent.preventDefault();
-        const rawUnix = timelineUnix(moveEvent);
+        const rawUnix = timelineUnix(moveEvent) + grabOffset;
         updateExportSelection(side, rawUnix);
         updateSelectionTooltip(moveEvent, side === "start" ? state.exportStart : state.exportEnd);
       };
       const done = () => {
         state.selectionDrag = null;
         hideTimelineTooltip();
+        if (handle.hasPointerCapture(event.pointerId)) {
+          handle.releasePointerCapture(event.pointerId);
+        }
         handle.removeEventListener("pointermove", move);
         handle.removeEventListener("pointerup", done);
         handle.removeEventListener("pointercancel", done);
@@ -919,20 +941,18 @@
     if (!state.dvrEnabled) return;
     const bounds = downloadBounds();
     if (!bounds) throw new Error("Нет диапазона для MP4");
-    const duration = Math.max(1, Math.floor(bounds.end - bounds.start));
-    const path = `/${encodeURIComponent(state.cameraName)}/archive-${Math.floor(bounds.start)}-${duration}.mp4`;
+    const path = `/${encodeURIComponent(state.cameraName)}/archive-${bounds.start}-${bounds.duration}.mp4`;
     window.open(withPlaybackToken(path), "_blank", "noopener");
   }
 
   function downloadBounds() {
-    if (validExportSelection()) {
-      return { start: state.exportStart, end: state.exportEnd };
-    }
+    const selectionBounds = currentExportBounds();
+    if (selectionBounds) return selectionBounds;
 
     const last = state.ranges[state.ranges.length - 1];
     if (!last) return null;
     const end = last.from + last.duration;
-    return { start: Math.max(last.from, end - 900), end };
+    return normalizeExportBounds(Math.max(last.from, end - 900), end);
   }
 
   function withPlaybackToken(pathOrUrl) {
