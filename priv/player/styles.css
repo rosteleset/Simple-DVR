@@ -492,11 +492,22 @@ video {
   overflow: hidden;
 }
 
-.timeline-tick {
+.timeline-tick,
+.timeline-minor-tick {
   position: absolute;
-  top: 7px;
   transform: translateX(-50%);
+}
+
+.timeline-tick {
+  top: 7px;
   white-space: nowrap;
+}
+
+.timeline-minor-tick {
+  top: 0;
+  width: 1px;
+  height: 4px;
+  background: rgba(245, 184, 75, 0.48);
 }
 
 .timeline-tick::before {

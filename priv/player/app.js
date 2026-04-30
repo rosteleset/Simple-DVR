@@ -329,6 +329,8 @@
   function renderTicks(span) {
     const width = Math.max(els.timeline.clientWidth, 1);
     const interval = tickInterval(span, width);
+    renderMinorTicks(span, interval);
+
     const firstTick = Math.ceil(state.viewStart / interval) * interval;
     const maxTicks = Math.ceil(width / Math.max(TICK_MIN_SPACING_PX * 0.5, 1)) + 4;
     let rendered = 0;
@@ -340,6 +342,28 @@
       tick.className = "timeline-tick";
       tick.style.left = `${ratio * 100}%`;
       tick.textContent = formatTick(unix, span, interval);
+      els.ticks.appendChild(tick);
+      rendered += 1;
+    }
+  }
+
+  function renderMinorTicks(span, interval) {
+    const minorInterval = interval / 5;
+    if (!Number.isFinite(minorInterval) || minorInterval <= 0) return;
+
+    const firstMinor = Math.ceil(state.viewStart / minorInterval) * minorInterval;
+    const maxMinorTicks = Math.ceil(els.timeline.clientWidth / 14) + 10;
+    let rendered = 0;
+
+    for (let unix = firstMinor; unix <= state.viewEnd && rendered < maxMinorTicks; unix += minorInterval) {
+      const majorRatio = unix / interval;
+      if (Math.abs(majorRatio - Math.round(majorRatio)) < 0.001) continue;
+
+      const ratio = (unix - state.viewStart) / span;
+      if (ratio < -0.02 || ratio > 1.02) continue;
+      const tick = document.createElement("span");
+      tick.className = "timeline-minor-tick";
+      tick.style.left = `${ratio * 100}%`;
       els.ticks.appendChild(tick);
       rendered += 1;
     }
