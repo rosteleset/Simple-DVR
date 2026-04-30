@@ -90,19 +90,27 @@ defmodule SimpleMediaServer.IngestProfiler do
         cpu_percent(sample.cpu_time_jiffies, previous_sample, total_delta, logical_cores),
       packetsTotal: stats.packetsTotal,
       packetsPerSecond:
-        counter_rate(stats.packetsTotal, previous_stats.packetsTotal, elapsed_seconds),
+        counter_rate(stats.packetsTotal, Map.get(previous_stats, :packetsTotal), elapsed_seconds),
       videoPacketsPerSecond:
-        counter_rate(stats.videoPackets, previous_stats.videoPackets, elapsed_seconds),
+        counter_rate(stats.videoPackets, Map.get(previous_stats, :videoPackets), elapsed_seconds),
       audioPacketsPerSecond:
-        counter_rate(stats.audioPackets, previous_stats.audioPackets, elapsed_seconds),
+        counter_rate(stats.audioPackets, Map.get(previous_stats, :audioPackets), elapsed_seconds),
       skippedPacketsPerSecond:
-        counter_rate(stats.skippedPackets, previous_stats.skippedPackets, elapsed_seconds),
+        counter_rate(
+          stats.skippedPackets,
+          Map.get(previous_stats, :skippedPackets),
+          elapsed_seconds
+        ),
       inputReadMsPerSecond:
-        ns_rate(stats.inputReadNs, previous_stats.inputReadNs, elapsed_seconds),
+        ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds),
       timestampNormalizeMsPerSecond:
-        ns_rate(stats.timestampNormalizeNs, previous_stats.timestampNormalizeNs, elapsed_seconds),
+        ns_rate(
+          stats.timestampNormalizeNs,
+          Map.get(previous_stats, :timestampNormalizeNs),
+          elapsed_seconds
+        ),
       writePacketMsPerSecond:
-        ns_rate(stats.writePacketNs, previous_stats.writePacketNs, elapsed_seconds),
+        ns_rate(stats.writePacketNs, Map.get(previous_stats, :writePacketNs), elapsed_seconds),
       inputOpenMs: ns_to_ms(stats.inputOpenNs),
       outputSetupMs: ns_to_ms(stats.outputSetupNs),
       writeHeaderMs: ns_to_ms(stats.writeHeaderNs),
