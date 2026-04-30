@@ -130,7 +130,16 @@ dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
    retention/archive events, watcher fallback, and debug recovery.
 
 Segment indexes check current/previous hour metadata every 10 seconds as a
-guard against missed filesystem events.
+guard against missed filesystem events. `SegmentWatcher` intentionally debounces
+completed-segment notifications before calling `SegmentIndex.segment_created/2`,
+so immediately after a segment write the hour-directory metadata can change
+before the event reaches the index. The normal race is covered by
+`SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`, which defaults to
+`2000`: if the changed recent hour directories have a very fresh `mtime`, the
+index waits for the next check instead of logging
+`segment_index_recent_reconcile_needed` and starting targeted reconciliation.
+The grace period only applies to changed recent hours; new or removed hour
+directories still reconcile immediately.
 
 ## Playlist Flow
 

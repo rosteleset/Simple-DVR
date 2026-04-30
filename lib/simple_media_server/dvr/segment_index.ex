@@ -143,6 +143,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         refresh_interval_ms: SimpleMediaServer.segment_index_refresh_ms(),
         full_refresh_interval_ms: SimpleMediaServer.segment_index_full_refresh_ms(),
         reconcile_check_interval_ms: SimpleMediaServer.segment_index_reconcile_check_ms(),
+        recent_mtime_grace_ms: SimpleMediaServer.segment_index_recent_mtime_grace_ms(),
         event_driven: event_driven,
         polling_enabled: not event_driven,
         runtime_active: runtime_active?(camera),
@@ -538,8 +539,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
           state
 
         reason ->
-          log_recent_reconciliation_needed(state, reason)
-          start_reconciliation(state, "recent metadata changed: #{reason.summary}")
+          maybe_start_recent_reconciliation(state, reason)
       end
 
     schedule_reconcile_check(next_state)
@@ -781,6 +781,15 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end
   end
 
+  defp maybe_start_recent_reconciliation(state, reason) do
+    if recent_metadata_grace_active?(state, reason) do
+      state
+    else
+      log_recent_reconciliation_needed(state, reason)
+      start_reconciliation(state, "recent metadata changed: #{reason.summary}")
+    end
+  end
+
   defp reconciliation_metadata_reason(previous_metadata, current_metadata) do
     previous_keys = previous_metadata |> Map.keys() |> MapSet.new()
     current_keys = current_metadata |> Map.keys() |> MapSet.new()
@@ -817,9 +826,32 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         ),
       added_hours: added_hours,
       removed_hours: removed_hours,
-      changed_hours: changed_hours
+      changed_hours: changed_hours,
+      current_metadata: current_metadata
     }
   end
+
+  defp recent_metadata_grace_active?(
+         %{recent_mtime_grace_ms: grace_ms},
+         %{
+           added_hours: added_hours,
+           removed_hours: [],
+           changed_hours: [_first_changed | _rest_changed] = changed_hours,
+           current_metadata: current_metadata
+         }
+       )
+       when is_integer(grace_ms) and grace_ms > 0 do
+    now_ms = System.os_time(:millisecond)
+    affected_hours = Enum.uniq(added_hours ++ changed_hours)
+
+    Enum.all?(affected_hours, fn hour_key ->
+      current_metadata
+      |> Map.get(hour_key)
+      |> metadata_mtime_fresh?(now_ms, grace_ms)
+    end)
+  end
+
+  defp recent_metadata_grace_active?(_state, _reason), do: false
 
   defp log_recent_reconciliation_needed(state, reason) do
     {level, event, message} =
@@ -918,6 +950,26 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp metadata_mtime_change(previous, current) do
     "mtime #{format_mtime(Map.get(previous, :mtime))} -> #{format_mtime(Map.get(current, :mtime))}"
   end
+
+  defp metadata_mtime_fresh?(%{mtime: mtime}, now_ms, grace_ms) do
+    case mtime_to_unix_ms(mtime) do
+      mtime_ms when is_integer(mtime_ms) -> now_ms - mtime_ms <= grace_ms
+      nil -> false
+    end
+  end
+
+  defp metadata_mtime_fresh?(_metadata, _now_ms, _grace_ms), do: false
+
+  defp mtime_to_unix_ms({{year, month, day}, {hour, minute, second}}) do
+    with {:ok, naive} <- NaiveDateTime.new(year, month, day, hour, minute, second),
+         {:ok, datetime} <- DateTime.from_naive(naive, "Etc/UTC") do
+      DateTime.to_unix(datetime, :millisecond)
+    else
+      _other -> nil
+    end
+  end
+
+  defp mtime_to_unix_ms(_value), do: nil
 
   defp format_mtime({{year, month, day}, {hour, minute, second}}) do
     "#{pad_int(year, 4)}-#{pad_int(month)}-#{pad_int(day)} #{pad_int(hour)}:#{pad_int(minute)}:#{pad_int(second)}"

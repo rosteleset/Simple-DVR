@@ -133,6 +133,14 @@ dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
 
 Segment index по-прежнему раз в 10 секунд проверяет metadata
 текущего/предыдущего hour, чтобы поймать пропущенные filesystem events.
+`SegmentWatcher` намеренно дебаунсит событие завершенного сегмента перед
+`SegmentIndex.segment_created/2`, поэтому сразу после записи файла metadata
+hour-директории может измениться раньше, чем event дойдёт до индекса. Для этой
+штатной гонки действует `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`
+по умолчанию `2000`: если изменённые recent hour-директории имеют совсем свежий
+`mtime`, индекс ждёт следующую проверку вместо warning `segment_index_recent_reconcile_needed`
+и targeted reconciliation. Grace применяется только к изменённым recent hours;
+новые или удалённые hour-директории по-прежнему сразу уходят в reconciliation.
 
 ## Путь playlist
 

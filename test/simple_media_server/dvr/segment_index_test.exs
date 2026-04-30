@@ -23,6 +23,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     reconcile_check_ms =
       Application.get_env(:simple_media_server, :segment_index_reconcile_check_ms)
 
+    recent_mtime_grace_ms =
+      Application.get_env(:simple_media_server, :segment_index_recent_mtime_grace_ms)
+
     snapshot_flush_segments =
       Application.get_env(:simple_media_server, :segment_index_snapshot_flush_segments)
 
@@ -62,6 +65,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_event_driven, event_driven)
       restore_app_env(:segment_index_reconcile_pause_ms, reconcile_pause_ms)
       restore_app_env(:segment_index_reconcile_check_ms, reconcile_check_ms)
+      restore_app_env(:segment_index_recent_mtime_grace_ms, recent_mtime_grace_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
       rm_rf_retry!(root)
     end)
@@ -286,6 +290,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
   } do
     Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
     Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
+    Application.put_env(:simple_media_server, :segment_index_recent_mtime_grace_ms, 0)
 
     camera = %{camera | ingest_producer: "ffmpeg"}
     current_hour = local_hour_dir(0)
@@ -309,6 +314,47 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     assert event.message =~ "reason="
     assert event.reason =~ expected_hour_key
     assert expected_hour_key in event.changedHours or expected_hour_key in event.addedHours
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "defers recent metadata reconciliation while watcher event is still within mtime grace",
+       %{
+         dvr_root: dvr_root,
+         camera: camera
+       } do
+    Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:simple_media_server, :segment_index_reconcile_check_ms, 25)
+    Application.put_env(:simple_media_server, :segment_index_recent_mtime_grace_ms, 5_000)
+
+    current_hour = current_hour_base()
+
+    write_segment(dvr_root, camera.name, current_hour, 60)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+    wait_for_index_idle(pid)
+
+    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 64)
+    Process.sleep(150)
+
+    assert total_count(camera.name) == 1
+
+    refute Enum.any?(
+             EventLogStore.list(200),
+             &(&1.event == "segment_index_recent_reconcile_needed" and
+                 &1.camera == camera.name)
+           )
+
+    SegmentIndex.segment_created(camera.name, second_segment_path)
+    wait_for_total_count(camera.name, 2)
+    Process.sleep(100)
+
+    refute Enum.any?(
+             EventLogStore.list(200),
+             &(&1.event == "segment_index_recent_reconcile_needed" and
+                 &1.camera == camera.name)
+           )
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

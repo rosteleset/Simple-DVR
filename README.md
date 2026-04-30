@@ -117,6 +117,10 @@ Key parameters:
 - `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ingest producer restart
 - `srsApiUrl`: SRS HTTP API base URL for the watchdog, usually `http://127.0.0.1:1985`
 
+Additional DVR index runtime tuning is configured through environment variables:
+
+- `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
+
 `ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path and H.264 RTMP push with audio disabled or known AAC audio copy via a native libavformat `tee` output. Keep `rtmpPushUrl` disabled for H.265/HEVC cameras unless another component transcodes them to H.264. `ffmpeg_nif` still does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding; unsupported cameras automatically select the regular `ffmpeg` CLI producer. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer as well. Build the local NIF with:
 
 ```bash
