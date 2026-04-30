@@ -76,6 +76,53 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
+  test "adds CORS headers to playback media responses", %{camera_name: camera_name} do
+    conn =
+      conn(:get, "/#{camera_name}/index.fmp4.m3u8")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
+    assert get_resp_header(conn, "access-control-allow-methods") == ["GET, HEAD, OPTIONS"]
+
+    assert get_resp_header(conn, "access-control-expose-headers") == [
+             "accept-ranges, cache-control, content-length, content-range, content-type"
+           ]
+
+    segment_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> Router.call([])
+
+    assert segment_conn.status == 200
+    assert get_resp_header(segment_conn, "access-control-allow-origin") == ["*"]
+  end
+
+  test "answers playback CORS preflight without opening management API", %{
+    camera_name: camera_name
+  } do
+    preflight_conn =
+      conn(:options, "/#{camera_name}/index.fmp4.m3u8")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> put_req_header("access-control-request-method", "GET")
+      |> Router.call([])
+
+    assert preflight_conn.status == 204
+    assert get_resp_header(preflight_conn, "access-control-allow-origin") == ["*"]
+
+    assert get_resp_header(preflight_conn, "access-control-allow-headers") == [
+             "accept, content-type, origin, range"
+           ]
+
+    api_conn =
+      conn(:options, "/api/streams")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> Router.call([])
+
+    refute get_resp_header(api_conn, "access-control-allow-origin") == ["*"]
+  end
+
   test "checks static auth on HLS playlist without adding token to segment urls", %{
     camera_name: camera_name
   } do

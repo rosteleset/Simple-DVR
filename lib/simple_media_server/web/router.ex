@@ -33,8 +33,13 @@ defmodule SimpleMediaServer.Web.Router do
                   "video.fmp4.m3u8"
                 ])
   @immutable_cache_control "public, max-age=31536000, immutable"
+  @cors_allowed_methods "GET, HEAD, OPTIONS"
+  @cors_allowed_headers "accept, content-type, origin, range"
+  @cors_exposed_headers "accept-ranges, cache-control, content-length, content-range, content-type"
 
   plug(:maybe_log_request)
+  plug(:put_playback_cors_headers)
+  plug(:maybe_send_playback_cors_preflight)
   plug(Plug.Head)
   plug(SimpleMediaServer.Web.ManagementAuth)
   plug(:match)
@@ -257,6 +262,53 @@ defmodule SimpleMediaServer.Web.Router do
       Plug.Logger.call(conn, Plug.Logger.init([]))
     end
   end
+
+  defp put_playback_cors_headers(conn, _opts) do
+    if playback_cors_request?(conn) do
+      conn
+      |> put_resp_header("access-control-allow-origin", "*")
+      |> put_resp_header("access-control-allow-methods", @cors_allowed_methods)
+      |> put_resp_header("access-control-allow-headers", @cors_allowed_headers)
+      |> put_resp_header("access-control-expose-headers", @cors_exposed_headers)
+      |> put_resp_header("access-control-max-age", "3600")
+    else
+      conn
+    end
+  end
+
+  defp maybe_send_playback_cors_preflight(%Plug.Conn{method: "OPTIONS"} = conn, _opts) do
+    if playback_cors_request?(conn) do
+      conn
+      |> send_resp(204, "")
+      |> halt()
+    else
+      conn
+    end
+  end
+
+  defp maybe_send_playback_cors_preflight(conn, _opts), do: conn
+
+  defp playback_cors_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "embed.html"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.mp4"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "recording_status.json"]}), do: true
+
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, resource]}) do
+    MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-") or
+      String.starts_with?(resource, "archive-") or
+      String.match?(resource, ~r/^\d+-preview\.jpg$/)
+  end
+
+  defp playback_cors_request?(%Plug.Conn{
+         path_info: [_camera, _year, _month, _day, _hour, _minute, resource]
+       }),
+       do:
+         String.ends_with?(resource, "-preview.jpg") or
+           String.ends_with?(resource, "-preview.mp4")
+
+  defp playback_cors_request?(_conn), do: false
 
   defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true

@@ -88,6 +88,10 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `POST /api/streams/:name/disable`
 - `DELETE /api/streams/:name`
 
+Playback and media endpoints (`m3u8`, `/dvr/...`, previews, recording status,
+and archive MP4 export) include CORS headers for cross-origin player pages.
+Management API endpoints under `/api/...` do not expose CORS headers.
+
 For full API and deployment details, see [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md).
 
 For a complete production setup of `Simple-DVR + SRS + nginx` with WebRTC/WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).

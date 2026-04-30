@@ -88,6 +88,10 @@ mix run --no-halt
 - `POST /api/streams/:name/disable`
 - `DELETE /api/streams/:name`
 
+Playback/media endpoints (`m3u8`, `/dvr/...`, previews, recording status и
+выгрузка archive MP4) отдают CORS headers для player-страниц на другом origin.
+Management API endpoints под `/api/...` CORS headers не отдают.
+
 Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
 
 Полный howto по связке `Simple-DVR + SRS + nginx` с WebRTC/WHEP: [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
