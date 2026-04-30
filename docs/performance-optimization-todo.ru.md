@@ -46,6 +46,9 @@ production runtime. Исторические заметки по удаленн�
 - проверять memory plateau только на clean window без start/stop churn;
 - при новом росте RSS сравнить allocator tunables или изоляцию ingest в worker
   process.
+- добавить принудительный `ffprobe` для browser-compatible playlist metadata:
+  запускать, если cache пустой, либо если последняя неудачная попытка была
+  более 1 часа назад; до готовности результата отдавать текущий media playlist.
 
 Приоритетный список практичных CPU-оптимизаций:
 

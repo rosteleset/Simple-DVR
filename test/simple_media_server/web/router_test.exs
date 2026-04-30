@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
   import Plug.Conn
   import Plug.Test
 
+  alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
@@ -26,6 +27,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
     }
 
     :sys.replace_state(Store, fn _old_state -> config end)
+    FFprobeStore.clear(camera.name)
     HLSSessionStore.clear()
 
     segments_root = Config.segments_root(config)
@@ -51,11 +53,13 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     on_exit(fn ->
       HLSSessionStore.clear()
+      FFprobeStore.clear(camera.name)
       if Process.alive?(pid), do: GenServer.stop(pid)
       File.rm_rf!(dvr_root)
     end)
 
     {:ok,
+     camera: camera,
      camera_name: camera.name,
      dvr_root: dvr_root,
      segments_root: segments_root,
@@ -76,6 +80,46 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
+  test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",
+       %{
+         camera: camera,
+         camera_name: camera_name
+       } do
+    put_current_ffprobe(camera)
+
+    conn =
+      conn(:get, "/#{camera_name}/index.fmp4.m3u8?token=secret-token")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXT-X-STREAM-INF:"
+    assert conn.resp_body =~ "AVERAGE-BANDWIDTH=2346000"
+    assert conn.resp_body =~ "BANDWIDTH=3128000"
+    assert conn.resp_body =~ "RESOLUTION=1920x1080"
+    assert conn.resp_body =~ "FRAME-RATE=25.000"
+    assert conn.resp_body =~ ~s(CODECS="hvc1.1.6.L123.B0,mp4a.40.2")
+    assert conn.resp_body =~ "/#{camera_name}/index.fmp4.m3u8?media=1&token=secret-token"
+    refute conn.resp_body =~ "#EXT-X-MAP"
+
+    media_conn =
+      conn(:get, "/#{camera_name}/index.fmp4.m3u8?media=1&token=secret-token")
+      |> Router.call([])
+
+    assert media_conn.status == 200
+    refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
+    assert media_conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+
+    alias_conn =
+      conn(:get, "/#{camera_name}/live.m3u8?media=0&token=secret-token")
+      |> Router.call([])
+
+    assert alias_conn.status == 200
+    assert alias_conn.resp_body =~ "#EXT-X-STREAM-INF:"
+    assert alias_conn.resp_body =~ "/#{camera_name}/live.m3u8?media=1&token=secret-token"
+    refute alias_conn.resp_body =~ "media=0"
+  end
+
   test "adds CORS headers to playback media responses", %{camera_name: camera_name} do
     conn =
       conn(:get, "/#{camera_name}/index.fmp4.m3u8")
@@ -89,6 +133,8 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert get_resp_header(conn, "access-control-expose-headers") == [
              "accept-ranges, cache-control, content-length, content-range, content-type"
            ]
+
+    refute conn.resp_body =~ "#EXT-X-STREAM-INF"
 
     segment_conn =
       conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
@@ -422,6 +468,48 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
+  test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",
+       %{
+         camera: camera,
+         camera_name: camera_name
+       } do
+    put_current_ffprobe(camera)
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    conn =
+      conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?token=secret-token")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXT-X-STREAM-INF:"
+    assert conn.resp_body =~ ~s(CODECS="hvc1.1.6.L123.B0,mp4a.40.2")
+
+    assert conn.resp_body =~
+             "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?media=1&token=secret-token"
+
+    media_conn =
+      conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?media=1&token=secret-token")
+      |> Router.call([])
+
+    assert media_conn.status == 200
+    refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
+    assert media_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+
+    query_conn =
+      conn(
+        :get,
+        "/#{camera_name}/dvr.m3u8?start=2024-02-28T10:00:00&end=2024-02-28T10:00:04&token=secret-token"
+      )
+      |> Router.call([])
+
+    assert query_conn.status == 200
+    assert query_conn.resp_body =~ "#EXT-X-STREAM-INF:"
+
+    assert query_conn.resp_body =~
+             "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00&end=2024-02-28T10:00:04&token=secret-token"
+  end
+
   test "serves archive playlist with byte ranges for self-initializing fmp4", %{
     camera_name: camera_name,
     segments_root: segments_root
@@ -514,6 +602,26 @@ defmodule SimpleMediaServer.Web.RouterTest do
       Process.sleep(20)
       wait_for_entries(camera_name, min_count, attempts - 1)
     end
+  end
+
+  defp put_current_ffprobe(%Camera{} = camera) do
+    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+      status: "ok",
+      streams: [
+        %{
+          "codec_type" => "video",
+          "codec_name" => "hevc",
+          "profile" => "Main",
+          "level" => "123",
+          "width" => "1920",
+          "height" => "1080",
+          "avg_frame_rate" => "25/1",
+          "bit_rate" => "3000000"
+        },
+        %{"codec_type" => "audio", "codec_name" => "aac", "bit_rate" => "128000"}
+      ],
+      format: %{"bit_rate" => "3128000"}
+    })
   end
 
   defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do

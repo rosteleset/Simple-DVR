@@ -228,7 +228,7 @@ defmodule SimpleMediaServer.Web.Router do
   get "/:camera/:resource" do
     cond do
       MapSet.member?(@live_aliases, resource) ->
-        LiveController.show(conn, camera)
+        LiveController.show(conn, camera, resource)
 
       String.match?(resource, ~r/^\d+-preview\.jpg$/) ->
         PreviewController.timestamp_jpeg(conn, camera, resource)

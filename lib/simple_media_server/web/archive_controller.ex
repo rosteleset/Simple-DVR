@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.HLSSessionStore
+  alias SimpleMediaServer.Web.HLSMasterPlaylist
   alias SimpleMediaServer.Web.PlaybackAuth
 
   @mp4_export_cleanup_delay_ms :timer.minutes(30)
@@ -26,7 +27,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
       {start_at, end_at} ->
         with {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
              {:ok, end_unix} <- Timestamps.parse_request_time(end_at) do
-          playlist(conn, camera_name, start_unix, end_unix)
+          playlist(conn, camera_name, start_unix, end_unix, "dvr.m3u8")
         else
           {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
         end
@@ -38,7 +39,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
       [from, duration] ->
         case {Integer.parse(from), Integer.parse(duration)} do
           {{from, ""}, {duration, ""}} ->
-            playlist(conn, camera_name, from, from + duration)
+            playlist(conn, camera_name, from, from + duration, resource)
 
           _other ->
             send_resp(conn, 400, "Invalid timestamp")
@@ -65,7 +66,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
     end
   end
 
-  defp playlist(conn, camera_name, start_unix, end_unix) do
+  defp playlist(conn, camera_name, start_unix, end_unix, resource) do
     Profiling.span(
       "web.archive_controller.playlist",
       %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
@@ -73,7 +74,9 @@ defmodule SimpleMediaServer.Web.ArchiveController do
         case ControllerHelpers.fetch_camera(camera_name) do
           {:ok, config, camera} ->
             with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true) do
-              send_playlist(conn, config, camera_name, start_unix, end_unix)
+              conn
+              |> fetch_query_params()
+              |> send_playlist(config, camera, camera_name, start_unix, end_unix, resource)
             else
               {:error, conn, status, body} -> send_resp(conn, status, body)
             end
@@ -85,7 +88,28 @@ defmodule SimpleMediaServer.Web.ArchiveController do
     )
   end
 
-  defp send_playlist(conn, config, camera_name, start_unix, end_unix) do
+  defp send_playlist(conn, config, camera, camera_name, start_unix, end_unix, resource) do
+    if HLSMasterPlaylist.master_request?(conn, resource) do
+      child_uri = HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource)
+
+      case HLSMasterPlaylist.build(camera, child_uri) do
+        {:ok, playlist} -> send_master_playlist(conn, camera_name, playlist)
+        :error -> send_media_playlist(conn, config, camera_name, start_unix, end_unix)
+      end
+    else
+      send_media_playlist(conn, config, camera_name, start_unix, end_unix)
+    end
+  end
+
+  defp send_master_playlist(conn, camera_name, playlist) do
+    HLSSessionStore.track(conn, camera_name, "archive-master-playlist")
+
+    conn
+    |> put_resp_content_type("application/vnd.apple.mpegurl")
+    |> send_resp(200, playlist)
+  end
+
+  defp send_media_playlist(conn, config, camera_name, start_unix, end_unix) do
     selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
     playlist_entries = PlaylistEntries.build(config, camera_name, selected_entries)
 
