@@ -63,12 +63,16 @@ mix run --no-halt
 - `GET /dashboard` совместимый redirect на `/admin#dashboard`
 - `GET /api/system/status`
 - `GET /api/config`
+- `GET /api/ffmpeg-args-rules`
+- `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
+- `POST /api/streams/:name/ffprobe`
+- `GET /api/streams/:name/ffmpeg-args/recommendation`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -136,7 +140,8 @@ scripts/build-ffmpeg-ingest-nif.sh
 - задавать глобальный `Auth backend URL` и per-stream режим/token playback-авторизации
 - показывать ограниченный in-memory stdout/stderr-style log ingest producer для выбранного потока
 - показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексации архива, preview и export
-- показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо`
+- показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
+- заполнять `ffmpegArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: SRS playback clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR; собственные RTMP publisher-сессии Simple-DVR скрываются и считаются отдельно
 - показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
@@ -157,7 +162,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Тег `SRS publish ok` в списке потоков означает, что у потока есть `rtmpPushUrl`, а SRS сейчас видит опубликованный stream. Это не доказывает, что браузер декодирует видео. При диагностике WebRTC playback разделяйте SRS publish, установление WHEP-сессии и реальное воспроизведение frames в video element.
 
-Если ffprobe завершился ошибкой, SimpleDVR сохраняет ошибку в `ffprobeSummary`, показывает поток в счетчике `Ffprobe error` и автоматически пробует повторить ffprobe через 5 минут, пока статус не станет успешным или настройки потока не изменятся.
+SimpleDVR больше не запускает ffprobe при старте потока. Web-панель или `POST /api/streams/:name/ffprobe` запускают его по требованию, сохраняют результат в cache и переиспользуют его, пока у потока не изменились `source` и `ffmpegInputArgs`. Если ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary` и видна в счетчике `Ffprobe error`, пока оператор не запустит ffprobe снова.
 
 Playback-авторизация применяется к HLS playlist endpoints и Simple-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Simple-DVR не отслеживает, передаются как `NonAvailable`.
 
@@ -191,6 +196,7 @@ curl -X POST http://127.0.0.1:3000/api/streams/cam3/disable
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/enable
 curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/ffprobe
+curl http://127.0.0.1:3000/api/streams/cam3/ffmpeg-args/recommendation
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \

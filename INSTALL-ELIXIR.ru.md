@@ -113,12 +113,16 @@ Endpoint для runtime-management:
 
 - `GET /api/system/status`
 - `GET /api/config`
+- `GET /api/ffmpeg-args-rules`
+- `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
+- `POST /api/streams/:name/ffprobe`
+- `GET /api/streams/:name/ffmpeg-args/recommendation`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -238,7 +242,8 @@ http://127.0.0.1:3000/dashboard
 - `POST /api/streams/bulk` для массового runtime start/stop, persistent enable/disable и удаления выбранных потоков; admin panel опрашивает `GET /api/streams/bulk/:id` для прогресса задачи
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr-style log ingest producer выбранного потока
 - `GET /api/logs` для ограниченного in-memory глобального лога SimpleDVR: управление потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексация архива, preview generation и archive export
-- `GET /api/streams/:name/ffprobe` для последней сохранённой информации `ffprobe`; probe выполняется при запуске ingest producer, ошибка probe не блокирует запуск потока
+- `GET /api/streams/:name/ffprobe` для кешированной информации `ffprobe`, соответствующей текущим source/input args потока; `POST /api/streams/:name/ffprobe` запускает ffprobe по требованию
+- `GET /api/streams/:name/ffmpeg-args/recommendation` возвращает рекомендованные `ffmpegArgs` по кешированной codec-информации и редактируемым JSON-rules
 - `GET/PATCH /api/config` для глобальных настроек вроде `authBackendUrl`
 - `GET /api/sessions` для клиентских сессий: SRS playback clients читаются из SRS API, собственные RTMP publisher-сессии Simple-DVR скрываются из таблицы и отдаются как `srs.hiddenPublishers`, а HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел Simple-DVR
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива

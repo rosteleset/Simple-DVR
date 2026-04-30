@@ -6,7 +6,6 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   require Logger
 
   alias SimpleMediaServer.Camera.FFmpegLogStore
-  alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.Store
@@ -160,8 +159,6 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         Logger.info("Args: #{Enum.join(last_args, " ")}")
         log_event(state.camera.name, :info, "Starting #{producer_module.name()}")
         log_event(state.camera.name, :info, "Args: #{Enum.join(last_args, " ")}")
-
-        FFprobe.start_async(state.camera)
 
         next_state =
           Map.merge(state, %{

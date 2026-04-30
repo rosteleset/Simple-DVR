@@ -166,18 +166,16 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
     rtmp_push_blank?(camera.rtmp_push_url) or not copy_audio?(camera) or rtmp_copy_audio?(camera)
   end
 
-  defp rtmp_copy_audio?(%Camera{name: name}) when is_binary(name) do
-    case ffprobe_summary(name) do
+  defp rtmp_copy_audio?(%Camera{} = camera) do
+    case ffprobe_summary(camera) do
       %{audioCodec: nil} -> true
       %{audioCodec: codec} when is_binary(codec) -> String.downcase(codec) == "aac"
       _summary -> false
     end
   end
 
-  defp rtmp_copy_audio?(_camera), do: false
-
-  defp ffprobe_summary(name) do
-    FFprobeStore.summary(name)
+  defp ffprobe_summary(%Camera{} = camera) do
+    FFprobeStore.summary_current(camera)
   rescue
     _error -> nil
   catch

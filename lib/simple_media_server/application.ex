@@ -14,7 +14,6 @@ defmodule SimpleMediaServer.Application do
       {SimpleMediaServer.Camera.RuntimeState, []},
       {SimpleMediaServer.Camera.FFmpegLogStore, []},
       {SimpleMediaServer.Camera.FFprobeStore, []},
-      {SimpleMediaServer.Camera.FFprobeRetry, []},
       {SimpleMediaServer.Streams.BulkJobStore, []},
       {SimpleMediaServer.Web.HLSSessionStore, []},
       {Registry, keys: :unique, name: SimpleMediaServer.Registry},

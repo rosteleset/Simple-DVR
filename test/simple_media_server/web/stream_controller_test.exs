@@ -18,6 +18,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     unique = System.unique_integer([:positive])
     dvr_root = Path.join(System.tmp_dir!(), "sms_stream_api_dvr_#{unique}")
     config_path = Path.join(System.tmp_dir!(), "sms_stream_api_config_#{unique}.json")
+    rules_path = Path.join(System.tmp_dir!(), "sms_stream_api_rules_#{unique}.json")
 
     camera = %Camera{
       name: "api_cam_#{unique}",
@@ -34,6 +35,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     }
 
     old_config_path = System.get_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH")
+    old_rules_path = System.get_env("SIMPLE_MEDIA_SERVER_FFMPEG_ARGS_RULES_PATH")
     old_management_token_env = System.get_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN")
 
     old_management_allow_remote_env =
@@ -46,6 +48,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     File.write!(config_path, Jason.encode!(Writer.to_map(config)))
     System.put_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", config_path)
+    System.put_env("SIMPLE_MEDIA_SERVER_FFMPEG_ARGS_RULES_PATH", rules_path)
     System.delete_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN")
     System.delete_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE")
     Application.delete_env(:simple_media_server, :management_token)
@@ -61,12 +64,14 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
       end
 
       restore_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", old_config_path)
+      restore_env("SIMPLE_MEDIA_SERVER_FFMPEG_ARGS_RULES_PATH", old_rules_path)
       restore_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN", old_management_token_env)
       restore_env("SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
       restore_app_env(:management_token, old_management_token)
       restore_app_env(:management_allow_remote, old_management_allow_remote)
       rm_rf_with_retries!(dvr_root)
       File.rm(config_path)
+      File.rm(rules_path)
     end)
 
     {:ok, camera: camera, config_path: config_path}
@@ -228,6 +233,35 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
                "bitRate" => 3_128_000
              }
            } = Jason.decode!(show_conn.resp_body)
+  end
+
+  test "returns ffmpeg args recommendation from cached ffprobe", %{camera: camera} do
+    :ok =
+      FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+        status: "ok",
+        source: camera.source,
+        streams: [
+          %{"codec_type" => "video", "codec_name" => "h264"},
+          %{"codec_type" => "audio", "codec_name" => "aac"}
+        ],
+        format: %{}
+      })
+
+    conn =
+      conn(:get, "/api/streams/#{camera.name}/ffmpeg-args/recommendation")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "name" => name,
+             "videoCodec" => "h264",
+             "audioCodec" => "aac",
+             "ffmpegArgs" => [],
+             "rule" => %{"name" => "h264-hls"}
+           } = Jason.decode!(conn.resp_body)
+
+    assert name == camera.name
   end
 
   test "runs bulk stream actions", %{camera: camera} do

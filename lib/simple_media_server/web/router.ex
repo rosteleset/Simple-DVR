@@ -12,6 +12,7 @@ defmodule SimpleMediaServer.Web.Router do
   alias SimpleMediaServer.Web.ConfigController
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.DashboardController
+  alias SimpleMediaServer.Web.FFmpegArgsRulesController
   alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.LiveController
   alias SimpleMediaServer.Web.LogController
@@ -70,6 +71,14 @@ defmodule SimpleMediaServer.Web.Router do
     ConfigController.update(conn)
   end
 
+  get "/api/ffmpeg-args-rules" do
+    FFmpegArgsRulesController.show(conn)
+  end
+
+  put "/api/ffmpeg-args-rules" do
+    FFmpegArgsRulesController.update(conn)
+  end
+
   get "/api/sessions" do
     SessionController.index(conn)
   end
@@ -92,6 +101,10 @@ defmodule SimpleMediaServer.Web.Router do
 
   post "/api/streams/:name/ffprobe" do
     StreamController.refresh_ffprobe(conn, name)
+  end
+
+  get "/api/streams/:name/ffmpeg-args/recommendation" do
+    StreamController.ffmpeg_args_recommendation(conn, name)
   end
 
   post "/api/streams/bulk" do

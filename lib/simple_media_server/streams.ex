@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.Streams do
   @moduledoc false
 
   alias SimpleMediaServer.Camera.Manager
+  alias SimpleMediaServer.Camera.FFmpegArgsRules
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.FFprobeStore
@@ -38,7 +39,7 @@ defmodule SimpleMediaServer.Streams do
   def list do
     config = Store.get()
     srs_lookup = srs_lookup(config.cameras, config)
-    ffprobe_summaries = FFprobeStore.summaries(Enum.map(config.cameras, & &1.name))
+    ffprobe_summaries = FFprobeStore.summaries_current(config.cameras)
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
 
     Enum.map(
@@ -57,9 +58,7 @@ defmodule SimpleMediaServer.Streams do
            camera,
            config,
            srs_lookup([camera], config),
-           %{
-             name => FFprobeStore.summary(name)
-           },
+           %{name => FFprobeStore.summary_current(camera)},
            RuntimeState.runtime_statuses([camera])
          )}
 
@@ -77,7 +76,7 @@ defmodule SimpleMediaServer.Streams do
 
   def ffprobe(name) when is_binary(name) do
     case Store.fetch_camera(name) do
-      {:ok, _camera} -> {:ok, %{name: name, ffprobe: FFprobeStore.get(name)}}
+      {:ok, camera} -> {:ok, %{name: name, ffprobe: FFprobeStore.get_current(camera)}}
       :error -> {:error, :not_found}
     end
   end
@@ -86,7 +85,17 @@ defmodule SimpleMediaServer.Streams do
     case Store.fetch_camera(name) do
       {:ok, camera} ->
         :ok = FFprobe.start_async(camera, min_interval_ms: 0)
-        {:ok, %{name: name, ffprobe: FFprobeStore.get(name), refresh: "queued"}}
+        {:ok, %{name: name, ffprobe: FFprobeStore.get_current(camera), refresh: "queued"}}
+
+      :error ->
+        {:error, :not_found}
+    end
+  end
+
+  def ffmpeg_args_recommendation(name) when is_binary(name) do
+    case Store.fetch_camera(name) do
+      {:ok, camera} ->
+        FFmpegArgsRules.recommend(camera, FFprobeStore.summary_current(camera))
 
       :error ->
         {:error, :not_found}
@@ -243,9 +252,7 @@ defmodule SimpleMediaServer.Streams do
       camera,
       Store.get(),
       :skip_srs,
-      %{
-        camera.name => FFprobeStore.summary(camera.name)
-      },
+      %{camera.name => FFprobeStore.summary_current(camera)},
       RuntimeState.runtime_statuses([camera])
     )
   end

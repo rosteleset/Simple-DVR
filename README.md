@@ -63,12 +63,16 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /dashboard` compatibility redirect to `/admin#dashboard`
 - `GET /api/system/status`
 - `GET /api/config`
+- `GET /api/ffmpeg-args-rules`
+- `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
+- `POST /api/streams/:name/ffprobe`
+- `GET /api/streams/:name/ffmpeg-args/recommendation`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -136,7 +140,8 @@ The panel can:
 - configure global `Auth backend URL` and per-stream playback authorization mode/token
 - show bounded in-memory stdout/stderr-style logs from the selected stream's ingest producer
 - show the bounded in-memory global SimpleDVR event log for stream management, ingest lifecycle, SRS watchdog, retention cleanup, archive indexing, previews, and exports
-- show the last saved `ffprobe` stream information in the `Ffprobe info` tab
+- show the last saved `ffprobe` stream information in the `Ffprobe info` tab and run ffprobe on demand
+- fill `ffmpegArgs` from the selected stream's cached codec info and editable JSON rules in Settings
 - show client sessions in the `Clients` tab: SRS playback clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR; Simple-DVR RTMP publisher sessions are hidden and counted separately
 - show server state in the `Dashboard` tab from `GET /api/system/status`: CPU/core load, load average, RAM/swap, OS process counts and top processes, network counters/rates, disk usage, and BEAM memory/process diagnostics
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
@@ -157,7 +162,7 @@ When the panel is opened through the Elixir port `3000`, WebRTC is not available
 
 The stream-list `SRS publish ok` tag means the stream has `rtmpPushUrl` and SRS currently sees the published stream. It does not prove that a browser has decoded video frames. For browser playback diagnostics, distinguish SRS publish, WHEP session establishment, and actual playback in the video element.
 
-If ffprobe fails, SimpleDVR stores the error in `ffprobeSummary`, shows the stream in the `Ffprobe error` counter, and automatically retries ffprobe after 5 minutes until the status becomes successful or the stream settings change.
+SimpleDVR does not run ffprobe during stream startup. The admin panel or `POST /api/streams/:name/ffprobe` runs it on demand, stores the result in the ffprobe cache, and reuses it while the stream `source` and `ffmpegInputArgs` stay unchanged. If ffprobe fails, the last error is stored in `ffprobeSummary` and shown in the `Ffprobe error` counter until the operator runs ffprobe again.
 
 Playback authorization applies to HLS playlist endpoints and the Simple-DVR `/:camera/whep/` endpoint. DVR segment URLs under `/dvr/...` are not tokenized by generated playlists. `authBackend` calls the configured `authBackendUrl` with Flussonic-compatible play auth query parameters; fields that Simple-DVR does not track are sent as `NonAvailable`.
 
@@ -191,6 +196,7 @@ curl -X POST http://127.0.0.1:3000/api/streams/cam3/disable
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/enable
 curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/ffprobe
+curl http://127.0.0.1:3000/api/streams/cam3/ffmpeg-args/recommendation
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \

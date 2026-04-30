@@ -111,6 +111,8 @@
     clearWhepBase: document.getElementById("clear-whep-base"),
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
+    ffmpegArgsRulesForm: document.getElementById("ffmpeg-args-rules-form"),
+    ffmpegArgsRulesJson: document.getElementById("ffmpeg-args-rules-json"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
     streamSummary: document.getElementById("stream-summary"),
@@ -197,6 +199,7 @@
     audioArgs: document.getElementById("stream-audio-args"),
     inputArgs: document.getElementById("stream-input-args"),
     ffmpegArgs: document.getElementById("stream-ffmpeg-args"),
+    autoFfmpegArgs: document.getElementById("auto-ffmpeg-args"),
     newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
@@ -261,7 +264,7 @@
       body = text;
     }
     if (!response.ok) {
-      const message = body && body.error ? body.error : `HTTP ${response.status}`;
+      const message = body && (body.message || body.error) ? body.message || body.error : `HTTP ${response.status}`;
       throw new Error(message);
     }
     return body;
@@ -279,6 +282,7 @@
     const data = await api("/api/config");
     state.serverConfig = data || {};
     renderServerConfig();
+    if (els.ffmpegArgsRulesJson) await loadFfmpegArgsRules();
   }
 
   async function saveServerConfig(event) {
@@ -302,6 +306,24 @@
         field.value = value == null ? "" : String(value);
       }
     });
+  }
+
+  async function loadFfmpegArgsRules() {
+    const data = await api("/api/ffmpeg-args-rules");
+    els.ffmpegArgsRulesJson.value = JSON.stringify(data || {}, null, 2);
+  }
+
+  async function saveFfmpegArgsRules(event) {
+    event.preventDefault();
+    let payload;
+    try {
+      payload = JSON.parse(els.ffmpegArgsRulesJson.value || "{}");
+    } catch (error) {
+      throw new Error(`Rules JSON: ${error.message}`);
+    }
+    const data = await jsonApi("/api/ffmpeg-args-rules", "PUT", payload);
+    els.ffmpegArgsRulesJson.value = JSON.stringify(data || {}, null, 2);
+    toast("FFmpeg args rules сохранены");
   }
 
   function serverConfigPayload() {
@@ -1130,6 +1152,7 @@
     els.buildMp4Link.disabled = !hasSelection;
     els.refreshRanges.disabled = !hasSelection;
     els.refreshFfprobe.disabled = !hasSelection;
+    els.autoFfmpegArgs.disabled = !hasSelection;
   }
 
   function livePlaybackAvailable(stream) {
@@ -1977,6 +2000,16 @@
     await loadStreams(true);
   }
 
+  async function applyRecommendedFfmpegArgs() {
+    const stream = requireStream();
+    const data = await api(`/api/streams/${encodeURIComponent(stream.name)}/ffmpeg-args/recommendation`);
+    els.ffmpegArgs.value = lines(data.ffmpegArgs || []);
+    state.formDirty = true;
+
+    const ruleName = data.rule && data.rule.name ? ` (${data.rule.name})` : "";
+    toast(data.warning || `FFmpeg args заполнены${ruleName}`);
+  }
+
   function requireStream() {
     const stream = selectedStream();
     if (!stream) throw new Error("stream is not selected");
@@ -2108,6 +2141,7 @@
           apiItem("Клиентские сессии", "GET", "/api/sessions"),
           apiItem("Глобальный лог SimpleDVR", "GET", "/api/logs"),
           apiItem("Глобальные настройки", "GET", "/api/config"),
+          apiItem("FFmpeg args rules", "GET", "/api/ffmpeg-args-rules"),
           apiItem("Системная диагностика", "GET", "/api/system/status"),
           apiItem("Добавить поток", "POST", "/api/streams"),
           apiItem("Массовые операции", "POST", "/api/streams/bulk"),
@@ -2116,6 +2150,7 @@
           apiItem("Логи потока", "GET", `/api/streams/${name}/logs`),
           apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
           apiItem("Запустить ffprobe", "POST", `/api/streams/${name}/ffprobe`),
+          apiItem("Рекомендовать ffmpegArgs", "GET", `/api/streams/${name}/ffmpeg-args/recommendation`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
           apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
           apiItem("Старт runtime", "POST", `/api/streams/${name}/start`),
@@ -2960,6 +2995,7 @@
       renderApiLinksIfOpen(selectedStream());
     });
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
+    els.ffmpegArgsRulesForm.addEventListener("submit", (event) => guarded(() => saveFfmpegArgsRules(event)));
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
       state.streamPage = 1;
@@ -3041,6 +3077,7 @@
     els.form.addEventListener("input", () => {
       state.formDirty = true;
     });
+    els.autoFfmpegArgs.addEventListener("click", () => guarded(applyRecommendedFfmpegArgs));
     els.authMode.addEventListener("change", updateAuthTokenState);
     els.newStream.addEventListener("click", () => {
       resetPlayerState();

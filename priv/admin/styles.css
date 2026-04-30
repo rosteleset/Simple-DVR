@@ -149,7 +149,14 @@ label {
   margin-top: 18px;
 }
 
-.global-config-form h4 {
+.ffmpeg-rules-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.global-config-form h4,
+.ffmpeg-rules-form h4 {
   margin: 0;
   font-size: 15px;
 }
@@ -174,6 +181,33 @@ label {
 
 .settings-checks input {
   width: auto;
+}
+
+.arg-field {
+  display: grid;
+  gap: 6px;
+}
+
+.field-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-head label {
+  min-width: 0;
+}
+
+.field-head button {
+  flex: none;
+}
+
+.ffmpeg-rules-form textarea {
+  min-height: 340px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
 }
 
 .input-row,
