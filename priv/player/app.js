@@ -228,6 +228,11 @@
 
     state.allStart = state.ranges[0].from;
     state.allEnd = Math.max(lastRangeEnd(), nowUnix());
+    const currentSpan = state.viewStart && state.viewEnd ? state.viewEnd - state.viewStart : null;
+
+    if (state.mode === "live") {
+      state.allEnd = liveTimelineMaxEnd(currentSpan || liveTimelineSpan(nowUnix()));
+    }
 
     if (state.mode === "live" && state.liveFollow) {
       state.playheadUnix = nowUnix();
@@ -241,7 +246,6 @@
       return;
     }
 
-    const currentSpan = state.viewStart && state.viewEnd ? state.viewEnd - state.viewStart : null;
     if (currentSpan && currentSpan > 0) {
       const configuredSpan = Number(state.timelineWindow);
       setTimelineView(state.viewStart, Number.isFinite(configuredSpan) ? configuredSpan : currentSpan);
@@ -482,6 +486,7 @@
 
   function setTimelineView(start, span) {
     if (!state.allStart || !state.allEnd) return;
+    if (state.mode === "live") state.allEnd = liveTimelineMaxEnd(span);
     const maxSpan = Math.max(1, Math.round(state.allEnd - state.allStart));
     const safeSpan = Math.max(1, Math.min(Math.round(span), maxSpan));
     let viewStart = Math.round(start);
@@ -503,6 +508,7 @@
 
   function setTimelineViewAnchored(anchorUnix, span, anchorRatio) {
     const safeRatio = Math.min(Math.max(anchorRatio, 0), 1);
+    if (state.mode === "live") state.allEnd = liveTimelineMaxEnd(span);
     const maxSpan = Math.max(1, Math.round(state.allEnd - state.allStart));
     const minSpan = Math.min(maxSpan, TIMELINE_MIN_WINDOW_SECONDS);
     const safeSpan = Math.max(minSpan, Math.min(Math.round(span), maxSpan));
@@ -720,9 +726,11 @@
     if (forceFollow || state.liveFollow) return centerLiveTimeline(unix);
 
     let changed = false;
+    const span = state.viewStart && state.viewEnd ? state.viewEnd - state.viewStart : liveTimelineSpan(unix);
+    const nextAllEnd = liveTimelineMaxEnd(span);
 
-    if (!state.allEnd || unix > state.allEnd) {
-      state.allEnd = unix;
+    if (state.allEnd !== nextAllEnd) {
+      state.allEnd = nextAllEnd;
       changed = true;
     }
 
@@ -736,7 +744,6 @@
       return changed;
     }
 
-    const span = state.viewEnd - state.viewStart;
     const justPassedRightEdge = unix > state.viewEnd && unix - state.viewEnd <= LIVE_EDGE_FOLLOW_SECONDS;
     if (forceFollow || justPassedRightEdge) {
       setTimelineView(unix - span * 0.92, span);
@@ -752,12 +759,16 @@
     const previousAllEnd = state.allEnd;
     const span = liveTimelineSpan(unix);
     const start = state.timelineWindow === "all" ? state.allStart : unix - span / 2;
-    const end = start + span;
 
-    state.allEnd = Math.max(lastRangeEnd(), nowUnix(), Math.round(end));
+    state.allEnd = liveTimelineMaxEnd(span);
     setTimelineView(start, span);
 
     return previousStart !== state.viewStart || previousEnd !== state.viewEnd || previousAllEnd !== state.allEnd;
+  }
+
+  function liveTimelineMaxEnd(span) {
+    const safeSpan = Number.isFinite(span) && span > 0 ? span : liveTimelineSpan(nowUnix());
+    return Math.max(lastRangeEnd(), nowUnix() + Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.round(safeSpan / 2)));
   }
 
   function liveTimelineSpan(unix) {
