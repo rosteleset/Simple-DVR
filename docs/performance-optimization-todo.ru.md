@@ -39,6 +39,33 @@ production runtime. Исторические заметки по удаленн�
   Это подтверждает RTMP/SRS push как один из главных кандидатов для экономии
   native CPU/network, если WebRTC не нужен постоянно.
 
+Проверено 2026-05-01 на `video-server.freedom1.ru`, commit `cef11301aa60`:
+
+- сервис обслуживал `900` streams, из них `792` enabled/running; `ffprobe`
+  процессов не было, отдельный OS `ffmpeg` процесс был один и относился к MP4
+  preview generation;
+- 30-секундный `/proc` sample показал `beam.smp` около `694%` CPU; ingest
+  profile по `792` native ingest threads объяснил около `597%` CPU, то есть
+  основная нагрузка остается внутри native ingest, но BEAM control plane снова
+  заметен;
+- light BEAM profile показал около `8.5M reductions/sec`; detailed profile
+  отнес основную часть к `SegmentIndex`: примерно `7.5-7.8M reductions/sec`
+  (`~92%` BEAM reductions). Это уже не похоже на `Config.Store` lookup hot path
+  или частый fallback polling: текущий главный BEAM hot path — обработка
+  event-driven per-segment updates в `SegmentIndex`;
+- `SegmentWatcher` остался примерно `204-211k reductions/sec`, `Config.Store`
+  примерно `58-59k reductions/sec`, `FFmpegRunner` примерно `86k
+  reductions/sec`; это подтверждает, что camera-name cache в watcher и индекс
+  `%{name => camera}` в `Config.Store` не являются текущим главным bottleneck;
+- `FFprobeStore` был около `117k reductions/sec`; `/api/streams` отвечал без
+  timeout, фоновых `ffprobe` запусков не было. Cache содержал `868` записей:
+  `794 ok`, `74 error`; `291` успешная запись была заполнена новым
+  `libavformat` runtime path, старые успешные ffprobe-записи не перетирались;
+- ingest profile показал суммарно около `30k packets/sec`; stage counters
+  `inputReadMsPerSecond` отражают wall time ожидания `av_read_frame`, а не CPU,
+  поэтому для CPU-разложения сейчас надежнее использовать per-thread CPU из
+  ingest profile, а stage counters читать как индикатор блокировок/latency.
+
 Актуальные follow-up:
 
 - повторить large-runtime profile после каждого изменения `ffmpeg_nif`;
@@ -46,6 +73,11 @@ production runtime. Исторические заметки по удаленн�
 - проверять memory plateau только на clean window без start/stop churn;
 - при новом росте RSS сравнить allocator tunables или изоляцию ingest в worker
   process.
+- следующий BEAM-кандидат после production profile 2026-05-01: снизить
+  стоимость `SegmentIndex` per-segment event updates. Проверить batch/window
+  coalescing, уменьшение количества сообщений на segment close и более дешевое
+  обновление recent-hour index без полной переработки структур на каждый
+  сегмент.
 
 Приоритетный список практичных CPU-оптимизаций:
 
@@ -55,20 +87,22 @@ production runtime. Исторические заметки по удаленн�
   `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS` с `10000` до `60000`.
   Если event-driven watcher стабилен, это снижает фоновую BEAM-нагрузку
   `SegmentIndex` без изменения ingest path.
-- `P1`, реализовано в code path, требуется production A/B: сделать
+- `P1`, реализовано и проверено на production: сделать
   `SegmentIndex` watcher-aware. Пока `SegmentWatcher` доступен, recent
   reconciliation выключается; частый fallback включается снова при
   `watcher_unavailable`. Retention/archive events, runtime start и
-  debug/recovery по-прежнему запускают targeted reconciliation явно.
-- `P1`, реализовано в code path, требуется production A/B: убрать
+  debug/recovery по-прежнему запускают targeted reconciliation явно. Проверка
+  2026-05-01 показала, что polling/reconciliation больше не главный источник
+  BEAM CPU; следующий target — обработка самих event-driven segment updates.
+- `P1`, реализовано и проверено на production: убрать
   `Config.Store.fetch_camera/1` из hot path `SegmentWatcher` per-segment events.
   `SegmentWatcher` держит cached `MapSet` имен камер и refresh'ит его только
   при неизвестной камере/перезапуске watcher.
-- `P1`, реализовано в code path, требуется production A/B: добавить индекс
+- `P1`, реализовано и проверено на production: добавить индекс
   `%{name => camera}` в `Config.Store`, чтобы `fetch_camera`,
   update/delete/set_enabled и частые API/runtime lookups не делали линейный
   проход по списку из сотен камер.
-- `P1`, реализовано в code path, требуется production A/B: per-camera/per-stage
+- `P1`, реализовано и проверено на production: per-camera/per-stage
   ingest profile для `ffmpeg_nif` и CLI `ffmpeg`. Native thread id привязан к
   камере, CPU считается по `/proc/<beam_pid>/task/<tid>/stat`, данные отдаются
   через `GET /api/system/ingest_profile` и показываются в Dashboard-таблице с
@@ -85,12 +119,13 @@ production runtime. Исторические заметки по удаленн�
 - `P1`: продолжить автоотключение audio там, где звук не нужен или несовместим
   с HLS/RTMP copy. Это уменьшает packet processing и снижает риск fallback на
   CLI/transcoding path.
-- `P1`, реализовано в code path, требуется production A/B: разделить изменения
+- `P1`, реализовано в code path, покрыто тестами, требуется осторожная
+  production-проверка на отдельной камере: разделить изменения
   настроек потока на ingest-affecting и metadata-only. Изменение `retentionDays`,
   `authMode` и `authToken` теперь обновляет config/runtime state без restart
   ingest producer; input URL, enabled, ingest producer, audio/video args и RTMP
   push по-прежнему перезапускают ingest.
-- `P1`, реализовано в code path, требуется production A/B: отказаться от
+- `P1`, реализовано и проверено на production: отказаться от
   автоматического фонового `ffprobe` для runtime-потоков. `ffmpeg_nif`
   заполняет ffprobe-compatible cache из уже открытого libavformat input, а
   настоящий `ffprobe` остаётся ручным инструментом в UI/API для диагностики и
