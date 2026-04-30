@@ -48,6 +48,10 @@ fi
 
 export MIX_ENV=prod
 export TMPDIR="${BUILD_TMP_DIR}"
+if [ -d "${HOME:-}/.cargo/bin" ]; then
+  PATH="${HOME}/.cargo/bin:$PATH"
+  export PATH
+fi
 mkdir -p "$TMPDIR"
 
 if ! [ -w "$TMPDIR" ]; then
