@@ -6,6 +6,7 @@
   const SEEK_STEP_SECONDS = 30;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const TIMELINE_DRAG_THRESHOLD_PX = 4;
+  const LIVE_EDGE_FOLLOW_SECONDS = 15;
 
   const state = {
     cameraName: cameraNameFromPath(),
@@ -28,6 +29,7 @@
     playheadUnix: null,
     exportStart: null,
     exportEnd: null,
+    liveFollow: false,
     timelineDrag: null,
     playheadDrag: null,
     selectionDrag: null,
@@ -220,6 +222,12 @@
     state.allStart = state.ranges[0].from;
     state.allEnd = Math.max(lastRangeEnd(), nowUnix());
 
+    if (state.mode === "live" && state.liveFollow) {
+      state.playheadUnix = nowUnix();
+      syncLiveTimelineBounds(state.playheadUnix, true);
+      return;
+    }
+
     if (state.timelineWindow === "all") {
       state.viewStart = state.allStart;
       state.viewEnd = state.allEnd;
@@ -281,10 +289,26 @@
     if (visibleRanges.length === 0) return;
     let cursor = state.viewStart;
     for (const range of visibleRanges) {
-      if (range.start > cursor) appendBar("gap-bar", cursor, range.start, span);
+      if (range.start > cursor) appendGap(cursor, range.start, span);
       cursor = Math.max(cursor, range.end);
     }
-    if (cursor < state.viewEnd && state.viewEnd - cursor > 60) appendBar("gap-bar", cursor, state.viewEnd, span);
+    if (cursor < state.viewEnd && state.viewEnd - cursor > 60) appendGap(cursor, state.viewEnd, span);
+  }
+
+  function appendGap(start, end, span) {
+    const now = nowUnix();
+    if (end <= now) {
+      appendBar("gap-bar", start, end, span);
+      return;
+    }
+
+    if (start >= now) {
+      appendBar("future-bar", start, end, span);
+      return;
+    }
+
+    appendBar("gap-bar", start, now, span);
+    appendBar("future-bar", now, end, span);
   }
 
   function renderTicks(span) {
@@ -415,7 +439,10 @@
   function setTimelineWindow(value) {
     state.timelineWindow = value === "all" ? "all" : String(Number(value));
     if (!state.allStart || !state.allEnd) return;
-    if (state.timelineWindow === "all") {
+    if (state.mode === "live") {
+      state.liveFollow = true;
+      syncLiveTimelineBounds(state.playheadUnix || nowUnix(), true);
+    } else if (state.timelineWindow === "all") {
       state.viewStart = state.allStart;
       state.viewEnd = state.allEnd;
     } else {
@@ -472,7 +499,10 @@
     state.mode = "live";
     state.archiveStart = null;
     state.archiveEnd = null;
+    state.liveFollow = true;
     state.playheadUnix = nowUnix();
+    syncLiveTimelineBounds(state.playheadUnix, true);
+    renderTimeline();
     els.modeLabel.textContent = "Live";
     els.liveButton.classList.add("is-live");
     els.speedSelect.value = "1";
@@ -495,6 +525,7 @@
     state.mode = "archive";
     state.archiveStart = start;
     state.archiveEnd = end;
+    state.liveFollow = false;
     state.playheadUnix = start;
     els.modeLabel.textContent = "Archive";
     els.liveButton.classList.remove("is-live");
@@ -623,22 +654,33 @@
 
   function handleVideoTimeUpdate() {
     if (state.playheadDrag) return;
+    let timelineChanged = false;
     if (state.mode === "archive" && state.archiveStart) {
       state.playheadUnix = Math.min(state.archiveStart + els.video.currentTime, state.archiveEnd || Infinity);
     } else if (state.mode === "live") {
       state.playheadUnix = nowUnix();
+      timelineChanged = syncLiveTimelineBounds(state.playheadUnix, false);
     }
     updateClock();
     updateJumpInput();
-    renderMarkers();
+    if (timelineChanged) {
+      renderTimeline();
+    } else {
+      renderMarkers();
+    }
   }
 
   function updateLiveState() {
     if (state.playheadDrag) return;
     if (state.mode === "live") {
       state.playheadUnix = nowUnix();
+      const timelineChanged = syncLiveTimelineBounds(state.playheadUnix, false);
       updateClock();
-      renderMarkers();
+      if (timelineChanged) {
+        renderTimeline();
+      } else {
+        renderMarkers();
+      }
     }
   }
 
@@ -648,6 +690,62 @@
     }
     if (state.mode === "live") return nowUnix();
     return state.playheadUnix;
+  }
+
+  function syncLiveTimelineBounds(unix, forceFollow) {
+    if (!state.dvrEnabled || !state.allStart || !Number.isFinite(unix)) return false;
+    if (forceFollow || state.liveFollow) return centerLiveTimeline(unix);
+
+    let changed = false;
+
+    if (!state.allEnd || unix > state.allEnd) {
+      state.allEnd = unix;
+      changed = true;
+    }
+
+    if (!state.viewStart || !state.viewEnd) return changed;
+
+    if (state.timelineWindow === "all") {
+      if (state.viewEnd !== state.allEnd) {
+        state.viewEnd = state.allEnd;
+        changed = true;
+      }
+      return changed;
+    }
+
+    const span = state.viewEnd - state.viewStart;
+    const justPassedRightEdge = unix > state.viewEnd && unix - state.viewEnd <= LIVE_EDGE_FOLLOW_SECONDS;
+    if (forceFollow || justPassedRightEdge) {
+      setTimelineView(unix - span * 0.92, span);
+      changed = true;
+    }
+
+    return changed;
+  }
+
+  function centerLiveTimeline(unix) {
+    const previousStart = state.viewStart;
+    const previousEnd = state.viewEnd;
+    const previousAllEnd = state.allEnd;
+    const span = liveTimelineSpan(unix);
+    const start = state.timelineWindow === "all" ? state.allStart : unix - span / 2;
+    const end = start + span;
+
+    state.allEnd = Math.max(lastRangeEnd(), nowUnix(), Math.round(end));
+    setTimelineView(start, span);
+
+    return previousStart !== state.viewStart || previousEnd !== state.viewEnd || previousAllEnd !== state.allEnd;
+  }
+
+  function liveTimelineSpan(unix) {
+    if (state.timelineWindow === "all") {
+      return Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.round((unix - state.allStart) * 2));
+    }
+
+    const configuredSpan = Number(state.timelineWindow);
+    if (Number.isFinite(configuredSpan) && configuredSpan > 0) return configuredSpan;
+    if (state.viewStart && state.viewEnd && state.viewEnd > state.viewStart) return state.viewEnd - state.viewStart;
+    return 6 * 3600;
   }
 
   function bindSelectionHandle(handle, side) {
@@ -750,6 +848,7 @@
     }
 
     if (drag.moved && canPan) {
+      state.liveFollow = false;
       const rect = els.timeline.getBoundingClientRect();
       const shift = ((drag.startX - event.clientX) / Math.max(rect.width, 1)) * span;
       setTimelineView(drag.viewStart + shift, span);
@@ -784,6 +883,7 @@
   function handleTimelineWheel(event) {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !state.allStart || !state.allEnd) return;
     event.preventDefault();
+    state.liveFollow = false;
 
     const rect = els.timeline.getBoundingClientRect();
     const ratio = Math.min(Math.max((event.clientX - rect.left) / Math.max(rect.width, 1), 0), 1);
@@ -864,6 +964,7 @@
 
   function panTimeline(direction) {
     if (state.timelineWindow === "all" || !state.viewStart || !state.viewEnd) return;
+    state.liveFollow = false;
     const span = state.viewEnd - state.viewStart;
     const shift = Math.round(span * 0.6 * direction);
     setTimelineView(state.viewStart + shift, span);
