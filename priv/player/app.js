@@ -2,7 +2,8 @@
   const HLS_JS_URL = "https://cdn.jsdelivr.net/npm/hls.js@1.6.7/dist/hls.min.js";
   const ARCHIVE_PLAY_WINDOW_SECONDS = 3600;
   const LIVE_REFRESH_MS = 10000;
-  const RANGE_REFRESH_MS = 30000;
+  const RANGE_REFRESH_MS = 10000;
+  const RANGE_GROWTH_MS = 1000;
   const SEEK_STEP_SECONDS = 30;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const TIMELINE_DRAG_THRESHOLD_PX = 4;
@@ -41,6 +42,7 @@
     playheadDrag: null,
     selectionDrag: null,
     rangeTimer: null,
+    rangeGrowthTimer: null,
     liveTimer: null,
     loadedOnce: false
   };
@@ -99,6 +101,7 @@
         }
       });
       state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
+      state.rangeGrowthTimer = window.setInterval(optimisticGrowLatestRange, RANGE_GROWTH_MS);
     } else if (state.autoplay) {
       guarded(playLive);
     }
@@ -195,6 +198,21 @@
       renderTimeline();
       if (!state.loadedOnce) setStatus(error.message || "archive unavailable", "error");
     }
+  }
+
+  function optimisticGrowLatestRange() {
+    if (!state.dvrEnabled || state.ranges.length === 0) return;
+    if (state.timelineDrag || state.selectionDrag || state.playheadDrag) return;
+
+    const last = state.ranges[state.ranges.length - 1];
+    const now = nowUnix();
+    const currentEnd = last.from + last.duration;
+    if (currentEnd >= now) return;
+    if (state.mode !== "live" && currentEnd < now - RANGE_REFRESH_MS / 1000 - 5) return;
+
+    last.duration = Math.min(now, currentEnd + 1) - last.from;
+    updateTimelineBounds();
+    renderTimeline();
   }
 
   function normalizeRanges(ranges) {
@@ -1191,6 +1209,7 @@
   function cleanup() {
     stopHls();
     if (state.rangeTimer) window.clearInterval(state.rangeTimer);
+    if (state.rangeGrowthTimer) window.clearInterval(state.rangeGrowthTimer);
     if (state.liveTimer) window.clearInterval(state.liveTimer);
   }
 
