@@ -56,6 +56,15 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
     GenServer.call(__MODULE__, {:complete, camera_name, source, ffmpeg_input_args, info})
   end
 
+  def put_runtime_metadata(camera_name, source, ffmpeg_input_args, metadata)
+      when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) and
+             is_map(metadata) do
+    GenServer.call(
+      __MODULE__,
+      {:put_runtime_metadata, camera_name, source, ffmpeg_input_args, metadata}
+    )
+  end
+
   def cancel(camera_name, source, ffmpeg_input_args)
       when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) do
     GenServer.call(__MODULE__, {:cancel, camera_name, source, ffmpeg_input_args})
@@ -156,6 +165,35 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
       {:reply, :ok, put_entry(state, camera_name, next_entry)}
     else
       {:reply, :ok, state}
+    end
+  end
+
+  @impl true
+  def handle_call(
+        {:put_runtime_metadata, camera_name, source, ffmpeg_input_args, metadata},
+        _from,
+        state
+      ) do
+    info = runtime_metadata_info(source, metadata)
+    entry = Map.get(state.entries, camera_name, %{})
+
+    cond do
+      is_nil(info) ->
+        {:reply, :ok, state}
+
+      current_info_sufficient?(entry, source, ffmpeg_input_args) ->
+        {:reply, :ok, state}
+
+      true ->
+        next_entry =
+          entry
+          |> Map.put(:source, source)
+          |> Map.put(:ffmpeg_input_args, ffmpeg_input_args)
+          |> Map.put(:info, normalize_info(info))
+          |> Map.put(:running, false)
+          |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
+
+        {:reply, :ok, put_entry(state, camera_name, next_entry)}
     end
   end
 
@@ -284,8 +322,91 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
     end
   end
 
+  defp current_info_sufficient?(entry, source, ffmpeg_input_args) do
+    with true <- same_probe?(entry, source, ffmpeg_input_args),
+         %{status: "ok", videoCodec: codec, videoWidth: width, videoHeight: height}
+         when is_binary(codec) and is_integer(width) and width > 0 and is_integer(height) and
+                height > 0 <- summarize_info(Map.get(entry, :info)) do
+      true
+    else
+      _other -> false
+    end
+  end
+
   defp same_probe?(entry, source, ffmpeg_input_args) do
     Map.get(entry, :source) == source and Map.get(entry, :ffmpeg_input_args) == ffmpeg_input_args
+  end
+
+  defp runtime_metadata_info(source, metadata) do
+    streams =
+      metadata
+      |> map_value(:streams, "streams")
+      |> normalize_runtime_streams()
+
+    format =
+      metadata
+      |> map_value(:format, "format")
+      |> normalize_runtime_format()
+
+    if runtime_video_stream?(streams) do
+      %{
+        status: "ok",
+        timestamp: DateTime.utc_now() |> DateTime.to_iso8601(),
+        source: source,
+        args: ["libavformat"],
+        streams: streams,
+        programs: [],
+        chapters: [],
+        format: format
+      }
+    end
+  end
+
+  defp normalize_runtime_streams(streams) when is_list(streams) do
+    streams
+    |> Enum.filter(&is_map/1)
+    |> Enum.map(&normalize_runtime_stream/1)
+    |> Enum.reject(&(&1 == %{}))
+  end
+
+  defp normalize_runtime_streams(_streams), do: []
+
+  defp normalize_runtime_stream(stream) do
+    [
+      {"index", [:index, "index"], &integer_value/1},
+      {"codec_type", [:codec_type, "codec_type"], &binary_value/1},
+      {"codec_name", [:codec_name, "codec_name"], &binary_value/1},
+      {"profile", [:profile, "profile"], &binary_value/1},
+      {"level", [:level, "level"], &integer_value/1},
+      {"width", [:width, "width"], &integer_value/1},
+      {"height", [:height, "height"], &integer_value/1},
+      {"avg_frame_rate", [:avg_frame_rate, "avg_frame_rate"], &binary_value/1},
+      {"r_frame_rate", [:r_frame_rate, "r_frame_rate"], &binary_value/1},
+      {"bit_rate", [:bit_rate, "bit_rate"], &integer_value/1},
+      {"sample_rate", [:sample_rate, "sample_rate"], &integer_value/1}
+    ]
+    |> Enum.reduce(%{}, fn {target_key, source_keys, normalizer}, acc ->
+      case normalizer.(first_map_value(stream, source_keys)) do
+        nil -> acc
+        value -> Map.put(acc, target_key, value)
+      end
+    end)
+  end
+
+  defp normalize_runtime_format(format) when is_map(format) do
+    case integer_value(map_value(format, :bit_rate, "bit_rate")) do
+      nil -> %{}
+      bit_rate -> %{"bit_rate" => bit_rate}
+    end
+  end
+
+  defp normalize_runtime_format(_format), do: %{}
+
+  defp runtime_video_stream?(streams) do
+    Enum.any?(streams, fn stream ->
+      Map.get(stream, "codec_type") == "video" and
+        not is_nil(binary_value(Map.get(stream, "codec_name")))
+    end)
   end
 
   defp recent?(nil, _now_ms, _min_interval_ms), do: false
@@ -394,6 +515,36 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   defp blank_to_nil(nil), do: nil
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(value), do: value
+
+  defp first_map_value(map, keys) do
+    Enum.find_value(keys, &map_value(map, &1, &1))
+  end
+
+  defp map_value(map, atom_key, string_key) when is_map(map) do
+    Map.get(map, atom_key) || Map.get(map, string_key)
+  end
+
+  defp map_value(_map, _atom_key, _string_key), do: nil
+
+  defp integer_value(value) when is_integer(value), do: value
+
+  defp integer_value(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {number, ""} -> number
+      _other -> nil
+    end
+  end
+
+  defp integer_value(_value), do: nil
+
+  defp binary_value(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp binary_value(_value), do: nil
 
   defp load_entries(path) do
     case File.read(path) do

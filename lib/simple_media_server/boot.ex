@@ -5,7 +5,6 @@ defmodule SimpleMediaServer.Boot do
 
   require Logger
 
-  alias SimpleMediaServer.Camera.FFprobeBootQueue
   alias SimpleMediaServer.Camera.Manager
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Store
@@ -29,8 +28,6 @@ defmodule SimpleMediaServer.Boot do
     :ok = File.mkdir_p(Config.segments_root(config))
     :ok = File.mkdir_p(Config.previews_root(config))
 
-    ffprobe_queue = FFprobeBootQueue.enqueue_missing(config.cameras)
-
     Enum.each(config.cameras, fn camera ->
       :ok = File.mkdir_p(Config.segment_camera_path(config, camera.name))
       :ok = File.mkdir_p(Config.preview_camera_path(config, camera.name))
@@ -41,8 +38,7 @@ defmodule SimpleMediaServer.Boot do
 
     Logger.info(
       "SimpleMediaServer boot completed for #{length(config.cameras)} cameras " <>
-        "(#{enabled_count} enabled, #{length(ffprobe_queue.pending)} ffprobe pending, " <>
-        "#{length(ffprobe_queue.running)} ffprobe running)"
+        "(#{enabled_count} enabled)"
     )
 
     EventLogStore.append(
@@ -52,9 +48,7 @@ defmodule SimpleMediaServer.Boot do
         source: "boot",
         event: "boot_completed",
         cameras: length(config.cameras),
-        enabled: enabled_count,
-        ffprobePending: length(ffprobe_queue.pending),
-        ffprobeRunning: length(ffprobe_queue.running)
+        enabled: enabled_count
       }
     )
 

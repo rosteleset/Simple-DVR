@@ -46,6 +46,9 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
            %{
              producer: :ffmpeg_nif,
              ref: ref,
+             camera_name: camera.name,
+             source: camera.source,
+             ffmpeg_input_args: camera.ffmpeg_input_args,
              args: compact_args(opts),
              started_at_unix: start_unix
            }}
@@ -96,8 +99,9 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
     FFmpegProducer.runtime_info(handle)
   end
 
-  def runtime_info(%{ref: ref, args: args, started_at_unix: started_at_unix}) do
+  def runtime_info(%{ref: ref, args: args, started_at_unix: started_at_unix} = handle) do
     stats = ingest_stats(ref)
+    persist_runtime_metadata(stats, handle)
 
     %{
       port: nil,
@@ -149,6 +153,21 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
   catch
     :exit, _reason -> %{}
   end
+
+  defp persist_runtime_metadata(
+         %{metadata: %{streams: streams} = metadata},
+         %{camera_name: name, source: source, ffmpeg_input_args: ffmpeg_input_args}
+       )
+       when is_binary(name) and is_binary(source) and is_list(ffmpeg_input_args) and
+              is_list(streams) and streams != [] do
+    FFprobeStore.put_runtime_metadata(name, source, ffmpeg_input_args, metadata)
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp persist_runtime_metadata(_stats, _handle), do: :ok
 
   defp compact_args(opts) do
     args = [

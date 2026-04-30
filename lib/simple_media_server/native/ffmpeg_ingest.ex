@@ -120,13 +120,74 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
       timestampNormalizeNs: non_negative_int(get_stat(stats, "timestampNormalizeNs")),
       writePacketNs: non_negative_int(get_stat(stats, "writePacketNs")),
       finishNs: non_negative_int(get_stat(stats, "finishNs")),
-      lastPacketUnixMs: zero_to_nil(get_stat(stats, "lastPacketUnixMs"))
+      lastPacketUnixMs: zero_to_nil(get_stat(stats, "lastPacketUnixMs")),
+      metadata: decode_metadata(get_stat(stats, "metadata"))
     }
   end
 
   defp decode_stats(_other), do: %{}
 
+  defp decode_metadata(%{} = metadata) do
+    %{
+      streams:
+        metadata
+        |> get_stat("streams")
+        |> decode_streams(),
+      format:
+        metadata
+        |> get_stat("format")
+        |> decode_format()
+    }
+  end
+
+  defp decode_metadata(_metadata), do: %{streams: [], format: %{}}
+
+  defp decode_streams(streams) when is_list(streams) do
+    streams
+    |> Enum.map(&decode_stream/1)
+    |> Enum.reject(&(&1 == %{}))
+  end
+
+  defp decode_streams(_streams), do: []
+
+  defp decode_stream(%{} = stream) do
+    [
+      {"index", ["index"], &non_negative_int/1},
+      {"codec_type", ["codec_type", "codecType"], &blank_to_nil/1},
+      {"codec_name", ["codec_name", "codecName"], &blank_to_nil/1},
+      {"profile", ["profile"], &blank_to_nil/1},
+      {"level", ["level"], &positive_int/1},
+      {"width", ["width"], &positive_int/1},
+      {"height", ["height"], &positive_int/1},
+      {"avg_frame_rate", ["avg_frame_rate", "avgFrameRate"], &blank_to_nil/1},
+      {"r_frame_rate", ["r_frame_rate", "rFrameRate"], &blank_to_nil/1},
+      {"bit_rate", ["bit_rate", "bitRate"], &positive_int/1},
+      {"sample_rate", ["sample_rate", "sampleRate"], &positive_int/1}
+    ]
+    |> Enum.reduce(%{}, fn {target_key, source_keys, normalizer}, acc ->
+      case normalizer.(first_stat(stream, source_keys)) do
+        nil -> acc
+        value -> Map.put(acc, target_key, value)
+      end
+    end)
+  end
+
+  defp decode_stream(_stream), do: %{}
+
+  defp decode_format(%{} = format) do
+    case positive_int(get_stat(format, "bitRate") || get_stat(format, "bit_rate")) do
+      nil -> %{}
+      bit_rate -> %{"bit_rate" => bit_rate}
+    end
+  end
+
+  defp decode_format(_format), do: %{}
+
   defp get_stat(stats, key), do: Map.get(stats, key) || Map.get(stats, String.to_atom(key))
+
+  defp first_stat(stats, keys) when is_list(keys) do
+    Enum.find_value(keys, &get_stat(stats, &1))
+  end
 
   defp positive_int(value) when is_integer(value) and value > 0, do: value
   defp positive_int(_value), do: nil

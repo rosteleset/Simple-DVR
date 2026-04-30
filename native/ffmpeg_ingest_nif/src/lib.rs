@@ -7,7 +7,7 @@ use ffmpeg::{
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -46,6 +46,7 @@ struct IngestConfig {
 struct SharedState {
     stop: AtomicBool,
     status: Mutex<IngestStatus>,
+    metadata: Mutex<Option<IngestMetadata>>,
     stats: IngestStats,
 }
 
@@ -79,6 +80,27 @@ struct IngestStats {
     write_packet_ns: AtomicU64,
     finish_ns: AtomicU64,
     last_packet_unix_ms: AtomicU64,
+}
+
+#[derive(Clone)]
+struct IngestMetadata {
+    streams: Vec<StreamMetadata>,
+    format_bit_rate: Option<i64>,
+}
+
+#[derive(Clone)]
+struct StreamMetadata {
+    index: i64,
+    codec_type: String,
+    codec_name: String,
+    profile: Option<String>,
+    level: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+    avg_frame_rate: Option<String>,
+    r_frame_rate: Option<String>,
+    bit_rate: Option<i64>,
+    sample_rate: Option<i64>,
 }
 
 impl IngestStats {
@@ -171,6 +193,7 @@ fn nif_start(
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
         status: Mutex::new(IngestStatus::Running),
+        metadata: Mutex::new(None),
         stats: IngestStats::new(
             camera_name,
             thread_name.clone(),
@@ -250,6 +273,12 @@ fn nif_status(resource: ResourceArc<IngestResource>) -> (Atom, String) {
 #[rustler::nif]
 fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResult<Term<'a>> {
     let stats = &resource.shared.stats;
+    let metadata = resource
+        .shared
+        .metadata
+        .lock()
+        .ok()
+        .and_then(|metadata| metadata.clone());
 
     Term::map_new(env)
         .map_put("cameraName", stats.camera_name.clone())?
@@ -289,7 +318,72 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "lastPacketUnixMs",
             stats.last_packet_unix_ms.load(Ordering::Relaxed),
-        )
+        )?
+        .map_put("metadata", metadata_term(env, metadata.as_ref())?)
+}
+
+fn metadata_term<'a>(env: Env<'a>, metadata: Option<&IngestMetadata>) -> NifResult<Term<'a>> {
+    let Some(metadata) = metadata else {
+        return Term::map_new(env)
+            .map_put("streams", Vec::<Term>::new())?
+            .map_put("format", Term::map_new(env));
+    };
+
+    let streams = metadata
+        .streams
+        .iter()
+        .map(|stream| stream_metadata_term(env, stream))
+        .collect::<NifResult<Vec<_>>>()?;
+
+    let mut format = Term::map_new(env);
+    if let Some(bit_rate) = metadata.format_bit_rate {
+        format = format.map_put("bit_rate", bit_rate)?;
+    }
+
+    Term::map_new(env)
+        .map_put("streams", streams)?
+        .map_put("format", format)
+}
+
+fn stream_metadata_term<'a>(env: Env<'a>, stream: &StreamMetadata) -> NifResult<Term<'a>> {
+    let mut term = Term::map_new(env)
+        .map_put("index", stream.index)?
+        .map_put("codec_type", stream.codec_type.clone())?
+        .map_put("codec_name", stream.codec_name.clone())?;
+
+    if let Some(profile) = &stream.profile {
+        term = term.map_put("profile", profile.clone())?;
+    }
+
+    if let Some(level) = stream.level {
+        term = term.map_put("level", level)?;
+    }
+
+    if let Some(width) = stream.width {
+        term = term.map_put("width", width)?;
+    }
+
+    if let Some(height) = stream.height {
+        term = term.map_put("height", height)?;
+    }
+
+    if let Some(avg_frame_rate) = &stream.avg_frame_rate {
+        term = term.map_put("avg_frame_rate", avg_frame_rate.clone())?;
+    }
+
+    if let Some(r_frame_rate) = &stream.r_frame_rate {
+        term = term.map_put("r_frame_rate", r_frame_rate.clone())?;
+    }
+
+    if let Some(bit_rate) = stream.bit_rate {
+        term = term.map_put("bit_rate", bit_rate)?;
+    }
+
+    if let Some(sample_rate) = stream.sample_rate {
+        term = term.map_put("sample_rate", sample_rate)?;
+    }
+
+    Ok(term)
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -344,6 +438,114 @@ fn wait_join(handle: thread::JoinHandle<()>, timeout: Duration) -> Option<thread
     Some(handle)
 }
 
+fn store_metadata(shared: &Arc<SharedState>, metadata: IngestMetadata) {
+    if let Ok(mut current) = shared.metadata.lock() {
+        *current = Some(metadata);
+    }
+}
+
+fn input_metadata(ictx: &format::context::Input) -> IngestMetadata {
+    let streams = ictx
+        .streams()
+        .map(|stream| {
+            let parameters = stream.parameters();
+            let codec_id = parameters.id();
+            let medium = parameters.medium();
+
+            let (
+                profile,
+                level,
+                width,
+                height,
+                bit_rate,
+                sample_rate,
+            ) = unsafe {
+                let params = parameters.as_ptr();
+                (
+                    codec_profile_name(codec_id, (*params).profile),
+                    positive_i64((*params).level.into()),
+                    positive_i64((*params).width.into()),
+                    positive_i64((*params).height.into()),
+                    positive_i64((*params).bit_rate),
+                    positive_i64((*params).sample_rate.into()),
+                )
+            };
+
+            StreamMetadata {
+                index: stream.index() as i64,
+                codec_type: codec_type_name(medium).to_string(),
+                codec_name: codec_id.name().to_string(),
+                profile,
+                level,
+                width,
+                height,
+                avg_frame_rate: rational_string(stream.avg_frame_rate()),
+                r_frame_rate: rational_string(stream.rate()),
+                bit_rate,
+                sample_rate,
+            }
+        })
+        .collect();
+
+    IngestMetadata {
+        streams,
+        format_bit_rate: positive_i64(ictx.bit_rate()),
+    }
+}
+
+fn codec_type_name(medium: media::Type) -> &'static str {
+    match medium {
+        media::Type::Video => "video",
+        media::Type::Audio => "audio",
+        media::Type::Data => "data",
+        media::Type::Subtitle => "subtitle",
+        media::Type::Attachment => "attachment",
+        media::Type::Unknown => "unknown",
+    }
+}
+
+fn codec_profile_name(codec_id: codec::Id, profile: i32) -> Option<String> {
+    if profile <= 0 {
+        return None;
+    }
+
+    unsafe {
+        let decoder = ffi::avcodec_find_decoder(codec_id.into());
+        if decoder.is_null() {
+            return None;
+        }
+
+        let name = ffi::av_get_profile_name(decoder, profile);
+        if name.is_null() {
+            None
+        } else {
+            CStr::from_ptr(name)
+                .to_str()
+                .ok()
+                .and_then(non_empty_value)
+        }
+    }
+}
+
+fn rational_string(value: Rational) -> Option<String> {
+    let numerator = value.numerator();
+    let denominator = value.denominator();
+
+    if numerator > 0 && denominator > 0 {
+        Some(format!("{numerator}/{denominator}"))
+    } else {
+        None
+    }
+}
+
+fn positive_i64(value: i64) -> Option<i64> {
+    if value > 0 {
+        Some(value)
+    } else {
+        None
+    }
+}
+
 fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
     let mut input_options = Dictionary::new();
 
@@ -357,6 +559,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut ictx = format::input_with_dictionary(&config.source, input_options)
         .map_err(|e| format!("input_open_failed:{e}"))?;
     add_elapsed_ns(&shared.stats.input_open_ns, input_open_start);
+    store_metadata(&shared, input_metadata(&ictx));
 
     let output_setup_start = Instant::now();
     let (mut octx, output_options) = output_context(&config)?;

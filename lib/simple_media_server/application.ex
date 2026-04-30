@@ -38,7 +38,6 @@ defmodule SimpleMediaServer.Application do
       [
         {SimpleMediaServer.SRS.StreamMonitor, []},
         {SimpleMediaServer.DVR.SegmentWatcher, []},
-        {SimpleMediaServer.Camera.FFprobeBootQueue, []},
         {SimpleMediaServer.Boot, []},
         {SimpleMediaServer.Camera.RuntimeReconciler, []},
         {SimpleMediaServer.Retention.Scheduler, []},
