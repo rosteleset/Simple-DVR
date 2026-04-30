@@ -24,6 +24,9 @@
     archiveStart: null,
     archiveEnd: null,
     playheadUnix: null,
+    exportStart: null,
+    exportEnd: null,
+    selectionDrag: null,
     rangeTimer: null,
     liveTimer: null,
     dragActive: false,
@@ -40,8 +43,14 @@
     controls: document.getElementById("controls"),
     timelinePanel: document.getElementById("timeline-panel"),
     rangeLabel: document.getElementById("range-label"),
+    exportLabel: document.getElementById("export-label"),
     timeline: document.getElementById("timeline"),
     timelineTrack: document.getElementById("timeline-track"),
+    timelineSelection: document.getElementById("timeline-selection"),
+    selectionStart: document.getElementById("selection-start"),
+    selectionEnd: document.getElementById("selection-end"),
+    selectionStartLabel: document.getElementById("selection-start-label"),
+    selectionEndLabel: document.getElementById("selection-end-label"),
     playhead: document.getElementById("timeline-playhead"),
     liveMarker: document.getElementById("timeline-live"),
     tooltip: document.getElementById("timeline-tooltip"),
@@ -135,6 +144,8 @@
     els.timeline.addEventListener("pointermove", handleTimelinePointerMove);
     els.timeline.addEventListener("pointerleave", hideTimelineTooltip);
     els.timeline.addEventListener("keydown", handleTimelineKeyboard);
+    bindSelectionHandle(els.selectionStart, "start");
+    bindSelectionHandle(els.selectionEnd, "end");
     els.video.addEventListener("play", updatePlayButton);
     els.video.addEventListener("pause", updatePlayButton);
     els.video.addEventListener("ended", updatePlayButton);
@@ -155,11 +166,13 @@
       const ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
       state.ranges = normalizeRanges(ranges);
       updateTimelineBounds();
+      ensureExportSelection();
       renderTimeline();
       state.loadedOnce = true;
     } catch (error) {
       state.ranges = [];
       updateTimelineBounds();
+      ensureExportSelection();
       renderTimeline();
       if (!state.loadedOnce) setStatus(error.message || "archive unavailable", "error");
     }
@@ -213,8 +226,10 @@
 
     if (!state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) {
       els.rangeLabel.textContent = "Архив недоступен";
+      els.exportLabel.textContent = "-";
       els.playhead.classList.remove("is-visible");
       els.liveMarker.classList.remove("is-visible");
+      hideExportSelection();
       updateZoomButtons();
       return;
     }
@@ -273,6 +288,77 @@
     const now = nowUnix();
     positionMarker(els.liveMarker, now, true);
     positionMarker(els.playhead, state.playheadUnix, false);
+    renderExportSelection();
+  }
+
+  function ensureExportSelection() {
+    if (state.ranges.length === 0) {
+      state.exportStart = null;
+      state.exportEnd = null;
+      return;
+    }
+
+    const min = state.ranges[0].from;
+    const max = Math.floor(lastRangeEnd());
+    if (state.exportStart && state.exportEnd && state.exportEnd > min && state.exportStart < max) {
+      state.exportStart = Math.max(min, Math.min(state.exportStart, max - 1));
+      state.exportEnd = Math.min(max, Math.max(state.exportEnd, state.exportStart + 1));
+      return;
+    }
+
+    const last = state.ranges[state.ranges.length - 1];
+    const end = Math.floor(last.from + last.duration);
+    state.exportEnd = end;
+    state.exportStart = Math.max(last.from, end - Math.min(900, last.duration));
+  }
+
+  function renderExportSelection() {
+    if (!validExportSelection() || !state.viewStart || !state.viewEnd) {
+      hideExportSelection();
+      return;
+    }
+
+    const visibleStart = Math.max(state.exportStart, state.viewStart);
+    const visibleEnd = Math.min(state.exportEnd, state.viewEnd);
+    if (visibleEnd > visibleStart) {
+      const span = state.viewEnd - state.viewStart;
+      els.timelineSelection.style.left = `${((visibleStart - state.viewStart) / span) * 100}%`;
+      els.timelineSelection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.2)}%`;
+      els.timelineSelection.classList.add("is-visible");
+    } else {
+      els.timelineSelection.classList.remove("is-visible");
+    }
+
+    positionSelectionHandle(els.selectionStart, state.exportStart);
+    positionSelectionHandle(els.selectionEnd, state.exportEnd);
+    els.selectionStart.title = `Начало MP4: ${formatDateTime(state.exportStart)}`;
+    els.selectionEnd.title = `Конец MP4: ${formatDateTime(state.exportEnd)}`;
+    els.selectionStartLabel.textContent = formatHandleTime(state.exportStart);
+    els.selectionEndLabel.textContent = formatHandleTime(state.exportEnd);
+    els.exportLabel.textContent =
+      `MP4 ${formatShortDateTime(state.exportStart)} - ${formatShortDateTime(state.exportEnd)} (${formatDuration(state.exportEnd - state.exportStart)})`;
+  }
+
+  function hideExportSelection() {
+    els.timelineSelection.classList.remove("is-visible");
+    els.selectionStart.classList.remove("is-visible");
+    els.selectionEnd.classList.remove("is-visible");
+    els.exportLabel.textContent = "-";
+  }
+
+  function positionSelectionHandle(handle, unix) {
+    if (!unix || unix < state.viewStart || unix > state.viewEnd) {
+      handle.classList.remove("is-visible");
+      return;
+    }
+
+    const ratio = (unix - state.viewStart) / (state.viewEnd - state.viewStart);
+    handle.style.left = `${ratio * 100}%`;
+    handle.classList.add("is-visible");
+  }
+
+  function validExportSelection() {
+    return state.exportStart != null && state.exportEnd != null && state.exportEnd > state.exportStart;
   }
 
   function positionMarker(marker, unix, isLive) {
@@ -501,6 +587,61 @@
     return state.playheadUnix;
   }
 
+  function bindSelectionHandle(handle, side) {
+    handle.addEventListener("pointerdown", (event) => {
+      if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !validExportSelection()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      state.selectionDrag = side;
+      handle.setPointerCapture(event.pointerId);
+
+      const move = (moveEvent) => {
+        moveEvent.preventDefault();
+        const rawUnix = timelineUnix(moveEvent);
+        updateExportSelection(side, rawUnix);
+        updateSelectionTooltip(moveEvent, side === "start" ? state.exportStart : state.exportEnd);
+      };
+      const done = () => {
+        state.selectionDrag = null;
+        hideTimelineTooltip();
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", done);
+        handle.removeEventListener("pointercancel", done);
+      };
+
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", done);
+      handle.addEventListener("pointercancel", done);
+      move(event);
+    });
+
+    handle.addEventListener("keydown", (event) => {
+      if (!validExportSelection()) return;
+      const largeStep = event.shiftKey ? 300 : 30;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        updateExportSelection(side, (side === "start" ? state.exportStart : state.exportEnd) - largeStep);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        updateExportSelection(side, (side === "start" ? state.exportStart : state.exportEnd) + largeStep);
+      }
+    });
+  }
+
+  function updateExportSelection(side, unix) {
+    if (state.ranges.length === 0) return;
+
+    const min = state.ranges[0].from;
+    const max = Math.floor(lastRangeEnd());
+    const value = Math.round(Math.min(Math.max(unix, min), max));
+    if (side === "start") {
+      state.exportStart = Math.min(value, state.exportEnd - 1);
+    } else {
+      state.exportEnd = Math.max(value, state.exportStart + 1);
+    }
+    renderTimeline();
+  }
+
   function handleTimelinePointerDown(event) {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
     state.dragActive = true;
@@ -573,6 +714,14 @@
     els.tooltip.classList.add("is-visible");
   }
 
+  function updateSelectionTooltip(event, unix) {
+    const rect = els.timeline.getBoundingClientRect();
+    const x = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
+    els.tooltip.style.left = `${x}px`;
+    els.tooltip.textContent = formatDateTime(unix);
+    els.tooltip.classList.add("is-visible");
+  }
+
   function hideTimelineTooltip() {
     els.tooltip.classList.remove("is-visible");
   }
@@ -621,8 +770,8 @@
   }
 
   function downloadBounds() {
-    if (state.mode === "archive" && state.archiveStart && state.archiveEnd) {
-      return { start: state.archiveStart, end: state.archiveEnd };
+    if (validExportSelection()) {
+      return { start: state.exportStart, end: state.exportEnd };
     }
 
     const last = state.ranges[state.ranges.length - 1];
@@ -752,6 +901,24 @@
       hour: "2-digit",
       minute: "2-digit"
     });
+  }
+
+  function formatHandleTime(unix) {
+    return new Date(unix * 1000).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+  }
+
+  function formatDuration(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+    if (minutes > 0) return `${minutes}m ${String(secs).padStart(2, "0")}s`;
+    return `${secs}s`;
   }
 
   function formatTick(unix, span) {

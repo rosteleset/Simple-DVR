@@ -29,6 +29,9 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     assert conn.resp_body =~ "Simple DVR Player"
     assert conn.resp_body =~ ~s(id="player-video")
+    assert conn.resp_body =~ ~s(id="timeline-selection")
+    assert conn.resp_body =~ ~s(id="selection-start")
+    assert conn.resp_body =~ ~s(id="selection-end")
     assert conn.resp_body =~ "/player/app.js"
     assert conn.resp_body =~ "/player/styles.css"
   end
@@ -42,10 +45,14 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "playArchiveAt"
     assert js_conn.resp_body =~ "recording_status.json"
     assert js_conn.resp_body =~ "withPlaybackToken"
+    assert js_conn.resp_body =~ "updateExportSelection"
+    assert js_conn.resp_body =~ "formatDuration"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
+    assert css_conn.resp_body =~ ".timeline-selection"
+    assert css_conn.resp_body =~ ".timeline-handle"
     assert css_conn.resp_body =~ ".center-play"
   end
 

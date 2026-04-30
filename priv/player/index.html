@@ -26,7 +26,10 @@
       <section class="controls" id="controls">
         <div class="timeline-panel" id="timeline-panel">
           <div class="timeline-head">
-            <div class="range-label" id="range-label">-</div>
+            <div class="timeline-labels">
+              <div class="range-label" id="range-label">-</div>
+              <div class="export-label" id="export-label">-</div>
+            </div>
             <div class="timeline-zoom" id="timeline-zoom">
               <button type="button" data-window="3600">1h</button>
               <button type="button" data-window="21600">6h</button>
@@ -36,6 +39,25 @@
           </div>
           <div class="timeline" id="timeline" role="slider" tabindex="0" aria-label="Архивный таймлайн">
             <div class="timeline-track" id="timeline-track"></div>
+            <div class="timeline-selection" id="timeline-selection"></div>
+            <button
+              class="timeline-handle timeline-handle-start"
+              id="selection-start"
+              type="button"
+              aria-label="Начало MP4"
+              title="Начало MP4"
+            >
+              <span class="handle-time" id="selection-start-label"></span>
+            </button>
+            <button
+              class="timeline-handle timeline-handle-end"
+              id="selection-end"
+              type="button"
+              aria-label="Конец MP4"
+              title="Конец MP4"
+            >
+              <span class="handle-time" id="selection-end-label"></span>
+            </button>
             <div class="timeline-playhead" id="timeline-playhead"></div>
             <div class="timeline-live" id="timeline-live"></div>
             <div class="timeline-tooltip" id="timeline-tooltip"></div>
