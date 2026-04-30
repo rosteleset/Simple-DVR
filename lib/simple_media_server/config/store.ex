@@ -19,6 +19,10 @@ defmodule SimpleMediaServer.Config.Store do
     GenServer.call(__MODULE__, :cameras)
   end
 
+  def camera_names_set do
+    GenServer.call(__MODULE__, :camera_names_set)
+  end
+
   def fetch_camera(name) when is_binary(name) do
     GenServer.call(__MODULE__, {:fetch_camera, name})
   end
@@ -49,100 +53,128 @@ defmodule SimpleMediaServer.Config.Store do
 
   @impl true
   def init(_state) do
-    {:ok, Loader.load!()}
+    {:ok, indexed_config(Loader.load!())}
   end
 
   @impl true
-  def handle_call(:get, _from, config) do
-    {:reply, config, config}
+  def handle_call(:get, _from, state) do
+    state = ensure_index(state)
+    {:reply, public_config(state), state}
   end
 
   @impl true
-  def handle_call(:cameras, _from, config) do
-    {:reply, config.cameras, config}
+  def handle_call(:cameras, _from, state) do
+    state = ensure_index(state)
+    {:reply, state.cameras, state}
   end
 
   @impl true
-  def handle_call({:fetch_camera, name}, _from, config) do
-    {:reply, Config.fetch_camera(config, name), config}
+  def handle_call(:camera_names_set, _from, state) do
+    state = ensure_index(state)
+    {:reply, Map.fetch!(state, :camera_names_set), state}
   end
 
   @impl true
-  def handle_call({:add_camera, camera}, _from, config) do
-    case Config.fetch_camera(config, camera.name) do
+  def handle_call({:fetch_camera, name}, _from, state) do
+    state = ensure_index(state)
+
+    reply =
+      case Map.fetch!(state, :camera_by_name) |> Map.fetch(name) do
+        {:ok, camera} -> {:ok, camera}
+        :error -> :error
+      end
+
+    {:reply, reply, state}
+  end
+
+  @impl true
+  def handle_call({:add_camera, camera}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :camera_by_name) |> Map.fetch(camera.name) do
       {:ok, _camera} ->
-        {:reply, {:error, :already_exists}, config}
+        {:reply, {:error, :already_exists}, state}
 
       :error ->
-        config
+        state
         |> Map.update!(:cameras, &(&1 ++ [camera]))
-        |> persist_and_reply({:ok, camera}, config)
+        |> persist_and_reply({:ok, camera}, state)
     end
   end
 
   @impl true
-  def handle_call({:update_camera, camera}, _from, config) do
-    case Config.fetch_camera(config, camera.name) do
+  def handle_call({:update_camera, camera}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :camera_by_name) |> Map.fetch(camera.name) do
       {:ok, _camera} ->
         updated_cameras =
-          Enum.map(config.cameras, fn
+          Enum.map(state.cameras, fn
             %{name: name} when name == camera.name -> camera
             other -> other
           end)
 
-        config
+        state
         |> Map.put(:cameras, updated_cameras)
-        |> persist_and_reply({:ok, camera}, config)
+        |> persist_and_reply({:ok, camera}, state)
 
       :error ->
-        {:reply, {:error, :not_found}, config}
+        {:reply, {:error, :not_found}, state}
     end
   end
 
   @impl true
-  def handle_call({:delete_camera, name}, _from, config) do
-    case Config.fetch_camera(config, name) do
+  def handle_call({:delete_camera, name}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :camera_by_name) |> Map.fetch(name) do
       {:ok, camera} ->
-        updated_cameras = Enum.reject(config.cameras, &(&1.name == name))
+        updated_cameras = Enum.reject(state.cameras, &(&1.name == name))
 
-        config
+        state
         |> Map.put(:cameras, updated_cameras)
-        |> persist_and_reply({:ok, camera}, config)
+        |> persist_and_reply({:ok, camera}, state)
 
       :error ->
-        {:reply, {:error, :not_found}, config}
+        {:reply, {:error, :not_found}, state}
     end
   end
 
   @impl true
-  def handle_call({:set_camera_enabled, name, enabled}, _from, config) do
-    case Config.fetch_camera(config, name) do
+  def handle_call({:set_camera_enabled, name, enabled}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :camera_by_name) |> Map.fetch(name) do
       {:ok, camera} ->
         updated_camera = %{camera | enabled: enabled}
 
         updated_cameras =
-          Enum.map(config.cameras, fn
+          Enum.map(state.cameras, fn
             %{name: camera_name} when camera_name == name -> updated_camera
             other -> other
           end)
 
-        config
+        state
         |> Map.put(:cameras, updated_cameras)
-        |> persist_and_reply({:ok, updated_camera}, config)
+        |> persist_and_reply({:ok, updated_camera}, state)
 
       :error ->
-        {:reply, {:error, :not_found}, config}
+        {:reply, {:error, :not_found}, state}
     end
   end
 
   @impl true
-  def handle_call({:set_auth_backend_url, url}, _from, config) do
-    next_config = %{config | auth_backend_url: url}
-    persist_and_reply(next_config, {:ok, next_config}, config)
+  def handle_call({:set_auth_backend_url, url}, _from, state) do
+    state = ensure_index(state)
+    next_config = %{public_config(state) | auth_backend_url: url}
+    persist_and_reply(next_config, {:ok, next_config}, state)
   end
 
   @impl true
-  def handle_call({:update_global_config, updates}, _from, config) do
+  def handle_call({:update_global_config, updates}, _from, state) do
+    state = ensure_index(state)
+    config = public_config(state)
+
     case normalize_global_updates(updates) do
       {:ok, normalized_updates} ->
         next_raw =
@@ -151,12 +183,12 @@ defmodule SimpleMediaServer.Config.Store do
           |> Map.merge(normalized_updates)
 
         case Loader.from_map(next_raw) do
-          {:ok, next_config} -> persist_and_reply(next_config, {:ok, next_config}, config)
-          {:error, reason} -> {:reply, {:error, {:invalid_global_config, reason}}, config}
+          {:ok, next_config} -> persist_and_reply(next_config, {:ok, next_config}, state)
+          {:error, reason} -> {:reply, {:error, {:invalid_global_config, reason}}, state}
         end
 
       {:error, reason} ->
-        {:reply, {:error, reason}, config}
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -291,10 +323,37 @@ defmodule SimpleMediaServer.Config.Store do
     if value == "", do: nil, else: value
   end
 
-  defp persist_and_reply(%Config{} = next_config, reply, previous_config) do
+  defp persist_and_reply(%Config{} = next_config, reply, previous_state) do
+    next_config = public_config(next_config)
+
     case Writer.write(next_config) do
-      :ok -> {:reply, reply, next_config}
-      {:error, reason} -> {:reply, {:error, {:persist_failed, reason}}, previous_config}
+      :ok -> {:reply, reply, indexed_config(next_config)}
+      {:error, reason} -> {:reply, {:error, {:persist_failed, reason}}, previous_state}
     end
+  end
+
+  defp ensure_index(%Config{} = config) do
+    if Map.get(config, :camera_index_source) == config.cameras and
+         is_map(Map.get(config, :camera_by_name)) and
+         match?(%MapSet{}, Map.get(config, :camera_names_set)) do
+      config
+    else
+      indexed_config(config)
+    end
+  end
+
+  defp indexed_config(%Config{} = config) do
+    config = public_config(config)
+
+    camera_by_name = Map.new(config.cameras, &{&1.name, &1})
+
+    config
+    |> Map.put(:camera_by_name, camera_by_name)
+    |> Map.put(:camera_names_set, MapSet.new(Map.keys(camera_by_name)))
+    |> Map.put(:camera_index_source, config.cameras)
+  end
+
+  defp public_config(%Config{} = config) do
+    Map.drop(config, [:camera_by_name, :camera_names_set, :camera_index_source])
   end
 end

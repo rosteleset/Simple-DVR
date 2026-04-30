@@ -71,6 +71,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
       watcher_port: nil,
       watcher_ready?: false,
       retry_ms: @retry_initial_ms,
+      camera_names: Store.camera_names_set(),
       pending_segments: %{},
       stale_message_drops: 0
     }
@@ -103,7 +104,9 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         path: state.dvr_root
       })
 
-      {:noreply, %{state | watcher_ready?: true, retry_ms: @retry_initial_ms}}
+      {:noreply,
+       %{state | watcher_ready?: true, retry_ms: @retry_initial_ms}
+       |> refresh_camera_names()}
     else
       {:noreply, mark_unavailable_and_retry(state, :watcher_backend_not_ready)}
     end
@@ -152,8 +155,10 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
     case Map.get(state.pending_segments, key) do
       {_, ^token} ->
+        {known_camera?, state} = ensure_camera_known(state, camera_name)
+
         cond do
-          not camera_known?(camera_name) ->
+          not known_camera? ->
             {:noreply, %{state | pending_segments: Map.delete(state.pending_segments, key)}}
 
           File.regular?(path) ->
@@ -202,11 +207,20 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   defp handle_watcher_event(path, events, state) do
     case route_file_event(state.dvr_root, path, events) do
       {:segment, camera_name, segment_path} ->
-        {:noreply, schedule_segment(camera_name, segment_path, state)}
+        case ensure_camera_known(state, camera_name) do
+          {true, state} -> {:noreply, schedule_segment(camera_name, segment_path, state)}
+          {false, state} -> {:noreply, state}
+        end
 
       {:hour_dir, camera_name, hour_key} ->
-        notify_hour_dir(camera_name, hour_key)
-        {:noreply, state}
+        case ensure_camera_known(state, camera_name) do
+          {true, state} ->
+            notify_hour_dir(camera_name, hour_key)
+            {:noreply, state}
+
+          {false, state} ->
+            {:noreply, state}
+        end
 
       :ignore ->
         {:noreply, state}
@@ -239,6 +253,7 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
         retry_ms: min(state.retry_ms * 2, @retry_max_ms),
         pending_segments: clear_pending_segments(state.pending_segments)
     }
+    |> refresh_camera_names()
   end
 
   defp start_inotify(dvr_root) do
@@ -479,18 +494,23 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   defp notify_hour_dir(camera_name, hour_key) do
-    if camera_known?(camera_name) do
-      SegmentIndex.archive_changed(camera_name, "hour directory appeared: #{hour_key}")
-    end
+    SegmentIndex.archive_changed(camera_name, "hour directory appeared: #{hour_key}")
   end
 
   defp index_ready_segment(camera_name, path) do
-    if camera_known?(camera_name) do
-      SegmentIndex.segment_created(camera_name, path)
+    SegmentIndex.segment_created(camera_name, path)
+  end
+
+  defp ensure_camera_known(state, camera_name) do
+    if MapSet.member?(state.camera_names, camera_name) do
+      {true, state}
+    else
+      refreshed_state = refresh_camera_names(state)
+      {MapSet.member?(refreshed_state.camera_names, camera_name), refreshed_state}
     end
   end
 
-  defp camera_known?(camera_name) do
-    match?({:ok, _camera}, Store.fetch_camera(camera_name))
+  defp refresh_camera_names(state) do
+    %{state | camera_names: Store.camera_names_set()}
   end
 end

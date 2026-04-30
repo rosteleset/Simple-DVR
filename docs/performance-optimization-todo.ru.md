@@ -52,13 +52,14 @@ production runtime. Исторические заметки по удаленн�
   reconciliation выключается; частый fallback включается снова при
   `watcher_unavailable`. Retention/archive events, runtime start и
   debug/recovery по-прежнему запускают targeted reconciliation явно.
-- `P1`: убрать `Config.Store.fetch_camera/1` из hot path
-  `SegmentWatcher` per-segment events. Варианты: держать cached `MapSet` имен
-  камер в watcher state или добавить быстрый `camera_names_set` API в
-  `Config.Store`.
-- `P1`: добавить индекс `%{name => camera}` в `Config.Store`, чтобы
-  `fetch_camera`, update/delete/set_enabled и частые API/runtime lookups не
-  делали линейный проход по списку из сотен камер.
+- `P1`, реализовано в code path, требуется production A/B: убрать
+  `Config.Store.fetch_camera/1` из hot path `SegmentWatcher` per-segment events.
+  `SegmentWatcher` держит cached `MapSet` имен камер и refresh'ит его только
+  при неизвестной камере/перезапуске watcher.
+- `P1`, реализовано в code path, требуется production A/B: добавить индекс
+  `%{name => camera}` в `Config.Store`, чтобы `fetch_camera`,
+  update/delete/set_enabled и частые API/runtime lookups не делали линейный
+  проход по списку из сотен камер.
 - `P1`: профилировать native FFmpeg threads отдельно от BEAM reductions.
   После снижения Elixir reductions общий OS CPU почти полностью доминируется
   `ffmpeg_nif` native threads внутри `beam.smp`.
