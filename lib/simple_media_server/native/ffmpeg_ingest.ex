@@ -45,6 +45,16 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
     error -> {:error, error}
   end
 
+  def export_jpeg(input_url, output_path) when is_binary(input_url) and is_binary(output_path) do
+    case nif_export_jpeg(input_url, output_path) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  end
+
   defp load_nif do
     with nif_path <- nif_path(),
          :ok <- :erlang.load_nif(nif_path, 0) do
@@ -86,4 +96,5 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
   defp nif_alive(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_status(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_export_mp4(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_export_jpeg(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
 end

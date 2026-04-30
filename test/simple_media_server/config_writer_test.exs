@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
   test "serializes supported ingest settings without experimental membrane fields" do
     config = %Config{
       preview_enabled: false,
+      preview_jpeg_enabled: true,
       preview_min_interval_ms: 45_000,
       ingest_producer: "ffmpeg_nif",
       rtmp_push_enabled: false,
@@ -26,6 +27,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
     assert encoded["ingestProducer"] == "ffmpeg_nif"
     assert encoded["rtmpPushEnabled"] == false
     assert encoded["previewEnabled"] == false
+    assert encoded["previewJpegEnabled"] == true
     assert encoded["previewMinIntervalMs"] == 45_000
     assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg"
     refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))

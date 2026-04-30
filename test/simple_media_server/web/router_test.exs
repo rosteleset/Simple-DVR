@@ -44,6 +44,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     File.mkdir_p!(preview_dir)
     File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4"), "preview")
+    File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.jpg"), "jpeg")
 
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_entries(camera.name, 2)
@@ -257,6 +258,69 @@ defmodule SimpleMediaServer.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body == "preview"
+  end
+
+  test "serves latest jpeg preview alias", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}-preview") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "jpeg"
+    assert get_resp_header(conn, "content-type") == ["image/jpeg"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
+  end
+
+  test "serves latest jpeg preview alias for camera names ending in digits", %{
+    previews_root: previews_root
+  } do
+    camera_name = "cam-318"
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | cameras: [%Camera{name: camera_name, source: "rtsp://example.invalid"} | config.cameras]
+      }
+    end)
+
+    preview_dir = Path.join([previews_root, camera_name, "2024-02-28", "10"])
+    File.mkdir_p!(preview_dir)
+    File.write!(Path.join(preview_dir, "20240228_1000_preview.jpg"), "digits-jpeg")
+
+    conn = conn(:get, "/#{camera_name}-preview") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "digits-jpeg"
+  end
+
+  test "serves timestamp jpeg preview alias", %{camera_name: camera_name} do
+    first_unix = DateTime.to_unix(~U[2024-02-28 10:00:00Z])
+
+    conn = conn(:get, "/#{camera_name}-#{first_unix}-preview") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "jpeg"
+    assert get_resp_header(conn, "content-type") == ["image/jpeg"]
+  end
+
+  test "checks static auth on jpeg preview aliases", %{camera_name: camera_name} do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    denied_conn = conn(:get, "/#{camera_name}-preview") |> Router.call([])
+    assert denied_conn.status == 403
+
+    allowed_conn = conn(:get, "/#{camera_name}-preview?token=secret-token") |> Router.call([])
+    assert allowed_conn.status == 200
+    assert allowed_conn.resp_body == "jpeg"
   end
 
   test "serves archive playlist with init map discontinuity", %{

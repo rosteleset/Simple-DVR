@@ -22,6 +22,16 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
              relative: "2026-04-20/18/20260420_183104.m4s",
              unix: 1_776_700_864
            }) == "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+
+    assert Generator.preview_path(
+             config,
+             "cam2",
+             %{
+               relative: "2026-04-20/18/20260420_183104.m4s",
+               unix: 1_776_700_864
+             },
+             :jpg
+           ) == "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
   end
 
   test "formats float duration arguments without scientific notation" do
@@ -102,6 +112,55 @@ defmodule SimpleMediaServer.Previews.GeneratorTest do
              "-movflags",
              "+faststart",
              "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
+           ]
+  end
+
+  test "builds jpeg preview ffmpeg args" do
+    args =
+      Generator.preview_jpeg_ffmpeg_args(
+        "/var/dvr/segments/cam2/init.mp4",
+        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
+        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
+      )
+
+    assert args == [
+             "-nostdin",
+             "-threads",
+             "1",
+             "-loglevel",
+             "error",
+             "-i",
+             "concat:/var/dvr/segments/cam2/init.mp4|/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
+             "-an",
+             "-frames:v",
+             "1",
+             "-q:v",
+             "3",
+             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
+           ]
+  end
+
+  test "builds jpeg preview ffmpeg args for self-initializing fmp4 segments" do
+    args =
+      Generator.self_initializing_preview_jpeg_ffmpeg_args(
+        "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
+        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
+      )
+
+    assert args == [
+             "-nostdin",
+             "-threads",
+             "1",
+             "-loglevel",
+             "error",
+             "-i",
+             "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
+             "-an",
+             "-frames:v",
+             "1",
+             "-q:v",
+             "3",
+             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
            ]
   end
 end

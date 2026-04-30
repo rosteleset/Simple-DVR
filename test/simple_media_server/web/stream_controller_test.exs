@@ -690,6 +690,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "authBackendUrl" => nil,
              "dvrRoot" => dvr_root,
              "ingestProducer" => "ffmpeg_nif",
+             "previewJpegEnabled" => false,
              "rtmpPushEnabled" => true,
              "segmentDuration" => 4
            } = Jason.decode!(show_conn.resp_body)
@@ -703,6 +704,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
         Jason.encode!(%{
           "authBackendUrl" => "https://auth.example.test/play",
           "ingestProducer" => "ffmpeg",
+          "previewJpegEnabled" => true,
           "rtmpPushEnabled" => false,
           "segmentDuration" => 6.5,
           "previewEnabled" => false
@@ -716,6 +718,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert %{
              "authBackendUrl" => "https://auth.example.test/play",
              "ingestProducer" => "ffmpeg",
+             "previewJpegEnabled" => true,
              "rtmpPushEnabled" => false,
              "segmentDuration" => 6.5,
              "previewEnabled" => false
@@ -723,6 +726,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
     assert Store.get().ingest_producer == "ffmpeg"
+    assert Store.get().preview_jpeg_enabled == true
     assert Store.get().rtmp_push_enabled == false
     assert Store.get().segment_duration == 6.5
     assert Store.get().preview_enabled == false
@@ -730,6 +734,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
     assert persisted["ingestProducer"] == "ffmpeg"
+    assert persisted["previewJpegEnabled"] == true
     assert persisted["rtmpPushEnabled"] == false
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false

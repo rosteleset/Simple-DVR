@@ -14,6 +14,7 @@
     cameraStopTimeoutMs: "integer",
     previewEnabled: "boolean",
     previewDuration: "number",
+    previewJpegEnabled: "boolean",
     previewCheckInterval: "integer",
     previewMaxConcurrency: "integer",
     previewMinIntervalMs: "integer",
@@ -2107,7 +2108,8 @@
       apiItem("Live fMP4 video alias", "GET", withPlaybackAuth(`/${name}/video.fmp4.m3u8`, stream)),
       apiItem("User embed player", "GET", withPlaybackAuth(`/${name}/embed.html?dvr=true`, stream)),
       apiItem("Archive status", "GET", `/${name}/recording_status.json`),
-      apiItem("Latest preview", "GET", `/${name}/preview.mp4`)
+      apiItem("Latest preview", "GET", `/${name}/preview.mp4`),
+      apiItem("Latest JPG preview", "GET", withPlaybackAuth(previewJpegLatestUrl(name), stream))
     ];
 
     const range = archiveRange(stream);
@@ -2124,6 +2126,11 @@
           )
         ),
         apiItem("Archive start preview", "GET", previewAtUrl(name, range.from)),
+        apiItem(
+          "Archive start JPG preview",
+          "GET",
+          withPlaybackAuth(previewJpegAtUrl(name, range.from), stream)
+        ),
         apiItem(
           "Archive fMP4 HLS",
           "GET",
@@ -2206,6 +2213,14 @@
       pad(date.getUTCMinutes()),
       `${pad(date.getUTCSeconds())}-preview.mp4`
     ].join("/");
+  }
+
+  function previewJpegLatestUrl(encodedName) {
+    return `/${encodedName}-preview`;
+  }
+
+  function previewJpegAtUrl(encodedName, unix) {
+    return `/${encodedName}-${Math.floor(unix)}-preview`;
   }
 
   function apiRow(item) {

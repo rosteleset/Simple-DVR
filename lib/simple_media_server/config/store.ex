@@ -215,6 +215,7 @@ defmodule SimpleMediaServer.Config.Store do
 
   @boolean_global_keys MapSet.new([
                          "previewEnabled",
+                         "previewJpegEnabled",
                          "rtmpPushEnabled",
                          "archiveStaleRestartEnabled",
                          "srsStreamMonitorEnabled"

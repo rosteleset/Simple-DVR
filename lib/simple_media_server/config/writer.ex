@@ -28,6 +28,7 @@ defmodule SimpleMediaServer.Config.Writer do
       "cameraStopTimeoutMs" => config.camera_stop_timeout_ms,
       "previewEnabled" => config.preview_enabled,
       "previewDuration" => config.preview_duration,
+      "previewJpegEnabled" => config.preview_jpeg_enabled,
       "previewCheckInterval" => config.preview_check_interval,
       "previewMaxConcurrency" => config.preview_max_concurrency,
       "previewMinIntervalMs" => config.preview_min_interval_ms,

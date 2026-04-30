@@ -36,6 +36,7 @@ defmodule SimpleMediaServer.Config.Loader do
          camera_stop_timeout_ms: integer_value(raw, "cameraStopTimeoutMs", 3_000),
          preview_enabled: boolean_value(raw, "previewEnabled", true),
          preview_duration: float_value(raw, "previewDuration", 0.2),
+         preview_jpeg_enabled: boolean_value(raw, "previewJpegEnabled", false),
          preview_check_interval: integer_value(raw, "previewCheckInterval", 15_000),
          preview_max_concurrency: integer_value(raw, "previewMaxConcurrency", 1),
          preview_min_interval_ms: integer_value(raw, "previewMinIntervalMs", 60_000),

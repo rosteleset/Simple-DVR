@@ -8,7 +8,7 @@ defmodule SimpleMediaServer.Retention.Cleaner do
   alias SimpleMediaServer.EventLogStore
 
   @day_ms 24 * 60 * 60 * 1_000
-  @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.mp4$/
+  @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
 

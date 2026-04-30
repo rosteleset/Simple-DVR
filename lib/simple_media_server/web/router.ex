@@ -216,6 +216,10 @@ defmodule SimpleMediaServer.Web.Router do
     PreviewController.show(conn, camera, year, month, day, hour, minute, resource)
   end
 
+  get "/:preview_resource" do
+    PreviewController.jpeg_alias(conn, preview_resource)
+  end
+
   get "/:camera/:resource" do
     cond do
       MapSet.member?(@live_aliases, resource) ->
@@ -253,6 +257,9 @@ defmodule SimpleMediaServer.Web.Router do
 
   defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
+
+  defp hot_media_request?(%Plug.Conn{path_info: [resource]}),
+    do: String.ends_with?(resource, "-preview")
 
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, resource]}) do
     MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-")

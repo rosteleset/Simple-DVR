@@ -1,10 +1,14 @@
 #![allow(non_local_definitions)]
 
-use ffmpeg::{codec, encoder, ffi, format, log, media, Dictionary, Rational, Rescale};
+use ffmpeg::{
+    codec, color, encoder, ffi, format, frame, log, media, software, Dictionary, Packet, Rational,
+    Rescale,
+};
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
 use std::ffi::CString;
+use std::fs;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -189,6 +193,22 @@ fn nif_export_mp4<'a>(env: Env<'a>, input_url: String, output_path: String) -> N
     }
 
     match export_mp4(&input_url, &output_path) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_export_jpeg<'a>(
+    env: Env<'a>,
+    input_url: String,
+    output_path: String,
+) -> NifResult<Term<'a>> {
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    match export_jpeg(&input_url, &output_path) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
@@ -518,6 +538,151 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
 
     Ok(())
+}
+
+fn export_jpeg(input_url: &str, output_path: &str) -> Result<(), String> {
+    let mut ictx = format::input(input_url).map_err(|e| format!("input_open_failed:{e}"))?;
+
+    let input = ictx
+        .streams()
+        .best(media::Type::Video)
+        .ok_or_else(|| "no_video_stream".to_string())?;
+    let video_stream_index = input.index();
+
+    let mut decoder = codec::context::Context::from_parameters(input.parameters())
+        .map_err(|e| format!("decoder_context_create_failed:{e}"))?
+        .decoder()
+        .video()
+        .map_err(|e| format!("video_decoder_open_failed:{e}"))?;
+
+    let mut scaler = software::scaling::context::Context::get(
+        decoder.format(),
+        decoder.width(),
+        decoder.height(),
+        format::Pixel::YUV420P,
+        decoder.width(),
+        decoder.height(),
+        software::scaling::flag::Flags::BILINEAR,
+    )
+    .map_err(|e| format!("scaler_create_failed:{e}"))?;
+
+    for (stream, packet) in ictx.packets() {
+        if stream.index() != video_stream_index {
+            continue;
+        }
+
+        decoder
+            .send_packet(&packet)
+            .map_err(|e| format!("decode_packet_failed:{e}"))?;
+
+        if let Some(frame) = receive_jpeg_frame(&mut decoder, &mut scaler)? {
+            return encode_jpeg_frame(&frame, output_path);
+        }
+    }
+
+    decoder
+        .send_eof()
+        .map_err(|e| format!("decode_eof_failed:{e}"))?;
+
+    if let Some(frame) = receive_jpeg_frame(&mut decoder, &mut scaler)? {
+        return encode_jpeg_frame(&frame, output_path);
+    }
+
+    Err("no_decoded_frame".to_string())
+}
+
+fn receive_jpeg_frame(
+    decoder: &mut ffmpeg::decoder::Video,
+    scaler: &mut software::scaling::context::Context,
+) -> Result<Option<frame::Video>, String> {
+    let mut decoded = frame::Video::empty();
+
+    match decoder.receive_frame(&mut decoded) {
+        Ok(()) => {
+            let mut converted = frame::Video::empty();
+
+            scaler
+                .run(&decoded, &mut converted)
+                .map_err(|e| format!("scale_frame_failed:{e}"))?;
+
+            converted.set_pts(Some(0));
+            converted.set_color_range(color::Range::JPEG);
+
+            Ok(Some(converted))
+        }
+
+        Err(ffmpeg::Error::Other {
+            errno: ffmpeg::error::EAGAIN,
+        })
+        | Err(ffmpeg::Error::Eof) => Ok(None),
+
+        Err(e) => Err(format!("decode_frame_failed:{e}")),
+    }
+}
+
+fn encode_jpeg_frame(frame: &frame::Video, output_path: &str) -> Result<(), String> {
+    let codec =
+        encoder::find(codec::Id::MJPEG).ok_or_else(|| "mjpeg_encoder_not_found".to_string())?;
+
+    let mut encoder = codec::context::Context::new_with_codec(codec)
+        .encoder()
+        .video()
+        .map_err(|e| format!("jpeg_encoder_create_failed:{e}"))?;
+
+    encoder.set_width(frame.width());
+    encoder.set_height(frame.height());
+    encoder.set_format(frame.format());
+    encoder.set_time_base(Rational(1, 1));
+    encoder.set_frame_rate(Some(Rational(1, 1)));
+    encoder.set_color_range(color::Range::JPEG);
+    encoder.set_flags(codec::Flags::QSCALE);
+    encoder.set_global_quality(3 * ffi::FF_QP2LAMBDA);
+
+    let mut encoder = encoder
+        .open_as(codec)
+        .map_err(|e| format!("jpeg_encoder_open_failed:{e}"))?;
+
+    encoder
+        .send_frame(frame)
+        .map_err(|e| format!("jpeg_encode_frame_failed:{e}"))?;
+
+    let mut packet = Packet::empty();
+
+    match encoder.receive_packet(&mut packet) {
+        Ok(()) => {
+            let data = packet
+                .data()
+                .ok_or_else(|| "jpeg_packet_empty".to_string())?;
+
+            fs::write(output_path, data).map_err(|e| format!("jpeg_write_failed:{e}"))?;
+            Ok(())
+        }
+
+        Err(ffmpeg::Error::Other {
+            errno: ffmpeg::error::EAGAIN,
+        }) => {
+            encoder
+                .send_eof()
+                .map_err(|e| format!("jpeg_encode_eof_failed:{e}"))?;
+
+            let mut packet = Packet::empty();
+
+            match encoder.receive_packet(&mut packet) {
+                Ok(()) => {
+                    let data = packet
+                        .data()
+                        .ok_or_else(|| "jpeg_packet_empty".to_string())?;
+
+                    fs::write(output_path, data).map_err(|e| format!("jpeg_write_failed:{e}"))?;
+                    Ok(())
+                }
+
+                Err(e) => Err(format!("jpeg_packet_receive_failed:{e}")),
+            }
+        }
+
+        Err(e) => Err(format!("jpeg_packet_receive_failed:{e}")),
+    }
 }
 
 fn normalize_packet_timestamps(packet: &mut ffmpeg::Packet, state: &mut TimestampState) {

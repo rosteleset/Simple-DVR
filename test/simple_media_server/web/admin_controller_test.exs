@@ -19,6 +19,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
     assert conn.resp_body =~ ~s(data-global-config-field="ingestProducer")
+    assert conn.resp_body =~ ~s(data-global-config-field="previewJpegEnabled")
     assert conn.resp_body =~ ~s(data-global-config-field="rtmpPushEnabled")
     assert conn.resp_body =~ ~s(data-global-config-field="segmentDuration")
     assert conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
@@ -113,6 +114,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
     assert js_conn.resp_body =~ "serverConfigPayload"
     assert js_conn.resp_body =~ "globalConfigFields"
+    assert js_conn.resp_body =~ "previewJpegLatestUrl"
+    assert js_conn.resp_body =~ "previewJpegAtUrl"
+    assert js_conn.resp_body =~ "Latest JPG preview"
+    assert js_conn.resp_body =~ "Archive start JPG preview"
     assert js_conn.resp_body =~ "loadSessions"
     assert js_conn.resp_body =~ "renderSessions"
     assert js_conn.resp_body =~ "ffprobeSummary"

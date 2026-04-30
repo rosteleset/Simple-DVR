@@ -10,6 +10,7 @@ defmodule SimpleMediaServer.Previews.Generator do
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.Native.FFmpegIngest
   alias SimpleMediaServer.Profiling
 
   @ffmpeg_executable_key {__MODULE__, :ffmpeg_executable}
@@ -33,9 +34,17 @@ defmodule SimpleMediaServer.Previews.Generator do
   def preview_key(_entry), do: nil
 
   def preview_path(%Config{} = config, camera_name, entry) when is_binary(camera_name) do
+    preview_path(config, camera_name, entry, :mp4)
+  end
+
+  def preview_path(%Config{} = config, camera_name, entry, format)
+      when is_binary(camera_name) and format in [:mp4, :jpg] do
     case preview_key(entry) do
-      nil -> nil
-      key -> Path.join(Config.preview_camera_path(config, camera_name), "#{key}_preview.mp4")
+      nil ->
+        nil
+
+      key ->
+        Path.join(Config.preview_camera_path(config, camera_name), "#{key}_preview.#{format}")
     end
   end
 
@@ -65,34 +74,14 @@ defmodule SimpleMediaServer.Previews.Generator do
 
       %{relative: relative, full_path: full_path, unix: unix} = entry ->
         if StorageLayout.self_initializing?(relative) do
-          case preview_path(config, camera_name, entry) do
-            nil ->
-              :ok
-
-            preview_path ->
-              if File.exists?(preview_path) do
-                :ok
-              else
-                with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
-                  run_self_initializing_preview_ffmpeg(
-                    camera_name,
-                    config.preview_duration,
-                    full_path,
-                    preview_path
-                  )
-                end
-              end
-          end
+          generate_self_initializing_previews(config, camera_name, full_path, entry)
         else
           init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
-          preview_path = preview_path(config, camera_name, entry)
           init_path = InitMap.init_path_for_segment(init_resolver, unix)
+          preview_path = preview_path(config, camera_name, entry)
 
           cond do
             is_nil(preview_path) ->
-              :ok
-
-            File.exists?(preview_path) ->
               :ok
 
             not File.exists?(init_path) ->
@@ -100,13 +89,7 @@ defmodule SimpleMediaServer.Previews.Generator do
 
             true ->
               with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
-                run_preview_ffmpeg(
-                  camera_name,
-                  config.preview_duration,
-                  init_path,
-                  full_path,
-                  preview_path
-                )
+                generate_previews(config, camera_name, init_path, full_path, entry)
               end
           end
         end
@@ -174,6 +157,30 @@ defmodule SimpleMediaServer.Previews.Generator do
     ] ++ preview_output_args(preview_duration, preview_path)
   end
 
+  def preview_jpeg_ffmpeg_args(init_path, segment_path, preview_path) do
+    [
+      "-nostdin",
+      "-threads",
+      "1",
+      "-loglevel",
+      "error",
+      "-i",
+      "concat:#{init_path}|#{segment_path}"
+    ] ++ preview_jpeg_output_args(preview_path)
+  end
+
+  def self_initializing_preview_jpeg_ffmpeg_args(segment_path, preview_path) do
+    [
+      "-nostdin",
+      "-threads",
+      "1",
+      "-loglevel",
+      "error",
+      "-i",
+      segment_path
+    ] ++ preview_jpeg_output_args(preview_path)
+  end
+
   defp preview_output_args(preview_duration, preview_path) do
     [
       "-an",
@@ -197,6 +204,131 @@ defmodule SimpleMediaServer.Previews.Generator do
     ]
   end
 
+  defp preview_jpeg_output_args(preview_path) do
+    [
+      "-an",
+      "-frames:v",
+      "1",
+      "-q:v",
+      "3",
+      preview_path
+    ]
+  end
+
+  defp generate_previews(config, camera_name, init_path, segment_path, entry) do
+    mp4_result =
+      case preview_path(config, camera_name, entry, :mp4) do
+        nil ->
+          :ok
+
+        path ->
+          maybe_run_preview_ffmpeg(
+            camera_name,
+            config.preview_duration,
+            init_path,
+            segment_path,
+            path
+          )
+      end
+
+    jpg_result =
+      if config.preview_jpeg_enabled do
+        case preview_path(config, camera_name, entry, :jpg) do
+          nil -> :ok
+          path -> maybe_run_preview_jpeg_ffmpeg(camera_name, init_path, segment_path, path)
+        end
+      else
+        :ok
+      end
+
+    combined_result([mp4_result, jpg_result])
+  end
+
+  defp generate_self_initializing_previews(config, camera_name, segment_path, entry) do
+    preview_path = preview_path(config, camera_name, entry, :mp4)
+
+    if is_nil(preview_path) do
+      :ok
+    else
+      with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
+        mp4_result =
+          maybe_run_self_initializing_preview_ffmpeg(
+            camera_name,
+            config.preview_duration,
+            segment_path,
+            preview_path
+          )
+
+        jpg_result =
+          if config.preview_jpeg_enabled do
+            case preview_path(config, camera_name, entry, :jpg) do
+              nil ->
+                :ok
+
+              path ->
+                maybe_run_self_initializing_preview_jpeg_ffmpeg(camera_name, segment_path, path)
+            end
+          else
+            :ok
+          end
+
+        combined_result([mp4_result, jpg_result])
+      end
+    end
+  end
+
+  defp combined_result(results) do
+    if Enum.all?(results, &(&1 == :ok)), do: :ok, else: :error
+  end
+
+  defp maybe_run_preview_ffmpeg(
+         camera_name,
+         preview_duration,
+         init_path,
+         segment_path,
+         preview_path
+       ) do
+    if File.exists?(preview_path) do
+      :ok
+    else
+      run_preview_ffmpeg(camera_name, preview_duration, init_path, segment_path, preview_path)
+    end
+  end
+
+  defp maybe_run_self_initializing_preview_ffmpeg(
+         camera_name,
+         preview_duration,
+         segment_path,
+         preview_path
+       ) do
+    if File.exists?(preview_path) do
+      :ok
+    else
+      run_self_initializing_preview_ffmpeg(
+        camera_name,
+        preview_duration,
+        segment_path,
+        preview_path
+      )
+    end
+  end
+
+  defp maybe_run_preview_jpeg_ffmpeg(camera_name, init_path, segment_path, preview_path) do
+    if File.exists?(preview_path) do
+      :ok
+    else
+      run_preview_jpeg_ffmpeg(camera_name, init_path, segment_path, preview_path)
+    end
+  end
+
+  defp maybe_run_self_initializing_preview_jpeg_ffmpeg(camera_name, segment_path, preview_path) do
+    if File.exists?(preview_path) do
+      :ok
+    else
+      run_self_initializing_preview_jpeg_ffmpeg(camera_name, segment_path, preview_path)
+    end
+  end
+
   defp run_preview_ffmpeg(camera_name, preview_duration, init_path, segment_path, preview_path) do
     args = preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path)
     run_ffmpeg_args(camera_name, args, segment_path, preview_path)
@@ -210,6 +342,51 @@ defmodule SimpleMediaServer.Previews.Generator do
        ) do
     args = self_initializing_preview_ffmpeg_args(preview_duration, segment_path, preview_path)
     run_ffmpeg_args(camera_name, args, segment_path, preview_path)
+  end
+
+  defp run_preview_jpeg_ffmpeg(camera_name, init_path, segment_path, preview_path) do
+    run_jpeg_export(
+      camera_name,
+      "concat:#{init_path}|#{segment_path}",
+      segment_path,
+      preview_path,
+      fn -> preview_jpeg_ffmpeg_args(init_path, segment_path, preview_path) end
+    )
+  end
+
+  defp run_self_initializing_preview_jpeg_ffmpeg(camera_name, segment_path, preview_path) do
+    run_jpeg_export(
+      camera_name,
+      segment_path,
+      segment_path,
+      preview_path,
+      fn -> self_initializing_preview_jpeg_ffmpeg_args(segment_path, preview_path) end
+    )
+  end
+
+  defp run_jpeg_export(camera_name, input_url, segment_path, preview_path, fallback_args_fun) do
+    if FFmpegIngest.available?() do
+      Profiling.span(
+        "previews.generator.ffmpeg_nif_jpeg",
+        %{segment_path: segment_path, preview_path: preview_path},
+        fn ->
+          case FFmpegIngest.export_jpeg(input_url, preview_path) do
+            :ok ->
+              :ok
+
+            {:error, reason} ->
+              Logger.debug(
+                "preview ffmpeg_nif jpeg failed for #{camera_name}, falling back to CLI: #{inspect(reason)}"
+              )
+
+              _ = File.rm(preview_path)
+              run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+          end
+        end
+      )
+    else
+      run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+    end
   end
 
   defp run_ffmpeg_args(camera_name, args, segment_path, preview_path) do

@@ -8,13 +8,16 @@ defmodule SimpleMediaServer.Web.PreviewController do
   alias SimpleMediaServer.Profiling
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.Web.ControllerHelpers
+  alias SimpleMediaServer.Web.PlaybackAuth
 
-  @preview_filename_regex ~r/^(\d{8}_\d{4})_preview\.mp4$/
+  @preview_filename_regex ~r/^(\d{8}_\d{4})_preview\.(mp4|jpg)$/
+  @preview_jpeg_alias_regex ~r/^(.+)-(\d+)-preview$/
+  @latest_preview_jpeg_alias_regex ~r/^(.+)-preview$/
   @preview_fallback_window_minutes 10
 
   def show(conn, camera_name, year, month, day, hour, minute, resource) do
     with {:ok, config, _camera} <- fetch_camera_config(camera_name),
-         {:ok, second} <- parse_preview_resource(resource),
+         {:ok, second, format} <- parse_preview_resource(resource),
          {year, ""} <- Integer.parse(year),
          {month, ""} <- Integer.parse(month),
          {day, ""} <- Integer.parse(day),
@@ -22,9 +25,9 @@ defmodule SimpleMediaServer.Web.PreviewController do
          {minute, ""} <- Integer.parse(minute),
          {:ok, preview_parts} <-
            Timestamps.preview_local_from_utc_parts(year, month, day, hour, minute, second) do
-      case resolve_preview_path(Config.previews_root(config), camera_name, preview_parts) do
+      case resolve_preview_path(Config.previews_root(config), camera_name, preview_parts, format) do
         {:ok, preview_path} ->
-          serve_preview(conn, preview_path)
+          serve_preview(conn, preview_path, format)
 
         :error ->
           send_resp(conn, 404, "Preview not found")
@@ -36,11 +39,25 @@ defmodule SimpleMediaServer.Web.PreviewController do
     end
   end
 
+  def jpeg_alias(conn, resource) do
+    with {:ok, config, camera, unix} <- fetch_jpeg_alias_target(resource),
+         {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "preview", true),
+         {:ok, preview_path} <- jpeg_alias_preview_path(config, camera.name, unix) do
+      serve_preview(conn, preview_path, :jpg)
+    else
+      {:error, conn, status, body} -> send_resp(conn, status, body)
+      :error -> send_resp(conn, 404, "Camera not found")
+      {:error, _reason} -> send_resp(conn, 404, "Preview not found")
+      _other -> send_resp(conn, 404, "Preview not found")
+    end
+  end
+
   def latest(conn, camera_name) do
     Profiling.span("web.preview_controller.latest", %{camera: camera_name}, fn ->
       with {:ok, config, _camera} <- fetch_camera_config(camera_name),
-           {:ok, preview_path} <- latest_preview_path(Config.previews_root(config), camera_name) do
-        serve_preview(conn, preview_path)
+           {:ok, preview_path} <-
+             latest_preview_path(Config.previews_root(config), camera_name, :mp4) do
+        serve_preview(conn, preview_path, :mp4)
       else
         :error -> send_resp(conn, 404, "Camera not found")
         {:error, _reason} -> send_resp(conn, 404, "Preview not found")
@@ -49,14 +66,14 @@ defmodule SimpleMediaServer.Web.PreviewController do
     end)
   end
 
-  defp latest_preview_path(dvr_root, camera_name) do
-    case latest_preview_path_from_index(dvr_root, camera_name) do
+  defp latest_preview_path(dvr_root, camera_name, format) do
+    case latest_preview_path_from_index(dvr_root, camera_name, format) do
       {:ok, _preview_path} = ok -> ok
-      {:error, _reason} -> latest_preview_path_from_filesystem(dvr_root, camera_name)
+      {:error, _reason} -> latest_preview_path_from_filesystem(dvr_root, camera_name, format)
     end
   end
 
-  defp latest_preview_path_from_index(dvr_root, camera_name) do
+  defp latest_preview_path_from_index(dvr_root, camera_name, format) do
     case SegmentIndex.latest_entry(camera_name) do
       nil ->
         {:error, :preview_not_found}
@@ -64,7 +81,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
       %{unix: unix} ->
         preview_parts = preview_parts_from_unix(unix)
 
-        case resolve_preview_path(dvr_root, camera_name, preview_parts) do
+        case resolve_preview_path(dvr_root, camera_name, preview_parts, format) do
           {:ok, _preview_path} = ok -> ok
           :error -> {:error, :preview_not_found}
         end
@@ -74,7 +91,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
       {:error, :preview_not_found}
   end
 
-  defp latest_preview_path_from_filesystem(dvr_root, camera_name) do
+  defp latest_preview_path_from_filesystem(dvr_root, camera_name, format) do
     camera_path = Path.join(dvr_root, camera_name)
 
     if File.dir?(camera_path) do
@@ -84,7 +101,7 @@ defmodule SimpleMediaServer.Web.PreviewController do
         day_path = Path.join(camera_path, day_dir)
 
         if File.dir?(day_path) do
-          case latest_preview_in_day(day_path) do
+          case latest_preview_in_day(day_path, format) do
             {:ok, _preview_path} = ok -> {:halt, ok}
             :error -> {:cont, {:error, :preview_not_found}}
           end
@@ -97,14 +114,14 @@ defmodule SimpleMediaServer.Web.PreviewController do
     end
   end
 
-  defp latest_preview_in_day(day_path) do
+  defp latest_preview_in_day(day_path, format) do
     day_path
     |> descending_ls()
     |> Enum.reduce_while(:error, fn hour_dir, _acc ->
       hour_path = Path.join(day_path, hour_dir)
 
       if File.dir?(hour_path) do
-        case latest_preview_in_dir(hour_path) do
+        case latest_preview_in_dir(hour_path, format) do
           {:ok, _preview_path} = ok -> {:halt, ok}
           :error -> {:cont, :error}
         end
@@ -114,9 +131,9 @@ defmodule SimpleMediaServer.Web.PreviewController do
     end)
   end
 
-  defp latest_preview_in_dir(preview_dir) do
+  defp latest_preview_in_dir(preview_dir, format) do
     preview_dir
-    |> list_preview_candidates()
+    |> list_preview_candidates(format)
     |> Enum.max_by(fn {minute_key, _path} -> minute_key end, fn -> nil end)
     |> case do
       nil -> :error
@@ -140,7 +157,24 @@ defmodule SimpleMediaServer.Web.PreviewController do
     preview_parts
   end
 
-  defp resolve_preview_path(dvr_root, camera_name, preview_parts) do
+  defp preview_parts_from_unix_safe(unix) do
+    with {:ok, datetime} <- DateTime.from_unix(unix),
+         {:ok, preview_parts} <-
+           Timestamps.preview_local_from_utc_parts(
+             datetime.year,
+             datetime.month,
+             datetime.day,
+             datetime.hour,
+             datetime.minute,
+             datetime.second
+           ) do
+      {:ok, preview_parts}
+    else
+      _other -> {:error, :bad_preview_unix}
+    end
+  end
+
+  defp resolve_preview_path(dvr_root, camera_name, preview_parts, format) do
     preview_dir =
       Path.join([
         dvr_root,
@@ -149,14 +183,14 @@ defmodule SimpleMediaServer.Web.PreviewController do
         preview_parts.hour_dir
       ])
 
-    preview_path = Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4")
+    preview_path = Path.join(preview_dir, "#{preview_parts.minute_key}_preview.#{format}")
 
     cond do
       File.exists?(preview_path) ->
         {:ok, preview_path}
 
       true ->
-        nearest_preview_path(preview_dir, preview_parts.minute_key)
+        nearest_preview_path(preview_dir, preview_parts.minute_key, format)
     end
   end
 
@@ -168,11 +202,47 @@ defmodule SimpleMediaServer.Web.PreviewController do
   end
 
   defp parse_preview_resource(resource) do
-    case Regex.run(~r/^(\d{2})-preview\.mp4$/, resource, capture: :all_but_first) do
-      [second] ->
-        case Integer.parse(second) do
-          {second, ""} -> {:ok, second}
-          _other -> {:error, :bad_second}
+    case Regex.run(~r/^(\d{2})-preview\.(mp4|jpg)$/, resource, capture: :all_but_first) do
+      [second, "mp4"] ->
+        parse_preview_second(second, :mp4)
+
+      [second, "jpg"] ->
+        parse_preview_second(second, :jpg)
+
+      _other ->
+        {:error, :bad_preview_resource}
+    end
+  end
+
+  defp parse_preview_second(second, format) do
+    case Integer.parse(second) do
+      {second, ""} -> {:ok, second, format}
+      _other -> {:error, :bad_second}
+    end
+  end
+
+  defp fetch_jpeg_alias_target(resource) do
+    case Regex.run(@latest_preview_jpeg_alias_regex, resource, capture: :all_but_first) do
+      [camera_name] ->
+        case fetch_camera_config(camera_name) do
+          {:ok, config, camera} -> {:ok, config, camera, :latest}
+          :error -> fetch_timestamp_jpeg_alias_target(resource)
+        end
+
+      _other ->
+        fetch_timestamp_jpeg_alias_target(resource)
+    end
+  end
+
+  defp fetch_timestamp_jpeg_alias_target(resource) do
+    case Regex.run(@preview_jpeg_alias_regex, resource, capture: :all_but_first) do
+      [camera_name, unix] ->
+        with {unix, ""} <- Integer.parse(unix),
+             {:ok, config, camera} <- fetch_camera_config(camera_name) do
+          {:ok, config, camera, unix}
+        else
+          :error -> :error
+          _other -> {:error, :bad_preview_unix}
         end
 
       _other ->
@@ -180,11 +250,24 @@ defmodule SimpleMediaServer.Web.PreviewController do
     end
   end
 
-  defp nearest_preview_path(preview_dir, requested_minute_key) do
+  defp jpeg_alias_preview_path(config, camera_name, :latest) do
+    latest_preview_path(Config.previews_root(config), camera_name, :jpg)
+  end
+
+  defp jpeg_alias_preview_path(config, camera_name, unix) when is_integer(unix) do
+    with {:ok, preview_parts} <- preview_parts_from_unix_safe(unix) do
+      case resolve_preview_path(Config.previews_root(config), camera_name, preview_parts, :jpg) do
+        {:ok, _preview_path} = ok -> ok
+        :error -> {:error, :preview_not_found}
+      end
+    end
+  end
+
+  defp nearest_preview_path(preview_dir, requested_minute_key, format) do
     requested_minute = requested_minute(requested_minute_key)
 
     preview_dir
-    |> list_preview_candidates()
+    |> list_preview_candidates(format)
     |> Enum.min_by(
       fn {minute_key, _path} -> abs(requested_minute(minute_key) - requested_minute) end,
       fn -> nil end
@@ -203,12 +286,14 @@ defmodule SimpleMediaServer.Web.PreviewController do
     end
   end
 
-  defp list_preview_candidates(preview_dir) do
+  defp list_preview_candidates(preview_dir, format) do
+    extension = Atom.to_string(format)
+
     case File.ls(preview_dir) do
       {:ok, entries} ->
         Enum.reduce(entries, [], fn entry, acc ->
           case Regex.run(@preview_filename_regex, entry, capture: :all_but_first) do
-            [minute_key] -> [{minute_key, Path.join(preview_dir, entry)} | acc]
+            [minute_key, ^extension] -> [{minute_key, Path.join(preview_dir, entry)} | acc]
             _other -> acc
           end
         end)
@@ -217,6 +302,9 @@ defmodule SimpleMediaServer.Web.PreviewController do
         []
     end
   end
+
+  defp content_type(:mp4), do: "video/mp4"
+  defp content_type(:jpg), do: "image/jpeg"
 
   defp descending_ls(path) do
     case File.ls(path) do
@@ -231,11 +319,11 @@ defmodule SimpleMediaServer.Web.PreviewController do
     |> String.to_integer()
   end
 
-  defp serve_preview(conn, preview_path) do
+  defp serve_preview(conn, preview_path, format) do
     with {:ok, %{size: size}} <- File.stat(preview_path) do
       conn
       |> put_resp_header("accept-ranges", "bytes")
-      |> put_resp_header("content-type", "video/mp4")
+      |> put_resp_header("content-type", content_type(format))
       |> send_preview_file(preview_path, size)
     else
       {:error, _reason} -> send_resp(conn, 404, "Preview not found")

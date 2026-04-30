@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Config do
             camera_stop_timeout_ms: 3_000,
             preview_enabled: true,
             preview_duration: 0.2,
+            preview_jpeg_enabled: false,
             preview_check_interval: 15_000,
             preview_max_concurrency: 1,
             preview_min_interval_ms: 60_000,

@@ -54,11 +54,13 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     now_ms = unix_ms!(now)
 
     expired = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
+    expired_jpg = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:29:00], "jpg")
     retained = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
 
     Cleaner.cleanup_previews(dvr_root, [camera], now_ms)
 
     refute File.exists?(expired)
+    refute File.exists?(expired_jpg)
     assert File.exists?(retained)
   end
 
@@ -135,14 +137,14 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     "#{date}_#{time}.m4s"
   end
 
-  defp write_preview(dvr_root, camera_name, naive) do
+  defp write_preview(dvr_root, camera_name, naive, extension \\ "mp4") do
     day_dir = Date.to_iso8601(NaiveDateTime.to_date(naive))
     hour_dir = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
     preview_dir = Path.join([dvr_root, camera_name, day_dir, hour_dir])
 
     File.mkdir_p!(preview_dir)
 
-    preview_path = Path.join(preview_dir, preview_filename(naive))
+    preview_path = Path.join(preview_dir, preview_filename(naive, extension))
     File.write!(preview_path, "preview")
     preview_path
   end
@@ -165,10 +167,10 @@ defmodule SimpleMediaServer.Retention.CleanerTest do
     segment_path
   end
 
-  defp preview_filename(naive) do
+  defp preview_filename(naive, extension) do
     date = pad(naive.year, 4) <> pad(naive.month) <> pad(naive.day)
     time = pad(naive.hour) <> pad(naive.minute)
-    "#{date}_#{time}_preview.mp4"
+    "#{date}_#{time}_preview.#{extension}"
   end
 
   defp unix_ms!(naive) do
