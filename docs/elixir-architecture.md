@@ -224,7 +224,7 @@ processes and should be used deliberately on production hosts.
 Production systemd units must set:
 
 ```ini
-Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 ```
 
 Those flags disable BEAM scheduler busy-wait. On hosts with hundreds of streams,

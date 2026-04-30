@@ -319,6 +319,7 @@ The script syncs the current checkout to `openclaw@rbt.sesameware.com:/opt/simpl
 
 ```ini
 [Service]
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
 Environment=SIMPLE_DVR_LICENSE_PATH=/opt/simple-dvr/unprotected-license-disabled.json
 ```
@@ -356,7 +357,7 @@ If you run this as a service, verify:
 
 - `WorkingDirectory` points to the real project directory.
 - `ExecStart` points to the release executable under `_build/prod/rel/simple_media_server/bin/simple_media_server`.
-- Production units must set `Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
+- Production units must set `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
 
 ## License
 

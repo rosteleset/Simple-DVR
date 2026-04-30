@@ -399,6 +399,7 @@ Override явно отключает обязательность лицензи
 
 ```ini
 [Service]
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
 Environment=SIMPLE_DVR_LICENSE_PATH=/opt/simple-dvr/unprotected-license-disabled.json
 ```
@@ -443,7 +444,7 @@ Group=www-data
 WorkingDirectory=/opt/simple-dvr
 Environment=PORT=3000
 Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json
-Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 ExecStart=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server start
 ExecStop=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server stop
 Restart=always
@@ -453,7 +454,7 @@ RestartSec=3
 WantedBy=multi-user.target
 ```
 
-Строка `ERL_AFLAGS` обязательна для production-инсталляций, особенно на хостах с сотнями потоков. Она отключает BEAM scheduler busy-wait для обычных, dirty CPU и dirty IO scheduler'ов. Без неё даже пустой `beam.smp` может заметно грузить CPU только из-за вращения scheduler threads. На `video-server.freedom1.ru` это снизило CPU пустого `beam.smp` примерно с `13.4%` до `2.5-2.9%` одного ядра на 20-секундном `/proc`-сэмпле.
+Строка `ERL_AFLAGS` в кавычках обязательна для production-инсталляций, особенно на хостах с сотнями потоков. Она отключает BEAM scheduler busy-wait для обычных, dirty CPU и dirty IO scheduler'ов. Без неё даже пустой `beam.smp` может заметно грузить CPU только из-за вращения scheduler threads. На `video-server.freedom1.ru` это снизило CPU пустого `beam.smp` примерно с `13.4%` до `2.5-2.9%` одного ядра на 20-секундном `/proc`-сэмпле.
 
 ## nginx
 

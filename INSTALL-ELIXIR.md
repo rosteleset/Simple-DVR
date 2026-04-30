@@ -385,6 +385,7 @@ The override explicitly disables mandatory licensing and points the license path
 
 ```ini
 [Service]
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
 Environment=SIMPLE_DVR_LICENSE_PATH=/opt/simple-dvr/unprotected-license-disabled.json
 ```
@@ -429,7 +430,7 @@ Group=www-data
 WorkingDirectory=/opt/simple-dvr
 Environment=PORT=3000
 Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json
-Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 ExecStart=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server start
 ExecStop=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server stop
 Restart=always
@@ -439,7 +440,7 @@ RestartSec=3
 WantedBy=multi-user.target
 ```
 
-The `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
+The quoted `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
 
 ## nginx
 

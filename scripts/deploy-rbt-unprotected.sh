@@ -91,6 +91,7 @@ override="$(mktemp)"
   printf '%s\n' "[Service]"
   printf 'Environment=PORT=%s\n' "$PORT"
   printf 'Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=%s\n' "$REMOTE_CONFIG_PATH"
+  printf '%s\n' 'Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"'
   printf 'Environment=SIMPLE_DVR_LICENSE_REQUIRED=false\n'
   printf 'Environment=SIMPLE_DVR_LICENSE_PATH=%s\n' "$LICENSE_PATH"
 } > "$override"

@@ -225,7 +225,7 @@ processes, поэтому на production его нужно запускать �
 Production systemd units должны задавать:
 
 ```ini
-Environment=ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 ```
 
 Эти flags отключают BEAM scheduler busy-wait. На хостах с сотнями потоков
