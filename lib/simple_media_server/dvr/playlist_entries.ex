@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.DVR.PlaylistEntries do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.DVR.InitMap
   alias SimpleMediaServer.DVR.MP4SegmentInfo
+  alias SimpleMediaServer.DVR.RangeBuilder
   alias SimpleMediaServer.DVR.StorageLayout
 
   def build(config, camera_name, segment_entries) when is_binary(camera_name) do
@@ -12,7 +13,27 @@ defmodule SimpleMediaServer.DVR.PlaylistEntries do
 
     segment_entries
     |> Enum.flat_map(&playlist_entry(camera_name, segments_root, init_resolver, &1))
+    |> normalize_playlist_durations(config.segment_duration)
     |> mark_discontinuities(config.segment_duration)
+  end
+
+  defp normalize_playlist_durations(entries, segment_duration) do
+    inferred_entries =
+      entries
+      |> Enum.map(&Map.delete(&1, :duration))
+      |> RangeBuilder.with_inferred_durations(segment_duration)
+
+    entries
+    |> Enum.zip(inferred_entries)
+    |> Enum.map(fn {entry, inferred_entry} ->
+      inferred_duration = Map.get(inferred_entry, :duration)
+
+      if replace_duration_with_inferred?(entry, inferred_duration, segment_duration) do
+        Map.put(entry, :duration, inferred_duration)
+      else
+        Map.put_new(entry, :duration, inferred_duration)
+      end
+    end)
   end
 
   defp playlist_entry(camera_name, segments_root, init_resolver, entry) do
@@ -47,6 +68,27 @@ defmodule SimpleMediaServer.DVR.PlaylistEntries do
       Map.put(playlist_entry, :init_uri, init_uri)
     end
   end
+
+  defp replace_duration_with_inferred?(entry, inferred_duration, segment_duration)
+       when is_number(inferred_duration) and inferred_duration > 0 do
+    case Map.get(entry, :duration) do
+      duration when is_number(duration) and duration > 0 ->
+        stale_fallback_duration?(duration, inferred_duration, segment_duration)
+
+      _duration ->
+        true
+    end
+  end
+
+  defp replace_duration_with_inferred?(_entry, _inferred_duration, _segment_duration), do: false
+
+  defp stale_fallback_duration?(duration, inferred_duration, segment_duration)
+       when is_number(segment_duration) and segment_duration > 0 do
+    duration <= segment_duration * 1.25 and
+      inferred_duration >= max(duration * 1.5, segment_duration * 1.5)
+  end
+
+  defp stale_fallback_duration?(_duration, _inferred_duration, _segment_duration), do: false
 
   defp maybe_put_base_decode_time(entry, nil), do: entry
 

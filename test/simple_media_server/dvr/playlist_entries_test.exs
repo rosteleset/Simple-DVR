@@ -59,6 +59,36 @@ defmodule SimpleMediaServer.DVR.PlaylistEntriesTest do
     assert reset.discontinuity == true
   end
 
+  test "infers archive hls durations from segment timestamp cadence" do
+    {config, camera_name, _root} = config_fixture()
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{relative: "2026-04-30/16/20260430_164001.m4s", unix: 1_777_556_401},
+        %{relative: "2026-04-30/16/20260430_164011.m4s", unix: 1_777_556_411},
+        %{relative: "2026-04-30/16/20260430_164021.m4s", unix: 1_777_556_421},
+        %{relative: "2026-04-30/16/20260430_164031.m4s", unix: 1_777_556_431}
+      ])
+
+    assert Enum.map(entries, & &1.duration) == [10, 10, 10, 10]
+    refute Enum.any?(entries, &Map.get(&1, :discontinuity))
+  end
+
+  test "overrides stale fallback hls durations when timestamp cadence is longer" do
+    {config, camera_name, _root} = config_fixture()
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{relative: "2026-04-30/17/20260430_170300.m4s", unix: 1_777_557_780, duration: 4.0},
+        %{relative: "2026-04-30/17/20260430_170310.m4s", unix: 1_777_557_790, duration: 4.0},
+        %{relative: "2026-04-30/17/20260430_170320.m4s", unix: 1_777_557_800, duration: 4.0},
+        %{relative: "2026-04-30/17/20260430_170330.m4s", unix: 1_777_557_810, duration: 4.0}
+      ])
+
+    assert Enum.map(entries, & &1.duration) == [10, 10, 10, 10]
+    refute Enum.any?(entries, &Map.get(&1, :discontinuity))
+  end
+
   test "skips init-only self-initializing fmp4 segments" do
     {config, camera_name, root} = config_fixture()
 
