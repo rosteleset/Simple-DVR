@@ -134,7 +134,7 @@
   function wireEvents() {
     els.playToggle.addEventListener("click", () => guarded(togglePlayback));
     els.centerPlay.addEventListener("click", () => guarded(togglePlayback));
-    els.liveButton.addEventListener("click", () => guarded(playLive));
+    els.liveButton.addEventListener("click", () => guarded(activateLive));
     els.seekBack.addEventListener("click", () => guarded(() => seekRelative(-SEEK_STEP_SECONDS)));
     els.seekForward.addEventListener("click", () => guarded(() => seekRelative(SEEK_STEP_SECONDS)));
     els.speedSelect.addEventListener("change", () => {
@@ -580,6 +580,24 @@
     await playHls(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/live.m3u8`), "Live", { live: true });
   }
 
+  async function activateLive() {
+    if (state.mode !== "live" || !state.hlsContext?.live) return playLive();
+
+    state.archiveStart = null;
+    state.archiveEnd = null;
+    state.liveFollow = true;
+    state.playheadUnix = nowUnix();
+    syncLiveTimelineBounds(state.playheadUnix, true);
+    renderTimeline();
+    updateClock();
+    updateJumpInput();
+    els.modeLabel.textContent = "Live";
+    els.liveButton.classList.add("is-live");
+    els.speedSelect.value = "1";
+    els.video.playbackRate = 1;
+    if (els.video.paused) await maybePlay();
+  }
+
   async function playArchiveAt(unix) {
     if (!state.dvrEnabled) throw new Error("DVR disabled");
     if (state.ranges.length === 0) await loadRanges();
@@ -695,7 +713,7 @@
 
   function togglePlayback() {
     if (!els.video.src && !els.video.srcObject) {
-      return state.dvrEnabled && state.requestedStart ? playArchiveAt(state.requestedStart) : playLive();
+      return state.dvrEnabled && state.requestedStart ? playArchiveAt(state.requestedStart) : activateLive();
     }
     if (els.video.paused) {
       return els.video.play();
@@ -716,7 +734,7 @@
       return;
     }
     if (delta > 0 && target >= nowUnix() - 5) {
-      return playLive();
+      return activateLive();
     }
     return playArchiveAt(target);
   }
@@ -945,6 +963,9 @@
     }
 
     hideTimelineTooltip();
+    if (!drag.moved && lowerTimelineLane(event)) {
+      seekTimelineAt(event);
+    }
   }
 
   function cancelTimelineDrag(event) {
@@ -1063,6 +1084,18 @@
     const rect = els.timeline.getBoundingClientRect();
     const ratio = Math.min(Math.max((event.clientX - rect.left) / Math.max(rect.width, 1), 0), 1);
     return Math.round(state.viewStart + ratio * (state.viewEnd - state.viewStart));
+  }
+
+  function lowerTimelineLane(event) {
+    const rect = els.timeline.getBoundingClientRect();
+    return event.clientY - rect.top >= rect.height * 0.5;
+  }
+
+  function seekTimelineAt(event) {
+    const unix = timelineUnix(event);
+    const target = availableArchiveTime(unix);
+    if (!target) return;
+    playArchiveAt(target).catch((error) => setStatus(error.message || String(error), "error"));
   }
 
   function normalizedWheelDelta(event) {
