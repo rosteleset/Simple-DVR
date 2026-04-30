@@ -17,6 +17,8 @@ rsync -az --delete \
   --exclude ".git/" \
   --exclude "_build/" \
   --exclude "deps/" \
+  --exclude "native/ffmpeg_ingest_nif/target*/" \
+  --exclude "priv/native/ffmpeg_ingest_nif.so" \
   --exclude "cover/" \
   --exclude "doc/" \
   --exclude "config.json" \
@@ -53,6 +55,37 @@ if ! [ -w "$TMPDIR" ]; then
   exit 4
 fi
 
+compatible_native_nif() {
+  local file_path="$1"
+  local description
+
+  if [ ! -f "$file_path" ]; then
+    return 1
+  fi
+
+  description="$(file -b "$file_path" 2>/dev/null || true)"
+
+  case "$(uname -s):$(uname -m)" in
+    Linux:x86_64)
+      [[ "$description" == *"ELF 64-bit"* && "$description" == *"x86-64"* && "$description" == *"shared object"* ]]
+      ;;
+    Linux:aarch64|Linux:arm64)
+      [[ "$description" == *"ELF 64-bit"* && "$description" == *"ARM aarch64"* && "$description" == *"shared object"* ]]
+      ;;
+    Linux:*)
+      [[ "$description" == *"ELF"* && "$description" == *"shared object"* ]]
+      ;;
+    *)
+      [ -f "$file_path" ]
+      ;;
+  esac
+}
+
+if [ -f priv/native/ffmpeg_ingest_nif.so ] && ! compatible_native_nif priv/native/ffmpeg_ingest_nif.so; then
+  echo "Removing incompatible priv/native/ffmpeg_ingest_nif.so: $(file -b priv/native/ffmpeg_ingest_nif.so || true)"
+  rm -f priv/native/ffmpeg_ingest_nif.so
+fi
+
 if [ ! -f priv/native/ffmpeg_ingest_nif.so ] && command -v cargo >/dev/null 2>&1; then
   TMP_DIR="$BUILD_TMP_DIR" scripts/build-ffmpeg-ingest-nif.sh
 fi
@@ -60,9 +93,14 @@ fi
 if [ ! -f priv/native/ffmpeg_ingest_nif.so ]; then
   nif_candidate=""
   if [ -d "$REMOTE_DIR/_build/prod/rel" ]; then
-    nif_candidate="$(find "$REMOTE_DIR/_build/prod/rel" \
+    while IFS= read -r candidate; do
+      if compatible_native_nif "$candidate"; then
+        nif_candidate="$candidate"
+        break
+      fi
+    done < <(find "$REMOTE_DIR/_build/prod/rel" \
       -path "*/lib/simple_media_server-*/priv/native/ffmpeg_ingest_nif.so" \
-      -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
+      -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | cut -d' ' -f2- || true)
   fi
 
   if [ -n "$nif_candidate" ] && [ -f "$nif_candidate" ]; then
