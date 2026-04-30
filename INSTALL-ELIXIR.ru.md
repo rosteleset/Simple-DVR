@@ -464,6 +464,9 @@ WantedBy=multi-user.target
 - proxy locations должны передавать `X-Forwarded-For` и `X-Real-IP`, чтобы local-only защита management API отличала внешних клиентов от прямых loopback-запросов
 
 При стандартном `dvrRoot=/var/dvr` nginx alias для `/dvr/` должен смотреть на `/var/dvr/segments/`, а не на `/var/dvr/`.
+Если player-страницы отдаются с другого origin, CORS headers нужно добавить и
+в nginx `location /dvr/`: playlists может проксировать Elixir, но init/media
+сегменты обычно отдаются nginx напрямую.
 
 То есть существующий `nginx_server.include` можно адаптировать минимально, просто поменяв upstream на Elixir-сервис.
 
@@ -514,6 +517,17 @@ sudo chown -R "$DVR_USER:$DVR_GROUP" /var/dvr
 ```nginx
 location /dvr/ {
     alias /var/dvr/segments/;
+    types {
+        application/vnd.apple.mpegurl m3u8;
+        video/mp4 mp4 m4s fmp4;
+    }
+    access_log off;
+    add_header Cache-Control no-cache always;
+    add_header Access-Control-Allow-Origin "*" always;
+    add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+    add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+    add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+    if ($request_method = OPTIONS) { return 204; }
 }
 ```
 

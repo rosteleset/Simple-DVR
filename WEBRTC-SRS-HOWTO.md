@@ -295,7 +295,12 @@ server {
             video/mp4 mp4 m4s fmp4;
         }
         access_log off;
-        add_header Cache-Control no-cache;
+        add_header Cache-Control no-cache always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if ($request_method = OPTIONS) { return 204; }
     }
 
     location / {
@@ -323,7 +328,12 @@ server {
             video/mp4 mp4 m4s fmp4;
         }
         access_log off;
-        add_header Cache-Control no-cache;
+        add_header Cache-Control no-cache always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if ($request_method = OPTIONS) { return 204; }
     }
 
     location ~ ^/(?<cam>[A-Za-z0-9_-]+)/whep/?$ {

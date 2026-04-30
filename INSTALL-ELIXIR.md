@@ -450,6 +450,9 @@ You can keep the current deployment shape:
 - proxy locations should pass `X-Forwarded-For` and `X-Real-IP` so local-only management protection can distinguish external clients from direct loopback requests
 
 With the default `dvrRoot=/var/dvr`, the `/dvr/` alias should point at `/var/dvr/segments/`, not at `/var/dvr/`.
+If player pages are served from another origin, add CORS headers to this nginx
+`/dvr/` location too; playlists can be proxied by Elixir, but init and media
+segments are usually served directly by nginx.
 
 ## DVR Layout Migration
 
@@ -498,6 +501,17 @@ Then update the nginx alias:
 ```nginx
 location /dvr/ {
     alias /var/dvr/segments/;
+    types {
+        application/vnd.apple.mpegurl m3u8;
+        video/mp4 mp4 m4s fmp4;
+    }
+    access_log off;
+    add_header Cache-Control no-cache always;
+    add_header Access-Control-Allow-Origin "*" always;
+    add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+    add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+    add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+    if ($request_method = OPTIONS) { return 204; }
 }
 ```
 
