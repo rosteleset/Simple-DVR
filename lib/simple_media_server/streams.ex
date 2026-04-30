@@ -36,6 +36,17 @@ defmodule SimpleMediaServer.Streams do
     auth_token: "authToken"
   }
 
+  @ingest_affecting_camera_fields [
+    :source,
+    :enabled,
+    :disable_audio,
+    :audio_args,
+    :ffmpeg_input_args,
+    :ffmpeg_args,
+    :rtmp_push_url,
+    :ingest_producer
+  ]
+
   def list do
     config = Store.get()
     srs_lookup = srs_lookup(config.cameras, config)
@@ -152,13 +163,15 @@ defmodule SimpleMediaServer.Streams do
          {:ok, merged} <- merge_camera(existing, raw_patch, name),
          {:ok, camera} <- build_camera(merged),
          :ok <- validate_camera_name(camera.name),
+         restart_ingest = ingest_restart_required?(existing, camera),
          {:ok, camera} <- Store.update_camera(camera),
-         :ok <- Manager.restart(camera) do
+         :ok <- maybe_restart_ingest(camera, restart_ingest) do
       EventLogStore.append(:info, "Stream modified: #{camera.name}", %{
         source: "streams",
         event: "stream_modified",
         camera: camera.name,
-        enabled: camera.enabled
+        enabled: camera.enabled,
+        restartIngest: restart_ingest
       })
 
       {:ok, stream_status(camera)}
@@ -530,6 +543,15 @@ defmodule SimpleMediaServer.Streams do
     RuntimeState.clear(name)
     :ok
   end
+
+  defp ingest_restart_required?(%Camera{} = existing, %Camera{} = updated) do
+    Enum.any?(@ingest_affecting_camera_fields, fn field ->
+      Map.get(existing, field) != Map.get(updated, field)
+    end)
+  end
+
+  defp maybe_restart_ingest(%Camera{} = camera, true), do: Manager.restart(camera)
+  defp maybe_restart_ingest(%Camera{}, false), do: :ok
 
   defp bulk_one(action, name) do
     try do

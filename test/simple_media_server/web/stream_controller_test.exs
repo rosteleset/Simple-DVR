@@ -604,6 +604,54 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert :error = Store.fetch_camera(name)
   end
 
+  test "metadata-only stream updates do not restart ingest", %{camera: camera} do
+    EventLogStore.clear()
+    assert [] = EventLogStore.list(10)
+
+    update_conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "retensionDays" => "180m",
+          "authMode" => "static",
+          "authToken" => "stream-secret"
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 200
+
+    assert %{
+             "retentionDays" => 0.125,
+             "authMode" => "static",
+             "authToken" => "stream-secret",
+             "supervisorRunning" => false
+           } = Jason.decode!(update_conn.resp_body)
+
+    assert {:ok, updated} = Store.fetch_camera(camera.name)
+    assert updated.retention_days == 0.125
+    assert updated.auth_mode == "static"
+    assert updated.auth_token == "stream-secret"
+
+    events = EventLogStore.list(20)
+
+    assert Enum.any?(events, fn entry ->
+             entry.event == "stream_modified" and entry.camera == camera.name and
+               entry.restartIngest == false
+           end)
+
+    refute Enum.any?(events, fn entry ->
+             entry.event in [
+               "camera_supervisor_stopped",
+               "camera_supervisor_started",
+               "segment_index_stopped",
+               "segment_index_started"
+             ]
+           end)
+  end
+
   test "rejects invalid stream payloads" do
     conn =
       conn(:post, "/api/streams", "[]")

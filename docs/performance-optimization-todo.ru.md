@@ -73,11 +73,11 @@ production runtime. Исторические заметки по удаленн�
 - `P1`: продолжить автоотключение audio там, где звук не нужен или несовместим
   с HLS/RTMP copy. Это уменьшает packet processing и снижает риск fallback на
   CLI/transcoding path.
-- `P1`: разделить изменения настроек потока на ingest-affecting и metadata-only.
-  Не все изменения требуют перезапуска `ffmpeg_nif`/`ffmpeg`: например,
-  изменение `retentionDays` влияет на retention cleanup, но не меняет input URL,
-  ingest producer, audio/video args, HLS output или RTMP push. Для таких полей
-  нужно обновлять config/runtime state без restart ingest producer.
+- `P1`, реализовано в code path, требуется production A/B: разделить изменения
+  настроек потока на ingest-affecting и metadata-only. Изменение `retentionDays`,
+  `authMode` и `authToken` теперь обновляет config/runtime state без restart
+  ingest producer; input URL, enabled, ingest producer, audio/video args и RTMP
+  push по-прежнему перезапускают ingest.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы
