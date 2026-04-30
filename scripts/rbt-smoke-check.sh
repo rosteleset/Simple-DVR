@@ -9,18 +9,24 @@ WAIT_SECONDS="${WAIT_SECONDS:-45}"
 CAMERAS="${CAMERAS:-}"
 CONFIG_PATH="${CONFIG_PATH:-/opt/simple-dvr/config.json}"
 TMP_DIR="${TMP_DIR:-/tmp}"
+MANAGEMENT_TOKEN="${MANAGEMENT_TOKEN:-}"
 
 quote() {
   printf "%q" "$1"
 }
 
 ssh "$RBT_HOST" \
-  "SERVICE=$(quote "$SERVICE") DVR_ROOT=$(quote "$DVR_ROOT") PORT=$(quote "$PORT") WAIT_SECONDS=$(quote "$WAIT_SECONDS") CAMERAS=$(quote "$CAMERAS") CONFIG_PATH=$(quote "$CONFIG_PATH") TMP_DIR=$(quote "$TMP_DIR") bash -s" <<'REMOTE'
+  "SERVICE=$(quote "$SERVICE") DVR_ROOT=$(quote "$DVR_ROOT") PORT=$(quote "$PORT") WAIT_SECONDS=$(quote "$WAIT_SECONDS") CAMERAS=$(quote "$CAMERAS") CONFIG_PATH=$(quote "$CONFIG_PATH") TMP_DIR=$(quote "$TMP_DIR") MANAGEMENT_TOKEN=$(quote "$MANAGEMENT_TOKEN") bash -s" <<'REMOTE'
 set -euo pipefail
 
 api_base="http://127.0.0.1:${PORT}"
 since="$(date '+%Y-%m-%d %H:%M:%S')"
 export TMPDIR="$TMP_DIR"
+curl_headers=()
+
+if [ -n "$MANAGEMENT_TOKEN" ]; then
+  curl_headers=(-H "X-Management-Token: $MANAGEMENT_TOKEN")
+fi
 
 mkdir -p "$TMPDIR"
 
@@ -98,7 +104,7 @@ sleep "$WAIT_SECONDS"
 service_state="$(systemctl is-active "$SERVICE" || true)"
 echo "service=$service_state"
 
-curl -fsS --max-time 5 "$api_base/api/streams" >"$tmp_streams" 2>/dev/null || true
+curl -fsS --max-time 5 "${curl_headers[@]}" "$api_base/api/streams" >"$tmp_streams" 2>/dev/null || true
 
 failures=0
 
@@ -111,7 +117,7 @@ for camera in "${cameras[@]}"; do
   recent_m4s=$(count_files "$DVR_ROOT/segments/$camera" "*.m4s" -mmin -3)
   ingest_m4s=$(count_files "$DVR_ROOT/segments/_ingest/$camera" "*.m4s")
 
-  playlist="$(curl -fsS --max-time 5 "$api_base/$camera/live.m3u8" 2>/dev/null || true)"
+  playlist="$(curl -fsS --max-time 5 "$api_base/$camera/live.m3u8?media=1" 2>/dev/null || true)"
   live_fmp4=$(printf "%s" "$playlist" | grep -c "\.fmp4" || true)
   live_m4s=$(printf "%s" "$playlist" | grep -c "\.m4s" || true)
   preview=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 8 "$api_base/$camera/preview.mp4" 2>/dev/null || true)
