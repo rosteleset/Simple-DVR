@@ -559,7 +559,7 @@ fn export_jpeg(input_url: &str, output_path: &str) -> Result<(), String> {
         decoder.format(),
         decoder.width(),
         decoder.height(),
-        format::Pixel::YUV420P,
+        format::Pixel::YUVJ420P,
         decoder.width(),
         decoder.height(),
         software::scaling::flag::Flags::BILINEAR,
