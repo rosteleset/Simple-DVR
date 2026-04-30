@@ -78,6 +78,17 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
              {:error, :ffprobe_cache_not_ok}
   end
 
+  test "rejects recommendations from incomplete video parameters" do
+    camera = %Camera{name: "cam4", source: "rtsp://example.invalid/stream"}
+
+    assert FFmpegArgsRules.recommend(camera, %{
+             status: "ok",
+             videoCodec: "h264",
+             videoWidth: 0,
+             videoHeight: 0
+           }) == {:error, :ffprobe_video_parameters_incomplete}
+  end
+
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
 end

@@ -225,6 +225,13 @@ defmodule SimpleMediaServer.Web.StreamController do
     })
   end
 
+  defp send_error(conn, :ffprobe_video_parameters_incomplete) do
+    ControllerHelpers.send_json(conn, 409, %{
+      error: "ffprobe_video_parameters_incomplete",
+      message: "Cached ffprobe has incomplete video parameters; video size is 0x0"
+    })
+  end
+
   defp send_error(conn, :ffmpeg_args_rule_not_found) do
     ControllerHelpers.send_json(conn, 404, %{
       error: "ffmpeg_args_rule_not_found",

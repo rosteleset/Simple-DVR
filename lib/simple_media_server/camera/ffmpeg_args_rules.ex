@@ -76,6 +76,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
 
   def recommend(%Camera{} = camera, summary) when is_map(summary) do
     with :ok <- require_ok_summary(summary),
+         :ok <- require_complete_video_parameters(summary),
          {:ok, payload} <- read() do
       context = recommendation_context(camera, summary)
 
@@ -219,6 +220,23 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
       "ok" -> :ok
       "error" -> {:error, :ffprobe_cache_not_ok}
       _other -> {:error, :ffprobe_cache_missing}
+    end
+  end
+
+  defp require_complete_video_parameters(summary) do
+    video_codec = map_get(summary, "videoCodec")
+    width = map_get(summary, "videoWidth")
+    height = map_get(summary, "videoHeight")
+
+    cond do
+      is_nil(video_codec) ->
+        :ok
+
+      width == 0 or height == 0 ->
+        {:error, :ffprobe_video_parameters_incomplete}
+
+      true ->
+        :ok
     end
   end
 
