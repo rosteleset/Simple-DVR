@@ -29,13 +29,14 @@ defmodule SimpleMediaServer.Boot do
     :ok = File.mkdir_p(Config.segments_root(config))
     :ok = File.mkdir_p(Config.previews_root(config))
 
+    ffprobe_queue = FFprobeBootQueue.enqueue_missing(config.cameras)
+
     Enum.each(config.cameras, fn camera ->
       :ok = File.mkdir_p(Config.segment_camera_path(config, camera.name))
       :ok = File.mkdir_p(Config.preview_camera_path(config, camera.name))
       :ok = Manager.ensure_started(camera)
     end)
 
-    ffprobe_queue = FFprobeBootQueue.enqueue_missing(config.cameras)
     enabled_count = Enum.count(config.cameras, & &1.enabled)
 
     Logger.info(
