@@ -235,6 +235,21 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
            } = Jason.decode!(show_conn.resp_body)
   end
 
+  test "reports busy when ffprobe global limit is full", %{camera: camera} do
+    :sys.replace_state(Store, fn config -> %{config | ffprobe_max_concurrency: 1} end)
+    busy_name = "busy_ffprobe_#{System.unique_integer([:positive])}"
+
+    on_exit(fn -> FFprobeStore.clear(busy_name) end)
+
+    assert FFprobeStore.reserve(busy_name, "rtsp://example.invalid/busy", [], 60_000, 1) == :ok
+
+    conn = conn(:post, "/api/streams/#{camera.name}/ffprobe") |> Router.call([])
+
+    assert conn.status == 202
+    assert %{"name" => name, "refresh" => "busy"} = Jason.decode!(conn.resp_body)
+    assert name == camera.name
+  end
+
   test "returns ffmpeg args recommendation from cached ffprobe", %{camera: camera} do
     :ok =
       FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{

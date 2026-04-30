@@ -95,8 +95,13 @@ defmodule SimpleMediaServer.Streams do
   def refresh_ffprobe(name) when is_binary(name) do
     case Store.fetch_camera(name) do
       {:ok, camera} ->
-        :ok = FFprobe.start_async(camera, min_interval_ms: 0)
-        {:ok, %{name: name, ffprobe: FFprobeStore.get_current(camera), refresh: "queued"}}
+        refresh =
+          case FFprobe.start_async(camera, min_interval_ms: 0) do
+            :ok -> "queued"
+            {:skip, reason} -> Atom.to_string(reason)
+          end
+
+        {:ok, %{name: name, ffprobe: FFprobeStore.get_current(camera), refresh: refresh}}
 
       :error ->
         {:error, :not_found}

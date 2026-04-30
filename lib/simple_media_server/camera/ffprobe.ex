@@ -47,8 +47,8 @@ defmodule SimpleMediaServer.Camera.FFprobe do
             :ok
         end
 
-      {:skip, _reason} ->
-        :ok
+      {:skip, reason} ->
+        {:skip, reason}
     end
   end
 

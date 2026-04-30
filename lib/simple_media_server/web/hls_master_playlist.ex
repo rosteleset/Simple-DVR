@@ -53,11 +53,11 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
   defp current_or_refresh(%Camera{} = camera) do
     case FFprobeStore.get_current(camera) do
       nil ->
-        :ok = FFprobe.start_async(camera, min_interval_ms: @probe_retry_interval_ms)
+        _ = FFprobe.start_async(camera, min_interval_ms: @probe_retry_interval_ms)
         nil
 
       %{status: "error"} = info ->
-        :ok = FFprobe.start_async(camera, min_interval_ms: @probe_retry_interval_ms)
+        _ = FFprobe.start_async(camera, min_interval_ms: @probe_retry_interval_ms)
         info
 
       info ->
