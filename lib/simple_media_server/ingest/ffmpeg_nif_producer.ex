@@ -215,7 +215,8 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
         true
 
       not effective_rtmp_push?(config, camera) ->
-        args in legacy_rtmp_ffmpeg_args()
+        args in legacy_rtmp_ffmpeg_args() or
+          (args == hevc_hls_ffmpeg_args() and hevc_video?(camera))
 
       args in legacy_rtmp_ffmpeg_args() ->
         true
@@ -237,6 +238,18 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
       ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
       ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
     ]
+  end
+
+  defp hevc_hls_ffmpeg_args, do: ["-tag:v", "hvc1"]
+
+  defp hevc_video?(%Camera{} = camera) do
+    case ffprobe_summary(camera) do
+      %{videoCodec: codec} when is_binary(codec) ->
+        String.downcase(codec) in ["hevc", "h265"]
+
+      _summary ->
+        false
+    end
   end
 
   defp rtmp_url(%Config{rtmp_push_enabled: true}, %Camera{rtmp_push_url: url})

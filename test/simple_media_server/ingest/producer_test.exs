@@ -91,6 +91,36 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
+  test "treats HEVC hvc1 tag args as ffmpeg_nif no-op without RTMP push" do
+    config = %Config{ingest_producer: "ffmpeg_nif"}
+    name = unique_camera_name("hevc_hvc1")
+    put_ffprobe_summary(name, [], "hevc")
+
+    camera = %Camera{
+      name: name,
+      source: "rtsp://example.invalid",
+      ffmpeg_args: ["-tag:v", "hvc1"]
+    }
+
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
+  end
+
+  test "does not treat hvc1 tag args as ffmpeg_nif-compatible for non-HEVC streams" do
+    config = %Config{ingest_producer: "ffmpeg_nif"}
+    name = unique_camera_name("h264_hvc1")
+    put_ffprobe_summary(name, [], "h264")
+
+    camera = %Camera{
+      name: name,
+      source: "rtsp://example.invalid",
+      ffmpeg_args: ["-tag:v", "hvc1"]
+    }
+
+    assert Producer.module(config, camera) == FFmpegProducer
+    assert Producer.name(config, camera) == "ffmpeg"
+  end
+
   test "selects ffmpeg_nif when RTMP camera copies AAC audio" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
     name = unique_camera_name("aac_audio")
@@ -204,13 +234,13 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
 
   defp unique_camera_name(prefix), do: "#{prefix}_#{System.unique_integer([:positive])}"
 
-  defp put_ffprobe_summary(name, audio_streams) do
+  defp put_ffprobe_summary(name, audio_streams, video_codec \\ "h264") do
     on_exit(fn -> FFprobeStore.clear(name) end)
 
     :ok =
       FFprobeStore.put(name, %{
         status: "ok",
-        streams: [%{"codec_type" => "video", "codec_name" => "h264"} | audio_streams],
+        streams: [%{"codec_type" => "video", "codec_name" => video_codec} | audio_streams],
         format: %{}
       })
   end
