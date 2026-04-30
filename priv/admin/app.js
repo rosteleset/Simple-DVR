@@ -2003,14 +2003,16 @@
   async function applyRecommendedFfmpegArgs() {
     const stream = requireStream();
     const data = await api(`/api/streams/${encodeURIComponent(stream.name)}/ffmpeg-args/recommendation`);
-    els.ffmpegArgs.value = lines(data.ffmpegArgs || []);
-    els.disableAudio.checked = Boolean(data.disableAudio);
-    els.audioArgs.value = lines(data.audioArgs || []);
+    if (typeof data.enabled === "boolean") els.enabled.checked = data.enabled;
+    if (Array.isArray(data.ffmpegArgs)) els.ffmpegArgs.value = lines(data.ffmpegArgs);
+    if (typeof data.disableAudio === "boolean") els.disableAudio.checked = data.disableAudio;
+    if (Array.isArray(data.audioArgs)) els.audioArgs.value = lines(data.audioArgs);
     state.formDirty = true;
 
     const ruleName = data.rule && data.rule.name ? ` (${data.rule.name})` : "";
+    const enabledSuffix = data.enabled === false ? "; поток выключен" : "";
     const audioSuffix = data.hlsAudioCompatible === false ? "; аудио отключено для HLS" : "";
-    toast(data.warning || data.audioWarning || `FFmpeg/audio args заполнены${ruleName}${audioSuffix}`);
+    toast(data.warning || data.audioWarning || `FFmpeg/audio args заполнены${ruleName}${enabledSuffix}${audioSuffix}`);
   }
 
   function requireStream() {

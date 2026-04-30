@@ -85,16 +85,19 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
 
   def recommend(%Camera{} = camera, summary) when is_map(summary) do
     with :ok <- require_ok_summary(summary),
-         :ok <- require_complete_video_parameters(summary),
          {:ok, payload} <- read() do
       context =
         camera
         |> recommendation_context(summary)
         |> Map.put("hlsAudio", Map.fetch!(payload, "hlsAudio"))
 
-      case Enum.find(payload["rules"], &rule_matches?(&1, context)) do
-        nil -> {:error, :ffmpeg_args_rule_not_found}
-        rule -> {:ok, recommendation_payload(camera, context, rule)}
+      if incomplete_video_parameters?(summary) do
+        {:ok, disabled_stream_payload(camera, context)}
+      else
+        case Enum.find(payload["rules"], &rule_matches?(&1, context)) do
+          nil -> {:error, :ffmpeg_args_rule_not_found}
+          rule -> {:ok, recommendation_payload(camera, context, rule)}
+        end
       end
     end
   end
@@ -278,21 +281,12 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     end
   end
 
-  defp require_complete_video_parameters(summary) do
+  defp incomplete_video_parameters?(summary) do
     video_codec = map_get(summary, "videoCodec")
     width = map_get(summary, "videoWidth")
     height = map_get(summary, "videoHeight")
 
-    cond do
-      is_nil(video_codec) ->
-        :ok
-
-      width == 0 or height == 0 ->
-        {:error, :ffprobe_video_parameters_incomplete}
-
-      true ->
-        :ok
-    end
+    not is_nil(video_codec) and (width == 0 or height == 0)
   end
 
   defp recommendation_context(%Camera{} = camera, summary) do
@@ -318,6 +312,25 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
       audioWarning: audio.warning,
       rule: rule_summary(rule),
       warning: blank_to_nil(Map.get(rule, "warning"))
+    }
+  end
+
+  defp disabled_stream_payload(%Camera{} = camera, context) do
+    audio = audio_recommendation(context)
+
+    %{
+      name: camera.name,
+      videoCodec: context["videoCodec"],
+      audioCodec: context["audioCodec"],
+      rtmpPush: context["rtmpPush"],
+      enabled: false,
+      ffmpegArgs: [],
+      disableAudio: audio.disableAudio,
+      audioArgs: audio.audioArgs,
+      hlsAudioCompatible: audio.hlsAudioCompatible,
+      audioWarning: audio.warning,
+      videoParametersComplete: false,
+      warning: "Cached ffprobe has incomplete video parameters; Enabled will be unchecked."
     }
   end
 

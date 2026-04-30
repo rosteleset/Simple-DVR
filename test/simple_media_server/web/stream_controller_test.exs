@@ -297,6 +297,35 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert audio_warning =~ "Audio codec is not compatible"
   end
 
+  test "returns disabled recommendation for incomplete video parameters", %{camera: camera} do
+    :ok =
+      FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+        status: "ok",
+        source: camera.source,
+        streams: [
+          %{"codec_type" => "video", "codec_name" => "h264", "width" => 0, "height" => 0},
+          %{"codec_type" => "audio", "codec_name" => "aac"}
+        ],
+        format: %{}
+      })
+
+    conn =
+      conn(:get, "/api/streams/#{camera.name}/ffmpeg-args/recommendation")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "enabled" => false,
+             "videoCodec" => "h264",
+             "videoParametersComplete" => false,
+             "ffmpegArgs" => [],
+             "warning" => warning
+           } = Jason.decode!(conn.resp_body)
+
+    assert warning =~ "Enabled will be unchecked"
+  end
+
   test "runs bulk stream actions", %{camera: camera} do
     start_conn =
       conn(
