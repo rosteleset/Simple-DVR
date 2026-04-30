@@ -61,6 +61,7 @@
     timeline: document.getElementById("timeline"),
     timelineTrack: document.getElementById("timeline-track"),
     timelineSelection: document.getElementById("timeline-selection"),
+    selectionDuration: document.getElementById("selection-duration"),
     selectionStart: document.getElementById("selection-start"),
     selectionEnd: document.getElementById("selection-end"),
     selectionStartLabel: document.getElementById("selection-start-label"),
@@ -76,6 +77,7 @@
     seekForward: document.getElementById("seek-forward"),
     clock: document.getElementById("clock"),
     jumpInput: document.getElementById("jump-input"),
+    jumpButton: document.getElementById("jump-button"),
     speedSelect: document.getElementById("speed-select"),
     muteToggle: document.getElementById("mute-toggle"),
     downloadButton: document.getElementById("download-button"),
@@ -146,14 +148,21 @@
     });
     els.downloadButton.addEventListener("click", () => guarded(openMp4Archive));
     els.fullscreenButton.addEventListener("click", () => guarded(toggleFullscreen));
-    els.jumpInput.addEventListener("change", () => {
-      const unix = fromDatetimeLocal(els.jumpInput.value);
-      if (unix) guarded(() => playArchiveAt(unix));
+    els.jumpButton.addEventListener("click", () => guarded(jumpToInputTime));
+    els.jumpInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      guarded(jumpToInputTime);
     });
     els.zoom.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-window]");
-      if (!button) return;
-      setTimelineWindow(button.dataset.window);
+      const zoomButton = event.target.closest("[data-zoom]");
+      if (zoomButton) {
+        zoomTimeline(zoomButton.dataset.zoom);
+        return;
+      }
+
+      const windowButton = event.target.closest("[data-window]");
+      if (windowButton) setTimelineWindow(windowButton.dataset.window);
     });
     els.timeline.addEventListener("pointerdown", handleTimelinePointerDown);
     els.timeline.addEventListener("pointermove", handleTimelinePointerMove);
@@ -432,8 +441,10 @@
       els.timelineSelection.style.left = `${((visibleStart - state.viewStart) / span) * 100}%`;
       els.timelineSelection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.2)}%`;
       els.timelineSelection.classList.add("is-visible");
+      renderSelectionDuration(bounds, visibleStart, visibleEnd, span);
     } else {
       els.timelineSelection.classList.remove("is-visible");
+      hideSelectionDuration();
     }
 
     positionSelectionHandle(els.selectionStart, bounds.start);
@@ -448,9 +459,32 @@
 
   function hideExportSelection() {
     els.timelineSelection.classList.remove("is-visible");
+    hideSelectionDuration();
     els.selectionStart.classList.remove("is-visible");
     els.selectionEnd.classList.remove("is-visible");
     els.exportLabel.textContent = "-";
+  }
+
+  function renderSelectionDuration(bounds, visibleStart, visibleEnd, span) {
+    if (!els.selectionDuration) return;
+    const fullyVisible = bounds.start >= state.viewStart && bounds.end <= state.viewEnd;
+    const widthPx = els.timeline.clientWidth * ((visibleEnd - visibleStart) / span);
+    const label = formatDuration(bounds.duration);
+    const minWidth = Math.max(74, label.length * 7 + 18);
+
+    if (fullyVisible && widthPx >= minWidth) {
+      els.selectionDuration.textContent = label;
+      els.selectionDuration.classList.add("is-visible");
+      return;
+    }
+
+    hideSelectionDuration();
+  }
+
+  function hideSelectionDuration() {
+    if (!els.selectionDuration) return;
+    els.selectionDuration.textContent = "";
+    els.selectionDuration.classList.remove("is-visible");
   }
 
   function positionSelectionHandle(handle, unix) {
@@ -516,6 +550,39 @@
       setFixedViewAround(state.playheadUnix || lastRangeEnd());
     }
     renderTimeline();
+  }
+
+  function zoomTimeline(direction) {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !state.allStart || !state.allEnd) return;
+    const span = state.viewEnd - state.viewStart;
+    const nextSpan = span * (direction === "in" ? 0.5 : 2);
+
+    if (state.mode === "live" && state.liveFollow) {
+      setLiveTimelineSpan(nextSpan);
+      centerLiveTimeline(nowUnix());
+    } else {
+      const anchor = timelineZoomAnchor();
+      state.liveFollow = false;
+      setTimelineViewAnchored(anchor.unix, nextSpan, anchor.ratio);
+    }
+
+    renderTimeline();
+  }
+
+  function timelineZoomAnchor() {
+    const span = state.viewEnd - state.viewStart;
+    const playhead = state.playheadUnix;
+    if (Number.isFinite(playhead) && playhead >= state.viewStart && playhead <= state.viewEnd) {
+      return {
+        unix: playhead,
+        ratio: (playhead - state.viewStart) / span
+      };
+    }
+
+    return {
+      unix: state.viewStart + span * 0.5,
+      ratio: 0.5
+    };
   }
 
   function setFixedViewAround(center) {
@@ -1218,6 +1285,14 @@
   function updateClock() {
     const unix = currentPlaybackUnix();
     els.clock.textContent = unix ? formatDateTime(unix) : "--:--:--";
+  }
+
+  function jumpToInputTime() {
+    const unix = fromDatetimeLocal(els.jumpInput.value);
+    els.jumpInput.blur();
+    els.jumpButton.blur();
+    if (!unix) return Promise.resolve();
+    return playArchiveAt(unix);
   }
 
   function updateJumpInput() {

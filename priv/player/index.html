@@ -25,21 +25,17 @@
 
       <section class="controls" id="controls">
         <div class="timeline-panel" id="timeline-panel">
-          <div class="timeline-head">
+          <div class="timeline-head" hidden aria-hidden="true">
             <div class="timeline-labels">
               <div class="range-label" id="range-label">-</div>
               <div class="export-label" id="export-label">-</div>
             </div>
-            <div class="timeline-zoom" id="timeline-zoom">
-              <button type="button" data-window="3600">1h</button>
-              <button type="button" data-window="21600">6h</button>
-              <button type="button" data-window="86400">24h</button>
-              <button type="button" data-window="all">all</button>
-            </div>
           </div>
           <div class="timeline" id="timeline" role="slider" tabindex="0" aria-label="Архивный таймлайн">
             <div class="timeline-track" id="timeline-track"></div>
-            <div class="timeline-selection" id="timeline-selection"></div>
+            <div class="timeline-selection" id="timeline-selection">
+              <span class="selection-duration" id="selection-duration"></span>
+            </div>
             <button
               class="timeline-handle timeline-handle-start"
               id="selection-start"
@@ -78,12 +74,17 @@
           </button>
           <time class="clock" id="clock">--:--:--</time>
           <input class="jump-input" id="jump-input" type="datetime-local" step="1" aria-label="Перейти ко времени" />
+          <button class="text-button jump-button" id="jump-button" type="button">Перейти</button>
           <select class="speed-select" id="speed-select" aria-label="Скорость">
             <option value="0.5">0.5x</option>
             <option value="1" selected>1x</option>
             <option value="2">2x</option>
             <option value="4">4x</option>
           </select>
+          <div class="timeline-zoom" id="timeline-zoom" role="group" aria-label="Масштаб таймлайна">
+            <button class="icon-button" type="button" data-zoom="out" aria-label="Уменьшить масштаб" title="Уменьшить масштаб">-</button>
+            <button class="icon-button" type="button" data-zoom="in" aria-label="Увеличить масштаб" title="Увеличить масштаб">+</button>
+          </div>
           <button class="icon-button" id="mute-toggle" type="button" aria-label="Mute" title="Mute">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm11.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" /></svg>
           </button>
