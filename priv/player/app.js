@@ -4,6 +4,8 @@
   const LIVE_REFRESH_MS = 10000;
   const RANGE_REFRESH_MS = 30000;
   const SEEK_STEP_SECONDS = 30;
+  const TIMELINE_MIN_WINDOW_SECONDS = 60;
+  const TIMELINE_DRAG_THRESHOLD_PX = 4;
 
   const state = {
     cameraName: cameraNameFromPath(),
@@ -26,10 +28,11 @@
     playheadUnix: null,
     exportStart: null,
     exportEnd: null,
+    timelineDrag: null,
+    playheadDrag: null,
     selectionDrag: null,
     rangeTimer: null,
     liveTimer: null,
-    dragActive: false,
     loadedOnce: false
   };
 
@@ -142,8 +145,15 @@
     });
     els.timeline.addEventListener("pointerdown", handleTimelinePointerDown);
     els.timeline.addEventListener("pointermove", handleTimelinePointerMove);
-    els.timeline.addEventListener("pointerleave", hideTimelineTooltip);
+    els.timeline.addEventListener("pointerup", handleTimelinePointerUp);
+    els.timeline.addEventListener("pointercancel", cancelTimelineDrag);
+    els.timeline.addEventListener("lostpointercapture", cancelTimelineDrag);
+    els.timeline.addEventListener("pointerleave", () => {
+      if (!state.timelineDrag) hideTimelineTooltip();
+    });
+    els.timeline.addEventListener("wheel", handleTimelineWheel, { passive: false });
     els.timeline.addEventListener("keydown", handleTimelineKeyboard);
+    els.playhead.addEventListener("pointerdown", handlePlayheadPointerDown);
     bindSelectionHandle(els.selectionStart, "start");
     bindSelectionHandle(els.selectionEnd, "end");
     els.video.addEventListener("play", updatePlayButton);
@@ -216,7 +226,13 @@
       return;
     }
 
-    setFixedViewAround(state.playheadUnix || state.requestedStart || lastRangeEnd());
+    const currentSpan = state.viewStart && state.viewEnd ? state.viewEnd - state.viewStart : null;
+    if (currentSpan && currentSpan > 0) {
+      const configuredSpan = Number(state.timelineWindow);
+      setTimelineView(state.viewStart, Number.isFinite(configuredSpan) ? configuredSpan : currentSpan);
+    } else {
+      setFixedViewAround(state.playheadUnix || state.requestedStart || lastRangeEnd());
+    }
   }
 
   function renderTimeline() {
@@ -394,17 +410,45 @@
   function setFixedViewAround(center) {
     const windowSize = Number(state.timelineWindow);
     if (!Number.isFinite(windowSize) || windowSize <= 0) return;
-    const half = windowSize / 2;
-    const minStart = state.allStart;
-    const maxEnd = state.allEnd;
-    let start = Math.max(minStart, Math.round(center - half));
-    let end = start + windowSize;
-    if (end > maxEnd) {
-      end = maxEnd;
-      start = Math.max(minStart, end - windowSize);
+    setTimelineView(Math.round(center - windowSize / 2), windowSize);
+  }
+
+  function setTimelineView(start, span) {
+    if (!state.allStart || !state.allEnd) return;
+    const maxSpan = Math.max(1, Math.round(state.allEnd - state.allStart));
+    const safeSpan = Math.max(1, Math.min(Math.round(span), maxSpan));
+    let viewStart = Math.round(start);
+    let viewEnd = viewStart + safeSpan;
+
+    if (viewStart < state.allStart) {
+      viewStart = state.allStart;
+      viewEnd = viewStart + safeSpan;
     }
-    state.viewStart = start;
-    state.viewEnd = Math.max(end, start + 1);
+
+    if (viewEnd > state.allEnd) {
+      viewEnd = state.allEnd;
+      viewStart = Math.max(state.allStart, viewEnd - safeSpan);
+    }
+
+    state.viewStart = viewStart;
+    state.viewEnd = Math.max(viewEnd, viewStart + 1);
+  }
+
+  function setTimelineViewAnchored(anchorUnix, span, anchorRatio) {
+    const safeRatio = Math.min(Math.max(anchorRatio, 0), 1);
+    const maxSpan = Math.max(1, Math.round(state.allEnd - state.allStart));
+    const minSpan = Math.min(maxSpan, TIMELINE_MIN_WINDOW_SECONDS);
+    const safeSpan = Math.max(minSpan, Math.min(Math.round(span), maxSpan));
+
+    if (safeSpan >= maxSpan) {
+      state.timelineWindow = "all";
+      state.viewStart = state.allStart;
+      state.viewEnd = state.allEnd;
+      return;
+    }
+
+    state.timelineWindow = String(safeSpan);
+    setTimelineView(Math.round(anchorUnix - safeSpan * safeRatio), safeSpan);
   }
 
   async function playLive() {
@@ -561,6 +605,7 @@
   }
 
   function handleVideoTimeUpdate() {
+    if (state.playheadDrag) return;
     if (state.mode === "archive" && state.archiveStart) {
       state.playheadUnix = Math.min(state.archiveStart + els.video.currentTime, state.archiveEnd || Infinity);
     } else if (state.mode === "live") {
@@ -572,6 +617,7 @@
   }
 
   function updateLiveState() {
+    if (state.playheadDrag) return;
     if (state.mode === "live") {
       state.playheadUnix = nowUnix();
       updateClock();
@@ -644,25 +690,135 @@
 
   function handleTimelinePointerDown(event) {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
-    state.dragActive = true;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
     els.timeline.setPointerCapture(event.pointerId);
+    state.timelineDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      viewStart: state.viewStart,
+      viewEnd: state.viewEnd,
+      moved: false
+    };
     const unix = timelineUnix(event);
     updateTimelineTooltip(event, unix);
-    playArchiveAt(unix).catch((error) => setStatus(error.message || String(error), "error"));
-    const done = () => {
-      state.dragActive = false;
-      hideTimelineTooltip();
-      els.timeline.removeEventListener("pointerup", done);
-      els.timeline.removeEventListener("pointercancel", done);
-    };
-    els.timeline.addEventListener("pointerup", done);
-    els.timeline.addEventListener("pointercancel", done);
   }
 
   function handleTimelinePointerMove(event) {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
+    if (state.timelineDrag && state.timelineDrag.pointerId === event.pointerId) {
+      event.preventDefault();
+      handleTimelineDragMove(event);
+      return;
+    }
+
     const unix = timelineUnix(event);
     updateTimelineTooltip(event, unix);
+  }
+
+  function handleTimelineDragMove(event) {
+    const drag = state.timelineDrag;
+    const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+    const span = drag.viewEnd - drag.viewStart;
+    const canPan = span < Math.round(state.allEnd - state.allStart) - 1;
+    if (!drag.moved && distance >= TIMELINE_DRAG_THRESHOLD_PX) {
+      drag.moved = true;
+      els.timeline.classList.add("is-panning");
+    }
+
+    if (drag.moved && canPan) {
+      const rect = els.timeline.getBoundingClientRect();
+      const shift = ((drag.startX - event.clientX) / Math.max(rect.width, 1)) * span;
+      setTimelineView(drag.viewStart + shift, span);
+      state.timelineWindow = String(Math.round(state.viewEnd - state.viewStart));
+      renderTimeline();
+    }
+
+    updateTimelineTooltip(event, timelineUnix(event));
+  }
+
+  function handleTimelinePointerUp(event) {
+    const drag = state.timelineDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+
+    state.timelineDrag = null;
+    els.timeline.classList.remove("is-panning");
+    if (els.timeline.hasPointerCapture(event.pointerId)) {
+      els.timeline.releasePointerCapture(event.pointerId);
+    }
+
+    hideTimelineTooltip();
+  }
+
+  function cancelTimelineDrag(event) {
+    if (event && state.timelineDrag && event.pointerId !== state.timelineDrag.pointerId) return;
+    state.timelineDrag = null;
+    els.timeline.classList.remove("is-panning");
+    hideTimelineTooltip();
+  }
+
+  function handleTimelineWheel(event) {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !state.allStart || !state.allEnd) return;
+    event.preventDefault();
+
+    const rect = els.timeline.getBoundingClientRect();
+    const ratio = Math.min(Math.max((event.clientX - rect.left) / Math.max(rect.width, 1), 0), 1);
+    const anchorUnix = state.viewStart + (state.viewEnd - state.viewStart) * ratio;
+    const deltaY = normalizedWheelDelta(event);
+    const factor = Math.exp(Math.min(Math.max(deltaY, -600), 600) * 0.0015);
+    const nextSpan = (state.viewEnd - state.viewStart) * factor;
+
+    setTimelineViewAnchored(anchorUnix, nextSpan, ratio);
+    renderTimeline();
+    updateTimelineTooltip(event, timelineUnix(event));
+  }
+
+  function handlePlayheadPointerDown(event) {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !state.playheadUnix) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    state.playheadDrag = {
+      pointerId: event.pointerId,
+      unix: state.playheadUnix,
+      offset: state.playheadUnix - timelineUnix(event)
+    };
+    els.playhead.setPointerCapture(event.pointerId);
+
+    const move = (moveEvent) => {
+      if (!state.playheadDrag || state.playheadDrag.pointerId !== moveEvent.pointerId) return;
+      moveEvent.preventDefault();
+      const unix = availableArchiveTime(timelineUnix(moveEvent) + state.playheadDrag.offset);
+      if (!unix) return;
+      state.playheadDrag.unix = unix;
+      state.playheadUnix = unix;
+      updateClock();
+      renderMarkers();
+      updateTimelineTooltip(moveEvent, unix);
+    };
+
+    const done = (doneEvent) => {
+      if (!state.playheadDrag || state.playheadDrag.pointerId !== doneEvent.pointerId) return;
+      doneEvent.preventDefault();
+      const unix = state.playheadDrag.unix;
+      state.playheadDrag = null;
+      hideTimelineTooltip();
+      if (els.playhead.hasPointerCapture(doneEvent.pointerId)) {
+        els.playhead.releasePointerCapture(doneEvent.pointerId);
+      }
+      els.playhead.removeEventListener("pointermove", move);
+      els.playhead.removeEventListener("pointerup", done);
+      els.playhead.removeEventListener("pointercancel", done);
+      if (doneEvent.type === "pointercancel") return;
+      playArchiveAt(unix).catch((error) => setStatus(error.message || String(error), "error"));
+    };
+
+    els.playhead.addEventListener("pointermove", move);
+    els.playhead.addEventListener("pointerup", done);
+    els.playhead.addEventListener("pointercancel", done);
+    updateTimelineTooltip(event, state.playheadUnix);
   }
 
   function handleTimelineKeyboard(event) {
@@ -688,21 +844,20 @@
     if (state.timelineWindow === "all" || !state.viewStart || !state.viewEnd) return;
     const span = state.viewEnd - state.viewStart;
     const shift = Math.round(span * 0.6 * direction);
-    let start = Math.max(state.allStart, state.viewStart + shift);
-    let end = start + span;
-    if (end > state.allEnd) {
-      end = state.allEnd;
-      start = Math.max(state.allStart, end - span);
-    }
-    state.viewStart = start;
-    state.viewEnd = end;
+    setTimelineView(state.viewStart + shift, span);
     renderTimeline();
   }
 
   function timelineUnix(event) {
     const rect = els.timeline.getBoundingClientRect();
-    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+    const ratio = Math.min(Math.max((event.clientX - rect.left) / Math.max(rect.width, 1), 0), 1);
     return Math.round(state.viewStart + ratio * (state.viewEnd - state.viewStart));
+  }
+
+  function normalizedWheelDelta(event) {
+    if (event.deltaMode === 1) return event.deltaY * 16;
+    if (event.deltaMode === 2) return event.deltaY * 240;
+    return event.deltaY;
   }
 
   function updateTimelineTooltip(event, unix) {

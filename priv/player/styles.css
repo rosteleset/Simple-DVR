@@ -269,9 +269,13 @@ video {
   background:
     linear-gradient(to bottom, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0)),
     #111318;
-  cursor: pointer;
+  cursor: grab;
   overflow: visible;
   touch-action: none;
+}
+
+.timeline.is-panning {
+  cursor: grabbing;
 }
 
 .timeline:focus-visible {
@@ -401,15 +405,30 @@ video {
 .timeline-playhead {
   top: 5px;
   bottom: 5px;
+  z-index: 5;
+  width: 20px;
+  background: transparent;
+  cursor: ew-resize;
+  pointer-events: none;
+  transform: translateX(-50%);
+  opacity: 0;
+}
+
+.timeline-playhead::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
   width: 2px;
   background: #fff;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28);
-  transform: translateX(-1px);
-  opacity: 0;
+  content: "";
+  transform: translateX(-50%);
 }
 
 .timeline-playhead.is-visible {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .timeline-live {
