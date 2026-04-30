@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
   @cache_version 1
   @running_stale_ms :timer.minutes(5)
+  @persist_debounce_ms 1_000
   @top_level_info_keys [
     :status,
     :timestamp,
@@ -101,7 +102,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   @impl true
   def init(_opts) do
     path = SimpleMediaServer.ffprobe_cache_path()
-    {:ok, %{entries: load_entries(path), path: path}}
+    {:ok, %{entries: load_entries(path), path: path, persist_timer: nil, dirty: false}}
   end
 
   @impl true
@@ -193,7 +194,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
           |> Map.put(:running, false)
           |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
-        {:reply, :ok, put_entry(state, camera_name, next_entry)}
+        {:reply, :ok, put_entry(state, camera_name, next_entry, persist?: :deferred)}
     end
   end
 
@@ -261,19 +262,40 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   @impl true
   def handle_call({:clear, camera_name}, _from, state) do
     next_state = %{state | entries: Map.delete(state.entries, camera_name)}
-    persist_entries(next_state)
-    {:reply, :ok, next_state}
+    {:reply, :ok, persist_now(next_state)}
+  end
+
+  @impl true
+  def handle_info(:persist_entries, state) do
+    persist_entries(state)
+    {:noreply, %{state | persist_timer: nil, dirty: false}}
   end
 
   defp put_entry(state, camera_name, entry, opts \\ []) do
     next_state = %{state | entries: Map.put(state.entries, camera_name, entry)}
 
-    if Keyword.get(opts, :persist?, true) do
-      persist_entries(next_state)
+    case Keyword.get(opts, :persist?, true) do
+      true -> persist_now(next_state)
+      :deferred -> schedule_persist(next_state)
+      false -> next_state
     end
-
-    next_state
   end
+
+  defp persist_now(state) do
+    if state.persist_timer, do: Process.cancel_timer(state.persist_timer)
+    persist_entries(state)
+    %{state | persist_timer: nil, dirty: false}
+  end
+
+  defp schedule_persist(%{persist_timer: nil} = state) do
+    %{
+      state
+      | persist_timer: Process.send_after(self(), :persist_entries, @persist_debounce_ms),
+        dirty: true
+    }
+  end
+
+  defp schedule_persist(state), do: %{state | dirty: true}
 
   defp max_concurrency_reached?(_state, :infinity), do: false
 

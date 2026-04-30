@@ -54,10 +54,12 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     Application.delete_env(:simple_media_server, :management_token)
     Application.delete_env(:simple_media_server, :management_allow_remote)
     :sys.replace_state(Store, fn _old_state -> config end)
+    FFprobeStore.clear(camera.name)
     :ok = Manager.ensure_started(camera)
 
     on_exit(fn ->
       Manager.stop(camera.name)
+      FFprobeStore.clear(camera.name)
 
       for camera <- Store.cameras() do
         Manager.stop(camera.name)
