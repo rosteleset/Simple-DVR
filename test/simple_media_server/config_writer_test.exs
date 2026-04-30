@@ -10,6 +10,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
       preview_enabled: false,
       preview_jpeg_enabled: true,
       preview_min_interval_ms: 45_000,
+      ffprobe_max_concurrency: 4,
       ingest_producer: "ffmpeg_nif",
       rtmp_push_enabled: false,
       cameras: [
@@ -29,6 +30,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
     assert encoded["previewEnabled"] == false
     assert encoded["previewJpegEnabled"] == true
     assert encoded["previewMinIntervalMs"] == 45_000
+    assert encoded["ffprobeMaxConcurrency"] == 4
     assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg"
     refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))
     refute Map.has_key?(encoded, legacy_key("PruneMirroredLegacyEnabled"))

@@ -4,6 +4,7 @@
   "previewCheckInterval": 15000,
   "previewMaxConcurrency": 1,
   "previewMinIntervalMs": 60000,
+  "ffprobeMaxConcurrency": 3,
   "segmentDuration": 4,
   "liveWindow": 6,
   "ingestProducer": "ffmpeg_nif",

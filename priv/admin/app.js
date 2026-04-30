@@ -18,6 +18,7 @@
     previewCheckInterval: "integer",
     previewMaxConcurrency: "integer",
     previewMinIntervalMs: "integer",
+    ffprobeMaxConcurrency: "integer",
     segmentDuration: "number",
     liveWindow: "integer",
     ingestProducer: "string",

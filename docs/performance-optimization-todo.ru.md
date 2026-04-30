@@ -89,6 +89,8 @@ production runtime. Исторические заметки по удаленн�
   browser-compatible HLS master playlist запускать `ffprobe` в фоне, если
   current cache пустой, либо если последняя неудачная попытка была более
   1 часа назад; до готовности результата отдавать текущий media playlist.
+  Одновременно запущенные ffprobe ограничены глобальной настройкой
+  `ffprobeMaxConcurrency`.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы

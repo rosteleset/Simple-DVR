@@ -83,4 +83,21 @@ defmodule SimpleMediaServer.Camera.FFprobeStoreTest do
     assert FFprobeStore.get_current(changed_source) == nil
     assert FFprobeStore.summary_current(changed_args) == nil
   end
+
+  test "limits active reservations globally" do
+    source = "rtsp://example.invalid/stream"
+    input_args = ["-rtsp_transport", "tcp"]
+    names = Enum.map(1..3, &"probe_store_limit_#{&1}_#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> Enum.each(names, &FFprobeStore.clear/1) end)
+
+    assert FFprobeStore.reserve(Enum.at(names, 0), source, input_args, 60_000, 2) == :ok
+    assert FFprobeStore.reserve(Enum.at(names, 1), source, input_args, 60_000, 2) == :ok
+
+    assert FFprobeStore.reserve(Enum.at(names, 2), source, input_args, 60_000, 2) ==
+             {:skip, :busy}
+
+    assert :ok = FFprobeStore.complete(Enum.at(names, 0), source, input_args, %{status: "ok"})
+    assert FFprobeStore.reserve(Enum.at(names, 2), source, input_args, 60_000, 2) == :ok
+  end
 end

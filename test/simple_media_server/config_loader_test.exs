@@ -104,6 +104,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "previewEnabled" => false,
         "previewJpegEnabled" => true,
         "previewMinIntervalMs" => 45_000,
+        "ffprobeMaxConcurrency" => 4,
         "segmentDuration" => 6,
         "liveWindow" => 10,
         "ingestProducer" => "membrane",
@@ -163,6 +164,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.preview_enabled == false
     assert config.preview_jpeg_enabled == true
     assert config.preview_min_interval_ms == 45_000
+    assert config.ffprobe_max_concurrency == 4
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "ffmpeg_nif"

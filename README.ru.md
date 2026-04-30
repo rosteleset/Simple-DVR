@@ -106,6 +106,7 @@ Management API endpoints под `/api/...` CORS headers не отдают.
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
+- `ffprobeMaxConcurrency`: глобальный лимит одновременно запущенных задач ffprobe, по умолчанию 3
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; неподдержанные опции или недоступная native library откатываются к обычному ffmpeg CLI producer; `ffmpeg`/`ffmpeg_cli` можно задать глобально или на камере для принудительного CLI ffmpeg
@@ -180,7 +181,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Тег `SRS publish ok` в списке потоков означает, что у потока есть `rtmpPushUrl`, а SRS сейчас видит опубликованный stream. Это не доказывает, что браузер декодирует видео. При диагностике WebRTC playback разделяйте SRS publish, установление WHEP-сессии и реальное воспроизведение frames в video element.
 
-SimpleDVR больше не запускает ffprobe при старте потока. Web-панель или `POST /api/streams/:name/ffprobe` запускают его по требованию, сохраняют результат в cache и переиспользуют его, пока у потока не изменились `source` и `ffmpegInputArgs`. Если ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary` и видна в счетчике `Ffprobe error`, пока оператор не запустит ffprobe снова.
+SimpleDVR больше не запускает ffprobe при старте потока. Web-панель или `POST /api/streams/:name/ffprobe` запускают его по требованию, сохраняют результат в cache и переиспользуют его, пока у потока не изменились `source` и `ffmpegInputArgs`. Генерация browser-compatible HLS master playlist тоже может поставить ffprobe в фон, если current cache пустой или устарел. Глобальная настройка `ffprobeMaxConcurrency` ограничивает количество одновременно запущенных ffprobe. Если ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary` и видна в счетчике `Ffprobe error`, пока оператор не запустит ffprobe снова.
 
 Playback-авторизация применяется к HLS playlist endpoints и Simple-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Simple-DVR не отслеживает, передаются как `NonAvailable`.
 

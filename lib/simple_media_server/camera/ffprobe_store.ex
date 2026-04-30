@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   alias SimpleMediaServer.Config.Camera
 
   @cache_version 1
+  @running_stale_ms :timer.minutes(5)
   @top_level_info_keys [
     :status,
     :timestamp,
@@ -31,9 +32,17 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
   def reserve(camera_name, source, ffmpeg_input_args, min_interval_ms)
       when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) and
              is_integer(min_interval_ms) do
+    reserve(camera_name, source, ffmpeg_input_args, min_interval_ms, :infinity)
+  end
+
+  def reserve(camera_name, source, ffmpeg_input_args, min_interval_ms, max_concurrency)
+      when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) and
+             is_integer(min_interval_ms) and
+             (max_concurrency == :infinity or
+                (is_integer(max_concurrency) and max_concurrency > 0)) do
     GenServer.call(
       __MODULE__,
-      {:reserve, camera_name, source, ffmpeg_input_args, min_interval_ms}
+      {:reserve, camera_name, source, ffmpeg_input_args, min_interval_ms, max_concurrency}
     )
   end
 
@@ -88,12 +97,13 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
   @impl true
   def handle_call(
-        {:reserve, camera_name, source, ffmpeg_input_args, min_interval_ms},
+        {:reserve, camera_name, source, ffmpeg_input_args, min_interval_ms, max_concurrency},
         _from,
         state
       ) do
-    entry = Map.get(state.entries, camera_name, %{})
     now_ms = System.monotonic_time(:millisecond)
+    state = clear_stale_running(state, now_ms)
+    entry = Map.get(state.entries, camera_name, %{})
 
     cond do
       same_probe?(entry, source, ffmpeg_input_args) and Map.get(entry, :running) ->
@@ -102,6 +112,9 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
       same_probe?(entry, source, ffmpeg_input_args) and
           recent?(Map.get(entry, :completed_at_ms), now_ms, min_interval_ms) ->
         {:reply, {:skip, :recent}, state}
+
+      max_concurrency_reached?(state, max_concurrency) ->
+        {:reply, {:skip, :busy}, state}
 
       true ->
         next_entry =
@@ -223,6 +236,37 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
     next_state
   end
+
+  defp max_concurrency_reached?(_state, :infinity), do: false
+
+  defp max_concurrency_reached?(state, max_concurrency) do
+    running_count(state) >= max_concurrency
+  end
+
+  defp running_count(%{entries: entries}) do
+    Enum.count(entries, fn {_camera_name, entry} -> Map.get(entry, :running) == true end)
+  end
+
+  defp clear_stale_running(%{entries: entries} = state, now_ms) do
+    next_entries =
+      Map.new(entries, fn {camera_name, entry} ->
+        if stale_running?(entry, now_ms) do
+          {camera_name, Map.put(entry, :running, false)}
+        else
+          {camera_name, entry}
+        end
+      end)
+
+    %{state | entries: next_entries}
+  end
+
+  defp stale_running?(%{running: true, started_at_ms: started_at_ms}, now_ms)
+       when is_integer(started_at_ms) do
+    now_ms - started_at_ms > @running_stale_ms
+  end
+
+  defp stale_running?(%{running: true}, _now_ms), do: true
+  defp stale_running?(_entry, _now_ms), do: false
 
   defp current_info(entry, %Camera{} = camera) do
     cond do

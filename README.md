@@ -106,6 +106,7 @@ Key parameters:
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
 - `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera
+- `ffprobeMaxConcurrency`: global limit for concurrently running ffprobe tasks, defaults to 3
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `ingestProducer`: ingest producer, `ffmpeg_nif` by default; unsupported options or an unavailable native library fall back to the regular ffmpeg CLI producer; set `ffmpeg`/`ffmpeg_cli` globally or per camera to force CLI ffmpeg
@@ -180,7 +181,7 @@ When the panel is opened through the Elixir port `3000`, WebRTC is not available
 
 The stream-list `SRS publish ok` tag means the stream has `rtmpPushUrl` and SRS currently sees the published stream. It does not prove that a browser has decoded video frames. For browser playback diagnostics, distinguish SRS publish, WHEP session establishment, and actual playback in the video element.
 
-SimpleDVR does not run ffprobe during stream startup. The admin panel or `POST /api/streams/:name/ffprobe` runs it on demand, stores the result in the ffprobe cache, and reuses it while the stream `source` and `ffmpegInputArgs` stay unchanged. If ffprobe fails, the last error is stored in `ffprobeSummary` and shown in the `Ffprobe error` counter until the operator runs ffprobe again.
+SimpleDVR does not run ffprobe during stream startup. The admin panel or `POST /api/streams/:name/ffprobe` runs it on demand, stores the result in the ffprobe cache, and reuses it while the stream `source` and `ffmpegInputArgs` stay unchanged. Browser-compatible HLS master playlist generation may also queue ffprobe in the background when the current cache is missing or stale. The global `ffprobeMaxConcurrency` setting limits how many ffprobe tasks may run at once. If ffprobe fails, the last error is stored in `ffprobeSummary` and shown in the `Ffprobe error` counter until the operator runs ffprobe again.
 
 Playback authorization applies to HLS playlist endpoints and the Simple-DVR `/:camera/whep/` endpoint. DVR segment URLs under `/dvr/...` are not tokenized by generated playlists. `authBackend` calls the configured `authBackendUrl` with Flussonic-compatible play auth query parameters; fields that Simple-DVR does not track are sent as `NonAvailable`.
 
