@@ -31,6 +31,15 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
 
+  def stats do
+    try do
+      GenServer.call(__MODULE__, :stats, 250)
+    catch
+      :exit, _reason ->
+        %{pendingSegments: 0, staleMessageDrops: 0}
+    end
+  end
+
   def route_segment_event(dvr_root, path, events)
       when is_binary(dvr_root) and is_binary(path) and is_list(events) do
     with true <- segment_event?(dvr_root, path, events),
@@ -68,7 +77,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
       watcher_port: nil,
       watcher_ready?: false,
       retry_ms: @retry_initial_ms,
-      pending_paths: MapSet.new()
+      pending_segments: %{},
+      stale_message_drops: 0
     }
 
     send(self(), :start_watcher)
@@ -144,29 +154,37 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   end
 
   @impl true
-  def handle_info({:segment_ready, camera_name, path, retries_left}, state) do
+  def handle_info({:segment_ready, camera_name, path, retries_left, token}, state) do
     key = {camera_name, path}
 
-    cond do
-      not camera_known?(camera_name) ->
-        {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
+    case Map.get(state.pending_segments, key) do
+      {_, ^token} ->
+        cond do
+          not camera_known?(camera_name) ->
+            {:noreply, %{state | pending_segments: Map.delete(state.pending_segments, key)}}
 
-      File.regular?(path) ->
-        index_ready_segment(camera_name, path)
-        {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
+          File.regular?(path) ->
+            index_ready_segment(camera_name, path)
+            {:noreply, %{state | pending_segments: Map.delete(state.pending_segments, key)}}
 
-      retries_left > 0 ->
-        Process.send_after(
-          self(),
-          {:segment_ready, camera_name, path, retries_left - 1},
-          @segment_ready_retry_ms
-        )
+          retries_left > 0 ->
+            timer_ref =
+              Process.send_after(
+                self(),
+                {:segment_ready, camera_name, path, retries_left - 1, token},
+                @segment_ready_retry_ms
+              )
 
-        {:noreply, state}
+            {:noreply,
+             %{state | pending_segments: Map.put(state.pending_segments, key, {timer_ref, token})}}
 
-      true ->
-        Logger.debug("Root segment watcher ignored missing segment #{path}")
-        {:noreply, %{state | pending_paths: MapSet.delete(state.pending_paths, key)}}
+          true ->
+            Logger.debug("Root segment watcher ignored missing segment #{path}")
+            {:noreply, %{state | pending_segments: Map.delete(state.pending_segments, key)}}
+        end
+
+      _ ->
+        {:noreply, %{state | stale_message_drops: state.stale_message_drops + 1}}
     end
   end
 
@@ -179,6 +197,19 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
   @impl true
   def handle_info(_message, state) do
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_call(:stats, _from, state) do
+    {:reply,
+     %{
+       pendingSegments: map_size(state.pending_segments),
+       staleMessageDrops: state.stale_message_drops
+     }, state}
+  end
+
+  def handle_call(_message, _from, state) do
+    {:reply, :ok, state}
   end
 
   defp handle_watcher_event(path, events, state) do
@@ -218,7 +249,8 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
       state
       | watcher_port: nil,
         watcher_ready?: false,
-        retry_ms: min(state.retry_ms * 2, @retry_max_ms)
+        retry_ms: min(state.retry_ms * 2, @retry_max_ms),
+        pending_segments: clear_pending_segments(state.pending_segments)
     }
   end
 
@@ -438,18 +470,28 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
 
   defp schedule_segment(camera_name, path, state) do
     key = {camera_name, path}
+    timer_id = :erlang.unique_integer([:positive, :monotonic])
 
-    if MapSet.member?(state.pending_paths, key) do
-      state
-    else
+    if Map.has_key?(state.pending_segments, key) do
+      {timer_ref, _token} = Map.get(state.pending_segments, key)
+      Process.cancel_timer(timer_ref)
+    end
+
+    timer_ref =
       Process.send_after(
         self(),
-        {:segment_ready, camera_name, path, @segment_ready_retries},
+        {:segment_ready, camera_name, path, @segment_ready_retries, timer_id},
         SimpleMediaServer.segment_watcher_debounce_ms()
       )
 
-      %{state | pending_paths: MapSet.put(state.pending_paths, key)}
-    end
+    %{state | pending_segments: Map.put(state.pending_segments, key, {timer_ref, timer_id})}
+  end
+
+  defp clear_pending_segments(pending_segments) do
+    pending_segments
+    |> Enum.each(fn {_key, {timer_ref, _token}} -> Process.cancel_timer(timer_ref) end)
+
+    %{}
   end
 
   defp mark_all_indexes_available do

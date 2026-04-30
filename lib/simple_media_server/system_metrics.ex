@@ -1,6 +1,7 @@
 defmodule SimpleMediaServer.SystemMetrics do
   @moduledoc false
 
+  alias SimpleMediaServer.DVR.SegmentWatcher
   alias SimpleMediaServer.Config.Store
 
   @proc_root "/proc"
@@ -62,6 +63,7 @@ defmodule SimpleMediaServer.SystemMetrics do
       hardware: hardware_snapshot(),
       cpu: cpu,
       memory: memory_snapshot(),
+      segmentWatcher: segment_watcher_snapshot(),
       processes: process_snapshot(processes, opts),
       network: network_snapshot(),
       disks: disk_snapshot()
@@ -572,6 +574,22 @@ defmodule SimpleMediaServer.SystemMetrics do
       beamProcessBytes: :erlang.memory(:processes),
       erlangMemory: erlang_memory_snapshot()
     }
+  end
+
+  defp segment_watcher_snapshot do
+    try do
+      case SegmentWatcher.stats() do
+        %{pendingSegments: pending, staleMessageDrops: stale_drops}
+        when is_integer(pending) and is_integer(stale_drops) ->
+          %{pendingSegments: pending, staleMessageDrops: stale_drops}
+
+        _other ->
+          %{pendingSegments: 0, staleMessageDrops: 0, error: "unexpected_segment_watcher_response"}
+      end
+    catch
+      _kind, _reason ->
+        %{pendingSegments: 0, staleMessageDrops: 0, error: "unavailable"}
+    end
   end
 
   defp erlang_memory_snapshot do

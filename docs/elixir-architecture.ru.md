@@ -213,8 +213,10 @@ filename показывает non-expired content, и отправляет
 Старый standalone dashboard URL перенаправляет на `/admin#dashboard`; admin UI
 содержит вкладку Dashboard. `GET /api/system/status` по умолчанию возвращает
 cached system metrics: CPU/core load, memory, processes, network, disks и BEAM
-diagnostics. Дорогие BEAM state-size samples и полный список OS process samples
-включаются только debug query options.
+diagnostics. Также в snapshot отдаётся `segmentWatcher` с `pendingSegments` и
+`staleMessageDrops`, что помогает отслеживать churn debounce-очереди сегментов.
+Дорогие BEAM state-size samples и полный список OS process samples включаются
+только debug query options.
 
 `GET /api/system/beam_profile?light=true` делает low-impact total-reduction
 sample. Detailed profiler может группировать reductions по process, current

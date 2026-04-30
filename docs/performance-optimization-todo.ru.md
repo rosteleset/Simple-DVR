@@ -34,6 +34,10 @@ jq '.streams | {
 - Измерение на `video-server.freedom1.ru`: `SegmentIndex.init/1` снизился примерно с `4.36M r/s` до `1.1M r/s`, общая BEAM-нагрузка снизилась примерно на `2.5%`.
 - `Preview generator`: minute-key дедупликация, per-camera throttle через `previewMinIntervalMs`, config-флаг `previewEnabled`, кэш `System.find_executable("ffmpeg")`.
 - `Dashboard/System metrics`: кэш snapshot `/api/system/status`, debug-only `topStateSize` и `samples`, default refresh Dashboard 10 секунд.
+- `SegmentWatcher`: добавлен runtime-предотвращение дублей по событию сегмента. `segment_ready` теперь дедуплицируется по `{camera, path}` с `token`, чтобы просроченные повторные таймеры не накапливались в очереди и не гоняли лишний work. В `/api/system/status` появился `segmentWatcher`-snapshot:
+  - `pendingSegments` (текущее число задействованных debounce-таймеров)
+  - `staleMessageDrops` (сколько событий уже неактуально и было отброшено)
+  Это помогает диагностировать внезапный рост очереди `beam.smp` после массового запуска потоков.
 - `Runtime status polling`: runner status публикуется в ETS snapshot через `RuntimeState`, `Streams.list` больше не делает GenServer call в каждый runner; `/api/streams` переиспользует fresh SRS lookup из `SRS.StreamMonitor`.
 - `Retention cleanup`: частичные часы/preview-директории обходятся в sorted-порядке с остановом на первом non-expired файле; имя файла парсится до `File.regular?`; добавлен per-camera deletion budget (`:retention_max_expired_dirs_per_camera`, `:retention_max_expired_files_per_camera`); рекурсивный prune пустых директорий запускается только после реального удаления; `SegmentIndex.archive_changed` остается одним событием на камеру после пачки удалений.
 - `SegmentIndex follow-up`: historical entries теперь хранятся отдельно в state и поддерживаются при full/incremental refresh, recent-hour rotation, reconciliation и historical replacement; обычные операции больше не восстанавливают historical часть через полный `entries_array`.

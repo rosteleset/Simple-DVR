@@ -169,6 +169,7 @@ mirrored-сегменты также удаляются сразу после с
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо`
 - показывать клиентские сессии во вкладке `Клиенты`: SRS playback clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR; собственные RTMP publisher-сессии Simple-DVR скрываются и считаются отдельно
 - показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
+- включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
 - воспроизводить live WebRTC через SRS/nginx WHEP endpoint; если имя stream в SRS отличается от имени камеры, панель использует `srsStreamName`

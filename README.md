@@ -169,6 +169,7 @@ The panel can:
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab
 - show client sessions in the `Clients` tab: SRS playback clients from the SRS API and recent HLS playlist/segment clients observed by Simple-DVR; Simple-DVR RTMP publisher sessions are hidden and counted separately
 - show server state in the `Dashboard` tab from `GET /api/system/status`: CPU/core load, load average, RAM/swap, OS process counts and top processes, network counters/rates, disk usage, and BEAM memory/process diagnostics
+- includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the SRS/nginx WHEP endpoint; if the SRS stream name differs from the camera name, the panel uses `srsStreamName`

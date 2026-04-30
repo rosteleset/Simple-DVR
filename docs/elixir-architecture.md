@@ -210,8 +210,10 @@ archive data was actually removed.
 The old standalone dashboard URL redirects to `/admin#dashboard`; the admin UI
 contains the Dashboard tab. `GET /api/system/status` returns cached system
 metrics by default, including CPU/core load, memory, processes, network, disks,
-and BEAM diagnostics. Expensive BEAM state-size sampling and full OS process
-samples are debug-only query options.
+and BEAM diagnostics. It also reports `segmentWatcher` snapshot with
+`pendingSegments` and `staleMessageDrops` to track segment debounce queue churn.
+Expensive BEAM state-size sampling and full OS process samples are debug-only
+query options.
 
 `GET /api/system/beam_profile?light=true` performs a low-impact total-reduction
 sample. The detailed profiler can group reductions by process, current
