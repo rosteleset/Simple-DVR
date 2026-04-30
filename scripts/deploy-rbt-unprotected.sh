@@ -7,6 +7,7 @@ REMOTE_CONFIG_PATH="${REMOTE_CONFIG_PATH:-$REMOTE_DIR/config.json}"
 SERVICE="${SERVICE:-simple-dvr}"
 PORT="${PORT:-3000}"
 LICENSE_PATH="${LICENSE_PATH:-/var/lib/simple-dvr/unprotected-license-disabled.json}"
+BUILD_TMP_DIR="${BUILD_TMP_DIR:-/var/dvr/tmp}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -26,7 +27,7 @@ rsync -az \
   "$RBT_HOST:$REMOTE_DIR/"
 
 ssh "$RBT_HOST" \
-  "REMOTE_DIR=$(printf '%q' "$REMOTE_DIR") REMOTE_CONFIG_PATH=$(printf '%q' "$REMOTE_CONFIG_PATH") SERVICE=$(printf '%q' "$SERVICE") PORT=$(printf '%q' "$PORT") LICENSE_PATH=$(printf '%q' "$LICENSE_PATH") bash -s" <<'REMOTE'
+  "REMOTE_DIR=$(printf '%q' "$REMOTE_DIR") REMOTE_CONFIG_PATH=$(printf '%q' "$REMOTE_CONFIG_PATH") SERVICE=$(printf '%q' "$SERVICE") PORT=$(printf '%q' "$PORT") LICENSE_PATH=$(printf '%q' "$LICENSE_PATH") BUILD_TMP_DIR=$(printf '%q' "$BUILD_TMP_DIR") bash -s" <<'REMOTE'
 set -euo pipefail
 
 cd "$REMOTE_DIR"
@@ -43,6 +44,14 @@ if ! sudo -n true 2>/dev/null; then
 fi
 
 export MIX_ENV=prod
+export TMPDIR="${BUILD_TMP_DIR}"
+mkdir -p "$TMPDIR"
+
+if ! [ -w "$TMPDIR" ]; then
+  echo "Build temp dir is not writable: $TMPDIR" >&2
+  exit 4
+fi
+
 mix deps.get --only prod </dev/null
 mix compile </dev/null
 mix release --overwrite </dev/null

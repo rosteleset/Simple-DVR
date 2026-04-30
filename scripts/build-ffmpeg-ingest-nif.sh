@@ -46,6 +46,10 @@ fi
 CARGO_BIN="${CARGO:-cargo}"
 TARGET_DIR="${CARGO_TARGET_DIR:-"$ROOT/native/ffmpeg_ingest_nif/target-$(uname -s)-$(uname -m)"}"
 export CARGO_TARGET_DIR="$TARGET_DIR"
+TMP_DIR="${TMP_DIR:-/tmp}"
+export TMPDIR="$TMP_DIR"
+
+mkdir -p "$TMP_DIR"
 
 mkdir -p "$ROOT/priv/native"
 "$CARGO_BIN" build --release --manifest-path "$ROOT/native/ffmpeg_ingest_nif/Cargo.toml"

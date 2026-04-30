@@ -278,6 +278,14 @@ MIX_ENV=prod mix compile
 MIX_ENV=prod mix release
 ```
 
+Если на хосте сборки `/tmp` малый или забит, используйте отдельный temp:
+
+```bash
+TMPDIR=/var/dvr/tmp MIX_ENV=prod mix deps.get --only prod
+TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
+TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
+```
+
 Запуск release:
 
 ```bash
@@ -398,6 +406,7 @@ REMOTE_DIR=/opt/simple-dvr \
 REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json \
 SERVICE=simple-dvr \
 PORT=3000 \
+BUILD_TMP_DIR=/var/dvr/tmp \
 scripts/deploy-rbt-unprotected.sh
 ```
 

@@ -17,7 +17,11 @@ fi
 
 CARGO=${CARGO:-cargo}
 TARGET_DIR=${CARGO_TARGET_DIR:-"$ROOT_DIR/native/h26x_nif/target-$(uname -s)-$(uname -m)"}
+TMP_DIR=${TMP_DIR:-/tmp}
 export CARGO_TARGET_DIR="$TARGET_DIR"
+export TMPDIR="$TMP_DIR"
+
+mkdir -p "$TMPDIR"
 
 "$CARGO" build --release --manifest-path "$ROOT_DIR/native/h26x_nif/Cargo.toml"
 

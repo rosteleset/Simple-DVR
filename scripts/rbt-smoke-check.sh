@@ -8,17 +8,21 @@ PORT="${PORT:-3000}"
 WAIT_SECONDS="${WAIT_SECONDS:-45}"
 CAMERAS="${CAMERAS:-}"
 CONFIG_PATH="${CONFIG_PATH:-/opt/dvr-server/config.json}"
+TMP_DIR="${TMP_DIR:-/tmp}"
 
 quote() {
   printf "%q" "$1"
 }
 
 ssh "$RBT_HOST" \
-  "SERVICE=$(quote "$SERVICE") DVR_ROOT=$(quote "$DVR_ROOT") PORT=$(quote "$PORT") WAIT_SECONDS=$(quote "$WAIT_SECONDS") CAMERAS=$(quote "$CAMERAS") CONFIG_PATH=$(quote "$CONFIG_PATH") bash -s" <<'REMOTE'
+  "SERVICE=$(quote "$SERVICE") DVR_ROOT=$(quote "$DVR_ROOT") PORT=$(quote "$PORT") WAIT_SECONDS=$(quote "$WAIT_SECONDS") CAMERAS=$(quote "$CAMERAS") CONFIG_PATH=$(quote "$CONFIG_PATH") TMP_DIR=$(quote "$TMP_DIR") bash -s" <<'REMOTE'
 set -euo pipefail
 
 api_base="http://127.0.0.1:${PORT}"
 since="$(date '+%Y-%m-%d %H:%M:%S')"
+export TMPDIR="$TMP_DIR"
+
+mkdir -p "$TMPDIR"
 
 if [ -n "$CAMERAS" ]; then
   # shellcheck disable=SC2206

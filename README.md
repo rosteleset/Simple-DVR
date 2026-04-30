@@ -336,6 +336,12 @@ RBT_HOST=rbt REMOTE_DIR=/opt/simple-dvr SERVICE=simple-dvr \
 REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json scripts/deploy-rbt-unprotected.sh
 ```
 
+Build step temp files are written using `TMPDIR`, which you can force to a safe large path for remote hosts with constrained `/tmp`:
+
+```bash
+BUILD_TMP_DIR=/var/dvr/tmp RBT_HOST=rbt ... scripts/deploy-rbt-unprotected.sh
+```
+
 After deploy, run the smoke check to verify service state, per-camera producer
 selection, recent archive growth, live playlist output, preview output, and
 recent error-like journal lines without printing source URLs:
