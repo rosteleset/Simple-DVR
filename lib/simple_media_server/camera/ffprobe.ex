@@ -14,6 +14,13 @@ defmodule SimpleMediaServer.Camera.FFprobe do
   @max_output_bytes 200_000
 
   def start_async(%Camera{} = camera, opts \\ []) do
+    case start_task(camera, opts) do
+      {:ok, _pid} -> :ok
+      {:skip, reason} -> {:skip, reason}
+    end
+  end
+
+  def start_task(%Camera{} = camera, opts \\ []) do
     min_interval_ms = Keyword.get(opts, :min_interval_ms, @min_interval_ms)
     max_concurrency = ffprobe_max_concurrency(opts)
 
@@ -28,8 +35,8 @@ defmodule SimpleMediaServer.Camera.FFprobe do
         case Task.Supervisor.start_child(SimpleMediaServer.FFprobeTaskSupervisor, fn ->
                run(camera, opts)
              end) do
-          {:ok, _pid} ->
-            :ok
+          {:ok, pid} ->
+            {:ok, pid}
 
           {:error, reason} ->
             :ok = FFprobeStore.cancel(camera.name, camera.source, camera.ffmpeg_input_args)
@@ -44,7 +51,7 @@ defmodule SimpleMediaServer.Camera.FFprobe do
               reason: inspect(reason)
             })
 
-            :ok
+            {:skip, :start_failed}
         end
 
       {:skip, reason} ->
