@@ -2004,10 +2004,13 @@
     const stream = requireStream();
     const data = await api(`/api/streams/${encodeURIComponent(stream.name)}/ffmpeg-args/recommendation`);
     els.ffmpegArgs.value = lines(data.ffmpegArgs || []);
+    els.disableAudio.checked = Boolean(data.disableAudio);
+    els.audioArgs.value = lines(data.audioArgs || []);
     state.formDirty = true;
 
     const ruleName = data.rule && data.rule.name ? ` (${data.rule.name})` : "";
-    toast(data.warning || `FFmpeg args заполнены${ruleName}`);
+    const audioSuffix = data.hlsAudioCompatible === false ? "; аудио отключено для HLS" : "";
+    toast(data.warning || data.audioWarning || `FFmpeg/audio args заполнены${ruleName}${audioSuffix}`);
   }
 
   function requireStream() {
@@ -2150,7 +2153,7 @@
           apiItem("Логи потока", "GET", `/api/streams/${name}/logs`),
           apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
           apiItem("Запустить ffprobe", "POST", `/api/streams/${name}/ffprobe`),
-          apiItem("Рекомендовать ffmpegArgs", "GET", `/api/streams/${name}/ffmpeg-args/recommendation`),
+          apiItem("Рекомендовать FFmpeg/audio args", "GET", `/api/streams/${name}/ffmpeg-args/recommendation`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
           apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
           apiItem("Старт runtime", "POST", `/api/streams/${name}/start`),

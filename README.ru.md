@@ -141,7 +141,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - показывать ограниченный in-memory stdout/stderr-style log ingest producer для выбранного потока
 - показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
-- заполнять `ffmpegArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
+- заполнять `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: SRS playback clients из SRS API и недавние HLS playlist/segment clients, которые видел Simple-DVR; собственные RTMP publisher-сессии Simple-DVR скрываются и считаются отдельно
 - показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)

@@ -229,7 +229,7 @@ The panel also reads monitoring and playback endpoints:
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr-style lines from the selected stream's ingest producer
 - `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ingest lifecycle, SRS watchdog, retention cleanup, archive indexing, preview generation, and archive export events
 - `GET /api/streams/:name/ffprobe` for the cached `ffprobe` information matching the current stream source/input args; `POST /api/streams/:name/ffprobe` runs ffprobe on demand
-- `GET /api/streams/:name/ffmpeg-args/recommendation` returns recommended `ffmpegArgs` from cached codec info and editable JSON rules
+- `GET /api/streams/:name/ffmpeg-args/recommendation` returns recommended `ffmpegArgs`, `disableAudio`, and `audioArgs` from cached codec info and editable JSON rules; default audio rules disable non-AAC audio for HLS/fMP4 copy mode
 - `GET/PATCH /api/config` for global settings such as `authBackendUrl`
 - `GET /api/sessions` for client sessions: SRS playback clients are read from the SRS API, Simple-DVR RTMP publisher sessions are hidden from the table and reported as `srs.hiddenPublishers`, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
 - `GET /:camera/recording_status.json` for archive timeline ranges

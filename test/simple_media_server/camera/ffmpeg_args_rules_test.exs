@@ -41,6 +41,9 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
              })
 
     assert recommendation.ffmpegArgs == ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
+    assert recommendation.disableAudio == false
+    assert recommendation.audioArgs == []
+    assert recommendation.hlsAudioCompatible == true
     assert recommendation.rule["name"] == "h264-rtmp"
   end
 
@@ -67,6 +70,57 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
 
     assert recommendation.ffmpegArgs == ["-tag:v", "hvc1"]
     assert recommendation.rule["name"] == "custom-hevc"
+  end
+
+  test "recommends disabling audio when codec is not compatible with HLS" do
+    camera = %Camera{name: "cam_audio", source: "rtsp://example.invalid/stream"}
+
+    assert {:ok, recommendation} =
+             FFmpegArgsRules.recommend(camera, %{
+               status: "ok",
+               videoCodec: "h264",
+               audioCodec: "pcm_alaw"
+             })
+
+    assert recommendation.ffmpegArgs == []
+    assert recommendation.disableAudio == true
+    assert recommendation.audioArgs == ["-an"]
+    assert recommendation.hlsAudioCompatible == false
+    assert recommendation.audioWarning =~ "Audio codec is not compatible"
+  end
+
+  test "uses editable HLS audio compatibility settings" do
+    payload = %{
+      "hlsAudio" => %{
+        "compatibleCodecs" => ["aac", "pcm_alaw"],
+        "incompatibleDisableAudio" => true,
+        "incompatibleAudioArgs" => ["-an"],
+        "incompatibleWarning" => "custom audio warning"
+      },
+      "rules" => [
+        %{
+          "name" => "custom-h264",
+          "match" => %{"videoCodec" => "h264"},
+          "ffmpegArgs" => []
+        }
+      ]
+    }
+
+    assert {:ok, saved} = FFmpegArgsRules.update(payload)
+    assert saved["hlsAudio"]["compatibleCodecs"] == ["aac", "pcm_alaw"]
+
+    camera = %Camera{name: "cam_audio_custom", source: "rtsp://example.invalid/stream"}
+
+    assert {:ok, recommendation} =
+             FFmpegArgsRules.recommend(camera, %{
+               status: "ok",
+               videoCodec: "h264",
+               audioCodec: "pcm_alaw"
+             })
+
+    assert recommendation.disableAudio == false
+    assert recommendation.audioArgs == []
+    assert recommendation.hlsAudioCompatible == true
   end
 
   test "requires successful cached ffprobe summary" do

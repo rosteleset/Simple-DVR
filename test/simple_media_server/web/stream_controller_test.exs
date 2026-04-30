@@ -241,7 +241,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
         status: "ok",
         source: camera.source,
         streams: [
-          %{"codec_type" => "video", "codec_name" => "h264"},
+          %{"codec_type" => "video", "codec_name" => "h264", "width" => 1920, "height" => 1080},
           %{"codec_type" => "audio", "codec_name" => "aac"}
         ],
         format: %{}
@@ -258,10 +258,43 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "videoCodec" => "h264",
              "audioCodec" => "aac",
              "ffmpegArgs" => [],
+             "disableAudio" => false,
+             "audioArgs" => [],
+             "hlsAudioCompatible" => true,
              "rule" => %{"name" => "h264-hls"}
            } = Jason.decode!(conn.resp_body)
 
     assert name == camera.name
+  end
+
+  test "returns audio disable recommendation for HLS-incompatible audio", %{camera: camera} do
+    :ok =
+      FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+        status: "ok",
+        source: camera.source,
+        streams: [
+          %{"codec_type" => "video", "codec_name" => "h264", "width" => 1920, "height" => 1080},
+          %{"codec_type" => "audio", "codec_name" => "pcm_alaw"}
+        ],
+        format: %{}
+      })
+
+    conn =
+      conn(:get, "/api/streams/#{camera.name}/ffmpeg-args/recommendation")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "audioCodec" => "pcm_alaw",
+             "ffmpegArgs" => [],
+             "disableAudio" => true,
+             "audioArgs" => ["-an"],
+             "hlsAudioCompatible" => false,
+             "audioWarning" => audio_warning
+           } = Jason.decode!(conn.resp_body)
+
+    assert audio_warning =~ "Audio codec is not compatible"
   end
 
   test "runs bulk stream actions", %{camera: camera} do

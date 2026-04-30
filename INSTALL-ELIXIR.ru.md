@@ -243,7 +243,7 @@ http://127.0.0.1:3000/dashboard
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr-style log ingest producer выбранного потока
 - `GET /api/logs` для ограниченного in-memory глобального лога SimpleDVR: управление потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексация архива, preview generation и archive export
 - `GET /api/streams/:name/ffprobe` для кешированной информации `ffprobe`, соответствующей текущим source/input args потока; `POST /api/streams/:name/ffprobe` запускает ffprobe по требованию
-- `GET /api/streams/:name/ffmpeg-args/recommendation` возвращает рекомендованные `ffmpegArgs` по кешированной codec-информации и редактируемым JSON-rules
+- `GET /api/streams/:name/ffmpeg-args/recommendation` возвращает рекомендованные `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации и редактируемым JSON-rules; default audio rules отключают не-AAC audio для HLS/fMP4 copy mode
 - `GET/PATCH /api/config` для глобальных настроек вроде `authBackendUrl`
 - `GET /api/sessions` для клиентских сессий: SRS playback clients читаются из SRS API, собственные RTMP publisher-сессии Simple-DVR скрываются из таблицы и отдаются как `srs.hiddenPublishers`, а HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел Simple-DVR
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
