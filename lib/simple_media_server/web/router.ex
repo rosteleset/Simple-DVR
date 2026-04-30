@@ -17,6 +17,7 @@ defmodule SimpleMediaServer.Web.Router do
   alias SimpleMediaServer.Web.LiveController
   alias SimpleMediaServer.Web.LogController
   alias SimpleMediaServer.Web.PreviewController
+  alias SimpleMediaServer.Web.PlayerController
   alias SimpleMediaServer.Web.SessionController
   alias SimpleMediaServer.Web.StatusController
   alias SimpleMediaServer.Web.StreamController
@@ -53,6 +54,10 @@ defmodule SimpleMediaServer.Web.Router do
 
   get "/dashboard/:asset" do
     DashboardController.asset(conn, asset)
+  end
+
+  get "/player/:asset" do
+    PlayerController.asset(conn, asset)
   end
 
   get "/api/system/status" do
@@ -189,6 +194,10 @@ defmodule SimpleMediaServer.Web.Router do
   get "/:camera/dvr.m3u8" do
     conn = fetch_query_params(conn)
     ArchiveController.playlist_from_query(conn, camera, conn.params)
+  end
+
+  get "/:camera/embed.html" do
+    PlayerController.index(conn, camera)
   end
 
   post "/:camera/whep/" do

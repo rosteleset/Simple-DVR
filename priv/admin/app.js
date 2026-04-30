@@ -2101,6 +2101,7 @@
       apiItem("Live fMP4 HLS", "GET", withPlaybackAuth(`/${name}/live.fmp4.m3u8`, stream)),
       apiItem("Live fMP4 alias", "GET", withPlaybackAuth(`/${name}/index.fmp4.m3u8`, stream)),
       apiItem("Live fMP4 video alias", "GET", withPlaybackAuth(`/${name}/video.fmp4.m3u8`, stream)),
+      apiItem("User embed player", "GET", withPlaybackAuth(`/${name}/embed.html?dvr=true`, stream)),
       apiItem("Archive status", "GET", `/${name}/recording_status.json`),
       apiItem("Latest preview", "GET", `/${name}/preview.mp4`)
     ];

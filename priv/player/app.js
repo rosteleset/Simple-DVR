@@ -1,0 +1,766 @@
+(() => {
+  const HLS_JS_URL = "https://cdn.jsdelivr.net/npm/hls.js@1.6.7/dist/hls.min.js";
+  const ARCHIVE_PLAY_WINDOW_SECONDS = 3600;
+  const LIVE_REFRESH_MS = 10000;
+  const RANGE_REFRESH_MS = 30000;
+  const SEEK_STEP_SECONDS = 30;
+
+  const state = {
+    cameraName: cameraNameFromPath(),
+    token: "",
+    dvrEnabled: true,
+    autoplay: true,
+    requestedStart: null,
+    requestedDuration: ARCHIVE_PLAY_WINDOW_SECONDS,
+    mode: "idle",
+    hls: null,
+    hlsContext: null,
+    ranges: [],
+    allStart: null,
+    allEnd: null,
+    viewStart: null,
+    viewEnd: null,
+    timelineWindow: "all",
+    archiveStart: null,
+    archiveEnd: null,
+    playheadUnix: null,
+    rangeTimer: null,
+    liveTimer: null,
+    dragActive: false,
+    loadedOnce: false
+  };
+
+  const els = {
+    app: document.getElementById("player-app"),
+    video: document.getElementById("player-video"),
+    cameraTitle: document.getElementById("camera-title"),
+    modeLabel: document.getElementById("mode-label"),
+    status: document.getElementById("status-pill"),
+    centerPlay: document.getElementById("center-play"),
+    controls: document.getElementById("controls"),
+    timelinePanel: document.getElementById("timeline-panel"),
+    rangeLabel: document.getElementById("range-label"),
+    timeline: document.getElementById("timeline"),
+    timelineTrack: document.getElementById("timeline-track"),
+    playhead: document.getElementById("timeline-playhead"),
+    liveMarker: document.getElementById("timeline-live"),
+    tooltip: document.getElementById("timeline-tooltip"),
+    ticks: document.getElementById("timeline-ticks"),
+    zoom: document.getElementById("timeline-zoom"),
+    playToggle: document.getElementById("play-toggle"),
+    liveButton: document.getElementById("live-button"),
+    seekBack: document.getElementById("seek-back"),
+    seekForward: document.getElementById("seek-forward"),
+    clock: document.getElementById("clock"),
+    jumpInput: document.getElementById("jump-input"),
+    speedSelect: document.getElementById("speed-select"),
+    muteToggle: document.getElementById("mute-toggle"),
+    downloadButton: document.getElementById("download-button"),
+    fullscreenButton: document.getElementById("fullscreen-button")
+  };
+
+  function init() {
+    readQuery();
+    document.title = `${state.cameraName} - Simple DVR`;
+    els.cameraTitle.textContent = state.cameraName;
+    els.app.classList.toggle("no-dvr", !state.dvrEnabled);
+    wireEvents();
+    updatePlayButton();
+    updateMuteButton();
+    updateClock();
+
+    if (state.dvrEnabled) {
+      loadRanges().finally(() => {
+        if (state.requestedStart) {
+          guarded(() => playArchiveAt(state.requestedStart));
+        } else if (state.autoplay) {
+          guarded(playLive);
+        }
+      });
+      state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
+    } else if (state.autoplay) {
+      guarded(playLive);
+    }
+
+    state.liveTimer = window.setInterval(updateLiveState, LIVE_REFRESH_MS);
+  }
+
+  function readQuery() {
+    const params = new URLSearchParams(window.location.search);
+    state.token = params.get("token") || "";
+    state.dvrEnabled = !["false", "0", "no", "off"].includes((params.get("dvr") || "true").toLowerCase());
+    state.autoplay = !["false", "0", "no", "off"].includes((params.get("autoplay") || "true").toLowerCase());
+    state.requestedStart = parseRequestTime(params.get("from") || params.get("start"));
+
+    const duration = Number(params.get("play_duration") || params.get("duration"));
+    if (Number.isFinite(duration) && duration > 0) {
+      state.requestedDuration = Math.min(Math.floor(duration), 24 * 3600);
+    }
+  }
+
+  function cameraNameFromPath() {
+    const part = window.location.pathname.split("/").filter(Boolean)[0] || "";
+    try {
+      return decodeURIComponent(part);
+    } catch (_error) {
+      return part;
+    }
+  }
+
+  function wireEvents() {
+    els.playToggle.addEventListener("click", () => guarded(togglePlayback));
+    els.centerPlay.addEventListener("click", () => guarded(togglePlayback));
+    els.liveButton.addEventListener("click", () => guarded(playLive));
+    els.seekBack.addEventListener("click", () => guarded(() => seekRelative(-SEEK_STEP_SECONDS)));
+    els.seekForward.addEventListener("click", () => guarded(() => seekRelative(SEEK_STEP_SECONDS)));
+    els.speedSelect.addEventListener("change", () => {
+      els.video.playbackRate = Number(els.speedSelect.value) || 1;
+    });
+    els.muteToggle.addEventListener("click", () => {
+      els.video.muted = !els.video.muted;
+      updateMuteButton();
+    });
+    els.downloadButton.addEventListener("click", () => guarded(openMp4Archive));
+    els.fullscreenButton.addEventListener("click", () => guarded(toggleFullscreen));
+    els.jumpInput.addEventListener("change", () => {
+      const unix = fromDatetimeLocal(els.jumpInput.value);
+      if (unix) guarded(() => playArchiveAt(unix));
+    });
+    els.zoom.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-window]");
+      if (!button) return;
+      setTimelineWindow(button.dataset.window);
+    });
+    els.timeline.addEventListener("pointerdown", handleTimelinePointerDown);
+    els.timeline.addEventListener("pointermove", handleTimelinePointerMove);
+    els.timeline.addEventListener("pointerleave", hideTimelineTooltip);
+    els.timeline.addEventListener("keydown", handleTimelineKeyboard);
+    els.video.addEventListener("play", updatePlayButton);
+    els.video.addEventListener("pause", updatePlayButton);
+    els.video.addEventListener("ended", updatePlayButton);
+    els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
+    els.video.addEventListener("error", () => setStatus("media error", "error"));
+    document.addEventListener("fullscreenchange", updateFullscreenButton);
+    window.addEventListener("beforeunload", cleanup);
+  }
+
+  async function loadRanges() {
+    if (!state.dvrEnabled) return;
+    try {
+      const response = await fetch(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/recording_status.json`), {
+        headers: { accept: "application/json" }
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+      state.ranges = normalizeRanges(ranges);
+      updateTimelineBounds();
+      renderTimeline();
+      state.loadedOnce = true;
+    } catch (error) {
+      state.ranges = [];
+      updateTimelineBounds();
+      renderTimeline();
+      if (!state.loadedOnce) setStatus(error.message || "archive unavailable", "error");
+    }
+  }
+
+  function normalizeRanges(ranges) {
+    return ranges
+      .map((range) => ({
+        from: Number(range.from),
+        duration: Number(range.duration)
+      }))
+      .filter((range) => Number.isFinite(range.from) && Number.isFinite(range.duration) && range.duration > 0)
+      .sort((left, right) => left.from - right.from)
+      .reduce((acc, range) => {
+        const last = acc[acc.length - 1];
+        if (!last || range.from > last.from + last.duration + 1) {
+          acc.push(range);
+        } else {
+          const end = Math.max(last.from + last.duration, range.from + range.duration);
+          last.duration = end - last.from;
+        }
+        return acc;
+      }, []);
+  }
+
+  function updateTimelineBounds() {
+    if (state.ranges.length === 0) {
+      state.allStart = null;
+      state.allEnd = null;
+      state.viewStart = null;
+      state.viewEnd = null;
+      return;
+    }
+
+    state.allStart = state.ranges[0].from;
+    state.allEnd = Math.max(lastRangeEnd(), nowUnix());
+
+    if (state.timelineWindow === "all") {
+      state.viewStart = state.allStart;
+      state.viewEnd = state.allEnd;
+      return;
+    }
+
+    setFixedViewAround(state.playheadUnix || state.requestedStart || lastRangeEnd());
+  }
+
+  function renderTimeline() {
+    if (!state.dvrEnabled) return;
+    els.timelineTrack.innerHTML = "";
+    els.ticks.innerHTML = "";
+
+    if (!state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) {
+      els.rangeLabel.textContent = "Архив недоступен";
+      els.playhead.classList.remove("is-visible");
+      els.liveMarker.classList.remove("is-visible");
+      updateZoomButtons();
+      return;
+    }
+
+    const span = state.viewEnd - state.viewStart;
+    const visibleRanges = [];
+
+    for (const range of state.ranges) {
+      const start = Math.max(range.from, state.viewStart);
+      const end = Math.min(range.from + range.duration, state.viewEnd);
+      if (end <= start) continue;
+      visibleRanges.push({ start, end });
+      appendBar("range-bar", start, end, span);
+    }
+
+    appendGaps(visibleRanges, span);
+    renderTicks(span);
+    renderMarkers();
+    els.rangeLabel.textContent = `${formatShortDateTime(state.viewStart)} - ${formatShortDateTime(state.viewEnd)}`;
+    updateZoomButtons();
+  }
+
+  function appendBar(className, start, end, span) {
+    const bar = document.createElement("div");
+    bar.className = className;
+    bar.style.left = `${((start - state.viewStart) / span) * 100}%`;
+    bar.style.width = `${Math.max(((end - start) / span) * 100, 0.2)}%`;
+    bar.title = `${formatDateTime(start)} - ${formatDateTime(end)}`;
+    els.timelineTrack.appendChild(bar);
+  }
+
+  function appendGaps(visibleRanges, span) {
+    if (visibleRanges.length === 0) return;
+    let cursor = state.viewStart;
+    for (const range of visibleRanges) {
+      if (range.start > cursor) appendBar("gap-bar", cursor, range.start, span);
+      cursor = Math.max(cursor, range.end);
+    }
+    if (cursor < state.viewEnd && state.viewEnd - cursor > 60) appendBar("gap-bar", cursor, state.viewEnd, span);
+  }
+
+  function renderTicks(span) {
+    const count = Math.min(6, Math.max(3, Math.floor(els.timeline.clientWidth / 170)));
+    for (let index = 0; index < count; index += 1) {
+      const ratio = count === 1 ? 0 : index / (count - 1);
+      const unix = Math.round(state.viewStart + span * ratio);
+      const tick = document.createElement("span");
+      tick.className = "timeline-tick";
+      tick.style.left = `${ratio * 100}%`;
+      tick.textContent = formatTick(unix, span);
+      els.ticks.appendChild(tick);
+    }
+  }
+
+  function renderMarkers() {
+    const now = nowUnix();
+    positionMarker(els.liveMarker, now, true);
+    positionMarker(els.playhead, state.playheadUnix, false);
+  }
+
+  function positionMarker(marker, unix, isLive) {
+    if (!unix || !state.viewStart || !state.viewEnd || unix < state.viewStart || unix > state.viewEnd) {
+      marker.classList.remove("is-visible");
+      return;
+    }
+
+    const ratio = (unix - state.viewStart) / (state.viewEnd - state.viewStart);
+    marker.style.left = `${ratio * 100}%`;
+    marker.classList.add("is-visible");
+    if (isLive) marker.title = "live";
+  }
+
+  function updateZoomButtons() {
+    els.zoom.querySelectorAll("[data-window]").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.window === String(state.timelineWindow));
+    });
+  }
+
+  function setTimelineWindow(value) {
+    state.timelineWindow = value === "all" ? "all" : String(Number(value));
+    if (!state.allStart || !state.allEnd) return;
+    if (state.timelineWindow === "all") {
+      state.viewStart = state.allStart;
+      state.viewEnd = state.allEnd;
+    } else {
+      setFixedViewAround(state.playheadUnix || lastRangeEnd());
+    }
+    renderTimeline();
+  }
+
+  function setFixedViewAround(center) {
+    const windowSize = Number(state.timelineWindow);
+    if (!Number.isFinite(windowSize) || windowSize <= 0) return;
+    const half = windowSize / 2;
+    const minStart = state.allStart;
+    const maxEnd = state.allEnd;
+    let start = Math.max(minStart, Math.round(center - half));
+    let end = start + windowSize;
+    if (end > maxEnd) {
+      end = maxEnd;
+      start = Math.max(minStart, end - windowSize);
+    }
+    state.viewStart = start;
+    state.viewEnd = Math.max(end, start + 1);
+  }
+
+  async function playLive() {
+    state.mode = "live";
+    state.archiveStart = null;
+    state.archiveEnd = null;
+    state.playheadUnix = nowUnix();
+    els.modeLabel.textContent = "Live";
+    els.liveButton.classList.add("is-live");
+    els.speedSelect.value = "1";
+    els.video.playbackRate = 1;
+    updateJumpInput();
+    await playHls(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/live.m3u8`), "Live", { live: true });
+  }
+
+  async function playArchiveAt(unix) {
+    if (!state.dvrEnabled) throw new Error("DVR disabled");
+    if (state.ranges.length === 0) await loadRanges();
+
+    const start = availableArchiveTime(unix);
+    if (!start) throw new Error("Нет записи на выбранное время");
+
+    const range = findRange(start);
+    const end = Math.min(range.from + range.duration, start + state.requestedDuration);
+    if (end <= start) throw new Error("Нет записи на выбранное время");
+
+    state.mode = "archive";
+    state.archiveStart = start;
+    state.archiveEnd = end;
+    state.playheadUnix = start;
+    els.modeLabel.textContent = "Archive";
+    els.liveButton.classList.remove("is-live");
+    updateJumpInput();
+    ensurePlayheadVisible(start);
+
+    const startIso = new Date(start * 1000).toISOString();
+    const endIso = new Date(end * 1000).toISOString();
+    const path =
+      `/${encodeURIComponent(state.cameraName)}/dvr.m3u8?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
+    await playHls(withPlaybackToken(path), `Archive ${formatDateTime(start)}`, { live: false });
+  }
+
+  async function playHls(url, label, options = {}) {
+    stopHls();
+    const context = {
+      url,
+      label,
+      live: Boolean(options.live),
+      restarts: 0
+    };
+    state.hlsContext = context;
+    setStatus("loading", "");
+    try {
+      if (els.video.canPlayType("application/vnd.apple.mpegurl")) {
+        els.video.src = url;
+        await maybePlay();
+        setStatus(label, options.live ? "live" : "");
+        return;
+      }
+
+      await loadHlsJs();
+      if (!window.Hls || !window.Hls.isSupported()) {
+        throw new Error("HLS не поддерживается в этом браузере");
+      }
+
+      state.hls = new window.Hls({
+        lowLatencyMode: Boolean(options.live),
+        backBufferLength: options.live ? 60 : 180,
+        liveSyncDurationCount: 3
+      });
+      state.hls.on(window.Hls.Events.ERROR, (_event, data = {}) => handleHlsError(context, data));
+      state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        maybePlay().then(() => setStatus(label, options.live ? "live" : ""));
+      });
+      state.hls.loadSource(url);
+      state.hls.attachMedia(els.video);
+    } catch (error) {
+      stopHls();
+      setStatus(error.message || String(error), "error");
+      throw error;
+    }
+  }
+
+  function handleHlsError(context, data) {
+    if (state.hlsContext !== context || !state.hls) return;
+    if (!data.fatal) return;
+
+    if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+      setStatus("network recovery", "");
+      state.hls.startLoad(-1);
+      return;
+    }
+
+    if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+      setStatus("media recovery", "");
+      state.hls.recoverMediaError();
+      return;
+    }
+
+    if (context.restarts < 2) {
+      context.restarts += 1;
+      const { url, label, live } = context;
+      window.setTimeout(() => {
+        if (state.hlsContext === context) playHls(url, label, { live }).catch(() => {});
+      }, 500);
+    } else {
+      setStatus("playback error", "error");
+    }
+  }
+
+  function loadHlsJs() {
+    if (window.Hls) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = HLS_JS_URL;
+      script.async = true;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error("failed to load hls.js"));
+      document.head.appendChild(script);
+    });
+  }
+
+  async function maybePlay() {
+    await els.video.play().catch(() => {});
+    updatePlayButton();
+  }
+
+  function togglePlayback() {
+    if (!els.video.src && !els.video.srcObject) {
+      return state.dvrEnabled && state.requestedStart ? playArchiveAt(state.requestedStart) : playLive();
+    }
+    if (els.video.paused) {
+      return els.video.play();
+    }
+    els.video.pause();
+    return Promise.resolve();
+  }
+
+  function seekRelative(delta) {
+    const current = currentPlaybackUnix();
+    if (!current) return;
+    const target = current + delta;
+    if (state.mode === "archive" && target >= state.archiveStart && target < state.archiveEnd) {
+      els.video.currentTime = Math.max(0, target - state.archiveStart);
+      state.playheadUnix = target;
+      updateClock();
+      renderMarkers();
+      return;
+    }
+    if (delta > 0 && target >= nowUnix() - 5) {
+      return playLive();
+    }
+    return playArchiveAt(target);
+  }
+
+  function handleVideoTimeUpdate() {
+    if (state.mode === "archive" && state.archiveStart) {
+      state.playheadUnix = Math.min(state.archiveStart + els.video.currentTime, state.archiveEnd || Infinity);
+    } else if (state.mode === "live") {
+      state.playheadUnix = nowUnix();
+    }
+    updateClock();
+    updateJumpInput();
+    renderMarkers();
+  }
+
+  function updateLiveState() {
+    if (state.mode === "live") {
+      state.playheadUnix = nowUnix();
+      updateClock();
+      renderMarkers();
+    }
+  }
+
+  function currentPlaybackUnix() {
+    if (state.mode === "archive" && state.archiveStart) {
+      return state.archiveStart + (els.video.currentTime || 0);
+    }
+    if (state.mode === "live") return nowUnix();
+    return state.playheadUnix;
+  }
+
+  function handleTimelinePointerDown(event) {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
+    state.dragActive = true;
+    els.timeline.setPointerCapture(event.pointerId);
+    const unix = timelineUnix(event);
+    updateTimelineTooltip(event, unix);
+    playArchiveAt(unix).catch((error) => setStatus(error.message || String(error), "error"));
+    const done = () => {
+      state.dragActive = false;
+      hideTimelineTooltip();
+      els.timeline.removeEventListener("pointerup", done);
+      els.timeline.removeEventListener("pointercancel", done);
+    };
+    els.timeline.addEventListener("pointerup", done);
+    els.timeline.addEventListener("pointercancel", done);
+  }
+
+  function handleTimelinePointerMove(event) {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
+    const unix = timelineUnix(event);
+    updateTimelineTooltip(event, unix);
+  }
+
+  function handleTimelineKeyboard(event) {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      panTimeline(-1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      panTimeline(1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      playArchiveAt(state.allStart).catch((error) => setStatus(error.message || String(error), "error"));
+    } else if (event.key === "End") {
+      event.preventDefault();
+      playArchiveAt(Math.max(state.allStart, lastRangeEnd() - 5)).catch((error) =>
+        setStatus(error.message || String(error), "error")
+      );
+    }
+  }
+
+  function panTimeline(direction) {
+    if (state.timelineWindow === "all" || !state.viewStart || !state.viewEnd) return;
+    const span = state.viewEnd - state.viewStart;
+    const shift = Math.round(span * 0.6 * direction);
+    let start = Math.max(state.allStart, state.viewStart + shift);
+    let end = start + span;
+    if (end > state.allEnd) {
+      end = state.allEnd;
+      start = Math.max(state.allStart, end - span);
+    }
+    state.viewStart = start;
+    state.viewEnd = end;
+    renderTimeline();
+  }
+
+  function timelineUnix(event) {
+    const rect = els.timeline.getBoundingClientRect();
+    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+    return Math.round(state.viewStart + ratio * (state.viewEnd - state.viewStart));
+  }
+
+  function updateTimelineTooltip(event, unix) {
+    const rect = els.timeline.getBoundingClientRect();
+    const x = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
+    const available = availableArchiveTime(unix);
+    els.tooltip.style.left = `${x}px`;
+    els.tooltip.textContent = available ? formatDateTime(available) : "нет записи";
+    els.tooltip.classList.add("is-visible");
+  }
+
+  function hideTimelineTooltip() {
+    els.tooltip.classList.remove("is-visible");
+  }
+
+  function availableArchiveTime(unix) {
+    const exact = findRange(unix);
+    if (exact) return Math.max(exact.from, Math.min(unix, exact.from + exact.duration - 1));
+
+    let nearest = null;
+    let nearestDistance = Infinity;
+    for (const range of state.ranges) {
+      const startDistance = Math.abs(unix - range.from);
+      if (startDistance < nearestDistance) {
+        nearest = range.from;
+        nearestDistance = startDistance;
+      }
+      const end = range.from + range.duration - 1;
+      const endDistance = Math.abs(unix - end);
+      if (endDistance < nearestDistance) {
+        nearest = end;
+        nearestDistance = endDistance;
+      }
+    }
+
+    return nearest;
+  }
+
+  function findRange(unix) {
+    return state.ranges.find((range) => unix >= range.from && unix < range.from + range.duration) || null;
+  }
+
+  function ensurePlayheadVisible(unix) {
+    if (!state.viewStart || !state.viewEnd || (unix >= state.viewStart && unix <= state.viewEnd)) return;
+    if (state.timelineWindow === "all") return;
+    setFixedViewAround(unix);
+    renderTimeline();
+  }
+
+  function openMp4Archive() {
+    if (!state.dvrEnabled) return;
+    const bounds = downloadBounds();
+    if (!bounds) throw new Error("Нет диапазона для MP4");
+    const duration = Math.max(1, Math.floor(bounds.end - bounds.start));
+    const path = `/${encodeURIComponent(state.cameraName)}/archive-${Math.floor(bounds.start)}-${duration}.mp4`;
+    window.open(withPlaybackToken(path), "_blank", "noopener");
+  }
+
+  function downloadBounds() {
+    if (state.mode === "archive" && state.archiveStart && state.archiveEnd) {
+      return { start: state.archiveStart, end: state.archiveEnd };
+    }
+
+    const last = state.ranges[state.ranges.length - 1];
+    if (!last) return null;
+    const end = last.from + last.duration;
+    return { start: Math.max(last.from, end - 900), end };
+  }
+
+  function withPlaybackToken(pathOrUrl) {
+    if (!state.token) return pathOrUrl;
+    const url = new URL(pathOrUrl, window.location.origin);
+    url.searchParams.set("token", state.token);
+    if (/^https?:\/\//i.test(pathOrUrl)) return url.toString();
+    return `${url.pathname}${url.search}${url.hash}`;
+  }
+
+  function setStatus(message, type) {
+    els.status.textContent = message;
+    els.status.classList.toggle("is-live", type === "live");
+    els.status.classList.toggle("is-error", type === "error");
+  }
+
+  function updatePlayButton() {
+    const paused = els.video.paused;
+    els.centerPlay.classList.toggle("is-visible", paused);
+    els.playToggle.innerHTML = paused
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z" /></svg>';
+  }
+
+  function updateMuteButton() {
+    els.muteToggle.innerHTML = els.video.muted
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 7.8v8.4L13 14H9V10h4l3-2.2zM4 9v6h3l5 4V5L7 9H4z" /></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm11.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" /></svg>';
+  }
+
+  function updateFullscreenButton() {
+    const active = Boolean(document.fullscreenElement);
+    els.fullscreenButton.classList.toggle("is-active", active);
+  }
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) return document.exitFullscreen();
+    return els.app.requestFullscreen();
+  }
+
+  function updateClock() {
+    const unix = currentPlaybackUnix();
+    els.clock.textContent = unix ? formatDateTime(unix) : "--:--:--";
+  }
+
+  function updateJumpInput() {
+    const unix = currentPlaybackUnix();
+    if (!unix || document.activeElement === els.jumpInput) return;
+    els.jumpInput.value = toDatetimeLocal(unix);
+  }
+
+  function stopHls() {
+    if (state.hls) {
+      state.hls.destroy();
+      state.hls = null;
+    }
+    state.hlsContext = null;
+    els.video.pause();
+    els.video.removeAttribute("src");
+    els.video.load();
+  }
+
+  function cleanup() {
+    stopHls();
+    if (state.rangeTimer) window.clearInterval(state.rangeTimer);
+    if (state.liveTimer) window.clearInterval(state.liveTimer);
+  }
+
+  function guarded(fn) {
+    return Promise.resolve()
+      .then(fn)
+      .catch((error) => {
+        setStatus(error.message || String(error), "error");
+      });
+  }
+
+  function lastRangeEnd() {
+    const last = state.ranges[state.ranges.length - 1];
+    return last ? last.from + last.duration : nowUnix();
+  }
+
+  function nowUnix() {
+    return Math.floor(Date.now() / 1000);
+  }
+
+  function parseRequestTime(value) {
+    if (!value) return null;
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) return Math.floor(numeric);
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null;
+  }
+
+  function toDatetimeLocal(unix) {
+    const date = new Date(unix * 1000);
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+
+  function fromDatetimeLocal(value) {
+    if (!value) return null;
+    const time = new Date(value).getTime();
+    return Number.isFinite(time) ? Math.floor(time / 1000) : null;
+  }
+
+  function formatDateTime(unix) {
+    return new Date(unix * 1000).toLocaleString([], {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+  }
+
+  function formatShortDateTime(unix) {
+    return new Date(unix * 1000).toLocaleString([], {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  }
+
+  function formatTick(unix, span) {
+    const options =
+      span > 36 * 3600
+        ? { month: "2-digit", day: "2-digit", hour: "2-digit" }
+        : { hour: "2-digit", minute: "2-digit" };
+    return new Date(unix * 1000).toLocaleString([], options);
+  }
+
+  init();
+})();

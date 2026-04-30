@@ -85,6 +85,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "filteredStreams"
     assert js_conn.resp_body =~ "apiGroups"
     assert js_conn.resp_body =~ "copyToClipboard"
+    assert js_conn.resp_body =~ "User embed player"
+    assert js_conn.resp_body =~ "/embed.html?dvr=true"
     assert js_conn.resp_body =~ "/logs?limit=300"
     assert js_conn.resp_body =~ "/api/logs?limit=500"
     assert js_conn.resp_body =~ "renderLogs"

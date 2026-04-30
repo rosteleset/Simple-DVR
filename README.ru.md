@@ -56,6 +56,7 @@ mix run --no-halt
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
 - `GET /:camera/archive-:from-:duration.mp4`
+- `GET /:camera/embed.html?dvr=true&token=<token>` пользовательский embed-плеер
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` прямой доступ к DVR-файлам
@@ -130,6 +131,10 @@ scripts/build-ffmpeg-ingest-nif.sh
 Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
 
 ## Web-панель администратора
+
+Пользовательский полноэкранный плеер доступен по `/:camera/embed.html`. Например:
+`https://example.net/cam1/embed.html?dvr=true&token=<token>`.
+Он использует live HLS, DVR-таймлайн, переход к архивному времени и MP4-выгрузку через существующие playback endpoints. При `authMode=static` передавайте playback token в query-параметре `token`; при `dvr=false` архивные элементы управления скрываются.
 
 Откройте `http://127.0.0.1:3000/admin`, чтобы управлять потоками и смотреть доступность архива из браузера.
 

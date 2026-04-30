@@ -56,6 +56,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
 - `GET /:camera/archive-:from-:duration.mp4`
+- `GET /:camera/embed.html?dvr=true&token=<token>` user embed player
 - `GET /:camera/recording_status.json`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /dvr/...` direct DVR file access
@@ -130,6 +131,10 @@ scripts/build-ffmpeg-ingest-nif.sh
 For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 
 ## Web admin panel
+
+The full-screen user player is available at `/:camera/embed.html`. For example:
+`https://example.net/cam1/embed.html?dvr=true&token=<token>`.
+It uses the existing live HLS, DVR timeline, archive seek, and MP4 export endpoints. For `authMode=static`, pass the playback token as the `token` query parameter; `dvr=false` hides archive controls.
 
 Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availability from a browser.
 
