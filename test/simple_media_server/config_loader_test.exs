@@ -117,6 +117,24 @@ defmodule SimpleMediaServer.Config.LoaderTest do
         "archiveStaleRestartEnabled" => false,
         "archiveStaleRestartAfterSeconds" => 180,
         "authBackendUrl" => "https://auth.example.test/play",
+        "onvifDevices" => [
+          %{
+            "host" => "CAMERA-1.local",
+            "port" => "8899",
+            "path" => "onvif/device_service",
+            "username" => "admin",
+            "password" => "secret",
+            "manufacturer" => "Acme",
+            "model" => "Door"
+          },
+          %{
+            "host" => "camera-1.local",
+            "port" => 8899,
+            "path" => "/onvif/device_service",
+            "username" => "admin",
+            "password" => "secret"
+          }
+        ],
         "srsApiUrl" => "http://127.0.0.1:1985",
         "srsStreamMonitorEnabled" => true,
         "srsStreamMonitorInitialDelayMs" => 1_000,
@@ -173,6 +191,21 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"
+
+    assert [
+             %{
+               id: id,
+               host: "camera-1.local",
+               port: 8899,
+               path: "/onvif/device_service",
+               username: "admin",
+               password: "secret",
+               manufacturer: "Acme",
+               model: "Door"
+             }
+           ] = config.onvif_devices
+
+    assert is_binary(id)
     refute Map.has_key?(Map.from_struct(config), :srs_api_url)
     refute Map.has_key?(Map.from_struct(config), :srs_stream_monitor_enabled)
     assert Enum.at(config.cameras, 0).source == "rtsp://legacy-source"

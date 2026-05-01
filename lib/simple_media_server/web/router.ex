@@ -16,6 +16,7 @@ defmodule SimpleMediaServer.Web.Router do
   alias SimpleMediaServer.Web.HLSSessionStore
   alias SimpleMediaServer.Web.LiveController
   alias SimpleMediaServer.Web.LogController
+  alias SimpleMediaServer.Web.OnvifController
   alias SimpleMediaServer.Web.PreviewController
   alias SimpleMediaServer.Web.PlayerController
   alias SimpleMediaServer.Web.SessionController
@@ -107,6 +108,34 @@ defmodule SimpleMediaServer.Web.Router do
 
   get "/api/logs" do
     LogController.index(conn)
+  end
+
+  get "/api/onvif/devices" do
+    OnvifController.index(conn)
+  end
+
+  post "/api/onvif/devices/scan" do
+    OnvifController.scan(conn)
+  end
+
+  post "/api/onvif/devices" do
+    OnvifController.create(conn)
+  end
+
+  put "/api/onvif/devices/:id" do
+    OnvifController.update(conn, id)
+  end
+
+  patch "/api/onvif/devices/:id" do
+    OnvifController.update(conn, id)
+  end
+
+  delete "/api/onvif/devices/:id" do
+    OnvifController.delete(conn, id)
+  end
+
+  post "/api/onvif/devices/:id/check" do
+    OnvifController.check(conn, id)
   end
 
   get "/api/streams" do

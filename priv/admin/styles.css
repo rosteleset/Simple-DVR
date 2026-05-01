@@ -1134,6 +1134,79 @@ video {
   font-size: 12px;
 }
 
+.onvif-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.onvif-form,
+.onvif-list-panel {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.compact-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.onvif-scan-summary {
+  min-height: 20px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.onvif-table {
+  min-width: 920px;
+}
+
+.onvif-table tr.is-active td {
+  background: #e5f3f5;
+}
+
+.onvif-row-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.onvif-row-actions button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.onvif-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.onvif-status.is-good {
+  border-color: rgba(15, 157, 88, 0.32);
+  background: #eef8f2;
+  color: #116d3b;
+}
+
+.onvif-status.is-warn {
+  border-color: rgba(180, 95, 6, 0.32);
+  background: #fff7ed;
+  color: var(--warn);
+}
+
+.onvif-status.is-bad {
+  border-color: rgba(179, 38, 30, 0.32);
+  background: #fff5f4;
+  color: var(--danger);
+}
+
 .session-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1299,6 +1372,7 @@ video {
   .layout,
   .monitor-grid,
   .webrtc-grid,
+  .onvif-layout,
   .session-columns,
   .system-columns {
     grid-template-columns: 1fr;

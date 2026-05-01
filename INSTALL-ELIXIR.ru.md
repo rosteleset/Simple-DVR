@@ -118,6 +118,13 @@ Endpoint для runtime-management:
 - `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
+- `GET /api/onvif/devices`
+- `POST /api/onvif/devices/scan`
+- `POST /api/onvif/devices`
+- `PUT /api/onvif/devices/:id`
+- `PATCH /api/onvif/devices/:id`
+- `POST /api/onvif/devices/:id/check`
+- `DELETE /api/onvif/devices/:id`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -140,6 +147,8 @@ Endpoint для runtime-management:
 ## Runtime-управление потоками
 
 Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode` и `authToken`. `name` используется в API paths и archive paths; `/`, `.` и `..` запрещены, поэтому вместо path separators используйте `_` или `-`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
+
+ONVIF inventory хранится в `config.json` как `onvifDevices[]`. `POST /api/onvif/devices/scan` строит кандидатов из RTSP `source` камер: берёт host, login и password из URL, пробует стандартные ONVIF ports, проверяет `GetDeviceInformation` через WS-Security UsernameToken и добавляет только успешные устройства без дублей. Список можно вести вручную через `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*`; `GET /api/onvif/devices?page=1&pageSize=50` отдаёт постраничный список.
 
 Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor и ingest producer runner стартуют лениво; при отключении снова останавливаются. Root segment watcher живёт на уровне приложения, а segment index управляется отдельно, чтобы metadata архива оставалась доступной без runtime-процессов на каждую отключенную камеру.
 
@@ -196,6 +205,12 @@ curl -X POST http://127.0.0.1:3000/api/streams/bulk \
 
 # POST /api/streams/bulk отвечает 202 Accepted с id/pollUrl задачи.
 curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
+
+curl -X POST http://127.0.0.1:3000/api/onvif/devices/scan
+curl 'http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=50'
+curl -X POST http://127.0.0.1:3000/api/onvif/devices \
+  -H 'content-type: application/json' \
+  -d '{"host":"camera-host","port":80,"username":"login","password":"password"}'
 ```
 
 Массовый `action` принимает `start`, `stop`, `enable`, `disable` и `delete`. `POST /api/streams/bulk` работает асинхронно: валидирует запрос, создаёт in-memory задачу, отвечает `202 Accepted` и выполняет выбранные потоки в фоне. Статус нужно опрашивать через `GET /api/streams/bulk/:id`, пока `status` не станет `completed` или `failed`. `start`/`stop` управляют только runtime; `enable`/`disable` сохраняют `enabled` в config.
@@ -245,6 +260,7 @@ http://127.0.0.1:3000/dashboard
 - `GET /api/streams/:name/ffprobe` для кешированной информации `ffprobe`, соответствующей текущим source/input args потока; `POST /api/streams/:name/ffprobe` запускает ffprobe по требованию
 - `GET /api/streams/:name/ffmpeg-args/recommendation` возвращает рекомендованные `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации и редактируемым JSON-rules; default audio rules отключают не-AAC audio для HLS/fMP4 copy mode
 - `GET/PATCH /api/config` для глобальных настроек вроде `authBackendUrl`
+- `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*` для сохранённого ONVIF inventory, ручного редактирования и скана из RTSP URL потоков
 - `GET /api/sessions` для клиентских сессий: native WebRTC sessions читаются из NIF, а HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел SimpleDVR
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
 - `GET /:camera/live.m3u8` для live HLS playback
@@ -261,7 +277,7 @@ http://127.0.0.1:3000/dashboard
 - Локальное использование через `http://127.0.0.1:3000/admin` или `/dashboard` работает в рамках стандартной local-only политики management API.
 - Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
 - Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
-- Не публикуйте `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` без токена.
+- Не публикуйте `/api/streams*`, `/api/onvif*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` без токена.
 - Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>` или `/dashboard?token=<token>`. Панели также принимают `management_token` и `managementToken`, сохраняют токен в `sessionStorage` и убирают токен из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
 
 Заметка по WebRTC:

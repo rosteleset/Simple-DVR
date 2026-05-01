@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Config.Writer do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.OnvifDevice
 
   def write(%Config{} = config, path \\ SimpleMediaServer.config_path()) do
     path = Path.expand(path)
@@ -39,7 +40,8 @@ defmodule SimpleMediaServer.Config.Writer do
       "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
-      "cameras" => Enum.map(config.cameras, &camera_to_map/1)
+      "cameras" => Enum.map(config.cameras, &camera_to_map/1),
+      "onvifDevices" => Enum.map(config.onvif_devices, &onvif_device_to_map/1)
     }
     |> put_optional("authBackendUrl", config.auth_backend_url)
   end
@@ -48,6 +50,7 @@ defmodule SimpleMediaServer.Config.Writer do
     config
     |> to_map()
     |> Map.delete("cameras")
+    |> Map.delete("onvifDevices")
     |> Map.put("authBackendUrl", config.auth_backend_url)
   end
 
@@ -65,6 +68,28 @@ defmodule SimpleMediaServer.Config.Writer do
     |> put_optional("ingestProducer", camera.ingest_producer)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)
+  end
+
+  def onvif_device_to_map(%OnvifDevice{} = device) do
+    %{
+      "id" => device.id,
+      "host" => device.host,
+      "port" => device.port,
+      "path" => device.path,
+      "enabled" => device.enabled,
+      "sourceStreams" => device.source_streams
+    }
+    |> put_optional("name", device.name)
+    |> put_optional("username", device.username)
+    |> put_optional("password", device.password)
+    |> put_optional("manufacturer", device.manufacturer)
+    |> put_optional("model", device.model)
+    |> put_optional("firmwareVersion", device.firmware_version)
+    |> put_optional("serialNumber", device.serial_number)
+    |> put_optional("hardwareId", device.hardware_id)
+    |> put_optional("lastStatus", device.last_status)
+    |> put_optional("lastError", device.last_error)
+    |> put_optional("lastCheckedAt", device.last_checked_at)
   end
 
   defp put_optional(map, _key, nil), do: map

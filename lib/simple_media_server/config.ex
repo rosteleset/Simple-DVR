@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.Config do
   @moduledoc false
 
   alias __MODULE__.Camera
+  alias __MODULE__.OnvifDevice
 
   defstruct dvr_root: "/var/dvr",
             ffmpeg_restart_delay_ms: 5_000,
@@ -20,7 +21,8 @@ defmodule SimpleMediaServer.Config do
             archive_stale_restart_enabled: true,
             archive_stale_restart_after_seconds: 300,
             auth_backend_url: nil,
-            cameras: []
+            cameras: [],
+            onvif_devices: []
 
   defmodule Camera do
     @moduledoc false
@@ -38,6 +40,28 @@ defmodule SimpleMediaServer.Config do
               auth_token: nil
   end
 
+  defmodule OnvifDevice do
+    @moduledoc false
+
+    defstruct id: nil,
+              name: nil,
+              host: nil,
+              port: 80,
+              path: "/onvif/device_service",
+              username: nil,
+              password: nil,
+              enabled: true,
+              manufacturer: nil,
+              model: nil,
+              firmware_version: nil,
+              serial_number: nil,
+              hardware_id: nil,
+              last_status: nil,
+              last_error: nil,
+              last_checked_at: nil,
+              source_streams: []
+  end
+
   def fetch_camera(%__MODULE__{cameras: cameras}, name) when is_binary(name) do
     case Enum.find(cameras, &(&1.name == name)) do
       nil -> :error
@@ -47,6 +71,16 @@ defmodule SimpleMediaServer.Config do
 
   def camera_names(%__MODULE__{cameras: cameras}) do
     Enum.map(cameras, & &1.name)
+  end
+
+  def onvif_device_key(%OnvifDevice{} = device) do
+    [
+      device.host |> to_string() |> String.trim() |> String.downcase(),
+      device.port,
+      device.username |> to_string() |> String.trim(),
+      device.path |> to_string() |> String.trim()
+    ]
+    |> Enum.join("|")
   end
 
   def segments_root(%__MODULE__{dvr_root: dvr_root}), do: segments_root(dvr_root)

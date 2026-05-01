@@ -74,6 +74,12 @@ mix run --no-halt
 - `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
+- `GET /api/onvif/devices`
+- `POST /api/onvif/devices/scan`
+- `POST /api/onvif/devices`
+- `PUT /api/onvif/devices/:id` или `PATCH /api/onvif/devices/:id`
+- `POST /api/onvif/devices/:id/check`
+- `DELETE /api/onvif/devices/:id`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -128,6 +134,7 @@ Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
+- `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей.
 
 Дополнительные runtime-настройки индекса DVR задаются через environment:
 
@@ -162,6 +169,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
 - заполнять `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел SimpleDVR
+- сканировать ONVIF устройства из RTSP URL потоков, проверять логин/пароль через ONVIF Device service, сохранять найденные устройства без дублей, а также вручную добавлять, редактировать, проверять, удалять и постранично просматривать список ONVIF устройств
 - показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status` и `GET /api/system/ingest_profile`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, per-stream ingest CPU/stage counters, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
@@ -173,7 +181,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Старый URL `/dashboard` для совместимости перенаправляет на `/admin#dashboard`.
 
-Статическую страницу `/admin` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+Статическую страницу `/admin` отдаёт приложение, но операции управления и данные состояния сервера всё равно идут через `/api/streams*`, `/api/onvif*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` и используют ту же local-only/token защиту. Для production-доступа предпочтителен SSH tunnel до `127.0.0.1:3000`; если remote-управление включается намеренно, задайте токен и `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
 
 Панель может подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
 
@@ -224,6 +232,12 @@ curl -X POST http://127.0.0.1:3000/api/streams/bulk \
 
 # POST /api/streams/bulk отвечает 202 и возвращает id задачи.
 curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
+
+curl -X POST http://127.0.0.1:3000/api/onvif/devices/scan
+curl 'http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=50'
+curl -X POST http://127.0.0.1:3000/api/onvif/devices \
+  -H 'content-type: application/json' \
+  -d '{"host":"camera-host","port":80,"username":"login","password":"password"}'
 ```
 
 Примеры CLI:

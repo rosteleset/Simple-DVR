@@ -30,6 +30,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(data-page="dashboard")
     assert conn.resp_body =~ ~s(data-page="logs")
     assert conn.resp_body =~ ~s(data-page="clients")
+    assert conn.resp_body =~ ~s(data-page="onvif")
     assert conn.resp_body =~ ~s(data-page="settings")
     refute conn.resp_body =~ ~s(data-page="system")
     assert conn.resp_body =~ ~s(id="page-dashboard")
@@ -66,6 +67,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "refresh-sessions"
     assert conn.resp_body =~ "webrtc-sessions"
     assert conn.resp_body =~ "hls-sessions"
+    assert conn.resp_body =~ "ONVIF устройства"
+    assert conn.resp_body =~ "scan-onvif"
+    assert conn.resp_body =~ "onvif-devices"
+    assert conn.resp_body =~ "onvif-pagination-info"
     refute conn.resp_body =~ "embed-link-block"
     refute conn.resp_body =~ "selected-embed-link"
     assert conn.resp_body =~ "embed-player"
@@ -131,6 +136,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "renderFfprobe"
     assert js_conn.resp_body =~ "/api/sessions"
     assert js_conn.resp_body =~ "webrtcSessionRow"
+    assert js_conn.resp_body =~ "/api/onvif/devices"
+    assert js_conn.resp_body =~ "loadOnvifDevices"
+    assert js_conn.resp_body =~ "scanOnvifDevices"
+    assert js_conn.resp_body =~ "renderOnvifPagination"
     assert js_conn.resp_body =~ "Глобальный лог SimpleDVR"
     assert js_conn.resp_body =~ "/api/config"
     assert js_conn.resp_body =~ "/api/system/version"
@@ -226,6 +235,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".ffprobe-streams"
     assert css_conn.resp_body =~ ".session-table"
     assert css_conn.resp_body =~ ".session-columns"
+    assert css_conn.resp_body =~ ".onvif-layout"
+    assert css_conn.resp_body =~ ".onvif-status.is-good"
+    assert css_conn.resp_body =~ ".onvif-table"
     assert css_conn.resp_body =~ ".topnav-item"
     assert css_conn.resp_body =~ ".top-page"
     assert css_conn.resp_body =~ ".settings-grid"

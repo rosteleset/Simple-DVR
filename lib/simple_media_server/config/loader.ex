@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Config.Loader do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.OnvifDevice
   alias SimpleMediaServer.Config.RetentionDuration
 
   def load(path \\ SimpleMediaServer.config_path()) do
@@ -27,7 +28,8 @@ defmodule SimpleMediaServer.Config.Loader do
   def from_map(_raw), do: {:error, :invalid_config_format}
 
   defp build_config(%{} = raw) do
-    with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])) do
+    with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])),
+         {:ok, onvif_devices} <- build_onvif_devices(Map.get(raw, "onvifDevices", [])) do
       {:ok,
        %Config{
          dvr_root: string_value(raw, "dvrRoot", "/var/dvr"),
@@ -48,7 +50,8 @@ defmodule SimpleMediaServer.Config.Loader do
          archive_stale_restart_after_seconds:
            integer_value(raw, "archiveStaleRestartAfterSeconds", 300),
          auth_backend_url: optional_string(raw, "authBackendUrl"),
-         cameras: cameras
+         cameras: cameras,
+         onvif_devices: onvif_devices
        }}
     end
   end
@@ -114,6 +117,49 @@ defmodule SimpleMediaServer.Config.Loader do
 
   def build_camera(_raw), do: {:error, :invalid_camera_format}
 
+  def build_onvif_device(%{} = raw) do
+    host = optional_string(raw, "host")
+    port = port_value(raw, "port", 80)
+    path = onvif_path_value(raw, "path", "/onvif/device_service")
+    username = optional_string(raw, "username")
+
+    cond do
+      is_nil(host) ->
+        {:error, :missing_host}
+
+      invalid_onvif_host?(host) ->
+        {:error, :invalid_host}
+
+      not is_integer(port) or port < 1 or port > 65_535 ->
+        {:error, :invalid_port}
+
+      true ->
+        device = %OnvifDevice{
+          id: optional_string(raw, "id"),
+          name: optional_string(raw, "name"),
+          host: normalize_onvif_host(host),
+          port: port,
+          path: path,
+          username: username,
+          password: optional_string(raw, "password"),
+          enabled: boolean_value(raw, "enabled", true),
+          manufacturer: optional_string(raw, "manufacturer"),
+          model: optional_string(raw, "model"),
+          firmware_version: optional_string(raw, "firmwareVersion"),
+          serial_number: optional_string(raw, "serialNumber"),
+          hardware_id: optional_string(raw, "hardwareId"),
+          last_status: optional_string(raw, "lastStatus"),
+          last_error: optional_string(raw, "lastError"),
+          last_checked_at: optional_string(raw, "lastCheckedAt"),
+          source_streams: string_list_value(raw, "sourceStreams")
+        }
+
+        {:ok, %{device | id: device.id || onvif_device_id(device)}}
+    end
+  end
+
+  def build_onvif_device(_raw), do: {:error, :invalid_onvif_device_format}
+
   defp normalize_ffmpeg_args(input_args, ffmpeg_args)
        when is_list(input_args) and is_list(ffmpeg_args) do
     cond do
@@ -143,8 +189,79 @@ defmodule SimpleMediaServer.Config.Loader do
     String.contains?(name, "/") or name in [".", ".."]
   end
 
+  defp build_onvif_devices(devices) when is_list(devices) do
+    devices
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {device, index}, {:ok, acc} ->
+      case build_onvif_device(device) do
+        {:ok, built} -> {:cont, {:ok, [built | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_onvif_device, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, built} -> {:ok, built |> Enum.reverse() |> uniq_onvif_devices()}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_onvif_devices(_other), do: {:error, :invalid_onvif_devices}
+
+  defp uniq_onvif_devices(devices) do
+    devices
+    |> Enum.reduce({MapSet.new(), []}, fn device, {seen, acc} ->
+      key = Config.onvif_device_key(device)
+
+      if MapSet.member?(seen, key) do
+        {seen, acc}
+      else
+        {MapSet.put(seen, key), [device | acc]}
+      end
+    end)
+    |> elem(1)
+    |> Enum.reverse()
+  end
+
   defp source_value(raw) do
     optional_string(raw, "source") || optional_string(raw, "rtsp")
+  end
+
+  defp normalize_onvif_host(host) do
+    host
+    |> String.trim()
+    |> String.trim_leading("[")
+    |> String.trim_trailing("]")
+    |> String.downcase()
+  end
+
+  defp invalid_onvif_host?(host) do
+    String.contains?(host, ["/", "\\", "?", "#"])
+  end
+
+  defp onvif_path_value(raw, key, default) do
+    case optional_string(raw, key) do
+      nil -> default
+      "/" <> _rest = path -> path
+      path -> "/" <> path
+    end
+  end
+
+  defp port_value(raw, key, default) do
+    case Map.get(raw, key) do
+      value when is_integer(value) ->
+        value
+
+      value when is_float(value) ->
+        trunc(value)
+
+      value when is_binary(value) ->
+        case Integer.parse(String.trim(value)) do
+          {port, ""} -> port
+          _other -> default
+        end
+
+      _other ->
+        default
+    end
   end
 
   defp retention_days_value(raw) do
@@ -260,5 +377,13 @@ defmodule SimpleMediaServer.Config.Loader do
       value when is_float(value) -> value
       _other -> default
     end
+  end
+
+  defp onvif_device_id(%OnvifDevice{} = device) do
+    device
+    |> Config.onvif_device_key()
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 16)
   end
 end

@@ -31,5 +31,6 @@
       "audioArgs": ["-an"],
       "ffmpegArgs": []
     }
-  ]
+  ],
+  "onvifDevices": []
 }

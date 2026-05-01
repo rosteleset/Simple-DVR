@@ -23,6 +23,14 @@ defmodule SimpleMediaServer.Config.Store do
     GenServer.call(__MODULE__, :camera_names_set)
   end
 
+  def onvif_devices do
+    GenServer.call(__MODULE__, :onvif_devices)
+  end
+
+  def fetch_onvif_device(id) when is_binary(id) do
+    GenServer.call(__MODULE__, {:fetch_onvif_device, id})
+  end
+
   def fetch_camera(name) when is_binary(name) do
     GenServer.call(__MODULE__, {:fetch_camera, name})
   end
@@ -37,6 +45,22 @@ defmodule SimpleMediaServer.Config.Store do
 
   def delete_camera(name) when is_binary(name) do
     GenServer.call(__MODULE__, {:delete_camera, name})
+  end
+
+  def add_onvif_device(%Config.OnvifDevice{} = device) do
+    GenServer.call(__MODULE__, {:add_onvif_device, device})
+  end
+
+  def update_onvif_device(%Config.OnvifDevice{} = device) do
+    GenServer.call(__MODULE__, {:update_onvif_device, device})
+  end
+
+  def delete_onvif_device(id) when is_binary(id) do
+    GenServer.call(__MODULE__, {:delete_onvif_device, id})
+  end
+
+  def merge_onvif_devices(devices) when is_list(devices) do
+    GenServer.call(__MODULE__, {:merge_onvif_devices, devices})
   end
 
   def set_camera_enabled(name, enabled) when is_binary(name) and is_boolean(enabled) do
@@ -75,12 +99,31 @@ defmodule SimpleMediaServer.Config.Store do
   end
 
   @impl true
+  def handle_call(:onvif_devices, _from, state) do
+    state = ensure_index(state)
+    {:reply, state.onvif_devices, state}
+  end
+
+  @impl true
   def handle_call({:fetch_camera, name}, _from, state) do
     state = ensure_index(state)
 
     reply =
       case Map.fetch!(state, :camera_by_name) |> Map.fetch(name) do
         {:ok, camera} -> {:ok, camera}
+        :error -> :error
+      end
+
+    {:reply, reply, state}
+  end
+
+  @impl true
+  def handle_call({:fetch_onvif_device, id}, _from, state) do
+    state = ensure_index(state)
+
+    reply =
+      case Map.fetch!(state, :onvif_by_id) |> Map.fetch(id) do
+        {:ok, device} -> {:ok, device}
         :error -> :error
       end
 
@@ -137,6 +180,103 @@ defmodule SimpleMediaServer.Config.Store do
 
       :error ->
         {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:add_onvif_device, device}, _from, state) do
+    state = ensure_index(state)
+    key = Config.onvif_device_key(device)
+
+    cond do
+      Map.has_key?(Map.fetch!(state, :onvif_by_id), device.id) ->
+        {:reply, {:error, :already_exists}, state}
+
+      MapSet.member?(Map.fetch!(state, :onvif_dedupe_keys), key) ->
+        {:reply, {:error, :already_exists}, state}
+
+      true ->
+        state
+        |> Map.update!(:onvif_devices, &(&1 ++ [device]))
+        |> persist_and_reply({:ok, device}, state)
+    end
+  end
+
+  @impl true
+  def handle_call({:update_onvif_device, device}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :onvif_by_id) |> Map.fetch(device.id) do
+      {:ok, _existing} ->
+        duplicate? =
+          Enum.any?(state.onvif_devices, fn existing ->
+            existing.id != device.id and
+              Config.onvif_device_key(existing) == Config.onvif_device_key(device)
+          end)
+
+        if duplicate? do
+          {:reply, {:error, :already_exists}, state}
+        else
+          updated_devices =
+            Enum.map(state.onvif_devices, fn
+              %{id: id} when id == device.id -> device
+              other -> other
+            end)
+
+          state
+          |> Map.put(:onvif_devices, updated_devices)
+          |> persist_and_reply({:ok, device}, state)
+        end
+
+      :error ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:delete_onvif_device, id}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :onvif_by_id) |> Map.fetch(id) do
+      {:ok, device} ->
+        updated_devices = Enum.reject(state.onvif_devices, &(&1.id == id))
+
+        state
+        |> Map.put(:onvif_devices, updated_devices)
+        |> persist_and_reply({:ok, device}, state)
+
+      :error ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:merge_onvif_devices, devices}, _from, state) do
+    state = ensure_index(state)
+
+    {added, next_devices, _seen_keys, _seen_ids} =
+      Enum.reduce(
+        devices,
+        {[], state.onvif_devices, Map.fetch!(state, :onvif_dedupe_keys),
+         MapSet.new(Map.keys(Map.fetch!(state, :onvif_by_id)))},
+        fn device, {added, acc, seen_keys, seen_ids} ->
+          key = Config.onvif_device_key(device)
+
+          if MapSet.member?(seen_keys, key) or MapSet.member?(seen_ids, device.id) do
+            {added, acc, seen_keys, seen_ids}
+          else
+            {[device | added], acc ++ [device], MapSet.put(seen_keys, key),
+             MapSet.put(seen_ids, device.id)}
+          end
+        end
+      )
+
+    if added == [] do
+      {:reply, {:ok, []}, state}
+    else
+      state
+      |> Map.put(:onvif_devices, next_devices)
+      |> persist_and_reply({:ok, Enum.reverse(added)}, state)
     end
   end
 
@@ -345,7 +485,10 @@ defmodule SimpleMediaServer.Config.Store do
   defp ensure_index(%Config{} = config) do
     if Map.get(config, :camera_index_source) == config.cameras and
          is_map(Map.get(config, :camera_by_name)) and
-         match?(%MapSet{}, Map.get(config, :camera_names_set)) do
+         match?(%MapSet{}, Map.get(config, :camera_names_set)) and
+         Map.get(config, :onvif_index_source) == config.onvif_devices and
+         is_map(Map.get(config, :onvif_by_id)) and
+         match?(%MapSet{}, Map.get(config, :onvif_dedupe_keys)) do
       config
     else
       indexed_config(config)
@@ -356,14 +499,28 @@ defmodule SimpleMediaServer.Config.Store do
     config = public_config(config)
 
     camera_by_name = Map.new(config.cameras, &{&1.name, &1})
+    onvif_by_id = Map.new(config.onvif_devices, &{&1.id, &1})
+
+    onvif_dedupe_keys =
+      config.onvif_devices |> Enum.map(&Config.onvif_device_key/1) |> MapSet.new()
 
     config
     |> Map.put(:camera_by_name, camera_by_name)
     |> Map.put(:camera_names_set, MapSet.new(Map.keys(camera_by_name)))
     |> Map.put(:camera_index_source, config.cameras)
+    |> Map.put(:onvif_by_id, onvif_by_id)
+    |> Map.put(:onvif_dedupe_keys, onvif_dedupe_keys)
+    |> Map.put(:onvif_index_source, config.onvif_devices)
   end
 
   defp public_config(%Config{} = config) do
-    Map.drop(config, [:camera_by_name, :camera_names_set, :camera_index_source])
+    Map.drop(config, [
+      :camera_by_name,
+      :camera_names_set,
+      :camera_index_source,
+      :onvif_by_id,
+      :onvif_dedupe_keys,
+      :onvif_index_source
+    ])
   end
 end
