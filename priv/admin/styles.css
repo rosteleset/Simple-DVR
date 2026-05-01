@@ -784,7 +784,13 @@ code.api-url {
 
 .monitor-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(360px, 0.65fr);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.webrtc-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 760px);
   gap: 14px;
 }
 
@@ -1338,6 +1344,7 @@ video {
 @media (max-width: 1100px) {
   .layout,
   .monitor-grid,
+  .webrtc-grid,
   .session-columns,
   .system-columns {
     grid-template-columns: 1fr;

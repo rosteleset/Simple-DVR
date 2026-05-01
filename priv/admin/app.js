@@ -144,6 +144,7 @@
     tabs: document.querySelectorAll(".tab"),
     panels: {
       monitor: document.getElementById("tab-monitor"),
+      webrtc: document.getElementById("tab-webrtc"),
       logs: document.getElementById("tab-logs"),
       ffprobe: document.getElementById("tab-ffprobe"),
       manage: document.getElementById("tab-manage")
@@ -2045,7 +2046,7 @@
 
   function embedUrl(stream = requireStream()) {
     const name = encodeURIComponent(stream.name);
-    return absoluteUrl(withPlaybackAuth(`/${name}/embed.html?dvr=true`, stream));
+    return absoluteUrl(withPlaybackAuth(`/${name}/embed.html?dvr=true&autoplay=false`, stream));
   }
 
   function archiveHlsUrl() {

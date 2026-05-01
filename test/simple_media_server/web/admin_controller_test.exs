@@ -51,6 +51,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "stream-pagination-info"
     assert conn.resp_body =~ "На странице"
     assert conn.resp_body =~ "API методы выбранного потока"
+    assert conn.resp_body =~ ~s(data-tab="monitor">HLS)
+    assert conn.resp_body =~ ~s(data-tab="webrtc">WebRTC)
+    assert conn.resp_body =~ ~s(id="tab-webrtc")
     assert conn.resp_body =~ "Stream logs"
     assert conn.resp_body =~ "copy-logs"
     assert conn.resp_body =~ "clear-logs"
@@ -106,7 +109,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "copyToClipboard"
     assert js_conn.resp_body =~ "embedUrl"
     assert js_conn.resp_body =~ "renderEmbedPlayer"
-    assert js_conn.resp_body =~ "/embed.html?dvr=true"
+    assert js_conn.resp_body =~ "/embed.html?dvr=true&autoplay=false"
     assert js_conn.resp_body =~ "/logs?limit=300"
     assert js_conn.resp_body =~ "/api/logs?limit=500"
     assert js_conn.resp_body =~ "renderLogs"
