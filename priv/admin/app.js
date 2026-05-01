@@ -127,10 +127,6 @@
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
-    embedLinkBlock: document.getElementById("embed-link-block"),
-    selectedEmbedLink: document.getElementById("selected-embed-link"),
-    copyEmbedLink: document.getElementById("copy-embed-link"),
-    openEmbedLink: document.getElementById("open-embed-link"),
     apiHelp: document.getElementById("api-help"),
     apiLinks: document.getElementById("api-links"),
     topNavItems: document.querySelectorAll("[data-page]"),
@@ -1074,7 +1070,6 @@
     if (!stream) {
       resetRangesState();
       renderTimeline();
-      renderEmbedLink(null);
       renderEmbedPlayer(null);
       fillForm(null);
       setButtons(null);
@@ -1093,31 +1088,10 @@
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
     renderArchivePill(stream);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
-    renderEmbedLink(stream);
     renderEmbedPlayer(stream);
     fillForm(stream);
     setButtons(stream);
     renderApiLinksIfOpen(stream);
-  }
-
-  function renderEmbedLink(stream) {
-    if (!stream) {
-      els.selectedEmbedLink.removeAttribute("href");
-      els.selectedEmbedLink.textContent = "Выберите поток";
-      els.openEmbedLink.removeAttribute("href");
-      els.openEmbedLink.classList.add("is-disabled");
-      els.copyEmbedLink.disabled = true;
-      els.reloadEmbedPlayer.disabled = true;
-      return;
-    }
-
-    const url = embedUrl(stream);
-    els.selectedEmbedLink.href = url;
-    els.selectedEmbedLink.textContent = url;
-    els.openEmbedLink.href = url;
-    els.openEmbedLink.classList.remove("is-disabled");
-    els.copyEmbedLink.disabled = false;
-    els.reloadEmbedPlayer.disabled = false;
   }
 
   function renderEmbedPlayer(stream, options = {}) {
@@ -1181,6 +1155,7 @@
     els.playArchiveHls.disabled = !hasSelection;
     els.buildMp4Link.disabled = !hasSelection;
     els.refreshRanges.disabled = !hasSelection;
+    els.reloadEmbedPlayer.disabled = !hasSelection;
     els.refreshFfprobe.disabled = !hasSelection;
     els.autoFfmpegArgs.disabled = !hasSelection;
   }
@@ -2116,6 +2091,7 @@
       apiItem("Live fMP4 HLS", "GET", withPlaybackAuth(`/${name}/live.fmp4.m3u8`, stream)),
       apiItem("Live fMP4 alias", "GET", withPlaybackAuth(`/${name}/index.fmp4.m3u8`, stream)),
       apiItem("Live fMP4 video alias", "GET", withPlaybackAuth(`/${name}/video.fmp4.m3u8`, stream)),
+      apiItem("Embed player", "GET", embedUrl(stream)),
       apiItem("Archive status", "GET", `/${name}/recording_status.json`),
       apiItem("Latest preview", "GET", `/${name}/preview.mp4`),
       apiItem("Latest JPG preview", "GET", withPlaybackAuth(previewJpegLatestUrl(name), stream))
@@ -3013,7 +2989,6 @@
     els.streamList.addEventListener("change", handleStreamListChange);
     els.streamList.addEventListener("keydown", handleStreamListKeydown);
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
-    els.copyEmbedLink.addEventListener("click", () => guarded(() => copyToClipboard(embedUrl())));
     els.reloadEmbedPlayer.addEventListener("click", () => guarded(() => {
       renderEmbedPlayer(requireStream(), { force: true });
       toast("Embed player обновлён");

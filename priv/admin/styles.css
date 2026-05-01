@@ -716,52 +716,6 @@ code.api-url {
   padding: 4px 8px;
 }
 
-.embed-link-block {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 12px 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  padding: 12px 14px;
-  box-shadow: var(--shadow);
-}
-
-.embed-link-main {
-  display: grid;
-  min-width: 0;
-  gap: 4px;
-}
-
-.embed-link-main a {
-  overflow: hidden;
-  color: var(--accent);
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.button-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: #ffffff;
-  color: var(--text);
-  padding: 7px 13px;
-  text-decoration: none;
-}
-
-.button-link.is-disabled {
-  color: var(--muted);
-  pointer-events: none;
-  opacity: 0.55;
-}
-
 .tabs {
   display: flex;
   gap: 6px;
@@ -1358,8 +1312,7 @@ video {
 
 @media (max-width: 760px) {
   .topbar,
-  .status-band,
-  .embed-link-block {
+  .status-band {
     align-items: stretch;
     flex-direction: column;
   }

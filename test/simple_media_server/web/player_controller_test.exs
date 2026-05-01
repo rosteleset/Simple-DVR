@@ -29,6 +29,7 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     assert conn.resp_body =~ "Simple DVR Player"
     assert conn.resp_body =~ ~s(id="player-video")
+    assert conn.resp_body =~ ~s(id="preview-canvas")
     assert conn.resp_body =~ ~s(id="timeline-selection")
     assert conn.resp_body =~ ~s(id="selection-start")
     assert conn.resp_body =~ ~s(id="selection-end")
@@ -47,6 +48,8 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "withPlaybackToken"
     assert js_conn.resp_body =~ "updateExportSelection"
     assert js_conn.resp_body =~ "formatDuration"
+    assert js_conn.resp_body =~ "loadInitialPreview"
+    assert js_conn.resp_body =~ "/preview.jpg"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -54,6 +57,7 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".timeline-selection"
     assert css_conn.resp_body =~ ".timeline-handle"
     assert css_conn.resp_body =~ ".center-play"
+    assert css_conn.resp_body =~ ".preview-canvas.is-visible"
   end
 
   test "requires playback auth for static-token embed player" do

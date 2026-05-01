@@ -44,12 +44,14 @@
     rangeTimer: null,
     rangeGrowthTimer: null,
     liveTimer: null,
-    loadedOnce: false
+    loadedOnce: false,
+    previewImage: null
   };
 
   const els = {
     app: document.getElementById("player-app"),
     video: document.getElementById("player-video"),
+    previewCanvas: document.getElementById("preview-canvas"),
     cameraTitle: document.getElementById("camera-title"),
     modeLabel: document.getElementById("mode-label"),
     status: document.getElementById("status-pill"),
@@ -108,6 +110,7 @@
       guarded(playLive);
     }
 
+    if (!state.autoplay && !state.requestedStart) guarded(loadInitialPreview);
     state.liveTimer = window.setInterval(updateLiveState, LIVE_REFRESH_MS);
   }
 
@@ -178,12 +181,105 @@
     bindSelectionHandle(els.selectionStart, "start");
     bindSelectionHandle(els.selectionEnd, "end");
     els.video.addEventListener("play", updatePlayButton);
+    els.video.addEventListener("play", hideInitialPreview);
     els.video.addEventListener("pause", updatePlayButton);
     els.video.addEventListener("ended", updatePlayButton);
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
     els.video.addEventListener("error", () => setStatus("media error", "error"));
     document.addEventListener("fullscreenchange", updateFullscreenButton);
+    window.addEventListener("resize", redrawInitialPreview);
     window.addEventListener("beforeunload", cleanup);
+  }
+
+  async function loadInitialPreview() {
+    if (!initialPreviewAllowed()) return;
+
+    try {
+      const response = await fetch(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/preview.jpg`), {
+        headers: { accept: "image/jpeg,image/*" }
+      });
+      if (!response.ok) return;
+
+      const blob = await response.blob();
+      if (blob.type && !blob.type.startsWith("image/")) return;
+
+      const url = URL.createObjectURL(blob);
+      try {
+        const image = await loadPreviewImage(url);
+        if (!initialPreviewAllowed()) return;
+        state.previewImage = image;
+        drawPreviewImage(image);
+        els.previewCanvas.classList.add("is-visible");
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (_error) {
+      // Preview is optional; leave the player in its normal paused state.
+    }
+  }
+
+  function initialPreviewAllowed() {
+    return Boolean(
+      els.previewCanvas &&
+        !state.autoplay &&
+        !state.requestedStart &&
+        !els.video.src &&
+        !els.video.srcObject &&
+        els.video.paused
+    );
+  }
+
+  function loadPreviewImage(src) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("preview image unavailable"));
+      image.src = src;
+    });
+  }
+
+  function drawPreviewImage(image) {
+    const canvas = els.previewCanvas;
+    if (!canvas || !image.naturalWidth || !image.naturalHeight) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(1, Math.round(rect.width || image.naturalWidth));
+    const height = Math.max(1, Math.round(rect.height || image.naturalHeight));
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, width, height);
+
+    const imageRatio = image.naturalWidth / image.naturalHeight;
+    const canvasRatio = width / height;
+    let drawWidth = width;
+    let drawHeight = height;
+    if (imageRatio > canvasRatio) {
+      drawHeight = width / imageRatio;
+    } else {
+      drawWidth = height * imageRatio;
+    }
+
+    ctx.drawImage(image, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
+    ctx.restore();
+  }
+
+  function redrawInitialPreview() {
+    if (!els.previewCanvas || !state.previewImage || !els.previewCanvas.classList.contains("is-visible")) return;
+    drawPreviewImage(state.previewImage);
+  }
+
+  function hideInitialPreview() {
+    if (!els.previewCanvas) return;
+    els.previewCanvas.classList.remove("is-visible");
+    state.previewImage = null;
   }
 
   async function loadRanges() {
@@ -693,6 +789,7 @@
   }
 
   async function playHls(url, label, options = {}) {
+    hideInitialPreview();
     stopHls();
     const context = {
       url,
