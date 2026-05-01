@@ -182,6 +182,46 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "syncs lazy recent entries before inserting an out-of-order segment", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = current_hour_base()
+
+    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 60)
+    write_segment(dvr_root, camera.name, current_hour, 64)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 2)
+
+    fourth_segment_path = write_segment(dvr_root, camera.name, current_hour, 72)
+    SegmentIndex.segment_created(camera.name, fourth_segment_path)
+    wait_for_total_count(camera.name, 3)
+
+    assert :sys.get_state(pid).recent_hour_entries_dirty == true
+
+    third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
+    SegmentIndex.segment_created(camera.name, third_segment_path)
+    wait_for_total_count(camera.name, 4)
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
+    state = :sys.get_state(pid)
+    entries = :array.to_list(state.entries_array)
+
+    assert state.recent_hour_entries_dirty == false
+
+    assert Enum.map(entries, &Path.basename(&1.relative)) == [
+             Path.basename(first_segment_path),
+             segment_filename(current_hour, 64),
+             Path.basename(third_segment_path),
+             Path.basename(fourth_segment_path)
+           ]
+
+    assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 16}]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "stores exact segment duration from segment events", %{
     dvr_root: dvr_root,
     camera: camera

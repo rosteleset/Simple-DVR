@@ -152,6 +152,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         historical_entries: [],
         historical_ranges: nil,
         recent_hour_entries: %{},
+        recent_hour_entries_dirty: false,
         recent_hour_keys: [],
         entries_array: :array.new(),
         pending_segment_paths: %{},
@@ -1177,6 +1178,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       | historical_ranges: data.historical_ranges,
         historical_entries: data.historical_entries,
         recent_hour_entries: data.recent_hour_entries,
+        recent_hour_entries_dirty: false,
         recent_hour_keys: data.recent_hour_keys,
         hour_metadata: current_hour_metadata(state.camera_path),
         entries_array: combined.entries_array,
@@ -1189,6 +1191,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp apply_incremental_refresh(state, data) do
+    state = sync_recent_hour_entries(state)
+
     dropped_hour_entries =
       Profiling.span(
         "dvr.segment_index.flatten_dropped_hour_entries",
@@ -1241,6 +1245,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       | historical_ranges: historical_ranges,
         historical_entries: historical_entries,
         recent_hour_entries: data.recent_hour_entries,
+        recent_hour_entries_dirty: false,
         recent_hour_keys: data.recent_hour_keys,
         entries_array: combined.entries_array,
         total_count: combined.total_count,
@@ -1272,6 +1277,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       | historical_ranges: historical_ranges,
         historical_entries: historical_entries,
         recent_hour_entries: recent_hour_entries,
+        recent_hour_entries_dirty: false,
         recent_hour_keys: recent_hour_keys,
         entries_array: combined.entries_array,
         total_count: combined.total_count,
@@ -1281,6 +1287,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp replace_hour_entries(state, hour_key, entries) do
+    state = sync_recent_hour_entries(state)
     entries = canonical_entries(entries)
 
     if hour_key in state.recent_hour_keys do
@@ -1405,17 +1412,24 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp maybe_put_local_playlist_duration(entry, _state, _full_path), do: entry
 
   defp add_segment_entry(state, entry) do
-    cond do
-      preferred_existing_entry?(state, entry) ->
-        state
+    state = rotate_recent_hours(state)
+    hour_key = entry_hour_key(entry)
 
-      replaced_state = replace_same_unix_entry(state, entry) ->
-        replaced_state
+    case fast_append_segment_entry(state, hour_key, entry) do
+      {:ok, next_state} ->
+        finalize_segment_entry(next_state, entry)
 
-      true ->
-        state
-        |> rotate_recent_hours()
-        |> put_segment_entry(entry)
+      :fallback ->
+        cond do
+          preferred_existing_entry?(state, entry) ->
+            state
+
+          replaced_state = replace_same_unix_entry(state, entry) ->
+            replaced_state
+
+          true ->
+            put_segment_entry(state, hour_key, entry)
+        end
     end
   end
 
@@ -1425,6 +1439,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     if recent_hour_keys == state.recent_hour_keys do
       state
     else
+      state = sync_recent_hour_entries(state)
+
       dropped_hour_entries =
         state.recent_hour_entries
         |> Map.take(state.recent_hour_keys -- recent_hour_keys)
@@ -1450,6 +1466,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         | historical_ranges: historical_ranges,
           historical_entries: historical_entries,
           recent_hour_entries: recent_hour_entries,
+          recent_hour_entries_dirty: false,
           recent_hour_keys: recent_hour_keys,
           entries_array: combined.entries_array,
           total_count: combined.total_count,
@@ -1459,25 +1476,20 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     end
   end
 
-  defp put_segment_entry(state, entry) do
-    hour_key = entry_hour_key(entry)
-
-    case fast_append_segment_entry(state, hour_key, entry) do
-      {:ok, next_state} ->
-        next_state
-        |> update_hour_metadata_for_entry(entry)
-        |> maybe_persist_snapshot()
-
-      :fallback ->
-        if hour_key in state.recent_hour_keys do
-          state
-          |> put_recent_segment_entry(hour_key, entry)
-          |> update_hour_metadata_for_entry(entry)
-          |> maybe_persist_snapshot()
-        else
-          put_historical_segment_entry(state, hour_key)
-        end
+  defp put_segment_entry(state, hour_key, entry) do
+    if hour_key in state.recent_hour_keys do
+      state
+      |> put_recent_segment_entry(hour_key, entry)
+      |> finalize_segment_entry(entry)
+    else
+      put_historical_segment_entry(state, hour_key)
     end
+  end
+
+  defp finalize_segment_entry(state, entry) do
+    state
+    |> update_hour_metadata_for_entry(entry)
+    |> maybe_persist_snapshot()
   end
 
   defp fast_append_segment_entry(state, hour_key, entry) do
@@ -1491,8 +1503,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         {:ok,
          %{
            state
-           | recent_hour_entries:
-               append_recent_hour_entry(state.recent_hour_entries, hour_key, entry),
+           | recent_hour_entries_dirty: true,
              entries_array: state.entries_array |> array_resize(1) |> array_set(0, entry),
              total_count: 1,
              latest_entry: entry,
@@ -1516,12 +1527,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
           previous_entry_for_monotonic_append(state.latest_entry, entry, state.segment_duration)
 
         entry = entry_with_default_duration(entry, state.segment_duration)
-        previous_hour_key = entry_hour_key(previous_entry)
-
-        recent_hour_entries =
-          state.recent_hour_entries
-          |> replace_recent_hour_entry(previous_hour_key, previous_entry)
-          |> append_recent_hour_entry(hour_key, entry)
 
         entries_array =
           state.entries_array
@@ -1532,7 +1537,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         {:ok,
          %{
            state
-           | recent_hour_entries: recent_hour_entries,
+           | recent_hour_entries_dirty: true,
              entries_array: entries_array,
              total_count: state.total_count + 1,
              latest_entry: entry,
@@ -1548,6 +1553,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   defp put_recent_segment_entry(state, hour_key, entry) do
+    state = sync_recent_hour_entries(state)
     old_hour_entries = Map.get(state.recent_hour_entries, hour_key, [])
 
     new_hour_entries =
@@ -1582,6 +1588,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{
       state
       | recent_hour_entries: recent_hour_entries,
+        recent_hour_entries_dirty: false,
         entries_array: entries_array,
         total_count: total_count,
         latest_entry: latest_entry(state.historical_entries, recent_entries),
@@ -1719,11 +1726,45 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       | historical_ranges: historical_ranges,
         historical_entries: historical_entries,
         recent_hour_entries: recent_hour_entries,
+        recent_hour_entries_dirty: false,
         entries_array: combined.entries_array,
         total_count: combined.total_count,
         latest_entry: combined.latest_entry,
         ranges: combined.ranges
     }
+  end
+
+  defp sync_recent_hour_entries(%{recent_hour_entries_dirty: true} = state) do
+    recent_hour_entries =
+      state.entries_array
+      |> collect_recent_entries_from_array(state.total_count, MapSet.new(state.recent_hour_keys))
+      |> group_entries_by_hour()
+
+    %{state | recent_hour_entries: recent_hour_entries, recent_hour_entries_dirty: false}
+  end
+
+  defp sync_recent_hour_entries(state), do: state
+
+  defp collect_recent_entries_from_array(_entries_array, 0, _recent_hour_keys), do: []
+
+  defp collect_recent_entries_from_array(entries_array, total_count, recent_hour_keys) do
+    collect_recent_entries_from_array(entries_array, total_count - 1, recent_hour_keys, [])
+  end
+
+  defp collect_recent_entries_from_array(_entries_array, index, _recent_hour_keys, acc)
+       when index < 0 do
+    acc
+  end
+
+  defp collect_recent_entries_from_array(entries_array, index, recent_hour_keys, acc) do
+    entry = array_get(entries_array, index)
+    hour_key = entry_hour_key(entry)
+
+    if MapSet.member?(recent_hour_keys, hour_key) do
+      collect_recent_entries_from_array(entries_array, index - 1, recent_hour_keys, [entry | acc])
+    else
+      acc
+    end
   end
 
   defp recent_hour_entry?(state, entry) do
@@ -1801,38 +1842,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     }
 
     leading_ranges ++ [next_last_range]
-  end
-
-  defp replace_recent_hour_entry(recent_hour_entries, nil, _entry), do: recent_hour_entries
-
-  defp replace_recent_hour_entry(recent_hour_entries, hour_key, entry) do
-    Map.update(recent_hour_entries, hour_key, [entry], fn entries ->
-      replace_entry_by_unix(entries, entry)
-    end)
-  end
-
-  defp replace_entry_by_unix([], entry), do: [entry]
-
-  defp replace_entry_by_unix(entries, entry) do
-    case List.last(entries) do
-      %{unix: unix} when unix == entry.unix ->
-        replace_last(entries, entry)
-
-      _other ->
-        Enum.map(entries, fn
-          %{unix: unix} when unix == entry.unix -> entry
-          current_entry -> current_entry
-        end)
-    end
-  end
-
-  defp replace_last([_entry], replacement), do: [replacement]
-  defp replace_last([head | tail], replacement), do: [head | replace_last(tail, replacement)]
-
-  defp append_recent_hour_entry(recent_hour_entries, hour_key, entry) do
-    Map.update(recent_hour_entries, hour_key, [entry], fn entries ->
-      entries ++ [entry]
-    end)
   end
 
   defp entry_hour_key(%{hour_key: hour_key}) when is_binary(hour_key), do: hour_key
