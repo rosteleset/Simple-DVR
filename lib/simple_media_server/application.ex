@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Application do
     base_children = [
       {SimpleMediaServer.Config.Store, []},
       {SimpleMediaServer.EventLogStore, []},
+      {SimpleMediaServer.Onvif.EventStore, []},
       {SimpleMediaServer.Camera.RuntimeState, []},
       {SimpleMediaServer.Camera.FFmpegLogStore, []},
       {SimpleMediaServer.Camera.FFprobeStore, []},
@@ -22,6 +23,8 @@ defmodule SimpleMediaServer.Application do
       {Registry, keys: :unique, name: SimpleMediaServer.Registry},
       {DynamicSupervisor,
        strategy: :one_for_one, name: SimpleMediaServer.SegmentIndexDynamicSupervisor},
+      {DynamicSupervisor,
+       strategy: :one_for_one, name: SimpleMediaServer.OnvifEventDynamicSupervisor},
       {DynamicSupervisor,
        strategy: :one_for_one, name: SimpleMediaServer.CameraDynamicSupervisor},
       {Task.Supervisor, name: SimpleMediaServer.BulkTaskSupervisor},

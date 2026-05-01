@@ -122,6 +122,10 @@ defmodule SimpleMediaServer.Web.Router do
     OnvifController.scan(conn)
   end
 
+  post "/api/onvif/devices/capabilities/check" do
+    OnvifController.check_capabilities(conn)
+  end
+
   post "/api/onvif/devices" do
     OnvifController.create(conn)
   end
@@ -136,6 +140,22 @@ defmodule SimpleMediaServer.Web.Router do
 
   delete "/api/onvif/devices/:id" do
     OnvifController.delete(conn, id)
+  end
+
+  get "/api/onvif/devices/:id/events" do
+    OnvifController.events(conn, id)
+  end
+
+  get "/api/onvif/devices/:id/events/status" do
+    OnvifController.event_status(conn, id)
+  end
+
+  post "/api/onvif/devices/:id/events/subscribe" do
+    OnvifController.subscribe_events(conn, id)
+  end
+
+  post "/api/onvif/devices/:id/events/unsubscribe" do
+    OnvifController.unsubscribe_events(conn, id)
   end
 
   post "/api/onvif/devices/:id/check" do

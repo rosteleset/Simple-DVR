@@ -90,6 +90,12 @@ defmodule SimpleMediaServer.Config.Writer do
     |> put_optional("lastStatus", device.last_status)
     |> put_optional("lastError", device.last_error)
     |> put_optional("lastCheckedAt", device.last_checked_at)
+    |> put_optional("capabilities", device.capabilities)
+    |> put_optional("capabilitiesStatus", device.capabilities_status)
+    |> put_optional("capabilitiesError", device.capabilities_error)
+    |> put_optional("capabilitiesCheckedAt", device.capabilities_checked_at)
+    |> put_optional("eventsRetentionDays", device.events_retention_days)
+    |> put_optional("eventsPullIntervalMs", device.events_pull_interval_ms)
   end
 
   defp put_optional(map, _key, nil), do: map

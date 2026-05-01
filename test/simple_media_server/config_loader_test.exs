@@ -125,7 +125,14 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             "username" => "admin",
             "password" => "secret",
             "manufacturer" => "Acme",
-            "model" => "Door"
+            "model" => "Door",
+            "capabilities" => %{
+              "media" => %{"available" => true, "xaddr" => "http://camera-1.local/onvif/media"}
+            },
+            "capabilitiesStatus" => "ok",
+            "capabilitiesCheckedAt" => "2026-05-01T12:00:00Z",
+            "eventsRetentionDays" => "3d",
+            "eventsPullIntervalMs" => "10000"
           },
           %{
             "host" => "camera-1.local",
@@ -201,7 +208,14 @@ defmodule SimpleMediaServer.Config.LoaderTest do
                username: "admin",
                password: "secret",
                manufacturer: "Acme",
-               model: "Door"
+               model: "Door",
+               capabilities: %{
+                 "media" => %{"available" => true, "xaddr" => "http://camera-1.local/onvif/media"}
+               },
+               capabilities_status: "ok",
+               capabilities_checked_at: "2026-05-01T12:00:00Z",
+               events_retention_days: 3,
+               events_pull_interval_ms: 10_000
              }
            ] = config.onvif_devices
 

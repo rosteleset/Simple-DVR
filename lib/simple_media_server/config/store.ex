@@ -55,6 +55,10 @@ defmodule SimpleMediaServer.Config.Store do
     GenServer.call(__MODULE__, {:update_onvif_device, device})
   end
 
+  def update_onvif_devices(devices) when is_list(devices) do
+    GenServer.call(__MODULE__, {:update_onvif_devices, devices})
+  end
+
   def delete_onvif_device(id) when is_binary(id) do
     GenServer.call(__MODULE__, {:delete_onvif_device, id})
   end
@@ -247,6 +251,43 @@ defmodule SimpleMediaServer.Config.Store do
 
       :error ->
         {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:update_onvif_devices, []}, _from, state) do
+    {:reply, {:ok, []}, ensure_index(state)}
+  end
+
+  @impl true
+  def handle_call({:update_onvif_devices, devices}, _from, state) do
+    state = ensure_index(state)
+
+    with true <- Enum.all?(devices, &match?(%Config.OnvifDevice{}, &1)),
+         ids <- Enum.map(devices, & &1.id),
+         true <- ids == Enum.uniq(ids),
+         true <- Enum.all?(ids, &Map.has_key?(Map.fetch!(state, :onvif_by_id), &1)) do
+      replacement_by_id = Map.new(devices, &{&1.id, &1})
+
+      updated_devices =
+        Enum.map(state.onvif_devices, fn existing ->
+          Map.get(replacement_by_id, existing.id, existing)
+        end)
+
+      duplicate? =
+        updated_devices
+        |> Enum.map(&Config.onvif_device_key/1)
+        |> duplicate_values?()
+
+      if duplicate? do
+        {:reply, {:error, :already_exists}, state}
+      else
+        state
+        |> Map.put(:onvif_devices, updated_devices)
+        |> persist_and_reply({:ok, devices}, state)
+      end
+    else
+      false -> {:reply, {:error, :invalid_onvif_devices}, state}
     end
   end
 
@@ -465,6 +506,21 @@ defmodule SimpleMediaServer.Config.Store do
 
   defp valid_number?("segmentDuration", value), do: value > 0
   defp valid_number?(_key, value), do: value >= 0
+
+  defp duplicate_values?(values) do
+    values
+    |> Enum.reduce_while(MapSet.new(), fn value, seen ->
+      if MapSet.member?(seen, value) do
+        {:halt, true}
+      else
+        {:cont, MapSet.put(seen, value)}
+      end
+    end)
+    |> case do
+      true -> true
+      %MapSet{} -> false
+    end
+  end
 
   defp normalize_optional_string(nil), do: nil
 

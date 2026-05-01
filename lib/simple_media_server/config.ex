@@ -59,6 +59,12 @@ defmodule SimpleMediaServer.Config do
               last_status: nil,
               last_error: nil,
               last_checked_at: nil,
+              capabilities: nil,
+              capabilities_status: nil,
+              capabilities_error: nil,
+              capabilities_checked_at: nil,
+              events_retention_days: nil,
+              events_pull_interval_ms: nil,
               source_streams: []
   end
 

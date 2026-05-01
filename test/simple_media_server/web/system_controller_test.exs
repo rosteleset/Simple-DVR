@@ -126,9 +126,11 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
       latest ->
         assert is_binary(latest["collectedAt"])
         assert Map.has_key?(latest, "cpuPercent")
+        assert Map.has_key?(latest, "ingestCpuPercent")
         assert Map.has_key?(latest, "memoryPercent")
         assert Map.has_key?(latest, "rxBitsPerSecond")
         assert Map.has_key?(latest, "txBitsPerSecond")
+        assert Map.has_key?(latest, "disks")
     end
   end
 

@@ -17,6 +17,8 @@ defmodule SimpleMediaServer do
   @default_state_dir "/var/lib/simple-dvr"
   @default_system_metrics_history_interval_ms 60_000
   @default_system_metrics_history_retention_ms 7 * 24 * 60 * 60 * 1_000
+  @default_onvif_event_retention_days 7
+  @default_onvif_event_pull_interval_ms 2_000
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
@@ -83,6 +85,33 @@ defmodule SimpleMediaServer do
         :simple_media_server,
         :system_metrics_history_retention_ms,
         @default_system_metrics_history_retention_ms
+      )
+  end
+
+  def onvif_events_dir do
+    env_path("SIMPLE_MEDIA_SERVER_ONVIF_EVENTS_DIR") ||
+      Application.get_env(
+        :simple_media_server,
+        :onvif_events_dir,
+        Path.join(state_dir(), "onvif-events")
+      )
+  end
+
+  def onvif_event_retention_days do
+    env_number("SIMPLE_MEDIA_SERVER_ONVIF_EVENT_RETENTION_DAYS") ||
+      Application.get_env(
+        :simple_media_server,
+        :onvif_event_retention_days,
+        @default_onvif_event_retention_days
+      )
+  end
+
+  def onvif_event_pull_interval_ms do
+    env_int("SIMPLE_MEDIA_SERVER_ONVIF_EVENT_PULL_INTERVAL_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :onvif_event_pull_interval_ms,
+        @default_onvif_event_pull_interval_ms
       )
   end
 
@@ -239,6 +268,25 @@ defmodule SimpleMediaServer do
         case Integer.parse(value) do
           {int, ""} -> int
           _ -> nil
+        end
+    end
+  end
+
+  defp env_number(name) do
+    case System.get_env(name) do
+      nil ->
+        nil
+
+      "" ->
+        nil
+
+      value ->
+        case Float.parse(String.trim(value)) do
+          {number, ""} when number >= 0 ->
+            if trunc(number) == number, do: trunc(number), else: number
+
+          _other ->
+            nil
         end
     end
   end

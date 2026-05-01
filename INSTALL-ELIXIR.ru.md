@@ -296,16 +296,41 @@ http://127.0.0.1:3000/dashboard
 MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 MIX_ENV=prod mix compile
+scripts/build-ffmpeg-ingest-nif.sh
 MIX_ENV=prod mix release
+test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
 ```
 
 Если на хосте сборки `/tmp` малый или забит, используйте отдельный temp:
 
 ```bash
+install -d -m 1777 /tmp
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
+TMPDIR=/var/dvr/tmp scripts/build-ffmpeg-ingest-nif.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
+test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
+```
+
+`ffmpeg_ingest_nif.so` должен быть собран до `mix release`: release забирает
+`priv/native/ffmpeg_ingest_nif.so` в момент сборки. Если NIF отсутствует или не
+попал в release, `ffmpeg_nif` откатится на обычный `/usr/bin/ffmpeg` для
+каждого потока, что резко увеличит память сервиса. Production deploy должен
+падать на отсутствии
+`_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`,
+а не продолжать установку fallback-сборки.
+
+Если `rustup` или `mktemp` падает с ошибкой создания `/tmp/tmp.XXXXXXXXXX`,
+создайте стандартный `/tmp` с правами `1777`, но build/cache всё равно держите
+в `/var/dvr/tmp`:
+
+```bash
+install -d -m 1777 /tmp
+export TMPDIR=/var/dvr/tmp
+export CARGO_HOME=/var/dvr/tmp/cargo
+export RUSTUP_HOME=/var/dvr/tmp/rustup
+export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
 ```
 
 `scripts/write-version-info.sh` записывает `priv/server-version.json` из
@@ -410,6 +435,13 @@ mix simple_media_server.license verify --path license.json --fingerprint <finger
 ```bash
 scripts/deploy-rbt-unprotected.sh
 ```
+
+Практические server-specific детали для `rbt.sesameware.com` поддерживаются в
+[docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md). Важные отличия этого
+стенда: unit называется `simple-media-server`, config лежит в
+`/opt/simple-dvr/config.json`, state-dir используется `/var/lib/simple-dvr`,
+SRS удалён, а `/:camera/whep/` в nginx должен проксироваться в SimpleDVR
+`127.0.0.1:3000`.
 
 Скрипт:
 

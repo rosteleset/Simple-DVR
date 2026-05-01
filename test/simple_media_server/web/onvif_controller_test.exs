@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
   alias SimpleMediaServer.Config.OnvifDevice
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.Onvif.EventStore
   alias SimpleMediaServer.Web.Router
 
   setup do
@@ -17,6 +18,9 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
     old_config_path = System.get_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH")
     old_probe_fun = Application.get_env(:simple_media_server, :onvif_probe_fun)
 
+    old_capabilities_probe_fun =
+      Application.get_env(:simple_media_server, :onvif_capabilities_probe_fun)
+
     devices =
       for index <- 1..30 do
         %OnvifDevice{
@@ -24,7 +28,18 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
           host: "10.0.0.#{index}",
           port: 80,
           path: "/onvif/device_service",
-          username: "admin"
+          username: "admin",
+          capabilities:
+            if(index == 1,
+              do: %{
+                "events" => %{
+                  "available" => true,
+                  "xaddr" => "http://10.0.0.1:8899/onvif/Events",
+                  "features" => %{"WSPullPointSupport" => "true"}
+                }
+              },
+              else: nil
+            )
         }
       end
 
@@ -54,9 +69,18 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
         {:ok, %{manufacturer: "Manual", model: "Device"}}
     end)
 
+    Application.put_env(:simple_media_server, :onvif_capabilities_probe_fun, fn
+      %OnvifDevice{host: "10.0.0.1"} ->
+        {:ok, %{"media" => %{"available" => true, "xaddr" => "http://10.0.0.1/media"}}}
+
+      %OnvifDevice{} ->
+        {:error, :capabilities_timeout}
+    end)
+
     on_exit(fn ->
       restore_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", old_config_path)
       restore_app_env(:onvif_probe_fun, old_probe_fun)
+      restore_app_env(:onvif_capabilities_probe_fun, old_capabilities_probe_fun)
       File.rm(config_path)
     end)
 
@@ -78,6 +102,15 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
 
     assert length(devices) == 5
     assert hd(devices)["id"] == "dev26"
+  end
+
+  test "filters ONVIF devices by URL text" do
+    conn = conn(:get, "/api/onvif/devices?q=10.0.0.29&pageSize=25") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{"total" => 1, "devices" => [%{"id" => "dev29", "host" => "10.0.0.29"}]} =
+             Jason.decode!(conn.resp_body)
   end
 
   test "creates, updates, checks and deletes ONVIF device", %{config_path: config_path} do
@@ -152,6 +185,80 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
              "failed" => 7,
              "skippedExisting" => 0
            } = Jason.decode!(conn.resp_body)
+  end
+
+  test "bulk capabilities endpoint updates cached capabilities" do
+    conn =
+      conn(
+        :post,
+        "/api/onvif/devices/capabilities/check",
+        Jason.encode!(%{"ids" => ["dev1", "dev2", "missing"]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "selected" => 3,
+             "tested" => 2,
+             "ok" => 1,
+             "failed" => 1,
+             "missingIds" => ["missing"],
+             "devices" => devices
+           } = Jason.decode!(conn.resp_body)
+
+    assert Enum.find(devices, &(&1["id"] == "dev1"))["capabilities"]["media"]["xaddr"] ==
+             "http://10.0.0.1/media"
+
+    assert Enum.find(devices, &(&1["id"] == "dev2"))["capabilitiesStatus"] == "error"
+  end
+
+  test "events endpoint lists stored ONVIF events and subscription status" do
+    dir =
+      Path.join(System.tmp_dir!(), "sms_onvif_api_events_#{System.unique_integer([:positive])}")
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-01T18:00:00Z",
+                 motion: true,
+                 data: %{IsMotion: true}
+               },
+               7
+             )
+
+    conn = conn(:get, "/api/onvif/devices/dev1/events?limit=10") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "deviceId" => "dev1",
+             "total" => 1,
+             "events" => [%{"topic" => "tns1:RuleEngine/CellMotionDetector/Motion"}],
+             "status" => %{"state" => "stopped", "running" => false}
+           } = Jason.decode!(conn.resp_body)
+
+    status_conn = conn(:get, "/api/onvif/devices/dev1/events/status") |> Router.call([])
+    assert status_conn.status == 200
+
+    assert %{
+             "supported" => true,
+             "eventsXaddr" => "http://10.0.0.1:8899/onvif/Events",
+             "pullIntervalMs" => 2_000
+           } =
+             Jason.decode!(status_conn.resp_body)
   end
 
   defp put_json_content_type(conn) do

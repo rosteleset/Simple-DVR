@@ -14,7 +14,18 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
 
     snapshot = %{
       collectedAt: "1970-01-01T00:00:03Z",
-      cpu: %{aggregate: %{total: 200, busy: 50}},
+      cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 50}},
+      ingestProfile: %{
+        logicalCores: 4,
+        summary: %{
+          totalCpuPercent: 200.0,
+          runningStreams: 10,
+          sampledCpuStreams: 8,
+          nativeThreadStreams: 7,
+          processStreams: 1,
+          unknownCpuStreams: 2
+        }
+      },
       memory: %{usedBytes: 250, totalBytes: 1_000, beamTotalBytes: 128},
       processes: %{summary: %{total: 12, threads: 34}},
       network: %{
@@ -32,6 +43,13 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     sample = SystemMetricsHistory.sample_from_snapshot(snapshot, previous)
 
     assert sample.cpuPercent == 25.0
+    assert sample.ingestCpuPercent == 50.0
+    assert sample.ingestCpuCorePercent == 200.0
+    assert sample.ingestRunningStreams == 10
+    assert sample.ingestSampledCpuStreams == 8
+    assert sample.ingestNativeThreadStreams == 7
+    assert sample.ingestProcessStreams == 1
+    assert sample.ingestUnknownCpuStreams == 2
     assert sample.memoryPercent == 25.0
     assert sample.beamMemoryBytes == 128
     assert sample.rxBytes == 2_000
@@ -40,6 +58,10 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.txBitsPerSecond == 4_000.0
     assert sample.processCount == 12
     assert sample.threadCount == 34
+    assert [
+             %{path: "/", usedPercent: 10.0},
+             %{path: "/var/dvr", usedPercent: 25.0}
+           ] = sample.disks
     assert sample.rootDiskPercent == 10.0
     assert sample.dvrDiskPath == "/var/dvr"
     assert sample.dvrDiskPercent == 25.0

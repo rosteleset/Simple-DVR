@@ -1,0 +1,246 @@
+defmodule SimpleMediaServer.Onvif.EventStore do
+  @moduledoc false
+
+  use GenServer
+
+  require Logger
+
+  @default_limit 200
+  @max_limit 2_000
+
+  def start_link(opts) do
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  def append(device_id, event, retention_days) when is_binary(device_id) and is_map(event) do
+    GenServer.call(__MODULE__, {:append, device_id, event, retention_days}, 10_000)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  def list(device_id, params \\ %{}) when is_binary(device_id) do
+    GenServer.call(__MODULE__, {:list, device_id, params}, 10_000)
+  catch
+    :exit, _reason -> empty_response(device_id)
+  end
+
+  @impl true
+  def init(opts) do
+    Process.flag(:fullsweep_after, 10)
+    {:ok, %{dir: Keyword.get(opts, :dir, SimpleMediaServer.onvif_events_dir())}}
+  end
+
+  @impl true
+  def handle_call({:append, device_id, event, retention_days}, _from, state) do
+    event = normalize_event(device_id, event)
+    path = event_path(state.dir, device_id)
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(path, Jason.encode!(event) <> "\n", [:append]) do
+      trim_file(path, retention_days)
+      {:reply, :ok, state}
+    else
+      {:error, reason} ->
+        Logger.warning("Failed to append ONVIF event for #{device_id}: #{inspect(reason)}")
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:list, device_id, params}, _from, state) do
+    response =
+      state.dir
+      |> event_path(device_id)
+      |> load_events()
+      |> filter_events(params)
+      |> limited_response(device_id, params)
+
+    {:reply, response, state}
+  end
+
+  defp normalize_event(device_id, event) do
+    received_at = string_value(event, :receivedAt) || DateTime.utc_now() |> DateTime.to_iso8601()
+
+    event
+    |> stringify_keys()
+    |> Map.put("deviceId", device_id)
+    |> Map.put_new("receivedAt", received_at)
+    |> Map.put_new("unixMs", unix_ms(received_at))
+    |> Map.put_new("id", event_id(device_id, received_at, event))
+  end
+
+  defp stringify_keys(map) do
+    Map.new(map, fn {key, value} -> {to_string(key), normalize_value(value)} end)
+  end
+
+  defp normalize_value(value) when is_map(value), do: stringify_keys(value)
+  defp normalize_value(value) when is_list(value), do: Enum.map(value, &normalize_value/1)
+  defp normalize_value(value) when is_binary(value), do: truncate(value, 8_000)
+  defp normalize_value(value) when is_boolean(value) or is_number(value), do: value
+  defp normalize_value(nil), do: nil
+  defp normalize_value(value), do: inspect(value)
+
+  defp event_id(device_id, received_at, event) do
+    :crypto.hash(:sha256, "#{device_id}|#{received_at}|#{inspect(event)}")
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 24)
+  end
+
+  defp load_events(path) do
+    path
+    |> File.stream!([], :line)
+    |> Stream.flat_map(&decode_line/1)
+    |> Enum.to_list()
+  rescue
+    _error -> []
+  end
+
+  defp decode_line(line) do
+    case Jason.decode(String.trim(line)) do
+      {:ok, event} when is_map(event) -> [event]
+      _other -> []
+    end
+  end
+
+  defp filter_events(events, params) do
+    from_ms = unix_ms_param(params["from"] || params[:from])
+    to_ms = unix_ms_param(params["to"] || params[:to])
+
+    Enum.filter(events, fn event ->
+      unix_ms = unix_ms(event["unixMs"] || event["receivedAt"] || event["eventTime"])
+
+      (is_nil(from_ms) or unix_ms >= from_ms) and
+        (is_nil(to_ms) or unix_ms <= to_ms)
+    end)
+  end
+
+  defp limited_response(events, device_id, params) do
+    events = Enum.reverse(events)
+
+    page_size =
+      normalize_limit(
+        params["pageSize"] || params[:page_size] || params["limit"] || params[:limit]
+      )
+
+    total = length(events)
+    total_pages = max(1, ceil(total / page_size))
+    page = normalize_page(params["page"] || params[:page], total_pages)
+    offset = (page - 1) * page_size
+
+    %{
+      deviceId: device_id,
+      total: total,
+      page: page,
+      pageSize: page_size,
+      totalPages: total_pages,
+      events: Enum.slice(events, offset, page_size)
+    }
+  end
+
+  defp trim_file(path, retention_days) do
+    case retention_cutoff_ms(retention_days) do
+      nil ->
+        :ok
+
+      cutoff_ms ->
+        events =
+          path
+          |> load_events()
+          |> Enum.filter(fn event ->
+            unix_ms(event["unixMs"] || event["receivedAt"] || event["eventTime"]) >= cutoff_ms
+          end)
+
+        tmp_path = "#{path}.tmp"
+        File.write!(tmp_path, Enum.map_join(events, "", &(Jason.encode!(&1) <> "\n")))
+        File.rename!(tmp_path, path)
+    end
+  rescue
+    error ->
+      Logger.warning("Failed to trim ONVIF events file #{path}: #{Exception.message(error)}")
+      :ok
+  end
+
+  defp retention_cutoff_ms(nil),
+    do: retention_cutoff_ms(SimpleMediaServer.onvif_event_retention_days())
+
+  defp retention_cutoff_ms(days) when is_number(days) and days > 0 do
+    DateTime.utc_now()
+    |> DateTime.to_unix(:millisecond)
+    |> Kernel.-(trunc(days * 86_400_000))
+  end
+
+  defp retention_cutoff_ms(_days), do: nil
+
+  defp event_path(dir, device_id) do
+    Path.join(dir, "#{safe_device_id(device_id)}.jsonl")
+  end
+
+  defp safe_device_id(device_id) do
+    if device_id =~ ~r/^[A-Za-z0-9_.-]+$/ do
+      device_id
+    else
+      :crypto.hash(:sha256, device_id)
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 24)
+    end
+  end
+
+  defp normalize_limit(nil), do: @default_limit
+
+  defp normalize_limit(value) when is_integer(value), do: value |> max(1) |> min(@max_limit)
+
+  defp normalize_limit(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {limit, ""} -> normalize_limit(limit)
+      _other -> @default_limit
+    end
+  end
+
+  defp normalize_limit(_value), do: @default_limit
+
+  defp normalize_page(nil, _total_pages), do: 1
+
+  defp normalize_page(value, total_pages) when is_integer(value) do
+    value |> max(1) |> min(total_pages)
+  end
+
+  defp normalize_page(value, total_pages) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {page, ""} -> normalize_page(page, total_pages)
+      _other -> 1
+    end
+  end
+
+  defp normalize_page(_value, _total_pages), do: 1
+
+  defp unix_ms_param(nil), do: nil
+  defp unix_ms_param(value), do: unix_ms(value)
+
+  defp unix_ms(value) when is_integer(value), do: value
+
+  defp unix_ms(value) when is_float(value), do: trunc(value)
+
+  defp unix_ms(value) when is_binary(value) do
+    cond do
+      value =~ ~r/^\d+$/ ->
+        String.to_integer(value)
+
+      true ->
+        case DateTime.from_iso8601(value) do
+          {:ok, datetime, _offset} -> DateTime.to_unix(datetime, :millisecond)
+          _other -> DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+        end
+    end
+  end
+
+  defp unix_ms(_value), do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+
+  defp string_value(map, key) do
+    Map.get(map, key) || Map.get(map, to_string(key))
+  end
+
+  defp truncate(value, max_bytes) when byte_size(value) <= max_bytes, do: value
+  defp truncate(value, max_bytes), do: String.slice(value, 0, max_bytes) <> "..."
+
+  defp empty_response(device_id), do: %{deviceId: device_id, total: 0, events: []}
+end

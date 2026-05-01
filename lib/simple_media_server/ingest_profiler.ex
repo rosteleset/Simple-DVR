@@ -29,21 +29,25 @@ defmodule SimpleMediaServer.IngestProfiler do
     total_delta = total_delta(current, previous)
     elapsed_seconds = elapsed_seconds(interval_ms)
     limit = Keyword.get(opts, :limit)
+    include_streams = Keyword.get(opts, :include_streams, true)
 
     annotated_streams =
       samples
       |> Enum.map(&annotate_sample(&1, previous, total_delta, logical_cores, elapsed_seconds))
-      |> Enum.sort_by(&sort_key/1)
 
-    streams = maybe_limit(annotated_streams, limit)
-
-    %{
+    profile = %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
       intervalMs: interval_ms,
       logicalCores: logical_cores,
-      summary: summary(samples, annotated_streams),
-      streams: streams
+      summary: summary(samples, annotated_streams)
     }
+
+    if include_streams do
+      streams = annotated_streams |> Enum.sort_by(&sort_key/1) |> maybe_limit(limit)
+      Map.put(profile, :streams, streams)
+    else
+      profile
+    end
   end
 
   defp stream_sample(%Camera{} = camera, runtime, config) when is_map(runtime) do

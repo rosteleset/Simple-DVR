@@ -28,6 +28,7 @@
     historyRxCurrent: document.getElementById("history-rx-current"),
     historyTxCurrent: document.getElementById("history-tx-current"),
     historyCpuCurrent: document.getElementById("history-cpu-current"),
+    historyIngestCpuCurrent: document.getElementById("history-ingest-cpu-current"),
     historyMemoryCurrent: document.getElementById("history-memory-current"),
     historyBeamCurrent: document.getElementById("history-beam-current"),
     historyDiskCurrent: document.getElementById("history-disk-current"),
@@ -37,6 +38,7 @@
     historyCpuNote: document.getElementById("history-cpu-note"),
     historyMemoryNote: document.getElementById("history-memory-note"),
     historyBeamNote: document.getElementById("history-beam-note"),
+    historyDiskLegend: document.getElementById("history-disk-legend"),
     historyDiskNote: document.getElementById("history-disk-note"),
     networkHistoryChart: document.getElementById("network-history-chart"),
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
@@ -153,64 +155,199 @@
   function renderHistory(data) {
     const samples = Array.isArray(data.samples) ? data.samples : [];
     const latest = data.latest || samples[samples.length - 1] || {};
+    const latestDisks = historyDisksFromSample(latest);
+    const diskSeries = historyDiskSeries(samples, latestDisks);
+    const maxDiskPercent = maxUsedPercent(latestDisks);
 
     setText(els.historyUpdatedAt, latest.collectedAt ? `Обновлено ${formatDateTime(latest.collectedAt)}` : "Истории пока нет");
     setText(els.historyRxCurrent, formatBitsPerSecond(latest.rxBitsPerSecond));
     setText(els.historyTxCurrent, formatBitsPerSecond(latest.txBitsPerSecond));
     setText(els.historyCpuCurrent, formatPercent(latest.cpuPercent));
+    setText(els.historyIngestCpuCurrent, formatPercent(latest.ingestCpuPercent));
     setText(els.historyMemoryCurrent, formatPercent(latest.memoryPercent));
     setText(els.historyBeamCurrent, formatBytes(latest.beamMemoryBytes));
-    setText(els.historyDiskCurrent, formatPercent(latest.dvrDiskPercent ?? latest.rootDiskPercent));
+    setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
     setMeter(els.historyCpuMeter, latest.cpuPercent);
     setMeter(els.historyMemoryMeter, latest.memoryPercent);
-    setMeter(els.historyDiskMeter, latest.dvrDiskPercent ?? latest.rootDiskPercent);
-    setText(els.historyCpuNote, `${latest.threadCount || 0} threads · ${latest.processCount || 0} processes`);
+    setMeter(els.historyDiskMeter, maxDiskPercent);
+    setText(
+      els.historyCpuNote,
+      `Ingest ${formatPercent(latest.ingestCpuPercent)} · ${latest.threadCount || 0} threads · ${latest.processCount || 0} processes`
+    );
     setText(
       els.historyMemoryNote,
       `${formatBytes(latest.memoryUsedBytes)} из ${formatBytes(latest.memoryTotalBytes)}`
     );
     setText(els.historyBeamNote, `BEAM memory ${formatBytes(latest.beamMemoryBytes)}`);
-    setText(
-      els.historyDiskNote,
-      `${latest.dvrDiskPath || "/"} · ${formatBytes(latest.dvrDiskUsedBytes ?? latest.rootDiskUsedBytes)} из ${formatBytes(latest.dvrDiskTotalBytes ?? latest.rootDiskTotalBytes)}`
-    );
+    renderDiskLegend(els.historyDiskLegend, diskSeries);
+    renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
 
     drawTimeChart(els.networkHistoryChart, samples, {
       unit: "Mbps",
       series: [
-        { key: "rxBitsPerSecond", label: "↓ Входящий", color: "#5b84ff", scale: bitsToMbps },
-        { key: "txBitsPerSecond", label: "↑ Исходящий", color: "#2aa876", scale: bitsToMbps }
+        { key: "rxBitsPerSecond", label: "↓ Входящий", color: "#5b84ff", scale: bitsToMbps, format: formatBitsPerSecond },
+        { key: "txBitsPerSecond", label: "↑ Исходящий", color: "#2aa876", scale: bitsToMbps, format: formatBitsPerSecond }
       ]
     });
     drawTimeChart(els.cpuHistoryChart, samples, {
       unit: "%",
       maxY: 100,
-      series: [{ key: "cpuPercent", label: "CPU", color: "#5b84ff" }]
+      series: [
+        { key: "cpuPercent", label: "CPU", color: "#5b84ff", format: formatPercent },
+        { key: "ingestCpuPercent", label: "Ingest CPU", color: "#e06b2f", format: formatPercent }
+      ]
     });
     drawTimeChart(els.memoryHistoryChart, samples, {
       unit: "%",
       maxY: 100,
-      series: [{ key: "memoryPercent", label: "RAM", color: "#2aa876" }]
+      series: [{ key: "memoryPercent", label: "RAM", color: "#2aa876", format: formatPercent }]
     });
     drawTimeChart(els.beamHistoryChart, samples, {
       unit: "MB",
-      series: [{ key: "beamMemoryBytes", label: "BEAM", color: "#7c5cff", scale: bytesToMb }]
+      series: [{ key: "beamMemoryBytes", label: "BEAM memory", color: "#7c5cff", scale: bytesToMb, format: formatBytes }]
     });
     drawTimeChart(els.diskHistoryChart, samples, {
       unit: "%",
       maxY: 100,
-      series: [
-        { key: "rootDiskPercent", label: "/", color: "#5b84ff" },
-        { key: "dvrDiskPercent", label: "DVR", color: "#2aa876" }
-      ]
+      series: diskSeries
+    });
+  }
+
+  function historyDisksFromSample(sample) {
+    if (!sample || typeof sample !== "object") return [];
+
+    if (Array.isArray(sample.disks) && sample.disks.length > 0) {
+      return sample.disks
+        .map((disk) => normalizeHistoryDisk(disk))
+        .filter((disk) => disk && disk.id);
+    }
+
+    const disks = [];
+    const rootPercent = numberOrNull(sample.rootDiskPercent);
+    const dvrPercent = numberOrNull(sample.dvrDiskPercent);
+
+    if (rootPercent != null || sample.rootDiskUsedBytes != null || sample.rootDiskTotalBytes != null) {
+      disks.push({
+        id: "/",
+        label: "/",
+        path: "/",
+        usedPercent: rootPercent,
+        usedBytes: sample.rootDiskUsedBytes,
+        totalBytes: sample.rootDiskTotalBytes
+      });
+    }
+
+    if (dvrPercent != null || sample.dvrDiskUsedBytes != null || sample.dvrDiskTotalBytes != null) {
+      const label = sample.dvrDiskPath || "DVR";
+      disks.push({
+        id: label,
+        label,
+        path: sample.dvrDiskPath,
+        usedPercent: dvrPercent,
+        usedBytes: sample.dvrDiskUsedBytes,
+        totalBytes: sample.dvrDiskTotalBytes
+      });
+    }
+
+    return uniqueDisks(disks);
+  }
+
+  function normalizeHistoryDisk(disk) {
+    if (!disk || typeof disk !== "object") return null;
+    const label = disk.path || disk.mount || disk.filesystem || "disk";
+    const id = `${label}`;
+    return {
+      id,
+      label,
+      path: disk.path || "",
+      mount: disk.mount || "",
+      filesystem: disk.filesystem || "",
+      usedPercent: numberOrNull(disk.usedPercent),
+      usedBytes: disk.usedBytes,
+      totalBytes: disk.totalBytes
+    };
+  }
+
+  function uniqueDisks(disks) {
+    const seen = new Set();
+    return disks.filter((disk) => {
+      if (!disk || !disk.id || seen.has(disk.id)) return false;
+      seen.add(disk.id);
+      return true;
+    });
+  }
+
+  function historyDiskSeries(samples, latestDisks) {
+    const colors = ["#5b84ff", "#2aa876", "#b96500", "#7c5cff", "#d95c82", "#0096a6"];
+    const ordered = uniqueDisks([
+      ...latestDisks,
+      ...samples.flatMap((sample) => historyDisksFromSample(sample))
+    ]);
+
+    return ordered.map((disk, index) => ({
+      label: disk.label,
+      color: colors[index % colors.length],
+      format: formatPercent,
+      value: (row) => {
+        const match = historyDisksFromSample(row).find((item) => item.id === disk.id);
+        return match ? match.usedPercent : null;
+      }
+    }));
+  }
+
+  function maxUsedPercent(disks) {
+    const values = disks.map((disk) => disk.usedPercent).filter((value) => Number.isFinite(value));
+    return values.length === 0 ? null : Math.max(...values);
+  }
+
+  function renderDiskLegend(element, series) {
+    if (!element) return;
+    element.innerHTML = "";
+
+    for (const item of series) {
+      const entry = document.createElement("span");
+      entry.className = "legend-item";
+      entry.style.color = item.color;
+      entry.textContent = item.label;
+      element.appendChild(entry);
+    }
+  }
+
+  function renderDiskDetails(element, disks, series) {
+    if (!element) return;
+    element.innerHTML = "";
+
+    if (disks.length === 0) {
+      element.textContent = "-";
+      return;
+    }
+
+    disks.forEach((disk) => {
+      const row = document.createElement("div");
+      row.className = "disk-detail-row";
+
+      const marker = document.createElement("span");
+      marker.className = "disk-detail-marker";
+      marker.style.background = series.find((item) => item.label === disk.label)?.color || "#8b949e";
+      row.appendChild(marker);
+
+      const text = document.createElement("span");
+      text.textContent = `${disk.label} · ${formatPercent(disk.usedPercent)} · ${formatBytes(disk.usedBytes)} из ${formatBytes(disk.totalBytes)}`;
+      row.appendChild(text);
+
+      element.appendChild(row);
     });
   }
 
   function drawTimeChart(canvas, samples, options) {
     if (!canvas) return;
+    ensureChartHoverHandlers(canvas);
+    canvas._chartSamples = samples;
+    canvas._chartOptions = options;
+
     const rect = canvas.getBoundingClientRect();
     const cssWidth = Math.max(Math.floor(rect.width || canvas.clientWidth || 760), 320);
-    const cssHeight = Math.max(Math.floor(rect.height || canvas.height || 180), 140);
+    const cssHeight = Math.max(Math.floor(rect.height || canvas.clientHeight || canvas.height || 150), 96);
     const ratio = window.devicePixelRatio || 1;
     canvas.width = Math.floor(cssWidth * ratio);
     canvas.height = Math.floor(cssHeight * ratio);
@@ -218,10 +355,12 @@
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
 
-    const pad = { top: 18, right: 16, bottom: 30, left: 54 };
-    const width = cssWidth - pad.left - pad.right;
-    const height = cssHeight - pad.top - pad.bottom;
     const rows = Array.isArray(samples) ? samples.filter((sample) => Number.isFinite(Number(sample.unixMs))) : [];
+    const series = options.series || [];
+    const yMax = rows.length === 0 ? Number(options.maxY) || 1 : chartMaxY(rows, series, options.maxY);
+    const pad = chartPadding(ctx, options.unit, yMax);
+    const width = Math.max(cssWidth - pad.left - pad.right, 1);
+    const height = Math.max(cssHeight - pad.top - pad.bottom, 1);
 
     drawChartGrid(ctx, pad, width, height, cssWidth, cssHeight);
 
@@ -232,8 +371,6 @@
 
     const minTime = rows[0].unixMs;
     const maxTime = rows[rows.length - 1].unixMs;
-    const series = options.series || [];
-    const yMax = chartMaxY(rows, series, options.maxY);
 
     drawChartYAxis(ctx, pad, height, yMax, options.unit);
     drawChartXAxis(ctx, pad, width, height, minTime, maxTime);
@@ -241,6 +378,32 @@
     for (const item of series) {
       drawChartSeries(ctx, rows, item, pad, width, height, minTime, maxTime, yMax);
     }
+
+    drawChartHover(ctx, canvas, rows, series, pad, width, height, cssWidth, cssHeight, minTime, maxTime, yMax, options.unit);
+  }
+
+  function ensureChartHoverHandlers(canvas) {
+    if (canvas._chartHoverBound) return;
+    canvas._chartHoverBound = true;
+
+    canvas.addEventListener("mousemove", (event) => {
+      const rect = canvas.getBoundingClientRect();
+      canvas._chartHover = {
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top
+      };
+      redrawStoredChart(canvas);
+    });
+
+    canvas.addEventListener("mouseleave", () => {
+      canvas._chartHover = null;
+      redrawStoredChart(canvas);
+    });
+  }
+
+  function redrawStoredChart(canvas) {
+    if (!canvas._chartSamples || !canvas._chartOptions) return;
+    drawTimeChart(canvas, canvas._chartSamples, canvas._chartOptions);
   }
 
   function drawChartGrid(ctx, pad, width, height, cssWidth, cssHeight) {
@@ -260,16 +423,31 @@
     ctx.stroke();
   }
 
+  function chartPadding(ctx, unit, yMax) {
+    const baseLeft = unit === "Mbps" ? 70 : unit === "MB" ? 62 : 50;
+    ctx.font = "12px system-ui, sans-serif";
+
+    const labelWidth = chartYAxisLabels(yMax, unit).reduce((maxWidth, label) => {
+      return Math.max(maxWidth, ctx.measureText(label).width);
+    }, 0);
+
+    return {
+      top: 12,
+      right: 12,
+      bottom: 24,
+      left: Math.max(baseLeft, Math.ceil(labelWidth) + 14)
+    };
+  }
+
   function drawChartYAxis(ctx, pad, height, yMax, unit) {
     ctx.fillStyle = "#8b949e";
     ctx.font = "12px system-ui, sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (let i = 0; i <= 4; i += 1) {
-      const value = yMax - (yMax * i) / 4;
+    chartYAxisLabels(yMax, unit).forEach((label, i) => {
       const y = pad.top + (height * i) / 4;
-      ctx.fillText(`${formatAxisNumber(value)} ${unit || ""}`.trim(), pad.left - 8, y);
-    }
+      ctx.fillText(label, pad.left - 8, y);
+    });
   }
 
   function drawChartXAxis(ctx, pad, width, height, minTime, maxTime) {
@@ -311,6 +489,121 @@
     ctx.stroke();
   }
 
+  function drawChartHover(ctx, canvas, rows, series, pad, width, height, cssWidth, cssHeight, minTime, maxTime, yMax, unit) {
+    const hover = canvas._chartHover;
+    if (!hover || rows.length === 0) return;
+
+    const x = clamp(hover.x, pad.left, pad.left + width);
+    const targetTime = minTime + ((x - pad.left) / Math.max(width, 1)) * Math.max(maxTime - minTime, 1);
+    const row = nearestChartRow(rows, targetTime);
+    if (!row) return;
+
+    const span = Math.max(maxTime - minTime, 1);
+    const rowX = pad.left + ((row.unixMs - minTime) / span) * width;
+    const entries = chartTooltipEntries(row, series, unit);
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(31, 37, 41, 0.42)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(rowX, pad.top);
+    ctx.lineTo(rowX, pad.top + height);
+    ctx.stroke();
+
+    for (const entry of entries) {
+      const value = chartValue(row, entry.item);
+      if (!Number.isFinite(value)) continue;
+      const y = pad.top + height - clamp(value / yMax, 0, 1) * height;
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = entry.item.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(rowX, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    drawChartTooltip(ctx, cssWidth, cssHeight, rowX, hover.y, row, entries);
+    ctx.restore();
+  }
+
+  function nearestChartRow(rows, targetTime) {
+    let nearest = rows[0];
+    let nearestDistance = Math.abs(Number(nearest.unixMs) - targetTime);
+
+    for (const row of rows) {
+      const distance = Math.abs(Number(row.unixMs) - targetTime);
+      if (distance < nearestDistance) {
+        nearest = row;
+        nearestDistance = distance;
+      }
+    }
+
+    return nearest;
+  }
+
+  function chartTooltipEntries(row, series, unit) {
+    return series
+      .map((item) => {
+        const raw = chartRawValue(row, item);
+        if (!Number.isFinite(raw)) return null;
+        return {
+          item,
+          label: item.label || item.key,
+          value: formatChartTooltipValue(raw, item, unit)
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function drawChartTooltip(ctx, cssWidth, cssHeight, anchorX, anchorY, row, entries) {
+    const lines = [
+      { text: formatTooltipTime(row.unixMs), color: "#1f2529", strong: true },
+      ...entries.map((entry) => ({ text: `${entry.label}: ${entry.value}`, color: entry.item.color }))
+    ];
+    if (lines.length <= 1) return;
+
+    ctx.font = "12px system-ui, sans-serif";
+    const paddingX = 9;
+    const paddingY = 7;
+    const lineHeight = 17;
+    const boxWidth = Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line.text).width)) + paddingX * 2);
+    const boxHeight = paddingY * 2 + lines.length * lineHeight;
+    const preferredX = anchorX + boxWidth + 14 > cssWidth ? anchorX - boxWidth - 12 : anchorX + 12;
+    const x = clamp(preferredX, 4, Math.max(cssWidth - boxWidth - 4, 4));
+    const y = clamp(anchorY - boxHeight / 2, 4, Math.max(cssHeight - boxHeight - 4, 4));
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+    ctx.strokeStyle = "rgba(102, 112, 121, 0.28)";
+    ctx.lineWidth = 1;
+    roundRect(ctx, x, y, boxWidth, boxHeight, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    lines.forEach((line, index) => {
+      ctx.fillStyle = line.color;
+      ctx.font = `${line.strong ? "700 " : ""}12px system-ui, sans-serif`;
+      ctx.fillText(line.text, x + paddingX, y + paddingY + index * lineHeight);
+    });
+  }
+
+  function roundRect(ctx, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    ctx.lineTo(x + r, y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
   function drawChartEmpty(ctx, width, height) {
     ctx.fillStyle = "#667079";
     ctx.font = "13px system-ui, sans-serif";
@@ -333,9 +626,14 @@
   }
 
   function chartValue(row, item) {
-    const raw = Number(row[item.key]);
+    const raw = chartRawValue(row, item);
     if (!Number.isFinite(raw)) return null;
     return item.scale ? item.scale(raw) : raw;
+  }
+
+  function chartRawValue(row, item) {
+    if (typeof item.value === "function") return Number(item.value(row));
+    return Number(row[item.key]);
   }
 
   function niceChartMax(value) {
@@ -349,6 +647,40 @@
     if (value >= 100) return String(Math.round(value));
     if (value >= 10) return value.toFixed(1).replace(/\.0$/, "");
     return value.toFixed(2).replace(/0$/, "").replace(/\.0$/, "");
+  }
+
+  function formatAxisLabel(value, unit) {
+    if (unit === "Mbps" && value >= 1000) return `${formatAxisNumber(value / 1000)} Gbps`;
+    if (unit === "MB" && value >= 1024) return `${formatAxisNumber(value / 1024)} GB`;
+    return `${formatAxisNumber(value)} ${unit || ""}`.trim();
+  }
+
+  function chartYAxisLabels(yMax, unit) {
+    return Array.from({ length: 5 }, (_item, i) => {
+      const value = yMax - (yMax * i) / 4;
+      return formatAxisLabel(value, unit);
+    });
+  }
+
+  function formatChartTooltipValue(raw, item, unit) {
+    if (typeof item.format === "function") return item.format(raw);
+    if (unit === "%") return formatPercent(raw);
+    if (unit === "Mbps") return formatBitsPerSecond(raw);
+    if (unit === "MB") return formatBytes(raw);
+    return formatNumber(raw);
+  }
+
+  function formatTooltipTime(unixMs) {
+    const date = new Date(unixMs);
+    if (Number.isNaN(date.getTime())) return "-";
+    return date.toLocaleString([], {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
   }
 
   function formatChartTime(unixMs) {
@@ -963,6 +1295,11 @@
   function formatNumber(value) {
     if (value == null || Number.isNaN(Number(value))) return "-";
     return Number(value).toLocaleString([], { maximumFractionDigits: 1 });
+  }
+
+  function numberOrNull(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
   }
 
   function formatDuration(seconds) {

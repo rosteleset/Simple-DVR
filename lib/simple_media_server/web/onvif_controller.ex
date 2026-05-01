@@ -18,6 +18,18 @@ defmodule SimpleMediaServer.Web.OnvifController do
     end
   end
 
+  def check_capabilities(conn) do
+    with {:ok, body, conn} <- read_json_object(conn),
+         ids when is_list(ids) <- Map.get(body, "ids"),
+         {:ok, result} <- Onvif.check_capabilities(ids) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_ids)
+    end
+  end
+
   def create(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, device} <- Onvif.add_device(body) do
@@ -40,6 +52,36 @@ defmodule SimpleMediaServer.Web.OnvifController do
 
   def delete(conn, id) do
     case Onvif.delete_device(id) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def events(conn, id) do
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    case Onvif.list_events(id, conn.params) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def event_status(conn, id) do
+    case Onvif.events_status(id) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def subscribe_events(conn, id) do
+    case Onvif.subscribe_events(id) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def unsubscribe_events(conn, id) do
+    case Onvif.unsubscribe_events(id) do
       {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
       {:error, reason} -> send_error(conn, reason)
     end
@@ -114,6 +156,30 @@ defmodule SimpleMediaServer.Web.OnvifController do
 
   defp send_error(conn, :body_too_large) do
     ControllerHelpers.send_json(conn, 413, %{error: "body_too_large"})
+  end
+
+  defp send_error(conn, :empty_selection) do
+    ControllerHelpers.send_json(conn, 422, %{error: "empty_selection"})
+  end
+
+  defp send_error(conn, :invalid_ids) do
+    ControllerHelpers.send_json(conn, 400, %{error: "ids_array_required"})
+  end
+
+  defp send_error(conn, :disabled) do
+    ControllerHelpers.send_json(conn, 422, %{error: "onvif_device_disabled"})
+  end
+
+  defp send_error(conn, :events_not_supported) do
+    ControllerHelpers.send_json(conn, 422, %{error: "onvif_events_not_supported"})
+  end
+
+  defp send_error(conn, :pull_point_not_supported) do
+    ControllerHelpers.send_json(conn, 422, %{error: "onvif_pull_point_not_supported"})
+  end
+
+  defp send_error(conn, :events_xaddr_missing) do
+    ControllerHelpers.send_json(conn, 422, %{error: "onvif_events_xaddr_missing"})
   end
 
   defp send_error(conn, {:body_read_failed, reason}) do

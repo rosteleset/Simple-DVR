@@ -134,27 +134,36 @@ defmodule SimpleMediaServer.Config.Loader do
         {:error, :invalid_port}
 
       true ->
-        device = %OnvifDevice{
-          id: optional_string(raw, "id"),
-          name: optional_string(raw, "name"),
-          host: normalize_onvif_host(host),
-          port: port,
-          path: path,
-          username: username,
-          password: optional_string(raw, "password"),
-          enabled: boolean_value(raw, "enabled", true),
-          manufacturer: optional_string(raw, "manufacturer"),
-          model: optional_string(raw, "model"),
-          firmware_version: optional_string(raw, "firmwareVersion"),
-          serial_number: optional_string(raw, "serialNumber"),
-          hardware_id: optional_string(raw, "hardwareId"),
-          last_status: optional_string(raw, "lastStatus"),
-          last_error: optional_string(raw, "lastError"),
-          last_checked_at: optional_string(raw, "lastCheckedAt"),
-          source_streams: string_list_value(raw, "sourceStreams")
-        }
+        with {:ok, events_retention_days} <- onvif_events_retention_days_value(raw),
+             {:ok, events_pull_interval_ms} <- onvif_events_pull_interval_ms_value(raw) do
+          device = %OnvifDevice{
+            id: optional_string(raw, "id"),
+            name: optional_string(raw, "name"),
+            host: normalize_onvif_host(host),
+            port: port,
+            path: path,
+            username: username,
+            password: optional_string(raw, "password"),
+            enabled: boolean_value(raw, "enabled", true),
+            manufacturer: optional_string(raw, "manufacturer"),
+            model: optional_string(raw, "model"),
+            firmware_version: optional_string(raw, "firmwareVersion"),
+            serial_number: optional_string(raw, "serialNumber"),
+            hardware_id: optional_string(raw, "hardwareId"),
+            last_status: optional_string(raw, "lastStatus"),
+            last_error: optional_string(raw, "lastError"),
+            last_checked_at: optional_string(raw, "lastCheckedAt"),
+            capabilities: map_value(raw, "capabilities"),
+            capabilities_status: optional_string(raw, "capabilitiesStatus"),
+            capabilities_error: optional_string(raw, "capabilitiesError"),
+            capabilities_checked_at: optional_string(raw, "capabilitiesCheckedAt"),
+            events_retention_days: events_retention_days,
+            events_pull_interval_ms: events_pull_interval_ms,
+            source_streams: string_list_value(raw, "sourceStreams")
+          }
 
-        {:ok, %{device | id: device.id || onvif_device_id(device)}}
+          {:ok, %{device | id: device.id || onvif_device_id(device)}}
+        end
     end
   end
 
@@ -270,6 +279,34 @@ defmodule SimpleMediaServer.Config.Loader do
     |> RetentionDuration.parse()
   end
 
+  defp onvif_events_retention_days_value(raw) do
+    raw
+    |> Map.get(
+      "eventsRetentionDays",
+      Map.get(
+        raw,
+        "eventsRetensionDays",
+        Map.get(raw, "retentionDays", Map.get(raw, "retensionDays"))
+      )
+    )
+    |> RetentionDuration.parse()
+  end
+
+  defp onvif_events_pull_interval_ms_value(raw) do
+    raw
+    |> Map.get("eventsPullIntervalMs", Map.get(raw, "eventsPollIntervalMs"))
+    |> optional_positive_integer()
+  end
+
+  defp optional_positive_integer(nil), do: {:ok, nil}
+
+  defp optional_positive_integer(value) do
+    case integer_parse(value) do
+      integer when is_integer(integer) and integer > 0 -> {:ok, integer}
+      _other -> {:error, :invalid_events_pull_interval_ms}
+    end
+  end
+
   defp auth_mode_value(raw) do
     raw
     |> optional_string("authMode")
@@ -348,6 +385,13 @@ defmodule SimpleMediaServer.Config.Loader do
     end
   end
 
+  defp map_value(raw, key) do
+    case Map.get(raw, key) do
+      value when is_map(value) -> value
+      _other -> nil
+    end
+  end
+
   defp integer_value(raw, key, default) do
     case Map.get(raw, key) do
       value when is_integer(value) -> value
@@ -355,6 +399,18 @@ defmodule SimpleMediaServer.Config.Loader do
       _other -> default
     end
   end
+
+  defp integer_parse(value) when is_integer(value), do: value
+  defp integer_parse(value) when is_float(value), do: trunc(value)
+
+  defp integer_parse(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {integer, ""} -> integer
+      _other -> nil
+    end
+  end
+
+  defp integer_parse(_value), do: nil
 
   defp boolean_value(raw, key, default) do
     case Map.get(raw, key) do

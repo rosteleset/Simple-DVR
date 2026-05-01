@@ -265,16 +265,41 @@ WebRTC note:
 MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 MIX_ENV=prod mix compile
+scripts/build-ffmpeg-ingest-nif.sh
 MIX_ENV=prod mix release
+test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
 ```
 
 If `/tmp` is constrained on build hosts, set a larger temp directory explicitly:
 
 ```bash
+install -d -m 1777 /tmp
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
+TMPDIR=/var/dvr/tmp scripts/build-ffmpeg-ingest-nif.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
+test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
+```
+
+`ffmpeg_ingest_nif.so` must be built before `mix release`: the release copies
+`priv/native/ffmpeg_ingest_nif.so` at build time. If the NIF is missing from the
+release, `ffmpeg_nif` falls back to one external `/usr/bin/ffmpeg` per stream,
+which can add tens of MiB per stream to the service cgroup. Production deploy
+must fail if
+`_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`
+is missing instead of installing a fallback build.
+
+If `rustup` or `mktemp` fails while creating `/tmp/tmp.XXXXXXXXXX`, recreate the
+standard `/tmp` directory with `1777` permissions, but keep build/cache data in
+`/var/dvr/tmp`:
+
+```bash
+install -d -m 1777 /tmp
+export TMPDIR=/var/dvr/tmp
+export CARGO_HOME=/var/dvr/tmp/cargo
+export RUSTUP_HOME=/var/dvr/tmp/rustup
+export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
 ```
 
 `scripts/write-version-info.sh` writes `priv/server-version.json` from the

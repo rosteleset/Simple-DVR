@@ -8,6 +8,9 @@ defmodule SimpleMediaServer.OnvifTest do
   alias SimpleMediaServer.Config.Writer
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Onvif
+  alias SimpleMediaServer.Onvif.EventSubscriber
+  alias SimpleMediaServer.Onvif.EventStore
+  alias SimpleMediaServer.Onvif.Events
 
   setup do
     unique = System.unique_integer([:positive])
@@ -39,6 +42,7 @@ defmodule SimpleMediaServer.OnvifTest do
 
     assert [
              %OnvifDevice{
+               name: "cam1",
                host: "camera-1.local",
                port: 80,
                path: "/onvif/device_service",
@@ -84,11 +88,17 @@ defmodule SimpleMediaServer.OnvifTest do
 
     assert {:ok, result} = Onvif.scan_from_config(ports: [80], probe_fun: probe)
     assert result.skippedExisting == 1
+    assert result.updatedExisting == 1
     assert result.failed == 1
     assert [%{"host" => "ok.local", "manufacturer" => "Acme", "model" => "Cam"}] = result.added
 
-    assert [^existing, added] = Store.onvif_devices()
+    assert [updated_existing, added] = Store.onvif_devices()
+    assert updated_existing.id == existing.id
+    assert updated_existing.name == "existing"
+    assert updated_existing.source_streams == ["existing"]
     assert added.host == "ok.local"
+    assert added.name == "ok"
+    assert added.source_streams == ["ok"]
     assert added.last_status == "ok"
 
     persisted = config_path |> File.read!() |> Jason.decode!()
@@ -110,6 +120,202 @@ defmodule SimpleMediaServer.OnvifTest do
            )
   end
 
+  test "checks ONVIF capabilities and keeps previous cache on failure", %{
+    config_path: config_path
+  } do
+    cached = %{"media" => %{"available" => true, "xaddr" => "http://old/media"}}
+
+    ok = %OnvifDevice{
+      id: "ok",
+      host: "ok.local",
+      port: 80,
+      path: "/onvif/device_service"
+    }
+
+    bad = %OnvifDevice{
+      id: "bad",
+      host: "bad.local",
+      port: 80,
+      path: "/onvif/device_service",
+      capabilities: cached,
+      capabilities_status: "ok"
+    }
+
+    config = %Config{onvif_devices: [ok, bad]}
+    File.write!(config_path, Jason.encode!(Writer.to_map(config)))
+    :sys.replace_state(Store, fn _old_state -> config end)
+    EventLogStore.clear()
+
+    probe = fn
+      %OnvifDevice{host: "ok.local"} ->
+        {:ok,
+         %{
+           media: %{available: true, xaddr: "http://ok/media"},
+           ptz: %{available: true}
+         }}
+
+      %OnvifDevice{host: "bad.local"} ->
+        {:error, :timeout}
+    end
+
+    assert {:ok, result} =
+             Onvif.check_capabilities(["ok", "bad", "missing"], capabilities_probe_fun: probe)
+
+    assert result.selected == 3
+    assert result.tested == 2
+    assert result.ok == 1
+    assert result.failed == 1
+    assert result.missingIds == ["missing"]
+
+    assert [saved_ok, saved_bad] = Store.onvif_devices()
+    assert saved_ok.capabilities_status == "ok"
+    assert saved_ok.capabilities["media"]["xaddr"] == "http://ok/media"
+    assert saved_ok.capabilities["ptz"]["available"] == true
+    assert saved_bad.capabilities == cached
+    assert saved_bad.capabilities_status == "error"
+    assert saved_bad.capabilities_error =~ ":timeout"
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert [persisted_ok, persisted_bad] = persisted["onvifDevices"]
+    assert persisted_ok["capabilities"]["media"]["xaddr"] == "http://ok/media"
+    assert persisted_bad["capabilities"] == cached
+
+    events = EventLogStore.list(20)
+
+    assert Enum.any?(
+             events,
+             &match?(%{event: "onvif_capabilities_check_started", selected: 3, tested: 2}, &1)
+           )
+
+    assert Enum.any?(
+             events,
+             &match?(%{event: "onvif_capabilities_check_completed", ok: 1, failed: 1}, &1)
+           )
+  end
+
+  test "parses ONVIF PullPoint motion messages and stores them by device" do
+    body = """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body>
+        <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic>tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-01T18:00:00Z" PropertyOperation="Changed">
+                <tt:Source><tt:SimpleItem Name="VideoSourceConfigurationToken" Value="profile_1"/></tt:Source>
+                <tt:Data><tt:SimpleItem Name="IsMotion" Value="true"/></tt:Data>
+              </tt:Message>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic>tns1:Device/Trigger/DigitalInput</wsnt:Topic>
+            <wsnt:Message><tt:Message UtcTime="2026-05-01T18:00:01Z"/></wsnt:Message>
+          </wsnt:NotificationMessage>
+        </tev:PullMessagesResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+
+    assert {:ok, [event]} = Events.parse_pull_messages(body)
+    assert event.topic == "tns1:RuleEngine/CellMotionDetector/Motion"
+    assert event.motion == true
+    assert event.data == %{"IsMotion" => true}
+
+    dir = Path.join(System.tmp_dir!(), "sms_onvif_events_#{System.unique_integer([:positive])}")
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    assert :ok = EventStore.append("dev1", event, 7)
+    assert %{total: 1, events: [stored]} = EventStore.list("dev1", %{"limit" => "10"})
+    assert stored["topic"] == "tns1:RuleEngine/CellMotionDetector/Motion"
+    assert stored["data"]["IsMotion"] == true
+  end
+
+  test "keeps only ONVIF motion state transitions" do
+    events = [
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: false},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: false},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: nil}
+    ]
+
+    assert {stored, motion_state, 3} = EventSubscriber.filter_motion_transitions(events)
+    assert Enum.map(stored, & &1.motion) == [true, false]
+    assert Enum.at(stored, 0).motionTransition == %{from: nil, to: true}
+    assert Enum.at(stored, 1).motionTransition == %{from: true, to: false}
+
+    assert {[], _motion_state, 1} =
+             EventSubscriber.filter_motion_transitions(
+               [
+                 %{
+                   topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                   source: %{token: "1"},
+                   motion: false
+                 }
+               ],
+               motion_state
+             )
+  end
+
+  test "creates ONVIF PullPoint motion subscription through events XAddr" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://camera.local/onvif/Events"
+      assert request.body =~ "CreatePullPointSubscription"
+      assert request.body =~ "CellMotionDetector/Motion"
+
+      {:ok,
+       """
+       <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+         <s:Body>
+           <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+             <tev:SubscriptionReference>
+               <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+               <wsa:ReferenceParameters><tev:SubscriptionId>1</tev:SubscriptionId></wsa:ReferenceParameters>
+             </tev:SubscriptionReference>
+             <wsnt:CurrentTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-05-01T18:00:00Z</wsnt:CurrentTime>
+             <wsnt:TerminationTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-05-01T19:00:00Z</wsnt:TerminationTime>
+           </tev:CreatePullPointSubscriptionResponse>
+         </s:Body>
+       </s:Envelope>
+       """}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev1",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok,
+            %{
+              url: "http://camera.local/onvif/subscription/1",
+              filtered: true,
+              termination_time: "2026-05-01T19:00:00Z"
+            }} = Events.create_subscription(device)
+  end
+
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
+  defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
 end

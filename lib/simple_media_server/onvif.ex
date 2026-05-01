@@ -8,15 +8,35 @@ defmodule SimpleMediaServer.Onvif do
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.Onvif.EventStore
+  alias SimpleMediaServer.Onvif.EventSubscriber
+  alias SimpleMediaServer.Onvif.Events
 
   @default_path "/onvif/device_service"
   @default_ports [80, 8000, 8080, 8899]
   @default_timeout_ms 2_000
   @default_page_size 50
   @max_page_size 200
+  @max_capability_batch_size 200
+  @capability_tags [
+    {"Analytics", "analytics"},
+    {"AnalyticsDevice", "analyticsDevice"},
+    {"Device", "device"},
+    {"DeviceIO", "deviceIO"},
+    {"Display", "display"},
+    {"Events", "events"},
+    {"Imaging", "imaging"},
+    {"Media", "media"},
+    {"Media2", "media2"},
+    {"PTZ", "ptz"},
+    {"Receiver", "receiver"},
+    {"Recording", "recording"},
+    {"Replay", "replay"},
+    {"Search", "search"}
+  ]
 
   def list_devices(params \\ %{}) do
-    devices = Store.onvif_devices()
+    devices = Store.onvif_devices() |> filter_devices(params["q"] || params[:q])
     page_size = page_size(params["pageSize"] || params[:page_size])
     page = page(params["page"] || params[:page], length(devices), page_size)
     total = length(devices)
@@ -51,6 +71,8 @@ defmodule SimpleMediaServer.Onvif do
     with {:ok, existing} <- fetch_device(id),
          {:ok, device} <- normalize_device(raw, existing),
          {:ok, device} <- Store.update_onvif_device(device) do
+      restart_event_subscription_if_running(device)
+
       EventLogStore.append(:info, "ONVIF device updated: #{device.host}:#{device.port}", %{
         source: "onvif",
         event: "onvif_device_updated",
@@ -65,6 +87,8 @@ defmodule SimpleMediaServer.Onvif do
 
   def delete_device(id) when is_binary(id) do
     with {:ok, device} <- Store.delete_onvif_device(id) do
+      _ = EventSubscriber.stop(id)
+
       EventLogStore.append(:warning, "ONVIF device deleted: #{device.host}:#{device.port}", %{
         source: "onvif",
         event: "onvif_device_deleted",
@@ -74,6 +98,55 @@ defmodule SimpleMediaServer.Onvif do
       })
 
       {:ok, %{id: device.id, deleted: true}}
+    end
+  end
+
+  def events_status(id) when is_binary(id) do
+    with {:ok, device} <- fetch_device(id) do
+      {:ok,
+       %{
+         deviceId: id,
+         supported: events_supported?(device),
+         pullPointSupported: Events.supports_pull_point?(device),
+         eventsXaddr: Events.event_xaddr(device),
+         retentionDays: event_retention_days(device),
+         pullIntervalMs: event_pull_interval_ms(device),
+         subscription: EventSubscriber.status(id)
+       }}
+    end
+  end
+
+  def subscribe_events(id) when is_binary(id) do
+    with {:ok, device} <- fetch_device(id),
+         :ok <- validate_events_subscription_device(device),
+         {:ok, status} <- EventSubscriber.start(device) do
+      {:ok,
+       %{
+         deviceId: id,
+         supported: true,
+         eventsXaddr: Events.event_xaddr(device),
+         retentionDays: event_retention_days(device),
+         pullIntervalMs: event_pull_interval_ms(device),
+         subscription: status
+       }}
+    end
+  end
+
+  def unsubscribe_events(id) when is_binary(id) do
+    with {:ok, _device} <- fetch_device(id),
+         :ok <- EventSubscriber.stop(id) do
+      {:ok, %{deviceId: id, subscription: EventSubscriber.status(id)}}
+    end
+  end
+
+  def list_events(id, params \\ %{}) when is_binary(id) do
+    with {:ok, device} <- fetch_device(id) do
+      events = EventStore.list(id, params)
+
+      {:ok,
+       events
+       |> Map.put(:retentionDays, event_retention_days(device))
+       |> Map.put(:status, EventSubscriber.status(id))}
     end
   end
 
@@ -89,32 +162,93 @@ defmodule SimpleMediaServer.Onvif do
     end
   end
 
+  def check_capabilities(ids, opts \\ []) when is_list(ids) do
+    ids =
+      ids
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+      |> Enum.take(@max_capability_batch_size)
+
+    cond do
+      ids == [] ->
+        {:error, :empty_selection}
+
+      true ->
+        devices_by_id = Store.onvif_devices() |> Map.new(&{&1.id, &1})
+        devices = ids |> Enum.map(&Map.get(devices_by_id, &1)) |> Enum.reject(&is_nil/1)
+        missing_ids = Enum.reject(ids, &Map.has_key?(devices_by_id, &1))
+
+        EventLogStore.append(:info, "ONVIF capabilities check started", %{
+          source: "onvif",
+          event: "onvif_capabilities_check_started",
+          selected: length(ids),
+          tested: length(devices),
+          missing: length(missing_ids)
+        })
+
+        checked = probe_capability_candidates(devices, opts)
+
+        with {:ok, saved} <- Store.update_onvif_devices(checked) do
+          failed = Enum.count(saved, &(&1.capabilities_status == "error"))
+
+          EventLogStore.append(:info, "ONVIF capabilities check completed", %{
+            source: "onvif",
+            event: "onvif_capabilities_check_completed",
+            selected: length(ids),
+            tested: length(saved),
+            ok: length(saved) - failed,
+            failed: failed,
+            missing: length(missing_ids)
+          })
+
+          {:ok,
+           %{
+             selected: length(ids),
+             tested: length(saved),
+             ok: length(saved) - failed,
+             failed: failed,
+             missingIds: missing_ids,
+             devices: Enum.map(saved, &device_json/1)
+           }}
+        end
+    end
+  end
+
   def scan_from_config(opts \\ []) do
     config = Store.get()
-    existing_keys = config.onvif_devices |> Enum.map(&Config.onvif_device_key/1) |> MapSet.new()
     candidates = candidates_from_cameras(config.cameras, opts)
 
-    new_candidates =
-      Enum.reject(candidates, &MapSet.member?(existing_keys, Config.onvif_device_key(&1)))
+    {existing_updates, new_candidates} =
+      split_existing_scan_candidates(config.onvif_devices, candidates)
+
+    updated_existing =
+      existing_updates
+      |> Enum.filter(&onvif_scan_metadata_changed?/1)
+      |> Enum.map(&elem(&1, 1))
 
     EventLogStore.append(:info, "ONVIF scan started", %{
       source: "onvif",
       event: "onvif_scan_started",
       candidates: length(candidates),
       tested: length(new_candidates),
-      skippedExisting: length(candidates) - length(new_candidates)
+      skippedExisting: length(candidates) - length(new_candidates),
+      updatedExisting: length(updated_existing)
     })
 
     checked = probe_candidates(new_candidates, opts)
     successful = checked |> Enum.filter(&(&1.last_status == "ok")) |> Enum.map(&with_scan_id/1)
 
-    with {:ok, added} <- Store.merge_onvif_devices(successful) do
+    with {:ok, _updated} <- update_existing_scan_devices(updated_existing),
+         {:ok, added} <- Store.merge_onvif_devices(successful) do
       EventLogStore.append(:info, "ONVIF scan completed", %{
         source: "onvif",
         event: "onvif_scan_completed",
         candidates: length(candidates),
         tested: length(new_candidates),
         added: length(added),
+        updatedExisting: length(updated_existing),
         failed: Enum.count(checked, &(&1.last_status != "ok"))
       })
 
@@ -124,6 +258,7 @@ defmodule SimpleMediaServer.Onvif do
          tested: Enum.map(checked, &device_json/1),
          added: Enum.map(added, &device_json/1),
          skippedExisting: length(candidates) - length(new_candidates),
+         updatedExisting: length(updated_existing),
          failed: Enum.count(checked, &(&1.last_status != "ok")),
          devices: list_devices()
        }}
@@ -138,7 +273,57 @@ defmodule SimpleMediaServer.Onvif do
     |> merge_candidate_duplicates()
   end
 
+  defp split_existing_scan_candidates(existing_devices, candidates) do
+    existing_by_key = Map.new(existing_devices, &{Config.onvif_device_key(&1), &1})
+
+    candidates
+    |> Enum.reduce({%{}, []}, fn candidate, {updates, new_candidates} ->
+      key = Config.onvif_device_key(candidate)
+
+      case Map.get(existing_by_key, key) do
+        %OnvifDevice{} = existing ->
+          updated = merge_scan_metadata(existing, candidate)
+          {Map.put(updates, existing.id, {existing, updated}), new_candidates}
+
+        _other ->
+          {updates, [candidate | new_candidates]}
+      end
+    end)
+    |> then(fn {updates, new_candidates} ->
+      {Map.values(updates), Enum.reverse(new_candidates)}
+    end)
+  end
+
+  defp merge_scan_metadata(%OnvifDevice{} = existing, %OnvifDevice{} = candidate) do
+    streams =
+      (existing.source_streams ++ candidate.source_streams)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    %{
+      existing
+      | name: existing.name || candidate.name || List.first(streams),
+        source_streams: streams
+    }
+  end
+
+  defp onvif_scan_metadata_changed?({existing, updated}) do
+    existing.name != updated.name or existing.source_streams != updated.source_streams
+  end
+
+  defp update_existing_scan_devices([]), do: {:ok, []}
+  defp update_existing_scan_devices(devices), do: Store.update_onvif_devices(devices)
+
   def device_json(%OnvifDevice{} = device), do: Writer.onvif_device_to_map(device)
+
+  defp restart_event_subscription_if_running(%OnvifDevice{} = device) do
+    if EventSubscriber.status(device.id).running == true do
+      _ = EventSubscriber.stop(device.id)
+      _ = EventSubscriber.start(device)
+    end
+
+    :ok
+  end
 
   defp probe_candidates(candidates, opts) do
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
@@ -157,6 +342,30 @@ defmodule SimpleMediaServer.Onvif do
 
       {{:exit, reason}, candidate} ->
         apply_probe_result(
+          candidate,
+          DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
+          {:error, reason}
+        )
+    end)
+  end
+
+  defp probe_capability_candidates(candidates, opts) do
+    timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
+    max_concurrency = Keyword.get(opts, :max_concurrency, 8)
+
+    candidates
+    |> Task.async_stream(&probe_capabilities(&1, opts),
+      max_concurrency: max(1, max_concurrency),
+      timeout: timeout_ms + 1_000,
+      on_timeout: :kill_task
+    )
+    |> Enum.zip(candidates)
+    |> Enum.map(fn
+      {{:ok, %OnvifDevice{} = checked}, _candidate} ->
+        checked
+
+      {{:exit, reason}, candidate} ->
+        apply_capabilities_result(
           candidate,
           DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
           {:error, reason}
@@ -194,6 +403,33 @@ defmodule SimpleMediaServer.Onvif do
     end
   end
 
+  defp validate_events_subscription_device(%OnvifDevice{enabled: false}), do: {:error, :disabled}
+
+  defp validate_events_subscription_device(%OnvifDevice{} = device) do
+    cond do
+      not events_supported?(device) -> {:error, :events_not_supported}
+      not Events.supports_pull_point?(device) -> {:error, :pull_point_not_supported}
+      not is_binary(Events.event_xaddr(device)) -> {:error, :events_xaddr_missing}
+      true -> :ok
+    end
+  end
+
+  defp events_supported?(%OnvifDevice{} = device) do
+    is_map(device.capabilities) and is_map(device.capabilities["events"]) and
+      device.capabilities["events"]["available"] != false
+  end
+
+  defp event_retention_days(%OnvifDevice{events_retention_days: days}) when is_number(days),
+    do: days
+
+  defp event_retention_days(_device), do: SimpleMediaServer.onvif_event_retention_days()
+
+  defp event_pull_interval_ms(%OnvifDevice{events_pull_interval_ms: ms})
+       when is_integer(ms) and ms > 0,
+       do: ms
+
+  defp event_pull_interval_ms(_device), do: SimpleMediaServer.onvif_event_pull_interval_ms()
+
   defp stringify_keys(raw) do
     Map.new(raw, fn
       {key, value} when is_atom(key) -> {Atom.to_string(key), value}
@@ -209,6 +445,13 @@ defmodule SimpleMediaServer.Onvif do
     |> alias_key("last_status", "lastStatus")
     |> alias_key("last_error", "lastError")
     |> alias_key("last_checked_at", "lastCheckedAt")
+    |> alias_key("capabilities_status", "capabilitiesStatus")
+    |> alias_key("capabilities_error", "capabilitiesError")
+    |> alias_key("capabilities_checked_at", "capabilitiesCheckedAt")
+    |> alias_key("events_retention_days", "eventsRetentionDays")
+    |> alias_key("eventsRetensionDays", "eventsRetentionDays")
+    |> alias_key("events_pull_interval_ms", "eventsPullIntervalMs")
+    |> alias_key("eventsPollIntervalMs", "eventsPullIntervalMs")
     |> alias_key("source_streams", "sourceStreams")
   end
 
@@ -233,6 +476,7 @@ defmodule SimpleMediaServer.Onvif do
         Enum.map(candidate_ports, fn port ->
           %OnvifDevice{
             id: nil,
+            name: name,
             host: normalize_host(host),
             port: port,
             path: @default_path,
@@ -259,7 +503,11 @@ defmodule SimpleMediaServer.Onvif do
           |> Enum.reject(&is_nil/1)
           |> Enum.uniq()
 
-        %{existing | source_streams: streams}
+        %{
+          existing
+          | name: existing.name || candidate.name || List.first(streams),
+            source_streams: streams
+        }
       end)
     end)
     |> Map.values()
@@ -315,6 +563,46 @@ defmodule SimpleMediaServer.Onvif do
     end
   end
 
+  defp filter_devices(devices, nil), do: devices
+  defp filter_devices(devices, ""), do: devices
+
+  defp filter_devices(devices, query) when is_binary(query) do
+    query =
+      query
+      |> String.trim()
+      |> String.downcase()
+
+    if query == "" do
+      devices
+    else
+      Enum.filter(devices, fn device ->
+        device
+        |> device_search_text()
+        |> String.contains?(query)
+      end)
+    end
+  end
+
+  defp filter_devices(devices, _query), do: devices
+
+  defp device_search_text(%OnvifDevice{} = device) do
+    [
+      device.name,
+      device.host,
+      device.port,
+      device.path,
+      device.username,
+      onvif_url(device),
+      Enum.join(device.source_streams || [], " ")
+    ]
+    |> Enum.map(&search_value/1)
+    |> Enum.join(" ")
+    |> String.downcase()
+  end
+
+  defp search_value(nil), do: ""
+  defp search_value(value), do: to_string(value)
+
   defp parse_integer(value) when is_integer(value), do: value
 
   defp parse_integer(value) when is_binary(value) do
@@ -341,6 +629,27 @@ defmodule SimpleMediaServer.Onvif do
     apply_probe_result(device, checked_at, result)
   end
 
+  defp probe_capabilities(%OnvifDevice{} = device, opts) do
+    probe_fun =
+      Keyword.get(opts, :capabilities_probe_fun) ||
+        Application.get_env(:simple_media_server, :onvif_capabilities_probe_fun)
+
+    result =
+      cond do
+        is_function(probe_fun, 1) ->
+          probe_fun.(device)
+
+        is_function(probe_fun, 2) ->
+          probe_fun.(device, opts)
+
+        true ->
+          soap_capabilities_probe(device, Keyword.get(opts, :timeout_ms, @default_timeout_ms))
+      end
+
+    checked_at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    apply_capabilities_result(device, checked_at, result)
+  end
+
   defp soap_probe(%OnvifDevice{} = device, timeout_ms) do
     url = onvif_url(device)
     body = device_information_envelope(device.username, device.password)
@@ -352,6 +661,31 @@ defmodule SimpleMediaServer.Onvif do
     case :httpc.request(:post, request, http_options, options) do
       {:ok, {{_version, status, _reason}, _headers, response_body}} when status in 200..299 ->
         parse_device_information(response_body)
+
+      {:ok, {{_version, status, _reason}, _headers, response_body}} when status in [401, 403] ->
+        {:error, {:auth_failed, status, fault_text(response_body)}}
+
+      {:ok, {{_version, status, _reason}, _headers, response_body}} ->
+        {:error, {:http_status, status, fault_text(response_body)}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  defp soap_capabilities_probe(%OnvifDevice{} = device, timeout_ms) do
+    url = onvif_url(device)
+    body = capabilities_envelope(device.username, device.password)
+    headers = [{~c"accept", ~c"application/soap+xml, text/xml"}]
+    request = {String.to_charlist(url), headers, ~c"application/soap+xml; charset=utf-8", body}
+    http_options = [timeout: timeout_ms, connect_timeout: timeout_ms]
+    options = [body_format: :binary]
+
+    case :httpc.request(:post, request, http_options, options) do
+      {:ok, {{_version, status, _reason}, _headers, response_body}} when status in 200..299 ->
+        parse_capabilities(response_body)
 
       {:ok, {{_version, status, _reason}, _headers, response_body}} when status in [401, 403] ->
         {:error, {:auth_failed, status, fault_text(response_body)}}
@@ -389,6 +723,35 @@ defmodule SimpleMediaServer.Onvif do
     end
   end
 
+  defp parse_capabilities(body) when is_binary(body) do
+    cond do
+      body =~ "GetCapabilitiesResponse" ->
+        capabilities =
+          @capability_tags
+          |> Enum.reduce(%{}, fn {tag, key}, acc ->
+            case tag_block(body, tag) do
+              nil -> acc
+              block -> Map.put(acc, key, capability_entry(block))
+            end
+          end)
+
+        if capabilities == %{} do
+          {:error, :capabilities_not_found}
+        else
+          {:ok, capabilities}
+        end
+
+      auth_fault?(body) ->
+        {:error, {:auth_failed, fault_text(body)}}
+
+      fault_text(body) ->
+        {:error, {:soap_fault, fault_text(body)}}
+
+      true ->
+        {:error, :unexpected_response}
+    end
+  end
+
   defp apply_probe_result(device, checked_at, {:ok, info}) when is_map(info) do
     %{
       device
@@ -411,6 +774,35 @@ defmodule SimpleMediaServer.Onvif do
     %{device | last_status: "error", last_error: inspect(other), last_checked_at: checked_at}
   end
 
+  defp apply_capabilities_result(device, checked_at, {:ok, capabilities})
+       when is_map(capabilities) do
+    %{
+      device
+      | capabilities: normalize_capabilities(capabilities),
+        capabilities_status: "ok",
+        capabilities_error: nil,
+        capabilities_checked_at: checked_at
+    }
+  end
+
+  defp apply_capabilities_result(device, checked_at, {:error, reason}) do
+    %{
+      device
+      | capabilities_status: "error",
+        capabilities_error: inspect(reason),
+        capabilities_checked_at: checked_at
+    }
+  end
+
+  defp apply_capabilities_result(device, checked_at, other) do
+    %{
+      device
+      | capabilities_status: "error",
+        capabilities_error: inspect(other),
+        capabilities_checked_at: checked_at
+    }
+  end
+
   defp merge_probe_result(device, checked) do
     %{
       device
@@ -424,6 +816,30 @@ defmodule SimpleMediaServer.Onvif do
         last_checked_at: checked.last_checked_at
     }
   end
+
+  defp normalize_capabilities(capabilities) do
+    capabilities
+    |> Enum.reduce(%{}, fn {key, value}, acc ->
+      key = to_string(key)
+      if key == "", do: acc, else: Map.put(acc, key, normalize_capability_value(value))
+    end)
+  end
+
+  defp normalize_capability_value(value) when is_map(value) do
+    Map.new(value, fn {key, child} -> {to_string(key), normalize_capability_value(child)} end)
+  end
+
+  defp normalize_capability_value(value) when is_list(value) do
+    Enum.map(value, &normalize_capability_value/1)
+  end
+
+  defp normalize_capability_value(value)
+       when is_binary(value) or is_boolean(value) or is_number(value) do
+    value
+  end
+
+  defp normalize_capability_value(nil), do: nil
+  defp normalize_capability_value(value), do: inspect(value)
 
   defp with_scan_id(%OnvifDevice{} = device) do
     %{device | id: device.id || generated_id(device)}
@@ -463,6 +879,59 @@ defmodule SimpleMediaServer.Onvif do
     </s:Envelope>
     """
   end
+
+  defp capabilities_envelope(username, password) do
+    security = wsse_security_header(username, password)
+
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+      <s:Header>#{security}</s:Header>
+      <s:Body>
+        <tds:GetCapabilities>
+          <tds:Category>All</tds:Category>
+        </tds:GetCapabilities>
+      </s:Body>
+    </s:Envelope>
+    """
+  end
+
+  defp tag_block(body, tag) do
+    pattern = ~r/<(?:\w+:)?#{tag}(?:\s[^>]*)?>(.*?)<\/(?:\w+:)?#{tag}>/s
+
+    case Regex.run(pattern, body) do
+      [_full, value] -> value
+      _other -> nil
+    end
+  end
+
+  defp capability_entry(block) do
+    %{"available" => true}
+    |> put_capability_optional("xaddr", tag_text(block, "XAddr"))
+    |> put_capability_optional("features", capability_leaf_values(block))
+  end
+
+  defp capability_leaf_values(block) do
+    ~r/<(?:\w+:)?([A-Za-z][\w.-]*)(?:\s[^>]*)?>([^<]*)<\/(?:\w+:)?\1>/s
+    |> Regex.scan(block)
+    |> Enum.reduce(%{}, fn [_full, tag, value], acc ->
+      value = value |> strip_xml() |> xml_unescape() |> String.trim()
+
+      cond do
+        value == "" -> acc
+        tag == "XAddr" -> acc
+        String.length(value) > 512 -> acc
+        true -> Map.put_new(acc, tag, value)
+      end
+    end)
+    |> empty_map_to_nil()
+  end
+
+  defp put_capability_optional(map, _key, nil), do: map
+  defp put_capability_optional(map, _key, value) when value == %{}, do: map
+  defp put_capability_optional(map, key, value), do: Map.put(map, key, value)
+  defp empty_map_to_nil(value) when value == %{}, do: nil
+  defp empty_map_to_nil(value), do: value
 
   defp wsse_security_header(nil, _password), do: ""
   defp wsse_security_header("", _password), do: ""

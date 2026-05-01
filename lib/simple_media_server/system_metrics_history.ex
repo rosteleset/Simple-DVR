@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
 
   require Logger
 
+  alias SimpleMediaServer.IngestProfiler
   alias SimpleMediaServer.SystemMetrics
 
   @sample_timeout_ms 10_000
@@ -25,10 +26,18 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "cpuBusy",
                  "cpuPercent",
                  "cpuTotal",
+                 "disks",
                  "dvrDiskPath",
                  "dvrDiskPercent",
                  "dvrDiskTotalBytes",
                  "dvrDiskUsedBytes",
+                 "ingestCpuCorePercent",
+                 "ingestCpuPercent",
+                 "ingestNativeThreadStreams",
+                 "ingestProcessStreams",
+                 "ingestRunningStreams",
+                 "ingestSampledCpuStreams",
+                 "ingestUnknownCpuStreams",
                  "memoryPercent",
                  "memoryTotalBytes",
                  "memoryUsedBytes",
@@ -64,6 +73,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     collected_at = snapshot[:collectedAt] || snapshot["collectedAt"]
     unix_ms = unix_ms(collected_at)
     cpu = map_value(snapshot, :cpu)
+    ingest_profile = map_value(snapshot, :ingestProfile)
     memory = map_value(snapshot, :memory)
     processes = map_value(snapshot, :processes)
     network = map_value(snapshot, :network)
@@ -78,6 +88,13 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       cpuPercent: cpu_percent(cpu, previous_sample),
       cpuTotal: get_in_map(cpu, [:aggregate, :total]),
       cpuBusy: get_in_map(cpu, [:aggregate, :busy]),
+      ingestCpuPercent: ingest_cpu_percent(ingest_profile, cpu),
+      ingestCpuCorePercent: ingest_cpu_core_percent(ingest_profile),
+      ingestRunningStreams: get_in_map(ingest_profile, [:summary, :runningStreams]),
+      ingestSampledCpuStreams: get_in_map(ingest_profile, [:summary, :sampledCpuStreams]),
+      ingestNativeThreadStreams: get_in_map(ingest_profile, [:summary, :nativeThreadStreams]),
+      ingestProcessStreams: get_in_map(ingest_profile, [:summary, :processStreams]),
+      ingestUnknownCpuStreams: get_in_map(ingest_profile, [:summary, :unknownCpuStreams]),
       memoryPercent: percent(map_value(memory, :usedBytes), map_value(memory, :totalBytes)),
       memoryUsedBytes: map_value(memory, :usedBytes),
       memoryTotalBytes: map_value(memory, :totalBytes),
@@ -88,6 +105,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       txBitsPerSecond: network_rate(:tx, unix_ms, network_totals, previous_sample),
       processCount: get_in_map(processes, [:summary, :total]),
       threadCount: get_in_map(processes, [:summary, :threads]),
+      disks: history_disks(disks),
       rootDiskPercent: disk_percent(root_disk),
       rootDiskUsedBytes: map_value(root_disk, :usedBytes),
       rootDiskTotalBytes: map_value(root_disk, :totalBytes),
@@ -152,6 +170,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         include_process_samples: false,
         include_beam_state_size: false
       )
+      |> maybe_put_ingest_profile()
 
     previous = List.last(state.samples)
     sample = sample_from_snapshot(snapshot, previous)
@@ -257,10 +276,26 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     map
     |> Map.new(fn {key, value} -> {normalize_key(key), value} end)
     |> ensure_unix_ms()
+    |> ensure_sample_defaults()
   end
 
   defp ensure_unix_ms(%{unixMs: unix_ms} = sample) when is_number(unix_ms), do: sample
   defp ensure_unix_ms(sample), do: Map.put(sample, :unixMs, unix_ms(sample[:collectedAt]))
+
+  defp ensure_sample_defaults(sample) do
+    Map.merge(
+      %{
+        ingestCpuCorePercent: nil,
+        ingestCpuPercent: nil,
+        ingestNativeThreadStreams: nil,
+        ingestProcessStreams: nil,
+        ingestRunningStreams: nil,
+        ingestSampledCpuStreams: nil,
+        ingestUnknownCpuStreams: nil
+      },
+      sample
+    )
+  end
 
   defp normalize_key(key) when is_binary(key) do
     if MapSet.member?(@sample_keys, key), do: String.to_existing_atom(key), else: key
@@ -302,6 +337,40 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       true ->
         nil
     end
+  end
+
+  defp ingest_cpu_core_percent(ingest_profile) do
+    get_in_map(ingest_profile, [:summary, :totalCpuPercent])
+  end
+
+  defp ingest_cpu_percent(ingest_profile, cpu) do
+    total_cpu_percent = ingest_cpu_core_percent(ingest_profile)
+    logical_cores = map_value(ingest_profile, :logicalCores) || map_value(cpu, :logicalCores)
+
+    if is_number(total_cpu_percent) and is_number(logical_cores) and logical_cores > 0 do
+      total_cpu_percent
+      |> Kernel./(logical_cores)
+      |> clamp(0, 100)
+    end
+  end
+
+  defp maybe_put_ingest_profile(snapshot) do
+    case history_ingest_profile() do
+      profile when is_map(profile) -> Map.put(snapshot, :ingestProfile, profile)
+      _other -> snapshot
+    end
+  end
+
+  defp history_ingest_profile do
+    IngestProfiler.profile(include_streams: false)
+  rescue
+    error ->
+      Logger.warning("System metrics history ingest sample failed: #{Exception.message(error)}")
+      nil
+  catch
+    kind, reason ->
+      Logger.warning("System metrics history ingest sample failed: #{inspect({kind, reason})}")
+      nil
   end
 
   defp network_rate(direction, unix_ms, totals, previous) do
@@ -350,6 +419,26 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     do:
       map_value(disk, :usedPercent) ||
         percent(map_value(disk, :usedBytes), map_value(disk, :totalBytes))
+
+  defp history_disks(disks) do
+    disks
+    |> Enum.map(&history_disk/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq_by(&(map_value(&1, :path) || map_value(&1, :mount) || map_value(&1, :filesystem)))
+  end
+
+  defp history_disk(disk) when is_map(disk) do
+    %{
+      path: disk_path(disk),
+      mount: map_value(disk, :mount),
+      filesystem: map_value(disk, :filesystem),
+      usedPercent: disk_percent(disk),
+      usedBytes: map_value(disk, :usedBytes),
+      totalBytes: map_value(disk, :totalBytes)
+    }
+  end
+
+  defp history_disk(_disk), do: nil
 
   defp percent(used, total) when is_number(used) and is_number(total) and total > 0 do
     used / total * 100

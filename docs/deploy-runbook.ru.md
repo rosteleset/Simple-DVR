@@ -47,7 +47,7 @@ ssh <server> '
 | Сервер | Назначение | SSH | Unit | Install dir | Config/state | License | Temp/build dirs | Инструменты |
 |---|---|---|---|---|---|---|---|---|
 | `video-server.freedom1.ru` | production/protected | `root@video-server.freedom1.ru`, пароль только из secret-channel | `simple-dvr` | `/opt/simple-dvr` | `/var/lib/simple-dvr/config.json`, `/var/lib/simple-dvr/simple-dvr.env` | protected, `/var/lib/simple-dvr/license.json` | `/var/dvr/tmp`, Cargo target `/var/dvr/tmp/ffmpeg_ingest_nif-target` | `/usr/local/bin/mix`, `/usr/local/bin/elixir`, `/usr/bin/cargo`, `/usr/bin/rustc`; не использовать `/opt/elixir/bin` |
-| `rbt.sesameware.com` | internal staging/unprotected | `openclaw@rbt.sesameware.com` | `simple-media-server` по умолчанию | `/opt/simple-dvr` | `/opt/simple-dvr/config.json` по умолчанию | unprotected override | `/var/dvr/tmp` | через `scripts/deploy-rbt-unprotected.sh` |
+| `rbt.sesameware.com` | internal staging/unprotected | `openclaw@rbt.sesameware.com` | `simple-media-server` | `/opt/simple-dvr` | config: `/opt/simple-dvr/config.json`; state: `/var/lib/simple-dvr` | unprotected override | `/var/dvr/tmp`; Cargo/Rust через `~openclaw/.cargo/bin` | через `scripts/deploy-rbt-unprotected.sh` |
 
 ## `video-server.freedom1.ru`
 
@@ -64,6 +64,9 @@ Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
 
 - env file: `/var/lib/simple-dvr/simple-dvr.env`;
 - места в `/` мало, build/temp держать в `/var/dvr/tmp`;
+- `/tmp` на этом сервере может отсутствовать или быть слишком маленьким.
+  Перед build/deploy проверять его наличие и права, но тяжёлые временные
+  файлы всё равно направлять в `/var/dvr/tmp`;
 - `mix` и `elixir` доступны как `/usr/local/bin/mix` и
   `/usr/local/bin/elixir`; `/opt/elixir/bin` на этом сервере отсутствует;
 - Rust/Cargo: `/usr/bin/rustc` и `/usr/bin/cargo`;
@@ -127,12 +130,63 @@ ssh "$SERVER" '
   export RUSTUP_HOME=/var/dvr/tmp/rustup
   export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
 
+  if [ ! -d /tmp ]; then
+    install -d -m 1777 /tmp
+  else
+    chmod 1777 /tmp
+  fi
+
   mkdir -p "$TMPDIR" "$RELEASE_TMP" "$CARGO_HOME" "$RUSTUP_HOME" "$CARGO_TARGET_DIR"
   mix deps.get --only prod
   mix compile
+  scripts/build-ffmpeg-ingest-nif.sh
   mix release --overwrite
+
+  NIF="_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so"
+  if [ ! -f "$NIF" ] && [ -f priv/native/ffmpeg_ingest_nif.so ]; then
+    mkdir -p "$(dirname "$NIF")"
+    cp -f priv/native/ffmpeg_ingest_nif.so "$NIF"
+  fi
+  test -f "$NIF"
+  file "$NIF"
 '
 ```
+
+`ffmpeg_ingest_nif.so` должен быть собран до `mix release`, потому что release
+забирает содержимое `priv/` в момент сборки. Если `.so` отсутствует в release,
+`ffmpeg_nif` тихо уходит в fallback на отдельный `/usr/bin/ffmpeg` для каждого
+потока, и `simple-dvr.service` начинает держать десятки гигабайт памяти в
+дочерних `ffmpeg` процессах. Production deploy должен падать, а не продолжать
+установку, если файл
+`_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`
+не найден.
+
+Если `scripts/build-ffmpeg-ingest-nif.sh` падает с ошибкой Cargo lock вроде
+`lock file version 4 requires -Znext-lockfile-bump`, системный Rust слишком
+старый. Ставить временный toolchain нужно в `/var/dvr/tmp`, не в `/root` и не в
+маленький `/`:
+
+```bash
+export RUST_ROOT=/var/dvr/tmp/simpledvr-rust
+export CARGO_HOME="$RUST_ROOT/.cargo"
+export RUSTUP_HOME="$RUST_ROOT/.rustup"
+export TMPDIR=/var/dvr/tmp
+mkdir -p "$RUST_ROOT" "$TMPDIR"
+curl -sSfL https://static.rust-lang.org/rustup/rustup-init.sh -o /var/dvr/tmp/rustup-init.sh
+chmod +x /var/dvr/tmp/rustup-init.sh
+/var/dvr/tmp/rustup-init.sh -y --no-modify-path --default-toolchain stable --profile minimal
+. "$CARGO_HOME/env"
+```
+
+Если rustup/mktemp падает с `failed to create directory via template
+'/tmp/tmp.XXXXXXXXXX'`, значит `/tmp` отсутствует или имеет неправильные права:
+
+```bash
+install -d -m 1777 /tmp
+```
+
+После этого повторить сборку NIF с `TMPDIR=/var/dvr/tmp` и
+`CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target`.
 
 Restart и smoke-check:
 
@@ -154,6 +208,10 @@ ssh "$SERVER" '
   curl -fsS "${H[@]}" http://127.0.0.1:3000/api/system/version | jq .version
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/system/history?range=1h" | jq "{range, samples:(.samples|length)}"
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=1" | jq "{total,page,pageSize}"
+
+  find /opt/simple-dvr/_build/prod/rel/simple_media_server \
+    -path "*/priv/native/ffmpeg_ingest_nif.so" -type f -print -exec file {} \;
+  ps -eo comm=,args= | awk '"'"'$1=="ffmpeg" && $0 ~ /\/var\/dvr\/segments\// {n++} END {print "ingest ffmpeg CLI processes:", n+0}'"'"'
 '
 ```
 
@@ -166,6 +224,26 @@ https://video-server.freedom1.ru/admin?token=<management-token>
 `<management-token>` брать из secret-channel или server env, в git не писать.
 
 ## `rbt.sesameware.com`
+
+Текущее состояние стенда:
+
+- ветка runtime: `elexir-webrtc`;
+- service unit: `simple-media-server`, не `simple-dvr`;
+- install dir: `/opt/simple-dvr`, это rsync-копия без `.git`;
+- config намеренно остаётся в `/opt/simple-dvr/config.json` и не копируется
+  deploy script'ом;
+- state dir: `/var/lib/simple-dvr`; там лежат runtime files вроде
+  `ffmpeg-args-rules.json` и `system-metrics-history.jsonl`;
+- protected license отключена drop-in'ом `zz-unprotected-rbt.conf`;
+- build temp: `/var/dvr/tmp`;
+- Rust/Cargo ставились через rustup в `~openclaw/.cargo/bin`; deploy script
+  добавляет этот путь в `PATH`, потому что apt Rust на Ubuntu 24.04 слишком
+  старый для текущего `rustler`;
+- SRS удалён с сервера. Порты `1935`, `1985`, `8000` не должны слушаться;
+- nginx `/[camera]/whep/` должен проксировать native WHEP в SimpleDVR
+  `http://127.0.0.1:3000`, а не старый SRS API `127.0.0.1:1985`;
+- публичная панель открывается через nginx `https://rbt.sesameware.com:8443/admin`,
+  management token передавать только из secret-channel.
 
 Для `rbt` использовать готовый скрипт:
 
@@ -194,13 +272,50 @@ scripts/deploy-rbt-unprotected.sh
 - ставит override `SIMPLE_DVR_LICENSE_REQUIRED=false`;
 - перезапускает `simple-media-server`.
 
+Если деплоится незакоммиченный checkout, `/api/system/version` будет показывать
+`dirty=true`. Для clean version metadata сначала commit/push нужные изменения,
+затем запускайте deploy из чистого рабочего дерева.
+
+Перед первым deploy после изменения Rust NIF API удалите remote `.so`, чтобы
+он пересобрался, а не был переиспользован:
+
+```bash
+ssh openclaw@rbt.sesameware.com \
+  'rm -f /opt/simple-dvr/priv/native/ffmpeg_ingest_nif.so \
+         /opt/simple-dvr/_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so'
+```
+
+Обычный deploy:
+
+```bash
+BUILD_TMP_DIR=/var/dvr/tmp scripts/deploy-rbt-unprotected.sh
+```
+
 Smoke-check:
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com \
 SERVICE=simple-media-server \
+MANAGEMENT_TOKEN=<management-token-from-secret-channel> \
 scripts/rbt-smoke-check.sh
 ```
+
+После deploy дополнительно проверить server-specific invariants:
+
+```bash
+ssh openclaw@rbt.sesameware.com '
+  systemctl is-active simple-media-server
+  systemctl is-active srs 2>/dev/null || true
+  ss -ltnup | grep -E ":(1935|1985|8000)\b" || true
+  sudo nginx -T 2>/dev/null | grep -nE "whep|1985|127\.0\.0\.1:3000" | sed -n "1,120p"
+  find /opt/simple-dvr/_build/prod/rel/simple_media_server \
+    -path "*/priv/native/ffmpeg_ingest_nif.so" -type f -print -exec file {} \;
+'
+```
+
+Ожидаемо: `simple-media-server` active, `srs` отсутствует или inactive,
+старые SRS-порты не слушаются, WHEP proxy идёт в `127.0.0.1:3000`, native NIF
+является Linux ELF для архитектуры сервера.
 
 ## Если remote install является git checkout
 
@@ -238,6 +353,11 @@ ssh <server> '
   `command -v mix` и `command -v elixir`.
 - Не задал `TMPDIR=/var/dvr/tmp` на сервере с маленьким `/`: сборка может
   упереться в место.
+- Не создал `/tmp` с правами `1777`: rustup/mktemp могут падать даже при
+  отдельном `TMPDIR`, если утилита внутри ожидает стандартный `/tmp`.
+- Собрал `ffmpeg_ingest_nif.so` после `mix release` или не проверил его наличие
+  внутри release: все потоки с `ffmpeg_nif` уйдут в CLI fallback и поднимут
+  память сервиса примерно на десятки MiB на поток.
 - Не записал `priv/server-version.json` с правильным commit на rsync-сервере
   без `.git`: UI покажет старую/пустую версию.
 - Не подставил management token в smoke-check: `/api/system/*` может вернуть

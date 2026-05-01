@@ -416,13 +416,13 @@ tr:last-child td {
 
 .dashboard-chart-section {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
 .dashboard-chart-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .dashboard-chart-updated {
@@ -432,17 +432,17 @@ tr:last-child td {
 
 .chart-card {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
-  padding: 18px 20px;
+  padding: 12px 14px;
   box-shadow: var(--shadow);
 }
 
 .chart-card-wide {
-  min-height: 310px;
+  min-height: 0;
 }
 
 .chart-card-head,
@@ -454,18 +454,20 @@ tr:last-child td {
 }
 
 .chart-card-head {
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px 14px;
+  flex-wrap: wrap;
 }
 
 .chart-title {
   min-width: 0;
-  gap: 10px;
+  gap: 8px;
 }
 
 .chart-title h3 {
   margin: 0;
-  font-size: 19px;
+  font-size: 17px;
   line-height: 1.2;
 }
 
@@ -473,8 +475,8 @@ tr:last-child td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
   background: #eef6f1;
   color: var(--accent-2);
@@ -494,24 +496,34 @@ tr:last-child td {
 
 .chart-values {
   justify-content: flex-end;
-  gap: 22px;
-  flex-wrap: wrap;
+  gap: 12px;
+  flex-wrap: nowrap;
 }
 
 .chart-value {
   align-items: flex-end;
   flex-direction: column;
   gap: 3px;
+  min-width: 86px;
   color: var(--muted);
   font-size: 12px;
 }
 
 .chart-value strong {
-  font-size: 19px;
+  font-size: 18px;
   line-height: 1;
+  white-space: nowrap;
+}
+
+.chart-value small {
+  white-space: nowrap;
 }
 
 .chart-value.is-rx strong {
+  color: #5b84ff;
+}
+
+.chart-value.is-cpu-total strong {
   color: #5b84ff;
 }
 
@@ -519,26 +531,39 @@ tr:last-child td {
   color: #2aa876;
 }
 
+.chart-value.is-ingest-cpu strong {
+  color: #e06b2f;
+}
+
 .history-chart {
   display: block;
   width: 100%;
-  min-height: 170px;
+  height: 120px;
+  min-height: 0;
 }
 
 .chart-card-wide .history-chart {
-  min-height: 220px;
+  height: 150px;
 }
 
 .chart-legend {
   display: flex;
-  gap: 18px;
+  gap: 12px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
+  line-height: 1.2;
   flex-wrap: wrap;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
 }
 
 .legend-item::before {
   display: inline-block;
+  flex: 0 0 auto;
   width: 11px;
   height: 11px;
   margin-right: 6px;
@@ -555,8 +580,28 @@ tr:last-child td {
   color: #2aa876;
 }
 
+.legend-item.is-cpu-total {
+  color: #5b84ff;
+}
+
+.legend-item.is-ingest-cpu {
+  color: #e06b2f;
+}
+
+.legend-item.is-beam-memory {
+  color: #7c5cff;
+}
+
+.legend-item.is-root-disk {
+  color: #5b84ff;
+}
+
+.legend-item.is-dvr-disk {
+  color: #2aa876;
+}
+
 .chart-meter {
-  height: 8px;
+  height: 7px;
   overflow: hidden;
   border-radius: 99px;
   background: #d9e2e7;
@@ -580,7 +625,25 @@ tr:last-child td {
 
 .chart-note {
   color: var(--muted);
-  font-size: 14px;
+  font-size: 12px;
+}
+
+.disk-detail-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+
+.disk-detail-row + .disk-detail-row {
+  margin-top: 4px;
+}
+
+.disk-detail-marker {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
 }
 
 .toast {

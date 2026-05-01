@@ -1148,6 +1148,31 @@ video {
   min-width: 0;
 }
 
+.onvif-toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.search-field {
+  display: grid;
+  gap: 4px;
+  min-width: min(100%, 280px);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bulk-count {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.table-shell {
+  overflow: auto;
+}
+
 .compact-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -1180,7 +1205,44 @@ video {
 }
 
 .onvif-table {
-  min-width: 920px;
+  width: 100%;
+  min-width: 1080px;
+  border-collapse: collapse;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.onvif-table th,
+.onvif-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.onvif-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.onvif-table td {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.onvif-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.select-col {
+  width: 34px;
+  text-align: center;
 }
 
 .onvif-table tr.is-active td {
@@ -1225,6 +1287,89 @@ video {
   border-color: rgba(179, 38, 30, 0.32);
   background: #fff5f4;
   color: var(--danger);
+}
+
+.onvif-capabilities-panel,
+.onvif-events-panel {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.onvif-capabilities-panel h4,
+.onvif-events-panel h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.onvif-capabilities {
+  display: grid;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.onvif-capability-meta {
+  color: var(--muted);
+}
+
+.onvif-capability-list {
+  display: grid;
+  gap: 6px;
+}
+
+.onvif-capability-item {
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  padding: 8px;
+  min-width: 0;
+}
+
+.onvif-capability-item strong {
+  color: var(--text);
+}
+
+.onvif-capability-item span,
+.muted-text {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.onvif-events-status {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.onvif-events-list {
+  display: grid;
+  gap: 6px;
+  max-height: 340px;
+  overflow: auto;
+}
+
+.onvif-event-item {
+  display: grid;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  padding: 8px;
+  font-size: 12px;
+}
+
+.onvif-event-item strong {
+  color: var(--text);
+}
+
+.onvif-event-item span {
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .session-columns {

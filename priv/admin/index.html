@@ -363,9 +363,16 @@
                       <span class="chart-icon is-cpu">▣</span>
                       <h3>CPU</h3>
                     </div>
-                    <strong id="history-cpu-current">-</strong>
+                    <div class="chart-values">
+                      <span class="chart-value is-cpu-total"><strong id="history-cpu-current">-</strong><small>CPU</small></span>
+                      <span class="chart-value is-ingest-cpu"><strong id="history-ingest-cpu-current">-</strong><small>Ingest</small></span>
+                    </div>
                   </div>
                   <canvas id="cpu-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-cpu-total">CPU</span>
+                    <span class="legend-item is-ingest-cpu">Ingest CPU</span>
+                  </div>
                   <div class="chart-meter"><span id="history-cpu-meter"></span></div>
                   <div class="chart-note" id="history-cpu-note">-</div>
                 </div>
@@ -392,6 +399,9 @@
                     <strong id="history-beam-current">-</strong>
                   </div>
                   <canvas id="beam-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-beam-memory">BEAM memory</span>
+                  </div>
                   <div class="chart-note" id="history-beam-note">-</div>
                 </div>
 
@@ -404,6 +414,10 @@
                     <strong id="history-disk-current">-</strong>
                   </div>
                   <canvas id="disk-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend" id="history-disk-legend">
+                    <span class="legend-item is-root-disk">/</span>
+                    <span class="legend-item is-dvr-disk">DVR</span>
+                  </div>
                   <div class="chart-meter"><span id="history-disk-meter"></span></div>
                   <div class="chart-note" id="history-disk-note">-</div>
                 </div>
@@ -664,13 +678,49 @@
                 </label>
               </div>
               <label class="inline-check"><input id="onvif-enabled" type="checkbox" checked /> Enabled</label>
+              <label>
+                Хранить события, дней
+                <input id="onvif-events-retention-days" type="number" min="0" step="0.25" placeholder="7" />
+              </label>
+              <label>
+                Интервал опроса событий, мс
+                <input id="onvif-events-pull-interval-ms" type="number" min="500" step="500" placeholder="2000" />
+              </label>
               <div class="button-row form-actions">
                 <button type="submit">Сохранить</button>
                 <button type="button" id="check-onvif-device">Проверить</button>
                 <button type="button" id="delete-onvif-device" class="danger">Удалить</button>
               </div>
+              <div class="onvif-capabilities-panel">
+                <h4>ONVIF возможности</h4>
+                <div class="onvif-capabilities" id="onvif-capabilities">Устройство не выбрано</div>
+              </div>
+              <div class="onvif-events-panel">
+                <div class="section-head">
+                  <h4>События движения</h4>
+                  <div class="button-row">
+                    <button type="button" id="subscribe-onvif-events">Подписаться</button>
+                    <button type="button" id="unsubscribe-onvif-events">Остановить</button>
+                    <button type="button" id="refresh-onvif-events">Обновить</button>
+                  </div>
+                </div>
+                <div class="onvif-events-status" id="onvif-events-status">Устройство не выбрано</div>
+                <div class="onvif-events-list" id="onvif-events-list"></div>
+              </div>
             </form>
             <div class="onvif-list-panel">
+              <div class="onvif-toolbar">
+                <label class="search-field">
+                  Фильтр
+                  <input id="onvif-filter" type="search" placeholder="Название, host или URL" autocomplete="off" />
+                </label>
+                <div class="button-row">
+                  <button id="select-visible-onvif" type="button">Выбрать видимые</button>
+                  <button id="clear-onvif-selection" type="button">Снять выбор</button>
+                  <button id="check-onvif-capabilities" type="button">Проверить возможности</button>
+                </div>
+              </div>
+              <div class="bulk-count" id="onvif-selection-count">0 выбрано</div>
               <div class="pagination-row">
                 <span id="onvif-pagination-info">0-0 из 0</span>
                 <div class="pagination-actions">
@@ -693,12 +743,14 @@
                 <table class="onvif-table">
                   <thead>
                     <tr>
-                      <th>Host</th>
+                      <th class="select-col"><input id="select-page-onvif" type="checkbox" aria-label="Выбрать страницу ONVIF устройств" /></th>
+                      <th>Название / URL</th>
                       <th>Login</th>
                       <th>Модель</th>
                       <th>Статус</th>
+                      <th>Возможности</th>
                       <th>Потоки</th>
-                      <th></th>
+                      <th>Действия</th>
                     </tr>
                   </thead>
                   <tbody id="onvif-devices"></tbody>

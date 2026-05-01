@@ -12,4 +12,8 @@ defmodule SimpleMediaServer.Names do
   def segment_index(camera_name) do
     {:via, Registry, {SimpleMediaServer.Registry, {:segment_index, camera_name}}}
   end
+
+  def onvif_event_subscriber(device_id) do
+    {:via, Registry, {SimpleMediaServer.Registry, {:onvif_event_subscriber, device_id}}}
+  end
 end
