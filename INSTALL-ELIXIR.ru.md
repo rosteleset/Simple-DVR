@@ -111,6 +111,7 @@ http://127.0.0.1:3000/
 Endpoint для runtime-management:
 
 - `GET /api/system/status`
+- `GET /api/system/history`
 - `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
@@ -270,7 +271,7 @@ http://127.0.0.1:3000/dashboard
 
 Для текущего выбранного потока панель также показывает поддерживаемые playback/archive и management API URL и копирует их в формате `METHOD URL`.
 
-Страница `/dashboard` опрашивает `GET /api/system/status` и `GET /api/system/ingest_profile`, показывает загрузку CPU/ядер, load average, RAM/swap, счетчики и top процессов, per-stream ingest CPU/stage counters, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback. Dashboard принимает тот же query/session management token, что и `/admin`, но намеренно не показывает видимую форму ввода токена.
+Страница `/dashboard` перенаправляет на `/admin#dashboard`. Dashboard имеет режимы `Графики` и `Текущее состояние`. Режим `Графики` читает `GET /api/system/history`, где SimpleDVR хранит компактную историю системных показателей за 7 суток в state dir; доступны масштабы неделя, сутки, 6 часов и час. По умолчанию сбор идёт раз в 60 секунд в `system-metrics-history.jsonl`; путь, период и retention можно переопределить через `SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_PATH`, `SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_INTERVAL_MS` и `SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_RETENTION_MS`. Режим `Текущее состояние` опрашивает `GET /api/system/status` и `GET /api/system/ingest_profile`, показывает загрузку CPU/ядер, load average, RAM/swap, top процессов, per-stream ingest CPU/stage counters, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback. Dashboard принимает тот же query/session management token, что и `/admin`, но намеренно не показывает видимую форму ввода токена.
 
 Заметки по безопасности:
 

@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Web.SystemController do
   alias SimpleMediaServer.BeamProfiler
   alias SimpleMediaServer.IngestProfiler
   alias SimpleMediaServer.ReconciliationProfiler
+  alias SimpleMediaServer.SystemMetricsHistory
   alias SimpleMediaServer.SystemMetrics
   alias SimpleMediaServer.Version
   alias SimpleMediaServer.Web.ControllerHelpers
@@ -22,6 +23,16 @@ defmodule SimpleMediaServer.Web.SystemController do
 
   def version(conn) do
     ControllerHelpers.send_json(conn, 200, %{version: Version.info()})
+  end
+
+  def history(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(
+      conn,
+      200,
+      SystemMetricsHistory.history(conn.query_params["range"])
+    )
   end
 
   def beam_profile(conn) do

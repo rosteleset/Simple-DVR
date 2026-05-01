@@ -316,7 +316,103 @@
             </div>
           </section>
 
-          <div class="dashboard-row">
+          <div class="dashboard-mode-tabs" role="tablist" aria-label="Режим Dashboard">
+            <button class="dashboard-mode-tab is-active" type="button" data-dashboard-mode="charts">Графики</button>
+            <button class="dashboard-mode-tab" type="button" data-dashboard-mode="current">Текущее состояние</button>
+          </div>
+
+          <div class="dashboard-mode-panel is-active" id="dashboard-charts">
+            <section class="section dashboard-chart-section">
+              <div class="section-head">
+                <h2>Сеть</h2>
+                <div class="history-range-tabs" role="tablist" aria-label="Масштаб графиков">
+                  <button class="history-range-tab" type="button" data-history-range="7d">Неделя</button>
+                  <button class="history-range-tab" type="button" data-history-range="24h">Сутки</button>
+                  <button class="history-range-tab" type="button" data-history-range="6h">6 часов</button>
+                  <button class="history-range-tab is-active" type="button" data-history-range="1h">Час</button>
+                </div>
+              </div>
+              <div class="chart-card chart-card-wide">
+                <div class="chart-card-head">
+                  <div class="chart-title">
+                    <span class="chart-icon is-network">↔</span>
+                    <h3>Битрейт</h3>
+                  </div>
+                  <div class="chart-values">
+                    <span class="chart-value is-rx"><strong id="history-rx-current">-</strong><small>↓ Входящий</small></span>
+                    <span class="chart-value is-tx"><strong id="history-tx-current">-</strong><small>↑ Исходящий</small></span>
+                  </div>
+                </div>
+                <canvas id="network-history-chart" class="history-chart" height="220"></canvas>
+                <div class="chart-legend">
+                  <span class="legend-item is-rx">↓ Входящий</span>
+                  <span class="legend-item is-tx">↑ Исходящий</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="section dashboard-chart-section">
+              <div class="section-head">
+                <h2>Ресурсы</h2>
+                <span class="dashboard-chart-updated" id="history-updated-at">-</span>
+              </div>
+              <div class="dashboard-chart-grid">
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-cpu">▣</span>
+                      <h3>CPU</h3>
+                    </div>
+                    <strong id="history-cpu-current">-</strong>
+                  </div>
+                  <canvas id="cpu-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-meter"><span id="history-cpu-meter"></span></div>
+                  <div class="chart-note" id="history-cpu-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-ram">▦</span>
+                      <h3>RAM</h3>
+                    </div>
+                    <strong id="history-memory-current">-</strong>
+                  </div>
+                  <canvas id="memory-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-meter"><span id="history-memory-meter"></span></div>
+                  <div class="chart-note" id="history-memory-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-beam">◇</span>
+                      <h3>BEAM</h3>
+                    </div>
+                    <strong id="history-beam-current">-</strong>
+                  </div>
+                  <canvas id="beam-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-note" id="history-beam-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-disk">▤</span>
+                      <h3>Диск</h3>
+                    </div>
+                    <strong id="history-disk-current">-</strong>
+                  </div>
+                  <canvas id="disk-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-meter"><span id="history-disk-meter"></span></div>
+                  <div class="chart-note" id="history-disk-note">-</div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="dashboard-mode-panel" id="dashboard-current">
+            <div class="dashboard-row">
             <section class="section">
               <div class="section-head">
                 <h2>Сервер</h2>
@@ -465,6 +561,7 @@
               </div>
               <div id="beam-module-counts"></div>
             </section>
+          </div>
           </div>
         </div>
       </section>

@@ -36,6 +36,13 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="page-dashboard")
     assert conn.resp_body =~ ~s(id="page-settings")
     refute conn.resp_body =~ ~s(id="page-system")
+    assert conn.resp_body =~ "Графики"
+    assert conn.resp_body =~ "Текущее состояние"
+    assert conn.resp_body =~ "network-history-chart"
+    assert conn.resp_body =~ "cpu-history-chart"
+    assert conn.resp_body =~ "memory-history-chart"
+    assert conn.resp_body =~ "beam-history-chart"
+    assert conn.resp_body =~ "disk-history-chart"
     assert conn.resp_body =~ "BEAM"
     assert conn.resp_body =~ "Ingest CPU"
     assert conn.resp_body =~ "ingest-table"
@@ -104,7 +111,12 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
            ]
 
     assert dashboard_js_conn.resp_body =~ "/api/system/ingest_profile"
+    assert dashboard_js_conn.resp_body =~ "/api/system/history"
     assert dashboard_js_conn.resp_body =~ "renderIngestProfile"
+    assert dashboard_js_conn.resp_body =~ "renderHistory"
+    assert dashboard_js_conn.resp_body =~ "drawTimeChart"
+    assert dashboard_js_conn.resp_body =~ "switchDashboardMode"
+    assert dashboard_js_conn.resp_body =~ "setHistoryRange"
     assert js_conn.resp_body =~ "api/streams"
     assert js_conn.resp_body =~ "simple-dvr-whep-base"
     assert js_conn.resp_body =~ "applyQueryToken"

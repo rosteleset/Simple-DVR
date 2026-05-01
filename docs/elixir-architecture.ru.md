@@ -237,12 +237,16 @@ filename показывает non-expired content, и отправляет
 ## Диагностика и Dashboard
 
 Старый standalone dashboard URL перенаправляет на `/admin#dashboard`; admin UI
-содержит вкладку Dashboard. `GET /api/system/status` по умолчанию возвращает
-cached system metrics: CPU/core load, memory, processes, network, disks и BEAM
-diagnostics. Также в snapshot отдаётся `segmentWatcher` с `pendingSegments` и
-`staleMessageDrops`, что помогает отслеживать churn debounce-очереди сегментов.
-Дорогие BEAM state-size samples и полный список OS process samples включаются
-только debug query options.
+содержит вкладку Dashboard. Режим `Графики` читает
+`GET /api/system/history`: `SystemMetricsHistory` раз в минуту сохраняет
+compact samples в state dir и держит 7 суток истории для масштаба неделя,
+сутки, 6 часов и час. Режим `Текущее состояние` использует
+`GET /api/system/status`, который по умолчанию возвращает cached system
+metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
+Также в snapshot отдаётся `segmentWatcher` с `pendingSegments` и
+`staleMessageDrops`, что помогает отслеживать churn debounce-очереди
+сегментов. Дорогие BEAM state-size samples и полный список OS process samples
+включаются только debug query options.
 
 `GET /api/system/beam_profile?light=true` делает low-impact total-reduction
 sample. Detailed profiler может группировать reductions по process, current
@@ -289,4 +293,5 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 - `DVR.InitMap`: init-map epoch support для `.m4s` archives.
 - `Previews.Scheduler` и `Previews.Generator`: bounded preview generation.
 - `Retention.Cleaner`: cleanup archive и preview data.
-- `SystemMetrics` и `BeamProfiler`: dashboard и BEAM CPU diagnostics.
+- `SystemMetrics`, `SystemMetricsHistory` и `BeamProfiler`: dashboard,
+  historical charts и BEAM CPU diagnostics.

@@ -1,8 +1,11 @@
 (() => {
   const state = {
     previous: null,
+    history: null,
     timer: null,
     refreshMs: 10000,
+    dashboardMode: "charts",
+    historyRange: "1h",
     lastCpuUsage: {
       aggregate: null,
       cores: new Map()
@@ -15,6 +18,31 @@
     updatedAt: document.getElementById("updated-at"),
     refreshInterval: document.getElementById("refresh-interval"),
     refreshNow: document.getElementById("refresh-now"),
+    dashboardModeTabs: document.querySelectorAll("[data-dashboard-mode]"),
+    dashboardPanels: {
+      charts: document.getElementById("dashboard-charts"),
+      current: document.getElementById("dashboard-current")
+    },
+    historyRangeTabs: document.querySelectorAll("[data-history-range]"),
+    historyUpdatedAt: document.getElementById("history-updated-at"),
+    historyRxCurrent: document.getElementById("history-rx-current"),
+    historyTxCurrent: document.getElementById("history-tx-current"),
+    historyCpuCurrent: document.getElementById("history-cpu-current"),
+    historyMemoryCurrent: document.getElementById("history-memory-current"),
+    historyBeamCurrent: document.getElementById("history-beam-current"),
+    historyDiskCurrent: document.getElementById("history-disk-current"),
+    historyCpuMeter: document.getElementById("history-cpu-meter"),
+    historyMemoryMeter: document.getElementById("history-memory-meter"),
+    historyDiskMeter: document.getElementById("history-disk-meter"),
+    historyCpuNote: document.getElementById("history-cpu-note"),
+    historyMemoryNote: document.getElementById("history-memory-note"),
+    historyBeamNote: document.getElementById("history-beam-note"),
+    historyDiskNote: document.getElementById("history-disk-note"),
+    networkHistoryChart: document.getElementById("network-history-chart"),
+    cpuHistoryChart: document.getElementById("cpu-history-chart"),
+    memoryHistoryChart: document.getElementById("memory-history-chart"),
+    beamHistoryChart: document.getElementById("beam-history-chart"),
+    diskHistoryChart: document.getElementById("disk-history-chart"),
     hostSummary: document.getElementById("host-summary"),
     hardwareInfo: document.getElementById("hardware-info"),
     cpuOverview: document.getElementById("cpu-overview"),
@@ -94,6 +122,22 @@
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
   }
 
+  async function loadHistory() {
+    const data = await api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`);
+    state.history = data;
+    renderHistory(data);
+    els.connectionStatus.textContent = "online";
+    els.updatedAt.textContent = formatDateTime(data.collectedAt);
+  }
+
+  async function loadDashboard() {
+    if (state.dashboardMode === "current") {
+      await loadStatus();
+    } else {
+      await loadHistory();
+    }
+  }
+
   function render(snapshot, previous) {
     renderHost(snapshot.host || {});
     renderHardware(snapshot.hardware || {});
@@ -104,6 +148,215 @@
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || []);
     renderBeam(snapshot);
+  }
+
+  function renderHistory(data) {
+    const samples = Array.isArray(data.samples) ? data.samples : [];
+    const latest = data.latest || samples[samples.length - 1] || {};
+
+    setText(els.historyUpdatedAt, latest.collectedAt ? `Обновлено ${formatDateTime(latest.collectedAt)}` : "Истории пока нет");
+    setText(els.historyRxCurrent, formatBitsPerSecond(latest.rxBitsPerSecond));
+    setText(els.historyTxCurrent, formatBitsPerSecond(latest.txBitsPerSecond));
+    setText(els.historyCpuCurrent, formatPercent(latest.cpuPercent));
+    setText(els.historyMemoryCurrent, formatPercent(latest.memoryPercent));
+    setText(els.historyBeamCurrent, formatBytes(latest.beamMemoryBytes));
+    setText(els.historyDiskCurrent, formatPercent(latest.dvrDiskPercent ?? latest.rootDiskPercent));
+    setMeter(els.historyCpuMeter, latest.cpuPercent);
+    setMeter(els.historyMemoryMeter, latest.memoryPercent);
+    setMeter(els.historyDiskMeter, latest.dvrDiskPercent ?? latest.rootDiskPercent);
+    setText(els.historyCpuNote, `${latest.threadCount || 0} threads · ${latest.processCount || 0} processes`);
+    setText(
+      els.historyMemoryNote,
+      `${formatBytes(latest.memoryUsedBytes)} из ${formatBytes(latest.memoryTotalBytes)}`
+    );
+    setText(els.historyBeamNote, `BEAM memory ${formatBytes(latest.beamMemoryBytes)}`);
+    setText(
+      els.historyDiskNote,
+      `${latest.dvrDiskPath || "/"} · ${formatBytes(latest.dvrDiskUsedBytes ?? latest.rootDiskUsedBytes)} из ${formatBytes(latest.dvrDiskTotalBytes ?? latest.rootDiskTotalBytes)}`
+    );
+
+    drawTimeChart(els.networkHistoryChart, samples, {
+      unit: "Mbps",
+      series: [
+        { key: "rxBitsPerSecond", label: "↓ Входящий", color: "#5b84ff", scale: bitsToMbps },
+        { key: "txBitsPerSecond", label: "↑ Исходящий", color: "#2aa876", scale: bitsToMbps }
+      ]
+    });
+    drawTimeChart(els.cpuHistoryChart, samples, {
+      unit: "%",
+      maxY: 100,
+      series: [{ key: "cpuPercent", label: "CPU", color: "#5b84ff" }]
+    });
+    drawTimeChart(els.memoryHistoryChart, samples, {
+      unit: "%",
+      maxY: 100,
+      series: [{ key: "memoryPercent", label: "RAM", color: "#2aa876" }]
+    });
+    drawTimeChart(els.beamHistoryChart, samples, {
+      unit: "MB",
+      series: [{ key: "beamMemoryBytes", label: "BEAM", color: "#7c5cff", scale: bytesToMb }]
+    });
+    drawTimeChart(els.diskHistoryChart, samples, {
+      unit: "%",
+      maxY: 100,
+      series: [
+        { key: "rootDiskPercent", label: "/", color: "#5b84ff" },
+        { key: "dvrDiskPercent", label: "DVR", color: "#2aa876" }
+      ]
+    });
+  }
+
+  function drawTimeChart(canvas, samples, options) {
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const cssWidth = Math.max(Math.floor(rect.width || canvas.clientWidth || 760), 320);
+    const cssHeight = Math.max(Math.floor(rect.height || canvas.height || 180), 140);
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(cssWidth * ratio);
+    canvas.height = Math.floor(cssHeight * ratio);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+
+    const pad = { top: 18, right: 16, bottom: 30, left: 54 };
+    const width = cssWidth - pad.left - pad.right;
+    const height = cssHeight - pad.top - pad.bottom;
+    const rows = Array.isArray(samples) ? samples.filter((sample) => Number.isFinite(Number(sample.unixMs))) : [];
+
+    drawChartGrid(ctx, pad, width, height, cssWidth, cssHeight);
+
+    if (rows.length === 0) {
+      drawChartEmpty(ctx, cssWidth, cssHeight);
+      return;
+    }
+
+    const minTime = rows[0].unixMs;
+    const maxTime = rows[rows.length - 1].unixMs;
+    const series = options.series || [];
+    const yMax = chartMaxY(rows, series, options.maxY);
+
+    drawChartYAxis(ctx, pad, height, yMax, options.unit);
+    drawChartXAxis(ctx, pad, width, height, minTime, maxTime);
+
+    for (const item of series) {
+      drawChartSeries(ctx, rows, item, pad, width, height, minTime, maxTime, yMax);
+    }
+  }
+
+  function drawChartGrid(ctx, pad, width, height, cssWidth, cssHeight) {
+    ctx.strokeStyle = "rgba(102, 112, 121, 0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 4; i += 1) {
+      const y = pad.top + (height * i) / 4;
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(cssWidth - pad.right, y);
+    }
+    for (let i = 0; i <= 6; i += 1) {
+      const x = pad.left + (width * i) / 6;
+      ctx.moveTo(x, pad.top);
+      ctx.lineTo(x, cssHeight - pad.bottom);
+    }
+    ctx.stroke();
+  }
+
+  function drawChartYAxis(ctx, pad, height, yMax, unit) {
+    ctx.fillStyle = "#8b949e";
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i <= 4; i += 1) {
+      const value = yMax - (yMax * i) / 4;
+      const y = pad.top + (height * i) / 4;
+      ctx.fillText(`${formatAxisNumber(value)} ${unit || ""}`.trim(), pad.left - 8, y);
+    }
+  }
+
+  function drawChartXAxis(ctx, pad, width, height, minTime, maxTime) {
+    ctx.fillStyle = "#8b949e";
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    const span = Math.max(maxTime - minTime, 1);
+    for (let i = 0; i <= 4; i += 1) {
+      const time = minTime + (span * i) / 4;
+      const x = pad.left + (width * i) / 4;
+      ctx.fillText(formatChartTime(time), x, pad.top + height + 9);
+    }
+  }
+
+  function drawChartSeries(ctx, rows, item, pad, width, height, minTime, maxTime, yMax) {
+    const span = Math.max(maxTime - minTime, 1);
+    let started = false;
+    ctx.strokeStyle = item.color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+
+    for (const row of rows) {
+      const value = chartValue(row, item);
+      if (!Number.isFinite(value)) {
+        started = false;
+        continue;
+      }
+      const x = pad.left + ((row.unixMs - minTime) / span) * width;
+      const y = pad.top + height - (clamp(value / yMax, 0, 1) * height);
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+
+    ctx.stroke();
+  }
+
+  function drawChartEmpty(ctx, width, height) {
+    ctx.fillStyle = "#667079";
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("История ещё собирается", width / 2, height / 2);
+  }
+
+  function chartMaxY(rows, series, fixedMax) {
+    if (Number.isFinite(Number(fixedMax))) return Number(fixedMax);
+    let maxValue = 0;
+    for (const item of series) {
+      for (const row of rows) {
+        const value = chartValue(row, item);
+        if (Number.isFinite(value)) maxValue = Math.max(maxValue, value);
+      }
+    }
+    if (maxValue <= 0) return 1;
+    return niceChartMax(maxValue * 1.15);
+  }
+
+  function chartValue(row, item) {
+    const raw = Number(row[item.key]);
+    if (!Number.isFinite(raw)) return null;
+    return item.scale ? item.scale(raw) : raw;
+  }
+
+  function niceChartMax(value) {
+    const power = Math.pow(10, Math.floor(Math.log10(value)));
+    const normalized = value / power;
+    const step = normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+    return step * power;
+  }
+
+  function formatAxisNumber(value) {
+    if (value >= 100) return String(Math.round(value));
+    if (value >= 10) return value.toFixed(1).replace(/\.0$/, "");
+    return value.toFixed(2).replace(/0$/, "").replace(/\.0$/, "");
+  }
+
+  function formatChartTime(unixMs) {
+    const date = new Date(unixMs);
+    if (state.historyRange === "1h" || state.historyRange === "6h") {
+      return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    return date.toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   }
 
   function renderHost(host) {
@@ -686,6 +939,15 @@
     return `${formatNumber(number)} ${units[unit]}`;
   }
 
+  function formatBitsPerSecond(value) {
+    if (value == null || Number.isNaN(Number(value))) return "-";
+    const bits = Number(value);
+    if (bits >= 1_000_000_000) return `${formatNumber(bits / 1_000_000_000)} Gbps`;
+    if (bits >= 1_000_000) return `${formatNumber(bits / 1_000_000)} Mbps`;
+    if (bits >= 1_000) return `${formatNumber(bits / 1_000)} Kbps`;
+    return `${formatNumber(bits)} bps`;
+  }
+
   function formatRate(value) {
     return value == null ? "-" : `${formatBytes(value)}/s`;
   }
@@ -722,6 +984,22 @@
     return Math.min(Math.max(value, min), max);
   }
 
+  function bitsToMbps(value) {
+    return Number(value) / 1_000_000;
+  }
+
+  function bytesToMb(value) {
+    return Number(value) / (1024 * 1024);
+  }
+
+  function setText(element, value) {
+    if (element) element.textContent = value == null || value === "" ? "-" : String(value);
+  }
+
+  function setMeter(element, value) {
+    if (element) element.style.width = `${clamp(Number(value) || 0, 0, 100)}%`;
+  }
+
   function toast(message) {
     els.toast.textContent = message;
     els.toast.classList.add("is-visible");
@@ -741,7 +1019,7 @@
   function restartTimer() {
     window.clearInterval(state.timer);
     state.timer = window.setInterval(() => {
-      if (dashboardVisible()) guarded(loadStatus);
+      if (dashboardVisible()) guarded(loadDashboard);
     }, state.refreshMs);
   }
 
@@ -752,21 +1030,47 @@
     return page.classList.contains("is-active") || window.location.hash === "#dashboard";
   }
 
+  function switchDashboardMode(mode) {
+    if (!els.dashboardPanels[mode]) return;
+    state.dashboardMode = mode;
+    els.dashboardModeTabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.dashboardMode === mode));
+    Object.entries(els.dashboardPanels).forEach(([panelMode, panel]) => {
+      if (panel) panel.classList.toggle("is-active", panelMode === mode);
+    });
+    guarded(loadDashboard);
+  }
+
+  function setHistoryRange(range) {
+    state.historyRange = range || "1h";
+    els.historyRangeTabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.historyRange === state.historyRange));
+    if (state.dashboardMode === "charts") guarded(loadHistory);
+  }
+
   function wireEvents() {
     applyQueryToken();
-    els.refreshNow.addEventListener("click", () => guarded(loadStatus));
+    state.refreshMs = Number(els.refreshInterval.value) || state.refreshMs;
+    els.refreshNow.addEventListener("click", () => guarded(loadDashboard));
     els.refreshInterval.addEventListener("change", () => {
       state.refreshMs = Number(els.refreshInterval.value) || 10000;
       restartTimer();
     });
+    els.dashboardModeTabs.forEach((tab) => {
+      tab.addEventListener("click", () => switchDashboardMode(tab.dataset.dashboardMode));
+    });
+    els.historyRangeTabs.forEach((tab) => {
+      tab.addEventListener("click", () => setHistoryRange(tab.dataset.historyRange));
+    });
     const dashboardNav = document.querySelector('[data-page="dashboard"]');
-    if (dashboardNav) dashboardNav.addEventListener("click", () => guarded(loadStatus));
+    if (dashboardNav) dashboardNav.addEventListener("click", () => guarded(loadDashboard));
     document.addEventListener("visibilitychange", () => {
-      if (dashboardVisible()) guarded(loadStatus);
+      if (dashboardVisible()) guarded(loadDashboard);
+    });
+    window.addEventListener("resize", () => {
+      if (dashboardVisible() && state.dashboardMode === "charts" && state.history) renderHistory(state.history);
     });
   }
 
   wireEvents();
-  if (dashboardVisible()) guarded(loadStatus);
+  if (dashboardVisible()) guarded(loadDashboard);
   restartTimer();
 })();

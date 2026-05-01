@@ -106,6 +106,32 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
            } = Jason.decode!(conn.resp_body)
   end
 
+  test "serves system metrics history for dashboard charts" do
+    conn = conn(:get, "/api/system/history?range=6h") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["range"]["id"] == "6h"
+    assert body["range"]["seconds"] == 21_600
+    assert body["ranges"] == ["1h", "6h", "24h", "7d"]
+    assert is_integer(body["intervalMs"])
+    assert is_integer(body["retentionSeconds"])
+    assert is_list(body["samples"])
+
+    case body["latest"] do
+      nil ->
+        :ok
+
+      latest ->
+        assert is_binary(latest["collectedAt"])
+        assert Map.has_key?(latest, "cpuPercent")
+        assert Map.has_key?(latest, "memoryPercent")
+        assert Map.has_key?(latest, "rxBitsPerSecond")
+        assert Map.has_key?(latest, "txBitsPerSecond")
+    end
+  end
+
   test "system status includes backend CPU deltas for stable dashboard rendering" do
     conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
     Process.sleep(50)
@@ -230,6 +256,21 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
 
     with_token =
       conn(:get, "/api/system/beam_profile?duration_ms=100")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "system history uses management auth" do
+    Application.put_env(:simple_media_server, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/history") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/history")
       |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
       |> Router.call([])
 

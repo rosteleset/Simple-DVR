@@ -74,6 +74,10 @@ defmodule SimpleMediaServer.Web.Router do
     SystemController.version(conn)
   end
 
+  get "/api/system/history" do
+    SystemController.history(conn)
+  end
+
   get "/api/system/beam_profile" do
     SystemController.beam_profile(conn)
   end

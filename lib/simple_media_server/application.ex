@@ -14,6 +14,7 @@ defmodule SimpleMediaServer.Application do
       {SimpleMediaServer.Camera.RuntimeState, []},
       {SimpleMediaServer.Camera.FFmpegLogStore, []},
       {SimpleMediaServer.Camera.FFprobeStore, []},
+      {SimpleMediaServer.SystemMetricsHistory, []},
       {SimpleMediaServer.Streams.BulkJobStore, []},
       {SimpleMediaServer.Web.HLSSessionStore, []},
       {SimpleMediaServer.Web.WebRTCSessionStore, []},

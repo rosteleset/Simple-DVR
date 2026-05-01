@@ -67,6 +67,7 @@ mix run --no-halt
 - `GET /admin` встроенная панель администрирования, мониторинга и dashboard состояния сервера
 - `GET /dashboard` совместимый redirect на `/admin#dashboard`
 - `GET /api/system/status`
+- `GET /api/system/history`
 - `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
@@ -170,7 +171,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - заполнять `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел SimpleDVR
 - сканировать ONVIF устройства из RTSP URL потоков, проверять логин/пароль через ONVIF Device service, сохранять найденные устройства без дублей, а также вручную добавлять, редактировать, проверять, удалять и постранично просматривать список ONVIF устройств
-- показывать состояние сервера во вкладке `Dashboard` из `GET /api/system/status` и `GET /api/system/ingest_profile`: загрузку CPU/ядер, load average, RAM/swap, счетчики и top OS-процессов, per-stream ingest CPU/stage counters, сетевые counters/rates, использование дисков и BEAM memory/process diagnostics
+- показывать состояние сервера во вкладке `Dashboard`: режим `Графики` берёт 7-дневную историю из `GET /api/system/history` с масштабом неделя/сутки/6 часов/час, а режим `Текущее состояние` использует `GET /api/system/status` и `GET /api/system/ingest_profile` для CPU/ядер, load average, RAM/swap, top OS-процессов, per-stream ingest CPU/stage counters, сетевых counters/rates, дисков и BEAM diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`

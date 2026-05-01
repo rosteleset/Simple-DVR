@@ -15,6 +15,8 @@ defmodule SimpleMediaServer do
   @default_segment_index_snapshot_compression_level 6
   @default_management_allow_remote false
   @default_state_dir "/var/lib/simple-dvr"
+  @default_system_metrics_history_interval_ms 60_000
+  @default_system_metrics_history_retention_ms 7 * 24 * 60 * 60 * 1_000
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
@@ -54,6 +56,33 @@ defmodule SimpleMediaServer do
         :simple_media_server,
         :ffmpeg_args_rules_path,
         Path.join(state_dir(), "ffmpeg-args-rules.json")
+      )
+  end
+
+  def system_metrics_history_path do
+    env_path("SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_PATH") ||
+      Application.get_env(
+        :simple_media_server,
+        :system_metrics_history_path,
+        Path.join(state_dir(), "system-metrics-history.jsonl")
+      )
+  end
+
+  def system_metrics_history_interval_ms do
+    env_int("SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_INTERVAL_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :system_metrics_history_interval_ms,
+        @default_system_metrics_history_interval_ms
+      )
+  end
+
+  def system_metrics_history_retention_ms do
+    env_int("SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_RETENTION_MS") ||
+      Application.get_env(
+        :simple_media_server,
+        :system_metrics_history_retention_ms,
+        @default_system_metrics_history_retention_ms
       )
   end
 

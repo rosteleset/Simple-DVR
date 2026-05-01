@@ -1,0 +1,406 @@
+defmodule SimpleMediaServer.SystemMetricsHistory do
+  @moduledoc false
+
+  use GenServer
+
+  require Logger
+
+  alias SimpleMediaServer.SystemMetrics
+
+  @sample_timeout_ms 10_000
+  @call_timeout_ms 5_000
+  @file_rewrite_interval_ms :timer.hours(1)
+  @default_range "1h"
+  @ranges %{
+    "1h" => 60 * 60,
+    "6h" => 6 * 60 * 60,
+    "24h" => 24 * 60 * 60,
+    "1d" => 24 * 60 * 60,
+    "7d" => 7 * 24 * 60 * 60,
+    "week" => 7 * 24 * 60 * 60
+  }
+  @sample_keys MapSet.new([
+                 "beamMemoryBytes",
+                 "collectedAt",
+                 "cpuBusy",
+                 "cpuPercent",
+                 "cpuTotal",
+                 "dvrDiskPath",
+                 "dvrDiskPercent",
+                 "dvrDiskTotalBytes",
+                 "dvrDiskUsedBytes",
+                 "memoryPercent",
+                 "memoryTotalBytes",
+                 "memoryUsedBytes",
+                 "processCount",
+                 "rootDiskPercent",
+                 "rootDiskTotalBytes",
+                 "rootDiskUsedBytes",
+                 "rxBitsPerSecond",
+                 "rxBytes",
+                 "threadCount",
+                 "txBitsPerSecond",
+                 "txBytes",
+                 "unixMs"
+               ])
+
+  def start_link(opts) do
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  def history(range \\ @default_range) do
+    GenServer.call(__MODULE__, {:history, range}, @call_timeout_ms)
+  catch
+    :exit, _reason -> empty_history(range)
+  end
+
+  def record_now do
+    GenServer.call(__MODULE__, :record_now, @sample_timeout_ms)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  def sample_from_snapshot(snapshot, previous_sample \\ nil) when is_map(snapshot) do
+    collected_at = snapshot[:collectedAt] || snapshot["collectedAt"]
+    unix_ms = unix_ms(collected_at)
+    cpu = map_value(snapshot, :cpu)
+    memory = map_value(snapshot, :memory)
+    processes = map_value(snapshot, :processes)
+    network = map_value(snapshot, :network)
+    disks = map_list(snapshot, :disks)
+    network_totals = network_totals(network)
+    root_disk = disk_for_path(disks, "/")
+    dvr_disk = disks |> Enum.reject(&disk_path?(&1, "/")) |> List.first()
+
+    %{
+      collectedAt: collected_at || DateTime.utc_now() |> DateTime.to_iso8601(),
+      unixMs: unix_ms,
+      cpuPercent: cpu_percent(cpu, previous_sample),
+      cpuTotal: get_in_map(cpu, [:aggregate, :total]),
+      cpuBusy: get_in_map(cpu, [:aggregate, :busy]),
+      memoryPercent: percent(map_value(memory, :usedBytes), map_value(memory, :totalBytes)),
+      memoryUsedBytes: map_value(memory, :usedBytes),
+      memoryTotalBytes: map_value(memory, :totalBytes),
+      beamMemoryBytes: map_value(memory, :beamTotalBytes),
+      rxBytes: network_totals.rx_bytes,
+      txBytes: network_totals.tx_bytes,
+      rxBitsPerSecond: network_rate(:rx, unix_ms, network_totals, previous_sample),
+      txBitsPerSecond: network_rate(:tx, unix_ms, network_totals, previous_sample),
+      processCount: get_in_map(processes, [:summary, :total]),
+      threadCount: get_in_map(processes, [:summary, :threads]),
+      rootDiskPercent: disk_percent(root_disk),
+      rootDiskUsedBytes: map_value(root_disk, :usedBytes),
+      rootDiskTotalBytes: map_value(root_disk, :totalBytes),
+      dvrDiskPath: disk_path(dvr_disk),
+      dvrDiskPercent: disk_percent(dvr_disk),
+      dvrDiskUsedBytes: map_value(dvr_disk, :usedBytes),
+      dvrDiskTotalBytes: map_value(dvr_disk, :totalBytes)
+    }
+  end
+
+  @impl true
+  def init(opts) do
+    Process.flag(:fullsweep_after, 10)
+
+    path = Keyword.get(opts, :path, SimpleMediaServer.system_metrics_history_path())
+
+    interval_ms =
+      Keyword.get(opts, :interval_ms, SimpleMediaServer.system_metrics_history_interval_ms())
+
+    retention_ms =
+      Keyword.get(opts, :retention_ms, SimpleMediaServer.system_metrics_history_retention_ms())
+
+    samples = load_samples(path, retention_ms)
+
+    state = %{
+      path: path,
+      interval_ms: max(interval_ms, 1_000),
+      retention_ms: max(retention_ms, 60_000),
+      samples: samples,
+      last_rewrite_ms: System.monotonic_time(:millisecond)
+    }
+
+    {:ok, schedule_sample(state, 1_000)}
+  end
+
+  @impl true
+  def handle_call({:history, range}, _from, state) do
+    state = if state.samples == [], do: record_sample(state), else: state
+    {:reply, response(state, range), state}
+  end
+
+  @impl true
+  def handle_call(:record_now, _from, state) do
+    state = record_sample(state)
+    {:reply, {:ok, List.last(state.samples)}, state}
+  end
+
+  @impl true
+  def handle_info(:sample, state) do
+    {:noreply, state |> record_sample() |> schedule_sample()}
+  end
+
+  defp schedule_sample(state, delay_ms \\ nil) do
+    Process.send_after(self(), :sample, delay_ms || state.interval_ms)
+    state
+  end
+
+  defp record_sample(state) do
+    snapshot =
+      SystemMetrics.snapshot(
+        cache_ttl_ms: 0,
+        include_process_samples: false,
+        include_beam_state_size: false
+      )
+
+    previous = List.last(state.samples)
+    sample = sample_from_snapshot(snapshot, previous)
+    samples = trim_samples(state.samples ++ [sample], state.retention_ms)
+    state = %{state | samples: samples}
+    persist_sample(state, sample)
+  rescue
+    error ->
+      Logger.warning("System metrics history sample failed: #{Exception.message(error)}")
+      state
+  catch
+    kind, reason ->
+      Logger.warning("System metrics history sample failed: #{inspect({kind, reason})}")
+      state
+  end
+
+  defp persist_sample(state, sample) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    cond do
+      state.samples == [] ->
+        state
+
+      now_ms - state.last_rewrite_ms >= @file_rewrite_interval_ms ->
+        rewrite_file(state)
+        %{state | last_rewrite_ms: now_ms}
+
+      true ->
+        append_sample(state.path, sample)
+        state
+    end
+  end
+
+  defp append_sample(path, sample) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, Jason.encode!(sample) <> "\n", [:append])
+  rescue
+    error ->
+      Logger.warning("Failed to append system metrics history: #{Exception.message(error)}")
+  end
+
+  defp rewrite_file(state) do
+    File.mkdir_p!(Path.dirname(state.path))
+    tmp_path = "#{state.path}.tmp"
+    content = Enum.map_join(state.samples, "", &(Jason.encode!(&1) <> "\n"))
+    File.write!(tmp_path, content)
+    File.rename!(tmp_path, state.path)
+  rescue
+    error ->
+      Logger.warning("Failed to rewrite system metrics history: #{Exception.message(error)}")
+  end
+
+  defp response(state, range) do
+    {range_id, range_seconds} = normalize_range(range)
+    now_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+    since_ms = now_ms - range_seconds * 1_000
+    samples = Enum.filter(state.samples, &(map_value(&1, :unixMs) >= since_ms))
+
+    %{
+      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      range: %{id: range_id, seconds: range_seconds},
+      ranges: ["1h", "6h", "24h", "7d"],
+      intervalMs: state.interval_ms,
+      retentionSeconds: div(state.retention_ms, 1_000),
+      latest: List.last(samples),
+      samples: samples
+    }
+  end
+
+  defp empty_history(range) do
+    {range_id, range_seconds} = normalize_range(range)
+
+    %{
+      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      range: %{id: range_id, seconds: range_seconds},
+      ranges: ["1h", "6h", "24h", "7d"],
+      intervalMs: SimpleMediaServer.system_metrics_history_interval_ms(),
+      retentionSeconds: div(SimpleMediaServer.system_metrics_history_retention_ms(), 1_000),
+      latest: nil,
+      samples: []
+    }
+  end
+
+  defp load_samples(path, retention_ms) do
+    cutoff_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond) |> Kernel.-(retention_ms)
+
+    path
+    |> File.stream!([], :line)
+    |> Stream.flat_map(&decode_sample/1)
+    |> Enum.filter(&(map_value(&1, :unixMs) >= cutoff_ms))
+  rescue
+    _error -> []
+  end
+
+  defp decode_sample(line) do
+    case Jason.decode(String.trim(line)) do
+      {:ok, map} when is_map(map) -> [normalize_sample(map)]
+      _other -> []
+    end
+  end
+
+  defp normalize_sample(map) do
+    map
+    |> Map.new(fn {key, value} -> {normalize_key(key), value} end)
+    |> ensure_unix_ms()
+  end
+
+  defp ensure_unix_ms(%{unixMs: unix_ms} = sample) when is_number(unix_ms), do: sample
+  defp ensure_unix_ms(sample), do: Map.put(sample, :unixMs, unix_ms(sample[:collectedAt]))
+
+  defp normalize_key(key) when is_binary(key) do
+    if MapSet.member?(@sample_keys, key), do: String.to_existing_atom(key), else: key
+  end
+
+  defp normalize_key(key), do: key
+
+  defp trim_samples(samples, retention_ms) do
+    cutoff_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond) |> Kernel.-(retention_ms)
+    Enum.filter(samples, &(map_value(&1, :unixMs) >= cutoff_ms))
+  end
+
+  defp normalize_range(value) when is_binary(value) do
+    id = if Map.has_key?(@ranges, value), do: value, else: @default_range
+    {id, Map.fetch!(@ranges, id)}
+  end
+
+  defp normalize_range(_value), do: normalize_range(@default_range)
+
+  defp cpu_percent(cpu, previous) do
+    usage = get_in_map(cpu, [:aggregate, :usagePercent])
+
+    cond do
+      is_number(usage) ->
+        usage
+
+      is_map(previous) ->
+        total = get_in_map(cpu, [:aggregate, :total])
+        busy = get_in_map(cpu, [:aggregate, :busy])
+        previous_total = map_value(previous, :cpuTotal)
+        previous_busy = map_value(previous, :cpuBusy)
+
+        if is_integer(total) and is_integer(busy) and is_integer(previous_total) and
+             is_integer(previous_busy) and total > previous_total do
+          ((busy - previous_busy) / (total - previous_total) * 100)
+          |> clamp(0, 100)
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  defp network_rate(direction, unix_ms, totals, previous) do
+    previous_bytes =
+      case direction do
+        :rx -> map_value(previous, :rxBytes)
+        :tx -> map_value(previous, :txBytes)
+      end
+
+    current_bytes =
+      case direction do
+        :rx -> totals.rx_bytes
+        :tx -> totals.tx_bytes
+      end
+
+    previous_unix_ms = map_value(previous, :unixMs)
+
+    if is_integer(current_bytes) and is_integer(previous_bytes) and is_number(previous_unix_ms) and
+         unix_ms > previous_unix_ms and current_bytes >= previous_bytes do
+      (current_bytes - previous_bytes) * 8 / ((unix_ms - previous_unix_ms) / 1000)
+    end
+  end
+
+  defp network_totals(network) do
+    interfaces =
+      network
+      |> map_list(:interfaces)
+      |> Enum.reject(&(map_value(&1, :name) in ["lo", "lo0"]))
+
+    %{
+      rx_bytes: Enum.sum(Enum.map(interfaces, &(map_value(&1, :rxBytes) || 0))),
+      tx_bytes: Enum.sum(Enum.map(interfaces, &(map_value(&1, :txBytes) || 0)))
+    }
+  end
+
+  defp disk_for_path(disks, path), do: Enum.find(disks, &disk_path?(&1, path))
+
+  defp disk_path?(disk, path), do: disk_path(disk) == path
+
+  defp disk_path(nil), do: nil
+  defp disk_path(disk), do: map_value(disk, :path) || map_value(disk, :mount)
+
+  defp disk_percent(nil), do: nil
+
+  defp disk_percent(disk),
+    do:
+      map_value(disk, :usedPercent) ||
+        percent(map_value(disk, :usedBytes), map_value(disk, :totalBytes))
+
+  defp percent(used, total) when is_number(used) and is_number(total) and total > 0 do
+    used / total * 100
+  end
+
+  defp percent(_used, _total), do: nil
+
+  defp map_list(nil, _key), do: []
+
+  defp map_list(map, key) when is_map(map) do
+    case map_value(map, key) do
+      value when is_list(value) -> value
+      _other -> []
+    end
+  end
+
+  defp map_list(_map, _key), do: []
+
+  defp map_value(nil, _key), do: nil
+
+  defp map_value(map, key) when is_map(map) do
+    string_key = Atom.to_string(key)
+
+    cond do
+      Map.has_key?(map, key) -> Map.get(map, key)
+      Map.has_key?(map, string_key) -> Map.get(map, string_key)
+      true -> nil
+    end
+  end
+
+  defp map_value(_map, _key), do: nil
+
+  defp get_in_map(map, keys) do
+    Enum.reduce_while(keys, map, fn key, acc ->
+      case map_value(acc, key) do
+        nil -> {:halt, nil}
+        value -> {:cont, value}
+      end
+    end)
+  end
+
+  defp unix_ms(nil), do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+
+  defp unix_ms(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, datetime, _offset} -> DateTime.to_unix(datetime, :millisecond)
+      _other -> DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+    end
+  end
+
+  defp unix_ms(_value), do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+
+  defp clamp(value, min, max), do: value |> Kernel.max(min) |> Kernel.min(max)
+end
