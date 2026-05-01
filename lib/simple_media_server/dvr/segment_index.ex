@@ -18,6 +18,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Names
   alias SimpleMediaServer.Profiling
+  alias SimpleMediaServer.ReconciliationProfiler
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -495,12 +496,16 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     Task.start(fn ->
       Process.flag(:priority, :low)
 
+      metadata = reconcile_work_metadata(camera_name, work)
+
       result =
-        Profiling.span(
-          "dvr.segment_index.reconcile_hour",
-          reconcile_work_metadata(camera_name, work),
-          fn -> perform_serial_reconcile_work(camera_name, camera_path, work) end
-        )
+        ReconciliationProfiler.span(reconcile_work_stage(work), metadata, fn ->
+          Profiling.span(
+            "dvr.segment_index.reconcile_hour",
+            metadata,
+            fn -> perform_serial_reconcile_work(camera_name, camera_path, work) end
+          )
+        end)
 
       send(parent, {:reconcile_work_complete, work, result})
     end)
@@ -559,7 +564,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   def handle_info({:reconcile_work_complete, work, result}, %{reconcile_current: work} = state) do
     next_state =
       state
-      |> apply_reconcile_result(work, result)
+      |> apply_reconcile_result_profiled(work, result)
       |> apply_pending_segment_paths()
       |> Map.put(:reconcile_current, nil)
 
@@ -622,11 +627,13 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     state = rotate_recent_hours(state)
 
     queue =
-      Profiling.span(
-        "dvr.segment_index.reconciliation_queue",
-        %{camera: state.camera.name, path: state.camera_path},
-        fn -> reconciliation_queue(state) end
-      )
+      ReconciliationProfiler.span(:queue, %{camera: state.camera.name}, fn ->
+        Profiling.span(
+          "dvr.segment_index.reconciliation_queue",
+          %{camera: state.camera.name, path: state.camera_path},
+          fn -> reconciliation_queue(state) end
+        )
+      end)
 
     start_reconciliation_with_queue(state, queue, reason)
   end
@@ -1006,6 +1013,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     %{camera: camera_name, mode: "missing", hour: hour_key}
   end
 
+  defp reconcile_work_stage({:scan, _hour_dir}), do: :work_scan
+  defp reconcile_work_stage({:missing, _hour_key}), do: :work_missing
+
+  defp reconcile_apply_stage({:scan, _hour_dir}), do: :apply_scan
+  defp reconcile_apply_stage({:missing, _hour_key}), do: :apply_missing
+
   defp reconciliation_work_summary(queue) do
     scan_hours = scan_work_hours(queue)
     missing_hours = missing_work_hours(queue)
@@ -1063,6 +1076,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp perform_reconcile_work(_camera_name, _camera_path, {:missing, hour_key}) do
     {:missing, hour_key}
+  end
+
+  defp apply_reconcile_result_profiled(state, work, result) do
+    ReconciliationProfiler.span(
+      reconcile_apply_stage(work),
+      reconcile_work_metadata(state.camera.name, work),
+      fn -> apply_reconcile_result(state, work, result) end
+    )
   end
 
   defp apply_reconcile_result(state, _work, {:ok, hour_key, entries, metadata}) do

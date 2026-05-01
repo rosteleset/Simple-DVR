@@ -81,6 +81,10 @@ defmodule SimpleMediaServer.Web.Router do
     SystemController.ingest_profile(conn)
   end
 
+  get "/api/system/reconciliation_profile" do
+    SystemController.reconciliation_profile(conn)
+  end
+
   get "/api/config" do
     ConfigController.show(conn)
   end

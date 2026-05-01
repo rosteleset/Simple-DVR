@@ -16,6 +16,7 @@ defmodule SimpleMediaServer.Application do
       {SimpleMediaServer.Camera.FFprobeStore, []},
       {SimpleMediaServer.Streams.BulkJobStore, []},
       {SimpleMediaServer.Web.HLSSessionStore, []},
+      {SimpleMediaServer.ReconciliationProfiler, []},
       {Registry, keys: :unique, name: SimpleMediaServer.Registry},
       {DynamicSupervisor,
        strategy: :one_for_one, name: SimpleMediaServer.SegmentIndexDynamicSupervisor},

@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Web.SystemController do
 
   alias SimpleMediaServer.BeamProfiler
   alias SimpleMediaServer.IngestProfiler
+  alias SimpleMediaServer.ReconciliationProfiler
   alias SimpleMediaServer.SystemMetrics
   alias SimpleMediaServer.Version
   alias SimpleMediaServer.Web.ControllerHelpers
@@ -41,6 +42,18 @@ defmodule SimpleMediaServer.Web.SystemController do
 
     ControllerHelpers.send_json(conn, 200, %{
       ingestProfile: IngestProfiler.profile(limit: parse_int(conn.query_params["limit"]))
+    })
+  end
+
+  def reconciliation_profile(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      reconciliationProfile:
+        ReconciliationProfiler.profile(
+          duration_ms: parse_int(conn.query_params["duration_ms"]),
+          limit: parse_int(conn.query_params["limit"])
+        )
     })
   end
 

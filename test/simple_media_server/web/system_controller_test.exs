@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
   import Plug.Conn
   import Plug.Test
 
+  alias SimpleMediaServer.ReconciliationProfiler
   alias SimpleMediaServer.Web.Router
 
   setup do
@@ -199,6 +200,28 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_list(profile["streams"])
   end
 
+  test "serves reconciliation profile" do
+    ReconciliationProfiler.reset()
+
+    ReconciliationProfiler.span(:work_scan, %{camera: "reconcile-test"}, fn ->
+      Enum.reduce(1..100, 0, &+/2)
+    end)
+
+    conn = conn(:get, "/api/system/reconciliation_profile?limit=5") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("reconciliationProfile")
+
+    assert is_binary(profile["collectedAt"])
+    assert profile["measurement"]["cpuProxy"] == "beam_reductions"
+    assert profile["summary"]["events"] >= 1
+    assert is_integer(profile["summary"]["reductions"])
+    assert is_list(profile["byStage"])
+    assert is_list(profile["byCamera"])
+    assert is_list(profile["byCameraStage"])
+  end
+
   test "BEAM reductions profile uses management auth" do
     Application.put_env(:simple_media_server, :management_token, "secret-token")
 
@@ -223,6 +246,21 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
 
     with_token =
       conn(:get, "/api/system/ingest_profile")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "reconciliation profile uses management auth" do
+    Application.put_env(:simple_media_server, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/reconciliation_profile") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/reconciliation_profile")
       |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
       |> Router.call([])
 

@@ -554,6 +554,21 @@ segment сам содержит init boxes и надежнее для archive pl
 - recent hour appeared;
 - recent metadata changed without watcher event.
 
+Дополнительно reconciliation path пишет легкие cumulative counters в
+`SimpleMediaServer.ReconciliationProfiler`. Их можно смотреть через:
+
+```text
+GET /api/system/reconciliation_profile
+GET /api/system/reconciliation_profile?duration_ms=60000&limit=50
+```
+
+Endpoint возвращает `summary`, `byStage`, `byCamera` и `byCameraStage`.
+Точного per-operation OS CPU time внутри BEAM нет, поэтому CPU измеряется через
+`beam_reductions`; `wallMs` показывает суммарное wall time завершенных spans и
+может включать ожидание filesystem I/O. Для interval-запросов дополнительно
+возвращается `beamPercent`: доля reconciliation reductions от всех BEAM
+reductions за выбранный интервал.
+
 ## Важные performance-инварианты
 
 Эти ограничения лучше сохранять при дальнейших правках:
