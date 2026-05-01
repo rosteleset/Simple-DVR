@@ -85,6 +85,24 @@ production runtime. Исторические заметки по удаленн�
   CPU против около `694%` на предыдущем срезе. Абсолютные OS CPU числа шумные
   из-за разной активности камер, но снижение BEAM reductions устойчивое.
 
+Проверено 2026-05-01 на `video-server.freedom1.ru`, commit `6f0d3bc0135e`:
+
+- direct apply `SegmentIndex.segment_created/3` без очереди оказался хуже:
+  production profile на commit `fd44672ba3e3` показал рост `SegmentIndex` до
+  `~7.0M reductions/sec`, поэтому event batching через
+  `pending_segment_paths`/`:apply_pending_segment_paths` был возвращен;
+- оставлена оптимизация `hour_metadata`: на каждый segment append индекс теперь
+  только помечает hour dirty, а filesystem `stat` dirty hour-директорий делает
+  пачкой перед snapshot flush. Это убирает per-segment `File.stat` из hot path;
+- после deploy на `6f0d3bc0135e` сервис был `active`, `ffprobe` процессов не
+  было, `792/792` enabled streams вернулись в `running`;
+- BEAM profile после исправления: первый срез показал общий BEAM около
+  `1.75M reductions/sec`, `SegmentIndex` около `1.18M reductions/sec`;
+  повторный срез показал общий BEAM около `2.51M reductions/sec`,
+  `SegmentIndex` около `1.93M reductions/sec`. Это ниже предыдущего устойчивого
+  уровня после lazy recent view (`~3.5-3.8M` общий BEAM и `~2.86-3.21M`
+  `SegmentIndex`).
+
 Актуальные follow-up:
 
 - повторить large-runtime profile после каждого изменения `ffmpeg_nif`;
@@ -92,10 +110,11 @@ production runtime. Исторические заметки по удаленн�
 - проверять memory plateau только на clean window без start/stop churn;
 - при новом росте RSS сравнить allocator tunables или изоляцию ingest в worker
   process.
-- следующий BEAM-кандидат после lazy sync в `SegmentIndex`: посмотреть, можно
-  ли снизить оставшиеся `~3M reductions/sec` за счет меньшего числа сообщений
-  от `SegmentWatcher`/batch-window coalescing и более дешевого обновления
-  `hour_metadata` на segment close.
+- следующий BEAM-кандидат после lazy sync и dirty `hour_metadata` в
+  `SegmentIndex`: посмотреть, можно ли снизить оставшиеся `~2M
+  reductions/sec` за счет меньшего числа сообщений/timers в `SegmentWatcher`
+  или более крупного batch-window coalescing. Direct apply без очереди
+  проверен и ухудшил профиль.
 
 Приоритетный список практичных CPU-оптимизаций:
 

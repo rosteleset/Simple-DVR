@@ -145,6 +145,9 @@ monotonic append сегмента инкрементально обновляе�
 вместо этого recent-hour view помечается dirty. Dirty view синхронизируется
 лениво перед slow paths, которым она нужна: out-of-order insert, hour rotation,
 incremental refresh, targeted reconciliation или замена hour.
+Metadata hour-директорий работает по тому же принципу: segment append помечает
+hour dirty, а точный filesystem `stat` обновляется небольшой пачкой перед
+snapshot persistence, не на каждый segment event.
 
 Segment index по-прежнему раз в 10 секунд проверяет metadata
 текущего/предыдущего hour, чтобы поймать пропущенные filesystem events.

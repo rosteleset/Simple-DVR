@@ -143,6 +143,9 @@ incrementally and mark the recent-hour view dirty instead of rewriting the
 per-hour list for every segment. The dirty view is synchronized lazily before
 slow paths that need it: out-of-order insertion, hour rotation, incremental
 refresh, targeted reconciliation, or replacement of an hour.
+Hour-directory metadata follows the same pattern: segment appends mark the hour
+dirty, and exact filesystem `stat` metadata is refreshed in a small batch before
+snapshot persistence instead of on every segment event.
 
 Segment indexes check current/previous hour metadata every 10 seconds as a
 guard against missed filesystem events. `SegmentWatcher` intentionally debounces
