@@ -135,6 +135,15 @@ back to the nearest available JPEG preview when the exact minute is missing.
    Full or targeted reconciliation is still available for runtime start,
    retention/archive events, watcher fallback, and debug recovery.
 
+On the SegmentIndex hot path, `entries_array` is the source of truth for
+live reads, archive range reads, and snapshot persistence. `recent_hour_entries`
+is a derived view used by slower reconciliation/update paths. Normal monotonic
+segment appends update `entries_array`, `latest_entry`, and `ranges`
+incrementally and mark the recent-hour view dirty instead of rewriting the
+per-hour list for every segment. The dirty view is synchronized lazily before
+slow paths that need it: out-of-order insertion, hour rotation, incremental
+refresh, targeted reconciliation, or replacement of an hour.
+
 Segment indexes check current/previous hour metadata every 10 seconds as a
 guard against missed filesystem events. `SegmentWatcher` intentionally debounces
 completed-segment notifications before calling `SegmentIndex.segment_created/2`,
@@ -256,7 +265,8 @@ noticeable CPU.
   `FFmpegProducer`; also provides the first-choice MP4 archive export remuxer.
 - `DVR.SegmentWatcher`: one root `inotifywait` watcher for `dvrRoot/segments`.
 - `DVR.SegmentIndex`: per-camera in-memory archive index with snapshots,
-  event-driven append, targeted reconciliation, and hibernation.
+  event-driven append, lazy recent-hour view synchronization, targeted
+  reconciliation, and hibernation.
 - `DVR.StorageLayout`: parses both archive `.fmp4` and HLS fMP4 `.m4s` layouts.
 - `DVR.PlaylistEntries`, `DVR.PlaylistBuilder`, `DVR.MP4SegmentInfo`: transform
   indexed segment entries into HLS playlists, including byte-range playlists
