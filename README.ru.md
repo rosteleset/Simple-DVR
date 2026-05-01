@@ -95,6 +95,8 @@ Playback/media endpoints (`m3u8`, `/dvr/...`, previews, recording status и
 Management API endpoints под `/api/...` CORS headers не отдают.
 
 Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
+Миграция с `elexir-membrane` на native WebRTC ветку описана отдельно:
+[docs/migration-elexir-membrane-to-elexir-webrtc.ru.md](./docs/migration-elexir-membrane-to-elexir-webrtc.ru.md).
 
 Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/SRS publish больше не используется; старые ключи конфига вроде `rtmpPushUrl` игнорируются при чтении.
 
