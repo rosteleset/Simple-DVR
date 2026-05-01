@@ -400,8 +400,7 @@
   }
 
   function renderMarkers() {
-    const now = nowUnix();
-    positionMarker(els.liveMarker, now, true);
+    els.liveMarker.classList.remove("is-visible");
     positionMarker(els.playhead, state.playheadUnix, false);
     renderExportSelection();
   }

@@ -482,6 +482,7 @@ video {
 }
 
 .timeline-live {
+  display: none;
   top: 34px;
   bottom: 8px;
   width: 2px;
