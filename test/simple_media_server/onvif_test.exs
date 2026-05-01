@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.OnvifTest do
   alias SimpleMediaServer.Config.OnvifDevice
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Onvif
 
   setup do
@@ -71,6 +72,7 @@ defmodule SimpleMediaServer.OnvifTest do
 
     File.write!(config_path, Jason.encode!(Writer.to_map(config)))
     :sys.replace_state(Store, fn _old_state -> config end)
+    EventLogStore.clear()
 
     probe = fn
       %OnvifDevice{host: "ok.local"} ->
@@ -91,6 +93,21 @@ defmodule SimpleMediaServer.OnvifTest do
 
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["onvifDevices"] |> Enum.map(& &1["host"]) == ["existing.local", "ok.local"]
+
+    events = EventLogStore.list(20)
+
+    assert Enum.any?(
+             events,
+             &match?(%{event: "onvif_scan_started", candidates: 3, tested: 2}, &1)
+           )
+
+    assert Enum.any?(
+             events,
+             &match?(
+               %{event: "onvif_scan_completed", candidates: 3, tested: 2, added: 1, failed: 1},
+               &1
+             )
+           )
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

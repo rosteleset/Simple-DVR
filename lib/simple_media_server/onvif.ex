@@ -97,6 +97,14 @@ defmodule SimpleMediaServer.Onvif do
     new_candidates =
       Enum.reject(candidates, &MapSet.member?(existing_keys, Config.onvif_device_key(&1)))
 
+    EventLogStore.append(:info, "ONVIF scan started", %{
+      source: "onvif",
+      event: "onvif_scan_started",
+      candidates: length(candidates),
+      tested: length(new_candidates),
+      skippedExisting: length(candidates) - length(new_candidates)
+    })
+
     checked = probe_candidates(new_candidates, opts)
     successful = checked |> Enum.filter(&(&1.last_status == "ok")) |> Enum.map(&with_scan_id/1)
 

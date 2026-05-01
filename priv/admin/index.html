@@ -620,11 +620,11 @@
           <div class="section-head">
             <div>
               <h3>ONVIF устройства</h3>
-              <p class="panel-note">Скан берёт host, login и password из RTSP URL потоков и проверяет ONVIF Device service.</p>
+              <p class="panel-note">Скан берёт host, login и password из RTSP URL потоков и проверяет ONVIF Device service. Обновить список перечитывает сохранённые ONVIF устройства без нового сканирования.</p>
             </div>
             <div class="button-row">
               <button id="scan-onvif" type="button">Сканировать RTSP</button>
-              <button id="refresh-onvif" type="button">Обновить</button>
+              <button id="refresh-onvif" type="button" title="Перечитать сохранённый список ONVIF устройств без сканирования">Обновить список</button>
             </div>
           </div>
           <div class="onvif-scan-summary" id="onvif-scan-summary"></div>

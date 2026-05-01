@@ -8,6 +8,7 @@
   const HLS_MAX_RECOVERY_ATTEMPTS = 3;
   const HLS_MAX_AUTO_RESTARTS = 3;
   const HLS_RESTART_RESET_MS = 30000;
+  const ONVIF_SCAN_BUTTON_TEXT = "Сканировать RTSP";
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
     ffmpegRestartDelayMs: "integer",
@@ -87,6 +88,9 @@
     onvifTotalPages: 1,
     onvifEditingId: null,
     onvifScanSummary: null,
+    onvifScanning: false,
+    onvifScanStartedAt: null,
+    onvifScanTimer: null,
     bulkSelection: new Set(),
     streamsLoading: false,
     rangesLoading: false,
@@ -2897,10 +2901,43 @@
   }
 
   function renderOnvifScanSummary() {
+    els.onvifScanSummary.classList.toggle("is-running", state.onvifScanning);
+
+    if (state.onvifScanning) {
+      const elapsed = state.onvifScanStartedAt ? (Date.now() - state.onvifScanStartedAt) / 1000 : 0;
+      els.onvifScanSummary.textContent = `Сканирование ONVIF идёт: проверяем кандидатов из RTSP URL, это может занять несколько минут · ${formatDurationSeconds(elapsed)}`;
+      return;
+    }
+
     const summary = state.onvifScanSummary;
     els.onvifScanSummary.textContent = summary
       ? `Кандидатов: ${summary.candidates || 0}, проверено: ${summary.tested || 0}, добавлено: ${summary.added || 0}, уже были: ${summary.skippedExisting || 0}, ошибок: ${summary.failed || 0}`
       : "";
+  }
+
+  function setOnvifScanning(scanning) {
+    state.onvifScanning = Boolean(scanning);
+    state.onvifScanStartedAt = scanning ? Date.now() : null;
+
+    if (state.onvifScanTimer) {
+      window.clearInterval(state.onvifScanTimer);
+      state.onvifScanTimer = null;
+    }
+
+    if (els.scanOnvif) {
+      els.scanOnvif.disabled = state.onvifScanning;
+      els.scanOnvif.textContent = state.onvifScanning ? "Сканирование..." : ONVIF_SCAN_BUTTON_TEXT;
+    }
+
+    if (els.refreshOnvif) {
+      els.refreshOnvif.disabled = state.onvifScanning;
+    }
+
+    if (state.onvifScanning) {
+      state.onvifScanTimer = window.setInterval(renderOnvifScanSummary, 1000);
+    }
+
+    renderOnvifScanSummary();
   }
 
   function resetOnvifForm() {
@@ -2971,7 +3008,9 @@
   }
 
   async function scanOnvifDevices() {
-    els.scanOnvif.disabled = true;
+    if (state.onvifScanning) return;
+    state.onvifScanSummary = null;
+    setOnvifScanning(true);
     try {
       const data = await jsonApi("/api/onvif/devices/scan", "POST", {});
       state.onvifScanSummary = {
@@ -2984,7 +3023,7 @@
       toast(`ONVIF скан завершён, добавлено: ${state.onvifScanSummary.added}`);
       await loadOnvifDevices();
     } finally {
-      els.scanOnvif.disabled = false;
+      setOnvifScanning(false);
     }
   }
 
