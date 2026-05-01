@@ -316,7 +316,7 @@ defmodule SimpleMediaServer.Web.RouterTest do
                  }
                ]
              },
-             "srs" => %{"sessions" => [], "error" => nil}
+             "webrtc" => %{"sessions" => []}
            } = Jason.decode!(conn.resp_body)
 
     assert active_ttl_seconds > 0

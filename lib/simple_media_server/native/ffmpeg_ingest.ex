@@ -87,6 +87,16 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
     :exit, reason -> {:error, reason}
   end
 
+  def webrtc_sessions do
+    nif_webrtc_sessions()
+    |> Enum.map(&decode_webrtc_session/1)
+    |> Enum.reject(&is_nil/1)
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
   defp load_nif do
     with nif_path <- nif_path(),
          :ok <- :erlang.load_nif(nif_path, 0) do
@@ -133,6 +143,21 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
   defp nif_export_jpeg(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_webrtc_whep_offer(_camera_name, _offer_sdp), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_webrtc_close(_session_id), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_webrtc_sessions, do: :erlang.nif_error(:nif_not_loaded)
+
+  defp decode_webrtc_session({id, camera_name, created_unix_ms, age_ms, closed})
+       when is_binary(id) and is_binary(camera_name) and is_integer(created_unix_ms) and
+              is_integer(age_ms) and is_boolean(closed) do
+    %{
+      id: id,
+      stream: camera_name,
+      createdUnixMs: created_unix_ms,
+      ageMs: age_ms,
+      closed: closed
+    }
+  end
+
+  defp decode_webrtc_session(_other), do: nil
 
   defp decode_stats(stats) when is_map(stats) do
     %{

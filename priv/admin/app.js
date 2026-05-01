@@ -187,9 +187,9 @@
     refreshFfprobe: document.getElementById("refresh-ffprobe"),
     ffprobeInfo: document.getElementById("ffprobe-info"),
     refreshSessions: document.getElementById("refresh-sessions"),
-    srsSessions: document.getElementById("srs-sessions"),
+    webrtcSessions: document.getElementById("webrtc-sessions"),
     hlsSessions: document.getElementById("hls-sessions"),
-    srsSessionCount: document.getElementById("srs-session-count"),
+    webrtcSessionCount: document.getElementById("webrtc-session-count"),
     hlsSessionCount: document.getElementById("hls-session-count"),
     form: document.getElementById("stream-form"),
     name: document.getElementById("stream-name"),
@@ -2720,25 +2720,17 @@
 
   function renderSessions() {
     const sessions = state.sessions || {};
-    const srs = sessions.srs || {};
+    const webrtc = sessions.webrtc || {};
     const hls = sessions.hls || {};
-    const srsRows = Array.isArray(srs.sessions) ? srs.sessions : [];
+    const webrtcRows = Array.isArray(webrtc.sessions) ? webrtc.sessions : [];
     const hlsRows = Array.isArray(hls.sessions) ? hls.sessions : [];
 
-    els.srsSessionCount.textContent = String(srsRows.length);
+    els.webrtcSessionCount.textContent = String(webrtcRows.length);
     els.hlsSessionCount.textContent = String(hlsRows.length);
-    els.srsSessions.innerHTML = "";
+    els.webrtcSessions.innerHTML = "";
     els.hlsSessions.innerHTML = "";
 
-    if (srs.error) {
-      els.srsSessions.appendChild(sessionNotice(`SRS API недоступен: ${srs.error}`, "error"));
-    }
-    if (numberValue(srs.hiddenPublishers) > 0) {
-      els.srsSessions.appendChild(
-        sessionNotice(`Скрыто publisher-сессий SimpleDVR -> SRS: ${numberValue(srs.hiddenPublishers)}`, "info")
-      );
-    }
-    renderSessionTable(els.srsSessions, srsRows, "srs");
+    renderSessionTable(els.webrtcSessions, webrtcRows, "webrtc");
     renderSessionTable(els.hlsSessions, hlsRows, "hls");
   }
 
@@ -2756,7 +2748,7 @@
 
     const tbody = document.createElement("tbody");
     for (const row of rows) {
-      tbody.appendChild(kind === "srs" ? srsSessionRow(row) : hlsSessionRow(row));
+      tbody.appendChild(kind === "webrtc" ? webrtcSessionRow(row) : hlsSessionRow(row));
     }
     table.appendChild(tbody);
     wrap.appendChild(table);
@@ -2767,8 +2759,8 @@
     const thead = document.createElement("thead");
     const row = document.createElement("tr");
     const labels =
-      kind === "srs"
-        ? ["IP", "Поток", "Тип", "App/Vhost", "Трафик", "Alive", "Детали"]
+      kind === "webrtc"
+        ? ["IP", "Поток", "Session", "Alive", "User-Agent", "Path"]
         : ["IP", "Поток", "Типы", "Последний запрос", "Запросы", "User-Agent", "Path"];
     for (const label of labels) {
       const th = document.createElement("th");
@@ -2779,17 +2771,16 @@
     return thead;
   }
 
-  function srsSessionRow(session) {
+  function webrtcSessionRow(session) {
     const row = document.createElement("tr");
     [
       session.ip,
       session.stream,
-      srsSessionType(session),
-      [session.app, session.vhost].filter(Boolean).join(" / "),
-      srsSessionTraffic(session),
-      formatSessionDurationMs(session.aliveMs),
-      srsSessionDetails(session)
-    ].forEach((value, index) => row.appendChild(sessionCell(value, index === 6 ? "session-detail" : "")));
+      session.id,
+      formatWebRtcAge(session),
+      session.userAgent,
+      session.lastPath
+    ].forEach((value, index) => row.appendChild(sessionCell(value, index >= 2 ? "session-detail" : "")));
     return row;
   }
 
@@ -2821,31 +2812,15 @@
     return empty;
   }
 
-  function srsSessionType(session) {
-    return [session.type, session.publish ? "publisher" : ""].filter(Boolean).join(" · ");
-  }
-
-  function srsSessionTraffic(session) {
-    const parts = [];
-    if (numberValue(session.recvKbps) > 0) parts.push(`in ${formatKbps(session.recvKbps)}`);
-    if (numberValue(session.sendKbps) > 0) parts.push(`out ${formatKbps(session.sendKbps)}`);
-    if (numberValue(session.recvBytes) > 0) parts.push(`${formatBytes(session.recvBytes)} recv`);
-    if (numberValue(session.sendBytes) > 0) parts.push(`${formatBytes(session.sendBytes)} sent`);
-    return parts.join(" · ");
-  }
-
-  function srsSessionDetails(session) {
-    const details = [session.url, session.tcUrl, session.pageUrl].filter(Boolean);
-    if (session.id) details.push(`id ${session.id}`);
-    if (session.extra && Object.keys(session.extra).length > 0) {
-      details.push(JSON.stringify(session.extra));
-    }
-    return details.join(" · ");
-  }
-
   function hlsSessionTypes(session) {
     const types = Array.isArray(session.types) ? session.types : Object.keys(session.requestTypes || {});
     return types.join(", ");
+  }
+
+  function formatWebRtcAge(session) {
+    if (Number.isFinite(Number(session.ageMs))) return formatSessionDurationMs(session.ageMs);
+    if (Number.isFinite(Number(session.ageSeconds))) return formatSessionDurationMs(Number(session.ageSeconds) * 1000);
+    return "";
   }
 
   function hlsLastSeen(session) {

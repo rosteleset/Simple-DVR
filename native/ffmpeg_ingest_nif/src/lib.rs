@@ -260,6 +260,22 @@ fn nif_webrtc_close(session_id: String) -> Atom {
     atoms::ok()
 }
 
+#[rustler::nif]
+fn nif_webrtc_sessions() -> Vec<(String, String, u64, u64, bool)> {
+    webrtc_live::list_sessions()
+        .into_iter()
+        .map(|session| {
+            (
+                session.id,
+                session.camera_name,
+                session.created_unix_ms,
+                session.age_ms,
+                session.closed,
+            )
+        })
+        .collect()
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_stop(resource: ResourceArc<IngestResource>) -> Atom {
     resource.shared.stop.store(true, Ordering::Relaxed);

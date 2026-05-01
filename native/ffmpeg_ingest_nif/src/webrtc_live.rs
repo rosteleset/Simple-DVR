@@ -52,6 +52,14 @@ pub struct WhepAnswer {
     pub answer_sdp: String,
 }
 
+pub struct WebrtcSessionSnapshot {
+    pub id: String,
+    pub camera_name: String,
+    pub created_unix_ms: u64,
+    pub age_ms: u64,
+    pub closed: bool,
+}
+
 struct WebrtcSession {
     id: String,
     camera_name: String,
@@ -91,6 +99,32 @@ pub fn close_session(session_id: &str) -> bool {
 
 pub fn has_any_sessions() -> bool {
     WEBRTC_SESSION_COUNT.load(Ordering::Relaxed) > 0
+}
+
+pub fn list_sessions() -> Vec<WebrtcSessionSnapshot> {
+    let now_ms = unix_epoch_ms();
+    let mut sessions = sessions_guard();
+    prune_expired_sessions(&mut sessions);
+
+    let mut rows = sessions
+        .values()
+        .map(|session| WebrtcSessionSnapshot {
+            id: session.id.clone(),
+            camera_name: session.camera_name.clone(),
+            created_unix_ms: session.created_unix_ms,
+            age_ms: now_ms.saturating_sub(session.created_unix_ms),
+            closed: session.closed.load(Ordering::Relaxed),
+        })
+        .collect::<Vec<_>>();
+
+    rows.sort_by(|left, right| {
+        left.camera_name
+            .cmp(&right.camera_name)
+            .then_with(|| left.created_unix_ms.cmp(&right.created_unix_ms))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+
+    rows
 }
 
 pub fn broadcast_h264_sample(camera_name: &str, sample: WebrtcSample) {

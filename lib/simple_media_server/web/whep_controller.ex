@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Web.WhepController do
   alias SimpleMediaServer.Native.FFmpegIngest
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.PlaybackAuth
+  alias SimpleMediaServer.Web.WebRTCSessionStore
 
   @max_sdp_bytes 1_000_000
 
@@ -15,6 +16,8 @@ defmodule SimpleMediaServer.Web.WhepController do
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, answer} <- FFmpegIngest.webrtc_whep_offer(camera.name, body) do
+          WebRTCSessionStore.track(conn, camera.name, answer.session_id)
+
           conn
           |> put_resp_header("location", whep_session_path(camera.name, answer.session_id))
           |> put_resp_content_type("application/sdp")
@@ -35,6 +38,7 @@ defmodule SimpleMediaServer.Web.WhepController do
       {:ok, _config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              :ok <- FFmpegIngest.webrtc_close(session_id) do
+          WebRTCSessionStore.remove(session_id)
           send_resp(conn, 204, "")
         else
           {:error, conn, status, body} -> send_resp(conn, status, body)
