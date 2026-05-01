@@ -94,6 +94,17 @@
               <div class="status-pills" id="status-pills"></div>
             </div>
 
+            <section class="embed-link-block" id="embed-link-block" aria-label="Embed player">
+              <div class="embed-link-main">
+                <span class="eyebrow">Embed player</span>
+                <a id="selected-embed-link" href="#" target="_blank" rel="noopener">Выберите поток</a>
+              </div>
+              <div class="button-row">
+                <button id="copy-embed-link" type="button">Копировать</button>
+                <a class="button-link" id="open-embed-link" href="#" target="_blank" rel="noopener">Открыть</a>
+              </div>
+            </section>
+
             <details class="api-help" id="api-help">
               <summary>API методы выбранного потока</summary>
               <div class="api-link-list" id="api-links"></div>
@@ -108,56 +119,57 @@
 
             <section class="tab-panel is-active" id="tab-monitor">
               <div class="monitor-grid">
-                <section class="panel">
+                <section class="panel embed-panel">
                   <div class="section-head">
-                    <h3>Плеер</h3>
+                    <h3>Embed</h3>
                     <div class="button-row">
-                      <button id="play-live-hls" type="button">Live HLS</button>
-                      <button id="play-live-webrtc" type="button">Live WebRTC</button>
+                      <button id="reload-embed-player" type="button">Обновить</button>
+                    </div>
+                  </div>
+                  <div class="embed-player-shell">
+                    <iframe
+                      id="embed-player"
+                      title="Embed player"
+                      allow="autoplay; fullscreen"
+                      allowfullscreen
+                    ></iframe>
+                    <div class="embed-empty is-visible" id="embed-player-empty">Выберите поток</div>
+                  </div>
+                  <div class="player-meta" id="embed-player-meta"></div>
+                </section>
+
+                <section class="panel webrtc-panel">
+                  <div class="section-head">
+                    <h3>WebRTC</h3>
+                    <div class="button-row">
+                      <button id="play-live-webrtc" type="button">WebRTC</button>
                       <button id="stop-player" type="button">Стоп</button>
                     </div>
                   </div>
-                  <div class="player-shell">
+                  <div class="player-shell webrtc-player-shell">
                     <video id="player" controls playsinline muted></video>
                     <div class="player-overlay is-visible" id="player-overlay">
-                      <button id="overlay-play-live-hls" type="button">Play Live HLS</button>
+                      <button id="overlay-play-live-webrtc" type="button">WebRTC</button>
                     </div>
                   </div>
                   <div class="player-meta" id="player-meta"></div>
                 </section>
 
-                <section class="panel">
-                  <div class="section-head">
-                    <h3>Доступный архив</h3>
-                    <button id="refresh-ranges" type="button">Обновить</button>
-                  </div>
-                  <div class="timeline-shell">
-                    <div class="timeline" id="timeline"></div>
-                  </div>
-                  <div class="timeline-controls" aria-label="Навигация по таймлайну">
-                    <button id="timeline-zoom-in" type="button" title="Приблизить">+</button>
-                    <button id="timeline-zoom-out" type="button" title="Отдалить">-</button>
-                    <button id="timeline-pan-left" type="button" title="Сдвинуть левее">&lt;</button>
-                    <button id="timeline-pan-right" type="button" title="Сдвинуть правее">&gt;</button>
-                    <button id="timeline-reset" type="button">reset</button>
-                  </div>
+                <div class="legacy-archive-controls" hidden>
+                  <button id="refresh-ranges" type="button">Обновить</button>
+                  <div class="timeline" id="timeline"></div>
                   <div class="range-summary" id="range-summary"></div>
-                  <div class="time-fields">
-                    <label>
-                      Начало
-                      <input id="archive-start" type="datetime-local" step="1" />
-                    </label>
-                    <label>
-                      Конец
-                      <input id="archive-end" type="datetime-local" step="1" />
-                    </label>
-                  </div>
-                  <div class="button-row">
-                    <button id="play-archive-hls" type="button">Архив HLS</button>
-                    <button id="build-mp4-link" type="button">MP4 ссылка</button>
-                  </div>
+                  <input id="archive-start" type="datetime-local" step="1" />
+                  <input id="archive-end" type="datetime-local" step="1" />
+                  <button id="timeline-zoom-in" type="button">+</button>
+                  <button id="timeline-zoom-out" type="button">-</button>
+                  <button id="timeline-pan-left" type="button">&lt;</button>
+                  <button id="timeline-pan-right" type="button">&gt;</button>
+                  <button id="timeline-reset" type="button">reset</button>
+                  <button id="play-archive-hls" type="button">Архив HLS</button>
+                  <button id="build-mp4-link" type="button">MP4 ссылка</button>
                   <a class="mp4-link" id="mp4-link" href="#" target="_blank" rel="noopener">MP4 ссылка не выбрана</a>
-                </section>
+                </div>
               </div>
             </section>
 

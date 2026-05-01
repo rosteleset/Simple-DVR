@@ -127,6 +127,10 @@
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
+    embedLinkBlock: document.getElementById("embed-link-block"),
+    selectedEmbedLink: document.getElementById("selected-embed-link"),
+    copyEmbedLink: document.getElementById("copy-embed-link"),
+    openEmbedLink: document.getElementById("open-embed-link"),
     apiHelp: document.getElementById("api-help"),
     apiLinks: document.getElementById("api-links"),
     topNavItems: document.querySelectorAll("[data-page]"),
@@ -144,9 +148,13 @@
       ffprobe: document.getElementById("tab-ffprobe"),
       manage: document.getElementById("tab-manage")
     },
+    embedPlayer: document.getElementById("embed-player"),
+    embedPlayerEmpty: document.getElementById("embed-player-empty"),
+    embedPlayerMeta: document.getElementById("embed-player-meta"),
+    reloadEmbedPlayer: document.getElementById("reload-embed-player"),
     player: document.getElementById("player"),
     playerOverlay: document.getElementById("player-overlay"),
-    overlayPlayLiveHls: document.getElementById("overlay-play-live-hls"),
+    overlayPlayLiveWebrtc: document.getElementById("overlay-play-live-webrtc"),
     playerMeta: document.getElementById("player-meta"),
     timeline: document.getElementById("timeline"),
     rangeSummary: document.getElementById("range-summary"),
@@ -158,7 +166,6 @@
     timelinePanLeft: document.getElementById("timeline-pan-left"),
     timelinePanRight: document.getElementById("timeline-pan-right"),
     timelineReset: document.getElementById("timeline-reset"),
-    playLiveHls: document.getElementById("play-live-hls"),
     playLiveWebrtc: document.getElementById("play-live-webrtc"),
     playArchiveHls: document.getElementById("play-archive-hls"),
     stopPlayer: document.getElementById("stop-player"),
@@ -1066,6 +1073,8 @@
     if (!stream) {
       resetRangesState();
       renderTimeline();
+      renderEmbedLink(null);
+      renderEmbedPlayer(null);
       fillForm(null);
       setButtons(null);
       renderApiLinksIfOpen(null);
@@ -1083,9 +1092,51 @@
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
     renderArchivePill(stream);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
+    renderEmbedLink(stream);
+    renderEmbedPlayer(stream);
     fillForm(stream);
     setButtons(stream);
     renderApiLinksIfOpen(stream);
+  }
+
+  function renderEmbedLink(stream) {
+    if (!stream) {
+      els.selectedEmbedLink.removeAttribute("href");
+      els.selectedEmbedLink.textContent = "Выберите поток";
+      els.openEmbedLink.removeAttribute("href");
+      els.openEmbedLink.classList.add("is-disabled");
+      els.copyEmbedLink.disabled = true;
+      els.reloadEmbedPlayer.disabled = true;
+      return;
+    }
+
+    const url = embedUrl(stream);
+    els.selectedEmbedLink.href = url;
+    els.selectedEmbedLink.textContent = url;
+    els.openEmbedLink.href = url;
+    els.openEmbedLink.classList.remove("is-disabled");
+    els.copyEmbedLink.disabled = false;
+    els.reloadEmbedPlayer.disabled = false;
+  }
+
+  function renderEmbedPlayer(stream, options = {}) {
+    if (!stream) {
+      els.embedPlayer.removeAttribute("src");
+      els.embedPlayer.dataset.src = "";
+      els.embedPlayerEmpty.textContent = "Выберите поток";
+      els.embedPlayerEmpty.classList.add("is-visible");
+      els.embedPlayerMeta.textContent = "";
+      return;
+    }
+
+    const url = embedUrl(stream);
+    const force = Boolean(options.force);
+    els.embedPlayerEmpty.classList.remove("is-visible");
+    els.embedPlayerMeta.textContent = `Embed: ${url}`;
+    if (!force && els.embedPlayer.dataset.src === url) return;
+
+    els.embedPlayer.dataset.src = url;
+    els.embedPlayer.src = url;
   }
 
   function renderArchivePill(stream) {
@@ -1116,18 +1167,16 @@
     els.enableStream.disabled = !hasSelection;
     els.disableStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
-    els.playLiveHls.disabled = !liveAvailable;
-    els.overlayPlayLiveHls.disabled = !liveAvailable;
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
+    els.overlayPlayLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
     const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ingest producer не запущен" : "";
-    els.playLiveHls.title = liveTitle;
-    els.overlayPlayLiveHls.title = liveTitle;
     els.playLiveWebrtc.title =
       hasSelection && !liveAvailable
         ? liveTitle
         : hasSelection && !webRtcReady
           ? "WebRTC требует H.264/AVC для выбранного потока"
           : "";
+    els.overlayPlayLiveWebrtc.title = els.playLiveWebrtc.title;
     els.playArchiveHls.disabled = !hasSelection;
     els.buildMp4Link.disabled = !hasSelection;
     els.refreshRanges.disabled = !hasSelection;
@@ -1994,17 +2043,9 @@
     return stream;
   }
 
-  function liveHlsUrl() {
-    const stream = requireStream();
-    if (!livePlaybackAvailable(stream)) {
-      throw new Error("Live HLS недоступен: ingest producer не запущен");
-    }
-    return withPlaybackAuth(`/${encodeURIComponent(stream.name)}/live.m3u8`, stream);
-  }
-
-  function playLiveHls() {
-    const url = liveHlsUrl();
-    return playHls(url, `Live HLS: ${url}`, { live: true });
+  function embedUrl(stream = requireStream()) {
+    const name = encodeURIComponent(stream.name);
+    return absoluteUrl(withPlaybackAuth(`/${name}/embed.html?dvr=true`, stream));
   }
 
   function archiveHlsUrl() {
@@ -2074,7 +2115,6 @@
       apiItem("Live fMP4 HLS", "GET", withPlaybackAuth(`/${name}/live.fmp4.m3u8`, stream)),
       apiItem("Live fMP4 alias", "GET", withPlaybackAuth(`/${name}/index.fmp4.m3u8`, stream)),
       apiItem("Live fMP4 video alias", "GET", withPlaybackAuth(`/${name}/video.fmp4.m3u8`, stream)),
-      apiItem("User embed player", "GET", withPlaybackAuth(`/${name}/embed.html?dvr=true`, stream)),
       apiItem("Archive status", "GET", `/${name}/recording_status.json`),
       apiItem("Latest preview", "GET", `/${name}/preview.mp4`),
       apiItem("Latest JPG preview", "GET", withPlaybackAuth(previewJpegLatestUrl(name), stream))
@@ -2161,7 +2201,7 @@
 
   function apiItem(label, method, path) {
     const url = absoluteUrl(path);
-    return { label, method, url, copyText: `${method} ${url}` };
+    return { label, method, url, copyText: url };
   }
 
   function absoluteUrl(path) {
@@ -2972,6 +3012,11 @@
     els.streamList.addEventListener("change", handleStreamListChange);
     els.streamList.addEventListener("keydown", handleStreamListKeydown);
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
+    els.copyEmbedLink.addEventListener("click", () => guarded(() => copyToClipboard(embedUrl())));
+    els.reloadEmbedPlayer.addEventListener("click", () => guarded(() => {
+      renderEmbedPlayer(requireStream(), { force: true });
+      toast("Embed player обновлён");
+    }));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
     els.timelineZoomIn.addEventListener("click", () => zoomTimeline(0.5));
     els.timelineZoomOut.addEventListener("click", () => zoomTimeline(2));
@@ -3005,9 +3050,8 @@
     els.eventLevelFilters.forEach((input) => {
       input.addEventListener("change", handleEventLevelFilterChange);
     });
-    els.playLiveHls.addEventListener("click", () => guarded(playLiveHls));
-    els.overlayPlayLiveHls.addEventListener("click", () => guarded(playLiveHls));
     els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
+    els.overlayPlayLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
     els.playArchiveHls.addEventListener("click", () => {
       guarded(() => {
         const url = archiveHlsUrl();

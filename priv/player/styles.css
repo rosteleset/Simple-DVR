@@ -311,7 +311,7 @@ video {
   position: absolute;
   top: 38px;
   height: 10px;
-  border-radius: 3px;
+  border-radius: 0;
 }
 
 .range-bar {
