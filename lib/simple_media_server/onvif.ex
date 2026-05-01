@@ -150,6 +150,24 @@ defmodule SimpleMediaServer.Onvif do
     end
   end
 
+  def clear_events(id) when is_binary(id) do
+    with {:ok, device} <- fetch_device(id),
+         {:ok, result} <- EventStore.clear(id) do
+      EventLogStore.append(:warning, "ONVIF events cleared: #{device.host}:#{device.port}", %{
+        source: "onvif",
+        event: "onvif_events_cleared",
+        id: device.id,
+        host: device.host,
+        port: device.port
+      })
+
+      {:ok,
+       result
+       |> Map.put(:retentionDays, event_retention_days(device))
+       |> Map.put(:status, EventSubscriber.status(id))}
+    end
+  end
+
   def check_device(id, opts \\ []) when is_binary(id) do
     with {:ok, device} <- fetch_device(id) do
       checked = probe_device(device, opts)

@@ -643,71 +643,6 @@
           </div>
           <div class="onvif-scan-summary" id="onvif-scan-summary"></div>
           <div class="onvif-layout">
-            <form class="onvif-form" id="onvif-form">
-              <div class="section-head">
-                <h4 id="onvif-form-title">Добавить устройство</h4>
-                <button type="button" id="new-onvif-device">Новый</button>
-              </div>
-              <input id="onvif-id" type="hidden" />
-              <label>
-                Название
-                <input id="onvif-name" autocomplete="off" />
-              </label>
-              <div class="form-grid compact-grid">
-                <label>
-                  Host
-                  <input id="onvif-host" required autocomplete="off" />
-                </label>
-                <label>
-                  Port
-                  <input id="onvif-port" type="number" min="1" max="65535" step="1" value="80" required />
-                </label>
-              </div>
-              <label>
-                Path
-                <input id="onvif-path" value="/onvif/device_service" required autocomplete="off" />
-              </label>
-              <div class="form-grid compact-grid">
-                <label>
-                  Login
-                  <input id="onvif-username" autocomplete="off" />
-                </label>
-                <label>
-                  Password
-                  <input id="onvif-password" type="password" autocomplete="off" />
-                </label>
-              </div>
-              <label class="inline-check"><input id="onvif-enabled" type="checkbox" checked /> Enabled</label>
-              <label>
-                Хранить события, дней
-                <input id="onvif-events-retention-days" type="number" min="0" step="0.25" placeholder="7" />
-              </label>
-              <label>
-                Интервал опроса событий, мс
-                <input id="onvif-events-pull-interval-ms" type="number" min="500" step="500" placeholder="2000" />
-              </label>
-              <div class="button-row form-actions">
-                <button type="submit">Сохранить</button>
-                <button type="button" id="check-onvif-device">Проверить</button>
-                <button type="button" id="delete-onvif-device" class="danger">Удалить</button>
-              </div>
-              <div class="onvif-capabilities-panel">
-                <h4>ONVIF возможности</h4>
-                <div class="onvif-capabilities" id="onvif-capabilities">Устройство не выбрано</div>
-              </div>
-              <div class="onvif-events-panel">
-                <div class="section-head">
-                  <h4>События движения</h4>
-                  <div class="button-row">
-                    <button type="button" id="subscribe-onvif-events">Подписаться</button>
-                    <button type="button" id="unsubscribe-onvif-events">Остановить</button>
-                    <button type="button" id="refresh-onvif-events">Обновить</button>
-                  </div>
-                </div>
-                <div class="onvif-events-status" id="onvif-events-status">Устройство не выбрано</div>
-                <div class="onvif-events-list" id="onvif-events-list"></div>
-              </div>
-            </form>
             <div class="onvif-list-panel">
               <div class="onvif-toolbar">
                 <label class="search-field">
@@ -755,6 +690,106 @@
                   </thead>
                   <tbody id="onvif-devices"></tbody>
                 </table>
+              </div>
+            </div>
+            <div class="onvif-device-workspace">
+              <form class="onvif-form" id="onvif-form">
+                <div class="section-head">
+                  <h4 id="onvif-form-title">Добавить устройство</h4>
+                  <button type="button" id="new-onvif-device">Новый</button>
+                </div>
+                <div class="onvif-selected-summary" id="onvif-selected-summary">Устройство не выбрано</div>
+                <input id="onvif-id" type="hidden" />
+                <div class="form-grid compact-grid">
+                  <label>
+                    Название
+                    <input id="onvif-name" autocomplete="off" />
+                  </label>
+                  <label>
+                    Host
+                    <input id="onvif-host" required autocomplete="off" />
+                  </label>
+                </div>
+                <div class="form-grid compact-grid">
+                  <label>
+                    Port
+                    <input id="onvif-port" type="number" min="1" max="65535" step="1" value="80" required />
+                  </label>
+                  <label>
+                    Path
+                    <input id="onvif-path" value="/onvif/device_service" required autocomplete="off" />
+                  </label>
+                </div>
+                <div class="form-grid compact-grid">
+                  <label>
+                    Login
+                    <input id="onvif-username" autocomplete="off" />
+                  </label>
+                  <label>
+                    Password
+                    <input id="onvif-password" type="password" autocomplete="off" />
+                  </label>
+                </div>
+                <div class="form-grid compact-grid">
+                  <label>
+                    Хранить события, дней
+                    <input id="onvif-events-retention-days" type="number" min="0" step="0.25" placeholder="7" />
+                  </label>
+                  <label>
+                    Интервал опроса событий, мс
+                    <input id="onvif-events-pull-interval-ms" type="number" min="500" step="500" placeholder="2000" />
+                  </label>
+                </div>
+                <label class="inline-check"><input id="onvif-enabled" type="checkbox" checked /> Enabled</label>
+                <div class="button-row form-actions">
+                  <button type="submit">Сохранить</button>
+                  <button type="button" id="check-onvif-device">Проверить</button>
+                  <button type="button" id="delete-onvif-device" class="danger">Удалить</button>
+                </div>
+              </form>
+
+              <div class="onvif-capabilities-panel">
+                <div class="section-head">
+                  <h4>ONVIF возможности</h4>
+                  <button type="button" id="refresh-onvif-capabilities">Обновить возможности</button>
+                </div>
+                <div class="onvif-capabilities" id="onvif-capabilities">Устройство не выбрано</div>
+              </div>
+
+              <div class="onvif-capability-workbench" id="onvif-capability-workbench">
+                <div class="muted-text">Выберите ONVIF возможность, чтобы открыть доступные действия.</div>
+              </div>
+
+              <div class="onvif-events-panel" id="onvif-events-panel" hidden>
+                <div class="section-head">
+                  <h4>Журнал событий движения</h4>
+                  <div class="button-row">
+                    <button type="button" id="subscribe-onvif-events">Подписаться</button>
+                    <button type="button" id="unsubscribe-onvif-events">Остановить</button>
+                    <button type="button" id="refresh-onvif-events">Обновить</button>
+                    <button type="button" id="clear-onvif-events" class="danger">Очистить журнал</button>
+                  </div>
+                </div>
+                <div class="onvif-events-status" id="onvif-events-status">Устройство не выбрано</div>
+                <div class="pagination-row onvif-events-pagination">
+                  <span id="onvif-events-pagination-info">0-0 из 0</span>
+                  <div class="pagination-actions">
+                    <button id="first-onvif-events-page" type="button" title="Первая страница">«</button>
+                    <button id="prev-onvif-events-page" type="button" title="Предыдущая страница">‹</button>
+                    <button id="next-onvif-events-page" type="button" title="Следующая страница">›</button>
+                    <button id="last-onvif-events-page" type="button" title="Последняя страница">»</button>
+                  </div>
+                  <label class="page-size-label" for="onvif-events-page-size">
+                    На странице
+                    <select id="onvif-events-page-size">
+                      <option value="25">25</option>
+                      <option value="50">50</option>
+                      <option value="100">100</option>
+                      <option value="200">200</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="onvif-events-list" id="onvif-events-list"></div>
               </div>
             </div>
           </div>

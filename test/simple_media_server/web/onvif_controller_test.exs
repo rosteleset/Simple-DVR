@@ -259,6 +259,20 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
              "pullIntervalMs" => 2_000
            } =
              Jason.decode!(status_conn.resp_body)
+
+    clear_conn = conn(:delete, "/api/onvif/devices/dev1/events") |> Router.call([])
+    assert clear_conn.status == 200
+
+    assert %{
+             "deviceId" => "dev1",
+             "deleted" => true,
+             "total" => 0,
+             "events" => [],
+             "status" => %{"state" => "stopped", "running" => false}
+           } = Jason.decode!(clear_conn.resp_body)
+
+    empty_conn = conn(:get, "/api/onvif/devices/dev1/events?limit=10") |> Router.call([])
+    assert %{"total" => 0, "events" => []} = Jason.decode!(empty_conn.resp_body)
   end
 
   defp put_json_content_type(conn) do

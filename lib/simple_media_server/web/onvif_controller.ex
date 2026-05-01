@@ -73,6 +73,13 @@ defmodule SimpleMediaServer.Web.OnvifController do
     end
   end
 
+  def clear_events(conn, id) do
+    case Onvif.clear_events(id) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def subscribe_events(conn, id) do
     case Onvif.subscribe_events(id) do
       {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)

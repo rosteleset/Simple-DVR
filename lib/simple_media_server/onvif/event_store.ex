@@ -24,6 +24,12 @@ defmodule SimpleMediaServer.Onvif.EventStore do
     :exit, _reason -> empty_response(device_id)
   end
 
+  def clear(device_id) when is_binary(device_id) do
+    GenServer.call(__MODULE__, {:clear, device_id}, 10_000)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:fullsweep_after, 10)
@@ -56,6 +62,20 @@ defmodule SimpleMediaServer.Onvif.EventStore do
       |> limited_response(device_id, params)
 
     {:reply, response, state}
+  end
+
+  @impl true
+  def handle_call({:clear, device_id}, _from, state) do
+    path = event_path(state.dir, device_id)
+
+    result =
+      case File.rm(path) do
+        :ok -> {:ok, %{deviceId: device_id, deleted: true, total: 0, events: []}}
+        {:error, :enoent} -> {:ok, %{deviceId: device_id, deleted: false, total: 0, events: []}}
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, result, state}
   end
 
   defp normalize_event(device_id, event) do

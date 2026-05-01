@@ -64,9 +64,14 @@ Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
 
 - env file: `/var/lib/simple-dvr/simple-dvr.env`;
 - места в `/` мало, build/temp держать в `/var/dvr/tmp`;
-- `/tmp` на этом сервере может отсутствовать или быть слишком маленьким.
-  Перед build/deploy проверять его наличие и права, но тяжёлые временные
-  файлы всё равно направлять в `/var/dvr/tmp`;
+- `/tmp` на этом сервере может отсутствовать, быть слишком маленьким или
+  выглядеть как существующий каталог, но падать на записи с `No such file or
+  directory`. Перед build/deploy проверять его наличие и права, но все
+  временные файлы, включая Mix lock/user-check files, направлять в
+  `/var/dvr/tmp`;
+- `scripts/build-ffmpeg-ingest-nif.sh` использует переменную `TMP_DIR` и внутри
+  выставляет `TMPDIR="$TMP_DIR"`. Для сборки NIF на этом сервере нужно
+  задавать оба параметра: `TMPDIR` и `TMP_DIR`;
 - `mix` и `elixir` доступны как `/usr/local/bin/mix` и
   `/usr/local/bin/elixir`; `/opt/elixir/bin` на этом сервере отсутствует;
 - Rust/Cargo: `/usr/bin/rustc` и `/usr/bin/cargo`;
@@ -124,7 +129,8 @@ ssh "$SERVER" "
 ssh "$SERVER" '
   cd /opt/simple-dvr
   export MIX_ENV=prod
-  export TMPDIR=/var/dvr/tmp
+  export TMPDIR=/var/dvr/tmp/simpledvr-mix-tmp
+  export TMP_DIR="$TMPDIR"
   export RELEASE_TMP=/var/lib/simple-dvr/tmp
   export CARGO_HOME=/var/dvr/tmp/cargo
   export RUSTUP_HOME=/var/dvr/tmp/rustup
@@ -137,6 +143,7 @@ ssh "$SERVER" '
   fi
 
   mkdir -p "$TMPDIR" "$RELEASE_TMP" "$CARGO_HOME" "$RUSTUP_HOME" "$CARGO_TARGET_DIR"
+  touch "$TMPDIR/simpledvr-touch-test" && rm -f "$TMPDIR/simpledvr-touch-test"
   mix deps.get --only prod
   mix compile
   scripts/build-ffmpeg-ingest-nif.sh
@@ -160,6 +167,17 @@ ssh "$SERVER" '
 установку, если файл
 `_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`
 не найден.
+
+Важно: не оставлять `TMPDIR=/tmp` для `mix deps.get`, `mix compile` и
+`mix release` на `video-server.freedom1.ru`. На этом сервере уже было падение
+`mix deps.get` с `could not touch "/tmp/mix_user_check_...": no such file or
+directory`, хотя `/tmp` визуально существовал. Запускайте build/deploy с
+`TMPDIR=/var/dvr/tmp/simpledvr-mix-tmp` или аналогичным writable каталогом под
+`/var/dvr/tmp`.
+
+Для Rust NIF отдельно не оставлять `TMP_DIR=/tmp`: `build-ffmpeg-ingest-nif.sh`
+читает именно `TMP_DIR`, затем перезаписывает `TMPDIR`. Иначе linker/`cc` может
+упасть с `Cannot create temporary file in /tmp/: No such file or directory`.
 
 Если `scripts/build-ffmpeg-ingest-nif.sh` падает с ошибкой Cargo lock вроде
 `lock file version 4 requires -Znext-lockfile-bump`, системный Rust слишком

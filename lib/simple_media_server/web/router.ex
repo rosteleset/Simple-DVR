@@ -150,6 +150,10 @@ defmodule SimpleMediaServer.Web.Router do
     OnvifController.event_status(conn, id)
   end
 
+  delete "/api/onvif/devices/:id/events" do
+    OnvifController.clear_events(conn, id)
+  end
+
   post "/api/onvif/devices/:id/events/subscribe" do
     OnvifController.subscribe_events(conn, id)
   end
