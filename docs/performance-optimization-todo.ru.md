@@ -66,6 +66,25 @@ production runtime. Исторические заметки по удаленн�
   поэтому для CPU-разложения сейчас надежнее использовать per-thread CPU из
   ingest profile, а stage counters читать как индикатор блокировок/latency.
 
+Проверено 2026-05-01 на `video-server.freedom1.ru`, commit `08f42a39a502`:
+
+- реализован lazy sync для `SegmentIndex.recent_hour_entries`: монотонный
+  append сегмента больше не переписывает per-hour list на каждый segment close.
+  Source of truth для live/range/snapshot остается `entries_array`, а
+  `recent_hour_entries` синхронизируется перед slow path: out-of-order insert,
+  hour rotation, incremental refresh/reconciliation;
+- после deploy все `792/792` enabled streams вернулись в `running`,
+  `restarting=0`, `ffprobe` процессов не было;
+- BEAM profile до изменения: `SegmentIndex` около `7.5-7.8M reductions/sec`,
+  общий BEAM около `8.1-8.5M reductions/sec`;
+- BEAM profile после изменения: первый срез `SegmentIndex` около
+  `2.86M reductions/sec`, общий BEAM около `3.5M reductions/sec`; повторный
+  срез показал `SegmentIndex` около `3.21M reductions/sec`, общий BEAM около
+  `3.82M reductions/sec`;
+- 30-секундный `/proc` sample после изменения показал `beam.smp` около `527%`
+  CPU против около `694%` на предыдущем срезе. Абсолютные OS CPU числа шумные
+  из-за разной активности камер, но снижение BEAM reductions устойчивое.
+
 Актуальные follow-up:
 
 - повторить large-runtime profile после каждого изменения `ffmpeg_nif`;
@@ -73,11 +92,10 @@ production runtime. Исторические заметки по удаленн�
 - проверять memory plateau только на clean window без start/stop churn;
 - при новом росте RSS сравнить allocator tunables или изоляцию ingest в worker
   process.
-- следующий BEAM-кандидат после production profile 2026-05-01: снизить
-  стоимость `SegmentIndex` per-segment event updates. Проверить batch/window
-  coalescing, уменьшение количества сообщений на segment close и более дешевое
-  обновление recent-hour index без полной переработки структур на каждый
-  сегмент.
+- следующий BEAM-кандидат после lazy sync в `SegmentIndex`: посмотреть, можно
+  ли снизить оставшиеся `~3M reductions/sec` за счет меньшего числа сообщений
+  от `SegmentWatcher`/batch-window coalescing и более дешевого обновления
+  `hour_metadata` на segment close.
 
 Приоритетный список практичных CPU-оптимизаций:
 
