@@ -149,6 +149,9 @@ Metadata hour-директорий работает по тому же прин�
 hour dirty, а точный filesystem `stat` обновляется небольшой пачкой перед
 snapshot persistence, не на каждый segment event.
 
+Подробная логика работы индекса описана отдельно:
+[segment-index.ru.md](./segment-index.ru.md).
+
 Segment index по-прежнему раз в 10 секунд проверяет metadata
 текущего/предыдущего hour, чтобы поймать пропущенные filesystem events.
 `SegmentWatcher` намеренно дебаунсит событие завершенного сегмента перед

@@ -1,0 +1,603 @@
+# SegmentIndex: текущая логика работы
+
+Этот документ описывает фактическую логику
+`SimpleMediaServer.DVR.SegmentIndex` после последних оптимизаций CPU.
+Основной код находится в
+`lib/simple_media_server/dvr/segment_index.ex`.
+
+## Назначение
+
+`SegmentIndex` это один GenServer на одну камеру. Он держит в памяти индекс
+архивных сегментов камеры и отвечает за быстрые ответы на запросы live/archive:
+
+- последние сегменты для live playlist;
+- сегменты в диапазоне времени для archive playlist;
+- последний сегмент камеры;
+- непрерывные диапазоны архива.
+
+Файловая система под `dvrRoot/segments/<camera>` остается источником истины.
+`SegmentIndex` ускоряет чтение и снижает количество сканирований диска, но при
+сомнениях может пересобрать состояние из файлов.
+
+## Кто с ним взаимодействует
+
+- `Boot` и `Camera.Manager` запускают индекс для каждой камеры под
+  `SegmentIndexDynamicSupervisor`.
+- `DVR.SegmentWatcher` сообщает о готовых `.m4s`/`.fmp4` сегментах через
+  `segment_created/3`, а также о появлении hour-директорий через
+  `archive_changed/2`.
+- `Retention.Cleaner` сообщает `archive_changed(camera, :retention_deleted)`,
+  если реально удалял archive data.
+- `Camera.Manager` сообщает `archive_changed(camera, :runtime_start)` при
+  старте runtime и `runtime_stopped/1` при остановке runtime.
+- `LiveController`, `ArchiveController`, `PreviewController`,
+  `SRS.StreamMonitor` и другие runtime-компоненты читают `latest_entry`,
+  `live_entries`, `entries_in_range` или `ranges`.
+
+## Публичный API
+
+`start_link(%Camera{})`
+: стартует GenServer с именем `Names.segment_index(camera.name)` и
+  `hibernate_after: 5000`.
+
+`live_entries(camera_name, window)`
+: возвращает `%{entries: entries, total_count: total_count}`. Берется хвост
+  `entries_array`, затем записи hydrate'ятся полным путем.
+
+`entries_in_range(camera_name, from_unix, to_unix)`
+: возвращает записи в диапазоне Unix seconds. Границы ищутся binary search по
+  `entries_array`, поэтому archive playlist не сканирует весь архив.
+
+`latest_entry(camera_name)`
+: возвращает последнюю известную запись с восстановленным `full_path`.
+
+`ranges(camera_name)`
+: возвращает рассчитанные непрерывные диапазоны архива.
+
+`segment_created(camera_name, full_path, metadata \\ %{})`
+: асинхронное событие нового сегмента. Сейчас из metadata используется только
+  положительная `duration`.
+
+`archive_changed(camera_name, reason \\ :external)`
+: асинхронный сигнал, что archive layout мог измениться вне обычного append
+  path. Обычно запускает targeted/full reconciliation.
+
+`runtime_stopped/1`, `watcher_available/1`, `watcher_unavailable/2`
+: runtime/watchdog сигналы, которые управляют polling/reconciliation режимом.
+
+## Основные структуры состояния
+
+В state есть несколько разных представлений одних и тех же сегментов:
+
+- `entries_array`: главный source of truth для live reads, archive range reads
+  и snapshot persistence. Это `:array`, отсортированный по
+  `StorageLayout.entry_sort_key(entry)`.
+- `total_count`: количество валидных entries в `entries_array`.
+- `latest_entry`: последний entry для быстрых проверок и preview/status.
+- `ranges`: непрерывные archive ranges, рассчитанные из entries.
+- `historical_entries`: старые entries, которые уже не входят в recent hours.
+- `historical_ranges`: ranges только для historical entries.
+- `recent_hour_entries`: map `%{hour_key => [entries]}` для текущего и
+  предыдущего hour в обоих поддерживаемых layouts.
+- `recent_hour_entries_dirty`: флаг, что `recent_hour_entries` отстает от
+  `entries_array` и должен быть восстановлен перед slow path.
+- `recent_hour_keys`: список recent hour keys из `StorageLayout.recent_hour_keys/0`.
+- `pending_segment_paths`: dedupe-очередь segment events до применения.
+- `segment_apply_scheduled`: защищает от лишних timers применения pending queue.
+- `hour_metadata`: metadata hour-директорий, используемая для reconciliation.
+- `hour_metadata_dirty_keys`: hour keys, где надо обновить metadata перед
+  snapshot, но не на каждый segment event.
+- `refresh_in_progress`, `reconciliation_in_progress`,
+  `reconcile_queue`, `reconcile_current`: состояние фонового refresh/reconcile.
+- `archive_change_pending`, `archive_change_reasons`: отложенные archive
+  изменения, если refresh/reconcile уже идет.
+- `unsaved_segment_count`, `snapshot_loaded`: управление snapshot persistence.
+- `event_driven`, `watcher_available`, `polling_enabled`, `runtime_active`,
+  `recent_reconciliation_enabled`: режимы работы при watcher/runtime событиях.
+
+Ключевой инвариант: `entries_array` должен оставаться отсортированным и должен
+содержать canonical entries без `full_path`. Полный путь восстанавливается
+только на чтении через `hydrate_entry`.
+
+## Старт процесса
+
+При `init/1` процесс:
+
+1. Ставит `Process.flag(:fullsweep_after, 10)`.
+2. Читает текущий config, `segments_root`, `camera_path`, интервалы refresh и
+   reconcile из `SimpleMediaServer`.
+3. Определяет режим event-driven через
+   `SimpleMediaServer.segment_index_event_driven?/0`.
+4. Определяет `runtime_active` через `Camera.RuntimeState`, с fallback на
+   `camera.enabled`.
+5. Пытается загрузить snapshot из
+   `dvrRoot/segments/<camera>/.segment_index.term`.
+6. Если snapshot валиден, фильтрует entries, rebuild'ит все derived views и
+   ставит `snapshot_loaded: true`.
+7. Если runtime активен, отправляет себе `:refresh` и планирует
+   `:reconcile_check`.
+8. Уходит в `:hibernate`.
+
+Snapshot считается валидным только если совпадают `camera_name`, `dvr_root` и
+`segment_duration`. Это защищает от использования старого индекса после смены
+корневой директории или длительности сегмента.
+
+## Модель recent и historical
+
+`StorageLayout.recent_hour_keys/0` возвращает recent keys для двух layouts:
+
+- HLS fMP4 `.m4s`: текущий и предыдущий local hour в формате
+  `YYYY-MM-DD/HH`;
+- archive self-initializing `.fmp4`: текущий и предыдущий UTC hour в формате
+  `YYYY/MM/DD/HH`.
+
+Все entries делятся на:
+
+- recent: текущий/предыдущий hour, где чаще всего идут append события;
+- historical: старые hours, которые обычно меняются только через retention,
+  recovery или ручное вмешательство.
+
+Такое разделение нужно, чтобы обычный ingest path не пересобирал весь архив.
+
+## Путь чтения
+
+`live_entries/2`
+: берет последние `window` entries из `entries_array` через index slice.
+  Если `window == 0` или entries нет, возвращается пустой список.
+
+`entries_in_range/3`
+: делает `lower_bound(from_unix)` и `upper_bound(to_unix)` по `entries_array`,
+  затем возвращает только нужный slice.
+
+`latest_entry/1`
+: возвращает `state.latest_entry`.
+
+Во всех случаях compact entry hydrate'ится: если есть `relative`, добавляется
+`full_path = Path.join(camera_path, relative)`.
+
+## Путь нового segment event
+
+Обычный путь от watcher:
+
+```text
+SegmentWatcher
+  -> SegmentIndex.segment_created(camera, full_path, metadata)
+  -> GenServer cast {:segment_created, full_path, metadata}
+  -> pending_segment_paths
+  -> timer :apply_pending_segment_paths
+  -> apply_segment_path
+  -> add_segment_entry
+```
+
+Если в момент события идет refresh или reconciliation, путь не применяется
+сразу: segment кладется в `pending_segment_paths`.
+
+Если refresh/reconcile не идет, событие все равно проходит через
+`pending_segment_paths` и `Process.send_after(self(), :apply_pending_segment_paths, 0)`.
+Это намеренно сохраненный batching/yield point. Production A/B показал, что
+прямой apply из `handle_cast` ухудшал профиль BEAM reductions, поэтому очередь
+вернули.
+
+`pending_segment_paths` dedupe'ит события по `full_path`. Если одно и то же
+событие пришло несколько раз, metadata merge'ится, а segment применяется один
+раз. При обработке берется batch до `@segment_apply_batch_size = 100`,
+отсортированный по path; если остались pending записи, планируется следующий
+batch.
+
+## Разбор и валидация сегмента
+
+`apply_segment_path/3` делает:
+
+1. `StorageLayout.segment_entry_from_path(camera_path, full_path)`.
+2. Проверяет, что файл внутри camera root, является regular file и подходит
+   под один из layouts.
+3. Для archive `.fmp4` дополнительно проверяет
+   `MP4SegmentInfo.for_file(path)`. Невалидный `.fmp4` не попадает в индекс.
+4. Проставляет duration:
+   - если event metadata содержит положительную `duration`, используется она;
+   - для HLS fMP4 `.m4s` может попробовать взять duration из local
+     `index.m3u8` через `LocalPlaylist.segment_duration/2`;
+   - иначе duration будет выведена позже по соседним entries или заменена
+     default `segment_duration`.
+5. Убирает `full_path` через `compact_entry/1`.
+6. Передает entry в `add_segment_entry/2`.
+
+Поддерживаемые layouts:
+
+- `YYYY-MM-DD/HH/<timestamp>.m4s`, layout `:hls_fmp4_m4s`;
+- `YYYY/MM/DD/HH/<unix_ms>.fmp4`, layout `:archive_fmp4`.
+
+Sort key всегда `{unix, relative}`. Для `.fmp4` дополнительно хранится
+`unix_ms`, но основные range-запросы идут по Unix seconds.
+
+## Добавление entry
+
+`add_segment_entry/2` сначала вызывает `rotate_recent_hours/1`, чтобы recent
+hour set соответствовал текущему времени. Затем выбирает один из путей:
+
+1. Fast monotonic append.
+2. Duplicate/preferred existing entry.
+3. Replacement same Unix.
+4. Recent slow insert.
+5. Historical targeted reconciliation.
+
+После успешного добавления вызывается `finalize_segment_entry/2`: он помечает
+hour metadata dirty и, при достижении snapshot threshold, запускает snapshot
+save.
+
+## Fast monotonic append
+
+Это основной hot path для обычного ingest.
+
+Он используется, если:
+
+- entry относится к recent hour;
+- индекс пустой или есть `latest_entry`;
+- `latest_entry` тоже recent;
+- новый sort key строго больше latest sort key;
+- latest entry находится в последнем range.
+
+Для первого entry индекс создает `entries_array` из одного элемента и ranges
+через `RangeBuilder.from_entries/2`.
+
+Для следующего monotonic append:
+
+1. Предыдущий latest entry получает уточненную duration, если delta до нового
+   entry нормальная и previous duration еще не была exact.
+2. Новый entry получает default duration, если duration еще нет.
+3. `entries_array` resize'ится на один элемент.
+4. Последний старый элемент заменяется на обновленный previous entry.
+5. Новый entry записывается в конец array.
+6. `total_count`, `latest_entry` и `ranges` обновляются инкрементально.
+7. `recent_hour_entries_dirty` ставится в `true`.
+
+Важная оптимизация: fast path не переписывает per-hour list
+`recent_hour_entries` на каждый segment close. Для live/archive reads это не
+нужно, потому что они читают из `entries_array`.
+
+## Slow paths
+
+### Duplicate и preferred existing
+
+Если в индексе уже есть entry с таким же Unix second, выбирается preferred
+entry. Сейчас preferred entry отдает приоритет self-initializing archive
+`.fmp4` перед HLS `.m4s`, если оба описывают одно время.
+
+Если существующая запись предпочтительнее новой, новая игнорируется.
+
+### Replacement same Unix
+
+Если новая entry предпочтительнее:
+
+- для historical replacement обновляется `historical_entries`,
+  `entries_array` и metadata без полной пересборки recent state;
+- для recent или mixed replacement индекс пересобирается из
+  `entries_array` с заменой entry.
+
+При replacement сохраняется старая exact duration, если она уже была известна.
+
+### Recent slow insert
+
+Если segment recent, но не подходит под monotonic append, например пришел
+out-of-order, индекс:
+
+1. Синхронизирует `recent_hour_entries`, если dirty.
+2. Вставляет entry в список hour entries по sort key.
+3. Пересчитывает inferred durations для этого hour.
+4. Пытается заменить только slice этого hour внутри `entries_array`.
+5. Если slice не совпадает, делает fallback на rebuild recent entries.
+
+### Historical segment event
+
+Если segment относится не к recent hour, точечное добавление не делается.
+Вместо этого запускается targeted reconciliation для hour:
+
+```text
+start_reconciliation_for_hour(hour_key, "historical segment event: ...")
+```
+
+Это сознательный выбор: historical события редкие, а точечная правка старого
+часа сложнее и рискованнее для ranges.
+
+## Lazy sync recent_hour_entries
+
+`recent_hour_entries` теперь является derived view. Оно может отставать от
+`entries_array` после обычных monotonic appends.
+
+Синхронизация выполняется только перед slow paths, которым нужен per-hour view:
+
+- out-of-order recent insert;
+- hour rotation;
+- incremental refresh;
+- targeted reconciliation;
+- `replace_hour_entries/3`.
+
+`sync_recent_hour_entries/1` идет с хвоста `entries_array` назад и собирает
+только entries, hour которых входит в текущие `recent_hour_keys`. Как только
+встречается не recent hour, обход останавливается. Затем entries группируются
+по hour.
+
+Это одна из главных CPU-оптимизаций: обычный append больше не создает новый
+per-hour list на каждый закрытый segment.
+
+## Hour metadata
+
+`hour_metadata` хранит `%{mtime: ..., size: ...}` для hour-директорий. Оно
+нужно, чтобы понять, какие hours изменились и требуют reconciliation.
+
+До оптимизации append мог делать filesystem `stat` слишком часто. Сейчас
+`update_hour_metadata_for_entry/2` только добавляет `hour_key` в
+`hour_metadata_dirty_keys`.
+
+Точный `File.stat` для dirty hours выполняется позже пачкой:
+
+- перед snapshot flush через `sync_dirty_hour_metadata/1`;
+- при full refresh;
+- при reconciliation scan/missing result.
+
+Так `File.stat` убран из per-segment hot path.
+
+## Snapshot persistence
+
+Snapshot лежит в:
+
+```text
+dvrRoot/segments/<camera>/.segment_index.term
+```
+
+Формат: Erlang term binary с compression level 6 и version `1`.
+
+В snapshot сохраняются:
+
+- `camera_name`;
+- `dvr_root`;
+- `segment_duration`;
+- `saved_at_unix`;
+- compact entries;
+- `hour_metadata`.
+
+Entries сохраняются без `full_path`, только с `relative`, `unix`, `layout`,
+`unix_ms`, `hour_key`. При загрузке `full_path` восстанавливается из
+`camera_path`.
+
+`maybe_persist_snapshot/1` увеличивает `unsaved_segment_count`. Когда счетчик
+достигает `SimpleMediaServer.segment_index_snapshot_flush_segments()`, индекс:
+
+1. Синхронизирует dirty hour metadata.
+2. Запускает low-priority `Task`.
+3. Конвертирует `entries_array` в list.
+4. Пишет snapshot через tmp file и atomic rename.
+5. Сбрасывает `unsaved_segment_count`.
+
+Snapshot также сохраняется после полного reconciliation, если есть
+несохраненные изменения или snapshot еще не был загружен.
+
+## Refresh
+
+`SegmentIndex` использует два типа refresh:
+
+- full refresh: сканирует все hour-директории камеры;
+- incremental refresh: сканирует только recent hour keys.
+
+`handle_info(:refresh, state)`:
+
+- если runtime inactive, ничего не делает и hibernate'ится;
+- если уже идет refresh или reconciliation, пропускает tick;
+- если `polling_enabled == false`, запускает reconciliation с причиной
+  `scheduled event-driven refresh`;
+- иначе запускает background Task и помечает `refresh_in_progress: true`.
+
+Full refresh выбирается, если `last_full_refresh_ms == 0` или прошел
+`full_refresh_interval_ms`. Иначе выполняется incremental refresh.
+
+После завершения refresh:
+
+1. Применяется full или incremental data.
+2. Применяются pending segment paths, накопленные во время refresh.
+3. `refresh_in_progress` сбрасывается.
+4. Если был отложенный archive change, запускается reconciliation.
+5. Иначе планируется следующий refresh.
+
+В event-driven режиме при доступном watcher частый polling не нужен. При
+потере watcher `watcher_unavailable/2` включает `polling_enabled: true` и
+планирует refresh/reconcile checks.
+
+## Reconciliation
+
+Reconciliation нужен, когда filesystem мог измениться вне обычного segment
+event path:
+
+- runtime start;
+- retention deleted archive data;
+- watcher startup или fallback;
+- появление hour-директории;
+- recent metadata mismatch;
+- historical segment event;
+- внешний `archive_changed`.
+
+`reconciliation_queue/1` сравнивает текущие hour directories из
+`StorageLayout.list_hour_dirs(camera_path)` с `state.hour_metadata`.
+
+Queue состоит из work items:
+
+- `{:scan, hour_dir}`: hour существует и metadata отличается или появился
+  новый hour;
+- `{:missing, hour_key}`: hour был в metadata, но исчез с диска.
+
+Каждый work item выполняется в low-priority Task. Сам filesystem work обернут в
+`:global.trans({SegmentIndex, :reconcile_work}, ..., [node()], :infinity)`,
+поэтому тяжелые scans serialized на node и не идут одновременно из сотен
+индексов.
+
+Результат scan:
+
+1. Сканирует файлы hour-директории.
+2. Парсит entries через `StorageLayout`.
+3. Валидирует `.fmp4` через `MP4SegmentInfo`.
+4. Заменяет entries только для этого hour через `replace_hour_entries/3`.
+5. Обновляет `hour_metadata`.
+6. Удаляет hour из `hour_metadata_dirty_keys`.
+
+Результат missing удаляет entries этого hour и удаляет metadata.
+
+После каждого work item применяются pending segment paths, накопленные во
+время reconciliation, затем планируется следующий `:reconcile_tick` с паузой
+`SimpleMediaServer.segment_index_reconcile_pause_ms()`.
+
+Когда queue пустая, индекс:
+
+- сбрасывает `reconciliation_in_progress`;
+- обновляет `last_full_refresh_ms`;
+- логирует completion;
+- сохраняет snapshot async;
+- запускает отложенный archive change, если он накопился;
+- иначе планирует следующий refresh.
+
+## Recent reconciliation check
+
+`reconcile_check` это легкая страховка от пропущенных filesystem events.
+
+Он не выполняется, если:
+
+- runtime inactive;
+- recent reconciliation disabled;
+- event-driven watcher сейчас available;
+- идет refresh или reconciliation.
+
+В остальных случаях индекс сравнивает metadata current/previous recent hours с
+`hour_metadata`. Если metadata отличается, строится reason:
+
+- added hours;
+- removed hours;
+- changed hours с size/mtime diff.
+
+Для штатной гонки с watcher есть grace:
+`SimpleMediaServer.segment_index_recent_mtime_grace_ms()`. Если recent hour
+имеет очень свежий `mtime`, индекс ждет следующей проверки вместо немедленного
+warning и reconciliation. Это снижает ложные срабатывания сразу после записи
+сегмента.
+
+## Runtime и watcher режимы
+
+`watcher_available/1`
+: в event-driven режиме ставит `watcher_available: true` и
+  `polling_enabled: false`.
+
+`watcher_unavailable/2`
+: в event-driven режиме включает polling fallback и планирует refresh plus
+  reconcile check.
+
+`runtime_stopped/1`
+: ставит `runtime_active: false`. После этого periodic refresh/reconcile
+  перестают планироваться, индекс остается доступен для чтения архива и
+  hibernate'ится.
+
+`archive_changed/2`
+: если runtime inactive и reason равен `:watcher_started` или binary reason,
+  событие игнорируется. Это защищает остановленные камеры от лишних rescans.
+  `:runtime_start` наоборот ставит `runtime_active: true` и запускает
+  reconciliation.
+
+Если `archive_changed` пришел во время refresh/reconciliation, он не теряется:
+reason добавляется в `archive_change_reasons`, а reconciliation запускается
+после завершения текущей операции.
+
+## Ranges и duration
+
+Ranges строятся через `DVR.RangeBuilder`.
+
+Для monotonic append ranges обновляются без полной пересборки:
+
+- если новый entry продолжает последний range, duration последнего range
+  расширяется;
+- если есть gap, добавляется новый range.
+
+Duration entries берется по приоритету:
+
+1. Exact duration из event metadata.
+2. Duration из local playlist для `.m4s`, если найдено.
+3. Inferred duration по delta до следующего segment.
+4. Default `segment_duration`, минимум 1 секунда.
+
+Если previous entry уже имеет exact duration, monotonic append не перетирает
+ее inferred duration.
+
+## Preferred entries и mixed layouts
+
+Индекс может одновременно видеть старые HLS `.m4s` и новые archive `.fmp4`.
+Если две записи имеют один `unix`, они считаются конкурирующими.
+
+`preferred_entry/2` предпочитает self-initializing `.fmp4`, потому что такой
+segment сам содержит init boxes и надежнее для archive playback/export. Это
+важно во время миграций layouts или при параллельном появлении файлов.
+
+## Профилирование и логи
+
+Ключевые операции обернуты в `SimpleMediaServer.Profiling.span/3`:
+
+- `dvr.segment_index.live_entries`;
+- `dvr.segment_index.entries_in_range`;
+- `dvr.segment_index.apply_segment_path`;
+- `dvr.segment_index.full_refresh`;
+- `dvr.segment_index.incremental_refresh`;
+- `dvr.segment_index.reconciliation_queue`;
+- `dvr.segment_index.reconcile_hour`;
+- `dvr.segment_index.snapshot_load`;
+- `dvr.segment_index.snapshot_save`.
+
+В `EventLogStore` пишутся события:
+
+- snapshot loaded;
+- full refresh completed;
+- archive changed;
+- reconciliation started/completed;
+- recent hour appeared;
+- recent metadata changed without watcher event.
+
+## Важные performance-инварианты
+
+Эти ограничения лучше сохранять при дальнейших правках:
+
+- Не читать filesystem metadata на каждый segment append. Использовать
+  `hour_metadata_dirty_keys` и batch sync.
+- Не переписывать `recent_hour_entries` на каждый monotonic append.
+  `entries_array` является source of truth для чтения.
+- Не убирать pending queue без повторного production A/B. Direct apply из
+  `handle_cast` уже проверялся и дал худший профиль reductions.
+- Не делать full archive scan на обычный recent segment event.
+- Historical events обрабатывать через targeted reconciliation, а не через
+  сложную точечную правку старого диапазона.
+- Disabled/runtime-stopped индексы должны оставаться доступными для чтения, но
+  не должны держать periodic reconciliation loops.
+- Archive range reads должны оставаться binary-search по `entries_array`, а не
+  линейным фильтром по всему архиву.
+
+## Тестовое покрытие
+
+Основные тесты лежат в
+`test/simple_media_server/dvr/segment_index_test.exs`. Они проверяют:
+
+- добавление сегмента из filesystem event без full rescan;
+- duplicate events;
+- monotonic append fast path;
+- gap как новый range;
+- exact duration из event metadata;
+- duration из local playlist;
+- out-of-order recent insert;
+- watcher available skip и fallback resume;
+- missed-event reconciliation;
+- disabled/runtime-stopped поведение;
+- retention deleted notification;
+- snapshot load/save;
+- self-initializing `.fmp4`;
+- приоритет `.fmp4` над `.m4s`;
+- lazy recent sync перед out-of-order insert.
+
+При изменениях в `SegmentIndex` минимум нужно запускать:
+
+```bash
+mix test test/simple_media_server/dvr/segment_index_test.exs
+```
+
+Для изменений в playlist/archive path дополнительно нужны router/archive tests,
+потому что `SegmentIndex.entries_in_range/3` напрямую влияет на HLS responses.
