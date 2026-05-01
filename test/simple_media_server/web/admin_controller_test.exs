@@ -73,7 +73,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "timeline-zoom-in"
     assert conn.resp_body =~ "player-overlay"
     assert conn.resp_body =~ "overlay-play-live-webrtc"
-    assert conn.resp_body =~ ">WebRTC<"
+    assert conn.resp_body =~ ">Старт<"
     assert conn.resp_body =~ "stream-auth-mode"
     assert conn.resp_body =~ "stream-auth-token"
     assert conn.resp_body =~ "stream-ingest-producer"
