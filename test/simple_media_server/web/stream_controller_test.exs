@@ -477,7 +477,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     config_path: config_path
   } do
     name = "hot.cam_#{System.unique_integer([:positive])}"
-    srs_name = String.replace(name, ".", "-")
 
     create_conn =
       conn(
@@ -534,21 +533,20 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert update_conn.status == 200
 
+    updated_body = Jason.decode!(update_conn.resp_body)
+
     assert %{
              "source" => updated_source,
              "audioArgs" => ["-an"],
-             "rtmpPushUrl" => updated_rtmp,
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",
-             "srsStreamName" => srs_stream_name,
              "authMode" => "authBackend",
              "authToken" => nil
-           } =
-             Jason.decode!(update_conn.resp_body)
+           } = updated_body
 
     assert String.ends_with?(updated_source, "missing-updated-input.mp4")
-    assert updated_rtmp == "rtmp://127.0.0.1/live/#{srs_name}"
-    assert srs_stream_name == srs_name
+    refute Map.has_key?(updated_body, "rtmpPushUrl")
+    refute Map.has_key?(updated_body, "srsStreamName")
 
     assert {:ok, updated} = Store.fetch_camera(name)
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
@@ -708,7 +706,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "dvrRoot" => dvr_root,
              "ingestProducer" => "ffmpeg_nif",
              "previewJpegEnabled" => false,
-             "rtmpPushEnabled" => true,
              "segmentDuration" => 4
            } = Jason.decode!(show_conn.resp_body)
 
@@ -736,7 +733,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "authBackendUrl" => "https://auth.example.test/play",
              "ingestProducer" => "ffmpeg",
              "previewJpegEnabled" => true,
-             "rtmpPushEnabled" => false,
              "segmentDuration" => 6.5,
              "previewEnabled" => false
            } = Jason.decode!(update_conn.resp_body)
@@ -744,7 +740,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
     assert Store.get().ingest_producer == "ffmpeg"
     assert Store.get().preview_jpeg_enabled == true
-    assert Store.get().rtmp_push_enabled == false
     assert Store.get().segment_duration == 6.5
     assert Store.get().preview_enabled == false
 
@@ -752,7 +747,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
     assert persisted["ingestProducer"] == "ffmpeg"
     assert persisted["previewJpegEnabled"] == true
-    assert persisted["rtmpPushEnabled"] == false
+    refute Map.has_key?(persisted, "rtmpPushEnabled")
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false
     refute Map.has_key?(persisted, legacy_key("MirrorEnabled"))

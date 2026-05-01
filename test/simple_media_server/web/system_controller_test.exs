@@ -171,7 +171,6 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
     assert is_list(profile["byVideoCodec"])
     assert is_list(profile["byResolution"])
     assert is_list(profile["byVideoFps"])
-    assert is_list(profile["byRtmpPush"])
     assert is_list(profile["byAudioMode"])
     assert is_list(profile["byMediaProfile"])
   end

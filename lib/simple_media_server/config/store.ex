@@ -192,7 +192,7 @@ defmodule SimpleMediaServer.Config.Store do
     end
   end
 
-  @string_global_keys MapSet.new(["dvrRoot", "srsApiUrl"])
+  @string_global_keys MapSet.new(["dvrRoot"])
   @optional_string_global_keys MapSet.new(["authBackendUrl"])
 
   @integer_global_keys MapSet.new([
@@ -204,12 +204,7 @@ defmodule SimpleMediaServer.Config.Store do
                          "ffprobeMaxConcurrency",
                          "liveWindow",
                          "cleanupIntervalMinutes",
-                         "archiveStaleRestartAfterSeconds",
-                         "srsStreamMonitorInitialDelayMs",
-                         "srsStreamMonitorIntervalMs",
-                         "srsStreamMonitorMissingThreshold",
-                         "srsStreamMonitorRequestTimeoutMs",
-                         "srsStreamMonitorRestartGraceMs"
+                         "archiveStaleRestartAfterSeconds"
                        ])
 
   @number_global_keys MapSet.new(["previewDuration", "segmentDuration"])
@@ -217,9 +212,18 @@ defmodule SimpleMediaServer.Config.Store do
   @boolean_global_keys MapSet.new([
                          "previewEnabled",
                          "previewJpegEnabled",
+                         "archiveStaleRestartEnabled"
+                       ])
+
+  @ignored_global_keys MapSet.new([
                          "rtmpPushEnabled",
-                         "archiveStaleRestartEnabled",
-                         "srsStreamMonitorEnabled"
+                         "srsApiUrl",
+                         "srsStreamMonitorEnabled",
+                         "srsStreamMonitorInitialDelayMs",
+                         "srsStreamMonitorIntervalMs",
+                         "srsStreamMonitorMissingThreshold",
+                         "srsStreamMonitorRequestTimeoutMs",
+                         "srsStreamMonitorRestartGraceMs"
                        ])
 
   @enum_global_values %{
@@ -238,6 +242,8 @@ defmodule SimpleMediaServer.Config.Store do
                       )
 
   defp normalize_global_updates(updates) do
+    updates = Map.drop(updates, MapSet.to_list(@ignored_global_keys))
+
     unknown_keys =
       updates
       |> Map.keys()

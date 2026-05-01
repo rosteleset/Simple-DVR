@@ -4,7 +4,6 @@ defmodule SimpleMediaServer.Config.Loader do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Config.RetentionDuration
-  alias SimpleMediaServer.SRS.StreamName
 
   def load(path \\ SimpleMediaServer.config_path()) do
     with {:ok, raw} <- File.read(path),
@@ -44,23 +43,11 @@ defmodule SimpleMediaServer.Config.Loader do
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ingest_producer: ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
-         rtmp_push_enabled: boolean_value(raw, "rtmpPushEnabled", true),
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
          archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
          archive_stale_restart_after_seconds:
            integer_value(raw, "archiveStaleRestartAfterSeconds", 300),
          auth_backend_url: optional_string(raw, "authBackendUrl"),
-         srs_api_url: string_value(raw, "srsApiUrl", "http://127.0.0.1:1985"),
-         srs_stream_monitor_enabled: boolean_value(raw, "srsStreamMonitorEnabled", false),
-         srs_stream_monitor_initial_delay_ms:
-           integer_value(raw, "srsStreamMonitorInitialDelayMs", 30_000),
-         srs_stream_monitor_interval_ms: integer_value(raw, "srsStreamMonitorIntervalMs", 15_000),
-         srs_stream_monitor_missing_threshold:
-           integer_value(raw, "srsStreamMonitorMissingThreshold", 3),
-         srs_stream_monitor_request_timeout_ms:
-           integer_value(raw, "srsStreamMonitorRequestTimeoutMs", 2_000),
-         srs_stream_monitor_restart_grace_ms:
-           integer_value(raw, "srsStreamMonitorRestartGraceMs", 300_000),
          cameras: cameras
        }}
     end
@@ -117,7 +104,6 @@ defmodule SimpleMediaServer.Config.Loader do
              audio_args: string_list_value(raw, "audioArgs"),
              ffmpeg_input_args: ffmpeg_input_args,
              ffmpeg_args: ffmpeg_args,
-             rtmp_push_url: rtmp_push_url_value(raw, name),
              ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
              auth_mode: auth_mode_value(raw),
              auth_token: optional_string(raw, "authToken")
@@ -165,12 +151,6 @@ defmodule SimpleMediaServer.Config.Loader do
     raw
     |> Map.get("retentionDays", Map.get(raw, "retensionDays"))
     |> RetentionDuration.parse()
-  end
-
-  defp rtmp_push_url_value(raw, name) do
-    raw
-    |> optional_string("rtmpPushUrl")
-    |> StreamName.normalize_rtmp_push_url(name)
   end
 
   defp auth_mode_value(raw) do

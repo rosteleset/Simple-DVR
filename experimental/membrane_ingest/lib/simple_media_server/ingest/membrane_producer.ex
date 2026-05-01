@@ -14,15 +14,11 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Membrane.BlackholeStorage
   alias SimpleMediaServer.Ingest.Membrane.ArchiveFmp4Storage
-  alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsRtmpPublishPipeline
   alias SimpleMediaServer.Ingest.Membrane.HttpMpegTsReadPipeline
-  alias SimpleMediaServer.Ingest.Membrane.RtmpFailure
-  alias SimpleMediaServer.Ingest.Membrane.RtspRtmpPublishPipeline
   alias SimpleMediaServer.Ingest.Membrane.RtspReadPipeline
 
   @reconnect_base_ms 500
   @reconnect_max_ms 30_000
-  @rtmp_failure_reset_ms 10 * 60_000
   @segment_watchdog_ms 15_000
   @segment_stall_ms 90_000
   @no_segment_failure_threshold 3
@@ -43,7 +39,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
          ) do
       {:ok, pid} ->
         args = ["membrane", "--#{source_flag(camera.source)}-source", camera.name]
-        args = if rtmp_push?(camera.rtmp_push_url), do: args ++ ["--rtmp-push"], else: args
         args = args ++ storage_args(config, camera)
         args = args ++ h265_repeat_parameter_sets_args(config, camera)
 
@@ -103,16 +98,11 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       started_at_unix: start_unix,
       pipeline: nil,
       monitor_ref: nil,
-      rtmp_pipeline: nil,
-      rtmp_monitor_ref: nil,
-      rtmp_reconnect_timer: nil,
       reconnect_timer: nil,
       segment_watchdog_ref: schedule_segment_watchdog(),
       pipeline_started_monotonic_ms: nil,
       pipeline_last_segment_monotonic_ms: nil,
       failures: 0,
-      rtmp_failures: 0,
-      last_rtmp_failure_monotonic_ms: nil,
       last_segment_monotonic_ms: nil,
       last_fingerprint: nil,
       await_recovery_log: false,
@@ -134,11 +124,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   end
 
   @impl true
-  def handle_info(:rtmp_reconnect, state) do
-    {:noreply, %{state | rtmp_reconnect_timer: nil} |> start_rtmp_pipeline(), :hibernate}
-  end
-
-  @impl true
   def handle_info(:segment_watchdog, state) do
     state = %{state | segment_watchdog_ref: schedule_segment_watchdog()}
 
@@ -152,7 +137,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       state =
         state
         |> dismiss_pipeline()
-        |> dismiss_rtmp_pipeline()
         |> Map.put(:await_recovery_log, true)
 
       {:noreply, schedule_reconnect(state), :hibernate}
@@ -172,25 +156,9 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     state =
       state
       |> dismiss_pipeline()
-      |> dismiss_rtmp_pipeline()
       |> Map.put(:await_recovery_log, true)
 
     {:noreply, schedule_reconnect(state), :hibernate}
-  end
-
-  def handle_info(
-        {:DOWN, ref, :process, pid, reason},
-        %{rtmp_monitor_ref: ref, rtmp_pipeline: pid} = state
-      ) do
-    log(state, :warning, "Membrane RTMP publisher exited: #{compact_exit_reason(reason)}")
-
-    state = dismiss_rtmp_pipeline(state)
-
-    if normal_exit?(reason) do
-      {:noreply, state, :hibernate}
-    else
-      {:noreply, schedule_rtmp_reconnect(state), :hibernate}
-    end
   end
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
@@ -207,7 +175,7 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       "Membrane #{source_label(state)} tracks ready: #{inspect(summaries, charlists: :as_lists)}"
     )
 
-    {:noreply, maybe_start_rtmp_pipeline(state, summaries)}
+    {:noreply, state}
   end
 
   def handle_info({:sms_membrane, :track_playable, _stream_id}, state) do
@@ -215,28 +183,11 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     {:noreply, state}
   end
 
-  def handle_info({:sms_membrane, :rtmp_publish_enabled, _stream_id, track_types}, state) do
-    log(state, :info, "Membrane RTMP publish enabled: #{inspect(track_types)}")
-    {:noreply, state}
-  end
-
-  def handle_info({:sms_membrane, :rtmp_publish_skipped, _stream_id, summaries}, state) do
-    log(
-      state,
-      :warning,
-      "Membrane RTMP publish skipped: stream has no H264 video track, tracks=#{inspect(summaries, charlists: :as_lists)}"
-    )
-
-    {:noreply, state}
-  end
-
   def handle_info({:sms_membrane, :no_supported_tracks, _stream_id}, state) do
     log(state, :warning, "Membrane found no supported #{source_label(state)} tracks")
 
     state =
-      state
-      |> dismiss_pipeline()
-      |> dismiss_rtmp_pipeline()
+      dismiss_pipeline(state)
 
     {:noreply, schedule_reconnect(state), :hibernate}
   end
@@ -276,7 +227,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   @impl true
   def terminate(_reason, state) do
     stop_pipeline(state.pipeline)
-    stop_pipeline(state.rtmp_pipeline)
     :ok
   end
 
@@ -291,7 +241,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
         parent: self(),
         stream_id: state.camera.name,
         stream_url: state.camera.source,
-        rtmp_url: nil,
         config: state.config,
         camera: state.camera,
         audio_mode: state.audio_mode,
@@ -337,45 +286,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     schedule_reconnect(%{state | pipeline: nil, monitor_ref: nil})
   end
 
-  defp start_rtmp_pipeline(state) do
-    cancel_timer(state.rtmp_reconnect_timer)
-
-    if rtmp_push?(state.camera.rtmp_push_url) do
-      opts = %{
-        parent: self(),
-        stream_id: state.camera.name,
-        stream_url: state.camera.source,
-        rtmp_url: state.camera.rtmp_push_url,
-        audio_mode: state.audio_mode
-      }
-
-      case rtmp_pipeline_module(state).start_link(opts) do
-        {:ok, pid, _sup_pid} -> rtmp_pipeline_started(state, pid)
-        {:ok, pid} -> rtmp_pipeline_started(state, pid)
-        {:error, reason} -> schedule_rtmp_reconnect_after_start_error(state, reason)
-      end
-    else
-      %{state | rtmp_reconnect_timer: nil}
-    end
-  end
-
-  defp rtmp_pipeline_started(state, pid) do
-    ref = Process.monitor(pid)
-    log(state, :info, "Membrane RTMP publisher pipeline started")
-
-    %{
-      state
-      | rtmp_pipeline: pid,
-        rtmp_monitor_ref: ref,
-        rtmp_reconnect_timer: nil
-    }
-  end
-
-  defp schedule_rtmp_reconnect_after_start_error(state, reason) do
-    log(state, :warning, "Membrane RTMP publisher start failed: #{inspect(reason)}")
-    schedule_rtmp_reconnect(%{state | rtmp_pipeline: nil, rtmp_monitor_ref: nil})
-  end
-
   defp runtime_config(%Config{} = config) do
     %Config{
       dvr_root: config.dvr_root,
@@ -391,7 +301,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       source: camera.source,
       disable_audio: camera.disable_audio,
       audio_args: camera.audio_args,
-      rtmp_push_url: camera.rtmp_push_url,
       membrane_storage: camera.membrane_storage,
       membrane_h265_repeat_parameter_sets: camera.membrane_h265_repeat_parameter_sets
     }
@@ -413,23 +322,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     }
   end
 
-  defp dismiss_rtmp_pipeline(state) do
-    cancel_timer(state.rtmp_reconnect_timer)
-
-    if state.rtmp_monitor_ref do
-      Process.demonitor(state.rtmp_monitor_ref, [:flush])
-    end
-
-    stop_pipeline(state.rtmp_pipeline)
-
-    %{
-      state
-      | rtmp_pipeline: nil,
-        rtmp_monitor_ref: nil,
-        rtmp_reconnect_timer: nil
-    }
-  end
-
   defp stop_pipeline(nil), do: :ok
 
   defp stop_pipeline(pid) when is_pid(pid) do
@@ -441,25 +333,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   end
 
   defp schedule_reconnect(state), do: schedule_reconnect(state, :media)
-
-  defp schedule_rtmp_reconnect(state) do
-    cancel_timer(state.rtmp_reconnect_timer)
-
-    now = System.monotonic_time(:millisecond)
-    previous_failures = recent_rtmp_failures(state, now)
-    failures = previous_failures + 1
-    delay = RtmpFailure.reconnect_delay_ms(failures)
-
-    log(state, :warning, "Membrane RTMP reconnect in #{delay}ms")
-    ref = Process.send_after(self(), :rtmp_reconnect, delay)
-
-    %{
-      state
-      | rtmp_reconnect_timer: ref,
-        rtmp_failures: failures,
-        last_rtmp_failure_monotonic_ms: now
-    }
-  end
 
   defp schedule_reconnect(state, _failure_class) do
     cancel_timer(state.reconnect_timer)
@@ -477,16 +350,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     log(state, :warning, "Membrane reconnect in #{delay}ms")
     ref = Process.send_after(self(), :reconnect, delay)
     %{state | reconnect_timer: ref, failures: failures}
-  end
-
-  defp recent_rtmp_failures(%{last_rtmp_failure_monotonic_ms: nil}, _now), do: 0
-
-  defp recent_rtmp_failures(state, now) do
-    if now - state.last_rtmp_failure_monotonic_ms <= @rtmp_failure_reset_ms do
-      state.rtmp_failures
-    else
-      0
-    end
   end
 
   defp no_recent_segments?(%{last_segment_monotonic_ms: nil}), do: true
@@ -545,42 +408,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
     :ok
   end
 
-  defp maybe_start_rtmp_pipeline(state, summaries) do
-    cond do
-      not rtmp_push?(state.camera.rtmp_push_url) ->
-        state
-
-      rtmp_h264_track?(summaries) ->
-        if state.rtmp_pipeline != nil or state.rtmp_reconnect_timer != nil do
-          state
-        else
-          start_rtmp_pipeline(state)
-        end
-
-      true ->
-        log(
-          state,
-          :warning,
-          "Membrane RTMP publish skipped: stream has no H264 video track, tracks=#{inspect(summaries, charlists: :as_lists)}"
-        )
-
-        dismiss_rtmp_pipeline(state)
-    end
-  end
-
-  defp rtmp_h264_track?(summaries) do
-    Enum.any?(summaries, fn
-      %{type: :video, encoding: encoding} when is_binary(encoding) ->
-        String.upcase(encoding) in ["H264", "AVC"]
-
-      %{type: :video, stream_type: :H264_AVC} ->
-        true
-
-      _summary ->
-        false
-    end)
-  end
-
   defp detect_codec_change(state, fingerprint) do
     case state.last_fingerprint do
       nil ->
@@ -602,17 +429,9 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   defp maybe_log_recovery(state, _summaries), do: state
 
-  defp normal_exit?(:normal), do: true
-  defp normal_exit?(:shutdown), do: true
-  defp normal_exit?({:shutdown, _reason}), do: true
-  defp normal_exit?(_reason), do: false
-
   defp audio_mode(%Camera{disable_audio: true}), do: :off
   defp audio_mode(%Camera{audio_args: ["-an"]}), do: :off
   defp audio_mode(_camera), do: :asis
-
-  defp rtmp_push?(url) when is_binary(url), do: String.trim(url) != ""
-  defp rtmp_push?(_url), do: false
 
   defp storage_args(config, camera) do
     case Config.membrane_storage_mode(config, camera) do
@@ -631,9 +450,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
 
   defp pipeline_module(%{source_kind: :http_mpeg_ts}), do: HttpMpegTsReadPipeline
   defp pipeline_module(_state), do: RtspReadPipeline
-
-  defp rtmp_pipeline_module(%{source_kind: :http_mpeg_ts}), do: HttpMpegTsRtmpPublishPipeline
-  defp rtmp_pipeline_module(_state), do: RtspRtmpPublishPipeline
 
   defp source_kind(source) when is_binary(source) do
     cond do

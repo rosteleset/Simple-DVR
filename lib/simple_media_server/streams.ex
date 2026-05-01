@@ -13,9 +13,6 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Config.Writer
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Producer
-  alias SimpleMediaServer.SRS.Client, as: SRSClient
-  alias SimpleMediaServer.SRS.StreamMonitor
-  alias SimpleMediaServer.SRS.StreamName
   alias SimpleMediaServer.Streams.BulkJobStore
 
   @min_archive_stale_seconds 300
@@ -30,7 +27,6 @@ defmodule SimpleMediaServer.Streams do
     audio_args: "audioArgs",
     ffmpeg_input_args: "ffmpegInputArgs",
     ffmpeg_args: "ffmpegArgs",
-    rtmp_push_url: "rtmpPushUrl",
     ingest_producer: "ingestProducer",
     auth_mode: "authMode",
     auth_token: "authToken"
@@ -43,19 +39,17 @@ defmodule SimpleMediaServer.Streams do
     :audio_args,
     :ffmpeg_input_args,
     :ffmpeg_args,
-    :rtmp_push_url,
     :ingest_producer
   ]
 
   def list do
     config = Store.get()
-    srs_lookup = srs_lookup(config.cameras, config)
     ffprobe_summaries = FFprobeStore.summaries_current(config.cameras)
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
 
     Enum.map(
       config.cameras,
-      &stream_status(&1, config, srs_lookup, ffprobe_summaries, runtime_statuses)
+      &stream_status(&1, config, ffprobe_summaries, runtime_statuses)
     )
   end
 
@@ -68,7 +62,6 @@ defmodule SimpleMediaServer.Streams do
          stream_status(
            camera,
            config,
-           srs_lookup([camera], config),
            %{name => FFprobeStore.summary_current(camera)},
            RuntimeState.runtime_statuses([camera])
          )}
@@ -269,16 +262,13 @@ defmodule SimpleMediaServer.Streams do
     stream_status(
       camera,
       Store.get(),
-      :skip_srs,
       %{camera.name => FFprobeStore.summary_current(camera)},
       RuntimeState.runtime_statuses([camera])
     )
   end
 
-  defp stream_status(%Camera{} = camera, config, srs_lookup, ffprobe_summaries, runtime_statuses) do
+  defp stream_status(%Camera{} = camera, config, ffprobe_summaries, runtime_statuses) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
-    srs_stream_name = StreamName.from_rtmp_url(camera.rtmp_push_url)
-
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
 
     %{
@@ -299,78 +289,14 @@ defmodule SimpleMediaServer.Streams do
       audioArgs: camera.audio_args,
       ffmpegInputArgs: camera.ffmpeg_input_args,
       ffmpegArgs: camera.ffmpeg_args,
-      rtmpPushUrl: camera.rtmp_push_url,
-      rtmpPushActive: rtmp_push_active?(config, camera),
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
-      srsStreamName: srs_stream_name,
-      srs: srs_status(srs_stream_name, srs_lookup),
       archiveStatus: archive_status(camera, runtime, config, ffprobe_summary),
       ffprobeSummary: ffprobe_summary
     }
   end
-
-  defp srs_lookup(cameras, config) do
-    if config.rtmp_push_enabled and Enum.any?(cameras, &rtmp_push_configured?/1) do
-      cached_srs_lookup(config) || fetch_srs_lookup(config)
-    else
-      :skip_srs
-    end
-  end
-
-  defp cached_srs_lookup(%{srs_stream_monitor_enabled: true} = config) do
-    max_age_ms = max(config.srs_stream_monitor_interval_ms * 2, 5_000)
-
-    case StreamMonitor.lookup(max_age_ms) do
-      {:ok, _streams_by_name} = ok -> ok
-      {:error, _reason} = error -> error
-      _miss_or_stale -> nil
-    end
-  end
-
-  defp cached_srs_lookup(_config), do: nil
-
-  defp fetch_srs_lookup(config) do
-    case SRSClient.list_streams(
-           config.srs_api_url,
-           config.srs_stream_monitor_request_timeout_ms
-         ) do
-      {:ok, streams} ->
-        {:ok, Map.new(streams, &{&1.name, &1})}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp srs_status(nil, _lookup), do: nil
-  defp srs_status(_stream_name, :skip_srs), do: nil
-
-  defp srs_status(stream_name, {:ok, streams_by_name}) do
-    case Map.get(streams_by_name, stream_name) do
-      nil ->
-        %{streamName: stream_name, present: false}
-
-      stream ->
-        stream |> Map.delete(:name) |> Map.merge(%{streamName: stream_name, present: true})
-    end
-  end
-
-  defp srs_status(stream_name, {:error, reason}) do
-    %{streamName: stream_name, present: nil, error: inspect(reason)}
-  end
-
-  defp rtmp_push_active?(config, %Camera{} = camera) do
-    config.rtmp_push_enabled and rtmp_push_configured?(camera)
-  end
-
-  defp rtmp_push_configured?(%Camera{rtmp_push_url: url}) when is_binary(url) do
-    String.trim(url) != ""
-  end
-
-  defp rtmp_push_configured?(%Camera{}), do: false
 
   defp archive_status(
          %Camera{} = camera,

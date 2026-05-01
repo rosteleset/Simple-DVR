@@ -61,14 +61,13 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "selects ffmpeg_nif for compatible RTMP push cameras" do
+  test "treats old H.264 output args as ffmpeg_nif no-op" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
 
     camera = %Camera{
       name: "cam1",
       source: "rtsp://example.invalid",
       audio_args: ["-an"],
-      rtmp_push_url: "rtmp://127.0.0.1/live/cam1",
       ffmpeg_args: ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
     }
 
@@ -76,14 +75,13 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "falls back to ffmpeg when ffmpeg_nif RTMP camera has unsupported args" do
+  test "falls back to ffmpeg when ffmpeg_nif camera has unsupported output args" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
 
     camera = %Camera{
       name: "cam1",
       source: "rtsp://example.invalid",
       audio_args: ["-an"],
-      rtmp_push_url: "rtmp://127.0.0.1/live/cam1",
       ffmpeg_args: ["-vf", "scale=1280:720"]
     }
 
@@ -91,7 +89,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
-  test "treats HEVC hvc1 tag args as ffmpeg_nif no-op without RTMP push" do
+  test "treats HEVC hvc1 tag args as ffmpeg_nif no-op" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
     name = unique_camera_name("hevc_hvc1")
     put_ffprobe_summary(name, [], "hevc")
@@ -115,83 +113,6 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
       name: name,
       source: "rtsp://example.invalid",
       ffmpeg_args: ["-tag:v", "hvc1"]
-    }
-
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
-  end
-
-  test "selects ffmpeg_nif when RTMP camera copies AAC audio" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-    name = unique_camera_name("aac_audio")
-    put_ffprobe_summary(name, [%{"codec_type" => "audio", "codec_name" => "aac"}])
-
-    camera = %Camera{
-      name: name,
-      source: "rtsp://example.invalid",
-      audio_args: [],
-      rtmp_push_url: "rtmp://127.0.0.1/live/#{name}"
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
-  test "selects ffmpeg_nif when RTMP camera has no audio stream" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-    name = unique_camera_name("no_audio")
-    put_ffprobe_summary(name, [])
-
-    camera = %Camera{
-      name: name,
-      source: "rtsp://example.invalid",
-      audio_args: [],
-      rtmp_push_url: "rtmp://127.0.0.1/live/#{name}"
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
-  test "falls back to ffmpeg when ffmpeg_nif RTMP camera would copy unknown audio" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-
-    camera = %Camera{
-      name: unique_camera_name("unknown_audio"),
-      source: "rtsp://example.invalid",
-      audio_args: [],
-      rtmp_push_url: "rtmp://127.0.0.1/live/cam1"
-    }
-
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
-  end
-
-  test "ignores RTMP-specific compatibility checks when global RTMP push is disabled" do
-    config = %Config{ingest_producer: "ffmpeg_nif", rtmp_push_enabled: false}
-
-    camera = %Camera{
-      name: unique_camera_name("rtmp_disabled"),
-      source: "rtsp://example.invalid",
-      audio_args: [],
-      rtmp_push_url: "rtmp://127.0.0.1/live/cam1",
-      ffmpeg_args: ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
-  test "falls back to ffmpeg when ffmpeg_nif RTMP camera would copy non-AAC audio" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-    name = unique_camera_name("pcma_audio")
-    put_ffprobe_summary(name, [%{"codec_type" => "audio", "codec_name" => "pcm_alaw"}])
-
-    camera = %Camera{
-      name: name,
-      source: "rtsp://example.invalid",
-      audio_args: [],
-      rtmp_push_url: "rtmp://127.0.0.1/live/#{name}"
     }
 
     assert Producer.module(config, camera) == FFmpegProducer
@@ -234,7 +155,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
 
   defp unique_camera_name(prefix), do: "#{prefix}_#{System.unique_integer([:positive])}"
 
-  defp put_ffprobe_summary(name, audio_streams, video_codec \\ "h264") do
+  defp put_ffprobe_summary(name, audio_streams, video_codec) do
     on_exit(fn -> FFprobeStore.clear(name) end)
 
     :ok =

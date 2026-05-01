@@ -15,16 +15,9 @@
 
 ## Snapshot 2026-04-29 ffmpeg_nif full-start
 
-После ffprobe-аудита всех 510 потоков на `video-server.freedom1.ru` все камеры были переведены на `ingestProducer: "ffmpeg_nif"`. Raw audit без source URL сохранён здесь:
-[stream-audit-2026-04-29-video-server.tsv](./stream-audit-2026-04-29-video-server.tsv).
+После ffprobe-аудита всех 510 потоков на `video-server.freedom1.ru` все камеры были переведены на `ingestProducer: "ffmpeg_nif"`. Итог ffprobe: 510/510 `ok`, из них 148 H.264 и 362 HEVC. После массового runtime start все 510 стартовали без внешних OS-процессов `ffmpeg`; через 3 минуты архив писали 480 потоков. 30 потоков без первого сегмента были остановлены, чтобы убрать restart churn.
 
-Итог ffprobe: 510/510 `ok`, из них 148 H.264 и 362 HEVC. После массового runtime start все 510 стартовали без внешних OS-процессов `ffmpeg`; через 3 минуты архив писали 480 потоков. 30 потоков без первого сегмента были остановлены, чтобы убрать restart churn; snapshot сохранён здесь:
-[problematic-cameras-2026-04-29-ffmpeg-nif-full-start.tsv](./problematic-cameras-2026-04-29-ffmpeg-nif-full-start.tsv).
-
-После исходной остановки этих 30 проблемных потоков сервер был стабилен на `running=480`, `runtimeDesired=480`, `archiveStatus.writing=480`, `restarting=0`, `external ffmpeg=0`. Отдельно 13 H.264/RTMP потоков писали архив, но не были видны активными в SRS; список для отдельной проверки RTMP publish:
-[rtmp-missing-2026-04-29-ffmpeg-nif-full-start.tsv](./rtmp-missing-2026-04-29-ffmpeg-nif-full-start.tsv).
-
-Follow-up по 30 `no_first_segment`: 3 H.264/RTMP потока уже писали архив отдельно, а 27 HEVC падали в `ffmpeg_nif` до первого сегмента. Изолированный NIF-smoke показал `write_packet_failed:Invalid argument`: HLS/fMP4 muxer требовал HEVC sample entry `hvc1`, а у части входных RTSP packets не было PTS/DTS. Патч в `ffmpeg_ingest_nif` теперь выставляет HEVC `codec_tag=hvc1` и синтезирует монотонные input PTS/DTS/duration из FPS/time_base перед muxing. После deploy на `video-server.freedom1.ru` все 30 runtime-потоков держались в состоянии `writing=30`, `running=30`, `restarting=0` на срезах 15s, 60s и 120s; lag архива был около 4-7 секунд. Дополнительно `FFmpegRunner` теперь пишет конкретную native failure reason, а `FFmpegNifProducer` редактирует URL credentials в `Args:` логах.
+Follow-up по 30 `no_first_segment`: 3 H.264 потока уже писали архив отдельно, а 27 HEVC падали в `ffmpeg_nif` до первого сегмента. Изолированный NIF-smoke показал `write_packet_failed:Invalid argument`: HLS/fMP4 muxer требовал HEVC sample entry `hvc1`, а у части входных RTSP packets не было PTS/DTS. Патч в `ffmpeg_ingest_nif` теперь выставляет HEVC `codec_tag=hvc1` и синтезирует монотонные input PTS/DTS/duration из FPS/time_base перед muxing. После deploy на `video-server.freedom1.ru` все 30 runtime-потоков держались в состоянии `writing=30`, `running=30`, `restarting=0` на срезах 15s, 60s и 120s; lag архива был около 4-7 секунд. Дополнительно `FFmpegRunner` теперь пишет конкретную native failure reason, а `FFmpegNifProducer` редактирует URL credentials в `Args:` логах.
 
 ## Разобрано / исправлено
 
@@ -58,18 +51,6 @@ Follow-up по 30 `no_first_segment`: 3 H.264/RTMP потока уже писа�
 | `bel.bel20-cam4` | hevc | HEVC, `latestUnix = nil`, архив не пишет в 350-stream прогоне | Проверить source/SDP и появление первого keyframe |
 | `cam115` | ffprobe timed out after 60000ms | После deploy `09297ca` pipeline падает с `RTSP connection failed, reason: :timeout`; ручной restart повторяет timeout, архив не обновляется | Проверить доступность источника и RTSP timeout |
 | `sev.sov52-podval1` | ffprobe timed out after 60000ms | После protected deploy pipeline падает с `RTSP connection failed, reason: :timeout`; свежий архив не появляется | Проверить доступность источника и RTSP timeout |
-
-## RTMP/SRS publish
-
-Эти камеры пишут архив, но SRS stream не сразу появляется в `/api/v1/streams`. SRS monitor делал restart ingest producer, после чего stream появлялся. Это не похоже на проблему архива; отдельно проверить RTMP sink, stream name и SRS publish handshake.
-
-| Камера | ffprobe | Симптом | Следующая проверка |
-| --- | --- | --- | --- |
-| `abon-afvpn5205-1000` | h264, audio=pcm_alaw, bitrate=64000 | Архив свежий, SRS stream появился после restart | Проверить RTMP sink/SRS publish start |
-| `abon-afvpn8158-1485` | h264, audio=pcm_alaw, bitrate=64000 | Архив свежий, SRS stream появился после restart | Проверить RTMP sink/SRS publish start |
-| `abon-eliseev-1177` | h264, audio=pcm_alaw, bitrate=64000 | Архив свежий, SRS stream появился после restart | Проверить RTMP sink/SRS publish start |
-| `abon-eliseev-1178` | h264, audio=pcm_alaw, bitrate=64000 | Архив свежий, SRS stream появился после restart | Проверить RTMP sink/SRS publish start |
-| `abon-ilvpn7812-1452` | h264, audio=pcm_alaw, bitrate=64000 | SRS restart в 202-stream прогоне; после restart архив и SRS стали свежими | Проверить RTMP sink/SRS publish start |
 
 ## HEVC stale после 300 секунд
 

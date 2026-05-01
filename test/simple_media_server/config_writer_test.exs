@@ -12,7 +12,6 @@ defmodule SimpleMediaServer.Config.WriterTest do
       preview_min_interval_ms: 45_000,
       ffprobe_max_concurrency: 4,
       ingest_producer: "ffmpeg_nif",
-      rtmp_push_enabled: false,
       cameras: [
         %Camera{
           name: "cam1",
@@ -26,7 +25,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
     encoded = Writer.to_map(config)
 
     assert encoded["ingestProducer"] == "ffmpeg_nif"
-    assert encoded["rtmpPushEnabled"] == false
+    refute Map.has_key?(encoded, "rtmpPushEnabled")
     assert encoded["previewEnabled"] == false
     assert encoded["previewJpegEnabled"] == true
     assert encoded["previewMinIntervalMs"] == 45_000

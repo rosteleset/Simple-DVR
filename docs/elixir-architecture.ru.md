@@ -11,7 +11,7 @@ English version: [elixir-architecture.md](./elixir-architecture.md)
 
 SimpleDVR — это Elixir supervision tree вокруг ingest камер, индекса DVR,
 синтеза HLS-плейлистов, native WebRTC/WHEP, генерации preview, retention
-cleanup, SRS monitoring и admin API. Файловая система под `dvrRoot` остаётся
+cleanup и admin API. Файловая система под `dvrRoot` остаётся
 источником истины; базы данных нет.
 
 `ffmpeg_nif` является default ingest producer. Он использует FFmpeg libraries
@@ -41,7 +41,6 @@ SimpleMediaServer.Supervisor
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
-├─ SRS.StreamMonitor
 ├─ DVR.SegmentWatcher
 ├─ Boot
 ├─ Camera.RuntimeReconciler
@@ -103,11 +102,7 @@ index.m3u8
 `ffmpeg_nif` на текущем этапе пишет такой же HLS/fMP4 output через libavformat,
 но делает это из native thread внутри BEAM OS process, а не через отдельный
 процесс `ffmpeg`. H.264 video packets дополнительно могут передаваться в
-native WebRTC/WHEP broadcaster без RTMP/SRS и без транскодирования. Для H.264
-потоков с отключенным audio или известным AAC audio copy он также может через
-legacy native libavformat `tee` output одновременно писать HLS/fMP4 и
-публиковать вторую FLV/RTMP копию в `rtmpPushUrl`; для H.265/HEVC RTMP должен
-оставаться выключенным, если другой компонент не транскодирует поток в H.264.
+native WebRTC/WHEP broadcaster без транскодирования.
 
 Preview-файлы отделены от archive segments:
 
@@ -126,13 +121,9 @@ JPEG preview генерируются только при включенном `
 1. `Camera.FFmpegRunner` обновляет config и выбирает producer через
    `Ingest.ProducerSelector`.
 2. `Ingest.FFmpegNifProducer` является default path для простого HLS/fMP4
-   ingest, native H.264 WebRTC/WHEP и legacy H.264 RTMP push с отключенным
-   audio или известным AAC copy без custom input args и
+   ingest и native H.264 WebRTC/WHEP без custom input args и
    аудио-транскодирования; для неподдержанных случаев используется
-   `Ingest.FFmpegProducer`. Native WHEP не требует `rtmpPushUrl`; H.264/AAC
-   потоки по-прежнему могут дополнительно публиковаться в `rtmpPushUrl`; HEVC
-   потоки пишутся в архив, но RTMP/SRS publish пропускается, если камера или
-   `ffmpeg` override не транскодирует в H.264.
+   `Ingest.FFmpegProducer`.
 3. `DVR.SegmentWatcher` запускается один раз на всё дерево `dvrRoot/segments`.
    Он маршрутизирует завершенные `.m4s`/`.fmp4` файлы и события новых
    hour-директорий к нужной камере.
@@ -216,8 +207,7 @@ bounded per-session queue; если viewer не успевает читать, �
 - только H.264/AVC video copy;
 - audio track пока не публикуется;
 - transcoding отсутствует;
-- TURN/STUN configuration ещё не вынесен в config;
-- SRS остаётся только legacy/diagnostic контуром для старого RTMP/WHEP A/B.
+- TURN/STUN configuration ещё не вынесен в config.
 
 ## Runtime-управление
 
@@ -229,11 +219,6 @@ persistent `enable`/`disable` обновляют `config.json` через `Confi
 `Camera.RuntimeReconciler` периодически проверяет, что desired потоки имеют
 runtime supervisor, а stopped потоки не имеют. Он также делает stale-archive
 restarts с jitter и cooldown, чтобы restart storm был размазан во времени.
-
-`SRS.StreamMonitor` — один общий poller, а не процесс на каждую камеру. Он один
-раз за интервал забирает `/api/v1/streams`, строит map по stream name, отдаёт
-cached lookup для `/api/streams` и перезапускает missing SRS publishers только
-после проверки threshold, archive freshness, grace и suppression.
 
 ## Фоновые задачи
 
@@ -261,8 +246,8 @@ diagnostics. Также в snapshot отдаётся `segmentWatcher` с `pendin
 
 `GET /api/system/beam_profile?light=true` делает low-impact total-reduction
 sample. Detailed profiler может группировать reductions по process, current
-function, camera, RTMP push и audio mode, но он может будить hibernated
-processes, поэтому на production его нужно запускать осознанно.
+function, camera и audio mode, но он может будить hibernated processes,
+поэтому на production его нужно запускать осознанно.
 
 Production systemd units должны задавать:
 

@@ -376,14 +376,14 @@
     els.ingestTable.innerHTML = "";
 
     if (profile.error) {
-      emptyRow(els.ingestTable, 9, `Ошибка ingest profile: ${profile.error}`);
+      emptyRow(els.ingestTable, 8, `Ошибка ingest profile: ${profile.error}`);
       return;
     }
 
     const rows = Array.isArray(profile.streams) ? profile.streams.slice(0, 50) : [];
 
     if (rows.length === 0) {
-      emptyRow(els.ingestTable, 9, "Нет running ingest streams с CPU sample");
+      emptyRow(els.ingestTable, 8, "Нет running ingest streams с CPU sample");
       return;
     }
 
@@ -396,7 +396,6 @@
       appendCell(tr, formatMsPerSecond(row.inputReadMsPerSecond));
       appendCell(tr, formatMsPerSecond(row.timestampNormalizeMsPerSecond));
       appendCell(tr, formatMsPerSecond(row.writePacketMsPerSecond));
-      appendCell(tr, row.rtmpEnabled ? "yes" : row.rtmpPushConfigured ? "configured" : "no");
       appendCell(tr, row.nativeThreadId || row.osPid || "-");
       els.ingestTable.appendChild(tr);
     }

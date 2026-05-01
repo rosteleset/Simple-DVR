@@ -31,8 +31,8 @@
   если реально удалял archive data.
 - `Camera.Manager` сообщает `archive_changed(camera, :runtime_start)` при
   старте runtime и `runtime_stopped/1` при остановке runtime.
-- `LiveController`, `ArchiveController`, `PreviewController`,
-  `SRS.StreamMonitor` и другие runtime-компоненты читают `latest_entry`,
+- `LiveController`, `ArchiveController`, `PreviewController` и другие
+  runtime-компоненты читают `latest_entry`,
   `live_entries`, `entries_in_range` или `ranges`.
 
 ## Публичный API

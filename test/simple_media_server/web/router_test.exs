@@ -212,20 +212,20 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
   end
 
-  test "checks static auth on native WHEP without requiring SRS config", %{
+  test "checks static auth on native WHEP", %{
     camera_name: camera_name
   } do
     :sys.replace_state(Store, fn config ->
       updated_cameras =
         Enum.map(config.cameras, fn
           %{name: ^camera_name} = camera ->
-            %{camera | auth_mode: "static", auth_token: "secret-token", rtmp_push_url: nil}
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
 
           camera ->
             camera
         end)
 
-      %{config | cameras: updated_cameras, rtmp_push_enabled: false}
+      %{config | cameras: updated_cameras}
     end)
 
     denied_conn =

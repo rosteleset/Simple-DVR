@@ -36,17 +36,9 @@ defmodule SimpleMediaServer.Config.Writer do
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "ingestProducer" => config.ingest_producer,
-      "rtmpPushEnabled" => config.rtmp_push_enabled,
       "cleanupIntervalMinutes" => config.cleanup_interval_minutes,
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
-      "srsApiUrl" => config.srs_api_url,
-      "srsStreamMonitorEnabled" => config.srs_stream_monitor_enabled,
-      "srsStreamMonitorInitialDelayMs" => config.srs_stream_monitor_initial_delay_ms,
-      "srsStreamMonitorIntervalMs" => config.srs_stream_monitor_interval_ms,
-      "srsStreamMonitorMissingThreshold" => config.srs_stream_monitor_missing_threshold,
-      "srsStreamMonitorRequestTimeoutMs" => config.srs_stream_monitor_request_timeout_ms,
-      "srsStreamMonitorRestartGraceMs" => config.srs_stream_monitor_restart_grace_ms,
       "cameras" => Enum.map(config.cameras, &camera_to_map/1)
     }
     |> put_optional("authBackendUrl", config.auth_backend_url)
@@ -70,7 +62,6 @@ defmodule SimpleMediaServer.Config.Writer do
       "ffmpegArgs" => camera.ffmpeg_args
     }
     |> put_optional("retentionDays", camera.retention_days)
-    |> put_optional("rtmpPushUrl", camera.rtmp_push_url)
     |> put_optional("ingestProducer", camera.ingest_producer)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)

@@ -70,8 +70,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     clear_ffmpeg_input_args: :boolean,
     ffmpeg_arg: :keep,
     clear_ffmpeg_args: :boolean,
-    rtmp_push_url: :string,
-    clear_rtmp_push_url: :boolean,
     file: :string,
     data: :string
   ]
@@ -245,8 +243,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
         Keyword.get_values(opts, :ffmpeg_arg),
         Keyword.get(opts, :clear_ffmpeg_args)
       )
-      |> put_if_present("rtmpPushUrl", Keyword.get(opts, :rtmp_push_url))
-      |> put_nil_if("rtmpPushUrl", Keyword.get(opts, :clear_rtmp_push_url))
 
     if Map.get(body, "name") in [nil, ""] or Map.get(body, "source") in [nil, ""] do
       Mix.raise("add requires --name and --source, or a --file/--data body with name and source")
@@ -282,8 +278,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       Keyword.get_values(opts, :ffmpeg_arg),
       Keyword.get(opts, :clear_ffmpeg_args)
     )
-    |> put_if_present("rtmpPushUrl", Keyword.get(opts, :rtmp_push_url))
-    |> put_nil_if("rtmpPushUrl", Keyword.get(opts, :clear_rtmp_push_url))
   end
 
   defp body_from_input(opts) do

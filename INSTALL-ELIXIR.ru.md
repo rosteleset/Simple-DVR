@@ -8,7 +8,7 @@ Simple DVR — Elixir-сервис, который использует:
 - конфигурацию через `config.json`
 - файловую структуру DVR под `dvrRoot/segments` и `dvrRoot/previews`
 - HTTP endpoint для live, archive, preview, export и status
-- возможность использовать `SRS` и `nginx`
+- `nginx` как опциональный production reverse proxy и file alias
 
 Основная точка входа находится в `mix`-проекте `simple_media_server`.
 
@@ -20,7 +20,6 @@ Simple DVR — Elixir-сервис, который использует:
 - для default `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` для bindgen и FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); если NIF не собран или не загрузился, сервис откатывается к обычному `ffmpeg` producer
 - `inotifywait` из `inotify-tools` на Linux для event-driven индексации архива
 - `nginx` для production-схемы с `/dvr/` alias
-- `SRS` если нужен текущий RTMP/WebRTC сценарий
 
 ## Конфиг
 
@@ -140,15 +139,15 @@ Endpoint для runtime-management:
 
 ## Runtime-управление потоками
 
-Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `authMode` и `authToken`. `name` используется в API paths и archive paths; `/`, `.` и `..` запрещены, поэтому вместо path separators используйте `_` или `-`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
+Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode` и `authToken`. `name` используется в API paths и archive paths; `/`, `.` и `..` запрещены, поэтому вместо path separators используйте `_` или `-`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
-Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor и ingest producer runner стартуют лениво; при отключении снова останавливаются. Root segment watcher и общий SRS monitor живут на уровне приложения, а segment index управляется отдельно, чтобы metadata архива оставалась доступной без runtime-процессов на каждую отключенную камеру.
+Отключенные потоки остаются в config и в `GET /api/streams`, но их camera runtime supervisor не запускается при boot. При включении потока runtime supervisor и ingest producer runner стартуют лениво; при отключении снова останавливаются. Root segment watcher живёт на уровне приложения, а segment index управляется отдельно, чтобы metadata архива оставалась доступной без runtime-процессов на каждую отключенную камеру.
 
 `start` и `stop` — runtime-only операции. Они не обновляют `config.json`: `start` может временно запустить disabled-поток, а `stop` может временно остановить enabled-поток. `enable` и `disable` — persistent операции: меняют `enabled` в config, сбрасывают временный runtime override и синхронизируют runtime с новым желаемым состоянием.
 
 SimpleDVR также запускает runtime reconciler и health-check внутри ingest producer runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если runner жив, но внутри него нет producer process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог SimpleDVR. Если producer жив, но архив stale и новые сегменты не появляются дольше `archiveStaleRestartAfterSeconds` (по умолчанию 300 секунд), reconciler перезапускает producer и пишет событие `archive_stale_restart`.
 
-SimpleDVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `ffmpeg_nif`: FFmpeg libraries работают через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg` и могут публиковать H.264 video с отключенным audio или известным AAC audio copy в `rtmpPushUrl` через native libavformat `tee` output. Он не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding, поэтому для таких камер выбирается обычный ffmpeg CLI producer. Если `.so` не собрана или не загрузилась, `ffmpeg_nif` также делегирует запуск обычному ffmpeg. Чтобы принудительно использовать CLI ffmpeg producer, задайте `ingestProducer: "ffmpeg"` или `"ffmpeg_cli"` глобально или на камере. Для H.265/HEVC камер держите `rtmpPushUrl` выключенным, если камера или другой компонент не транскодирует поток в H.264. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments`.
+SimpleDVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `ffmpeg_nif`: FFmpeg libraries работают через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg`. Он не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding, поэтому для таких камер выбирается обычный ffmpeg CLI producer. Если `.so` не собрана или не загрузилась, `ffmpeg_nif` также делегирует запуск обычному ffmpeg. Чтобы принудительно использовать CLI ffmpeg producer, задайте `ingestProducer: "ffmpeg"` или `"ffmpeg_cli"` глобально или на камере. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments`.
 
 SimpleDVR запускает один root segment watcher на `dvrRoot/segments`, а не отдельный watcher на каждую камеру. На Linux он запускает `inotifywait` напрямую и подписывается только на `close_write`, `moved_to` и `create`, поэтому шум от `modify` во время записи `.m4s` не попадает в mailbox BEAM. Завершенные `.m4s` события маршрутизируются по archive path, а новые archive hour-директории запускают targeted reconciliation архива. Если `inotifywait` не смог смотреть `dvrRoot/segments`, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime SimpleDVR делает первичный rescan архива. Segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если archive-файлы появились без watcher event, индекс пересобирается с диска. Preview пишутся вне дерева сегментов, поэтому создание preview-файлов не меняет metadata watched hour-директорий.
 
@@ -235,22 +234,21 @@ http://127.0.0.1:3000/dashboard
 - `GET /api/streams` для config и runtime status потоков
 - stream responses включают top-level поля `runtimeDesired`, `runtimeOverride` и `running`; `runtimeOverride` равен `started` или `stopped` только после временного runtime-only start/stop, а `running=true` означает, что ingest producer сейчас запущен
 - stream responses включают `ffmpegStartedAtUnix` и `ffmpegUptimeSeconds` для текущего запущенного ingest producer; admin panel показывает этот uptime в списке потоков и status pills выбранного потока
-- stream responses включают `ffprobeSummary` с video codec, audio codec и bitrate из последнего сохранённого `ffprobe`; admin panel показывает эти значения и готовность SRS/WebRTC publish тегами в списке потоков
+- stream responses включают `ffprobeSummary` с video codec, audio codec и bitrate из последнего сохранённого `ffprobe`; admin panel показывает эти значения и WebRTC codec readiness тегами в списке потоков
 - stream responses включают `archiveStatus`; `writing=true` означает, что ingest producer запущен и последний проиндексированный сегмент ещё свежий
-- сводные счетчики потоков, включая SRS live/viewer/bitrate stats, считаются в браузере из `GET /api/streams`
+- сводные счетчики потоков считаются в браузере из `GET /api/streams`
 - карточки сводных счетчиков кликабельны и фильтруют список потоков; `Всего` сбрасывает поиск и фильтр
 - поиск и пагинация списка потоков выполняются в браузере по уже загруженному списку
-- stream responses включают `srsStreamName` и, если SRS API доступен, `srs` publish stats для потоков с `rtmpPushUrl`; admin panel использует `srsStreamName` для WHEP URL
 - `POST /api/streams/bulk` для массового runtime start/stop, persistent enable/disable и удаления выбранных потоков; admin panel опрашивает `GET /api/streams/bulk/:id` для прогресса задачи
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr-style log ingest producer выбранного потока
-- `GET /api/logs` для ограниченного in-memory глобального лога SimpleDVR: управление потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексация архива, preview generation и archive export
+- `GET /api/logs` для ограниченного in-memory глобального лога SimpleDVR: управление потоками, lifecycle ingest, retention cleanup, индексация архива, preview generation и archive export
 - `GET /api/streams/:name/ffprobe` для кешированной информации `ffprobe`, соответствующей текущим source/input args потока; `POST /api/streams/:name/ffprobe` запускает ffprobe по требованию
 - `GET /api/streams/:name/ffmpeg-args/recommendation` возвращает рекомендованные `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации и редактируемым JSON-rules; default audio rules отключают не-AAC audio для HLS/fMP4 copy mode
 - `GET/PATCH /api/config` для глобальных настроек вроде `authBackendUrl`
-- `GET /api/sessions` для клиентских сессий: SRS playback clients читаются из SRS API, собственные RTMP publisher-сессии Simple-DVR скрываются из таблицы и отдаются как `srs.hiddenPublishers`, а HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел Simple-DVR
+- `GET /api/sessions` для клиентских сессий: native WebRTC sessions читаются из NIF, а HLS clients приблизительно считаются по недавним playlist/segment-запросам, которые видел SimpleDVR
 - `GET /:camera/recording_status.json` для диапазонов таймлайна архива
 - `GET /:camera/live.m3u8` для live HLS playback
-- `POST /:camera/whep/` для live WebRTC playback, если настроен SRS/nginx WHEP proxy
+- `POST /:camera/whep/` для native live WebRTC playback
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>` для archive HLS playback
 - `GET /:camera/archive-:from-:duration.mp4` для MP4-ссылок на архив
 
@@ -268,12 +266,10 @@ http://127.0.0.1:3000/dashboard
 
 Заметка по WebRTC:
 
-- WHEP отдаёт nginx/SRS endpoint, а не Elixir-порт `3000`.
-- Если операторы открывают панель через `http://127.0.0.1:3000/admin`, укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
-- Потоки без `rtmpPushUrl` недоступны через WebRTC.
-- `SRS publish ok` означает, что RTMP publish виден в SRS и ffprobe увидел H.264. Это не гарантирует browser playback. Разделяйте SRS publish, установление WHEP-сессии и реальные декодированные video frames.
-- Для SRS WebRTC без транскодирования лучше использовать H.264 Baseline или Constrained Baseline и GOP/keyframe interval 2-5 секунд. Не задавайте `rtmpPushUrl` для H.265/HEVC камер без транскодирования в H.264.
-- Для H.264 WebRTC камер при default `ffmpeg_nif` обычно достаточно `rtmpPushUrl`, если audio выключен или совместим с AAC copy. Если камера принудительно переведена на `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"`, начинайте с `ffmpegArgs: ["-bsf:v","dump_extra","-max_interleave_delta","0"]`. `ffmpegInputArgs: ["-fflags","+genpts"]` добавляйте только камерам с timestamp-проблемами. HLS/fMP4-only flags вроде `-tag:v hvc1` нельзя применять к ffmpeg-камере, которая через `tee` одновременно пишет RTMP/FLV.
+- WHEP отдаёт само Elixir-приложение на `POST /:camera/whep/`; в production nginx может проксировать этот endpoint.
+- Если операторы открывают панель через другой origin, укажите в панели `WHEP base URL` на публичный SimpleDVR origin.
+- WebRTC playback сейчас требует активный `ffmpeg_nif` producer и H.264/AVC video.
+- Для browser WebRTC без транскодирования лучше использовать H.264 Baseline или Constrained Baseline и GOP/keyframe interval 2-5 секунд.
 
 ## Production-сборка
 

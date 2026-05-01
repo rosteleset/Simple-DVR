@@ -64,7 +64,6 @@ defmodule SimpleMediaServer.IngestProfiler do
         source_id: source_id(source) || "camera:#{camera.name}",
         cpu_time_jiffies: cpu_time,
         ffmpeg_uptime_seconds: Map.get(runtime, :ffmpeg_uptime_seconds),
-        rtmp_push_configured: binary_present?(camera.rtmp_push_url),
         stats: stats
       }
     end
@@ -116,8 +115,6 @@ defmodule SimpleMediaServer.IngestProfiler do
       writeHeaderMs: ns_to_ms(stats.writeHeaderNs),
       finishMs: ns_to_ms(stats.finishNs),
       lastPacketUnixMs: stats.lastPacketUnixMs,
-      rtmpEnabled: stats.rtmpEnabled,
-      rtmpPushConfigured: sample.rtmp_push_configured,
       copyAudio: stats.copyAudio,
       ffmpegUptimeSeconds: sample.ffmpeg_uptime_seconds
     }
@@ -275,7 +272,6 @@ defmodule SimpleMediaServer.IngestProfiler do
     %{
       nativeThreadId: positive_int(get_stat(stats, :nativeThreadId)),
       nativeThreadName: get_stat(stats, :nativeThreadName),
-      rtmpEnabled: get_stat(stats, :rtmpEnabled) == true,
       copyAudio: get_stat(stats, :copyAudio) == true,
       packetsTotal: stat_int(stats, :packetsTotal),
       videoPackets: stat_int(stats, :videoPackets),
@@ -307,9 +303,6 @@ defmodule SimpleMediaServer.IngestProfiler do
 
   defp positive_int(value) when is_integer(value) and value > 0, do: value
   defp positive_int(_value), do: nil
-
-  defp binary_present?(value) when is_binary(value), do: String.trim(value) != ""
-  defp binary_present?(_value), do: false
 
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do

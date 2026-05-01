@@ -44,20 +44,4 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsTest do
              "/var/dvr/segments/cam1/index.m3u8"
            ]
   end
-
-  test "does not create tee output when global rtmp push is disabled" do
-    config = %Config{dvr_root: "/var/dvr", rtmp_push_enabled: false}
-
-    camera = %Camera{
-      name: "cam1",
-      source: "rtsp://example.invalid/stream",
-      rtmp_push_url: "rtmp://127.0.0.1/live/cam1"
-    }
-
-    assert {:ok, args} = FFmpegArgs.build(config, camera, "init-123.mp4")
-
-    assert Enum.any?(Enum.chunk_every(args, 2, 1, :discard), &(&1 == ["-f", "hls"]))
-    refute Enum.any?(Enum.chunk_every(args, 2, 1, :discard), &(&1 == ["-f", "tee"]))
-    refute Enum.any?(args, &String.contains?(&1, "rtmp://127.0.0.1/live/cam1"))
-  end
 end

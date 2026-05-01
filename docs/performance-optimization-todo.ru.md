@@ -16,11 +16,12 @@ production runtime. Исторические заметки по удаленн�
 - durable archive пишется и индексируется из
   `dvrRoot/segments/<camera>/...`;
 - новые CPU-задачи нужно вести вокруг `ffmpeg_nif`, `FFmpegRunner`,
-  `SegmentIndex`, SRS watchdog и preview/retention schedulers.
-- отдельная экспериментальная ветка `elexir-webrtc` проверяет замену
-  постоянного RTMP/SRS publish на native SimpleDVR WHEP: ICE/DTLS/SRTP/RTP/RTCP
-  делает готовая Rust `webrtc-rs` библиотека, а `ffmpeg_nif` передаёт viewer'ам
-  H.264 samples из уже существующего ingest packet loop.
+  `SegmentIndex`, native WebRTC и preview/retention schedulers.
+- ветка `elexir-webrtc` переведена на native SimpleDVR WHEP:
+  ICE/DTLS/SRTP/RTP/RTCP делает готовая Rust `webrtc-rs` библиотека, а
+  `ffmpeg_nif` передаёт viewer'ам H.264 samples из уже существующего ingest
+  packet loop. SRS/RTMP publish и связанные runtime-модули удалены из
+  поддерживаемого runtime; старые config keys игнорируются.
 
 Проверено 2026-04-30 на `video-server.freedom1.ru`:
 
@@ -37,11 +38,10 @@ production runtime. Исторические заметки по удаленн�
 - после `SegmentWatcher` camera-name cache и индекса камер в `Config.Store`
   light/detailed BEAM profile показал примерно `3.1-3.4M reductions/sec`.
   `Config.Store` упал примерно до `65k reductions/sec`, `SegmentWatcher` до
-  `193k reductions/sec`; общий OS CPU остался шумным из-за native FFmpeg/RTMP.
-- после проверки RTMP на production обнаружено `145` running RTMP publishers в
-  SRS, суммарно примерно `185 Mbps` входящего RTMP, при этом `viewerClients=0`.
-  Это подтверждает RTMP/SRS push как один из главных кандидатов для экономии
-  native CPU/network, если WebRTC не нужен постоянно.
+  `193k reductions/sec`; общий OS CPU остался шумным из-за native FFmpeg.
+- проверка старого RTMP/SRS publish на production показала, что постоянная
+  публикация без viewers была лишней нагрузкой на native CPU/network. После
+  перехода на native WHEP этот контур удалён из активного runtime.
 
 Проверено 2026-05-01 на `video-server.freedom1.ru`, commit `cef11301aa60`:
 
@@ -184,28 +184,19 @@ production runtime. Исторические заметки по удаленн�
   `mux/write`). После снижения Elixir reductions общий OS CPU почти полностью
   доминируется `ffmpeg_nif` native threads внутри `beam.smp`, поэтому это
   главный инструмент диагностики следующего production A/B.
-- `P1`, реализован глобальный runtime lever, требуется production A/B: проверить
-  стоимость RTMP `tee`/push в `ffmpeg_nif`. Для камер, где RTMP/SRS не нужен
-  или фактически не используется, можно выключить `rtmpPushEnabled`, не удаляя
-  per-camera `rtmpPushUrl`; после restart affected streams ffmpeg/ffmpeg_nif не
-  создают второй RTMP output. Для H.265/HEVC без транскодирования RTMP должен
-  оставаться выключенным.
-- `P1`, эксперимент в ветке `elexir-webrtc`: заменить постоянный RTMP/SRS push
-  на native WHEP on-demand. Ожидаемая экономия при отсутствии viewers:
-  убрать вторую RTMP ветку `tee` в `ffmpeg_nif`, входящий RTMP трафик в SRS и
-  CPU самого SRS. Проверять A/B нужно на H.264 потоках: сначала direct
-  connectivity без TURN/STUN, video-only, затем сравнить `rtmpPushEnabled=false`
-  против текущего SRS path по `ingest_profile`, `beam.smp` CPU и сетевому
-  трафику.
+- `P1`, выполнено в ветке `elexir-webrtc`: постоянный RTMP/SRS push заменён на
+  native WHEP on-demand. Следующий A/B нужно делать уже без SRS: сравнивать
+  production CPU/network до/после деплоя по `ingest_profile`, `beam.smp` CPU,
+  числу native threads и сетевому трафику.
 - `P1`: продолжить автоотключение audio там, где звук не нужен или несовместим
-  с HLS/RTMP copy. Это уменьшает packet processing и снижает риск fallback на
+  с HLS/fMP4 copy. Это уменьшает packet processing и снижает риск fallback на
   CLI/transcoding path.
 - `P1`, реализовано в code path, покрыто тестами, требуется осторожная
   production-проверка на отдельной камере: разделить изменения
   настроек потока на ingest-affecting и metadata-only. Изменение `retentionDays`,
   `authMode` и `authToken` теперь обновляет config/runtime state без restart
-  ingest producer; input URL, enabled, ingest producer, audio/video args и RTMP
-  push по-прежнему перезапускают ingest.
+  ingest producer; input URL, enabled, ingest producer и audio/video args
+  по-прежнему перезапускают ingest.
 - `P1`, реализовано и проверено на production: отказаться от
   автоматического фонового `ffprobe` для runtime-потоков. `ffmpeg_nif`
   заполняет ffprobe-compatible cache из уже открытого libavformat input, а

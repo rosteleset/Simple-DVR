@@ -38,7 +38,6 @@ defmodule SimpleMediaServer.Application do
   defp runtime_children do
     if Application.get_env(:simple_media_server, :start_runtime, true) do
       [
-        {SimpleMediaServer.SRS.StreamMonitor, []},
         {SimpleMediaServer.DVR.SegmentWatcher, []},
         {SimpleMediaServer.Boot, []},
         {SimpleMediaServer.Camera.RuntimeReconciler, []},

@@ -352,16 +352,8 @@ button.stream-stat:hover,
   border-color: rgba(179, 38, 30, 0.32);
 }
 
-.stream-stat.is-srs {
-  border-color: rgba(0, 124, 137, 0.32);
-}
-
 .stream-stat.is-producer {
   border-color: rgba(86, 96, 185, 0.28);
-}
-
-.stream-stat.is-srs-missing {
-  border-color: rgba(179, 38, 30, 0.32);
 }
 
 .stream-list {

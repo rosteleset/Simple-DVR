@@ -22,18 +22,10 @@
     segmentDuration: "number",
     liveWindow: "integer",
     ingestProducer: "string",
-    rtmpPushEnabled: "boolean",
     cleanupIntervalMinutes: "integer",
     archiveStaleRestartEnabled: "boolean",
     archiveStaleRestartAfterSeconds: "integer",
-    authBackendUrl: "optional-string",
-    srsApiUrl: "string",
-    srsStreamMonitorEnabled: "boolean",
-    srsStreamMonitorInitialDelayMs: "integer",
-    srsStreamMonitorIntervalMs: "integer",
-    srsStreamMonitorMissingThreshold: "integer",
-    srsStreamMonitorRequestTimeoutMs: "integer",
-    srsStreamMonitorRestartGraceMs: "integer"
+    authBackendUrl: "optional-string"
   };
   const HLS_BUFFER_CONFIG = {
     lowLatencyMode: true,
@@ -195,7 +187,6 @@
     name: document.getElementById("stream-name"),
     source: document.getElementById("stream-source"),
     retention: document.getElementById("stream-retention"),
-    rtmp: document.getElementById("stream-rtmp"),
     ingestProducer: document.getElementById("stream-ingest-producer"),
     authMode: document.getElementById("stream-auth-mode"),
     authToken: document.getElementById("stream-auth-token"),
@@ -591,12 +582,7 @@
         filter: "ffprobe-error",
         title: "Потоки, где последний ffprobe завершился ошибкой"
       },
-      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting" },
-      { label: "SRS live", value: stats.srsActive, status: "srs", filter: "srs-live" },
-      { label: "SRS нет", value: stats.srsMissing, status: "srs-missing", filter: "srs-missing" },
-      { label: "SRS viewers", value: stats.srsViewers, status: "srs", filter: "srs-viewers" },
-      { label: "SRS in", value: formatKbps(stats.srsRecvKbps), status: "srs", filter: "srs-in" },
-      { label: "SRS out", value: formatKbps(stats.srsSendKbps), status: "srs", filter: "srs-out" }
+      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting" }
     ];
 
     els.streamSummary.innerHTML = "";
@@ -620,7 +606,6 @@
     const searched = searchFilteredStreams();
     const enabledStreams = searched.filter((stream) => stream.enabled);
     const runtimeStreams = searched.filter((stream) => stream.runtimeDesired);
-    const srsStreams = searched.map((stream) => stream.srs).filter(Boolean);
     return {
       total: state.streams.length,
       enabled: enabledStreams.length,
@@ -634,12 +619,7 @@
       ffmpegNif: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
       ffmpeg: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg").length,
       ffprobeError: searched.filter(ffprobeError).length,
-      restarting: searched.filter((stream) => stream.restarting).length,
-      srsActive: srsStreams.filter((srs) => srs.present === true).length,
-      srsMissing: srsStreams.filter((srs) => srs.present === false).length,
-      srsViewers: srsStreams.reduce((sum, srs) => sum + srsViewerClients(srs), 0),
-      srsRecvKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.recvKbps), 0),
-      srsSendKbps: srsStreams.reduce((sum, srs) => sum + numberValue(srs.sendKbps), 0)
+      restarting: searched.filter((stream) => stream.restarting).length
     };
   }
 
@@ -667,13 +647,10 @@
         lines(stream.audioArgs),
         lines(stream.ffmpegInputArgs),
         lines(stream.ffmpegArgs),
-        stream.rtmpPushUrl || "",
         stream.ingestProducer || "",
         stream.effectiveIngestProducer || "",
         stream.authMode || "",
         stream.authToken || "",
-        stream.srsStreamName || "",
-        stream.srs ? stream.srs.present : "",
         stream.archiveStatus ? (stream.archiveStatus.writing ? 1 : 0) : "",
         stream.archiveStatus ? stream.archiveStatus.latestUnix || "" : "",
         stream.archiveStatus ? stream.archiveStatus.lagSeconds || "" : "",
@@ -770,10 +747,11 @@
   function streamTagSpecs(stream) {
     const summary = stream.ffprobeSummary || null;
     const specs = [];
-    specs.push(producerTagSpec(stream));
+    const runningWithUptime = stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0;
+    if (!runningWithUptime) specs.push(producerTagSpec(stream));
     const archiveProblem = archiveProblemTagSpec(stream);
     if (archiveProblem) specs.push(archiveProblem);
-    if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
+    if (runningWithUptime) {
       specs.push({
         label: `${effectiveIngestProducer(stream)} ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`,
         status: "good",
@@ -849,7 +827,7 @@
       return {
         label: "WebRTC ready",
         status: "good",
-        title: "Собственный WHEP endpoint SimpleDVR; RTMP/SRS не требуется"
+        title: "Собственный WHEP endpoint SimpleDVR"
       };
     }
     return { label: "WebRTC ?", status: "warn", title: "Нужен H.264/AVC видеопоток" };
@@ -1018,8 +996,6 @@
       return [
         stream.name,
         stream.source,
-        stream.rtmpPushUrl,
-        stream.srsStreamName,
         stream.ingestProducer,
         stream.effectiveIngestProducer
       ]
@@ -1034,7 +1010,6 @@
   }
 
   function matchesSummaryFilter(stream, filter) {
-    const srs = stream.srs || null;
     switch (filter) {
       case "enabled":
         return Boolean(stream.enabled);
@@ -1060,16 +1035,6 @@
         return ffprobeError(stream);
       case "restarting":
         return Boolean(stream.restarting);
-      case "srs-live":
-        return Boolean(srs && srs.present === true);
-      case "srs-missing":
-        return Boolean(srs && srs.present === false);
-      case "srs-viewers":
-        return srsViewerClients(srs) > 0;
-      case "srs-in":
-        return Boolean(srs && numberValue(srs.recvKbps) > 0);
-      case "srs-out":
-        return Boolean(srs && numberValue(srs.sendKbps) > 0);
       default:
         return true;
     }
@@ -1118,7 +1083,6 @@
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
     renderArchivePill(stream);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
-    renderSrsPills(stream);
     fillForm(stream);
     setButtons(stream);
     renderApiLinksIfOpen(stream);
@@ -1131,26 +1095,6 @@
       addPill("archive writing", true);
     } else {
       addPill(archiveProblemLabel(status.reason), false, status.message || "");
-    }
-  }
-
-  function renderSrsPills(stream) {
-    const srs = stream.srs;
-    if (!srs) return;
-
-    if (srs.present === true) {
-      addPill(`SRS live · ${srsViewerClients(srs)} viewers`, true);
-      addPill(`SRS in ${formatKbps(srs.recvKbps)}`, true);
-      addPill(`SRS out ${formatKbps(srs.sendKbps)}`, true);
-
-      const video = srs.video || {};
-      if (video.codec || video.width || video.height) {
-        addPill([video.codec, resolutionText(video)].filter(Boolean).join(" "), true);
-      }
-    } else if (srs.present === false) {
-      addPill(`SRS missing · ${srs.streamName || stream.srsStreamName || stream.name}`, false);
-    } else {
-      addPill(`SRS unknown · ${srs.error || "API недоступен"}`, false);
     }
   }
 
@@ -1881,10 +1825,6 @@
     return withPlaybackAuth(base ? `${base}${path}` : path, stream);
   }
 
-  function whepStreamName(stream) {
-    return stream.name;
-  }
-
   function normalizedWhepBase() {
     const value = whepBase().trim();
     if (!value) return "";
@@ -1979,7 +1919,6 @@
     els.name.value = stream ? stream.name : "";
     els.source.value = stream ? stream.source || "" : "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
-    els.rtmp.value = stream ? stream.rtmpPushUrl || "" : "";
     els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
     els.authToken.value = stream ? stream.authToken || "" : "";
@@ -2006,8 +1945,6 @@
     if (includeName) payload.name = els.name.value.trim();
     const retention = els.retention.value.trim();
     payload.retentionDays = retention === "" ? null : retention;
-    const rtmp = els.rtmp.value.trim();
-    if (rtmp) payload.rtmpPushUrl = rtmp;
     return payload;
   }
 
@@ -2961,22 +2898,9 @@
     return shortDateTime(unix);
   }
 
-  function formatKbps(value) {
-    const kbps = numberValue(value);
-    if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`;
-    return `${kbps} Kbps`;
-  }
-
   function numberValue(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number : 0;
-  }
-
-  function srsViewerClients(srs) {
-    if (!srs) return 0;
-    if (srs.viewerClients != null) return numberValue(srs.viewerClients);
-    const publisherClients = srs.publishActive ? 1 : 0;
-    return Math.max(numberValue(srs.clients) - publisherClients, 0);
   }
 
   function resolutionText(video) {

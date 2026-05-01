@@ -6,7 +6,7 @@
 - просмотра архива по диапазону времени;
 - выгрузки архива в MP4;
 - автоматической очистки старых записей по `retentionDays`;
-- опциональной публикации RTMP в SRS/WebRTC с сохранением DVR-записи.
+- native WebRTC/WHEP-воспроизведения H.264 live-потоков.
 
 Репозиторий: `https://github.com/rosteleset/Simple-DVR.git`
 
@@ -96,7 +96,7 @@ Management API endpoints под `/api/...` CORS headers не отдают.
 
 Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
 
-Полный howto по связке `Simple-DVR + SRS + nginx` с WebRTC/WHEP: [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
+Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/SRS publish больше не используется; старые ключи конфига вроде `rtmpPushUrl` игнорируются при чтении.
 
 ## Конфигурация
 
@@ -116,7 +116,7 @@ Management API endpoints под `/api/...` CORS headers не отдают.
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `rtmpPushUrl`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
@@ -124,24 +124,19 @@ Management API endpoints под `/api/...` CORS headers не отдают.
 - `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
-- `rtmpPushUrl`: необязательный RTMP endpoint; небезопасные символы SRS stream path, например точки, нормализуются в безопасное имя stream. `ffmpeg_nif` поддерживает RTMP push для H.264 с отключенным audio или известным AAC audio copy; неподдержанные случаи используют ffmpeg CLI producer.
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
-- `srsStreamMonitorEnabled`: opt-in watchdog через SRS API для камер с `rtmpPushUrl`; если stream пропал из SRS, перезапускает ingest producer
-- `srsApiUrl`: базовый URL HTTP API SRS для watchdog, обычно `http://127.0.0.1:1985`
 
 Дополнительные runtime-настройки индекса DVR задаются через environment:
 
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace-period перед `segment_index_recent_reconcile_needed` для свежего `mtime` текущей/предыдущей hour-директории, по умолчанию `2000`. Это даёт `SegmentWatcher` время доставить debounce-событие после записи сегмента и снижает ложные warning/reconcile при нормальной гонке `inotify`/debounce. `0` отключает grace-period.
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: уровень сжатия `.segment_index.term`, `0..9`, по умолчанию `6`. Для CPU A/B можно поставить `0` или `1`, если размер snapshot менее важен, чем CPU на сохранение индекса.
 
-`ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path и H.264 RTMP push с отключенным audio или известным AAC audio copy через native libavformat `tee` output. Для H.265/HEVC камер оставляйте `rtmpPushUrl` выключенным, если другой компонент не транскодирует их в H.264. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
+`ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path и native H.264 WebRTC/WHEP forwarding. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
 
 ```bash
 scripts/build-ffmpeg-ingest-nif.sh
 ```
-
-Полный пример публикации камеры в локальный SRS и выдачи потока через WebRTC WHEP см. в [WEBRTC-SRS-HOWTO.ru.md](./WEBRTC-SRS-HOWTO.ru.md).
 
 ## Web-панель администратора
 
@@ -153,15 +148,15 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Панель умеет:
 
-- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ingest uptime и SRS publish из `GET /api/streams`
-- показывать в списке теги из `ffprobeSummary`: video codec, audio codec, bitrate и готовность SRS/WebRTC publish
+- показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID и ingest uptime из `GET /api/streams`
+- показывать в списке теги из `ffprobeSummary`: video codec, audio codec, bitrate и готовность native WebRTC
 - фильтровать список потоков кликом по карточкам сводной статистики
-- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ingest producers, потокам без producer, потокам с последней ошибкой ffprobe, restarting и SRS live/viewer/bitrate stats
+- показывать сводные счетчики по всем, включенным, отключенным, пишущим архив, включенным потокам без активной записи архива, запущенным ingest producers, потокам без producer, потокам с последней ошибкой ffprobe и restarting
 - искать и постранично показывать потоки по имени/source URL, выделять видимую страницу и выполнять массовый старт/стоп/включение/отключение/удаление
 - добавлять, изменять, временно запускать/останавливать runtime, постоянно включать/выключать и удалять потоки через management API
 - задавать глобальный `Auth backend URL` и per-stream режим/token playback-авторизации
 - показывать ограниченный in-memory stdout/stderr-style log ingest producer для выбранного потока
-- показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, SRS watchdog, retention cleanup, индексации архива, preview и export
+- показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
 - заполнять `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел SimpleDVR
@@ -169,7 +164,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
-- воспроизводить live WebRTC через native SimpleDVR WHEP endpoint без RTMP/SRS
+- воспроизводить live WebRTC через native SimpleDVR WHEP endpoint
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования
@@ -180,9 +175,9 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Панель может подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
 
-Если панель открыта через Elixir-порт `3000`, WebRTC недоступен на том же origin, потому что WHEP отдаёт nginx/SRS endpoint. Укажите в панели `WHEP base URL` на публичный WHEP origin, например `https://example.net:8443`.
+Если панель открыта через Elixir-порт `3000`, native WHEP доступен на том же origin. `WHEP base URL` нужен только когда панель должна явно обращаться к другому SimpleDVR/nginx origin.
 
-Тег `SRS publish ok` в списке потоков означает, что у потока есть `rtmpPushUrl`, а SRS сейчас видит опубликованный stream. Это не доказывает, что браузер декодирует видео. При диагностике WebRTC playback разделяйте SRS publish, установление WHEP-сессии и реальное воспроизведение frames в video element.
+Тег `WebRTC ready` в списке потоков означает, что последняя metadata потока сообщает H.264/AVC video codec и браузер может попробовать native WHEP playback. Это не доказывает, что ICE/DTLS подключился или что браузер декодировал frames; при диагностике WebRTC playback разделяйте создание WHEP-сессии, ICE connection state и реальное воспроизведение в video element.
 
 SimpleDVR больше не запускает ffprobe автоматически. Запущенные через `ffmpeg_nif` потоки заполняют ffprobe-compatible cache из metadata libavformat после открытия input, и cache переиспользуется, пока у потока не изменились `source` и `ffmpegInputArgs`. Web-панель или `POST /api/streams/:name/ffprobe` по-прежнему запускают настоящий ffprobe по требованию для ручной диагностики и подбора аргументов до запуска камеры. Глобальная настройка `ffprobeMaxConcurrency` ограничивает эти ручные ffprobe-задачи. Если ручной ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary`, пока её не заменит runtime metadata libavformat или следующий ручной ffprobe.
 

@@ -19,30 +19,16 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     "hlsAudio" => @default_hls_audio,
     "rules" => [
       %{
-        "name" => "h264-rtmp",
-        "description" => "H.264 stream with RTMP/SRS publish",
-        "match" => %{"videoCodec" => ["h264", "avc1"], "rtmpPush" => true},
-        "ffmpegArgs" => ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
-      },
-      %{
         "name" => "h264-hls",
-        "description" => "H.264 HLS/fMP4 archive without RTMP publish",
-        "match" => %{"videoCodec" => ["h264", "avc1"], "rtmpPush" => false},
+        "description" => "H.264 HLS/fMP4 archive",
+        "match" => %{"videoCodec" => ["h264", "avc1"]},
         "ffmpegArgs" => []
       },
       %{
         "name" => "hevc-hls",
-        "description" => "HEVC/H.265 HLS/fMP4 archive without RTMP publish",
-        "match" => %{"videoCodec" => ["hevc", "h265"], "rtmpPush" => false},
+        "description" => "HEVC/H.265 HLS/fMP4 archive",
+        "match" => %{"videoCodec" => ["hevc", "h265"]},
         "ffmpegArgs" => ["-tag:v", "hvc1"]
-      },
-      %{
-        "name" => "hevc-rtmp",
-        "description" => "HEVC/H.265 with RTMP publish has no safe copy-only ffmpegArgs",
-        "warning" =>
-          "HEVC cannot be published to SRS/WebRTC as copy-only RTMP; disable rtmpPushUrl or transcode to H.264.",
-        "match" => %{"videoCodec" => ["hevc", "h265"], "rtmpPush" => true},
-        "ffmpegArgs" => []
       }
     ]
   }
@@ -229,8 +215,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     normalize_match_strings(value)
   end
 
-  defp normalize_match_value("rtmpPush", value) when is_boolean(value), do: {:ok, value}
-  defp normalize_match_value("rtmpPush", _value), do: {:error, :rtmp_push_must_be_boolean}
   defp normalize_match_value(_key, value), do: {:ok, value}
 
   defp normalize_string_list(values) when is_list(values) do
@@ -289,11 +273,10 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     not is_nil(video_codec) and (width == 0 or height == 0)
   end
 
-  defp recommendation_context(%Camera{} = camera, summary) do
+  defp recommendation_context(%Camera{} = _camera, summary) do
     %{
       "videoCodec" => normalize_codec(map_get(summary, "videoCodec")),
-      "audioCodec" => normalize_codec(map_get(summary, "audioCodec")),
-      "rtmpPush" => rtmp_push?(camera)
+      "audioCodec" => normalize_codec(map_get(summary, "audioCodec"))
     }
   end
 
@@ -304,7 +287,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
       name: camera.name,
       videoCodec: context["videoCodec"],
       audioCodec: context["audioCodec"],
-      rtmpPush: context["rtmpPush"],
       ffmpegArgs: Map.fetch!(rule, "ffmpegArgs"),
       disableAudio: audio.disableAudio,
       audioArgs: audio.audioArgs,
@@ -322,7 +304,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
       name: camera.name,
       videoCodec: context["videoCodec"],
       audioCodec: context["audioCodec"],
-      rtmpPush: context["rtmpPush"],
       enabled: false,
       ffmpegArgs: [],
       disableAudio: audio.disableAudio,
@@ -381,7 +362,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     expected |> List.wrap() |> Enum.map(&normalize_codec/1) |> Enum.member?(actual)
   end
 
-  defp match_value?("rtmpPush", expected, context), do: Map.get(context, "rtmpPush") == expected
   defp match_value?(_key, _expected, _context), do: true
 
   defp normalize_codec(nil), do: nil
@@ -398,9 +378,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
   end
 
   defp normalize_codec(_codec), do: nil
-
-  defp rtmp_push?(%Camera{rtmp_push_url: url}) when is_binary(url), do: String.trim(url) != ""
-  defp rtmp_push?(_camera), do: false
 
   defp map_get(map, key) when is_map(map),
     do: Map.get(map, key) || Map.get(map, String.to_atom(key))

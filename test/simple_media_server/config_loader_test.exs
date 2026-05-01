@@ -168,18 +168,13 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "ffmpeg_nif"
-    assert config.rtmp_push_enabled == false
+    refute Map.has_key?(Map.from_struct(config), :rtmp_push_enabled)
     refute Map.has_key?(Map.from_struct(config), :removed_archive_mirror_enabled)
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"
-    assert config.srs_api_url == "http://127.0.0.1:1985"
-    assert config.srs_stream_monitor_enabled == true
-    assert config.srs_stream_monitor_initial_delay_ms == 1_000
-    assert config.srs_stream_monitor_interval_ms == 2_000
-    assert config.srs_stream_monitor_missing_threshold == 2
-    assert config.srs_stream_monitor_request_timeout_ms == 500
-    assert config.srs_stream_monitor_restart_grace_ms == 3_000
+    refute Map.has_key?(Map.from_struct(config), :srs_api_url)
+    refute Map.has_key?(Map.from_struct(config), :srs_stream_monitor_enabled)
     assert Enum.at(config.cameras, 0).source == "rtsp://legacy-source"
     assert Enum.at(config.cameras, 0).enabled == true
     assert Enum.at(config.cameras, 0).retention_days == 3
@@ -191,7 +186,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).audio_args == ["-an"]
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
-    assert Enum.at(config.cameras, 1).rtmp_push_url == "rtmp://127.0.0.1/live/cam2"
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :rtmp_push_url)
     assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg"
 
     refute Map.has_key?(
@@ -200,7 +195,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
            )
 
     assert Enum.at(config.cameras, 2).retention_days == 0.125
-    assert Enum.at(config.cameras, 2).rtmp_push_url == "rtmp://127.0.0.1/live/cam-with-dot"
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 2)), :rtmp_push_url)
 
     File.rm(path)
   end

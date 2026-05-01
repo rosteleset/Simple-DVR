@@ -9,10 +9,6 @@ defmodule SimpleMediaServer.Names do
     {:via, Registry, {SimpleMediaServer.Registry, {:ffmpeg_runner, camera_name}}}
   end
 
-  def srs_stream_monitor(camera_name) do
-    {:via, Registry, {SimpleMediaServer.Registry, {:srs_stream_monitor, camera_name}}}
-  end
-
   def segment_index(camera_name) do
     {:via, Registry, {SimpleMediaServer.Registry, {:segment_index, camera_name}}}
   end

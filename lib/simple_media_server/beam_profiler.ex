@@ -47,7 +47,6 @@ defmodule SimpleMediaServer.BeamProfiler do
       byVideoCodec: group_profile(deltas, :videoCodec, limit, total_reductions, interval_ms),
       byResolution: group_profile(deltas, :resolution, limit, total_reductions, interval_ms),
       byVideoFps: group_profile(deltas, :videoFpsLabel, limit, total_reductions, interval_ms),
-      byRtmpPush: group_profile(deltas, :rtmpPush, limit, total_reductions, interval_ms),
       byAudioMode: group_profile(deltas, :audioMode, limit, total_reductions, interval_ms),
       byMediaProfile: group_profile(deltas, :mediaProfile, limit, total_reductions, interval_ms)
     }
@@ -77,7 +76,6 @@ defmodule SimpleMediaServer.BeamProfiler do
       byVideoCodec: [],
       byResolution: [],
       byVideoFps: [],
-      byRtmpPush: [],
       byAudioMode: [],
       byMediaProfile: []
     }

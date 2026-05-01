@@ -125,14 +125,10 @@ for camera in "${cameras[@]}"; do
   producer="unknown"
   configured="unknown"
   running="unknown"
-  srs_publish="n/a"
-  srs_video="n/a"
   if [ -s "$tmp_streams" ] && command -v jq >/dev/null 2>&1; then
     producer="$(jq -r --arg camera "$camera" '.streams[]? | select(.name == $camera) | (.effectiveIngestProducer // "unknown")' "$tmp_streams")"
     configured="$(jq -r --arg camera "$camera" '.streams[]? | select(.name == $camera) | (.ingestProducer // "inherit")' "$tmp_streams")"
     running="$(jq -r --arg camera "$camera" '.streams[]? | select(.name == $camera) | (.running // false | tostring)' "$tmp_streams")"
-    srs_publish="$(jq -r --arg camera "$camera" '.streams[]? | select(.name == $camera) | if (.rtmpPushUrl // "") == "" then "none" else (.srs.publishActive // false | tostring) end' "$tmp_streams")"
-    srs_video="$(jq -r --arg camera "$camera" '.streams[]? | select(.name == $camera) | (.srs.video.codec // "none")' "$tmp_streams")"
   else
     producer="$(effective_producer_from_config "$camera")"
     configured="$(configured_producer_from_config "$camera")"
@@ -142,8 +138,8 @@ for camera in "${cameras[@]}"; do
   m4s_delta=$((after_m4s - before_m4s))
   live_segments=$((live_fmp4 + live_m4s))
 
-  printf '%s producer=%s configured=%s running=%s srs_publish=%s srs_video=%s fmp4=%s delta=%s m4s=%s delta=%s recent_fmp4=%s recent_m4s=%s ingest_m4s=%s live_segments=%s preview=%s\n' \
-    "$camera" "$producer" "$configured" "$running" "$srs_publish" "$srs_video" "$after_fmp4" "$fmp4_delta" \
+  printf '%s producer=%s configured=%s running=%s fmp4=%s delta=%s m4s=%s delta=%s recent_fmp4=%s recent_m4s=%s ingest_m4s=%s live_segments=%s preview=%s\n' \
+    "$camera" "$producer" "$configured" "$running" "$after_fmp4" "$fmp4_delta" \
     "$after_m4s" "$m4s_delta" "$recent_fmp4" "$recent_m4s" "$ingest_m4s" "$live_segments" "$preview"
 
   if [ "$preview" != "200" ] && [ "$preview" != "206" ]; then
@@ -161,7 +157,7 @@ done
 echo "recent_producers"
 if sudo -n true 2>/dev/null; then
   sudo -n journalctl -u "$SERVICE" --since "$since" --no-pager |
-    grep -E "Starting (ffmpeg_nif|ffmpeg) for|ffprobe (completed|failed)|archive stale|SRS stream .*missing" |
+    grep -E "Starting (ffmpeg_nif|ffmpeg) for|ffprobe (completed|failed)|archive stale" |
     tail -n 50 || true
 
   debug_lines=$(

@@ -208,10 +208,6 @@
                     <input id="stream-retention" name="retentionDays" placeholder="3d / 6h / 180m" />
                   </label>
                   <label>
-                    RTMP push URL
-                    <input id="stream-rtmp" name="rtmpPushUrl" />
-                  </label>
-                  <label>
                     Ingest producer
                     <select id="stream-ingest-producer" name="ingestProducer">
                       <option value="">inherit</option>
@@ -389,7 +385,6 @@
                       <th>Read</th>
                       <th>TS</th>
                       <th>Mux/write</th>
-                      <th>RTMP</th>
                       <th>TID/PID</th>
                     </tr>
                   </thead>
@@ -561,10 +556,6 @@
                 <input data-global-config-field="authBackendUrl" type="url" placeholder="https://auth.example/play" />
               </label>
               <label>
-                SRS API URL
-                <input data-global-config-field="srsApiUrl" type="url" />
-              </label>
-              <label>
                 Segment duration
                 <input data-global-config-field="segmentDuration" type="number" min="0.1" step="0.1" />
               </label>
@@ -608,33 +599,11 @@
                 Archive stale restart after seconds
                 <input data-global-config-field="archiveStaleRestartAfterSeconds" type="number" min="0" step="1" />
               </label>
-              <label>
-                SRS monitor initial delay ms
-                <input data-global-config-field="srsStreamMonitorInitialDelayMs" type="number" min="0" step="1" />
-              </label>
-              <label>
-                SRS monitor interval ms
-                <input data-global-config-field="srsStreamMonitorIntervalMs" type="number" min="0" step="1" />
-              </label>
-              <label>
-                SRS monitor missing threshold
-                <input data-global-config-field="srsStreamMonitorMissingThreshold" type="number" min="0" step="1" />
-              </label>
-              <label>
-                SRS monitor timeout ms
-                <input data-global-config-field="srsStreamMonitorRequestTimeoutMs" type="number" min="0" step="1" />
-              </label>
-              <label>
-                SRS monitor restart grace ms
-                <input data-global-config-field="srsStreamMonitorRestartGraceMs" type="number" min="0" step="1" />
-              </label>
             </div>
             <div class="settings-checks">
               <label><input data-global-config-field="previewEnabled" type="checkbox" /> Preview enabled</label>
               <label><input data-global-config-field="previewJpegEnabled" type="checkbox" /> Preview JPG enabled</label>
-              <label><input data-global-config-field="rtmpPushEnabled" type="checkbox" /> RTMP push enabled</label>
               <label><input data-global-config-field="archiveStaleRestartEnabled" type="checkbox" /> Archive stale restart</label>
-              <label><input data-global-config-field="srsStreamMonitorEnabled" type="checkbox" /> SRS stream monitor enabled</label>
             </div>
           </form>
           <form class="ffmpeg-rules-form" id="ffmpeg-args-rules-form">

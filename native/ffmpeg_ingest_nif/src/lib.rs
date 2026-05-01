@@ -7,9 +7,8 @@ use ffmpeg::{
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::fs;
-use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -43,7 +42,6 @@ struct IngestConfig {
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
-    rtmp_url: Option<String>,
 }
 
 struct SharedState {
@@ -69,7 +67,6 @@ struct IngestStats {
     camera_name: String,
     thread_name: String,
     native_thread_id: AtomicI64,
-    rtmp_enabled: bool,
     copy_audio: bool,
     packets_total: AtomicU64,
     video_packets: AtomicU64,
@@ -107,12 +104,11 @@ struct StreamMetadata {
 }
 
 impl IngestStats {
-    fn new(camera_name: String, thread_name: String, rtmp_enabled: bool, copy_audio: bool) -> Self {
+    fn new(camera_name: String, thread_name: String, copy_audio: bool) -> Self {
         Self {
             camera_name,
             thread_name,
             native_thread_id: AtomicI64::new(0),
-            rtmp_enabled,
             copy_audio,
             packets_total: AtomicU64::new(0),
             video_packets: AtomicU64::new(0),
@@ -168,14 +164,12 @@ fn nif_start(
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
-    rtmp_url: Option<String>,
 ) -> NifResult<(Atom, ResourceArc<IngestResource>)> {
     if let Err(e) = &*FFMPEG_INIT {
         return Err(Error::Term(Box::new(e.clone())));
     }
 
     let camera_name = non_empty_value(&camera_name).unwrap_or_else(|| "unknown".to_string());
-    let rtmp_url = non_empty_string(rtmp_url);
     let thread_name = ingest_thread_name(&camera_name);
 
     let config = IngestConfig {
@@ -191,19 +185,13 @@ fn nif_start(
         },
         rtsp_transport_tcp,
         copy_audio,
-        rtmp_url,
     };
 
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
-        stats: IngestStats::new(
-            camera_name,
-            thread_name.clone(),
-            config.rtmp_url.is_some(),
-            config.copy_audio,
-        ),
+        stats: IngestStats::new(camera_name, thread_name.clone(), config.copy_audio),
     });
 
     let thread_shared = Arc::clone(&shared);
@@ -324,7 +312,6 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats.native_thread_id.load(Ordering::Relaxed),
         )?
         .map_put("nativeThreadName", stats.thread_name.clone())?
-        .map_put("rtmpEnabled", stats.rtmp_enabled)?
         .map_put("copyAudio", stats.copy_audio)?
         .map_put("packetsTotal", stats.packets_total.load(Ordering::Relaxed))?
         .map_put("videoPackets", stats.video_packets.load(Ordering::Relaxed))?
@@ -1476,85 +1463,22 @@ fn set_output_codec_tag(ost: &mut ffmpeg::format::stream::StreamMut<'_>, codec_i
 fn output_context(
     config: &IngestConfig,
 ) -> Result<(format::context::Output, Dictionary<'_>), String> {
-    if let Some(rtmp_url) = &config.rtmp_url {
-        let output_options = Dictionary::new();
+    let mut output_options = Dictionary::new();
+    output_options.set(
+        "hls_time",
+        &format_segment_duration(config.segment_duration),
+    );
+    output_options.set("hls_segment_type", "fmp4");
+    output_options.set("hls_list_size", HLS_LIST_SIZE);
+    output_options.set("hls_fmp4_init_filename", &config.init_filename);
+    output_options.set("strftime", "1");
+    output_options.set("strftime_mkdir", "1");
+    output_options.set("hls_segment_filename", &config.segment_pattern);
 
-        let hls_options = [
-            ("f", "hls".to_string()),
-            ("onfail", "ignore".to_string()),
-            ("hls_time", format_segment_duration(config.segment_duration)),
-            ("hls_segment_type", "fmp4".to_string()),
-            ("hls_list_size", HLS_LIST_SIZE.to_string()),
-            ("hls_fmp4_init_filename", config.init_filename.to_string()),
-            ("strftime", "1".to_string()),
-            ("strftime_mkdir", "1".to_string()),
-            ("hls_segment_filename", config.segment_pattern.to_string()),
-        ];
+    let octx = format::output_as(&config.playlist_path, "hls")
+        .map_err(|e| format!("output_open_failed:{e}"))?;
 
-        let tee_url = format!(
-            "[{}]{}|[f=flv:onfail=ignore]{}",
-            hls_options
-                .iter()
-                .map(|(key, value)| format!("{key}={}", tee_escape_option_value(value)))
-                .collect::<Vec<_>>()
-                .join(":"),
-            tee_escape_slave_url(&config.playlist_path),
-            tee_escape_slave_url(rtmp_url)
-        );
-
-        let octx = output_context_without_io(&tee_url, "tee")?;
-
-        Ok((octx, output_options))
-    } else {
-        let mut output_options = Dictionary::new();
-        output_options.set(
-            "hls_time",
-            &format_segment_duration(config.segment_duration),
-        );
-        output_options.set("hls_segment_type", "fmp4");
-        output_options.set("hls_list_size", HLS_LIST_SIZE);
-        output_options.set("hls_fmp4_init_filename", &config.init_filename);
-        output_options.set("strftime", "1");
-        output_options.set("strftime_mkdir", "1");
-        output_options.set("hls_segment_filename", &config.segment_pattern);
-
-        let octx = format::output_as(&config.playlist_path, "hls")
-            .map_err(|e| format!("output_open_failed:{e}"))?;
-
-        Ok((octx, output_options))
-    }
-}
-
-fn output_context_without_io(
-    url: &str,
-    format_name: &str,
-) -> Result<format::context::Output, String> {
-    let url = CString::new(url).map_err(|_| "output_url_contains_nul".to_string())?;
-    let format_name =
-        CString::new(format_name).map_err(|_| "output_format_contains_nul".to_string())?;
-
-    unsafe {
-        let mut context = ptr::null_mut();
-        let result = ffi::avformat_alloc_output_context2(
-            &mut context,
-            ptr::null_mut(),
-            format_name.as_ptr(),
-            url.as_ptr(),
-        );
-
-        if result < 0 {
-            return Err(format!(
-                "output_open_failed:{}",
-                ffmpeg::Error::from(result)
-            ));
-        }
-
-        if context.is_null() {
-            return Err("output_open_failed:null_context".to_string());
-        }
-
-        Ok(format::context::Output::wrap(context))
-    }
+    Ok((octx, output_options))
 }
 
 fn format_segment_duration(duration: f64) -> String {
@@ -1570,10 +1494,6 @@ fn format_segment_duration(duration: f64) -> String {
         }
         value
     }
-}
-
-fn non_empty_string(value: Option<String>) -> Option<String> {
-    value.and_then(|value| non_empty_value(&value))
 }
 
 fn non_empty_value(value: &str) -> Option<String> {
@@ -1639,18 +1559,6 @@ fn native_thread_id() -> i64 {
 #[cfg(not(target_os = "linux"))]
 fn native_thread_id() -> i64 {
     0
-}
-
-fn tee_escape_option_value(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace(':', "\\:")
-        .replace('|', "\\|")
-        .replace(']', "\\]")
-}
-
-fn tee_escape_slave_url(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('|', "\\|")
 }
 
 #[cfg(test)]

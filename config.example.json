@@ -12,13 +12,6 @@
   "archiveStaleRestartEnabled": true,
   "archiveStaleRestartAfterSeconds": 120,
   "authBackendUrl": "https://auth.example.invalid/play",
-  "srsApiUrl": "http://127.0.0.1:1985",
-  "srsStreamMonitorEnabled": false,
-  "srsStreamMonitorInitialDelayMs": 30000,
-  "srsStreamMonitorIntervalMs": 15000,
-  "srsStreamMonitorMissingThreshold": 3,
-  "srsStreamMonitorRequestTimeoutMs": 2000,
-  "srsStreamMonitorRestartGraceMs": 30000,
   "cameras": [
     {
       "name": "cam1",
@@ -36,8 +29,7 @@
       "authMode": "static",
       "authToken": "change-this-token",
       "audioArgs": ["-an"],
-      "ffmpegArgs": ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
-      "rtmpPushUrl": "rtmp://127.0.0.1/live/cam2"
+      "ffmpegArgs": []
     }
   ]
 }

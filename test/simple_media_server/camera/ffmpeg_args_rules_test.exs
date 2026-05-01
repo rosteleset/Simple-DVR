@@ -22,15 +22,14 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
     {:ok, path: path}
   end
 
-  test "creates default rules and recommends h264 RTMP args", %{path: path} do
+  test "creates default rules and recommends h264 HLS args", %{path: path} do
     assert {:ok, payload} = FFmpegArgsRules.read()
     assert File.exists?(path)
     assert is_list(payload["rules"])
 
     camera = %Camera{
       name: "cam1",
-      source: "rtsp://example.invalid/stream",
-      rtmp_push_url: "rtmp://127.0.0.1/live/cam1"
+      source: "rtsp://example.invalid/stream"
     }
 
     assert {:ok, recommendation} =
@@ -40,11 +39,11 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
                audioCodec: "aac"
              })
 
-    assert recommendation.ffmpegArgs == ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
+    assert recommendation.ffmpegArgs == []
     assert recommendation.disableAudio == false
     assert recommendation.audioArgs == []
     assert recommendation.hlsAudioCompatible == true
-    assert recommendation.rule["name"] == "h264-rtmp"
+    assert recommendation.rule["name"] == "h264-hls"
   end
 
   test "updates editable rules and returns first matching rule" do
@@ -52,7 +51,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
       "rules" => [
         %{
           "name" => "custom-hevc",
-          "match" => %{"videoCodec" => ["hevc"], "rtmpPush" => false},
+          "match" => %{"videoCodec" => ["hevc"]},
           "ffmpegArgs" => ["-tag:v", "hvc1"]
         }
       ]

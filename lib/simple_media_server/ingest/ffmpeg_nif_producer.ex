@@ -22,8 +22,7 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
   def compatible?(%Config{} = config, %Camera{} = camera) do
     camera.ffmpeg_input_args == [] and
       supported_ffmpeg_args?(config, camera) and
-      supported_audio_args?(camera) and
-      supported_rtmp_audio?(config, camera)
+      supported_audio_args?(camera)
   end
 
   @impl true
@@ -141,8 +140,7 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
       init_filename: init_filename,
       segment_duration: config.segment_duration,
       rtsp_transport_tcp: rtsp_source?(camera.source),
-      copy_audio: copy_audio?(camera),
-      rtmp_url: rtmp_url(config, camera)
+      copy_audio: copy_audio?(camera)
     }
   end
 
@@ -181,10 +179,7 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
       Map.fetch!(opts, :playlist_path)
     ]
 
-    case Map.get(opts, :rtmp_url) do
-      url when is_binary(url) and url != "" -> args ++ ["--rtmp", redact_url(url)]
-      _other -> args
-    end
+    args
   end
 
   defp redact_url(url) when is_binary(url) do
@@ -205,19 +200,6 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
   defp supported_audio_args?(%Camera{audio_args: ["-an"]}), do: true
   defp supported_audio_args?(_camera), do: false
 
-  defp supported_rtmp_audio?(%Config{} = config, %Camera{} = camera) do
-    not effective_rtmp_push?(config, camera) or not copy_audio?(camera) or
-      rtmp_copy_audio?(camera)
-  end
-
-  defp rtmp_copy_audio?(%Camera{} = camera) do
-    case ffprobe_summary(camera) do
-      %{audioCodec: nil} -> true
-      %{audioCodec: codec} when is_binary(codec) -> String.downcase(codec) == "aac"
-      _summary -> false
-    end
-  end
-
   defp ffprobe_summary(%Camera{} = camera) do
     FFprobeStore.summary_current(camera)
   rescue
@@ -226,33 +208,15 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
     :exit, _reason -> nil
   end
 
-  defp supported_ffmpeg_args?(%Config{} = config, %Camera{} = camera) do
+  defp supported_ffmpeg_args?(%Config{}, %Camera{} = camera) do
     args = camera.ffmpeg_args
 
-    cond do
-      args == [] ->
-        true
-
-      not effective_rtmp_push?(config, camera) ->
-        args in legacy_rtmp_ffmpeg_args() or
-          (args == hevc_hls_ffmpeg_args() and hevc_video?(camera))
-
-      args in legacy_rtmp_ffmpeg_args() ->
-        true
-
-      true ->
-        false
-    end
+    args == [] or
+      args in hls_compatible_noop_args() or
+      (args == hevc_hls_ffmpeg_args() and hevc_video?(camera))
   end
 
-  defp effective_rtmp_push?(%Config{rtmp_push_enabled: true}, %Camera{rtmp_push_url: url})
-       when is_binary(url) do
-    not rtmp_push_blank?(url)
-  end
-
-  defp effective_rtmp_push?(%Config{}, %Camera{}), do: false
-
-  defp legacy_rtmp_ffmpeg_args do
+  defp hls_compatible_noop_args do
     [
       ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
       ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
@@ -270,18 +234,6 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
         false
     end
   end
-
-  defp rtmp_url(%Config{rtmp_push_enabled: true}, %Camera{rtmp_push_url: url})
-       when is_binary(url) do
-    if rtmp_push_blank?(url), do: nil, else: String.trim(url)
-  end
-
-  defp rtmp_url(%Config{}, %Camera{}), do: nil
-
-  defp rtmp_push_blank?(nil), do: true
-  defp rtmp_push_blank?(""), do: true
-  defp rtmp_push_blank?(url) when is_binary(url), do: String.trim(url) == ""
-  defp rtmp_push_blank?(_url), do: true
 
   defp rtsp_source?(source) when is_binary(source), do: String.match?(source, ~r/^rtsps?:\/\//i)
   defp rtsp_source?(_source), do: false

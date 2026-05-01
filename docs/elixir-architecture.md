@@ -11,7 +11,7 @@ part of the default build or runtime.
 
 SimpleDVR is an Elixir supervision tree around camera ingest, DVR indexing,
 HLS playlist synthesis, native WebRTC/WHEP, preview generation, retention
-cleanup, SRS monitoring, and the admin API. The filesystem under `dvrRoot`
+cleanup, and the admin API. The filesystem under `dvrRoot`
 remains the source of truth; there is no database.
 
 `ffmpeg_nif` is the default ingest producer. It uses FFmpeg libraries through a
@@ -39,7 +39,6 @@ SimpleMediaServer.Supervisor
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
-├─ SRS.StreamMonitor
 ├─ DVR.SegmentWatcher
 ├─ Boot
 ├─ Camera.RuntimeReconciler
@@ -101,11 +100,7 @@ index.m3u8
 At this stage `ffmpeg_nif` writes the same HLS/fMP4 output through libavformat,
 but from a native thread inside the BEAM OS process instead of a separate
 `ffmpeg` process. H.264 video packets can also be forwarded to the native
-WebRTC/WHEP broadcaster without RTMP/SRS and without transcoding. For H.264
-streams with audio disabled or known AAC audio copy it can still use the legacy
-native libavformat `tee` output to write HLS/fMP4 and publish a second FLV/RTMP
-copy to `rtmpPushUrl`; H.265/HEVC streams must keep RTMP disabled unless another
-component transcodes them to H.264.
+WebRTC/WHEP broadcaster without transcoding.
 
 Preview files are separate from archive segments:
 
@@ -124,12 +119,8 @@ back to the nearest available JPEG preview when the exact minute is missing.
 1. `Camera.FFmpegRunner` refreshes config and chooses a producer via
    `Ingest.ProducerSelector`.
 2. `Ingest.FFmpegNifProducer` is the default path for simple HLS/fMP4 ingest
-   native H.264 WebRTC/WHEP, and legacy H.264 RTMP push with audio disabled or
-   known AAC copy, without custom input args or audio transcoding; unsupported
-   cases use `Ingest.FFmpegProducer`. Native WHEP does not require
-   `rtmpPushUrl`; H.264/AAC streams can still be published to `rtmpPushUrl`;
-   HEVC streams are still archived, but RTMP/SRS publishing is skipped unless
-   the camera or an `ffmpeg` override transcodes to H.264.
+   and native H.264 WebRTC/WHEP without custom input args or audio
+   transcoding; unsupported cases use `Ingest.FFmpegProducer`.
 3. `DVR.SegmentWatcher` runs once for the whole `dvrRoot/segments` tree. It
    routes completed `.m4s`/`.fmp4` files and new hour-directory events to the
    right camera.
@@ -212,8 +203,7 @@ Current experimental limitations:
 - H.264/AVC video copy only;
 - no audio track yet;
 - no transcoding;
-- TURN/STUN configuration is not exposed yet;
-- SRS remains only a legacy/diagnostic path for old RTMP/WHEP A/B tests.
+- TURN/STUN configuration is not exposed yet.
 
 ## Runtime Management
 
@@ -225,11 +215,6 @@ stored in `Camera.RuntimeState`; persistent `enable`/`disable` updates
 `Camera.RuntimeReconciler` periodically ensures desired streams have a runtime
 supervisor and stopped streams do not. It also performs stale-archive restarts
 with jitter and cooldown, so restart storms are spread out over time.
-
-`SRS.StreamMonitor` is a single shared poller, not one process per camera. It
-fetches `/api/v1/streams` once per interval, builds a stream-name map, serves a
-cached lookup to `/api/streams`, and restarts missing SRS publishers only after
-threshold, archive-freshness, grace, and suppression checks.
 
 ## Background Work
 
@@ -262,8 +247,8 @@ NIF stage counters for input read, timestamp normalization, and mux/write.
 
 `GET /api/system/beam_profile?light=true` performs a low-impact total-reduction
 sample. The detailed profiler can group reductions by process, current
-function, camera, RTMP push, and audio mode, but it can wake hibernated
-processes and should be used deliberately on production hosts.
+function, camera, and audio mode, but it can wake hibernated processes and
+should be used deliberately on production hosts.
 
 Production systemd units must set:
 

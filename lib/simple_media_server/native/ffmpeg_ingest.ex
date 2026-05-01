@@ -25,8 +25,7 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
       Map.fetch!(opts, :init_filename),
       Map.fetch!(opts, :segment_duration),
       Map.get(opts, :rtsp_transport_tcp, false),
-      Map.get(opts, :copy_audio, true),
-      Map.get(opts, :rtmp_url)
+      Map.get(opts, :copy_audio, true)
     )
   rescue
     error -> {:error, error}
@@ -130,8 +129,7 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
          _init_filename,
          _duration,
          _rtsp,
-         _audio,
-         _rtmp_url
+         _audio
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
@@ -164,7 +162,6 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
       cameraName: get_stat(stats, "cameraName"),
       nativeThreadId: positive_int(get_stat(stats, "nativeThreadId")),
       nativeThreadName: blank_to_nil(get_stat(stats, "nativeThreadName")),
-      rtmpEnabled: get_stat(stats, "rtmpEnabled") == true,
       copyAudio: get_stat(stats, "copyAudio") == true,
       packetsTotal: non_negative_int(get_stat(stats, "packetsTotal")),
       videoPackets: non_negative_int(get_stat(stats, "videoPackets")),

@@ -21,9 +21,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Global config"
     assert conn.resp_body =~ ~s(data-global-config-field="ingestProducer")
     assert conn.resp_body =~ ~s(data-global-config-field="previewJpegEnabled")
-    assert conn.resp_body =~ ~s(data-global-config-field="rtmpPushEnabled")
     assert conn.resp_body =~ ~s(data-global-config-field="segmentDuration")
-    assert conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
+    refute conn.resp_body =~ ~s(data-global-config-field="rtmpPushEnabled")
+    refute conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
+    refute conn.resp_body =~ "RTMP push URL"
     assert conn.resp_body =~ "/dashboard"
     assert conn.resp_body =~ ~s(data-page="main")
     assert conn.resp_body =~ ~s(data-page="dashboard")
@@ -174,8 +175,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "renderStreamPagination"
     assert js_conn.resp_body =~ "STREAM_PAGE_SIZE_OPTIONS"
     assert js_conn.resp_body =~ "payload.retentionDays = retention"
-    assert js_conn.resp_body =~ "srsStreamName"
-    assert js_conn.resp_body =~ "whepStreamName"
+    refute js_conn.resp_body =~ "srsStreamName"
+    refute js_conn.resp_body =~ "whepStreamName"
+    refute js_conn.resp_body =~ "rtmpPushUrl"
     assert js_conn.resp_body =~ "streamsSignature"
     assert js_conn.resp_body =~ "rangesSignature"
     assert js_conn.resp_body =~ "zoomTimeline"
@@ -191,10 +193,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/disable"
     assert js_conn.resp_body =~ "handleStreamListClick"
     assert js_conn.resp_body =~ "document.hidden"
-    assert js_conn.resp_body =~ "renderSrsPills"
-    assert js_conn.resp_body =~ "formatKbps"
-    assert js_conn.resp_body =~ "srsActive"
-    assert js_conn.resp_body =~ "srsViewerClients"
+    refute js_conn.resp_body =~ "renderSrsPills"
+    refute js_conn.resp_body =~ "formatKbps"
+    refute js_conn.resp_body =~ "srsActive"
+    refute js_conn.resp_body =~ "srsViewerClients"
     assert js_conn.resp_body =~ "activePage"
     assert js_conn.resp_body =~ "switchPage"
     assert js_conn.resp_body =~ "initialPage"
@@ -231,7 +233,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".stream-stat.is-archive-missing"
     assert css_conn.resp_body =~ ".stream-stat.is-ffmpeg-running"
     assert css_conn.resp_body =~ ".stream-stat.is-ffmpeg-failed"
-    assert css_conn.resp_body =~ ".stream-stat.is-srs"
+    refute css_conn.resp_body =~ ".stream-stat.is-srs"
     assert css_conn.resp_body =~ ".stream-stat.is-producer"
     assert css_conn.resp_body =~ ".stream-tag.is-producer"
     assert css_conn.resp_body =~ ".pagination-row"
