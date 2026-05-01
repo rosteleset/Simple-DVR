@@ -483,6 +483,11 @@ warning и reconciliation. Это снижает ложные срабатыва
 : в event-driven режиме ставит `watcher_available: true` и
   `polling_enabled: false`.
 
+При старте `SegmentIndex` дополнительно читает текущее
+`SegmentWatcher.ready_for?(segments_root)`. Это закрывает startup race, когда
+root watcher уже поднялся и разослал `watcher_available`, но конкретный индекс
+камеры еще не был создан `Boot`/`Camera.Manager`.
+
 `watcher_unavailable/2`
 : в event-driven режиме включает polling fallback и планирует refresh plus
   reconcile check.

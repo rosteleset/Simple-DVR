@@ -30,9 +30,27 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
       GenServer.call(__MODULE__, :stats, 250)
     catch
       :exit, _reason ->
-        %{pendingSegments: 0, staleMessageDrops: 0}
+        %{pendingSegments: 0, staleMessageDrops: 0, watcherReady: false}
     end
   end
+
+  def ready? do
+    try do
+      GenServer.call(__MODULE__, :ready?, 250)
+    catch
+      :exit, _reason -> false
+    end
+  end
+
+  def ready_for?(dvr_root) when is_binary(dvr_root) do
+    try do
+      GenServer.call(__MODULE__, {:ready_for?, Path.expand(dvr_root)}, 250)
+    catch
+      :exit, _reason -> false
+    end
+  end
+
+  def ready_for?(_dvr_root), do: false
 
   def route_segment_event(dvr_root, path, events)
       when is_binary(dvr_root) and is_binary(path) and is_list(events) do
@@ -196,8 +214,17 @@ defmodule SimpleMediaServer.DVR.SegmentWatcher do
     {:reply,
      %{
        pendingSegments: map_size(state.pending_segments),
-       staleMessageDrops: state.stale_message_drops
+       staleMessageDrops: state.stale_message_drops,
+       watcherReady: state.watcher_ready?
      }, state}
+  end
+
+  def handle_call(:ready?, _from, state) do
+    {:reply, state.watcher_ready?, state}
+  end
+
+  def handle_call({:ready_for?, dvr_root}, _from, state) do
+    {:reply, state.watcher_ready? and state.dvr_root == dvr_root, state}
   end
 
   def handle_call(_message, _from, state) do

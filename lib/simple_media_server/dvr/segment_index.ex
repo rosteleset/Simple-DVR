@@ -135,6 +135,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     camera_path = Path.join(segments_root, camera.name)
     event_driven = SimpleMediaServer.segment_index_event_driven?()
 
+    watcher_available =
+      event_driven and SimpleMediaServer.DVR.SegmentWatcher.ready_for?(segments_root)
+
     state =
       %{
         camera: camera,
@@ -146,7 +149,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         reconcile_check_interval_ms: SimpleMediaServer.segment_index_reconcile_check_ms(),
         recent_mtime_grace_ms: SimpleMediaServer.segment_index_recent_mtime_grace_ms(),
         event_driven: event_driven,
-        watcher_available: false,
+        watcher_available: watcher_available,
         polling_enabled: not event_driven,
         runtime_active: runtime_active?(camera),
         recent_reconciliation_enabled: recent_reconciliation_enabled?(config, camera),
