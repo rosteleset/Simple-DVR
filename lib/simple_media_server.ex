@@ -12,6 +12,7 @@ defmodule SimpleMediaServer do
   @default_segment_index_reconcile_check_ms 10_000
   @default_segment_index_recent_mtime_grace_ms 2_000
   @default_segment_index_snapshot_flush_segments 100
+  @default_segment_index_snapshot_compression_level 6
   @default_management_allow_remote false
   @default_state_dir "/var/lib/simple-dvr"
 
@@ -154,6 +155,20 @@ defmodule SimpleMediaServer do
         :segment_index_snapshot_flush_segments,
         @default_segment_index_snapshot_flush_segments
       )
+  end
+
+  def segment_index_snapshot_compression_level do
+    level =
+      env_int("SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL") ||
+        Application.get_env(
+          :simple_media_server,
+          :segment_index_snapshot_compression_level,
+          @default_segment_index_snapshot_compression_level
+        )
+
+    level
+    |> max(0)
+    |> min(9)
   end
 
   def management_allow_remote? do

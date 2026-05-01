@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
   alias SimpleMediaServer.DVR.SegmentIndexSnapshot
   alias SimpleMediaServer.DVR.Timestamps
   alias SimpleMediaServer.EventLogStore
+  alias SimpleMediaServer.ReconciliationProfiler
   alias SimpleMediaServer.Retention.Cleaner
 
   setup do
@@ -28,6 +29,9 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
 
     snapshot_flush_segments =
       Application.get_env(:simple_media_server, :segment_index_snapshot_flush_segments)
+
+    snapshot_compression_level =
+      Application.get_env(:simple_media_server, :segment_index_snapshot_compression_level)
 
     Application.put_env(:simple_media_server, :segment_index_refresh_ms, 50)
     Application.put_env(:simple_media_server, :segment_index_full_refresh_ms, 120)
@@ -67,6 +71,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_reconcile_check_ms, reconcile_check_ms)
       restore_app_env(:segment_index_recent_mtime_grace_ms, recent_mtime_grace_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
+      restore_app_env(:segment_index_snapshot_compression_level, snapshot_compression_level)
       rm_rf_retry!(root)
     end)
 
@@ -339,6 +344,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
 
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 1)
+    wait_for_index_idle(pid)
+    ReconciliationProfiler.reset()
 
     Process.sleep(1_100)
     second_segment_path = write_segment(dvr_root, camera.name, current_hour, 4)
@@ -354,6 +361,10 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     assert event.message =~ "reason="
     assert event.reason =~ expected_hour_key
     assert expected_hour_key in event.changedHours or expected_hour_key in event.addedHours
+
+    profile = ReconciliationProfiler.profile(limit: 10)
+    refute Enum.any?(profile.byStage, &(&1.stage == "queue"))
+    assert Enum.any?(profile.byStage, &(&1.stage == "work_scan"))
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -559,6 +570,26 @@ defmodule SimpleMediaServer.DVR.SegmentIndexTest do
     {:ok, pid} = SegmentIndex.start_link(camera)
 
     assert total_count(camera.name) == 1
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "persists snapshots with configured compression level", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    Application.put_env(:simple_media_server, :segment_index_snapshot_compression_level, 0)
+
+    current_hour = local_hour_dir(0)
+    write_segment(dvr_root, camera.name, current_hour, 0)
+    camera_path = Path.join(dvr_root, camera.name)
+
+    {:ok, pid} = SegmentIndex.start_link(camera)
+    wait_for_total_count(camera.name, 1)
+    wait_for_snapshot(camera_path, camera.name, dvr_root)
+
+    assert <<131, tag, _rest::binary>> = File.read!(SegmentIndexSnapshot.path(camera_path))
+    refute tag == 80
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

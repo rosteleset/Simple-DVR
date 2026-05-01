@@ -22,9 +22,18 @@ defmodule SimpleMediaServer.DVR.SegmentIndexSnapshot do
     end
   end
 
-  def save(camera_path, camera_name, dvr_root, segment_duration, entries, hour_metadata) do
+  def save(
+        camera_path,
+        camera_name,
+        dvr_root,
+        segment_duration,
+        entries,
+        hour_metadata,
+        opts \\ []
+      ) do
     snapshot_path = path(camera_path)
     tmp_path = snapshot_path <> ".tmp"
+    compression_level = Keyword.get(opts, :compression_level, 6)
 
     payload =
       %{
@@ -36,7 +45,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndexSnapshot do
         entries: encode_entries(entries),
         hour_metadata: hour_metadata
       }
-      |> :erlang.term_to_binary(compressed: 6)
+      |> encode_payload(compression_level)
 
     with :ok <- File.mkdir_p(camera_path),
          :ok <- File.write(tmp_path, payload),
@@ -50,6 +59,15 @@ defmodule SimpleMediaServer.DVR.SegmentIndexSnapshot do
   end
 
   def path(camera_path), do: Path.join(camera_path, @filename)
+
+  defp encode_payload(payload, compression_level)
+       when is_integer(compression_level) and compression_level > 0 do
+    :erlang.term_to_binary(payload, compressed: min(compression_level, 9))
+  end
+
+  defp encode_payload(payload, _compression_level) do
+    :erlang.term_to_binary(payload)
+  end
 
   defp decode(body) do
     case :erlang.binary_to_term(body, [:safe]) do

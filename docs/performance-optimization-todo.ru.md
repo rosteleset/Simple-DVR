@@ -113,8 +113,41 @@ production runtime. Исторические заметки по удаленн�
 - следующий BEAM-кандидат после lazy sync и dirty `hour_metadata` в
   `SegmentIndex`: посмотреть, можно ли снизить оставшиеся `~2M
   reductions/sec` за счет меньшего числа сообщений/timers в `SegmentWatcher`
-  или более крупного batch-window coalescing. Direct apply без очереди
-  проверен и ухудшил профиль.
+  или более дешевой структуры `pending_segment_paths`. Direct apply без очереди
+  проверен и ухудшил профиль; configurable apply coalescing delay тоже проверен
+  и не подтвердился.
+
+План оптимизации `SegmentIndex`:
+
+- [x] `P1`: сделать recent metadata mismatch targeted reconciliation только
+  для affected current/previous hour keys, без построения полной
+  `reconciliation_queue/1` через обход всех hour-директорий камеры. Реализовано
+  локально; полный `mix test` прошел.
+- [x] `P1`: вынести построение полной `reconciliation_queue/1` из GenServer
+  path в low-priority background task и, при необходимости, сериализовать этот
+  filesystem walk вместе с тяжелыми scan/missing work items. Реализовано
+  локально; полный `mix test` прошел.
+- [x] `P1`: снизить CPU/RSS spikes snapshot persistence: добавить настройку
+  compression level. Реализован
+  `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0..9`, default
+  `6`; полный `mix test` прошел. Более крупные варианты
+  time-based flush/jitter, per-hour snapshot или append journal остаются
+  отдельной архитектурной задачей.
+- [ ] `P2`: уменьшить память entry representation: заменить внутренние maps на
+  compact tuple/struct-like entries и убрать повторяющийся hour prefix из
+  каждого historical segment.
+- [ ] `P3`: рассмотреть hot/cold индекс: держать в памяти recent entries,
+  ranges и hour summary, а historical entries читать из per-hour snapshot/LRU
+  cache по archive запросу.
+- [ ] `P2`: сделать scanning layout-aware, чтобы камера, которая пишет только
+  один поддерживаемый layout, не сканировала второй layout и не держала лишние
+  recent hour keys.
+- [ ] `P2`: убрать лишние filesystem checks из trusted watcher/native segment
+  events, оставив строгую валидацию для reconciliation/manual paths.
+- [ ] `P2`: заменить `pending_segment_paths` sort-per-batch на queue + dedupe
+  map, чтобы при больших bursts не сортировать один и тот же backlog повторно.
+- [ ] `P3`: хранить `ranges_by_hour` и пересчитывать только затронутый hour
+  плюс границы соседей при historical replacement/deletion.
 
 Приоритетный список практичных CPU-оптимизаций:
 
@@ -198,3 +231,12 @@ production runtime. Исторические заметки по удаленн�
   только на отдельном A/B окне. Для текущего профиля это не первый кандидат:
   много CPU находится в native FFmpeg threads, а ограничение schedulers может
   ухудшить latency HTTP/control plane.
+
+Отклоненные гипотезы:
+
+- `SegmentIndex` configurable apply coalescing delay перед
+  `:apply_pending_segment_paths`. Production A/B на `video-server.freedom1.ru`
+  2026-05-01 проверил `0/10/25/50/100` ms. Первый 30-секундный проход дал
+  шумный плюс на `100` ms, но контрольный 60-секундный проход показал ухудшение
+  относительно `0` ms (`SegmentIndex` примерно `2.22M` против `2.11M`
+  reductions/sec). Гипотеза не подтвердилась; код и env-настройка удалены.

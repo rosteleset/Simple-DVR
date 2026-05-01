@@ -522,6 +522,25 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_info(
+        {:reconciliation_queue_complete, reason, queue},
+        %{reconciliation_in_progress: true, reconcile_current: :queue, reconcile_reason: reason} =
+          state
+      ) do
+    next_state =
+      state
+      |> Map.put(:reconcile_current, nil)
+      |> start_reconciliation_with_queue(queue, reason)
+
+    {:noreply, next_state, :hibernate}
+  end
+
+  @impl true
+  def handle_info({:reconciliation_queue_complete, _reason, _queue}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info(:reconcile_check, %{runtime_active: false} = state) do
     {:noreply, state, :hibernate}
   end
@@ -628,42 +647,96 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   defp start_reconciliation(state, reason) do
     state = rotate_recent_hours(state)
+    parent = self()
+    camera_name = state.camera.name
+    camera_path = state.camera_path
+    hour_metadata = state.hour_metadata
+
+    Task.start(fn ->
+      Process.flag(:priority, :low)
+      metadata = %{camera: camera_name, path: camera_path}
+
+      queue =
+        ReconciliationProfiler.span(:queue, metadata, fn ->
+          Profiling.span(
+            "dvr.segment_index.reconciliation_queue",
+            metadata,
+            fn -> perform_serial_reconciliation_queue(camera_name, camera_path, hour_metadata) end
+          )
+        end)
+
+      send(parent, {:reconciliation_queue_complete, reason, queue})
+    end)
+
+    %{
+      state
+      | reconciliation_in_progress: true,
+        reconcile_queue: [],
+        reconcile_current: :queue,
+        reconcile_reason: reason
+    }
+  end
+
+  defp perform_serial_reconciliation_queue(camera_name, camera_path, hour_metadata) do
+    :global.trans(
+      {__MODULE__, :reconcile_work},
+      fn ->
+        Profiling.span(
+          "dvr.segment_index.reconciliation_queue_serial",
+          %{camera: camera_name, path: camera_path},
+          fn -> reconciliation_queue(camera_path, hour_metadata) end
+        )
+      end,
+      [node()],
+      :infinity
+    )
+  end
+
+  defp start_reconciliation_for_hour(state, hour_key, reason) do
+    start_reconciliation_for_hours(state, [hour_key], reason)
+  end
+
+  defp start_reconciliation_for_hours(state, hour_keys, reason) do
+    state = rotate_recent_hours(state)
 
     queue =
-      ReconciliationProfiler.span(:queue, %{camera: state.camera.name}, fn ->
-        Profiling.span(
-          "dvr.segment_index.reconciliation_queue",
-          %{camera: state.camera.name, path: state.camera_path},
-          fn -> reconciliation_queue(state) end
-        )
-      end)
+      hour_keys
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.map(&reconcile_work_for_hour(state.camera_path, &1))
 
     start_reconciliation_with_queue(state, queue, reason)
   end
 
-  defp start_reconciliation_for_hour(state, hour_key, reason) do
-    state = rotate_recent_hours(state)
-
-    queue =
-      case StorageLayout.hour_dir_for_key(state.camera_path, hour_key) do
-        {:ok, hour_dir} -> [{:scan, hour_dir}]
-        :error -> [{:missing, hour_key}]
-      end
-
-    start_reconciliation_with_queue(state, queue, reason)
+  defp reconcile_work_for_hour(camera_path, hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+      {:ok, hour_dir} -> {:scan, hour_dir}
+      :error -> {:missing, hour_key}
+    end
   end
 
   defp start_reconciliation_with_queue(state, queue, reason) do
     case queue do
       [] ->
-        next_state =
+        base_state =
           state
-          |> Map.put(:last_full_refresh_ms, System.monotonic_time(:millisecond))
-          |> Map.put(:reconcile_reason, nil)
-          |> persist_snapshot_if_needed()
+          |> Map.merge(%{
+            reconciliation_in_progress: false,
+            reconcile_queue: [],
+            reconcile_current: nil,
+            last_full_refresh_ms: System.monotonic_time(:millisecond),
+            reconcile_reason: nil
+          })
 
-        schedule_next_refresh(next_state)
-        next_state
+        if base_state.archive_change_pending do
+          base_state
+          |> clear_archive_change()
+          |> start_reconciliation(pending_archive_change_reason(base_state))
+        else
+          next_state = persist_snapshot_if_needed(base_state)
+          schedule_next_refresh(next_state)
+          next_state
+        end
 
       _work ->
         work_summary = reconciliation_work_summary(queue)
@@ -767,19 +840,19 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
   defp archive_change_reason(reason) when is_binary(reason), do: reason
   defp archive_change_reason(reason), do: inspect(reason)
 
-  defp reconciliation_queue(state) do
-    hour_dirs = StorageLayout.list_hour_dirs(state.camera_path)
+  defp reconciliation_queue(camera_path, hour_metadata) do
+    hour_dirs = StorageLayout.list_hour_dirs(camera_path)
     current_hour_metadata = Map.new(hour_dirs, &{&1.hour_key, &1.metadata})
 
     scan_work =
       hour_dirs
       |> Enum.filter(fn %{hour_key: hour_key, metadata: metadata} ->
-        Map.get(state.hour_metadata, hour_key) != metadata
+        Map.get(hour_metadata, hour_key) != metadata
       end)
       |> Enum.map(&{:scan, &1})
 
     missing_work =
-      state.hour_metadata
+      hour_metadata
       |> Map.keys()
       |> Enum.reject(&Map.has_key?(current_hour_metadata, &1))
       |> Enum.sort()
@@ -805,8 +878,21 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
       state
     else
       log_recent_reconciliation_needed(state, reason)
-      start_reconciliation(state, "recent metadata changed: #{reason.summary}")
+
+      start_reconciliation_for_hours(
+        state,
+        recent_reconciliation_hours(reason),
+        "recent metadata changed: #{reason.summary}"
+      )
     end
+  end
+
+  defp recent_reconciliation_hours(%{
+         added_hours: added_hours,
+         changed_hours: changed_hours,
+         removed_hours: removed_hours
+       }) do
+    added_hours ++ changed_hours ++ removed_hours
   end
 
   defp reconciliation_metadata_reason(previous_metadata, current_metadata) do
@@ -1925,6 +2011,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     entries_array = state.entries_array
     total_count = state.total_count
     hour_metadata = state.hour_metadata
+    compression_level = SimpleMediaServer.segment_index_snapshot_compression_level()
 
     Task.start(fn ->
       Process.flag(:priority, :low)
@@ -1935,7 +2022,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         %{
           camera: camera_name,
           path: SegmentIndexSnapshot.path(camera_path),
-          entries: total_count
+          entries: total_count,
+          compression_level: compression_level
         },
         fn ->
           SegmentIndexSnapshot.save(
@@ -1944,7 +2032,8 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
             dvr_root,
             segment_duration,
             entries,
-            hour_metadata
+            hour_metadata,
+            compression_level: compression_level
           )
         end
       )

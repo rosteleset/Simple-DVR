@@ -23,9 +23,10 @@
 
 - `Boot` и `Camera.Manager` запускают индекс для каждой камеры под
   `SegmentIndexDynamicSupervisor`.
-- `DVR.SegmentWatcher` сообщает о готовых `.m4s`/`.fmp4` сегментах через
+- `DVR.SegmentWatcher` сообщает о готовых HLS `.m4s` сегментах через
   `segment_created/3`, а также о появлении hour-директорий через
-  `archive_changed/2`.
+  `archive_changed/2`. Self-indexed archive `.fmp4` события watcher
+  отфильтровывает, чтобы не дублировать native/direct index path.
 - `Retention.Cleaner` сообщает `archive_changed(camera, :retention_deleted)`,
   если реально удалял archive data.
 - `Camera.Manager` сообщает `archive_changed(camera, :runtime_start)` при
@@ -345,7 +346,11 @@ Snapshot лежит в:
 dvrRoot/segments/<camera>/.segment_index.term
 ```
 
-Формат: Erlang term binary с compression level 6 и version `1`.
+Формат: Erlang term binary с version `1`. Уровень сжатия задается через
+`SimpleMediaServer.segment_index_snapshot_compression_level()`; default `6`.
+Для production CPU A/B можно поставить
+`SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0` или `1`, если
+размер `.segment_index.term` менее важен, чем CPU snapshot save.
 
 В snapshot сохраняются:
 
@@ -415,7 +420,8 @@ event path:
 - historical segment event;
 - внешний `archive_changed`.
 
-`reconciliation_queue/1` сравнивает текущие hour directories из
+Полная `reconciliation_queue/1` строится в low-priority Task, а не в самом
+GenServer. Она сравнивает текущие hour directories из
 `StorageLayout.list_hour_dirs(camera_path)` с `state.hour_metadata`.
 
 Queue состоит из work items:
@@ -424,10 +430,11 @@ Queue состоит из work items:
   новый hour;
 - `{:missing, hour_key}`: hour был в metadata, но исчез с диска.
 
-Каждый work item выполняется в low-priority Task. Сам filesystem work обернут в
+Построение полной queue и каждый work item выполняются в low-priority Task.
+Filesystem work обернут в
 `:global.trans({SegmentIndex, :reconcile_work}, ..., [node()], :infinity)`,
-поэтому тяжелые scans serialized на node и не идут одновременно из сотен
-индексов.
+поэтому тяжелые directory walks/scans serialized на node и не идут одновременно
+из сотен индексов.
 
 Результат scan:
 
@@ -470,6 +477,11 @@ Queue состоит из work items:
 - added hours;
 - removed hours;
 - changed hours с size/mtime diff.
+
+Если grace не активен, recent mismatch запускает targeted reconciliation
+только affected recent hours (`added_hours`, `changed_hours`, `removed_hours`).
+Полная `reconciliation_queue/1` с обходом всех hour-директорий камеры для
+такого случая не строится.
 
 Для штатной гонки с watcher есть grace:
 `SimpleMediaServer.segment_index_recent_mtime_grace_ms()`. Если recent hour
@@ -546,6 +558,7 @@ segment сам содержит init boxes и надежнее для archive pl
 - `dvr.segment_index.full_refresh`;
 - `dvr.segment_index.incremental_refresh`;
 - `dvr.segment_index.reconciliation_queue`;
+- `dvr.segment_index.reconciliation_queue_serial`;
 - `dvr.segment_index.reconcile_hour`;
 - `dvr.segment_index.snapshot_load`;
 - `dvr.segment_index.snapshot_save`.
