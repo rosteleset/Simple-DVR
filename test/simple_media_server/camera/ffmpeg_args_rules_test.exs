@@ -71,6 +71,62 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
     assert recommendation.rule["name"] == "custom-hevc"
   end
 
+  test "migrates legacy RTMP/SRS rules on read", %{path: path} do
+    legacy_payload = %{
+      "version" => 1,
+      "rules" => [
+        %{
+          "name" => "h264-rtmp",
+          "description" => "H.264 stream with RTMP/SRS publish",
+          "match" => %{"rtmpPush" => true, "videoCodec" => ["h264", "avc1"]},
+          "ffmpegArgs" => ["-bsf:v", "dump_extra"]
+        },
+        %{
+          "name" => "h264-hls",
+          "description" => "H.264 HLS/fMP4 archive without RTMP publish",
+          "match" => %{"rtmpPush" => false, "videoCodec" => ["h264", "avc1"]},
+          "ffmpegArgs" => []
+        },
+        %{
+          "name" => "hevc-hls",
+          "description" => "HEVC/H.265 HLS/fMP4 archive without RTMP publish",
+          "match" => %{"rtmpPush" => false, "videoCodec" => ["hevc", "h265"]},
+          "ffmpegArgs" => ["-tag:v", "hvc1"]
+        },
+        %{
+          "name" => "hevc-rtmp",
+          "description" => "HEVC/H.265 with RTMP publish has no safe copy-only ffmpegArgs",
+          "match" => %{"rtmpPush" => true, "videoCodec" => ["hevc", "h265"]},
+          "ffmpegArgs" => [],
+          "warning" =>
+            "HEVC cannot be published to SRS/WebRTC as copy-only RTMP; disable rtmpPushUrl."
+        }
+      ]
+    }
+
+    File.write!(path, Jason.encode!(legacy_payload))
+
+    assert {:ok, payload} = FFmpegArgsRules.read()
+
+    assert payload["version"] == 2
+    assert Enum.map(payload["rules"], & &1["name"]) == ["h264-hls", "hevc-hls"]
+
+    encoded_payload = Jason.encode!(payload)
+    refute encoded_payload =~ ~r/(SRS|RTMP|rtmpPush)/i
+    refute File.read!(path) =~ ~r/(SRS|RTMP|rtmpPush)/i
+
+    camera = %Camera{name: "cam_legacy", source: "rtsp://example.invalid/stream"}
+
+    assert {:ok, recommendation} =
+             FFmpegArgsRules.recommend(camera, %{
+               status: "ok",
+               videoCodec: "h264"
+             })
+
+    assert recommendation.ffmpegArgs == []
+    assert recommendation.rule["name"] == "h264-hls"
+  end
+
   test "recommends disabling audio when codec is not compatible with HLS" do
     camera = %Camera{name: "cam_audio", source: "rtsp://example.invalid/stream"}
 

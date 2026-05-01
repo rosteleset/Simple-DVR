@@ -13,6 +13,10 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     "incompatibleWarning" =>
       "Audio codec is not compatible with HLS/fMP4 copy mode; audio will be disabled."
   }
+  @current_rule_descriptions %{
+    "h264-hls" => "H.264 HLS/fMP4 archive",
+    "hevc-hls" => "HEVC/H.265 HLS/fMP4 archive"
+  }
 
   @default_payload %{
     "version" => @version,
@@ -20,13 +24,13 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     "rules" => [
       %{
         "name" => "h264-hls",
-        "description" => "H.264 HLS/fMP4 archive",
+        "description" => @current_rule_descriptions["h264-hls"],
         "match" => %{"videoCodec" => ["h264", "avc1"]},
         "ffmpegArgs" => []
       },
       %{
         "name" => "hevc-hls",
-        "description" => "HEVC/H.265 HLS/fMP4 archive",
+        "description" => @current_rule_descriptions["hevc-hls"],
         "match" => %{"videoCodec" => ["hevc", "h265"]},
         "ffmpegArgs" => ["-tag:v", "hvc1"]
       }
@@ -40,7 +44,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
 
     case File.read(path) do
       {:ok, raw} ->
-        decode_payload(raw)
+        decode_payload(raw, path)
 
       {:error, :enoent} ->
         payload = default_payload()
@@ -90,9 +94,10 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
 
   def recommend(%Camera{} = _camera, _summary), do: {:error, :ffprobe_cache_missing}
 
-  defp decode_payload(raw) do
+  defp decode_payload(raw, path) do
     with {:ok, decoded} <- Jason.decode(raw),
          {:ok, normalized} <- normalize_payload(decoded) do
+      persist_payload_if_changed(path, decoded, normalized)
       {:ok, normalized}
     else
       {:error, %Jason.DecodeError{} = reason} ->
@@ -126,7 +131,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
 
   defp normalize_payload(_payload), do: {:error, :invalid_ffmpeg_args_rules}
 
-  defp normalize_version(version) when is_integer(version) and version > 0, do: version
+  defp normalize_version(version) when is_integer(version) and version >= @version, do: version
   defp normalize_version(_version), do: @version
 
   defp normalize_rules(rules) do
@@ -134,25 +139,76 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, []}, fn {rule, index}, {:ok, acc} ->
       case normalize_rule(rule) do
-        {:ok, normalized} -> {:cont, {:ok, acc ++ [normalized]}}
+        {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
+        :skip -> {:cont, {:ok, acc}}
         {:error, reason} -> {:halt, {:error, {:invalid_ffmpeg_args_rule, index, reason}}}
       end
     end)
+    |> case do
+      {:ok, normalized_rules} -> {:ok, Enum.reverse(normalized_rules)}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp normalize_rule(rule) when is_map(rule) do
     rule = stringify_top_level_keys(rule)
 
-    with {:ok, match} <- normalize_match(Map.get(rule, "match", %{})),
-         {:ok, ffmpeg_args} <- normalize_string_list(Map.get(rule, "ffmpegArgs")) do
-      {:ok,
-       rule
-       |> Map.put("match", match)
-       |> Map.put("ffmpegArgs", ffmpeg_args)}
+    if legacy_rtmp_rule?(rule) do
+      :skip
+    else
+      rule = rewrite_legacy_hls_rule_text(rule)
+
+      with {:ok, match} <- normalize_match(Map.get(rule, "match", %{})),
+           {:ok, ffmpeg_args} <- normalize_string_list(Map.get(rule, "ffmpegArgs")) do
+        {:ok,
+         rule
+         |> Map.put("match", match)
+         |> Map.put("ffmpegArgs", ffmpeg_args)}
+      end
     end
   end
 
   defp normalize_rule(_rule), do: {:error, :rule_must_be_object}
+
+  defp legacy_rtmp_rule?(rule) do
+    match =
+      case Map.get(rule, "match") do
+        match when is_map(match) -> stringify_top_level_keys(match)
+        _other -> %{}
+      end
+
+    legacy_rtmp_match?(Map.get(match, "rtmpPush")) or
+      legacy_rtmp_rule_name?(Map.get(rule, "name"))
+  end
+
+  defp legacy_rtmp_match?(value), do: value in [true, "true", 1]
+
+  defp legacy_rtmp_rule_name?(name) when is_binary(name) do
+    normalized = String.downcase(name)
+    String.ends_with?(normalized, "-rtmp") or String.contains?(normalized, "srs")
+  end
+
+  defp legacy_rtmp_rule_name?(_name), do: false
+
+  defp rewrite_legacy_hls_rule_text(rule) do
+    case Map.get(@current_rule_descriptions, Map.get(rule, "name")) do
+      nil ->
+        rule
+
+      description ->
+        if legacy_srs_rtmp_text?(Map.get(rule, "description")) or
+             legacy_srs_rtmp_text?(Map.get(rule, "warning")) do
+          rule
+          |> Map.put("description", description)
+          |> Map.delete("warning")
+        else
+          rule
+        end
+    end
+  end
+
+  defp legacy_srs_rtmp_text?(value) when is_binary(value), do: value =~ ~r/(srs|rtmp)/i
+  defp legacy_srs_rtmp_text?(_value), do: false
 
   defp normalize_hls_audio(nil), do: @default_hls_audio
 
@@ -204,6 +260,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     |> Enum.reduce_while({:ok, %{}}, fn {key, value}, {:ok, acc} ->
       case normalize_match_value(key, value) do
         {:ok, normalized} -> {:cont, {:ok, Map.put(acc, key, normalized)}}
+        :drop -> {:cont, {:ok, acc}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
@@ -214,6 +271,8 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
   defp normalize_match_value(key, value) when key in ["videoCodec", "audioCodec"] do
     normalize_match_strings(value)
   end
+
+  defp normalize_match_value("rtmpPush", _value), do: :drop
 
   defp normalize_match_value(_key, value), do: {:ok, value}
 
@@ -254,6 +313,17 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
         _ = File.rm(tmp_path)
         Logger.warning("failed to persist ffmpeg args rules #{path}: #{inspect(reason)}")
         {:error, {:rules_persist_failed, reason}}
+    end
+  end
+
+  defp persist_payload_if_changed(nil, _decoded, _normalized), do: :ok
+
+  defp persist_payload_if_changed(_path, decoded, normalized) when decoded == normalized, do: :ok
+
+  defp persist_payload_if_changed(path, _decoded, normalized) do
+    case persist_payload(path, normalized) do
+      :ok -> :ok
+      {:error, _reason} -> :ok
     end
   end
 
