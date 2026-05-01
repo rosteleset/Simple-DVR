@@ -92,7 +92,7 @@ defmodule SimpleMediaServer.Web.ArchiveController do
     if HLSMasterPlaylist.master_request?(conn, resource) do
       child_uri = HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource)
 
-      case HLSMasterPlaylist.build(camera, child_uri) do
+      case HLSMasterPlaylist.build(camera, child_uri, at_unix: start_unix) do
         {:ok, playlist} -> send_master_playlist(conn, camera_name, playlist)
         :error -> send_media_playlist(conn, config, camera_name, start_unix, end_unix)
       end

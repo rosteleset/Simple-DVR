@@ -1,8 +1,13 @@
 defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
   @moduledoc false
 
+  import Bitwise
+
   alias SimpleMediaServer.Camera.FFprobeStore
+  alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.DVR.InitMap
 
   @fallback_bandwidth 120_000
   @playlist_resources MapSet.new([
@@ -27,10 +32,12 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
     base <> "?" <> media_playlist_query(conn.query_string)
   end
 
-  def build(%Camera{} = camera, child_uri) when is_binary(child_uri) do
+  def build(camera, child_uri, opts \\ [])
+
+  def build(%Camera{} = camera, child_uri, opts) when is_binary(child_uri) and is_list(opts) do
     with true <- output_video_copied?(camera),
          %{status: "ok"} = info <- FFprobeStore.get_current(camera),
-         {:ok, attributes} <- stream_inf_attributes(camera, info) do
+         {:ok, attributes} <- stream_inf_attributes(camera, info, opts) do
       {:ok,
        IO.iodata_to_binary([
          "#EXTM3U\n",
@@ -46,7 +53,7 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
     end
   end
 
-  def build(_camera, _child_uri), do: :error
+  def build(_camera, _child_uri, _opts), do: :error
 
   defp playlist_resource?(resource) when is_binary(resource) do
     MapSet.member?(@playlist_resources, resource) or
@@ -73,12 +80,12 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
     _error -> false
   end
 
-  defp stream_inf_attributes(%Camera{} = camera, info) do
+  defp stream_inf_attributes(%Camera{} = camera, info, opts) do
     streams = Map.get(info, :streams, [])
     format = Map.get(info, :format, %{})
 
     with video when is_map(video) <- find_stream(streams, "video"),
-         {:ok, video_codec} <- video_codec_string(video),
+         {:ok, video_codec} <- video_codec_string(camera, video, opts),
          {:ok, audio_codecs} <- audio_codec_strings(camera, streams) do
       bandwidth = bandwidth(format, streams)
 
@@ -106,20 +113,99 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
 
   defp find_stream(_streams, _codec_type), do: nil
 
-  defp video_codec_string(stream) do
+  defp video_codec_string(%Camera{} = camera, stream, opts) do
     case stream |> Map.get("codec_name") |> normalize_codec() do
-      codec when codec in ["hevc", "h265"] -> {:ok, hevc_codec_string(stream)}
+      codec when codec in ["hevc", "h265"] -> {:ok, hevc_codec_string(camera, stream, opts)}
       codec when codec in ["h264", "avc"] -> {:ok, h264_codec_string(stream)}
       _other -> :error
     end
   end
 
-  defp hevc_codec_string(stream) do
+  defp hevc_codec_string(%Camera{} = camera, stream, opts) do
+    case hevc_codec_string_from_init(camera, opts) do
+      {:ok, codec} -> codec
+      :error -> fallback_hevc_codec_string(stream)
+    end
+  end
+
+  defp fallback_hevc_codec_string(stream) do
     profile = stream |> Map.get("profile") |> to_string() |> String.downcase()
     {profile_idc, compatibility} = hevc_profile(profile)
     level = parse_int(Map.get(stream, "level")) || 123
 
     "hvc1.#{profile_idc}.#{compatibility}.L#{level}.B0"
+  end
+
+  defp hevc_codec_string_from_init(%Camera{name: camera_name}, opts)
+       when is_binary(camera_name) do
+    config = Store.get()
+    segments_root = Config.segments_root(config)
+    init_path = init_path_for_master(segments_root, camera_name, opts)
+
+    with {:ok, data} <- File.read(init_path),
+         {:ok, codec} <- hevc_codec_string_from_init_data(data) do
+      {:ok, codec}
+    else
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  end
+
+  defp hevc_codec_string_from_init(_camera, _opts), do: :error
+
+  defp init_path_for_master(segments_root, camera_name, opts) do
+    case Keyword.get(opts, :at_unix) do
+      at_unix when is_integer(at_unix) and at_unix >= 0 ->
+        InitMap.init_path_for_segment(segments_root, camera_name, at_unix)
+
+      _other ->
+        InitMap.default_init_path(segments_root, camera_name)
+    end
+  end
+
+  defp hevc_codec_string_from_init_data(data) when is_binary(data) do
+    with {pos, 4} <- :binary.match(data, <<"hvcC">>),
+         offset = pos + 4,
+         <<_prefix::binary-size(offset), 1, profile_byte, compatibility::unsigned-big-32,
+           constraint_bytes::binary-size(6), level, _rest::binary>> <- data do
+      profile_space = profile_byte >>> 6
+      tier_flag = profile_byte >>> 5 &&& 1
+      profile_idc = profile_byte &&& 0x1F
+      compatibility = compatibility |> reverse_bits_32() |> Integer.to_string(16)
+      tier = if tier_flag == 1, do: "H", else: "L"
+      constraints = format_hevc_constraints(constraint_bytes)
+
+      {:ok,
+       "hvc1.#{hevc_profile_space(profile_space)}#{profile_idc}.#{String.upcase(compatibility)}.#{tier}#{level}.#{constraints}"}
+    else
+      _other -> :error
+    end
+  end
+
+  defp hevc_codec_string_from_init_data(_data), do: :error
+
+  defp hevc_profile_space(0), do: ""
+  defp hevc_profile_space(1), do: "A"
+  defp hevc_profile_space(2), do: "B"
+  defp hevc_profile_space(3), do: "C"
+
+  defp format_hevc_constraints(constraint_bytes) do
+    constraint_bytes
+    |> :binary.bin_to_list()
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1 == 0))
+    |> Enum.reverse()
+    |> case do
+      [] -> "0"
+      bytes -> bytes |> :binary.list_to_bin() |> Base.encode16(case: :upper)
+    end
+  end
+
+  defp reverse_bits_32(value) do
+    Enum.reduce(0..31, 0, fn bit, acc ->
+      acc ||| (value >>> bit &&& 1) <<< (31 - bit)
+    end)
   end
 
   defp hevc_profile(profile) do
