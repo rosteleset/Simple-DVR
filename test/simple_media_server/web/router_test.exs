@@ -212,6 +212,38 @@ defmodule SimpleMediaServer.Web.RouterTest do
     assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
   end
 
+  test "checks static auth on native WHEP without requiring SRS config", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token", rtmp_push_url: nil}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras, rtmp_push_enabled: false}
+    end)
+
+    denied_conn =
+      conn(:post, "/#{camera_name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert denied_conn.status == 403
+
+    allowed_conn =
+      conn(:post, "/#{camera_name}/whep/?token=secret-token", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert allowed_conn.status in [400, 503]
+    refute allowed_conn.resp_body =~ "SRS"
+  end
+
   test "checks static auth on archive MP4 export and forwards query to internal playlist", %{
     camera_name: camera_name
   } do

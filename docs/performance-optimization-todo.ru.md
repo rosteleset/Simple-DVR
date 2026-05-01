@@ -17,6 +17,10 @@ production runtime. Исторические заметки по удаленн�
   `dvrRoot/segments/<camera>/...`;
 - новые CPU-задачи нужно вести вокруг `ffmpeg_nif`, `FFmpegRunner`,
   `SegmentIndex`, SRS watchdog и preview/retention schedulers.
+- отдельная экспериментальная ветка `elexir-webrtc` проверяет замену
+  постоянного RTMP/SRS publish на native SimpleDVR WHEP: ICE/DTLS/SRTP/RTP/RTCP
+  делает готовая Rust `webrtc-rs` библиотека, а `ffmpeg_nif` передаёт viewer'ам
+  H.264 samples из уже существующего ingest packet loop.
 
 Проверено 2026-04-30 на `video-server.freedom1.ru`:
 
@@ -186,6 +190,13 @@ production runtime. Исторические заметки по удаленн�
   per-camera `rtmpPushUrl`; после restart affected streams ffmpeg/ffmpeg_nif не
   создают второй RTMP output. Для H.265/HEVC без транскодирования RTMP должен
   оставаться выключенным.
+- `P1`, эксперимент в ветке `elexir-webrtc`: заменить постоянный RTMP/SRS push
+  на native WHEP on-demand. Ожидаемая экономия при отсутствии viewers:
+  убрать вторую RTMP ветку `tee` в `ffmpeg_nif`, входящий RTMP трафик в SRS и
+  CPU самого SRS. Проверять A/B нужно на H.264 потоках: сначала direct
+  connectivity без TURN/STUN, video-only, затем сравнить `rtmpPushEnabled=false`
+  против текущего SRS path по `ingest_profile`, `beam.smp` CPU и сетевому
+  трафику.
 - `P1`: продолжить автоотключение audio там, где звук не нужен или несовместим
   с HLS/RTMP copy. Это уменьшает packet processing и снижает риск fallback на
   CLI/transcoding path.

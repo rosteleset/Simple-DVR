@@ -10,15 +10,15 @@ part of the default build or runtime.
 ## Runtime Overview
 
 SimpleDVR is an Elixir supervision tree around camera ingest, DVR indexing,
-HLS playlist synthesis, preview generation, retention cleanup, SRS monitoring,
-and the admin API. The filesystem under `dvrRoot` remains the source of truth;
-there is no database.
+HLS playlist synthesis, native WebRTC/WHEP, preview generation, retention
+cleanup, SRS monitoring, and the admin API. The filesystem under `dvrRoot`
+remains the source of truth; there is no database.
 
 `ffmpeg_nif` is the default ingest producer. It uses FFmpeg libraries through a
-Rustler NIF for HLS/fMP4 ingest without a separate `ffmpeg` OS process; when
-the `.so` is unavailable or camera options are unsupported, it falls back to
-the regular ffmpeg CLI producer. `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"`
-force the CLI producer. The module name
+Rustler NIF for HLS/fMP4 ingest and native H.264 WebRTC/WHEP without a separate
+`ffmpeg` OS process; when the `.so` is unavailable or camera options are
+unsupported, it falls back to the regular ffmpeg CLI producer. `ingestProducer:
+"ffmpeg"`/`"ffmpeg_cli"` force the CLI producer. The module name
 `SimpleMediaServer.Camera.FFmpegRunner` is historical: it now owns the lifecycle
 of the selected ingest producer, not necessarily an `ffmpeg` OS process.
 
@@ -100,10 +100,12 @@ index.m3u8
 
 At this stage `ffmpeg_nif` writes the same HLS/fMP4 output through libavformat,
 but from a native thread inside the BEAM OS process instead of a separate
-`ffmpeg` process. For H.264 streams with audio disabled or known AAC audio copy
-it can use a native libavformat `tee` output to write HLS/fMP4 and publish a
-second FLV/RTMP copy to `rtmpPushUrl`; H.265/HEVC streams must keep RTMP disabled
-unless another component transcodes them to H.264.
+`ffmpeg` process. H.264 video packets can also be forwarded to the native
+WebRTC/WHEP broadcaster without RTMP/SRS and without transcoding. For H.264
+streams with audio disabled or known AAC audio copy it can still use the legacy
+native libavformat `tee` output to write HLS/fMP4 and publish a second FLV/RTMP
+copy to `rtmpPushUrl`; H.265/HEVC streams must keep RTMP disabled unless another
+component transcodes them to H.264.
 
 Preview files are separate from archive segments:
 
@@ -122,11 +124,12 @@ back to the nearest available JPEG preview when the exact minute is missing.
 1. `Camera.FFmpegRunner` refreshes config and chooses a producer via
    `Ingest.ProducerSelector`.
 2. `Ingest.FFmpegNifProducer` is the default path for simple HLS/fMP4 ingest
-   and H.264 RTMP push with audio disabled or known AAC copy, without custom
-   input args or audio transcoding; unsupported cases use `Ingest.FFmpegProducer`.
-   H.264/AAC streams can be published to `rtmpPushUrl`; HEVC streams are still
-   archived, but RTMP/SRS publishing is skipped unless the camera or an `ffmpeg`
-   override transcodes to H.264.
+   native H.264 WebRTC/WHEP, and legacy H.264 RTMP push with audio disabled or
+   known AAC copy, without custom input args or audio transcoding; unsupported
+   cases use `Ingest.FFmpegProducer`. Native WHEP does not require
+   `rtmpPushUrl`; H.264/AAC streams can still be published to `rtmpPushUrl`;
+   HEVC streams are still archived, but RTMP/SRS publishing is skipped unless
+   the camera or an `ffmpeg` override transcodes to H.264.
 3. `DVR.SegmentWatcher` runs once for the whole `dvrRoot/segments` tree. It
    routes completed `.m4s`/`.fmp4` files and new hour-directory events to the
    right camera.
@@ -188,6 +191,29 @@ to MP4 with packet copy and `faststart`. If the NIF is unavailable or the remux
 fails, `Archive.Export` falls back to the regular CLI `ffmpeg` path. Export
 requests pass through the same `PlaybackAuth` check as archive HLS playlists and
 forward the original query string to the internal playlist URL.
+
+## Native WebRTC/WHEP
+
+`Web.WhepController` accepts `POST /:camera/whep/` with an SDP offer
+(`application/sdp`), applies the same `PlaybackAuth` used by HLS playlists, and
+calls `Native.FFmpegIngest.webrtc_whep_offer/2`. The Rust NIF creates a WebRTC
+peer connection through `webrtc-rs`; ICE, DTLS, SRTP, RTP, and RTCP are handled
+by the library, while SimpleDVR forwards H.264 samples from the existing
+libavformat ingest loop.
+
+WHEP sessions live in a native registry by `session_id`; the response is
+`201 Created` with `Location: /:camera/whep/:session_id`, and cleanup is exposed
+as `DELETE /:camera/whep/:session_id`. A bounded per-session queue protects the
+ingest hot path: a slow viewer closes its own session instead of blocking
+archive writing.
+
+Current experimental limitations:
+
+- H.264/AVC video copy only;
+- no audio track yet;
+- no transcoding;
+- TURN/STUN configuration is not exposed yet;
+- SRS remains only a legacy/diagnostic path for old RTMP/WHEP A/B tests.
 
 ## Runtime Management
 

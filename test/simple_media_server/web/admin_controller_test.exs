@@ -139,7 +139,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "ffprobeSummary"
     assert js_conn.resp_body =~ "streamTags"
     assert js_conn.resp_body =~ "webrtcTagSpec"
-    assert js_conn.resp_body =~ "SRS publish ok"
+    assert js_conn.resp_body =~ "WebRTC ready"
     assert js_conn.resp_body =~ "ADMIN_REFRESH_MS = 10000"
     assert js_conn.resp_body =~ "/api/streams/bulk"
     assert js_conn.resp_body =~ "bulkAction"

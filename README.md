@@ -6,7 +6,8 @@ A lightweight DVR service built with Elixir + FFmpeg for:
 - archive playback by time range;
 - MP4 archive export;
 - automatic retention cleanup using `retentionDays`;
-- optional RTMP publishing to SRS/WebRTC while keeping DVR recording enabled.
+- native WebRTC/WHEP playback for H.264 live streams without RTMP/SRS;
+- optional legacy RTMP publishing to SRS while keeping DVR recording enabled.
 
 Repository: `https://github.com/rosteleset/Simple-DVR.git`
 
@@ -58,6 +59,8 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/embed.html?dvr=true&token=<token>` user embed player
+- `POST /:camera/whep/` native WebRTC/WHEP SDP offer endpoint
+- `DELETE /:camera/whep/:session_id` native WebRTC/WHEP session cleanup
 - `GET /:camera/recording_status.json`
 - `GET /:camera/preview.mp4` latest MP4 preview
 - `GET /:camera/preview.jpg` latest JPEG preview when `previewJpegEnabled` is enabled
@@ -96,7 +99,10 @@ Management API endpoints under `/api/...` do not expose CORS headers.
 
 For full API and deployment details, see [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md).
 
-For a complete production setup of `Simple-DVR + SRS + nginx` with WebRTC/WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
+The native SimpleDVR WHEP endpoint is served by the application itself. The
+older `Simple-DVR + SRS + nginx` RTMP/WebRTC setup remains documented in
+[WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md) for legacy deployments and A/B
+comparison.
 
 ## Configuration
 
@@ -124,7 +130,7 @@ Key parameters:
 - `audioArgs`: per-camera audio args passed to ffmpeg (e.g. `["-an"]` or `["-c:a","aac","-b:a","96k"]`)
 - `ffmpegInputArgs`: extra input args inserted before `-i` for this source
 - `ffmpegArgs`: extra output args inserted before final playlist path for this camera when the ffmpeg producer is used
-- `rtmpPushUrl`: optional RTMP endpoint; unsafe SRS stream path characters such as dots are normalized to a safe stream name. `ffmpeg_nif` supports H.264 RTMP push with audio disabled or known AAC audio copy; unsupported cases use the ffmpeg CLI producer.
+- `rtmpPushUrl`: optional legacy RTMP endpoint for SRS publishing; unsafe SRS stream path characters such as dots are normalized to a safe stream name. Native WebRTC/WHEP does not require this setting. `ffmpeg_nif` supports H.264 RTMP push with audio disabled or known AAC audio copy; unsupported cases use the ffmpeg CLI producer.
 - `authMode`: playback authorization mode for HLS playlists and the Simple-DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
 - `srsStreamMonitorEnabled`: opt-in SRS API watchdog for `rtmpPushUrl` cameras; when enabled, a missing SRS stream triggers an ingest producer restart
@@ -135,13 +141,32 @@ Additional DVR index runtime tuning is configured through environment variables:
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: `.segment_index.term` compression level, `0..9`, defaults to `6`. For CPU A/B, set it to `0` or `1` when snapshot size matters less than snapshot save CPU.
 
-`ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path and H.264 RTMP push with audio disabled or known AAC audio copy via a native libavformat `tee` output. Keep `rtmpPushUrl` disabled for H.265/HEVC cameras unless another component transcodes them to H.264. `ffmpeg_nif` still does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding; unsupported cameras automatically select the regular `ffmpeg` CLI producer. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer as well. Build the local NIF with:
+`ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path, native H.264 WebRTC/WHEP forwarding, and optional legacy H.264 RTMP push with audio disabled or known AAC audio copy via a native libavformat `tee` output. Keep `rtmpPushUrl` disabled for H.265/HEVC cameras unless another component transcodes them to H.264. `ffmpeg_nif` still does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding; unsupported cameras automatically select the regular `ffmpeg` CLI producer. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer as well. Build the local NIF with:
 
 ```bash
 scripts/build-ffmpeg-ingest-nif.sh
 ```
 
-For a complete example of publishing a camera to local SRS and exposing it via WebRTC WHEP, see [WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
+### Native WebRTC/WHEP
+
+The `/:camera/whep/` endpoint accepts a browser SDP offer with
+`content-type: application/sdp`, creates a native WebRTC session in the Rust NIF
+using `webrtc-rs`, and returns an SDP answer with `201 Created` and a `Location`
+header. ICE, DTLS, SRTP, RTP, and RTCP are handled by the WebRTC library; the
+ingest hot path only broadcasts copied H.264 samples from the existing
+libavformat packet loop.
+
+Current experimental scope:
+
+- video only, H.264/AVC copy path;
+- no audio track yet;
+- no transcoding;
+- no RTMP/SRS requirement;
+- no TURN/STUN configuration yet, so initial testing should use direct
+  connectivity to the SimpleDVR host.
+
+For legacy SRS WHEP through RTMP publishing, see
+[WEBRTC-SRS-HOWTO.md](./WEBRTC-SRS-HOWTO.md).
 
 ## Web admin panel
 
@@ -153,8 +178,8 @@ Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availab
 
 The panel can:
 
-- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ingest uptime, and SRS publish status from `GET /api/streams`
-- show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and SRS/WebRTC publish readiness
+- list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, ingest uptime, and optional SRS publish diagnostics from `GET /api/streams`
+- show list tags from `ffprobeSummary`: video codec, audio codec, bitrate, and native WebRTC readiness
 - filter the stream list by clicking aggregate summary cards
 - show aggregate stream counters for total, enabled, disabled, archive-writing, enabled streams not writing archive, running ingest producers, streams without a producer, streams with the last ffprobe error, restarting, and SRS live/viewer/bitrate stats
 - search and paginate streams by name/source URL, select the visible page, and run bulk start/stop/enable/disable/delete actions
@@ -169,7 +194,7 @@ The panel can:
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
-- play live WebRTC through the SRS/nginx WHEP endpoint; if the SRS stream name differs from the camera name, the panel uses `srsStreamName`
+- play live WebRTC through the native SimpleDVR WHEP endpoint for H.264 streams
 - play archive HLS from `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons
@@ -180,9 +205,15 @@ The static `/admin` page is served by the application, but management and system
 
 The panel can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
-When the panel is opened through the Elixir port `3000`, WebRTC is not available on the same origin because WHEP is provided by the nginx/SRS endpoint. Set `WHEP base URL` in the panel to the public WHEP origin, for example `https://example.net:8443`.
+When the panel is opened through the Elixir port `3000`, native WHEP is
+available on the same origin. `WHEP base URL` is now only needed when the panel
+must explicitly point at a different SimpleDVR/nginx origin.
 
-The stream-list `SRS publish ok` tag means the stream has `rtmpPushUrl` and SRS currently sees the published stream. It does not prove that a browser has decoded video frames. For browser playback diagnostics, distinguish SRS publish, WHEP session establishment, and actual playback in the video element.
+The stream-list `WebRTC ready` tag means the latest stream metadata reports an
+H.264/AVC video codec and the browser can attempt native WHEP playback. It does
+not prove that ICE/DTLS connected or that the browser decoded frames; for
+browser playback diagnostics, distinguish WHEP session establishment, ICE
+connection state, and actual playback in the video element.
 
 SimpleDVR does not run ffprobe automatically. Running `ffmpeg_nif` streams fill the ffprobe-compatible cache from libavformat metadata after the input opens, and the cache is reused while the stream `source` and `ffmpegInputArgs` stay unchanged. The admin panel or `POST /api/streams/:name/ffprobe` still runs real ffprobe on demand for manual diagnostics and argument recommendation before a camera is running. The global `ffprobeMaxConcurrency` setting limits those manual ffprobe tasks. If ffprobe fails, the last manual error is stored in `ffprobeSummary` until runtime libavformat metadata or a later manual ffprobe replaces it.
 

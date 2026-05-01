@@ -221,6 +221,10 @@ defmodule SimpleMediaServer.Web.Router do
     WhepController.play(conn, camera)
   end
 
+  delete "/:camera/whep/:session_id" do
+    WhepController.delete(conn, camera, session_id)
+  end
+
   get "/:camera/recording_status.json" do
     StatusController.show(conn, camera)
   end

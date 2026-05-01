@@ -838,22 +838,6 @@
     const summary = stream.ffprobeSummary || null;
     const videoCodec = normalizeCodec(summary && summary.videoCodec);
     const hasWebRtcVideoCodec = videoCodec === "h264" || videoCodec === "avc1";
-    if (!stream.rtmpPushUrl) {
-      return { label: "WebRTC нет", status: "bad", title: "RTMP/SRS push URL не настроен" };
-    }
-    if (stream.rtmpPushActive === false) {
-      return { label: "RTMP push выкл", status: "bad", title: "RTMP push выключен в глобальных настройках" };
-    }
-    if (stream.srs && stream.srs.present === false) {
-      return { label: "SRS publish нет", status: "bad", title: "SRS не видит опубликованный поток" };
-    }
-    if (stream.srs && stream.srs.present === true) {
-      return {
-        label: "SRS publish ok",
-        status: "good",
-        title: "RTMP stream опубликован в SRS; успешное воспроизведение в браузере не проверено"
-      };
-    }
     if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
       return {
         label: "WebRTC codec нет",
@@ -861,7 +845,14 @@
         title: `Видео codec ${summary.videoCodec} не подходит для браузерного WebRTC`
       };
     }
-    return { label: "SRS publish ?", status: "warn", title: "Нужны rtmpPushUrl, SRS publish и совместимый video codec" };
+    if (hasWebRtcVideoCodec) {
+      return {
+        label: "WebRTC ready",
+        status: "good",
+        title: "Собственный WHEP endpoint SimpleDVR; RTMP/SRS не требуется"
+      };
+    }
+    return { label: "WebRTC ?", status: "warn", title: "Нужен H.264/AVC видеопоток" };
   }
 
   function normalizeCodec(value) {
@@ -1191,7 +1182,7 @@
       hasSelection && !liveAvailable
         ? liveTitle
         : hasSelection && !webRtcReady
-          ? "WebRTC требует rtmpPushUrl/SRS для выбранного потока"
+          ? "WebRTC требует H.264/AVC для выбранного потока"
           : "";
     els.playArchiveHls.disabled = !hasSelection;
     els.buildMp4Link.disabled = !hasSelection;
@@ -1205,7 +1196,9 @@
   }
 
   function webRtcAvailable(stream) {
-    return Boolean(stream && stream.rtmpPushUrl && stream.rtmpPushActive !== false);
+    const summary = stream && stream.ffprobeSummary ? stream.ffprobeSummary : null;
+    const videoCodec = normalizeCodec(summary && summary.videoCodec);
+    return videoCodec === "h264" || videoCodec === "avc1";
   }
 
   function dotClass(stream) {
@@ -1849,7 +1842,7 @@
       throw new Error("Live WebRTC недоступен: ingest producer не запущен");
     }
     if (!webRtcAvailable(stream)) {
-      throw new Error("WebRTC недоступен: у потока не задан rtmpPushUrl/SRS");
+      throw new Error("WebRTC недоступен: нужен H.264/AVC видеопоток");
     }
     const url = whepUrl(stream);
     stopPlayback();
@@ -1861,7 +1854,6 @@
       const media = new MediaStream();
       els.player.srcObject = media;
       pc.addTransceiver("video", { direction: "recvonly" });
-      pc.addTransceiver("audio", { direction: "recvonly" });
       pc.ontrack = (event) => media.addTrack(event.track);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -1885,13 +1877,12 @@
 
   function whepUrl(stream) {
     const base = normalizedWhepBase();
-    const pathName = base ? whepStreamName(stream) : stream.name;
-    const path = `/${encodeURIComponent(pathName)}/whep/`;
+    const path = `/${encodeURIComponent(stream.name)}/whep/`;
     return withPlaybackAuth(base ? `${base}${path}` : path, stream);
   }
 
   function whepStreamName(stream) {
-    return stream.srsStreamName || stream.name;
+    return stream.name;
   }
 
   function normalizedWhepBase() {
@@ -1906,7 +1897,7 @@
 
   function whepError(status) {
     if (status === 404) {
-      return "WHEP HTTP 404: если панель открыта через порт 3000, задайте WHEP base URL на nginx/SRS endpoint";
+      return "WHEP HTTP 404: SimpleDVR WHEP endpoint недоступен для выбранного потока";
     }
     return `WHEP HTTP ${status}`;
   }

@@ -1,0 +1,363 @@
+use bytes::Bytes;
+use interceptor::registry::Registry;
+use media::Sample;
+use once_cell::sync::Lazy;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+use webrtc::api::interceptor_registry::register_default_interceptors;
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::APIBuilder;
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
+use webrtc::track::track_local::TrackLocal;
+
+const GATHER_TIMEOUT: Duration = Duration::from_secs(5);
+const SAMPLE_QUEUE: usize = 180;
+const SESSION_TTL_MS: u64 = 15 * 60 * 1000;
+
+static WEBRTC_RUNTIME: Lazy<Result<Runtime, String>> = Lazy::new(|| {
+    Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("simple-dvr-webrtc")
+        .enable_all()
+        .build()
+        .map_err(|e| format!("webrtc_runtime_start_failed:{e}"))
+});
+
+static WEBRTC_SESSIONS: Lazy<Mutex<HashMap<String, Arc<WebrtcSession>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+static WEBRTC_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+static WEBRTC_SESSION_COUNT: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone)]
+pub struct WebrtcSample {
+    pub data: Bytes,
+    pub duration: Duration,
+}
+
+pub struct WhepAnswer {
+    pub session_id: String,
+    pub answer_sdp: String,
+}
+
+struct WebrtcSession {
+    id: String,
+    camera_name: String,
+    pc: Arc<RTCPeerConnection>,
+    sender: mpsc::Sender<WebrtcSample>,
+    created_unix_ms: u64,
+    closed: AtomicBool,
+}
+
+impl WebrtcSession {
+    fn is_expired(&self, now_ms: u64) -> bool {
+        self.closed.load(Ordering::Relaxed)
+            || now_ms.saturating_sub(self.created_unix_ms) > SESSION_TTL_MS
+    }
+}
+
+pub fn whep_offer(camera_name: String, offer_sdp: String) -> Result<WhepAnswer, String> {
+    let runtime = WEBRTC_RUNTIME.as_ref().map_err(Clone::clone)?;
+    runtime.block_on(async move { create_whep_session(camera_name, offer_sdp).await })
+}
+
+pub fn close_session(session_id: &str) -> bool {
+    let session = remove_session(session_id);
+
+    if let Some(session) = session {
+        if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
+            runtime.spawn(async move {
+                let _ = session.pc.close().await;
+            });
+        }
+
+        true
+    } else {
+        false
+    }
+}
+
+pub fn has_any_sessions() -> bool {
+    WEBRTC_SESSION_COUNT.load(Ordering::Relaxed) > 0
+}
+
+pub fn broadcast_h264_sample(camera_name: &str, sample: WebrtcSample) {
+    let sessions = {
+        let mut sessions = sessions_guard();
+        prune_expired_sessions(&mut sessions);
+
+        sessions
+            .values()
+            .filter(|session| {
+                session.camera_name == camera_name && !session.closed.load(Ordering::Relaxed)
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    if sessions.is_empty() {
+        return;
+    }
+
+    let mut failed_ids = Vec::new();
+
+    for session in sessions {
+        if session.sender.try_send(sample.clone()).is_err() {
+            session.closed.store(true, Ordering::Relaxed);
+            failed_ids.push(session.id.clone());
+        }
+    }
+
+    for id in failed_ids {
+        let _ = remove_session(&id);
+    }
+}
+
+async fn create_whep_session(camera_name: String, offer_sdp: String) -> Result<WhepAnswer, String> {
+    let session_id = next_session_id(&camera_name);
+    let mut media_engine = MediaEngine::default();
+    media_engine
+        .register_default_codecs()
+        .map_err(|e| format!("webrtc_register_codecs_failed:{e}"))?;
+
+    let registry = register_default_interceptors(Registry::new(), &mut media_engine)
+        .map_err(|e| format!("webrtc_register_interceptors_failed:{e}"))?;
+
+    let api = APIBuilder::new()
+        .with_media_engine(media_engine)
+        .with_interceptor_registry(registry)
+        .build();
+
+    let config = RTCConfiguration::default();
+
+    let pc = Arc::new(
+        api.new_peer_connection(config)
+            .await
+            .map_err(|e| format!("webrtc_peer_connection_failed:{e}"))?,
+    );
+
+    let track = Arc::new(TrackLocalStaticSample::new(
+        RTCRtpCodecCapability {
+            mime_type: MIME_TYPE_H264.to_owned(),
+            clock_rate: 90_000,
+            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+                .to_owned(),
+            ..Default::default()
+        },
+        format!("{session_id}-video"),
+        camera_name.clone(),
+    ));
+
+    pc.add_track(Arc::clone(&track) as Arc<dyn TrackLocal + Send + Sync>)
+        .await
+        .map_err(|e| format!("webrtc_add_track_failed:{e}"))?;
+
+    let offer = RTCSessionDescription::offer(offer_sdp)
+        .map_err(|e| format!("webrtc_offer_parse_failed:{e}"))?;
+    pc.set_remote_description(offer)
+        .await
+        .map_err(|e| format!("webrtc_set_remote_description_failed:{e}"))?;
+
+    let answer = pc
+        .create_answer(None)
+        .await
+        .map_err(|e| format!("webrtc_create_answer_failed:{e}"))?;
+
+    let mut gather_complete = pc.gathering_complete_promise().await;
+    pc.set_local_description(answer)
+        .await
+        .map_err(|e| format!("webrtc_set_local_description_failed:{e}"))?;
+
+    let _ = timeout(GATHER_TIMEOUT, gather_complete.recv()).await;
+
+    let answer_sdp = pc
+        .local_description()
+        .await
+        .ok_or_else(|| "webrtc_missing_local_description".to_string())?
+        .sdp;
+
+    let (sender, receiver) = mpsc::channel(SAMPLE_QUEUE);
+    let session = Arc::new(WebrtcSession {
+        id: session_id.clone(),
+        camera_name: camera_name.clone(),
+        pc: Arc::clone(&pc),
+        sender,
+        created_unix_ms: unix_epoch_ms(),
+        closed: AtomicBool::new(false),
+    });
+
+    install_connection_cleanup(&pc, session_id.clone());
+    spawn_sample_writer(Arc::clone(&session), track, receiver);
+
+    {
+        let mut sessions = sessions_guard();
+        prune_expired_sessions(&mut sessions);
+        sessions.insert(session_id.clone(), session);
+        WEBRTC_SESSION_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+
+    Ok(WhepAnswer {
+        session_id,
+        answer_sdp,
+    })
+}
+
+fn install_connection_cleanup(pc: &Arc<RTCPeerConnection>, session_id: String) {
+    pc.on_peer_connection_state_change(Box::new(
+        move |state: RTCPeerConnectionState| -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            let session_id = session_id.clone();
+
+            Box::pin(async move {
+                if matches!(
+                    state,
+                    RTCPeerConnectionState::Failed
+                        | RTCPeerConnectionState::Disconnected
+                        | RTCPeerConnectionState::Closed
+                ) {
+                    let _ = remove_session(&session_id);
+                }
+            })
+        },
+    ));
+}
+
+fn spawn_sample_writer(
+    session: Arc<WebrtcSession>,
+    track: Arc<TrackLocalStaticSample>,
+    mut receiver: mpsc::Receiver<WebrtcSample>,
+) {
+    if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
+        runtime.spawn(async move {
+            while let Some(sample) = receiver.recv().await {
+                if session.closed.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let duration = if sample.duration.is_zero() {
+                    Duration::from_millis(33)
+                } else {
+                    sample.duration
+                };
+
+                if track
+                    .write_sample(&Sample {
+                        data: sample.data,
+                        duration,
+                        ..Default::default()
+                    })
+                    .await
+                    .is_err()
+                {
+                    session.closed.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+
+            let _ = remove_session(&session.id);
+            let _ = session.pc.close().await;
+        });
+    }
+}
+
+fn remove_session(session_id: &str) -> Option<Arc<WebrtcSession>> {
+    let session = sessions_guard().remove(session_id);
+
+    if let Some(session) = &session {
+        session.closed.store(true, Ordering::Relaxed);
+        decrement_session_count();
+    }
+
+    session
+}
+
+fn prune_expired_sessions(sessions: &mut HashMap<String, Arc<WebrtcSession>>) {
+    let now_ms = unix_epoch_ms();
+    let expired = sessions
+        .iter()
+        .filter_map(|(id, session)| {
+            if session.is_expired(now_ms) {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+
+    for id in expired {
+        if let Some(session) = sessions.remove(&id) {
+            session.closed.store(true, Ordering::Relaxed);
+            decrement_session_count();
+
+            if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
+                runtime.spawn(async move {
+                    let _ = session.pc.close().await;
+                });
+            }
+        }
+    }
+}
+
+fn decrement_session_count() {
+    let mut current = WEBRTC_SESSION_COUNT.load(Ordering::Relaxed);
+
+    while current > 0 {
+        match WEBRTC_SESSION_COUNT.compare_exchange_weak(
+            current,
+            current - 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(next) => current = next,
+        }
+    }
+}
+
+fn sessions_guard() -> MutexGuard<'static, HashMap<String, Arc<WebrtcSession>>> {
+    WEBRTC_SESSIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn next_session_id(camera_name: &str) -> String {
+    let seq = WEBRTC_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{}-{seq}", safe_id_part(camera_name), unix_epoch_ms())
+}
+
+fn safe_id_part(value: &str) -> String {
+    let sanitized = value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+
+    if sanitized.is_empty() {
+        "camera".to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn unix_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}

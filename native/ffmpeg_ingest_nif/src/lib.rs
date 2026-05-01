@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod webrtc_live;
+
 const HLS_LIST_SIZE: &str = "120";
 const NIF_THREAD_STACK_SIZE: usize = 1024 * 1024;
 const RTSP_IO_TIMEOUT_US: &str = "15000000";
@@ -33,6 +35,7 @@ mod atoms {
 
 #[derive(Clone)]
 struct IngestConfig {
+    camera_name: String,
     source: String,
     playlist_path: String,
     segment_pattern: String,
@@ -176,6 +179,7 @@ fn nif_start(
     let thread_name = ingest_thread_name(&camera_name);
 
     let config = IngestConfig {
+        camera_name: camera_name.clone(),
         source,
         playlist_path,
         segment_pattern,
@@ -237,6 +241,23 @@ fn nif_start(
     });
 
     Ok((atoms::ok(), resource))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_webrtc_whep_offer(
+    camera_name: String,
+    offer_sdp: String,
+) -> NifResult<(Atom, String, String)> {
+    match webrtc_live::whep_offer(camera_name, offer_sdp) {
+        Ok(answer) => Ok((atoms::ok(), answer.session_id, answer.answer_sdp)),
+        Err(reason) => Ok((atoms::error(), String::new(), reason)),
+    }
+}
+
+#[rustler::nif]
+fn nif_webrtc_close(session_id: String) -> Atom {
+    let _ = webrtc_live::close_session(&session_id);
+    atoms::ok()
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -452,14 +473,7 @@ fn input_metadata(ictx: &format::context::Input) -> IngestMetadata {
             let codec_id = parameters.id();
             let medium = parameters.medium();
 
-            let (
-                profile,
-                level,
-                width,
-                height,
-                bit_rate,
-                sample_rate,
-            ) = unsafe {
+            let (profile, level, width, height, bit_rate, sample_rate) = unsafe {
                 let params = parameters.as_ptr();
                 (
                     codec_profile_name(codec_id, (*params).profile),
@@ -519,10 +533,7 @@ fn codec_profile_name(codec_id: codec::Id, profile: i32) -> Option<String> {
         if name.is_null() {
             None
         } else {
-            CStr::from_ptr(name)
-                .to_str()
-                .ok()
-                .and_then(non_empty_value)
+            CStr::from_ptr(name).to_str().ok().and_then(non_empty_value)
         }
     }
 }
@@ -669,6 +680,13 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             fill_missing_input_timestamps(
                 &mut packet,
                 &mut generated_next_dts[ist_index],
+                generated_durations[ist_index],
+            );
+            maybe_broadcast_webrtc_sample(
+                &config,
+                &stream,
+                &packet,
+                ist_time_bases[ist_index],
                 generated_durations[ist_index],
             );
             packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
@@ -1133,6 +1151,257 @@ fn finish_output(
     flush_result.and(trailer_result)
 }
 
+fn maybe_broadcast_webrtc_sample(
+    config: &IngestConfig,
+    stream: &ffmpeg::format::stream::Stream<'_>,
+    packet: &ffmpeg::Packet,
+    input_time_base: Rational,
+    estimated_duration: i64,
+) {
+    if !webrtc_live::has_any_sessions() {
+        return;
+    }
+
+    if stream.parameters().medium() != media::Type::Video
+        || stream.parameters().id() != codec::Id::H264
+    {
+        return;
+    }
+
+    let Some(data) = packet.data() else {
+        return;
+    };
+
+    let parameter_sets = if packet.is_key() {
+        h264_parameter_sets(stream)
+    } else {
+        Vec::new()
+    };
+
+    let sample_data = match h264_sample_bytes(data, &parameter_sets, packet.is_key()) {
+        Some(data) => data,
+        None => return,
+    };
+
+    webrtc_live::broadcast_h264_sample(
+        &config.camera_name,
+        webrtc_live::WebrtcSample {
+            data: sample_data,
+            duration: sample_duration(packet.duration(), input_time_base, estimated_duration),
+        },
+    );
+}
+
+fn h264_sample_bytes(
+    data: &[u8],
+    parameter_sets: &[Vec<u8>],
+    keyframe: bool,
+) -> Option<bytes::Bytes> {
+    if data.is_empty() {
+        return None;
+    }
+
+    let mut sample = if has_annex_b_start_code(data) {
+        data.to_vec()
+    } else if let Some(converted) = avcc_to_annex_b(data) {
+        converted
+    } else {
+        data.to_vec()
+    };
+
+    if keyframe && !parameter_sets.is_empty() && !h264_sample_has_parameter_sets(&sample) {
+        let mut prefixed = Vec::with_capacity(parameter_sets_size(parameter_sets) + sample.len());
+
+        for parameter_set in parameter_sets {
+            prefixed.extend_from_slice(&[0, 0, 0, 1]);
+            prefixed.extend_from_slice(parameter_set);
+        }
+
+        prefixed.append(&mut sample);
+        sample = prefixed;
+    }
+
+    Some(bytes::Bytes::from(sample))
+}
+
+fn has_annex_b_start_code(data: &[u8]) -> bool {
+    data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1])
+}
+
+fn avcc_to_annex_b(data: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0usize;
+    let mut units = 0usize;
+    let mut out = Vec::with_capacity(data.len() + 16);
+
+    while pos + 4 <= data.len() {
+        let len =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        pos += 4;
+
+        if len == 0 || pos + len > data.len() {
+            return None;
+        }
+
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&data[pos..pos + len]);
+        pos += len;
+        units += 1;
+    }
+
+    if pos == data.len() && units > 0 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn h264_parameter_sets(stream: &ffmpeg::format::stream::Stream<'_>) -> Vec<Vec<u8>> {
+    let parameters = stream.parameters();
+
+    unsafe {
+        let params = parameters.as_ptr();
+
+        if params.is_null() || (*params).extradata.is_null() || (*params).extradata_size <= 0 {
+            return Vec::new();
+        }
+
+        let data =
+            std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
+
+        if has_annex_b_start_code(data) {
+            return annex_b_parameter_sets(data);
+        }
+
+        avcc_parameter_sets(data)
+    }
+}
+
+fn avcc_parameter_sets(data: &[u8]) -> Vec<Vec<u8>> {
+    if data.len() < 7 || data[0] != 1 {
+        return Vec::new();
+    }
+
+    let mut pos = 6usize;
+    let sps_count = data[5] & 0x1f;
+    let mut sets = Vec::new();
+
+    for _ in 0..sps_count {
+        let Some(nal) = read_avcc_nal(data, &mut pos) else {
+            return Vec::new();
+        };
+        sets.push(nal);
+    }
+
+    if pos >= data.len() {
+        return sets;
+    }
+
+    let pps_count = data[pos];
+    pos += 1;
+
+    for _ in 0..pps_count {
+        let Some(nal) = read_avcc_nal(data, &mut pos) else {
+            return Vec::new();
+        };
+        sets.push(nal);
+    }
+
+    sets
+}
+
+fn read_avcc_nal(data: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
+    if *pos + 2 > data.len() {
+        return None;
+    }
+
+    let len = u16::from_be_bytes([data[*pos], data[*pos + 1]]) as usize;
+    *pos += 2;
+
+    if len == 0 || *pos + len > data.len() {
+        return None;
+    }
+
+    let nal = data[*pos..*pos + len].to_vec();
+    *pos += len;
+    Some(nal)
+}
+
+fn annex_b_parameter_sets(data: &[u8]) -> Vec<Vec<u8>> {
+    split_annex_b_nals(data)
+        .into_iter()
+        .filter(|nal| {
+            nal.first()
+                .map(|header| matches!(header & 0x1f, 7 | 8))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+fn h264_sample_has_parameter_sets(sample: &[u8]) -> bool {
+    split_annex_b_nals(sample).into_iter().any(|nal| {
+        nal.first()
+            .map(|header| matches!(header & 0x1f, 7 | 8))
+            .unwrap_or(false)
+    })
+}
+
+fn split_annex_b_nals(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut nals = Vec::new();
+    let mut pos = 0usize;
+
+    while let Some((start, prefix_len)) = find_annex_b_start_code(data, pos) {
+        let nal_start = start + prefix_len;
+        let next = find_annex_b_start_code(data, nal_start)
+            .map(|(next_start, _)| next_start)
+            .unwrap_or(data.len());
+
+        if nal_start < next {
+            nals.push(data[nal_start..next].to_vec());
+        }
+
+        pos = next;
+    }
+
+    nals
+}
+
+fn find_annex_b_start_code(data: &[u8], start: usize) -> Option<(usize, usize)> {
+    let mut pos = start;
+
+    while pos + 3 <= data.len() {
+        if data[pos..].starts_with(&[0, 0, 1]) {
+            return Some((pos, 3));
+        }
+
+        if pos + 4 <= data.len() && data[pos..].starts_with(&[0, 0, 0, 1]) {
+            return Some((pos, 4));
+        }
+
+        pos += 1;
+    }
+
+    None
+}
+
+fn parameter_sets_size(parameter_sets: &[Vec<u8>]) -> usize {
+    parameter_sets
+        .iter()
+        .map(|parameter_set| 4 + parameter_set.len())
+        .sum()
+}
+
+fn sample_duration(
+    packet_duration: i64,
+    input_time_base: Rational,
+    estimated_duration: i64,
+) -> Duration {
+    let ticks = sane_duration(packet_duration, estimated_duration.max(1)).max(1);
+    let numerator = i64::from(input_time_base.0).max(1) as f64;
+    let denominator = i64::from(input_time_base.1).max(1) as f64;
+    let seconds = (ticks as f64 * numerator / denominator).clamp(0.001, 1.0);
+    Duration::from_secs_f64(seconds)
+}
+
 fn duration_from_next_dts(
     previous_dts: Option<i64>,
     current_dts: Option<i64>,
@@ -1417,6 +1686,32 @@ mod tests {
         assert_eq!(
             unwrap_pts(240, RTP_TIMESTAMP_WRAP, RTP_TIMESTAMP_WRAP + 120),
             RTP_TIMESTAMP_WRAP + 240
+        );
+    }
+
+    #[test]
+    fn avcc_packets_are_converted_to_annex_b_for_webrtc() {
+        let data = [0, 0, 0, 2, 0x65, 0xaa, 0, 0, 0, 2, 0x41, 0xbb];
+
+        assert_eq!(
+            h264_sample_bytes(&data, &[], false).map(|bytes| bytes.to_vec()),
+            Some(vec![0, 0, 0, 1, 0x65, 0xaa, 0, 0, 0, 1, 0x41, 0xbb])
+        );
+    }
+
+    #[test]
+    fn h264_keyframes_are_prefixed_with_avcc_parameter_sets() {
+        let avcc = [
+            1, 0x42, 0xe0, 0x1f, 0xff, 0xe1, 0, 2, 0x67, 0x42, 1, 0, 2, 0x68, 0xce,
+        ];
+        let parameter_sets = avcc_parameter_sets(&avcc);
+        let sample = [0, 0, 0, 1, 0x65, 0xaa];
+
+        assert_eq!(
+            h264_sample_bytes(&sample, &parameter_sets, true).map(|bytes| bytes.to_vec()),
+            Some(vec![
+                0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0xaa
+            ])
         );
     }
 }
