@@ -292,7 +292,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:segment_created, full_path, metadata}, state) do
-    {:noreply, apply_segment_path(state, full_path, metadata), :hibernate}
+    {:noreply, enqueue_segment_path(state, full_path, metadata)}
   end
 
   @impl true
@@ -1342,6 +1342,12 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
                                                                                 acc ->
       apply_segment_path(acc, full_path, metadata)
     end)
+  end
+
+  defp enqueue_segment_path(state, full_path, metadata) do
+    state
+    |> put_pending_segment_path(full_path, metadata)
+    |> schedule_segment_apply()
   end
 
   defp put_pending_segment_path(state, full_path, metadata) do
