@@ -158,6 +158,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         pending_segment_paths: %{},
         segment_apply_scheduled: false,
         hour_metadata: %{},
+        hour_metadata_dirty_keys: MapSet.new(),
         reconciliation_in_progress: false,
         reconcile_queue: [],
         reconcile_current: nil,
@@ -291,7 +292,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:segment_created, full_path, metadata}, state) do
-    {:noreply, enqueue_segment_path(state, full_path, metadata)}
+    {:noreply, apply_segment_path(state, full_path, metadata), :hibernate}
   end
 
   @impl true
@@ -1068,12 +1069,14 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     state
     |> replace_hour_entries(hour_key, entries)
     |> Map.update!(:hour_metadata, &Map.put(&1, hour_key, metadata))
+    |> Map.update!(:hour_metadata_dirty_keys, &MapSet.delete(&1, hour_key))
   end
 
   defp apply_reconcile_result(state, _work, {:missing, hour_key}) do
     state
     |> replace_hour_entries(hour_key, [])
     |> Map.update!(:hour_metadata, &Map.delete(&1, hour_key))
+    |> Map.update!(:hour_metadata_dirty_keys, &MapSet.delete(&1, hour_key))
   end
 
   defp apply_reconcile_result(state, _work, _unexpected), do: state
@@ -1181,6 +1184,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         recent_hour_entries_dirty: false,
         recent_hour_keys: data.recent_hour_keys,
         hour_metadata: current_hour_metadata(state.camera_path),
+        hour_metadata_dirty_keys: MapSet.new(),
         entries_array: combined.entries_array,
         total_count: combined.total_count,
         latest_entry: combined.latest_entry,
@@ -1338,12 +1342,6 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
                                                                                 acc ->
       apply_segment_path(acc, full_path, metadata)
     end)
-  end
-
-  defp enqueue_segment_path(state, full_path, metadata) do
-    state
-    |> put_pending_segment_path(full_path, metadata)
-    |> schedule_segment_apply()
   end
 
   defp put_pending_segment_path(state, full_path, metadata) do
@@ -1856,13 +1854,7 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
         state
 
       hour_key ->
-        case hour_metadata_for_key(state.camera_path, hour_key) do
-          {:ok, metadata} ->
-            %{state | hour_metadata: Map.put(state.hour_metadata, hour_key, metadata)}
-
-          :error ->
-            state
-        end
+        Map.update!(state, :hour_metadata_dirty_keys, &MapSet.put(&1, hour_key))
     end
   end
 
@@ -1872,9 +1864,26 @@ defmodule SimpleMediaServer.DVR.SegmentIndex do
     if unsaved_segment_count >= snapshot_flush_segments() do
       state
       |> Map.put(:unsaved_segment_count, unsaved_segment_count)
+      |> sync_dirty_hour_metadata()
       |> persist_snapshot_async()
     else
       %{state | unsaved_segment_count: unsaved_segment_count}
+    end
+  end
+
+  defp sync_dirty_hour_metadata(%{hour_metadata_dirty_keys: dirty_keys} = state) do
+    if MapSet.size(dirty_keys) == 0 do
+      state
+    else
+      hour_metadata =
+        Enum.reduce(dirty_keys, state.hour_metadata, fn hour_key, acc ->
+          case hour_metadata_for_key(state.camera_path, hour_key) do
+            {:ok, metadata} -> Map.put(acc, hour_key, metadata)
+            :error -> Map.delete(acc, hour_key)
+          end
+        end)
+
+      %{state | hour_metadata: hour_metadata, hour_metadata_dirty_keys: MapSet.new()}
     end
   end
 
