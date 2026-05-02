@@ -9,7 +9,6 @@ defmodule SimpleMediaServer.Boot do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.EventLogStore
-  alias SimpleMediaServer.Onvif
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -36,24 +35,20 @@ defmodule SimpleMediaServer.Boot do
     end)
 
     enabled_count = Enum.count(config.cameras, & &1.enabled)
-    onvif_event_results = Onvif.start_configured_event_collectors()
-    onvif_event_started = Enum.count(onvif_event_results, & &1.ok)
 
     Logger.info(
       "SimpleMediaServer boot completed for #{length(config.cameras)} cameras " <>
-        "(#{enabled_count} enabled), #{onvif_event_started} ONVIF event collectors"
+        "(#{enabled_count} enabled)"
     )
 
     EventLogStore.append(
       :info,
-      "SimpleDVR boot completed for #{length(config.cameras)} cameras (#{enabled_count} enabled), #{onvif_event_started} ONVIF event collectors",
+      "SimpleDVR boot completed for #{length(config.cameras)} cameras (#{enabled_count} enabled)",
       %{
         source: "boot",
         event: "boot_completed",
         cameras: length(config.cameras),
-        enabled: enabled_count,
-        onvifEventCollectors: onvif_event_started,
-        onvifEventCollectorFailures: length(onvif_event_results) - onvif_event_started
+        enabled: enabled_count
       }
     )
 

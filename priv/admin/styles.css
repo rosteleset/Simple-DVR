@@ -1311,7 +1311,8 @@ video {
 
 .onvif-collectors-table {
   width: 100%;
-  min-width: 860px;
+  min-width: 1360px;
+  table-layout: fixed;
   border-collapse: collapse;
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -1334,11 +1335,52 @@ video {
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .onvif-collectors-table td {
   overflow-wrap: anywhere;
   font-size: 12px;
+}
+
+.onvif-collectors-table th:nth-child(1),
+.onvif-collectors-table td:nth-child(1) {
+  width: 40px;
+}
+
+.onvif-collectors-table th:nth-child(2),
+.onvif-collectors-table td:nth-child(2) {
+  width: 190px;
+}
+
+.onvif-collectors-table th:nth-child(3),
+.onvif-collectors-table td:nth-child(3) {
+  width: 260px;
+}
+
+.onvif-collectors-table th:nth-child(4),
+.onvif-collectors-table td:nth-child(4) {
+  width: 170px;
+}
+
+.onvif-collectors-table th:nth-child(5),
+.onvif-collectors-table td:nth-child(5) {
+  width: 78px;
+}
+
+.onvif-collectors-table th:nth-child(6),
+.onvif-collectors-table td:nth-child(6) {
+  width: 190px;
+}
+
+.onvif-collectors-table th:nth-child(7),
+.onvif-collectors-table td:nth-child(7) {
+  width: 240px;
+}
+
+.onvif-collectors-table th:nth-child(8),
+.onvif-collectors-table td:nth-child(8) {
+  width: 150px;
 }
 
 .onvif-collectors-table tr:last-child td {
@@ -1358,6 +1400,24 @@ video {
 .onvif-collectors-table tr.is-active td,
 .onvif-table tr.is-active td {
   background: #e5f3f5;
+}
+
+.onvif-collector-stream-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.onvif-stream-link {
+  color: var(--accent);
+  font-weight: 650;
+  line-height: 1.35;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.onvif-stream-link:hover {
+  color: #005f69;
 }
 
 .onvif-collector-state {
@@ -1410,9 +1470,16 @@ video {
   text-align: center;
 }
 
+.select-col input {
+  width: auto;
+}
+
 .onvif-row-actions {
-  display: flex;
-  gap: 6px;
+  white-space: nowrap;
+}
+
+.onvif-row-actions button + button {
+  margin-left: 6px;
 }
 
 .onvif-row-actions button {

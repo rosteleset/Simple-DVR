@@ -15,6 +15,7 @@ defmodule SimpleMediaServer do
   @default_segment_index_snapshot_compression_level 6
   @default_management_allow_remote false
   @default_state_dir "/var/lib/simple-dvr"
+  @default_onvif_runtime_port 3001
   @default_system_metrics_history_interval_ms 60_000
   @default_system_metrics_history_retention_ms 7 * 24 * 60 * 60 * 1_000
   @default_onvif_event_retention_days 7
@@ -22,6 +23,32 @@ defmodule SimpleMediaServer do
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
+  end
+
+  def runtime_role do
+    raw =
+      env_path("SIMPLE_DVR_ROLE") ||
+        env_path("SIMPLE_MEDIA_SERVER_ROLE") ||
+        Application.get_env(:simple_media_server, :runtime_role, "all")
+
+    case raw |> to_string() |> String.trim() |> String.downcase() do
+      "dvr" -> :dvr
+      "onvif" -> :onvif
+      "all" -> :all
+      _other -> :all
+    end
+  end
+
+  def onvif_runtime_port do
+    env_int("SIMPLE_MEDIA_SERVER_ONVIF_PORT") ||
+      env_int("SIMPLE_DVR_ONVIF_PORT") ||
+      Application.get_env(:simple_media_server, :onvif_runtime_port, @default_onvif_runtime_port)
+  end
+
+  def onvif_runtime_url do
+    env_path("SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL") ||
+      env_path("SIMPLE_DVR_ONVIF_RUNTIME_URL") ||
+      Application.get_env(:simple_media_server, :onvif_runtime_url)
   end
 
   def archive_base_url do

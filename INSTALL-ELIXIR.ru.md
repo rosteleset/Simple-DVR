@@ -529,6 +529,26 @@ WantedBy=multi-user.target
 
 `StateDirectory=simple-dvr` создаёт `/var/lib/simple-dvr` с владельцем service user (`www-data` в примере). Этот каталог должен быть writable для процесса SimpleDVR: туда по умолчанию пишутся `ffprobe-cache.json` и `ffmpeg-args-rules.json`, а в protected-инсталляциях там часто лежит `license.json`. Если каталог отсутствует или принадлежит root без права записи service user, сохранение FFmpeg args rules через admin UI/API завершится `ffmpeg_args_rules_persist_failed` с `:eacces`. Если `StateDirectory` не используется, создайте каталог вручную, например `sudo install -d -o www-data -g www-data -m 0750 /var/lib/simple-dvr`, либо задайте writable путь через `SIMPLE_MEDIA_SERVER_STATE_DIR`.
 
+### Раздельный ONVIF runtime
+
+Тот же release можно запустить двумя systemd-сервисами, чтобы ONVIF collectors
+жили в отдельном `beam.smp` процессе и могли перезапускаться независимо от DVR:
+
+- `simple-dvr.service`: `SIMPLE_DVR_ROLE=dvr`,
+  `SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL=http://127.0.0.1:3001`;
+- `simple-dvr-onvif.service`: `SIMPLE_DVR_ROLE=onvif`,
+  `SIMPLE_MEDIA_SERVER_ONVIF_PORT=3001`.
+
+DVR-сервис оставляет web UI/API, запись, HLS, preview и `SegmentIndex`.
+ONVIF-сервис поднимает только `Config.Store`, `EventLogStore`,
+`Onvif.EventStore`, `OnvifEventDynamicSupervisor`, configured PullPoint
+collectors и local-only runtime API на `127.0.0.1:<ONVIF_PORT>`. Основной API
+остаётся владельцем `config.json`: при start/stop сборщика он сохраняет
+`eventsEnabled`, затем просит ONVIF-сервис перечитать config и применить
+runtime-операцию. Для диагностики CPU/RSS сравнивайте два отдельных процесса
+через `systemctl status simple-dvr simple-dvr-onvif`, `systemd-cgtop` или
+`/proc/<pid>/stat`.
+
 ## nginx
 
 Можно сохранить прежнюю схему:

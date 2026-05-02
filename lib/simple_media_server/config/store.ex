@@ -15,6 +15,10 @@ defmodule SimpleMediaServer.Config.Store do
     GenServer.call(__MODULE__, :get)
   end
 
+  def reload do
+    GenServer.call(__MODULE__, :reload)
+  end
+
   def cameras do
     GenServer.call(__MODULE__, :cameras)
   end
@@ -88,6 +92,14 @@ defmodule SimpleMediaServer.Config.Store do
   def handle_call(:get, _from, state) do
     state = ensure_index(state)
     {:reply, public_config(state), state}
+  end
+
+  @impl true
+  def handle_call(:reload, _from, state) do
+    state = indexed_config(Loader.load!())
+    {:reply, {:ok, public_config(state)}, state}
+  rescue
+    error -> {:reply, {:error, error}, state}
   end
 
   @impl true

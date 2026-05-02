@@ -3182,15 +3182,21 @@
     selectCell.appendChild(checkbox);
     row.appendChild(selectCell);
 
-    [
-      onvifCollectorDeviceLabel(collector),
-      collector.eventsXaddr || "-",
-      Array.isArray(collector.sourceStreams) && collector.sourceStreams.length > 0 ? collector.sourceStreams.join(", ") : "-",
-      collector.eventsEnabled ? "enabled" : "off"
-    ].forEach((value) => {
-      const cell = document.createElement("td");
-      cell.textContent = value;
-      row.appendChild(cell);
+    appendOnvifCollectorTextCell(row, onvifCollectorDeviceLabel(collector), {
+      title: onvifCollectorDeviceEndpoint(collector),
+      className: "onvif-collector-device-cell"
+    });
+    appendOnvifCollectorTextCell(row, collector.eventsXaddr || "-", {
+      className: "onvif-collector-endpoint-cell"
+    });
+
+    const streamsCell = document.createElement("td");
+    streamsCell.className = "onvif-collector-stream-cell";
+    appendOnvifCollectorStreamLinks(streamsCell, collector);
+    row.appendChild(streamsCell);
+
+    appendOnvifCollectorTextCell(row, collector.eventsEnabled ? "enabled" : "off", {
+      className: "onvif-collector-config-cell"
     });
 
     const statusCell = document.createElement("td");
@@ -3231,10 +3237,45 @@
     return row;
   }
 
+  function appendOnvifCollectorTextCell(row, value, options = {}) {
+    const cell = document.createElement("td");
+    cell.textContent = value;
+    if (options.title) cell.title = options.title;
+    if (options.className) cell.className = options.className;
+    row.appendChild(cell);
+    return cell;
+  }
+
+  function appendOnvifCollectorStreamLinks(cell, collector) {
+    const streams = Array.isArray(collector.sourceStreams)
+      ? collector.sourceStreams.filter(Boolean)
+      : [];
+    if (streams.length === 0) {
+      cell.textContent = "-";
+      return;
+    }
+
+    const links = document.createElement("div");
+    links.className = "onvif-collector-stream-links";
+    for (const stream of streams) {
+      const link = document.createElement("a");
+      link.href = "#";
+      link.className = "onvif-stream-link";
+      link.dataset.onvifOpenStream = stream;
+      link.textContent = stream;
+      link.title = `Открыть поток ${stream}`;
+      links.appendChild(link);
+    }
+    cell.appendChild(links);
+  }
+
   function onvifCollectorDeviceLabel(collector) {
-    const name = collector.deviceName || collector.deviceId || "-";
+    return collector.deviceName || collector.deviceId || "-";
+  }
+
+  function onvifCollectorDeviceEndpoint(collector) {
     const endpoint = `${collector.host || "-"}:${collector.port || 80}${collector.path || ""}`;
-    return `${name} · ${endpoint}`;
+    return endpoint;
   }
 
   function onvifCollectorState(collector) {
@@ -4673,6 +4714,7 @@
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest("[data-onvif-open-stream]");
     if (!button) return;
+    event.preventDefault();
     const name = button.dataset.onvifOpenStream;
     if (name) guarded(() => openStreamFromOnvif(name));
   }
@@ -4721,6 +4763,14 @@
 
   function handleOnvifCollectorsClick(event) {
     if (!(event.target instanceof Element)) return;
+    const streamLink = event.target.closest("[data-onvif-open-stream]");
+    if (streamLink) {
+      event.preventDefault();
+      const name = streamLink.dataset.onvifOpenStream;
+      if (name) guarded(() => openStreamFromOnvif(name));
+      return;
+    }
+
     const button = event.target.closest("[data-onvif-collector-action]");
     if (button) {
       const action = button.dataset.onvifCollectorAction;

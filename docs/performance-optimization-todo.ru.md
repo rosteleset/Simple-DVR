@@ -109,6 +109,13 @@ production runtime. Исторические заметки по удаленн�
 
 Актуальные follow-up:
 
+- выделить ONVIF collector runtime в отдельный OS service без отдельного
+  репозитория: тот же release запускается с `SIMPLE_DVR_ROLE=dvr` для DVR/web
+  и с `SIMPLE_DVR_ROLE=onvif` для PullPoint collectors. Первый шаг реализует
+  раздельные `beam.smp` процессы и independent restart ONVIF без остановки
+  потоков; следующий production A/B должен проверить CPU/RSS через
+  `systemctl status`, `systemd-cgtop`, `/proc/<pid>/stat` и сравнить UI/API
+  поведение массовых start/stop сборщиков.
 - повторить large-runtime profile после каждого изменения `ffmpeg_nif`;
 - держать problematic cameras в отдельном списке и исключать их из CPU A/B;
 - проверять memory plateau только на clean window без start/stop churn;

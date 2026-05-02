@@ -31,7 +31,11 @@ defmodule SimpleMediaServer.Web.OnvifController do
   end
 
   def event_collectors(conn) do
-    ControllerHelpers.send_json(conn, 200, Onvif.list_event_collectors())
+    case Onvif.list_event_collectors() do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+      result -> ControllerHelpers.send_json(conn, 200, result)
+    end
   end
 
   def bulk_event_collectors(conn) do
@@ -106,6 +110,27 @@ defmodule SimpleMediaServer.Web.OnvifController do
 
   def unsubscribe_events(conn, id) do
     case Onvif.unsubscribe_events(id) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def reload_runtime_config(conn) do
+    case SimpleMediaServer.Config.Store.reload() do
+      {:ok, config} -> ControllerHelpers.send_json(conn, 200, %{ok: true, config: config})
+      {:error, reason} -> send_error(conn, {:config_reload_failed, reason})
+    end
+  end
+
+  def subscribe_events_runtime(conn, id) do
+    case Onvif.subscribe_events_runtime(id) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def unsubscribe_events_runtime(conn, id) do
+    case Onvif.unsubscribe_events_runtime(id) do
       {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
       {:error, reason} -> send_error(conn, reason)
     end
@@ -214,6 +239,10 @@ defmodule SimpleMediaServer.Web.OnvifController do
     ControllerHelpers.send_json(conn, 422, %{error: "onvif_events_xaddr_missing"})
   end
 
+  defp send_error(conn, :onvif_runtime_not_configured) do
+    ControllerHelpers.send_json(conn, 503, %{error: "onvif_runtime_not_configured"})
+  end
+
   defp send_error(conn, {:body_read_failed, reason}) do
     ControllerHelpers.send_json(conn, 400, %{error: "body_read_failed", reason: inspect(reason)})
   end
@@ -221,6 +250,35 @@ defmodule SimpleMediaServer.Web.OnvifController do
   defp send_error(conn, {:persist_failed, reason}) do
     ControllerHelpers.send_json(conn, 500, %{
       error: "config_persist_failed",
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_error(conn, {:config_reload_failed, reason}) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "config_reload_failed",
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_error(conn, {:onvif_runtime_status, status, body}) do
+    ControllerHelpers.send_json(conn, 502, %{
+      error: "onvif_runtime_status",
+      status: status,
+      body: body
+    })
+  end
+
+  defp send_error(conn, {:onvif_runtime_unavailable, reason}) do
+    ControllerHelpers.send_json(conn, 502, %{
+      error: "onvif_runtime_unavailable",
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_error(conn, {:onvif_runtime_exit, reason}) do
+    ControllerHelpers.send_json(conn, 502, %{
+      error: "onvif_runtime_exit",
       reason: inspect(reason)
     })
   end

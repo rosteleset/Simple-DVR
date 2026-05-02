@@ -55,6 +55,12 @@ ssh <server> '
 
 - это разложенная копия без `.git` в `/opt/simple-dvr`;
 - `systemd` unit: `simple-dvr`;
+- для раздельного ONVIF runtime используйте второй unit `simple-dvr-onvif` с
+  тем же release. В основном unit задайте `SIMPLE_DVR_ROLE=dvr` и
+  `SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL=http://127.0.0.1:3001`; в ONVIF unit
+  задайте `SIMPLE_DVR_ROLE=onvif` и `SIMPLE_MEDIA_SERVER_ONVIF_PORT=3001`.
+  Это даёт отдельный `beam.smp` для PullPoint collectors и позволяет
+  рестартовать ONVIF без остановки потоков;
 - protected license включена через drop-in:
 
 ```ini

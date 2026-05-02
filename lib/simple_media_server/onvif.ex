@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Onvif do
   alias SimpleMediaServer.Onvif.EventStore
   alias SimpleMediaServer.Onvif.EventSubscriber
   alias SimpleMediaServer.Onvif.Events
+  alias SimpleMediaServer.Onvif.RuntimeProxy
 
   @default_path "/onvif/device_service"
   @default_ports [80, 8000, 8080, 8899]
@@ -87,9 +88,9 @@ defmodule SimpleMediaServer.Onvif do
   end
 
   def delete_device(id) when is_binary(id) do
-    with {:ok, device} <- Store.delete_onvif_device(id) do
-      _ = EventSubscriber.stop(id)
-
+    with {:ok, device} <- fetch_device(id),
+         :ok <- stop_event_subscription_for_delete(id),
+         {:ok, _deleted} <- Store.delete_onvif_device(id) do
       EventLogStore.append(:warning, "ONVIF device deleted: #{device.host}:#{device.port}", %{
         source: "onvif",
         event: "onvif_device_deleted",
@@ -103,35 +104,17 @@ defmodule SimpleMediaServer.Onvif do
   end
 
   def events_status(id) when is_binary(id) do
-    with {:ok, device} <- fetch_device(id) do
-      {:ok,
-       %{
-         deviceId: id,
-         eventsEnabled: device.events_enabled,
-         supported: events_supported?(device),
-         pullPointSupported: Events.supports_pull_point?(device),
-         eventsXaddr: Events.event_xaddr(device),
-         retentionDays: event_retention_days(device),
-         pullIntervalMs: event_pull_interval_ms(device),
-         subscription: EventSubscriber.status(id)
-       }}
+    if RuntimeProxy.enabled?() do
+      RuntimeProxy.events_status(id)
+    else
+      events_status_local(id)
     end
   end
 
   def list_event_collectors do
-    collectors =
-      Store.onvif_devices()
-      |> Enum.map(&event_collector_json/1)
-      |> Enum.filter(fn collector ->
-        collector.eventsEnabled == true or collector.subscription.state != "stopped"
-      end)
-
-    %{
-      collectors: collectors,
-      total: length(collectors),
-      running: Enum.count(collectors, &(&1.subscription.running == true)),
-      desired: Enum.count(collectors, &(&1.eventsEnabled == true))
-    }
+    if RuntimeProxy.enabled?(),
+      do: RuntimeProxy.list_event_collectors(),
+      else: list_event_collectors_local()
   end
 
   def bulk_event_collectors(action, ids) when is_list(ids) do
@@ -177,7 +160,7 @@ defmodule SimpleMediaServer.Onvif do
            ok: Enum.count(results, & &1.ok),
            failed: Enum.count(results, &(not &1.ok)),
            results: results,
-           collectors: list_event_collectors()
+           collectors: event_collectors_payload()
          }}
     end
   end
@@ -185,10 +168,28 @@ defmodule SimpleMediaServer.Onvif do
   def bulk_event_collectors(_action, _ids), do: {:error, :invalid_ids}
 
   def subscribe_events(id) when is_binary(id) do
+    cond do
+      RuntimeProxy.enabled?() -> subscribe_events_via_runtime(id)
+      local_event_runtime?() -> subscribe_events_local(id)
+      true -> {:error, :onvif_runtime_not_configured}
+    end
+  end
+
+  def subscribe_events_runtime(id) when is_binary(id) do
+    _ = Store.reload()
+    subscribe_events_local(id, persist?: false)
+  end
+
+  def unsubscribe_events_runtime(id) when is_binary(id) do
+    _ = Store.reload()
+    unsubscribe_events_local(id, persist?: false)
+  end
+
+  defp subscribe_events_local(id, opts \\ []) when is_binary(id) do
     with {:ok, device} <- fetch_device(id),
          :ok <- validate_events_subscription_device(device),
          {:ok, status} <- EventSubscriber.start(device),
-         {:ok, device} <- persist_events_enabled(device, true) do
+         {:ok, device} <- maybe_persist_events_enabled(device, true, opts) do
       {:ok,
        %{
          deviceId: id,
@@ -203,9 +204,17 @@ defmodule SimpleMediaServer.Onvif do
   end
 
   def unsubscribe_events(id) when is_binary(id) do
+    cond do
+      RuntimeProxy.enabled?() -> unsubscribe_events_via_runtime(id)
+      local_event_runtime?() -> unsubscribe_events_local(id)
+      true -> {:error, :onvif_runtime_not_configured}
+    end
+  end
+
+  defp unsubscribe_events_local(id, opts \\ []) when is_binary(id) do
     with {:ok, device} <- fetch_device(id),
          :ok <- EventSubscriber.stop(id),
-         {:ok, device} <- persist_events_enabled(device, false) do
+         {:ok, device} <- maybe_persist_events_enabled(device, false, opts) do
       {:ok,
        %{
          deviceId: id,
@@ -239,7 +248,7 @@ defmodule SimpleMediaServer.Onvif do
       {:ok,
        events
        |> Map.put(:retentionDays, event_retention_days(device))
-       |> Map.put(:status, EventSubscriber.status(id))}
+       |> Map.put(:status, event_subscription_status(id))}
     end
   end
 
@@ -257,7 +266,7 @@ defmodule SimpleMediaServer.Onvif do
       {:ok,
        result
        |> Map.put(:retentionDays, event_retention_days(device))
-       |> Map.put(:status, EventSubscriber.status(id))}
+       |> Map.put(:status, event_subscription_status(id))}
     end
   end
 
@@ -427,6 +436,46 @@ defmodule SimpleMediaServer.Onvif do
 
   def device_json(%OnvifDevice{} = device), do: Writer.onvif_device_to_map(device)
 
+  defp events_status_local(id) do
+    with {:ok, device} <- fetch_device(id) do
+      {:ok,
+       %{
+         deviceId: id,
+         eventsEnabled: device.events_enabled,
+         supported: events_supported?(device),
+         pullPointSupported: Events.supports_pull_point?(device),
+         eventsXaddr: Events.event_xaddr(device),
+         retentionDays: event_retention_days(device),
+         pullIntervalMs: event_pull_interval_ms(device),
+         subscription: EventSubscriber.status(id)
+       }}
+    end
+  end
+
+  defp list_event_collectors_local do
+    collectors =
+      Store.onvif_devices()
+      |> Enum.map(&event_collector_json/1)
+      |> Enum.filter(fn collector ->
+        collector.eventsEnabled == true or collector.subscription.state != "stopped"
+      end)
+
+    %{
+      collectors: collectors,
+      total: length(collectors),
+      running: Enum.count(collectors, &(&1.subscription.running == true)),
+      desired: Enum.count(collectors, &(&1.eventsEnabled == true))
+    }
+  end
+
+  defp event_collectors_payload do
+    case list_event_collectors() do
+      {:ok, collectors} -> collectors
+      {:error, reason} -> %{error: error_name(reason), reason: inspect(reason)}
+      collectors when is_map(collectors) -> collectors
+    end
+  end
+
   defp event_collector_json(%OnvifDevice{} = device) do
     %{
       deviceId: device.id,
@@ -448,6 +497,25 @@ defmodule SimpleMediaServer.Onvif do
   defp bulk_event_collector_action("start", id), do: subscribe_events(id)
   defp bulk_event_collector_action("stop", id), do: unsubscribe_events(id)
 
+  defp subscribe_events_via_runtime(id) do
+    with {:ok, device} <- fetch_device(id),
+         :ok <- validate_events_subscription_device(device),
+         {:ok, _device} <- persist_events_enabled(device, true),
+         {:ok, _reloaded} <- RuntimeProxy.reload_config(),
+         {:ok, result} <- RuntimeProxy.subscribe_events(id) do
+      {:ok, result}
+    end
+  end
+
+  defp unsubscribe_events_via_runtime(id) do
+    with {:ok, device} <- fetch_device(id),
+         {:ok, _device} <- persist_events_enabled(device, false),
+         {:ok, _reloaded} <- RuntimeProxy.reload_config(),
+         {:ok, result} <- RuntimeProxy.unsubscribe_events(id) do
+      {:ok, result}
+    end
+  end
+
   defp normalize_ids(ids, max) do
     ids
     |> Enum.filter(&is_binary/1)
@@ -461,7 +529,56 @@ defmodule SimpleMediaServer.Onvif do
     Store.update_onvif_device(%{device | events_enabled: enabled})
   end
 
+  defp stop_event_subscription_for_delete(id) do
+    cond do
+      RuntimeProxy.enabled?() ->
+        _ = RuntimeProxy.unsubscribe_events(id)
+        :ok
+
+      local_event_runtime?() ->
+        EventSubscriber.stop(id)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp maybe_persist_events_enabled(%OnvifDevice{} = device, enabled, opts) do
+    if Keyword.get(opts, :persist?, true) do
+      persist_events_enabled(device, enabled)
+    else
+      {:ok, %{device | events_enabled: enabled}}
+    end
+  end
+
+  defp event_subscription_status(id) do
+    if RuntimeProxy.enabled?() do
+      case RuntimeProxy.events_status(id) do
+        {:ok, %{"subscription" => subscription}} when is_map(subscription) ->
+          subscription
+
+        {:ok, %{subscription: subscription}} when is_map(subscription) ->
+          subscription
+
+        {:error, reason} ->
+          %{state: "unknown", running: false, lastError: inspect(reason)}
+      end
+    else
+      EventSubscriber.status(id)
+    end
+  end
+
   defp restart_event_subscription_if_running(%OnvifDevice{} = device) do
+    cond do
+      RuntimeProxy.enabled?() -> restart_event_subscription_via_runtime(device)
+      local_event_runtime?() -> restart_event_subscription_local(device)
+      true -> :ok
+    end
+  end
+
+  defp local_event_runtime?, do: SimpleMediaServer.runtime_role() != :dvr
+
+  defp restart_event_subscription_local(%OnvifDevice{} = device) do
     status = EventSubscriber.status(device.id)
 
     cond do
@@ -478,6 +595,18 @@ defmodule SimpleMediaServer.Onvif do
 
       true ->
         :ok
+    end
+
+    :ok
+  end
+
+  defp restart_event_subscription_via_runtime(%OnvifDevice{} = device) do
+    _ = RuntimeProxy.reload_config()
+
+    if device.events_enabled do
+      _ = RuntimeProxy.subscribe_events(device.id)
+    else
+      _ = RuntimeProxy.unsubscribe_events(device.id)
     end
 
     :ok
