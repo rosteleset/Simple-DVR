@@ -52,6 +52,9 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "nginxCpuCorePercent",
                  "nginxCpuPercent",
                  "nginxCpuTimeJiffies",
+                 "onvifCpuCorePercent",
+                 "onvifCpuPercent",
+                 "onvifCpuTimeJiffies",
                  "serviceBeamRssBytes",
                  "beamOtherCpuPercent",
                  "processCount",
@@ -94,6 +97,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     memory = map_value(snapshot, :memory)
     processes = map_value(snapshot, :processes)
     service_processes = map_value(processes, :simpleDvr)
+    onvif_processes = get_in_map(service_processes, [:byRole, :onvif])
     network = map_value(snapshot, :network)
     disks = map_list(snapshot, :disks)
     network_totals = network_totals(network)
@@ -107,15 +111,29 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         map_value(service_processes, :beamCpuTimeJiffies) ||
         beam_cpu_time_jiffies()
 
+    onvif_cpu_time =
+      map_value(snapshot, :onvifCpuTimeJiffies) ||
+        map_value(onvif_processes, :cpuTimeJiffies)
+
     nginx_cpu_time = map_value(snapshot, :nginxCpuTimeJiffies) || nginx_cpu_time_jiffies()
 
     beam_cpu_core_percent =
       beam_cpu_core_percent(beam_cpu_time, cpu, previous_sample, logical_cores)
 
+    onvif_cpu_core_percent =
+      process_cpu_core_percent(
+        onvif_cpu_time,
+        map_value(previous_sample, :onvifCpuTimeJiffies),
+        get_in_map(cpu, [:aggregate, :total]),
+        map_value(previous_sample, :cpuTotal),
+        logical_cores
+      )
+
     nginx_cpu_core_percent =
       nginx_cpu_core_percent(nginx_cpu_time, cpu, previous_sample, logical_cores)
 
     beam_cpu_percent = cpu_core_to_host_percent(beam_cpu_core_percent, logical_cores)
+    onvif_cpu_percent = cpu_core_to_host_percent(onvif_cpu_core_percent, logical_cores)
     nginx_cpu_percent = cpu_core_to_host_percent(nginx_cpu_core_percent, logical_cores)
     ingest_cpu_percent = ingest_cpu_percent(ingest_profile, cpu)
 
@@ -130,15 +148,19 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     ingest_process_cpu_percent =
       cpu_core_to_host_percent(ingest_process_cpu_core_percent, logical_cores)
 
-    beam_other_cpu_percent =
+    service_beam_other_cpu_percent =
       service_other_cpu_percent(
         service_cpu_percent(beam_cpu_percent, ingest_process_cpu_percent, ingest_cpu_percent),
         ingest_cpu_percent
       )
 
+    beam_other_cpu_percent =
+      service_component_without(service_beam_other_cpu_percent, onvif_cpu_percent)
+
     service_cpu_percent =
       service_cpu_percent([
         ingest_cpu_percent,
+        onvif_cpu_percent,
         beam_other_cpu_percent
       ])
 
@@ -159,6 +181,9 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       beamCpuPercent: beam_cpu_percent,
       beamCpuCorePercent: beam_cpu_core_percent,
       beamCpuTimeJiffies: beam_cpu_time,
+      onvifCpuPercent: onvif_cpu_percent,
+      onvifCpuCorePercent: onvif_cpu_core_percent,
+      onvifCpuTimeJiffies: onvif_cpu_time,
       nginxCpuPercent: nginx_cpu_percent,
       nginxCpuCorePercent: nginx_cpu_core_percent,
       nginxCpuTimeJiffies: nginx_cpu_time,
@@ -384,6 +409,9 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         beamCpuCorePercent: nil,
         beamCpuPercent: nil,
         beamCpuTimeJiffies: nil,
+        onvifCpuCorePercent: nil,
+        onvifCpuPercent: nil,
+        onvifCpuTimeJiffies: nil,
         serviceBeamRssBytes: nil,
         serviceTotalRssBytes: nil,
         nginxCpuCorePercent: nil,
@@ -533,6 +561,14 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
   end
 
   defp service_other_cpu_percent(_service_cpu_percent, _ingest_cpu_percent), do: nil
+
+  defp service_component_without(value, subtract) when is_number(value) and is_number(subtract) do
+    value
+    |> Kernel.-(subtract)
+    |> clamp(0, 100)
+  end
+
+  defp service_component_without(value, _subtract), do: value
 
   defp host_other_cpu_percent(cpu_percent, components)
        when is_number(cpu_percent) and is_list(components) do

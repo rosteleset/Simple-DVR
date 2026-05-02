@@ -34,6 +34,7 @@
     historyCpuCurrent: document.getElementById("history-cpu-current"),
     historyServiceCpuCurrent: document.getElementById("history-service-cpu-current"),
     historyIngestCpuCurrent: document.getElementById("history-ingest-cpu-current"),
+    historyOnvifCpuCurrent: document.getElementById("history-onvif-cpu-current"),
     historyMemoryCurrent: document.getElementById("history-memory-current"),
     historyBeamCurrent: document.getElementById("history-beam-current"),
     historyDiskCurrent: document.getElementById("history-disk-current"),
@@ -197,6 +198,7 @@
     setText(els.historyCpuCurrent, formatPercent(latest.cpuPercent));
     setText(els.historyServiceCpuCurrent, formatPercent(historyServiceCpu(latest)));
     setText(els.historyIngestCpuCurrent, formatPercent(latest.ingestCpuPercent));
+    setText(els.historyOnvifCpuCurrent, formatPercent(historyOnvifCpu(latest)));
     setText(els.historyMemoryCurrent, formatPercent(latest.memoryPercent));
     setText(els.historyBeamCurrent, formatBytes(latest.beamMemoryBytes));
     setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
@@ -205,7 +207,7 @@
     setMeter(els.historyDiskMeter, maxDiskPercent);
     setText(
       els.historyCpuNote,
-      `Сервис ${formatPercent(historyServiceCpu(latest))} · Ingest ${formatPercent(latest.ingestCpuPercent)} · BEAM other ${formatPercent(historyBeamOtherCpu(latest))} · nginx ${formatPercent(latest.nginxCpuPercent)}`
+      `Сервис ${formatPercent(historyServiceCpu(latest))} · Ingest ${formatPercent(latest.ingestCpuPercent)} · ONVIF ${formatPercent(historyOnvifCpu(latest))} · BEAM other ${formatPercent(historyBeamOtherCpu(latest))} · nginx ${formatPercent(latest.nginxCpuPercent)}`
     );
     setText(
       els.historyMemoryNote,
@@ -299,6 +301,13 @@
         format: formatPercent
       },
       {
+        label: "ONVIF",
+        color: "#0891b2",
+        fillColor: "rgba(8, 145, 178, 0.42)",
+        value: historyOnvifCpu,
+        format: formatPercent
+      },
+      {
         label: "BEAM other",
         color: "#7c5cff",
         fillColor: "rgba(124, 92, 255, 0.52)",
@@ -334,6 +343,13 @@
     const total = numberOrNull(row && row.cpuPercent);
     if (ingest == null) return null;
     return total == null ? clamp(ingest, 0, 100) : clamp(ingest, 0, total);
+  }
+
+  function historyOnvifCpu(row) {
+    const onvif = numberOrNull(row && row.onvifCpuPercent);
+    const total = numberOrNull(row && row.cpuPercent);
+    if (onvif == null) return null;
+    return total == null ? clamp(onvif, 0, 100) : clamp(onvif, 0, total);
   }
 
   function historyServiceCpu(row) {

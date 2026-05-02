@@ -828,6 +828,28 @@ defmodule SimpleMediaServer.SystemMetrics do
       cpuTimeJiffies: sum_key(service_processes, :cpuTimeJiffies),
       beamCpuTimeJiffies: sum_key(beam_processes, :cpuTimeJiffies),
       cpuPercent: sum_key(service_processes, :cpuPercent),
+      beamCpuPercent: sum_key(beam_processes, :cpuPercent),
+      byRole: %{
+        dvr: role_process_snapshot(service_processes, "dvr"),
+        onvif: role_process_snapshot(service_processes, "onvif")
+      }
+    }
+  end
+
+  defp role_process_snapshot(processes, role) do
+    role_processes = Enum.filter(processes, &(&1.serviceRole == role))
+    beam_processes = Enum.filter(role_processes, &beam_os_process?/1)
+
+    %{
+      total: length(role_processes),
+      beamProcesses: length(beam_processes),
+      pids: role_processes |> Enum.map(& &1.pid) |> Enum.reject(&is_nil/1),
+      beamPids: beam_processes |> Enum.map(& &1.pid) |> Enum.reject(&is_nil/1),
+      totalRssBytes: sum_key(role_processes, :rssBytes),
+      beamRssBytes: sum_key(beam_processes, :rssBytes),
+      cpuTimeJiffies: sum_key(role_processes, :cpuTimeJiffies),
+      beamCpuTimeJiffies: sum_key(beam_processes, :cpuTimeJiffies),
+      cpuPercent: sum_key(role_processes, :cpuPercent),
       beamCpuPercent: sum_key(beam_processes, :cpuPercent)
     }
   end

@@ -559,6 +559,10 @@ tr:last-child td {
   color: #e06b2f;
 }
 
+.chart-value.is-onvif-cpu strong {
+  color: #0891b2;
+}
+
 .history-chart {
   display: block;
   width: 100%;
@@ -685,6 +689,10 @@ body.chart-fullscreen-open {
 
 .legend-item.is-ingest-cpu {
   color: #e06b2f;
+}
+
+.legend-item.is-onvif-cpu {
+  color: #0891b2;
 }
 
 .legend-item.is-beam-other-cpu {

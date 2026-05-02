@@ -257,13 +257,15 @@ have these meanings:
 - `Ingest CPU` is the summed per-stream CPU from `IngestProfiler`, normalized
   by logical core count; the raw `totalCpuPercent` in the profile keeps the
   "one core = 100%" scale.
-- `Simple DVR` is the sum of measurable in-service CPU layers: `Ingest` plus
-  `BEAM other`. On split-runtime deployments this includes both
+- `Simple DVR` is the sum of measurable in-service CPU layers: `Ingest`,
+  `ONVIF`, and `BEAM other`. On split-runtime deployments this includes both
   `simple-dvr.service` and `simple-dvr-onvif.service`.
-- `BEAM other` is Simple DVR `beam.smp` OS CPU minus measured ingest CPU inside
-  native ingest threads. It includes HTTP/API, `SegmentWatcher`, `SegmentIndex`,
-  ONVIF, retention, stores, schedulers, and other Elixir/OTP work. The Dashboard
-  finds split runtime BEAM processes through `/proc/<pid>/cgroup`.
+- `ONVIF` is the OS CPU attributed to `simple-dvr-onvif.service`, found through
+  `/proc/<pid>/cgroup`.
+- `BEAM other` is Simple DVR `beam.smp` OS CPU minus measured ingest CPU and
+  ONVIF CPU. It includes HTTP/API, `SegmentWatcher`, `SegmentIndex`, retention,
+  stores, schedulers, and other Elixir/OTP work. The Dashboard finds split
+  runtime BEAM processes through `/proc/<pid>/cgroup`.
 - `nginx` is a separate OS CPU layer from nginx processes in `/proc/*/stat`.
 - `Host other` is the difference between total host CPU and the measured
   `Simple DVR`/`nginx` layers.

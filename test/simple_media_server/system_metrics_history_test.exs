@@ -67,6 +67,9 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.nginxCpuPercent == 5.0
     assert sample.nginxCpuCorePercent == 20.0
     assert sample.nginxCpuTimeJiffies == 10
+    assert sample.onvifCpuPercent == nil
+    assert sample.onvifCpuCorePercent == nil
+    assert sample.onvifCpuTimeJiffies == nil
     assert sample.serviceCpuPercent == 35.0
     assert sample.beamOtherCpuPercent == 15.0
     assert sample.serviceOtherCpuPercent == 15.0
@@ -98,14 +101,23 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
   end
 
   test "uses aggregated Simple DVR BEAM CPU time when snapshot includes split services" do
-    previous = %{unixMs: 1_000, cpuTotal: 100, cpuBusy: 25, beamCpuTimeJiffies: 10}
+    previous = %{
+      unixMs: 1_000,
+      cpuTotal: 100,
+      cpuBusy: 25,
+      beamCpuTimeJiffies: 10,
+      onvifCpuTimeJiffies: 2
+    }
 
     snapshot = %{
       collectedAt: "1970-01-01T00:00:03Z",
       cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 75}},
       memory: %{usedBytes: 250, totalBytes: 1_000, beamTotalBytes: 128},
       processes: %{
-        simpleDvr: %{beamCpuTimeJiffies: 50},
+        simpleDvr: %{
+          beamCpuTimeJiffies: 50,
+          byRole: %{onvif: %{cpuTimeJiffies: 12}}
+        },
         summary: %{total: 12, threads: 34}
       },
       network: %{interfaces: []},
@@ -117,5 +129,10 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.beamCpuTimeJiffies == 50
     assert sample.beamCpuCorePercent == 160.0
     assert sample.beamCpuPercent == 40.0
+    assert sample.onvifCpuTimeJiffies == 12
+    assert sample.onvifCpuCorePercent == 40.0
+    assert sample.onvifCpuPercent == 10.0
+    assert sample.beamOtherCpuPercent == 30.0
+    assert sample.serviceCpuPercent == 40.0
   end
 end
