@@ -91,7 +91,7 @@ REMOTE_DIR=/opt/simple-dvr
 rsync -az --delete \
   --no-owner \
   --no-group \
-  --chmod=D755 \
+  --chmod=Du=rwx,Dgo=rx \
   --exclude '.git/' \
   --exclude '_build/' \
   --exclude 'deps/' \
@@ -381,9 +381,9 @@ ssh <server> '
   config/license. Всегда исключать.
 - Сохранил владельца или `0700` права временного локального export-каталога на
   `/opt/simple-dvr`: сервис упадёт с `status=200/CHDIR`. Для rsync на
-  `video-server.freedom1.ru` использовать `--no-owner --no-group --chmod=D755`
-  и после sync проверять `chown root:root /opt/simple-dvr && chmod 755
-  /opt/simple-dvr`.
+  `video-server.freedom1.ru` использовать `--no-owner --no-group
+  --chmod=Du=rwx,Dgo=rx` и после sync проверять `chown root:root
+  /opt/simple-dvr && chmod 755 /opt/simple-dvr`.
 - Использовал `/opt/elixir/bin` на сервере, где такого пути нет. Сначала
   `command -v mix` и `command -v elixir`.
 - Не задал `TMPDIR=/var/dvr/tmp` на сервере с маленьким `/`: сборка может
