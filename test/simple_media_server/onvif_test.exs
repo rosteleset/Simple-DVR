@@ -219,6 +219,8 @@ defmodule SimpleMediaServer.OnvifTest do
     assert {:ok, [event]} = Events.parse_pull_messages(body)
     assert event.topic == "tns1:RuleEngine/CellMotionDetector/Motion"
     assert event.motion == true
+    assert event.eventTime == "2026-05-01T18:00:00Z"
+    assert event.operation == "Changed"
     assert event.data == %{"IsMotion" => true}
 
     dir = Path.join(System.tmp_dir!(), "sms_onvif_events_#{System.unique_integer([:positive])}")
@@ -235,6 +237,39 @@ defmodule SimpleMediaServer.OnvifTest do
     assert %{total: 1, events: [stored]} = EventStore.list("dev1", %{"limit" => "10"})
     assert stored["topic"] == "tns1:RuleEngine/CellMotionDetector/Motion"
     assert stored["data"]["IsMotion"] == true
+  end
+
+  test "parses ONVIF PullPoint motion false messages as boolean state" do
+    body = """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body>
+        <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-02T07:38:58Z" PropertyOperation="Changed">
+                <tt:Source>
+                  <tt:SimpleItem Name="VideoSourceConfigurationToken" Value="000" />
+                  <tt:SimpleItem Name="VideoAnalyticsConfigurationToken" Value="000" />
+                  <tt:SimpleItem Name="Rule" Value="MyMotionDetectorRule" />
+                </tt:Source>
+                <tt:Data>
+                  <tt:SimpleItem Name="IsMotion" Value="false" />
+                </tt:Data>
+              </tt:Message>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+        </tev:PullMessagesResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+
+    assert {:ok, [event]} = Events.parse_pull_messages(body)
+    assert event.topic == "tns1:RuleEngine/CellMotionDetector/Motion"
+    assert event.motion == false
+    assert event.eventTime == "2026-05-02T07:38:58Z"
+    assert event.operation == "Changed"
+    assert event.data == %{"IsMotion" => false}
   end
 
   test "keeps only ONVIF motion state transitions" do

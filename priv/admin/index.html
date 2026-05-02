@@ -693,58 +693,63 @@
               </div>
             </div>
             <div class="onvif-device-workspace">
-              <form class="onvif-form" id="onvif-form">
+              <form class="onvif-form is-collapsed" id="onvif-form">
                 <div class="section-head">
-                  <h4 id="onvif-form-title">Добавить устройство</h4>
-                  <button type="button" id="new-onvif-device">Новый</button>
+                  <h4 id="onvif-form-title">Параметры устройства</h4>
+                  <div class="button-row">
+                    <button type="button" id="new-onvif-device">Новый</button>
+                    <button type="button" id="toggle-onvif-editor">Развернуть</button>
+                  </div>
                 </div>
-                <div class="onvif-selected-summary" id="onvif-selected-summary">Устройство не выбрано</div>
-                <input id="onvif-id" type="hidden" />
-                <div class="form-grid compact-grid">
-                  <label>
-                    Название
-                    <input id="onvif-name" autocomplete="off" />
-                  </label>
-                  <label>
-                    Host
-                    <input id="onvif-host" required autocomplete="off" />
-                  </label>
-                </div>
-                <div class="form-grid compact-grid">
-                  <label>
-                    Port
-                    <input id="onvif-port" type="number" min="1" max="65535" step="1" value="80" required />
-                  </label>
-                  <label>
-                    Path
-                    <input id="onvif-path" value="/onvif/device_service" required autocomplete="off" />
-                  </label>
-                </div>
-                <div class="form-grid compact-grid">
-                  <label>
-                    Login
-                    <input id="onvif-username" autocomplete="off" />
-                  </label>
-                  <label>
-                    Password
-                    <input id="onvif-password" type="password" autocomplete="off" />
-                  </label>
-                </div>
-                <div class="form-grid compact-grid">
-                  <label>
-                    Хранить события, дней
-                    <input id="onvif-events-retention-days" type="number" min="0" step="0.25" placeholder="7" />
-                  </label>
-                  <label>
-                    Интервал опроса событий, мс
-                    <input id="onvif-events-pull-interval-ms" type="number" min="500" step="500" placeholder="2000" />
-                  </label>
-                </div>
-                <label class="inline-check"><input id="onvif-enabled" type="checkbox" checked /> Enabled</label>
-                <div class="button-row form-actions">
-                  <button type="submit">Сохранить</button>
-                  <button type="button" id="check-onvif-device">Проверить</button>
-                  <button type="button" id="delete-onvif-device" class="danger">Удалить</button>
+                <div class="onvif-editor-body" id="onvif-editor-body">
+                  <div class="onvif-selected-summary" id="onvif-selected-summary">Устройство не выбрано</div>
+                  <input id="onvif-id" type="hidden" />
+                  <div class="form-grid compact-grid">
+                    <label>
+                      Название
+                      <input id="onvif-name" autocomplete="off" />
+                    </label>
+                    <label>
+                      Host
+                      <input id="onvif-host" required autocomplete="off" />
+                    </label>
+                  </div>
+                  <div class="form-grid compact-grid">
+                    <label>
+                      Port
+                      <input id="onvif-port" type="number" min="1" max="65535" step="1" value="80" required />
+                    </label>
+                    <label>
+                      Path
+                      <input id="onvif-path" value="/onvif/device_service" required autocomplete="off" />
+                    </label>
+                  </div>
+                  <div class="form-grid compact-grid">
+                    <label>
+                      Login
+                      <input id="onvif-username" autocomplete="off" />
+                    </label>
+                    <label>
+                      Password
+                      <input id="onvif-password" type="password" autocomplete="off" />
+                    </label>
+                  </div>
+                  <div class="form-grid compact-grid">
+                    <label>
+                      Хранить события, дней
+                      <input id="onvif-events-retention-days" type="number" min="0" step="0.25" placeholder="7" />
+                    </label>
+                    <label>
+                      Интервал опроса событий, мс
+                      <input id="onvif-events-pull-interval-ms" type="number" min="500" step="500" placeholder="2000" />
+                    </label>
+                  </div>
+                  <label class="inline-check"><input id="onvif-enabled" type="checkbox" checked /> Enabled</label>
+                  <div class="button-row form-actions">
+                    <button type="submit">Сохранить</button>
+                    <button type="button" id="check-onvif-device">Проверить</button>
+                    <button type="button" id="delete-onvif-device" class="danger">Удалить</button>
+                  </div>
                 </div>
               </form>
 

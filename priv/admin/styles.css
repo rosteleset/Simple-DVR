@@ -1176,6 +1176,15 @@ video {
   overflow-wrap: anywhere;
 }
 
+.onvif-editor-body {
+  display: grid;
+  gap: 12px;
+}
+
+.onvif-form.is-collapsed .onvif-editor-body {
+  display: none;
+}
+
 .onvif-toolbar {
   display: flex;
   align-items: end;

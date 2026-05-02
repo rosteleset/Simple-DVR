@@ -87,6 +87,7 @@
     onvifTotal: 0,
     onvifTotalPages: 1,
     onvifEditingId: null,
+    onvifEditorExpanded: false,
     onvifFilter: "",
     onvifSelection: new Set(),
     onvifCapabilitiesChecking: false,
@@ -232,6 +233,7 @@
     onvifPageSize: document.getElementById("onvif-page-size"),
     onvifForm: document.getElementById("onvif-form"),
     onvifFormTitle: document.getElementById("onvif-form-title"),
+    toggleOnvifEditor: document.getElementById("toggle-onvif-editor"),
     onvifId: document.getElementById("onvif-id"),
     onvifName: document.getElementById("onvif-name"),
     onvifHost: document.getElementById("onvif-host"),
@@ -2870,6 +2872,7 @@
     renderOnvifCapabilityWorkbench(device);
     renderOnvifEventsPanel(device);
     updateOnvifFormButtons();
+    renderOnvifEditorState();
 
     if (state.onvifDevices.length === 0) {
       const row = document.createElement("tr");
@@ -3429,9 +3432,10 @@
     renderOnvifSelection();
   }
 
-  function resetOnvifForm() {
+  function resetOnvifForm(expand = false) {
     state.onvifEditingId = null;
-    els.onvifFormTitle.textContent = "Добавить устройство";
+    state.onvifEditorExpanded = Boolean(expand);
+    els.onvifFormTitle.textContent = expand ? "Добавить устройство" : "Параметры устройства";
     els.onvifId.value = "";
     els.onvifName.value = "";
     els.onvifHost.value = "";
@@ -3454,6 +3458,7 @@
 
   function fillOnvifForm(device) {
     state.onvifEditingId = device.id || null;
+    state.onvifEditorExpanded = true;
     els.onvifFormTitle.textContent = device.id ? "Редактировать устройство" : "Добавить устройство";
     els.onvifId.value = device.id || "";
     els.onvifName.value = device.name || "";
@@ -3484,6 +3489,27 @@
       els.refreshOnvifCapabilities.disabled = !editing || state.onvifCapabilitiesChecking;
       els.refreshOnvifCapabilities.textContent = state.onvifCapabilitiesChecking ? "Проверяем..." : "Обновить возможности";
     }
+  }
+
+  function renderOnvifEditorState() {
+    if (!els.onvifForm) return;
+
+    const expanded = Boolean(state.onvifEditorExpanded);
+    els.onvifForm.classList.toggle("is-collapsed", !expanded);
+    if (els.toggleOnvifEditor) {
+      els.toggleOnvifEditor.textContent = expanded ? "Свернуть" : "Развернуть";
+      els.toggleOnvifEditor.setAttribute("aria-expanded", String(expanded));
+    }
+  }
+
+  function toggleOnvifEditor() {
+    state.onvifEditorExpanded = !state.onvifEditorExpanded;
+    if (state.onvifEditorExpanded && !state.onvifEditingId) {
+      els.onvifFormTitle.textContent = "Добавить устройство";
+    } else if (!state.onvifEditorExpanded && !state.onvifEditingId) {
+      els.onvifFormTitle.textContent = "Параметры устройства";
+    }
+    renderOnvifEditorState();
   }
 
   function onvifFormPayload() {
@@ -4050,7 +4076,8 @@
     els.onvifCapabilities.addEventListener("click", handleOnvifCapabilityClick);
     els.onvifCapabilityWorkbench.addEventListener("click", handleOnvifCapabilityAction);
     els.onvifForm.addEventListener("submit", (event) => guarded(() => saveOnvifDevice(event)));
-    els.newOnvifDevice.addEventListener("click", resetOnvifForm);
+    els.newOnvifDevice.addEventListener("click", () => resetOnvifForm(true));
+    els.toggleOnvifEditor.addEventListener("click", toggleOnvifEditor);
     els.checkOnvifDevice.addEventListener("click", () => guarded(() => checkOnvifDevice()));
     els.deleteOnvifDevice.addEventListener("click", () => guarded(deleteOnvifDevice));
     els.subscribeOnvifEvents.addEventListener("click", () => guarded(subscribeOnvifEvents));

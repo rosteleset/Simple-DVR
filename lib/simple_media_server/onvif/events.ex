@@ -295,7 +295,7 @@ defmodule SimpleMediaServer.Onvif.Events do
   end
 
   defp notification_event(block) do
-    message_attrs = tag_attrs(block, "Message")
+    message_attrs = block |> tag_block("Message") |> tag_attrs("Message")
     source = block |> tag_block("Source") |> simple_items()
     data = block |> tag_block("Data") |> simple_items()
 
@@ -331,9 +331,14 @@ defmodule SimpleMediaServer.Onvif.Events do
 
   defp motion_value(data) when is_map(data) do
     data
-    |> Enum.find_value(fn {key, value} ->
+    |> Enum.reduce_while(nil, fn {key, value}, acc ->
       if key |> to_string() |> String.downcase() |> String.contains?("motion") do
-        normalize_bool(value)
+        case normalize_bool(value) do
+          motion when is_boolean(motion) -> {:halt, motion}
+          nil -> {:cont, acc}
+        end
+      else
+        {:cont, acc}
       end
     end)
   end
