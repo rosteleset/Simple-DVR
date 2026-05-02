@@ -631,8 +631,14 @@ body.chart-fullscreen-open {
 }
 
 .chart-fullscreen-footer {
+  display: grid;
+  gap: 8px;
   min-width: 0;
   padding: 0 14px 12px;
+}
+
+.chart-fullscreen-footer[hidden] {
+  display: none;
 }
 
 .chart-legend {

@@ -664,14 +664,9 @@
     canvas.className = "chart-fullscreen-canvas";
     body.appendChild(canvas);
 
-    const card = sourceCanvas.closest(".chart-card");
-    const legend = card && card.querySelector(".chart-legend");
-    if (legend) {
-      const footer = document.createElement("div");
-      footer.className = "chart-fullscreen-footer";
-      footer.appendChild(legend.cloneNode(true));
-      panel.appendChild(footer);
-    }
+    const footer = document.createElement("div");
+    footer.className = "chart-fullscreen-footer";
+    panel.appendChild(footer);
 
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay) closeChartFullscreen();
@@ -679,7 +674,7 @@
 
     document.body.appendChild(overlay);
     document.body.classList.add("chart-fullscreen-open");
-    state.fullscreenChart = { sourceCanvas, overlay, canvas };
+    state.fullscreenChart = { sourceCanvas, overlay, canvas, footer };
 
     window.requestAnimationFrame(syncFullscreenChart);
   }
@@ -697,6 +692,33 @@
     const current = state.fullscreenChart;
     if (!current || !current.sourceCanvas._chartSamples || !current.sourceCanvas._chartOptions) return;
     drawTimeChart(current.canvas, current.sourceCanvas._chartSamples, current.sourceCanvas._chartOptions);
+    syncFullscreenChartFooter(current);
+  }
+
+  function syncFullscreenChartFooter(current) {
+    if (!current.footer) return;
+
+    const card = current.sourceCanvas.closest(".chart-card");
+    const auxElements = card ? Array.from(card.querySelectorAll(".chart-legend, .chart-meter, .chart-note")) : [];
+
+    current.footer.replaceChildren();
+    for (const element of auxElements) {
+      current.footer.appendChild(cloneChartAuxElement(element));
+    }
+    current.footer.hidden = auxElements.length === 0;
+  }
+
+  function cloneChartAuxElement(element) {
+    const clone = element.cloneNode(true);
+    removeElementIds(clone);
+    return clone;
+  }
+
+  function removeElementIds(element) {
+    if (element.removeAttribute) element.removeAttribute("id");
+    if (element.querySelectorAll) {
+      element.querySelectorAll("[id]").forEach((child) => child.removeAttribute("id"));
+    }
   }
 
   function fullscreenChartTitle(canvas) {
