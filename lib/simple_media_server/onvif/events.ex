@@ -26,6 +26,9 @@ defmodule SimpleMediaServer.Onvif.Events do
         {:error, reason} when reason in [:topic_filter_rejected, :unexpected_response] ->
           create_subscription_request(device, events_url, false, opts)
 
+        {:error, {:http_status, status, _fault}} when status in 500..599 ->
+          create_subscription_request(device, events_url, false, opts)
+
         {:error, _reason} = error ->
           error
       end

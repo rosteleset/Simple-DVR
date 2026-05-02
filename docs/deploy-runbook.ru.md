@@ -89,6 +89,9 @@ SERVER=root@video-server.freedom1.ru
 REMOTE_DIR=/opt/simple-dvr
 
 rsync -az --delete \
+  --no-owner \
+  --no-group \
+  --chmod=D755 \
   --exclude '.git/' \
   --exclude '_build/' \
   --exclude 'deps/' \
@@ -101,7 +104,15 @@ rsync -az --delete \
   --exclude 'erl_crash.dump' \
   --exclude '.DS_Store' \
   ./ "$SERVER:$REMOTE_DIR/"
+
+ssh "$SERVER" "chown root:root '$REMOTE_DIR' && chmod 755 '$REMOTE_DIR'"
 ```
+
+Если deploy делается из временного `git archive`/`mktemp -d` каталога, этот
+шаг обязателен: `rsync -a` от root может перенести на `/opt/simple-dvr` права
+временного каталога (`0700`, владелец локальный UID), после чего `systemd`
+получит `status=200/CHDIR`, потому что service user `simple-dvr` не сможет
+зайти в `WorkingDirectory=/opt/simple-dvr`.
 
 Версионный файл:
 
@@ -368,6 +379,11 @@ ssh <server> '
   долгий `rsync`; всегда исключать.
 - Скопировал `config.json` или `license.json`: можно затереть production
   config/license. Всегда исключать.
+- Сохранил владельца или `0700` права временного локального export-каталога на
+  `/opt/simple-dvr`: сервис упадёт с `status=200/CHDIR`. Для rsync на
+  `video-server.freedom1.ru` использовать `--no-owner --no-group --chmod=D755`
+  и после sync проверять `chown root:root /opt/simple-dvr && chmod 755
+  /opt/simple-dvr`.
 - Использовал `/opt/elixir/bin` на сервере, где такого пути нет. Сначала
   `command -v mix` и `command -v elixir`.
 - Не задал `TMPDIR=/var/dvr/tmp` на сервере с маленьким `/`: сборка может
