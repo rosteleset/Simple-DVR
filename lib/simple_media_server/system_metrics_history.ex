@@ -179,19 +179,28 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       ])
 
     dvr_memory_bytes =
-      map_value(memory, :dvrRssBytes) ||
+      map_value(memory, :dvrMemoryBytes) || map_value(memory, :dvrRssBytes) ||
         subtract_bytes(
-          get_in_map(dvr_processes, [:totalRssBytes]),
-          map_value(memory, :ingestRssBytes) || get_in_map(dvr_processes, [:ingestRssBytes])
+          get_in_map(dvr_processes, [:totalMemoryBytes]) ||
+            get_in_map(dvr_processes, [:totalRssBytes]),
+          map_value(memory, :ingestMemoryBytes) || map_value(memory, :ingestRssBytes) ||
+            get_in_map(dvr_processes, [:ingestMemoryBytes]) ||
+            get_in_map(dvr_processes, [:ingestRssBytes])
         )
 
     ingest_memory_bytes =
-      map_value(memory, :ingestRssBytes) || get_in_map(dvr_processes, [:ingestRssBytes])
+      map_value(memory, :ingestMemoryBytes) || map_value(memory, :ingestRssBytes) ||
+        get_in_map(dvr_processes, [:ingestMemoryBytes]) ||
+        get_in_map(dvr_processes, [:ingestRssBytes])
 
     onvif_memory_bytes =
-      map_value(memory, :onvifRssBytes) || get_in_map(onvif_processes, [:totalRssBytes])
+      map_value(memory, :onvifMemoryBytes) || map_value(memory, :onvifRssBytes) ||
+        get_in_map(onvif_processes, [:totalMemoryBytes]) ||
+        get_in_map(onvif_processes, [:totalRssBytes])
 
-    nginx_memory_bytes = map_value(memory, :nginxRssBytes) || map_value(snapshot, :nginxRssBytes)
+    nginx_memory_bytes =
+      map_value(memory, :nginxMemoryBytes) || map_value(memory, :nginxRssBytes) ||
+        map_value(snapshot, :nginxMemoryBytes) || map_value(snapshot, :nginxRssBytes)
 
     host_other_memory_bytes =
       host_other_memory_bytes(map_value(memory, :usedBytes), [

@@ -579,6 +579,15 @@ defmodule SimpleMediaServer.SystemMetrics do
       beamProcessBytes: :erlang.memory(:processes),
       serviceBeamRssBytes: simple_dvr_processes.beamRssBytes,
       serviceTotalRssBytes: simple_dvr_processes.totalRssBytes,
+      serviceMemoryBytes: simple_dvr_processes.totalMemoryBytes,
+      dvrMemoryBytes:
+        subtract_present(
+          Map.get(dvr_processes, :totalMemoryBytes),
+          Map.get(simple_dvr_processes, :ingestMemoryBytes)
+        ),
+      ingestMemoryBytes: Map.get(simple_dvr_processes, :ingestMemoryBytes),
+      onvifMemoryBytes: Map.get(onvif_processes, :totalMemoryBytes),
+      nginxMemoryBytes: nginx_memory_bytes(processes),
       dvrRssBytes: subtract_present(Map.get(dvr_processes, :totalRssBytes), ingest_rss_bytes),
       ingestRssBytes: ingest_rss_bytes,
       onvifRssBytes: Map.get(onvif_processes, :totalRssBytes),
@@ -676,14 +685,16 @@ defmodule SimpleMediaServer.SystemMetrics do
       stat_state = if stat, do: stat.state, else: nil
       service_unit = proc_service_unit(pid_text)
       service_role = simple_dvr_service_role(pid, service_unit)
+      name = Map.get(status, "Name") || if(stat, do: stat.name, else: nil) || pid_text
 
       [
         %{
           pid: pid,
-          name: Map.get(status, "Name") || if(stat, do: stat.name, else: nil) || pid_text,
+          name: name,
           state: status_state || stat_state,
           stateLabel: Map.get(status, "State"),
           rssBytes: status |> Map.get("VmRSS") |> bytes_from_kb(),
+          pssBytes: process_pss_bytes(pid_text, name, service_role),
           threads: status |> Map.get("Threads") |> parse_int(),
           uid: status |> Map.get("Uid") |> first_integer(),
           cpuTimeJiffies: if(stat, do: stat.cpu_time_jiffies, else: nil),
@@ -712,6 +723,37 @@ defmodule SimpleMediaServer.SystemMetrics do
       {:error, _reason} ->
         %{}
     end
+  end
+
+  defp process_pss_bytes(pid_text, name, service_role) do
+    if service_role || name == "nginx" do
+      pid_text
+      |> proc_smaps_rollup()
+      |> Map.get("Pss")
+      |> bytes_from_kb()
+    end
+  end
+
+  defp proc_smaps_rollup(pid_text) do
+    Path.join([@proc_root, pid_text, "smaps_rollup"])
+    |> File.read()
+    |> case do
+      {:ok, content} ->
+        content
+        |> String.split("\n", trim: true)
+        |> Enum.flat_map(fn line ->
+          case String.split(line, ":", parts: 2) do
+            [key, value] -> [{key, String.trim(value)}]
+            _other -> []
+          end
+        end)
+        |> Map.new()
+
+      {:error, _reason} ->
+        %{}
+    end
+  rescue
+    _error -> %{}
   end
 
   defp proc_pid_stat(pid_text) do
@@ -833,6 +875,9 @@ defmodule SimpleMediaServer.SystemMetrics do
       totalRssBytes: sum_key(service_processes, :rssBytes),
       beamRssBytes: sum_key(beam_processes, :rssBytes),
       ingestRssBytes: ingest_rss_bytes(service_processes),
+      totalMemoryBytes: sum_memory_bytes(service_processes),
+      beamMemoryBytes: sum_memory_bytes(beam_processes),
+      ingestMemoryBytes: ingest_memory_bytes(service_processes),
       cpuTimeJiffies: sum_key(service_processes, :cpuTimeJiffies),
       beamCpuTimeJiffies: sum_key(beam_processes, :cpuTimeJiffies),
       cpuPercent: sum_key(service_processes, :cpuPercent),
@@ -856,6 +901,9 @@ defmodule SimpleMediaServer.SystemMetrics do
       totalRssBytes: sum_key(role_processes, :rssBytes),
       beamRssBytes: sum_key(beam_processes, :rssBytes),
       ingestRssBytes: ingest_rss_bytes(role_processes),
+      totalMemoryBytes: sum_memory_bytes(role_processes),
+      beamMemoryBytes: sum_memory_bytes(beam_processes),
+      ingestMemoryBytes: ingest_memory_bytes(role_processes),
       cpuTimeJiffies: sum_key(role_processes, :cpuTimeJiffies),
       beamCpuTimeJiffies: sum_key(beam_processes, :cpuTimeJiffies),
       cpuPercent: sum_key(role_processes, :cpuPercent),
@@ -867,6 +915,12 @@ defmodule SimpleMediaServer.SystemMetrics do
     processes
     |> Enum.filter(&ingest_os_process?/1)
     |> sum_key(:rssBytes)
+  end
+
+  defp ingest_memory_bytes(processes) do
+    processes
+    |> Enum.filter(&ingest_os_process?/1)
+    |> sum_memory_bytes()
   end
 
   defp simple_dvr_process?(%{serviceRole: role}) when is_binary(role), do: role != ""
@@ -893,6 +947,12 @@ defmodule SimpleMediaServer.SystemMetrics do
     processes
     |> Enum.filter(&nginx_process_sample?/1)
     |> sum_key(:rssBytes)
+  end
+
+  defp nginx_memory_bytes(processes) do
+    processes
+    |> Enum.filter(&nginx_process_sample?/1)
+    |> sum_memory_bytes()
   end
 
   defp nginx_process_sample?(%{name: name}) when is_binary(name), do: name == "nginx"
@@ -1050,6 +1110,16 @@ defmodule SimpleMediaServer.SystemMetrics do
     items
     |> Enum.map(&(Map.get(&1, key) || 0))
     |> Enum.sum()
+  end
+
+  defp sum_memory_bytes(items) do
+    items
+    |> Enum.map(&process_memory_bytes/1)
+    |> Enum.sum()
+  end
+
+  defp process_memory_bytes(process) do
+    Map.get(process, :pssBytes) || Map.get(process, :rssBytes) || 0
   end
 
   defp mfa_to_string({module, function, arity})
