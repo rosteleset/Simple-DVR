@@ -19,8 +19,8 @@ WebRTC viewer'ов через Rust `webrtc-rs`.
   rules удаляются, HLS rules остаются без `rtmpPush` match.
 - WebRTC playback сейчас рассчитан на active `ffmpeg_nif` stream и H.264/AVC
   или HEVC/H.265 video. HEVC выбирается только если browser offer содержит
-  `H265/90000` или `HEVC/90000`; audio track пока не публикуется, transcoding
-  отсутствует.
+  `H265/90000` или `HEVC/90000`; `pcm_alaw`/`pcm_mulaw` могут передаваться
+  passthrough как WebRTC `PCMA/8000` или `PCMU/8000`, transcoding отсутствует.
 
 ## Предварительные проверки
 

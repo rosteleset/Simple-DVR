@@ -6,7 +6,8 @@
 - просмотра архива по диапазону времени;
 - выгрузки архива в MP4;
 - автоматической очистки старых записей по `retentionDays`;
-- native WebRTC/WHEP-воспроизведения H.264 и поддерживаемых браузером HEVC live-потоков.
+- native WebRTC/WHEP-воспроизведения H.264 и поддерживаемых браузером HEVC
+  live-потоков с optional G.711 audio passthrough.
 
 Репозиторий: `https://github.com/rosteleset/Simple-DVR.git`
 
@@ -144,7 +145,7 @@ Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace-period перед `segment_index_recent_reconcile_needed` для свежего `mtime` текущей/предыдущей hour-директории, по умолчанию `2000`. Это даёт `SegmentWatcher` время доставить debounce-событие после записи сегмента и снижает ложные warning/reconcile при нормальной гонке `inotify`/debounce. `0` отключает grace-period.
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: уровень сжатия `.segment_index.term`, `0..9`, по умолчанию `6`. Для CPU A/B можно поставить `0` или `1`, если размер snapshot менее важен, чем CPU на сохранение индекса.
 
-`ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path и native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
+`ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path, native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
 
 ```bash
 scripts/build-ffmpeg-ingest-nif.sh
@@ -177,7 +178,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
-- воспроизводить live WebRTC через native SimpleDVR WHEP endpoint для H.264 потоков и HEVC потоков, когда браузер поддерживает HEVC WebRTC
+- воспроизводить live WebRTC через native SimpleDVR WHEP endpoint для H.264 потоков и HEVC потоков, когда браузер поддерживает HEVC WebRTC; для `pcm_alaw`/`pcm_mulaw` доступен audio passthrough как `PCMA/8000` или `PCMU/8000`
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования
@@ -190,7 +191,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Если панель открыта через Elixir-порт `3000`, native WHEP доступен на том же origin. `WHEP base URL` нужен только когда панель должна явно обращаться к другому SimpleDVR/nginx origin.
 
-Тег `WebRTC ready`/`WebRTC HEVC` в списке потоков означает, что последняя metadata потока сообщает H.264/AVC или HEVC/H.265 video codec и браузер может попробовать native WHEP playback. Для HEVC сервер выбирает H.265 только если browser offer содержит `H265/90000` или `HEVC/90000`; иначе остаётся fallback на HLS. Это не доказывает, что ICE/DTLS подключился или что браузер декодировал frames; при диагностике WebRTC playback разделяйте создание WHEP-сессии, ICE connection state и реальное воспроизведение в video element.
+Тег `WebRTC ready`/`WebRTC HEVC` в списке потоков означает, что последняя metadata потока сообщает H.264/AVC или HEVC/H.265 video codec и браузер может попробовать native WHEP playback. Для HEVC сервер выбирает H.265 только если browser offer содержит `H265/90000` или `HEVC/90000`; для `pcm_alaw`/`pcm_mulaw` добавляется optional G.711 audio passthrough, если browser offer содержит `PCMA/8000` или `PCMU/8000`. Иначе остаётся fallback на HLS. Это не доказывает, что ICE/DTLS подключился или что браузер декодировал frames; при диагностике WebRTC playback разделяйте создание WHEP-сессии, ICE connection state и реальное воспроизведение в video element.
 
 SimpleDVR больше не запускает ffprobe автоматически. Запущенные через `ffmpeg_nif` потоки заполняют ffprobe-compatible cache из metadata libavformat после открытия input, и cache переиспользуется, пока у потока не изменились `source` и `ffmpegInputArgs`. Web-панель или `POST /api/streams/:name/ffprobe` по-прежнему запускают настоящий ffprobe по требованию для ручной диагностики и подбора аргументов до запуска камеры. Глобальная настройка `ffprobeMaxConcurrency` ограничивает эти ручные ffprobe-задачи. Если ручной ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary`, пока её не заменит runtime metadata libavformat или следующий ручной ffprobe.
 

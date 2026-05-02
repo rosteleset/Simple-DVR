@@ -1,6 +1,8 @@
 (() => {
   const ADMIN_REFRESH_MS = 10000;
   const STREAM_PAGE_SIZE_KEY = "simple-dvr-stream-page-size";
+  const ONVIF_WORKSPACE_VISIBLE_KEY = "simple-dvr-onvif-workspace-visible";
+  const ONVIF_CAPABILITIES_EXPANDED_KEY = "simple-dvr-onvif-capabilities-expanded";
   const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
   const DEFAULT_STREAM_PAGE_SIZE = 50;
   const EVENT_LOG_LEVELS = ["debug", "info", "warning", "error"];
@@ -90,6 +92,13 @@
     onvifEditorExpanded: false,
     onvifFilter: "",
     onvifSelection: new Set(),
+    onvifEventCollectors: [],
+    onvifEventCollectorsSummary: { total: 0, running: 0, desired: 0 },
+    onvifEventCollectorsLoading: false,
+    onvifEventCollectorsBusy: false,
+    onvifEventCollectorSelection: new Set(),
+    onvifWorkspaceVisible: loadBooleanSetting(ONVIF_WORKSPACE_VISIBLE_KEY, true),
+    onvifCapabilitiesExpanded: loadBooleanSetting(ONVIF_CAPABILITIES_EXPANDED_KEY, true),
     onvifCapabilitiesChecking: false,
     onvifEvents: [],
     onvifEventsPage: 1,
@@ -214,6 +223,14 @@
     scanOnvif: document.getElementById("scan-onvif"),
     refreshOnvif: document.getElementById("refresh-onvif"),
     onvifScanSummary: document.getElementById("onvif-scan-summary"),
+    onvifLayout: document.getElementById("onvif-layout"),
+    toggleOnvifWorkspace: document.getElementById("toggle-onvif-workspace"),
+    refreshOnvifCollectors: document.getElementById("refresh-onvif-collectors"),
+    onvifCollectorsSummary: document.getElementById("onvif-collectors-summary"),
+    onvifCollectors: document.getElementById("onvif-collectors"),
+    selectPageOnvifCollectors: document.getElementById("select-page-onvif-collectors"),
+    stopSelectedOnvifCollectors: document.getElementById("stop-selected-onvif-collectors"),
+    stopAllOnvifCollectors: document.getElementById("stop-all-onvif-collectors"),
     onvifDevices: document.getElementById("onvif-devices"),
     onvifFilter: document.getElementById("onvif-filter"),
     onvifSelectionCount: document.getElementById("onvif-selection-count"),
@@ -221,6 +238,9 @@
     selectVisibleOnvif: document.getElementById("select-visible-onvif"),
     clearOnvifSelection: document.getElementById("clear-onvif-selection"),
     checkOnvifCapabilities: document.getElementById("check-onvif-capabilities"),
+    subscribeSelectedOnvifEvents: document.getElementById("subscribe-selected-onvif-events"),
+    onvifCapabilitiesPanel: document.getElementById("onvif-capabilities-panel"),
+    toggleOnvifCapabilities: document.getElementById("toggle-onvif-capabilities"),
     onvifCapabilities: document.getElementById("onvif-capabilities"),
     onvifSelectedSummary: document.getElementById("onvif-selected-summary"),
     refreshOnvifCapabilities: document.getElementById("refresh-onvif-capabilities"),
@@ -488,6 +508,17 @@
 
   function saveStreamPageSize(value) {
     window.localStorage.setItem(STREAM_PAGE_SIZE_KEY, String(value));
+  }
+
+  function loadBooleanSetting(key, fallback) {
+    const value = window.localStorage.getItem(key);
+    if (value === "true") return true;
+    if (value === "false") return false;
+    return fallback;
+  }
+
+  function saveBooleanSetting(key, value) {
+    window.localStorage.setItem(key, String(Boolean(value)));
   }
 
   async function loadStreams(keepSelection = true, options = {}) {
@@ -892,7 +923,9 @@
   function webrtcTagSpec(stream) {
     const summary = stream.ffprobeSummary || null;
     const videoCodec = normalizeCodec(summary && summary.videoCodec);
+    const audioCodec = webRtcAudioCodec(summary && summary.audioCodec);
     const hasWebRtcVideoCodec = webRtcCodecAvailable(videoCodec);
+    const hasWebRtcAudioCodec = webRtcAudioAvailable(audioCodec);
     if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
       const title = hevcCodec(videoCodec)
         ? "HEVC WebRTC требует браузер с video/H265 или video/HEVC в RTCRtpReceiver capabilities"
@@ -909,8 +942,8 @@
         label: hevcCodec(videoCodec) ? "WebRTC HEVC" : "WebRTC ready",
         status: "good",
         title: hevcCodec(videoCodec)
-          ? "Собственный WHEP endpoint SimpleDVR, HEVC/H.265"
-          : "Собственный WHEP endpoint SimpleDVR"
+          ? `Собственный WHEP endpoint SimpleDVR, HEVC/H.265${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
+          : `Собственный WHEP endpoint SimpleDVR${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
       };
     }
     return {
@@ -927,8 +960,21 @@
   function webRtcCodecAvailable(videoCodec) {
     if (videoCodec === "h264" || videoCodec === "avc1") return true;
     if (hevcCodec(videoCodec)) {
-      return browserSupportsAnyWebRtcMime(["video/h265", "video/hevc"]);
+      return browserSupportsAnyWebRtcMime("video", ["video/h265", "video/hevc"]);
     }
+    return false;
+  }
+
+  function webRtcAudioCodec(audioCodec) {
+    const codec = normalizeCodec(audioCodec);
+    if (["pcma", "pcm_alaw", "alaw", "g711a"].includes(codec)) return "pcma";
+    if (["pcmu", "pcm_mulaw", "mulaw", "g711u"].includes(codec)) return "pcmu";
+    return "";
+  }
+
+  function webRtcAudioAvailable(audioCodec) {
+    if (audioCodec === "pcma") return browserSupportsAnyWebRtcMime("audio", ["audio/pcma"]);
+    if (audioCodec === "pcmu") return browserSupportsAnyWebRtcMime("audio", ["audio/pcmu"]);
     return false;
   }
 
@@ -936,8 +982,8 @@
     return ["hevc", "h265", "hvc1", "hev1"].includes(videoCodec);
   }
 
-  function browserSupportsAnyWebRtcMime(mimeTypes) {
-    const capabilities = window.RTCRtpReceiver?.getCapabilities?.("video");
+  function browserSupportsAnyWebRtcMime(kind, mimeTypes) {
+    const capabilities = window.RTCRtpReceiver?.getCapabilities?.(kind);
     const codecs = Array.isArray(capabilities?.codecs) ? capabilities.codecs : [];
     const normalizedMimeTypes = mimeTypes.map(normalizeCodec);
     return codecs.some((codec) => normalizedMimeTypes.includes(normalizeCodec(codec.mimeType)));
@@ -1924,8 +1970,13 @@
       state.pc = pc;
       const media = new MediaStream();
       els.player.srcObject = media;
-      const transceiver = pc.addTransceiver("video", { direction: "recvonly" });
-      preferWebRtcCodec(transceiver, stream);
+      const videoTransceiver = pc.addTransceiver("video", { direction: "recvonly" });
+      preferWebRtcVideoCodec(videoTransceiver, stream);
+      const audioCodec = selectedWebRtcAudioCodec(stream);
+      if (webRtcAudioAvailable(audioCodec)) {
+        const audioTransceiver = pc.addTransceiver("audio", { direction: "recvonly" });
+        preferWebRtcAudioCodec(audioTransceiver, audioCodec);
+      }
       pc.ontrack = (event) => media.addTrack(event.track);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -1963,15 +2014,31 @@
     }
   }
 
-  function preferWebRtcCodec(transceiver, stream) {
-    if (!transceiver.setCodecPreferences || !window.RTCRtpReceiver?.getCapabilities) return;
+  function selectedWebRtcAudioCodec(stream) {
+    const summary = stream && stream.ffprobeSummary ? stream.ffprobeSummary : null;
+    return webRtcAudioCodec(summary && summary.audioCodec);
+  }
 
+  function preferWebRtcVideoCodec(transceiver, stream) {
     const summary = stream && stream.ffprobeSummary ? stream.ffprobeSummary : null;
     const videoCodec = normalizeCodec(summary && summary.videoCodec);
     const preferredMimes = hevcCodec(videoCodec)
       ? ["video/h265", "video/hevc"]
       : ["video/h264"];
-    const capabilities = window.RTCRtpReceiver.getCapabilities("video");
+    preferWebRtcCodec(transceiver, "video", preferredMimes);
+  }
+
+  function preferWebRtcAudioCodec(transceiver, audioCodec) {
+    const preferredMimes =
+      audioCodec === "pcma" ? ["audio/pcma"] : audioCodec === "pcmu" ? ["audio/pcmu"] : [];
+    preferWebRtcCodec(transceiver, "audio", preferredMimes);
+  }
+
+  function preferWebRtcCodec(transceiver, kind, preferredMimes) {
+    if (!transceiver.setCodecPreferences || !window.RTCRtpReceiver?.getCapabilities) return;
+    if (!Array.isArray(preferredMimes) || preferredMimes.length === 0) return;
+
+    const capabilities = window.RTCRtpReceiver.getCapabilities(kind);
     const codecs = Array.isArray(capabilities?.codecs) ? capabilities.codecs : [];
     const normalizedPreferred = preferredMimes.map(normalizeCodec);
     const preferred = codecs.filter((codec) =>
@@ -2278,7 +2345,10 @@
           apiItem("ONVIF устройства", "GET", "/api/onvif/devices"),
           apiItem("ONVIF возможности", "POST", "/api/onvif/devices/capabilities/check"),
           apiItem("ONVIF события", "GET", "/api/onvif/devices/<id>/events"),
+          apiItem("ONVIF сборщики событий", "GET", "/api/onvif/events/subscriptions"),
+          apiItem("ONVIF bulk сборщиков", "POST", "/api/onvif/events/subscriptions/bulk"),
           apiItem("ONVIF подписка на события", "POST", "/api/onvif/devices/<id>/events/subscribe"),
+          apiItem("ONVIF остановка событий", "POST", "/api/onvif/devices/<id>/events/unsubscribe"),
           apiItem("Добавить поток", "POST", "/api/streams"),
           apiItem("Массовые операции", "POST", "/api/streams/bulk"),
           apiItem("Статус bulk-задачи", "GET", "/api/streams/bulk/<job-id>"),

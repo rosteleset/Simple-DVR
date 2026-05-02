@@ -287,6 +287,7 @@ http://127.0.0.1:3000/dashboard
 - Если операторы открывают панель через другой origin, укажите в панели `WHEP base URL` на публичный SimpleDVR origin.
 - WebRTC playback требует активный `ffmpeg_nif` producer и H.264/AVC или HEVC/H.265 video.
 - HEVC WebRTC включается только если browser offer содержит `H265/90000` или `HEVC/90000`; неподдерживаемые браузеры должны использовать HLS или fallback на H.264 source/transcode.
+- G.711 audio поддерживается только passthrough: `pcm_alaw` и `pcm_mulaw` могут публиковаться как WebRTC `PCMA/8000` и `PCMU/8000`, если browser offer содержит эти codecs.
 - Для browser WebRTC без транскодирования лучше использовать H.264 Baseline/Constrained Baseline для максимальной совместимости, либо HEVC только на клиентах с `video/H265`/`video/HEVC` в WebRTC capabilities; GOP/keyframe interval держите 2-5 секунд.
 
 ## Production-сборка

@@ -57,12 +57,18 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
   end
 
   def webrtc_whep_offer(camera_name, offer_sdp) do
-    webrtc_whep_offer(camera_name, offer_sdp, "h264")
+    webrtc_whep_offer(camera_name, offer_sdp, "h264", "none")
   end
 
   def webrtc_whep_offer(camera_name, offer_sdp, video_codec)
       when is_binary(camera_name) and is_binary(offer_sdp) and is_binary(video_codec) do
-    case nif_webrtc_whep_offer(camera_name, offer_sdp, video_codec) do
+    webrtc_whep_offer(camera_name, offer_sdp, video_codec, "none")
+  end
+
+  def webrtc_whep_offer(camera_name, offer_sdp, video_codec, audio_codec)
+      when is_binary(camera_name) and is_binary(offer_sdp) and is_binary(video_codec) and
+             is_binary(audio_codec) do
+    case nif_webrtc_whep_offer(camera_name, offer_sdp, video_codec, audio_codec) do
       {:ok, session_id, answer_sdp}
       when is_binary(session_id) and is_binary(answer_sdp) and session_id != "" ->
         {:ok, %{session_id: session_id, answer_sdp: answer_sdp}}
@@ -144,7 +150,7 @@ defmodule SimpleMediaServer.Native.FFmpegIngest do
   defp nif_export_mp4(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_export_jpeg(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
 
-  defp nif_webrtc_whep_offer(_camera_name, _offer_sdp, _video_codec),
+  defp nif_webrtc_whep_offer(_camera_name, _offer_sdp, _video_codec, _audio_codec),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_webrtc_close(_session_id), do: :erlang.nif_error(:nif_not_loaded)

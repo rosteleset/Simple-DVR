@@ -17,7 +17,12 @@ defmodule SimpleMediaServer.Web.WhepController do
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, answer} <-
-               FFmpegIngest.webrtc_whep_offer(camera.name, body, webrtc_video_codec(camera)) do
+               FFmpegIngest.webrtc_whep_offer(
+                 camera.name,
+                 body,
+                 webrtc_video_codec(camera),
+                 webrtc_audio_codec(camera)
+               ) do
           WebRTCSessionStore.track(conn, camera.name, answer.session_id)
 
           conn
@@ -126,6 +131,22 @@ defmodule SimpleMediaServer.Web.WhepController do
     case codec |> String.trim() |> String.downcase() do
       codec when codec in ["hevc", "h265", "hvc1", "hev1"] -> "h265"
       _other -> "h264"
+    end
+  end
+
+  defp webrtc_audio_codec(camera) do
+    case FFprobeStore.summary_current(camera) do
+      %{audioCodec: codec} when is_binary(codec) -> normalize_audio_codec(codec)
+      %{"audioCodec" => codec} when is_binary(codec) -> normalize_audio_codec(codec)
+      _other -> "none"
+    end
+  end
+
+  defp normalize_audio_codec(codec) do
+    case codec |> String.trim() |> String.downcase() do
+      codec when codec in ["pcma", "pcm_alaw", "alaw", "g711a"] -> "pcma"
+      codec when codec in ["pcmu", "pcm_mulaw", "mulaw", "g711u"] -> "pcmu"
+      _other -> "none"
     end
   end
 end

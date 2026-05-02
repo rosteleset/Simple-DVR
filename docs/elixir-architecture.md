@@ -187,11 +187,12 @@ forward the original query string to the internal playlist URL.
 
 `Web.WhepController` accepts `POST /:camera/whep/` with an SDP offer
 (`application/sdp`), applies the same `PlaybackAuth` used by HLS playlists, and
-calls `Native.FFmpegIngest.webrtc_whep_offer/3`. The Rust NIF creates a WebRTC
+calls `Native.FFmpegIngest.webrtc_whep_offer/4`. The Rust NIF creates a WebRTC
 peer connection through `webrtc-rs`; ICE, DTLS, SRTP, RTP, and RTCP are handled
-by the library, while SimpleDVR forwards H.264 or HEVC samples from the existing
-libavformat ingest loop. HEVC is selected only when stream metadata reports
-HEVC/H.265 and the browser offer advertises `H265/90000` or `HEVC/90000`.
+by the library, while SimpleDVR forwards H.264/HEVC video samples and optional
+G.711 audio packets from the existing libavformat ingest loop. HEVC is selected
+only when stream metadata reports HEVC/H.265 and the browser offer advertises
+`H265/90000` or `HEVC/90000`.
 
 WHEP sessions live in a native registry by `session_id`; the response is
 `201 Created` with `Location: /:camera/whep/:session_id`, and cleanup is exposed
@@ -202,7 +203,8 @@ archive writing.
 Current experimental limitations:
 
 - H.264/AVC or HEVC/H.265 video copy only;
-- no audio track yet;
+- optional G.711 audio passthrough for `pcm_alaw`/`pcm_mulaw` as WebRTC
+  `PCMA/8000` or `PCMU/8000`;
 - no transcoding;
 - HEVC playback depends on browser `video/H265`/`video/HEVC` WebRTC support;
 - TURN/STUN configuration is not exposed yet.

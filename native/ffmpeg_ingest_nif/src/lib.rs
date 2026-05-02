@@ -143,6 +143,7 @@ struct TimestampState {
 struct InputStreamInfo {
     medium: media::Type,
     codec_id: codec::Id,
+    audio_sample_rate: Option<u32>,
     h264_parameter_sets: Vec<Vec<u8>>,
     hevc_parameter_sets: Vec<Vec<u8>>,
 }
@@ -254,6 +255,7 @@ fn nif_webrtc_whep_offer(
     camera_name: String,
     offer_sdp: String,
     video_codec: String,
+    audio_codec: String,
 ) -> NifResult<(Atom, String, String)> {
     let Some(codec) = webrtc_live::WebrtcVideoCodec::from_name(&video_codec) else {
         return Ok((
@@ -263,7 +265,9 @@ fn nif_webrtc_whep_offer(
         ));
     };
 
-    match webrtc_live::whep_offer(camera_name, offer_sdp, codec) {
+    let audio_codec = webrtc_live::WebrtcAudioCodec::from_name(&audio_codec);
+
+    match webrtc_live::whep_offer(camera_name, offer_sdp, codec, audio_codec) {
         Ok(answer) => Ok((atoms::ok(), answer.session_id, answer.answer_sdp)),
         Err(reason) => Ok((atoms::error(), String::new(), reason)),
     }
@@ -587,6 +591,10 @@ fn positive_i64(value: i64) -> Option<i64> {
     }
 }
 
+fn positive_u32(value: i32) -> Option<u32> {
+    u32::try_from(value).ok().filter(|value| *value > 0)
+}
+
 fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
     let mut input_options = Dictionary::new();
 
@@ -607,11 +615,23 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     let input_stream_infos = ictx
         .streams()
-        .map(|stream| InputStreamInfo {
-            medium: stream.parameters().medium(),
-            codec_id: stream.parameters().id(),
-            h264_parameter_sets: h264_parameter_sets(&stream),
-            hevc_parameter_sets: hevc_parameter_sets(&stream),
+        .map(|stream| {
+            let parameters = stream.parameters();
+            let medium = parameters.medium();
+            let codec_id = parameters.id();
+            let audio_sample_rate = if medium == media::Type::Audio {
+                unsafe { positive_u32((*parameters.as_ptr()).sample_rate) }
+            } else {
+                None
+            };
+
+            InputStreamInfo {
+                medium,
+                codec_id,
+                audio_sample_rate,
+                h264_parameter_sets: h264_parameter_sets(&stream),
+                hevc_parameter_sets: hevc_parameter_sets(&stream),
+            }
         })
         .collect::<Vec<_>>();
 
@@ -1320,61 +1340,123 @@ fn maybe_broadcast_webrtc_sample(
         return;
     }
 
-    if stream_info.medium != media::Type::Video {
-        return;
-    }
-
     let Some(data) = packet.data() else {
         return;
     };
 
-    let duration = sample_duration(packet.duration(), input_time_base, estimated_duration);
+    if data.is_empty() {
+        return;
+    }
 
-    match stream_info.codec_id {
-        codec::Id::H264 => {
-            let parameter_sets = if packet.is_key() {
-                stream_info.h264_parameter_sets.clone()
-            } else {
-                Vec::new()
-            };
+    match stream_info.medium {
+        media::Type::Video => {
+            let duration = sample_duration(packet.duration(), input_time_base, estimated_duration);
 
-            let Some(sample_data) = h264_sample_bytes(data, &parameter_sets, packet.is_key())
-            else {
-                return;
-            };
+            match stream_info.codec_id {
+                codec::Id::H264 => {
+                    let parameter_sets = if packet.is_key() {
+                        stream_info.h264_parameter_sets.clone()
+                    } else {
+                        Vec::new()
+                    };
 
-            webrtc_live::broadcast_h264_sample(
-                &config.camera_name,
-                webrtc_live::WebrtcSample {
-                    data: sample_data,
-                    duration,
-                },
-            );
+                    let Some(sample_data) =
+                        h264_sample_bytes(data, &parameter_sets, packet.is_key())
+                    else {
+                        return;
+                    };
+
+                    webrtc_live::broadcast_h264_sample(
+                        &config.camera_name,
+                        webrtc_live::WebrtcSample {
+                            data: sample_data,
+                            duration,
+                        },
+                    );
+                }
+
+                codec::Id::HEVC => {
+                    let parameter_sets = if packet.is_key() {
+                        stream_info.hevc_parameter_sets.clone()
+                    } else {
+                        Vec::new()
+                    };
+
+                    let Some(sample_data) =
+                        hevc_sample_bytes(data, &parameter_sets, packet.is_key())
+                    else {
+                        return;
+                    };
+
+                    webrtc_live::broadcast_h265_sample(
+                        &config.camera_name,
+                        webrtc_live::WebrtcSample {
+                            data: sample_data,
+                            duration,
+                        },
+                    );
+                }
+
+                _other => {}
+            }
         }
 
-        codec::Id::HEVC => {
-            let parameter_sets = if packet.is_key() {
-                stream_info.hevc_parameter_sets.clone()
-            } else {
-                Vec::new()
-            };
-
-            let Some(sample_data) = hevc_sample_bytes(data, &parameter_sets, packet.is_key())
-            else {
+        media::Type::Audio => {
+            let Some(duration) = g711_passthrough_duration(
+                data.len(),
+                packet.duration(),
+                input_time_base,
+                estimated_duration,
+                stream_info.audio_sample_rate,
+            ) else {
                 return;
             };
 
-            webrtc_live::broadcast_h265_sample(
-                &config.camera_name,
-                webrtc_live::WebrtcSample {
-                    data: sample_data,
-                    duration,
-                },
-            );
+            let sample = webrtc_live::WebrtcSample {
+                data: bytes::Bytes::copy_from_slice(data),
+                duration,
+            };
+
+            match stream_info.codec_id {
+                codec::Id::PCM_ALAW => {
+                    webrtc_live::broadcast_pcma_sample(&config.camera_name, sample);
+                }
+
+                codec::Id::PCM_MULAW => {
+                    webrtc_live::broadcast_pcmu_sample(&config.camera_name, sample);
+                }
+
+                _other => {}
+            }
         }
 
         _other => {}
     }
+}
+
+fn g711_passthrough_duration(
+    data_len: usize,
+    packet_duration: i64,
+    input_time_base: Rational,
+    estimated_duration: i64,
+    sample_rate: Option<u32>,
+) -> Option<Duration> {
+    let sample_rate = sample_rate.unwrap_or(8_000);
+
+    if data_len == 0 || sample_rate != 8_000 {
+        return None;
+    }
+
+    if packet_duration > 1 || estimated_duration > 1 {
+        return Some(sample_duration(
+            packet_duration,
+            input_time_base,
+            estimated_duration,
+        ));
+    }
+
+    let seconds = (data_len as f64 / f64::from(sample_rate)).clamp(0.001, 1.0);
+    Some(Duration::from_secs_f64(seconds))
 }
 
 fn h264_sample_bytes(
@@ -2336,6 +2418,30 @@ mod tests {
             3600
         );
         assert_eq!(duration_from_next_dts(None, Some(10_510), 3600), 3600);
+    }
+
+    #[test]
+    fn g711_duration_uses_packet_duration_when_available() {
+        assert_eq!(
+            g711_passthrough_duration(160, 160, Rational(1, 8000), 1, Some(8_000)),
+            Some(Duration::from_millis(20))
+        );
+    }
+
+    #[test]
+    fn g711_duration_falls_back_to_payload_size_for_generated_duration() {
+        assert_eq!(
+            g711_passthrough_duration(160, 1, Rational(1, 8000), 1, Some(8_000)),
+            Some(Duration::from_millis(20))
+        );
+    }
+
+    #[test]
+    fn g711_duration_rejects_non_8khz_passthrough() {
+        assert_eq!(
+            g711_passthrough_duration(160, 160, Rational(1, 16000), 1, Some(16_000)),
+            None
+        );
     }
 
     #[test]
