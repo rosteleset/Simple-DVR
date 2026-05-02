@@ -764,12 +764,30 @@
   function renderStreamSummary() {
     const stats = streamStats();
     const items = [
-      { label: "Всего", value: stats.total, status: "total", filter: "all", title: "Показать все потоки" },
-      { label: "Config on", value: stats.enabled, status: "enabled", filter: "enabled" },
-      { label: "Config off", value: stats.disabled, status: "disabled", filter: "disabled" },
-      { label: "Runtime on", value: stats.runtimeDesired, status: "ffmpeg-running", filter: "runtime-on" },
-      { label: "Runtime off", value: stats.runtimeStopped, status: "disabled", filter: "runtime-off" },
-      { label: "Пишут архив", value: stats.archiveWriting, status: "archive", filter: "archive-writing" },
+      { label: "Всего", value: stats.total, status: "total", filter: "all", title: "Все потоки в конфиге" },
+      { label: "Config on", value: stats.enabled, status: "enabled", filter: "enabled", title: "Потоки, включённые в конфиге" },
+      { label: "Config off", value: stats.disabled, status: "disabled", filter: "disabled", title: "Потоки, выключенные в конфиге" },
+      {
+        label: "Runtime on",
+        value: stats.runtimeDesired,
+        status: "ffmpeg-running",
+        filter: "runtime-on",
+        title: "Потоки, которые должны быть запущены сейчас"
+      },
+      {
+        label: "Runtime off",
+        value: stats.runtimeStopped,
+        status: "disabled",
+        filter: "runtime-off",
+        title: "Потоки, которые сейчас не должны быть запущены"
+      },
+      {
+        label: "Пишут архив",
+        value: stats.archiveWriting,
+        status: "archive",
+        filter: "archive-writing",
+        title: "Потоки, у которых сейчас идёт запись архива"
+      },
       {
         label: "Не пишут архив",
         value: stats.archiveNotWriting,
@@ -777,7 +795,13 @@
         filter: "archive-not-writing",
         title: "Потоки, где runtime нужен, но архив сейчас не пишется"
       },
-      { label: "Ingest ok", value: stats.ffmpegRunning, status: "ffmpeg-running", filter: "ffmpeg-running" },
+      {
+        label: "Ingest ok",
+        value: stats.ffmpegRunning,
+        status: "ffmpeg-running",
+        filter: "ffmpeg-running",
+        title: "Потоки, где ingest producer жив и отдаёт данные"
+      },
       {
         label: "Ingest нет",
         value: stats.ffmpegFailed,
@@ -785,16 +809,21 @@
         filter: "ffmpeg-failed",
         title: "Потоки, где runtime нужен, но ingest producer не жив"
       },
-      { label: "FFmpeg NIF", value: stats.ffmpegNif, status: "producer", filter: "producer-ffmpeg-nif" },
-      { label: "FFmpeg", value: stats.ffmpeg, status: "producer", filter: "producer-ffmpeg" },
       {
-        label: "Ffprobe error",
-        value: stats.ffprobeError,
-        status: "ffprobe-error",
-        filter: "ffprobe-error",
-        title: "Потоки, где последний ffprobe завершился ошибкой"
+        label: "FFmpeg NIF",
+        value: stats.ffmpegNif,
+        status: "producer",
+        filter: "producer-ffmpeg-nif",
+        title: "Потоки, которые пишутся через встроенный ffmpeg_nif ingest"
       },
-      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting" }
+      {
+        label: "FFmpeg",
+        value: stats.ffmpeg,
+        status: "producer",
+        filter: "producer-ffmpeg",
+        title: "Потоки, которые пишутся через внешний ffmpeg-процесс"
+      },
+      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting", title: "Потоки, которые сейчас находятся в рестарте" }
     ];
 
     els.streamSummary.innerHTML = "";
@@ -805,7 +834,8 @@
       if (summaryCardActive(filter)) item.classList.add("is-active");
       item.dataset.summaryFilter = filter;
       item.setAttribute("aria-pressed", summaryCardActive(filter) ? "true" : "false");
-      if (title) item.title = title;
+      item.title = title || label;
+      item.setAttribute("aria-label", `${label}: ${value}. ${title || ""}`.trim());
       item.innerHTML = `
         <span class="stream-stat-value">${value}</span>
         <span class="stream-stat-label">${label}</span>
@@ -830,7 +860,6 @@
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
       ffmpegNif: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
       ffmpeg: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg").length,
-      ffprobeError: searched.filter(ffprobeError).length,
       restarting: searched.filter((stream) => stream.restarting).length
     };
   }
@@ -1286,8 +1315,6 @@
         return effectiveIngestProducer(stream) === "ffmpeg_nif";
       case "producer-ffmpeg":
         return effectiveIngestProducer(stream) === "ffmpeg";
-      case "ffprobe-error":
-        return ffprobeError(stream);
       case "restarting":
         return Boolean(stream.restarting);
       default:
@@ -1297,10 +1324,6 @@
 
   function archiveWriting(stream) {
     return Boolean(stream.runtimeDesired && stream.archiveStatus && stream.archiveStatus.writing);
-  }
-
-  function ffprobeError(stream) {
-    return Boolean(stream.ffprobeSummary && stream.ffprobeSummary.status === "error");
   }
 
   function effectiveIngestProducer(stream) {

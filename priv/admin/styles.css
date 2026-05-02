@@ -317,7 +317,10 @@ button.stream-stat:hover,
   font-size: 11px;
   line-height: 1.2;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 .stream-stat.is-enabled,
@@ -335,8 +338,7 @@ button.stream-stat:hover,
 }
 
 .stream-stat.is-archive-missing,
-.stream-stat.is-ffmpeg-failed,
-.stream-stat.is-ffprobe-error {
+.stream-stat.is-ffmpeg-failed {
   border-color: rgba(179, 38, 30, 0.32);
 }
 
@@ -2778,15 +2780,13 @@ button.stream-stat:hover,
 }
 
 .stream-stat.is-archive-missing,
-.stream-stat.is-ffmpeg-failed,
-.stream-stat.is-ffprobe-error {
+.stream-stat.is-ffmpeg-failed {
   border-color: #f1bdb8;
   background: #fffbfa;
 }
 
 .stream-stat.is-archive-missing::before,
-.stream-stat.is-ffmpeg-failed::before,
-.stream-stat.is-ffprobe-error::before {
+.stream-stat.is-ffmpeg-failed::before {
   background: var(--red);
 }
 
