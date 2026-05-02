@@ -1215,14 +1215,14 @@ video {
 
 .onvif-layout {
   display: grid;
-  grid-template-columns: minmax(520px, 1.15fr) minmax(380px, 0.85fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(380px, 0.85fr);
   gap: 14px;
   align-items: start;
 }
 
 .onvif-events-layout {
   display: grid;
-  grid-template-columns: minmax(520px, 1fr) minmax(360px, 0.72fr);
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 0.72fr);
   gap: 14px;
   align-items: start;
 }
@@ -1235,6 +1235,7 @@ video {
 
 .onvif-form,
 .onvif-list-panel,
+.onvif-collectors-panel,
 .onvif-device-workspace,
 .onvif-events-workspace {
   display: grid;
@@ -1491,10 +1492,28 @@ video {
 .onvif-collector-state {
   display: grid;
   gap: 4px;
+  min-width: 0;
 }
 
 .onvif-collector-state small {
   color: var(--muted);
+  display: -webkit-box;
+  line-height: 1.35;
+  max-height: calc(1.35em * 2);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.onvif-collector-state .onvif-status {
+  justify-self: start;
+  max-width: 100%;
+}
+
+.onvif-collector-events-cell {
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .onvif-table {
@@ -2917,17 +2936,23 @@ button.stream-stat:hover,
   bottom: 16px;
   width: 42px;
   height: 42px;
-  border-color: rgba(0, 124, 137, 0.38);
+  min-height: 42px;
+  border-color: var(--line-strong);
+  border-radius: var(--radius-xs);
   background: #fff;
   color: var(--gold);
-  box-shadow: 0 8px 24px rgba(28, 24, 17, 0.08);
+  box-shadow: 0 10px 28px rgba(28, 24, 17, 0.1);
 }
 
 .stream-sidebar-scroll-top:hover,
 .panel-scroll-top:hover,
 .scroll-top-button:hover {
-  border-color: rgba(0, 124, 137, 0.55);
+  border-color: var(--gold);
   background: #fffdfa;
+}
+
+body.is-onvif-camera-columns .scroll-top-button {
+  display: none !important;
 }
 
 .stream-item {
@@ -2982,6 +3007,23 @@ button.stream-stat:hover,
   min-height: 22px;
   padding: 2px 7px;
   font-size: 10px;
+}
+
+button.stream-tag {
+  min-height: 22px;
+  border-radius: 999px;
+  box-shadow: none;
+  line-height: 1.2;
+  white-space: nowrap;
+  appearance: none;
+}
+
+button.stream-tag:hover {
+  filter: brightness(0.98);
+}
+
+.stream-tag-filter.is-active {
+  box-shadow: 0 0 0 2px rgba(201, 148, 63, 0.32);
 }
 
 .stream-tag.is-media,
@@ -3276,13 +3318,13 @@ button.stream-stat:hover,
 }
 
 .onvif-layout {
-  grid-template-columns: minmax(520px, 1.15fr) minmax(380px, 0.85fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(380px, 0.85fr);
   gap: 18px;
   align-items: stretch;
 }
 
 .onvif-events-layout {
-  grid-template-columns: minmax(520px, 1fr) minmax(360px, 0.72fr);
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 0.72fr);
   gap: 18px;
 }
 
@@ -3297,6 +3339,7 @@ button.stream-stat:hover,
 
 .onvif-layout .onvif-list-panel,
 .onvif-layout .onvif-device-workspace {
+  position: relative;
   max-height: max(420px, calc(100vh - var(--topbar-h) - 250px));
   overflow: auto;
   overscroll-behavior: contain;
@@ -3317,8 +3360,11 @@ button.stream-stat:hover,
 }
 
 .onvif-layout .panel-scroll-top {
+  position: fixed;
+  bottom: auto;
+  z-index: 45;
   flex: none;
-  margin: 14px 0 0 auto;
+  margin: 0;
 }
 
 .table-shell,
@@ -3829,4 +3875,95 @@ button.square-icon-btn:disabled {
   color: var(--muted-2);
   opacity: 1;
   box-shadow: none;
+}
+
+/* Stream summary cards need enough horizontal space for icon/value and a full
+   label row, otherwise mobile-like truncation appears on the desktop sidebar. */
+.layout {
+  grid-template-columns: 390px minmax(0, 1fr);
+}
+
+.stream-summary-grid {
+  gap: 12px;
+}
+
+.stream-stat {
+  grid-template-columns: 50px minmax(0, 1fr);
+  grid-template-areas:
+    "icon value"
+    "label label";
+  align-items: center;
+  min-height: 104px;
+  padding: 14px 14px 13px;
+  gap: 8px 12px;
+}
+
+.stream-stat-icon {
+  grid-area: icon;
+  width: 50px;
+  height: 50px;
+}
+
+.stream-stat-copy {
+  display: contents;
+}
+
+.stream-stat-value {
+  grid-area: value;
+  align-self: center;
+  min-width: 0;
+  font-size: 32px;
+  line-height: 0.95;
+}
+
+.stream-stat-label {
+  grid-area: label;
+  display: block;
+  min-height: 31px;
+  overflow: visible;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.2;
+  text-overflow: clip;
+  white-space: normal;
+  -webkit-line-clamp: unset;
+  -webkit-box-orient: initial;
+}
+
+@media (max-width: 1250px) {
+  .layout {
+    grid-template-columns: 360px minmax(0, 1fr);
+  }
+
+  .stream-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .stream-stat {
+    grid-template-columns: 54px minmax(0, 1fr);
+    min-height: 104px;
+    padding: 14px;
+    gap: 8px 12px;
+  }
+
+  .stream-stat-icon {
+    width: 54px;
+    height: 54px;
+  }
+
+  .stream-stat-value {
+    font-size: 34px;
+  }
+
+  .stream-stat-label {
+    font-size: 14px;
+  }
 }

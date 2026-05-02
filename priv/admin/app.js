@@ -96,6 +96,7 @@
     lastFormKey: null,
     streamFilter: "",
     summaryFilter: null,
+    streamTagFilter: null,
     streamPage: 1,
     streamPageSize: loadStreamPageSize(),
     activePage: "main",
@@ -804,8 +805,40 @@
     window.requestAnimationFrame(() => {
       const canScroll = panel.scrollHeight > panel.clientHeight + 24;
       const scrolled = panel.scrollTop > 120;
-      button.hidden = !(active && canScroll && scrolled);
+      const visible = active && canScroll && scrolled && panelInViewport(panel);
+      button.hidden = !visible;
+      if (button.classList.contains("panel-scroll-top")) {
+        if (visible) positionPanelScrollTop(panel, button);
+        else resetPanelScrollTopPosition(button);
+      }
     });
+  }
+
+  function panelInViewport(panel) {
+    const rect = panel.getBoundingClientRect();
+    return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+  }
+
+  function positionPanelScrollTop(panel, button) {
+    const rect = panel.getBoundingClientRect();
+    const size = button.offsetWidth || 42;
+    const inset = 16;
+    const left = Math.min(rect.right - size - inset, window.innerWidth - size - inset);
+    const top = Math.min(rect.bottom - size - inset, window.innerHeight - size - inset);
+    button.style.left = `${Math.max(rect.left + inset, left)}px`;
+    button.style.top = `${Math.max(rect.top + inset, top)}px`;
+  }
+
+  function resetPanelScrollTopPosition(button) {
+    button.style.left = "";
+    button.style.top = "";
+  }
+
+  function updatePageModeClasses() {
+    document.body.classList.toggle(
+      "is-onvif-camera-columns",
+      state.activePage === "onvif" && state.onvifSection === "cameras"
+    );
   }
 
   function scrollStreamsSidebarTop() {
@@ -943,7 +976,7 @@
   }
 
   function summaryCardActive(filter) {
-    if (filter === "all") return !state.summaryFilter && !state.streamFilter.trim();
+    if (filter === "all") return !state.summaryFilter && !state.streamTagFilter && !state.streamFilter.trim();
     return state.summaryFilter === filter;
   }
 
@@ -1073,15 +1106,33 @@
       specs.push({
         label: `${effectiveIngestProducer(stream)} ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`,
         status: "good",
+        filter: streamProducerTagFilter(stream),
         title: stream.ffmpegStartedAtUnix ? `started ${formatDateTime(stream.ffmpegStartedAtUnix)}` : ""
       });
     }
     if (summary && summary.status === "ok") {
-      if (summary.videoCodec) specs.push({ label: `V ${summary.videoCodec}`, status: "media" });
-      if (summary.audioCodec) specs.push({ label: `A ${summary.audioCodec}`, status: "media" });
+      if (summary.videoCodec) {
+        specs.push({
+          label: `V ${summary.videoCodec}`,
+          status: "media",
+          filter: `video:${normalizeCodec(summary.videoCodec)}`
+        });
+      }
+      if (summary.audioCodec) {
+        specs.push({
+          label: `A ${summary.audioCodec}`,
+          status: "media",
+          filter: `audio:${normalizeCodec(summary.audioCodec)}`
+        });
+      }
       if (summary.bitRate) specs.push({ label: formatProbeBitrate(summary.bitRate), status: "media" });
     } else if (summary && summary.status === "error") {
-      specs.push({ label: "ffprobe error", status: "bad", title: summary.error || "ffprobe failed" });
+      specs.push({
+        label: "ffprobe error",
+        status: "bad",
+        filter: "ffprobe:error",
+        title: summary.error || "ffprobe failed"
+      });
     }
     specs.push(webrtcTagSpec(stream));
     return specs;
@@ -1093,6 +1144,7 @@
     return {
       label: producer,
       status: "media",
+      filter: streamProducerTagFilter(stream),
       title: configured === "inherit" ? "inherits global producer setting" : `configured ${configured}`
     };
   }
@@ -1103,6 +1155,7 @@
     return {
       label: archiveProblemLabel(status.reason),
       status: "bad",
+      filter: `archive:${status.reason || "unknown"}`,
       title: status.message || "archive is not receiving valid media segments"
     };
   }
@@ -1122,12 +1175,27 @@
     }
   }
 
-  function streamTag({ label, status = "media", title = "" }) {
-    const tag = document.createElement("span");
-    tag.className = `stream-tag is-${status}`;
+  function streamTag(spec) {
+    const { label, status = "media", title = "" } = spec;
+    const tag = document.createElement("button");
+    const filter = streamTagFilterValue(spec);
+    tag.type = "button";
+    tag.className = `stream-tag stream-tag-filter is-${status}`;
+    if (state.streamTagFilter === filter) tag.classList.add("is-active");
     tag.textContent = label;
-    if (title) tag.title = title;
+    tag.dataset.streamTagFilter = filter;
+    tag.dataset.streamTagLabel = label;
+    tag.setAttribute("aria-pressed", state.streamTagFilter === filter ? "true" : "false");
+    tag.title = title ? `${title}. Фильтровать по тегу` : `Фильтровать по тегу ${label}`;
     return tag;
+  }
+
+  function streamProducerTagFilter(stream) {
+    return `producer:${effectiveIngestProducer(stream)}`;
+  }
+
+  function streamTagFilterValue(spec) {
+    return spec.filter || `${spec.status || "media"}:${spec.label}`;
   }
 
   function webrtcTagSpec(stream) {
@@ -1144,6 +1212,7 @@
       return {
         label: "WebRTC codec нет",
         status: "bad",
+        filter: "webrtc:codec-missing",
         title
       };
     }
@@ -1151,6 +1220,7 @@
       return {
         label: hevcCodec(videoCodec) ? "WebRTC HEVC" : "WebRTC ready",
         status: "good",
+        filter: hevcCodec(videoCodec) ? "webrtc:hevc" : "webrtc:ready",
         title: hevcCodec(videoCodec)
           ? `Собственный WHEP endpoint SimpleDVR, HEVC/H.265${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
           : `Собственный WHEP endpoint SimpleDVR${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
@@ -1159,6 +1229,7 @@
     return {
       label: "WebRTC ?",
       status: "warn",
+      filter: "webrtc:unknown",
       title: "Нужен H.264/AVC или HEVC/H.265 с поддержкой браузера"
     };
   }
@@ -1348,7 +1419,7 @@
   }
 
   function filteredStreams() {
-    return filterStreamsBySummary(searchFilteredStreams());
+    return filterStreamsByTag(filterStreamsBySummary(searchFilteredStreams()));
   }
 
   function searchFilteredStreams() {
@@ -1369,6 +1440,13 @@
   function filterStreamsBySummary(streams) {
     if (!state.summaryFilter) return streams;
     return streams.filter((stream) => matchesSummaryFilter(stream, state.summaryFilter));
+  }
+
+  function filterStreamsByTag(streams) {
+    if (!state.streamTagFilter) return streams;
+    return streams.filter((stream) => {
+      return streamTagSpecs(stream).some((spec) => streamTagFilterValue(spec) === state.streamTagFilter);
+    });
   }
 
   function matchesSummaryFilter(stream, filter) {
@@ -3214,6 +3292,7 @@
   function renderOnvifSections() {
     const section = ONVIF_SECTIONS.includes(state.onvifSection) ? state.onvifSection : "cameras";
     state.onvifSection = section;
+    updatePageModeClasses();
 
     els.onvifSectionTabs.forEach((button) => {
       const active = button.dataset.onvifSection === section;
@@ -3420,6 +3499,7 @@
     });
 
     const statusCell = document.createElement("td");
+    statusCell.className = "onvif-collector-status-cell";
     const statusWrap = document.createElement("div");
     statusWrap.className = "onvif-collector-state";
     statusWrap.appendChild(onvifCollectorStatusBadge(collector));
@@ -3433,6 +3513,7 @@
     row.appendChild(statusCell);
 
     const eventsCell = document.createElement("td");
+    eventsCell.className = "onvif-collector-events-cell";
     eventsCell.textContent = onvifCollectorCounters(collector);
     row.appendChild(eventsCell);
 
@@ -5107,6 +5188,7 @@
 
   async function openStreamFromOnvif(name) {
     state.summaryFilter = null;
+    state.streamTagFilter = null;
     state.streamFilter = name;
     state.streamPage = 1;
     if (els.streamSearch) els.streamSearch.value = name;
@@ -5177,7 +5259,7 @@
   function selectOnvifEventCollector(collector) {
     const device = onvifDeviceFromCollector(collector);
     switchOnvifSection("events", { loadEvents: false });
-    fillOnvifForm(device, { forceEvents: true, showWorkspace: false });
+    fillOnvifForm(device, { forceEvents: true });
   }
 
   function onvifDeviceFromCollector(collector) {
@@ -5486,6 +5568,8 @@
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
+      state.summaryFilter = null;
+      state.streamTagFilter = null;
       state.streamPage = 1;
       renderStreams();
     });
@@ -5520,6 +5604,7 @@
       updateStreamSidebarScrollTop();
       updateOnvifColumnScrollTops();
     });
+    window.addEventListener("scroll", updateOnvifColumnScrollTops, { passive: true });
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.openStreamOnvif.addEventListener("click", () => guarded(openSelectedStreamOnvif));
     els.reloadEmbedPlayer.addEventListener("click", () => guarded(() => {
@@ -5711,10 +5796,12 @@
 
     if (filter === "all") {
       state.summaryFilter = null;
+      state.streamTagFilter = null;
       state.streamFilter = "";
       els.streamSearch.value = "";
     } else {
       state.summaryFilter = state.summaryFilter === filter ? null : filter;
+      state.streamTagFilter = null;
     }
 
     state.streamPage = 1;
@@ -5724,6 +5811,14 @@
   function handleStreamListClick(event) {
     if (!(event.target instanceof Element)) return;
     if (event.target.closest("[data-select-stream]")) return;
+
+    const tagButton = event.target.closest("[data-stream-tag-filter]");
+    if (tagButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleStreamTagFilter(tagButton.dataset.streamTagFilter || "", tagButton.dataset.streamTagLabel || "");
+      return;
+    }
 
     const actionButton = event.target.closest("[data-stream-action]");
     if (actionButton) {
@@ -5738,6 +5833,18 @@
     if (item && item.dataset.streamName) {
       guarded(() => selectStream(item.dataset.streamName));
     }
+  }
+
+  function toggleStreamTagFilter(filter, label) {
+    if (!filter) return;
+    const active = state.streamTagFilter === filter;
+    state.streamTagFilter = active ? null : filter;
+    state.summaryFilter = null;
+    state.streamFilter = "";
+    els.streamSearch.value = "";
+    state.streamPage = 1;
+    renderStreams();
+    toast(active ? "Фильтр сброшен" : `Фильтр: ${label || filter}`);
   }
 
   function handleStreamListChange(event) {
@@ -5791,6 +5898,7 @@
   function switchPage(name) {
     if (!els.pages[name]) return;
     state.activePage = name;
+    updatePageModeClasses();
     if (window.history && window.history.replaceState) {
       const hash = name === "main" ? "" : `#${name}`;
       window.history.replaceState({}, document.title, `${window.location.pathname}${window.location.search}${hash}`);

@@ -6,6 +6,7 @@
   const RANGE_GROWTH_MS = 1000;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
+  const MOTION_PLAYBACK_MERGE_GAP_SECONDS = 10;
   const SEEK_STEP_SECONDS = 30;
   const KEYBOARD_SEEK_SECONDS = 15;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
@@ -624,7 +625,7 @@
       .sort((left, right) => left.start - right.start || left.end - right.end)
       .reduce((acc, window) => {
         const last = acc[acc.length - 1];
-        if (!last || window.start > last.end) {
+        if (!last || window.start > last.end + MOTION_PLAYBACK_MERGE_GAP_SECONDS) {
           acc.push(window);
         } else {
           last.end = Math.max(last.end, window.end);
