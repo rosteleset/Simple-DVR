@@ -685,19 +685,19 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
             count_packet_stats(&shared, info.medium);
 
-            let key_hevc_packet = ist_index == hevc_ist_index && packet.is_key();
-            let repaired = if key_hevc_packet {
+            let hevc_packet = ist_index == hevc_ist_index;
+            let repair_result = if hevc_packet {
                 match packet.data() {
                     Some(data) => repair_output_hevc_extradata(&mut octx, hevc_ost_index, data)?,
-                    None => false,
+                    None => None,
                 }
             } else {
-                false
+                None
             };
 
             preheader_packets.push(BufferedPacket { ist_index, packet });
 
-            if key_hevc_packet || repaired {
+            if repair_result.is_some() {
                 break;
             }
         }
@@ -1367,11 +1367,11 @@ fn repair_output_hevc_extradata(
     octx: &mut format::context::Output,
     output_stream_index: usize,
     packet_data: &[u8],
-) -> Result<bool, String> {
+) -> Result<Option<bool>, String> {
     let packet_sets = hevc_packet_parameter_sets(packet_data);
 
     if packet_sets.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
 
     let mut stream = octx
@@ -1381,7 +1381,7 @@ fn repair_output_hevc_extradata(
     unsafe {
         let stream_ptr = stream.as_mut_ptr();
         if stream_ptr.is_null() || (*stream_ptr).codecpar.is_null() {
-            return Ok(false);
+            return Ok(None);
         }
 
         let params = (*stream_ptr).codecpar;
@@ -1389,17 +1389,22 @@ fn repair_output_hevc_extradata(
             || (*params).extradata.is_null()
             || (*params).extradata_size <= 0
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         let extradata =
             std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
-        let Some(repaired) = repair_hevc_hvcc_parameter_sets(extradata, &packet_sets) else {
-            return Ok(false);
+        let Some(repair) = repair_hevc_hvcc_parameter_sets(extradata, &packet_sets) else {
+            return Ok(None);
         };
 
-        replace_codecpar_extradata(params, &repaired)?;
-        Ok(true)
+        match repair {
+            HevcHvccRepair::Unchanged => Ok(Some(false)),
+            HevcHvccRepair::Repaired(repaired) => {
+                replace_codecpar_extradata(params, &repaired)?;
+                Ok(Some(true))
+            }
+        }
     }
 }
 
@@ -1429,7 +1434,15 @@ unsafe fn replace_codecpar_extradata(
     Ok(())
 }
 
-fn repair_hevc_hvcc_parameter_sets(hvcc: &[u8], packet_sets: &[(u8, Vec<u8>)]) -> Option<Vec<u8>> {
+enum HevcHvccRepair {
+    Unchanged,
+    Repaired(Vec<u8>),
+}
+
+fn repair_hevc_hvcc_parameter_sets(
+    hvcc: &[u8],
+    packet_sets: &[(u8, Vec<u8>)],
+) -> Option<HevcHvccRepair> {
     if hvcc.len() < 23 || hvcc[0] != 1 {
         return None;
     }
@@ -1488,11 +1501,15 @@ fn repair_hevc_hvcc_parameter_sets(hvcc: &[u8], packet_sets: &[(u8, Vec<u8>)]) -
         }
     }
 
-    if pos == hvcc.len() && changed {
-        Some(out)
-    } else {
-        None
+    if pos != hvcc.len() {
+        return None;
     }
+
+    Some(if changed {
+        HevcHvccRepair::Repaired(out)
+    } else {
+        HevcHvccRepair::Unchanged
+    })
 }
 
 fn read_hvcc_nal(data: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
@@ -2019,7 +2036,10 @@ mod tests {
         ]);
         let packet_sets = hevc_packet_parameter_sets(&packet);
 
-        let repaired = repair_hevc_hvcc_parameter_sets(&hvcc, &packet_sets).unwrap();
+        let repaired = match repair_hevc_hvcc_parameter_sets(&hvcc, &packet_sets).unwrap() {
+            HevcHvccRepair::Repaired(repaired) => repaired,
+            HevcHvccRepair::Unchanged => panic!("expected repaired hvcC"),
+        };
 
         assert!(repaired.len() > hvcc.len());
         assert!(repaired
