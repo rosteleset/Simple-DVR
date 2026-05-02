@@ -10,13 +10,14 @@ WebRTC viewer'ов через Rust `webrtc-rs`.
 
 ## Что меняется
 
-- Активные ingest producers: `ffmpeg_nif` и fallback `ffmpeg`/`ffmpeg_cli`.
+- Активные ingest producers: default `ffmpeg_nif` и явный CLI `ffmpeg`/`ffmpeg_cli`.
 - Native WHEP работает on demand, без постоянного RTMP push в SRS.
 - SRS runtime, SRS monitor, SRS indicators и RTMP push URL больше не нужны.
 - Legacy config keys вроде `rtmpPushUrl`, `rtmpPushEnabled`, `srsApiUrl` и
   `srsStreamMonitorEnabled` при чтении игнорируются.
-- Persisted `ffmpeg-args-rules.json` автоматически мигрируется: старые RTMP/SRS
-  rules удаляются, HLS rules остаются без `rtmpPush` match.
+- Legacy `ffmpeg-args-rules.json` больше не используется текущим runtime:
+  `ffmpeg_nif` сам определяет codecs через libavformat, а ручные
+  `ffmpegInputArgs`/`ffmpegArgs` относятся только к явному CLI producer.
 - WebRTC playback сейчас рассчитан на active `ffmpeg_nif` stream и H.264/AVC
   или HEVC/H.265 video. HEVC выбирается только если browser offer содержит
   `H265/90000` или `HEVC/90000`; `pcm_alaw`/`pcm_mulaw` могут передаваться
@@ -234,29 +235,20 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-## FFmpeg args rules
+## Legacy FFmpeg args rules
 
-После перехода на `elexir-webrtc` в active rules не должно быть SRS/RTMP:
-
-```bash
-RULES=/var/lib/simple-dvr/ffmpeg-args-rules.json
-grep -nEi 'srs|rtmp|rtmpPush' "$RULES" || true
-```
-
-Если файл старый, новый код мигрирует его при чтении. Для ручной очистки без
-сохранения custom rules можно сделать так:
+В текущем `elexir-webrtc` FFmpeg args rules больше не читаются и не
+редактируются через admin/API. Если на старом сервере остался файл, его можно
+сохранить как backup и удалить:
 
 ```bash
 RULES=/var/lib/simple-dvr/ffmpeg-args-rules.json
-sudo cp -a "$RULES" "/var/dvr/tmp/ffmpeg-args-rules.backup.$(date +%Y%m%d-%H%M%S).json"
+if [ -f "$RULES" ]; then
+  sudo cp -a "$RULES" "/var/dvr/tmp/ffmpeg-args-rules.backup.$(date +%Y%m%d-%H%M%S).json"
+fi
 sudo rm -f "$RULES"
 sudo systemctl restart simple-dvr
 ```
-
-При следующем чтении API создаст default rules:
-
-- `h264-hls`: без дополнительных args;
-- `hevc-hls`: `["-tag:v", "hvc1"]`.
 
 ## SRS и RTMP push
 
@@ -306,18 +298,6 @@ systemctl status simple-dvr --no-pager -n 20
 
 curl -fsS "${TOKEN_HEADER[@]}" http://127.0.0.1:3000/api/system/version | jq .version
 ```
-
-FFmpeg rules:
-
-```bash
-curl -fsS "${TOKEN_HEADER[@]}" http://127.0.0.1:3000/api/ffmpeg-args-rules > /var/dvr/tmp/ffmpeg-rules-after.json
-grep -Eic 'srs|rtmp|rtmpPush' /var/dvr/tmp/ffmpeg-rules-after.json
-jq -r '.rules[] | [.name, .description, (.match|keys|join(",")), (.ffmpegArgs|join(" "))] | @tsv' \
-  /var/dvr/tmp/ffmpeg-rules-after.json
-```
-
-Ожидаемо: `grep` возвращает `0`, rules только `h264-hls` и `hevc-hls`, если
-нет осознанных custom rules.
 
 Runtime:
 
@@ -379,7 +359,6 @@ sudo systemctl enable --now srs
 
 - `/api/system/version` показывает branch `elexir-webrtc` и ожидаемый commit.
 - `simple-dvr` стабильно `active`.
-- `ffmpeg-args-rules.json` и API rules не содержат SRS/RTMP references.
 - В nginx нет активных SRS upstream/location.
 - SRS service остановлен или удалён.
 - Архивные HLS и MP4 export работают на выбранных диапазонах.

@@ -158,8 +158,6 @@
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
     serverVersion: document.getElementById("server-version"),
-    ffmpegArgsRulesForm: document.getElementById("ffmpeg-args-rules-form"),
-    ffmpegArgsRulesJson: document.getElementById("ffmpeg-args-rules-json"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
     streamSummary: document.getElementById("stream-summary"),
@@ -315,9 +313,9 @@
     authToken: document.getElementById("stream-auth-token"),
     enabled: document.getElementById("stream-enabled"),
     disableAudio: document.getElementById("stream-disable-audio"),
+    ffmpegArgsPanel: document.getElementById("stream-ffmpeg-args-panel"),
     inputArgs: document.getElementById("stream-input-args"),
     ffmpegArgs: document.getElementById("stream-ffmpeg-args"),
-    autoFfmpegArgs: document.getElementById("auto-ffmpeg-args"),
     newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
@@ -400,7 +398,6 @@
     const data = await api("/api/config");
     state.serverConfig = data || {};
     renderServerConfig();
-    if (els.ffmpegArgsRulesJson) await loadFfmpegArgsRules();
   }
 
   async function loadServerVersion() {
@@ -463,24 +460,6 @@
         field.value = value == null ? "" : String(value);
       }
     });
-  }
-
-  async function loadFfmpegArgsRules() {
-    const data = await api("/api/ffmpeg-args-rules");
-    els.ffmpegArgsRulesJson.value = JSON.stringify(data || {}, null, 2);
-  }
-
-  async function saveFfmpegArgsRules(event) {
-    event.preventDefault();
-    let payload;
-    try {
-      payload = JSON.parse(els.ffmpegArgsRulesJson.value || "{}");
-    } catch (error) {
-      throw new Error(`Rules JSON: ${error.message}`);
-    }
-    const data = await jsonApi("/api/ffmpeg-args-rules", "PUT", payload);
-    els.ffmpegArgsRulesJson.value = JSON.stringify(data || {}, null, 2);
-    toast("FFmpeg args rules сохранены");
   }
 
   function serverConfigPayload() {
@@ -1350,7 +1329,6 @@
     els.refreshRanges.disabled = !hasSelection;
     els.reloadEmbedPlayer.disabled = !hasSelection;
     els.refreshFfprobe.disabled = !hasSelection;
-    els.autoFfmpegArgs.disabled = !hasSelection;
   }
 
   function livePlaybackAvailable(stream) {
@@ -2194,6 +2172,7 @@
     els.inputArgs.value = stream ? lines(stream.ffmpegInputArgs) : "";
     els.ffmpegArgs.value = stream ? lines(stream.ffmpegArgs) : "";
     updateAuthTokenState();
+    updateFfmpegArgsVisibility();
   }
 
   function formPayload(includeName) {
@@ -2219,6 +2198,13 @@
     els.authToken.placeholder = isStatic ? "token для query ?token=..." : "";
   }
 
+  function updateFfmpegArgsVisibility() {
+    const visible = els.ingestProducer.value === "ffmpeg";
+    if (els.ffmpegArgsPanel) els.ffmpegArgsPanel.hidden = !visible;
+    els.inputArgs.disabled = !visible;
+    els.ffmpegArgs.disabled = !visible;
+  }
+
   async function saveStream(event) {
     event.preventDefault();
     const editing = Boolean(selectedStream()) && els.name.disabled;
@@ -2236,20 +2222,6 @@
     state.creatingNew = false;
     state.formDirty = false;
     await loadStreams(true);
-  }
-
-  async function applyRecommendedFfmpegArgs() {
-    const stream = requireStream();
-    const data = await api(`/api/streams/${encodeURIComponent(stream.name)}/ffmpeg-args/recommendation`);
-    if (typeof data.enabled === "boolean") els.enabled.checked = data.enabled;
-    if (Array.isArray(data.ffmpegArgs)) els.ffmpegArgs.value = lines(data.ffmpegArgs);
-    if (typeof data.disableAudio === "boolean") els.disableAudio.checked = data.disableAudio;
-    state.formDirty = true;
-
-    const ruleName = data.rule && data.rule.name ? ` (${data.rule.name})` : "";
-    const enabledSuffix = data.enabled === false ? "; поток выключен" : "";
-    const audioSuffix = data.hlsAudioCompatible === false ? "; HLS будет без аудио" : "";
-    toast(data.warning || data.audioWarning || `FFmpeg args заполнены${ruleName}${enabledSuffix}${audioSuffix}`);
   }
 
   function requireStream() {
@@ -2382,7 +2354,6 @@
           apiItem("Клиентские сессии", "GET", "/api/sessions"),
           apiItem("Глобальный лог SimpleDVR", "GET", "/api/logs"),
           apiItem("Глобальные настройки", "GET", "/api/config"),
-          apiItem("FFmpeg args rules", "GET", "/api/ffmpeg-args-rules"),
           apiItem("Системная диагностика", "GET", "/api/system/status"),
           apiItem("ONVIF устройства", "GET", "/api/onvif/devices"),
           apiItem("ONVIF возможности", "POST", "/api/onvif/devices/capabilities/check"),
@@ -2398,7 +2369,6 @@
           apiItem("Логи потока", "GET", `/api/streams/${name}/logs`),
           apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
           apiItem("Запустить ffprobe", "POST", `/api/streams/${name}/ffprobe`),
-          apiItem("Рекомендовать FFmpeg args", "GET", `/api/streams/${name}/ffmpeg-args/recommendation`),
           apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
           apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
           apiItem("Старт runtime", "POST", `/api/streams/${name}/start`),
@@ -5184,7 +5154,6 @@
       renderApiLinksIfOpen(selectedStream());
     });
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
-    els.ffmpegArgsRulesForm.addEventListener("submit", (event) => guarded(() => saveFfmpegArgsRules(event)));
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
       state.streamPage = 1;
@@ -5319,7 +5288,10 @@
     els.form.addEventListener("input", () => {
       state.formDirty = true;
     });
-    els.autoFfmpegArgs.addEventListener("click", () => guarded(applyRecommendedFfmpegArgs));
+    els.ingestProducer.addEventListener("change", () => {
+      updateFfmpegArgsVisibility();
+      state.formDirty = true;
+    });
     els.authMode.addEventListener("change", updateAuthTokenState);
     els.newStream.addEventListener("click", () => {
       resetPlayerState();

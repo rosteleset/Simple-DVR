@@ -16,9 +16,12 @@ remains the source of truth; there is no database.
 
 `ffmpeg_nif` is the default ingest producer. It uses FFmpeg libraries through a
 Rustler NIF for HLS/fMP4 ingest and native H.264 plus browser-supported HEVC
-WebRTC/WHEP without a separate `ffmpeg` OS process; when the `.so` is unavailable or camera options are
-unsupported, it falls back to the regular ffmpeg CLI producer. `ingestProducer:
-"ffmpeg"`/`"ffmpeg_cli"` force the CLI producer. The module name
+WebRTC/WHEP without a separate `ffmpeg` OS process; when the `.so` is
+unavailable, startup delegates to the regular ffmpeg CLI producer. Manual
+`ffmpegInputArgs`/`ffmpegArgs` belong only to the CLI producer and do not affect
+`ffmpeg_nif` selection or startup: the NIF opens the source through libavformat,
+discovers video/audio codecs internally, and chooses compatible muxing itself.
+`ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` force the CLI producer. The module name
 `SimpleMediaServer.Camera.FFmpegRunner` is historical: it now owns the lifecycle
 of the selected ingest producer, not necessarily an `ffmpeg` OS process.
 
@@ -120,7 +123,8 @@ back to the nearest available JPEG preview when the exact minute is missing.
    `Ingest.ProducerSelector`.
 2. `Ingest.FFmpegNifProducer` is the default path for simple HLS/fMP4 ingest
    and native H.264 plus browser-supported HEVC WebRTC/WHEP without custom
-   input args or audio transcoding; unsupported cases use `Ingest.FFmpegProducer`.
+   input args or audio transcoding. `Ingest.FFmpegProducer` is used only when
+   the CLI producer is explicitly selected or when the native NIF is unavailable.
 3. `DVR.SegmentWatcher` runs once for the whole `dvrRoot/segments` tree. It
    routes completed `.m4s`/`.fmp4` files and new hour-directory events to the
    right camera.
@@ -321,11 +325,11 @@ noticeable CPU.
 - `Ingest.ProducerSelector`: chooses default `ffmpeg_nif`, explicit CLI
   `ffmpeg`, and normalizes removed/unknown producer names back to supported
   values.
-- `Ingest.FFmpegProducer` and `Camera.FFmpegArgs`: legacy/fallback `ffmpeg`
-  producer and CLI builder.
+- `Ingest.FFmpegProducer` and `Camera.FFmpegArgs`: explicit CLI `ffmpeg`
+  producer and manual CLI args builder.
 - `Ingest.FFmpegNifProducer` and `Native.FFmpegIngest`: default
-  libavformat/libavcodec ingest through Rustler NIF with fallback to
-  `FFmpegProducer`; also provides the first-choice MP4 archive export remuxer.
+  libavformat/libavcodec ingest through Rustler NIF with internal codec
+  discovery; also provides the first-choice MP4 archive export remuxer.
 - `DVR.SegmentWatcher`: one root `inotifywait` watcher for `dvrRoot/segments`.
 - `DVR.SegmentIndex`: per-camera in-memory archive index with snapshots,
   event-driven append, lazy recent-hour view synchronization, targeted

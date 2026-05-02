@@ -17,7 +17,7 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 - Adds, removes, starts, stops, and modifies streams at runtime through HTTP API or CLI.
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores durable archive segments under `/var/dvr/segments/<camera>/...`.
-- Uses `ffmpeg_nif` as the default ingest producer: FFmpeg libraries run through a Rustler NIF instead of one external `ffmpeg` OS process per compatible stream, while unsupported camera options or an unavailable native library fall back to the regular ffmpeg CLI producer.
+- Uses `ffmpeg_nif` as the default ingest producer: FFmpeg libraries run through a Rustler NIF instead of one external `ffmpeg` OS process per stream, with codec discovery handled internally by libavformat. Set the producer to `ffmpeg` only for explicit CLI ffmpeg fallback/debug use.
 - Indexes DVR segments in memory and persists the index snapshot for fast restarts.
 - Serves live and archive playlists over HTTP.
 - Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
@@ -73,8 +73,6 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
-- `GET /api/ffmpeg-args-rules`
-- `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
 - `GET /api/onvif/devices`
@@ -94,7 +92,6 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams/:name/ffprobe`
-- `GET /api/streams/:name/ffmpeg-args/recommendation`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -129,7 +126,7 @@ Key parameters:
 - `onvifEventPullIntervalMs`: default ONVIF PullPoint event polling interval in milliseconds, defaults to `5000`. A device-level `eventsPullIntervalMs` overrides it; the admin UI edits both values in seconds.
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
-- `ingestProducer`: ingest producer, `ffmpeg_nif` by default; unsupported options or an unavailable native library fall back to the regular ffmpeg CLI producer; set `ffmpeg`/`ffmpeg_cli` globally or per camera to force CLI ffmpeg
+- `ingestProducer`: ingest producer, `ffmpeg_nif` by default; set `ffmpeg`/`ffmpeg_cli` globally or per camera to force CLI ffmpeg. If the native `.so` is unavailable, `ffmpeg_nif` startup delegates to the regular ffmpeg CLI producer.
 - `cleanupIntervalMinutes`: cleanup interval
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
@@ -140,8 +137,8 @@ Key parameters:
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`
 - `disableAudio`: forced audio off switch. When it is `false`, SimpleDVR decides per output: HLS writes only copy-compatible audio, and WebRTC publishes only supported passthrough codecs.
-- `ffmpegInputArgs`: extra input args inserted before `-i` for this source
-- `ffmpegArgs`: extra output args inserted before final playlist path for this camera when the ffmpeg producer is used
+- `ffmpegInputArgs`: extra input args inserted before `-i` only when the ffmpeg CLI producer is used
+- `ffmpegArgs`: extra output args inserted before final playlist path only when the ffmpeg CLI producer is used
 - `authMode`: playback authorization mode for HLS playlists and the Simple-DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
 - `onvifDevices[]`: saved ONVIF inventory (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, optional `eventsPullIntervalMs`, and cached check metadata). `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot and listed by `/api/onvif/events/subscriptions`. Each collector schedules the next PullMessages request only after the previous request returns, so polling does not create overlapping per-device request queues.
@@ -151,7 +148,7 @@ Additional DVR index runtime tuning is configured through environment variables:
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: `.segment_index.term` compression level, `0..9`, defaults to `6`. For CPU A/B, set it to `0` or `1` when snapshot size matters less than snapshot save CPU.
 
-`ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path, native H.264 plus browser-supported HEVC WebRTC/WHEP forwarding, and G.711 PCMA/PCMU WebRTC audio passthrough. `ffmpeg_nif` still does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding; unsupported cameras automatically select the regular `ffmpeg` CLI producer. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer as well. Build the local NIF with:
+`ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path, native H.264 plus browser-supported HEVC WebRTC/WHEP forwarding, and G.711 PCMA/PCMU WebRTC audio passthrough. It opens the input with libavformat, discovers video/audio codecs internally, chooses HLS-compatible audio copy only when possible, and sets codec-specific muxing details such as HEVC `hvc1` itself. Manual `ffmpegInputArgs` and `ffmpegArgs` are CLI-only advanced fields; the admin UI shows them only when the selected stream producer is explicitly `ffmpeg`. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer. Build the local NIF with:
 
 ```bash
 scripts/build-ffmpeg-ingest-nif.sh
@@ -198,7 +195,7 @@ The panel can:
 - show bounded in-memory stdout/stderr-style logs from the selected stream's ingest producer
 - show the bounded in-memory global SimpleDVR event log for stream management, ingest lifecycle, retention cleanup, archive indexing, previews, and exports
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab and run ffprobe on demand
-- fill `ffmpegArgs` and warn about HLS-incompatible audio from the selected stream's cached codec info and editable JSON rules in Settings
+- expose manual `ffmpegInputArgs`/`ffmpegArgs` only for streams explicitly configured to use the CLI `ffmpeg` producer
 - show client sessions in the `Clients` tab: active native WebRTC/WHEP clients and recent HLS playlist/segment clients observed by SimpleDVR
 - scan and manage saved ONVIF devices in the ONVIF `Камеры` section, open device settings by clicking table rows, jump from a selected ONVIF camera to linked streams in `Потоки`, and jump back from a selected stream to the matching ONVIF camera
 - manage persistent ONVIF PullPoint event collectors in the ONVIF `События` section: collector rows open the collected event log, and bulk actions start/stop selected collectors while preserving `eventsEnabled`
@@ -230,7 +227,7 @@ browser decoded frames; for browser playback diagnostics, distinguish WHEP
 session establishment, ICE connection state, and actual playback in the video
 element.
 
-SimpleDVR does not run ffprobe automatically. Running `ffmpeg_nif` streams fill the ffprobe-compatible cache from libavformat metadata after the input opens, and the cache is reused while the stream `source` and `ffmpegInputArgs` stay unchanged. The admin panel or `POST /api/streams/:name/ffprobe` still runs real ffprobe on demand for manual diagnostics and argument recommendation before a camera is running. The global `ffprobeMaxConcurrency` setting limits those manual ffprobe tasks. If ffprobe fails, the last manual error is stored in `ffprobeSummary` until runtime libavformat metadata or a later manual ffprobe replaces it.
+SimpleDVR does not run ffprobe automatically. Running `ffmpeg_nif` streams fill the ffprobe-compatible cache from libavformat metadata after the input opens, and the cache is reused while the stream `source` and stored input args stay unchanged. The admin panel or `POST /api/streams/:name/ffprobe` still runs real ffprobe on demand for diagnostics only. The global `ffprobeMaxConcurrency` setting limits those manual ffprobe tasks. If ffprobe fails, the last manual error is stored in `ffprobeSummary` until runtime libavformat metadata or a later manual ffprobe replaces it.
 
 Playback authorization applies to HLS playlist endpoints and the Simple-DVR `/:camera/whep/` endpoint. DVR segment URLs under `/dvr/...` are not tokenized by generated playlists. `authBackend` calls the configured `authBackendUrl` with Flussonic-compatible play auth query parameters; fields that Simple-DVR does not track are sent as `NonAvailable`.
 
@@ -264,7 +261,6 @@ curl -X POST http://127.0.0.1:3000/api/streams/cam3/disable
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/enable
 curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/ffprobe
-curl http://127.0.0.1:3000/api/streams/cam3/ffmpeg-args/recommendation
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \
@@ -409,7 +405,7 @@ If you run this as a service, verify:
 - `WorkingDirectory` points to the real project directory.
 - `ExecStart` points to the release executable under `_build/prod/rel/simple_media_server/bin/simple_media_server`.
 - Production units must set `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
-- Production units must provide a writable state directory for the service user: preferably `StateDirectory=simple-dvr` with `StateDirectoryMode=0750`, or a manually created `/var/lib/simple-dvr` owned by the service user. By default this directory contains `ffprobe-cache.json`, `ffmpeg-args-rules.json`, and often `license.json`; without write access, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed`.
+- Production units must provide a writable state directory for the service user: preferably `StateDirectory=simple-dvr` with `StateDirectoryMode=0750`, or a manually created `/var/lib/simple-dvr` owned by the service user. By default this directory contains `ffprobe-cache.json`, system metrics history, and often `license.json`; old installs can also have a legacy `ffmpeg-args-rules.json`, but current runtime no longer reads or edits FFmpeg args rules.
 - Run `scripts/write-version-info.sh` before production build/deploy. It writes `priv/server-version.json`, which is included in the release and shown in the admin UI through `/api/system/version`.
 
 ## License

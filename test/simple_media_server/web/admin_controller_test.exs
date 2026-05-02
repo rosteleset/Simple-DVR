@@ -125,8 +125,13 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "stream-auth-mode"
     assert conn.resp_body =~ "stream-auth-token"
     assert conn.resp_body =~ "stream-ingest-producer"
+    assert conn.resp_body =~ "stream-ffmpeg-args-panel"
     assert conn.resp_body =~ "Ingest producer"
     assert conn.resp_body =~ "ffmpeg_nif"
+    refute conn.resp_body =~ "auto-ffmpeg-args"
+    refute conn.resp_body =~ "Авто по ffprobe"
+    refute conn.resp_body =~ "ffmpeg-args-rules-form"
+    refute conn.resp_body =~ "ffmpeg-args-rules-json"
     refute conn.resp_body =~ ~s(<option value="membrane">)
     refute conn.resp_body =~ "Membrane storage"
     refute conn.resp_body =~ removed_archive_mirror_label()
@@ -241,6 +246,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/system/version"
     assert js_conn.resp_body =~ "loadServerConfig"
     assert js_conn.resp_body =~ "loadServerVersion"
+    assert js_conn.resp_body =~ "updateFfmpegArgsVisibility"
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
     assert js_conn.resp_body =~ "serverConfigPayload"
     assert js_conn.resp_body =~ "globalConfigFields"
@@ -314,6 +320,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "activePage"
     assert js_conn.resp_body =~ "switchPage"
     assert js_conn.resp_body =~ "initialPage"
+    refute js_conn.resp_body =~ "applyRecommendedFfmpegArgs"
+    refute js_conn.resp_body =~ "/api/ffmpeg-args-rules"
+    refute js_conn.resp_body =~ "/ffmpeg-args/recommendation"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]

@@ -158,14 +158,8 @@ label {
   margin-top: 18px;
 }
 
-.ffmpeg-rules-form {
-  display: grid;
-  gap: 14px;
-  margin-top: 18px;
-}
-
 .global-config-form h4,
-.ffmpeg-rules-form h4 {
+.section-head h4 {
   margin: 0;
   font-size: 15px;
 }
@@ -211,12 +205,6 @@ label {
 
 .field-head button {
   flex: none;
-}
-
-.ffmpeg-rules-form textarea {
-  min-height: 340px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
 }
 
 .input-row,

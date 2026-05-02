@@ -244,7 +244,7 @@
                   <label><input id="stream-disable-audio" type="checkbox" /> Disable audio</label>
                 </div>
 
-                <div class="args-grid">
+                <div class="args-grid" id="stream-ffmpeg-args-panel" hidden>
                   <label>
                     FFmpeg input args
                     <textarea
@@ -257,11 +257,6 @@
                   <div class="arg-field">
                     <div class="field-head">
                       <label for="stream-ffmpeg-args">FFmpeg args</label>
-                      <button
-                        id="auto-ffmpeg-args"
-                        type="button"
-                        title="Заполнить ffmpegArgs и аудио-настройки по кешу ffprobe и JSON rules"
-                      >Авто по ffprobe</button>
                     </div>
                     <textarea
                       id="stream-ffmpeg-args"
@@ -953,18 +948,6 @@
               <label><input data-global-config-field="previewJpegEnabled" type="checkbox" /> Preview JPG enabled</label>
               <label><input data-global-config-field="archiveStaleRestartEnabled" type="checkbox" /> Archive stale restart</label>
             </div>
-          </form>
-          <form class="ffmpeg-rules-form" id="ffmpeg-args-rules-form">
-            <div class="section-head">
-              <h4>FFmpeg args rules</h4>
-              <button type="submit">Сохранить rules</button>
-            </div>
-            <textarea
-              id="ffmpeg-args-rules-json"
-              rows="16"
-              spellcheck="false"
-              autocomplete="off"
-            ></textarea>
           </form>
         </section>
       </section>

@@ -40,13 +40,6 @@ defmodule SimpleMediaServer.Web.StreamController do
     end
   end
 
-  def ffmpeg_args_recommendation(conn, name) do
-    case Streams.ffmpeg_args_recommendation(name) do
-      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
-      {:error, reason} -> send_error(conn, reason)
-    end
-  end
-
   def bulk(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, job} <- Streams.bulk(body) do
@@ -209,63 +202,6 @@ defmodule SimpleMediaServer.Web.StreamController do
 
   defp send_error(conn, :bulk_job_not_found) do
     ControllerHelpers.send_json(conn, 404, %{error: "bulk_job_not_found"})
-  end
-
-  defp send_error(conn, :ffprobe_cache_missing) do
-    ControllerHelpers.send_json(conn, 409, %{
-      error: "ffprobe_cache_missing",
-      message: "Run ffprobe for this stream first"
-    })
-  end
-
-  defp send_error(conn, :ffprobe_cache_not_ok) do
-    ControllerHelpers.send_json(conn, 409, %{
-      error: "ffprobe_cache_not_ok",
-      message: "Last ffprobe result is not successful"
-    })
-  end
-
-  defp send_error(conn, :ffprobe_video_parameters_incomplete) do
-    ControllerHelpers.send_json(conn, 409, %{
-      error: "ffprobe_video_parameters_incomplete",
-      message: "Cached ffprobe has incomplete video parameters; video size is 0x0"
-    })
-  end
-
-  defp send_error(conn, :ffmpeg_args_rule_not_found) do
-    ControllerHelpers.send_json(conn, 404, %{
-      error: "ffmpeg_args_rule_not_found",
-      message: "No ffmpegArgs rule matches this stream codec"
-    })
-  end
-
-  defp send_error(conn, {:invalid_ffmpeg_args_rule, index, reason}) do
-    ControllerHelpers.send_json(conn, 422, %{
-      error: "invalid_ffmpeg_args_rule",
-      index: index,
-      reason: inspect(reason)
-    })
-  end
-
-  defp send_error(conn, {:invalid_rules_json, reason}) do
-    ControllerHelpers.send_json(conn, 422, %{
-      error: "invalid_ffmpeg_args_rules",
-      reason: reason
-    })
-  end
-
-  defp send_error(conn, {:rules_read_failed, reason}) do
-    ControllerHelpers.send_json(conn, 500, %{
-      error: "ffmpeg_args_rules_read_failed",
-      reason: inspect(reason)
-    })
-  end
-
-  defp send_error(conn, {:rules_persist_failed, reason}) do
-    ControllerHelpers.send_json(conn, 500, %{
-      error: "ffmpeg_args_rules_persist_failed",
-      reason: inspect(reason)
-    })
   end
 
   defp send_error(conn, {:bulk_job_start_failed, reason}) do

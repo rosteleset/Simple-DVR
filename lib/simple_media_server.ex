@@ -79,15 +79,6 @@ defmodule SimpleMediaServer do
       )
   end
 
-  def ffmpeg_args_rules_path do
-    env_path("SIMPLE_MEDIA_SERVER_FFMPEG_ARGS_RULES_PATH") ||
-      Application.get_env(
-        :simple_media_server,
-        :ffmpeg_args_rules_path,
-        Path.join(state_dir(), "ffmpeg-args-rules.json")
-      )
-  end
-
   def system_metrics_history_path do
     env_path("SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_PATH") ||
       Application.get_env(

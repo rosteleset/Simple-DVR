@@ -1,7 +1,6 @@
 defmodule SimpleMediaServer.Ingest.ProducerTest do
   use ExUnit.Case, async: true
 
-  alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
   alias SimpleMediaServer.Ingest.FFmpegNifProducer
@@ -16,12 +15,18 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "default ffmpeg_nif backend falls back to ffmpeg for unsupported options" do
+  test "default ffmpeg_nif backend ignores legacy CLI-only options" do
     config = %Config{}
-    camera = %Camera{name: "cam1", source: "rtsp://example.invalid", ffmpeg_input_args: ["-re"]}
 
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid",
+      ffmpeg_input_args: ["-re"],
+      ffmpeg_args: ["-vf", "scale=1280:720"]
+    }
+
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
   test "selects ffmpeg with global override" do
@@ -74,7 +79,7 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "falls back to ffmpeg when ffmpeg_nif camera has unsupported output args" do
+  test "keeps ffmpeg_nif when camera has arbitrary output args" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
 
     camera = %Camera{
@@ -83,17 +88,15 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
       ffmpeg_args: ["-vf", "scale=1280:720"]
     }
 
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "treats HEVC hvc1 tag args as ffmpeg_nif no-op" do
+  test "treats HEVC hvc1 tag args as ffmpeg_nif no-op without ffprobe" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
-    name = unique_camera_name("hevc_hvc1")
-    put_ffprobe_summary(name, [], "hevc")
 
     camera = %Camera{
-      name: name,
+      name: "hevc_hvc1",
       source: "rtsp://example.invalid",
       ffmpeg_args: ["-tag:v", "hvc1"]
     }
@@ -102,19 +105,17 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "does not treat hvc1 tag args as ffmpeg_nif-compatible for non-HEVC streams" do
+  test "does not use ffprobe cache to gate hvc1 tag args" do
     config = %Config{ingest_producer: "ffmpeg_nif"}
-    name = unique_camera_name("h264_hvc1")
-    put_ffprobe_summary(name, [], "h264")
 
     camera = %Camera{
-      name: name,
+      name: "h264_hvc1",
       source: "rtsp://example.invalid",
       ffmpeg_args: ["-tag:v", "hvc1"]
     }
 
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
+    assert Producer.module(config, camera) == FFmpegNifProducer
+    assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
   test "normalizes removed membrane setting to ffmpeg_nif default" do
@@ -149,18 +150,5 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
 
     assert Producer.module(config, camera) == FFmpegProducer
     assert Producer.name(config, camera) == "ffmpeg"
-  end
-
-  defp unique_camera_name(prefix), do: "#{prefix}_#{System.unique_integer([:positive])}"
-
-  defp put_ffprobe_summary(name, audio_streams, video_codec) do
-    on_exit(fn -> FFprobeStore.clear(name) end)
-
-    :ok =
-      FFprobeStore.put(name, %{
-        status: "ok",
-        streams: [%{"codec_type" => "video", "codec_name" => video_codec} | audio_streams],
-        format: %{}
-      })
   end
 end

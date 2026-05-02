@@ -2,7 +2,6 @@ defmodule SimpleMediaServer.Streams do
   @moduledoc false
 
   alias SimpleMediaServer.Camera.Manager
-  alias SimpleMediaServer.Camera.FFmpegArgsRules
   alias SimpleMediaServer.Camera.FFmpegLogStore
   alias SimpleMediaServer.Camera.FFprobe
   alias SimpleMediaServer.Camera.FFprobeStore
@@ -13,6 +12,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.Config.Writer
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Producer
+  alias SimpleMediaServer.Native.FFmpegIngest
   alias SimpleMediaServer.Streams.BulkJobStore
 
   @min_archive_stale_seconds 300
@@ -35,9 +35,12 @@ defmodule SimpleMediaServer.Streams do
     :source,
     :enabled,
     :disable_audio,
-    :ffmpeg_input_args,
-    :ffmpeg_args,
     :ingest_producer
+  ]
+
+  @ffmpeg_cli_ingest_affecting_camera_fields [
+    :ffmpeg_input_args,
+    :ffmpeg_args
   ]
 
   def list do
@@ -93,16 +96,6 @@ defmodule SimpleMediaServer.Streams do
           end
 
         {:ok, %{name: name, ffprobe: FFprobeStore.get_current(camera), refresh: refresh}}
-
-      :error ->
-        {:error, :not_found}
-    end
-  end
-
-  def ffmpeg_args_recommendation(name) when is_binary(name) do
-    case Store.fetch_camera(name) do
-      {:ok, camera} ->
-        FFmpegArgsRules.recommend(camera, FFprobeStore.summary_current(camera))
 
       :error ->
         {:error, :not_found}
@@ -484,9 +477,23 @@ defmodule SimpleMediaServer.Streams do
   end
 
   defp ingest_restart_required?(%Camera{} = existing, %Camera{} = updated) do
-    Enum.any?(@ingest_affecting_camera_fields, fn field ->
+    config = Store.get()
+
+    fields =
+      if ffmpeg_cli_args_affect_ingest?(config, existing, updated) do
+        @ingest_affecting_camera_fields ++ @ffmpeg_cli_ingest_affecting_camera_fields
+      else
+        @ingest_affecting_camera_fields
+      end
+
+    Enum.any?(fields, fn field ->
       Map.get(existing, field) != Map.get(updated, field)
     end)
+  end
+
+  defp ffmpeg_cli_args_affect_ingest?(config, existing, updated) do
+    Producer.name(config, existing) == "ffmpeg" or Producer.name(config, updated) == "ffmpeg" or
+      not FFmpegIngest.available?()
   end
 
   defp maybe_restart_ingest(%Camera{} = camera, true), do: Manager.restart(camera)

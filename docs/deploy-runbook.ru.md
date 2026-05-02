@@ -269,7 +269,8 @@ https://video-server.freedom1.ru/admin?token=<management-token>
 - config намеренно остаётся в `/opt/simple-dvr/config.json` и не копируется
   deploy script'ом;
 - state dir: `/var/lib/simple-dvr`; там лежат runtime files вроде
-  `ffmpeg-args-rules.json` и `system-metrics-history.jsonl`;
+  `ffprobe-cache.json`, `system-metrics-history.jsonl`; старые installs могут
+  содержать legacy `ffmpeg-args-rules.json`, но текущий runtime его не читает;
 - protected license отключена drop-in'ом `zz-unprotected-rbt.conf`;
 - build temp: `/var/dvr/tmp`;
 - Rust/Cargo ставились через rustup в `~openclaw/.cargo/bin`; deploy script

@@ -19,17 +19,11 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
 
   def compatible?(%Camera{} = camera), do: compatible?(%Config{}, camera)
 
-  def compatible?(%Config{} = config, %Camera{} = camera) do
-    camera.ffmpeg_input_args == [] and
-      supported_ffmpeg_args?(config, camera)
-  end
+  def compatible?(%Config{}, %Camera{}), do: true
 
   @impl true
   def start(%Config{} = config, %Camera{} = camera, start_unix) when is_integer(start_unix) do
     cond do
-      not compatible?(config, camera) ->
-        {:error, :unsupported_camera_options}
-
       not FFmpegIngest.available?() ->
         start_ffmpeg_fallback(config, camera, start_unix)
 
@@ -193,41 +187,6 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
 
   defp copy_audio?(%Camera{disable_audio: true}), do: false
   defp copy_audio?(_camera), do: true
-
-  defp ffprobe_summary(%Camera{} = camera) do
-    FFprobeStore.summary_current(camera)
-  rescue
-    _error -> nil
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp supported_ffmpeg_args?(%Config{}, %Camera{} = camera) do
-    args = camera.ffmpeg_args
-
-    args == [] or
-      args in hls_compatible_noop_args() or
-      (args == hevc_hls_ffmpeg_args() and hevc_video?(camera))
-  end
-
-  defp hls_compatible_noop_args do
-    [
-      ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
-      ["-bsf:v", "dump_extra", "-tag:v", "7", "-max_interleave_delta", "0"]
-    ]
-  end
-
-  defp hevc_hls_ffmpeg_args, do: ["-tag:v", "hvc1"]
-
-  defp hevc_video?(%Camera{} = camera) do
-    case ffprobe_summary(camera) do
-      %{videoCodec: codec} when is_binary(codec) ->
-        String.downcase(codec) in ["hevc", "h265"]
-
-      _summary ->
-        false
-    end
-  end
 
   defp rtsp_source?(source) when is_binary(source), do: String.match?(source, ~r/^rtsps?:\/\//i)
   defp rtsp_source?(_source), do: false
