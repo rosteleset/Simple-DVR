@@ -36,8 +36,8 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
            SimpleMediaServer.OnvifEventDynamicSupervisor,
            child_spec(device)
          ) do
-      {:ok, pid} -> {:ok, GenServer.call(pid, :status)}
-      {:error, {:already_started, pid}} -> {:ok, GenServer.call(pid, :status)}
+      {:ok, pid} -> {:ok, cached_status(device.id, pid)}
+      {:error, {:already_started, pid}} -> {:ok, cached_status(device.id, pid)}
       {:error, reason} -> {:error, reason}
     end
   end

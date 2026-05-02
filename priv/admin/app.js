@@ -113,6 +113,8 @@
     onvifEventsTotal: 0,
     onvifEventsTotalPages: 1,
     onvifEventsStatus: null,
+    onvifEventsListKey: null,
+    onvifEventsListSignature: null,
     onvifTimelineEvents: [],
     onvifTimelineRanges: [],
     onvifTimelineRangeStream: null,
@@ -3672,12 +3674,12 @@
 
   function renderOnvifEventsPanel(device) {
     if (!els.onvifEventsStatus || !els.onvifEventsList) return;
-    els.onvifEventsList.innerHTML = "";
     const isEventsSection = state.onvifSection === "events";
     if (els.onvifEventsPanel) els.onvifEventsPanel.hidden = !isEventsSection;
 
     if (!device || !isEventsSection) {
       els.onvifEventsStatus.textContent = isEventsSection ? "Выберите сборщик событий" : "Устройство не выбрано";
+      clearOnvifEventsList();
       renderOnvifEventTimeline(null);
       updateOnvifEventButtons(false);
       renderOnvifEventsPagination();
@@ -3704,10 +3706,28 @@
       ? `Статус: ${statusText}, получено: ${received}, сохранено: ${stored}, пропущено: ${dropped}${pullInterval ? ` · pull ${formatDurationSeconds(Number(pullInterval) / 1000)}` : ""}${lastEvent}${error}${filterText}${eventsXaddr ? ` · ${eventsXaddr}` : ""}`
       : "Events/PullPoint не найдены в кеше возможностей";
     renderOnvifEventTimeline(device);
+    renderOnvifEventsList(filter);
 
+    updateOnvifEventButtons(supported);
+    renderOnvifEventsPagination();
+  }
+
+  function renderOnvifEventsList(filter) {
+    if (!els.onvifEventsList) return;
+
+    const key = onvifEventsListKey(filter);
     if (state.onvifEventsLoading) {
+      if (state.onvifEventsListKey === key && state.onvifEventsListSignature != null) return;
+      clearOnvifEventsListState();
       els.onvifEventsList.textContent = "Загрузка событий...";
-    } else if (state.onvifEvents.length === 0) {
+      return;
+    }
+
+    const signature = onvifEventsListSignature(state.onvifEvents);
+    if (state.onvifEventsListKey === key && state.onvifEventsListSignature === signature) return;
+
+    els.onvifEventsList.innerHTML = "";
+    if (state.onvifEvents.length === 0) {
       els.onvifEventsList.textContent = filter
         ? "Событий движения за выбранный интервал нет"
         : "Событий движения пока нет";
@@ -3717,8 +3737,43 @@
       }
     }
 
-    updateOnvifEventButtons(supported);
-    renderOnvifEventsPagination();
+    state.onvifEventsListKey = key;
+    state.onvifEventsListSignature = signature;
+  }
+
+  function clearOnvifEventsList() {
+    clearOnvifEventsListState();
+    if (els.onvifEventsList) els.onvifEventsList.innerHTML = "";
+  }
+
+  function clearOnvifEventsListState() {
+    state.onvifEventsListKey = null;
+    state.onvifEventsListSignature = null;
+  }
+
+  function onvifEventsListKey(filter) {
+    return [
+      state.onvifEditingId || "",
+      state.onvifEventsPage,
+      state.onvifEventsPageSize,
+      filter ? filter.start : "",
+      filter ? filter.end : ""
+    ].join("|");
+  }
+
+  function onvifEventsListSignature(events) {
+    return (Array.isArray(events) ? events : [])
+      .map((event) => [
+        event && event.id ? event.id : "",
+        onvifEventUnixSeconds(event) ?? "",
+        event && event.topic ? event.topic : "",
+        event && event.operation ? event.operation : "",
+        event && event.motion === true ? "1" : event && event.motion === false ? "0" : "",
+        JSON.stringify((event && event.motionTransition) || null),
+        JSON.stringify((event && event.source) || null),
+        JSON.stringify((event && event.data) || null)
+      ].join("\u001f"))
+      .join("\u001e");
   }
 
   function renderOnvifEventTimeline(device) {
