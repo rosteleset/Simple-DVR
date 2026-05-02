@@ -540,7 +540,8 @@
     canvas._chartOptions = options;
 
     const rect = canvas.getBoundingClientRect();
-    const cssWidth = Math.max(Math.floor(rect.width || canvas.clientWidth || 760), 320);
+    const minChartWidth = window.matchMedia("(max-width: 760px)").matches ? 220 : 320;
+    const cssWidth = Math.max(Math.floor(rect.width || canvas.clientWidth || 760), minChartWidth);
     const cssHeight = Math.max(Math.floor(rect.height || canvas.clientHeight || canvas.height || 150), 96);
     const ratio = window.devicePixelRatio || 1;
     canvas.width = Math.floor(cssWidth * ratio);

@@ -433,6 +433,7 @@ tr:last-child td {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  min-width: 0;
 }
 
 .dashboard-chart-updated {
@@ -444,6 +445,8 @@ tr:last-child td {
   display: grid;
   gap: 10px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
@@ -468,6 +471,8 @@ tr:last-child td {
   justify-content: space-between;
   gap: 10px 14px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chart-fullscreen-button,
@@ -492,6 +497,7 @@ tr:last-child td {
 
 .chart-title {
   min-width: 0;
+  max-width: 100%;
   gap: 8px;
 }
 
@@ -525,6 +531,8 @@ tr:last-child td {
 }
 
 .chart-values {
+  min-width: 0;
+  max-width: 100%;
   justify-content: flex-end;
   gap: 12px;
   flex-wrap: nowrap;
@@ -576,6 +584,8 @@ tr:last-child td {
 .history-chart {
   display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   height: 120px;
   min-height: 0;
 }
@@ -657,6 +667,8 @@ body.chart-fullscreen-open {
 
 .chart-legend {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   gap: 12px;
   color: var(--muted);
   font-size: 12px;
@@ -667,6 +679,7 @@ body.chart-fullscreen-open {
 .legend-item {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
   white-space: nowrap;
 }
 
@@ -730,6 +743,8 @@ body.chart-fullscreen-open {
 }
 
 .chart-meter {
+  min-width: 0;
+  max-width: 100%;
   height: 7px;
   overflow: hidden;
   border-radius: 99px;
@@ -753,8 +768,11 @@ body.chart-fullscreen-open {
 }
 
 .chart-note {
+  min-width: 0;
+  max-width: 100%;
   color: var(--muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .disk-detail-row {
@@ -908,6 +926,56 @@ button.square-icon-btn:disabled {
 
   .metric-grid {
     grid-template-columns: 1fr;
+  }
+
+  .dashboard-chart-grid,
+  .chart-card {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .chart-card-head {
+    align-items: stretch;
+  }
+
+  .chart-values {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(74px, 1fr));
+    width: 100%;
+    gap: 8px;
+    justify-content: stretch;
+  }
+
+  .chart-value {
+    min-width: 0;
+    align-items: center;
+    text-align: center;
+  }
+
+  .chart-value strong {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 17px;
+    text-overflow: ellipsis;
+  }
+
+  .chart-value small {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .history-chart {
+    height: 112px;
+  }
+
+  .chart-legend {
+    gap: 8px 10px;
+  }
+
+  .legend-item {
+    white-space: normal;
   }
 
   .hardware-info {
