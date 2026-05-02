@@ -291,6 +291,7 @@
     deleteOnvifDevice: document.getElementById("delete-onvif-device"),
     subscribeOnvifEvents: document.getElementById("subscribe-onvif-events"),
     unsubscribeOnvifEvents: document.getElementById("unsubscribe-onvif-events"),
+    autoRefreshOnvifEvents: document.getElementById("auto-refresh-onvif-events"),
     refreshOnvifEvents: document.getElementById("refresh-onvif-events"),
     clearOnvifEvents: document.getElementById("clear-onvif-events"),
     onvifEventsPanel: document.getElementById("onvif-events-panel"),
@@ -622,6 +623,9 @@
     }
     if (state.activePage === "clients") {
       await loadSessions();
+    }
+    if (onvifEventsAutoRefreshEnabled()) {
+      await loadOnvifEvents(state.onvifEditingId, { forceRanges: true });
     }
   }
 
@@ -4552,7 +4556,7 @@
     return device.capabilities[state.onvifActiveCapability] || null;
   }
 
-  async function loadOnvifEvents(id = state.onvifEditingId) {
+  async function loadOnvifEvents(id = state.onvifEditingId, options = {}) {
     if (!id) {
       state.onvifEvents = [];
       state.onvifEventsPage = 1;
@@ -4585,14 +4589,16 @@
       state.onvifEventsTotal = Number(data.total) || 0;
       state.onvifEventsTotalPages = Number(data.totalPages) || 1;
       state.onvifEventsStatus = data.status ? { subscription: data.status } : null;
-      await loadOnvifEventTimelineRanges(selectedOnvifDevice(), id);
+      await loadOnvifEventTimelineRanges(selectedOnvifDevice(), id, {
+        force: options.forceRanges === true
+      });
     } finally {
       state.onvifEventsLoading = false;
       renderOnvifEventsPanel(selectedOnvifDevice());
     }
   }
 
-  async function loadOnvifEventTimelineRanges(device, expectedDeviceId = state.onvifEditingId) {
+  async function loadOnvifEventTimelineRanges(device, expectedDeviceId = state.onvifEditingId, options = {}) {
     const streamName = onvifTimelineStreamName(device);
     if (!streamName) {
       state.onvifTimelineRanges = [];
@@ -4600,7 +4606,7 @@
       return;
     }
 
-    if (state.onvifTimelineRangeStream === streamName && !state.onvifTimelineRangesLoading) return;
+    if (!options.force && state.onvifTimelineRangeStream === streamName && !state.onvifTimelineRangesLoading) return;
 
     state.onvifTimelineRangesLoading = true;
     renderOnvifEventsPanel(device);
@@ -4670,6 +4676,17 @@
     state.onvifEventsStatus = data.status ? { subscription: data.status } : null;
     toast("Журнал ONVIF событий очищен");
     renderOnvifEventsPanel(selectedOnvifDevice());
+  }
+
+  function onvifEventsAutoRefreshEnabled() {
+    return Boolean(
+      state.activePage === "onvif" &&
+      state.onvifSection === "events" &&
+      state.onvifEditingId &&
+      els.autoRefreshOnvifEvents &&
+      els.autoRefreshOnvifEvents.checked &&
+      !state.onvifEventsLoading
+    );
   }
 
   async function deleteOnvifDevice() {
@@ -5162,7 +5179,7 @@
     els.deleteOnvifDevice.addEventListener("click", () => guarded(deleteOnvifDevice));
     els.subscribeOnvifEvents.addEventListener("click", () => guarded(subscribeOnvifEvents));
     els.unsubscribeOnvifEvents.addEventListener("click", () => guarded(unsubscribeOnvifEvents));
-    els.refreshOnvifEvents.addEventListener("click", () => guarded(() => loadOnvifEvents()));
+    els.refreshOnvifEvents.addEventListener("click", () => guarded(() => loadOnvifEvents(state.onvifEditingId, { forceRanges: true })));
     els.clearOnvifEvents.addEventListener("click", () => guarded(clearOnvifEvents));
     els.firstOnvifEventsPage.addEventListener("click", () => setOnvifEventsPage(1));
     els.prevOnvifEventsPage.addEventListener("click", () => setOnvifEventsPage(state.onvifEventsPage - 1));
