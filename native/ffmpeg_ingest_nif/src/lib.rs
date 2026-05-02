@@ -1564,8 +1564,10 @@ fn hevc_packet_nals(data: &[u8]) -> Vec<Vec<u8>> {
         return split_annex_b_nals(data);
     }
 
-    if let Some(nals) = length_prefixed_nals(data, 4) {
-        return nals;
+    for length_size in [4usize, 2, 3, 1] {
+        if let Some(nals) = length_prefixed_nals(data, length_size) {
+            return nals;
+        }
     }
 
     hevc_nal_type(data)
@@ -2071,11 +2073,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn hevc_packet_parameter_sets_parse_two_byte_length_prefixes() {
+        let packet = length_prefixed_sample_with_size(
+            &[
+                hex_bytes("40010c01"),
+                hex_bytes("42010121"),
+                hex_bytes("4401c0f7c0e6d9"),
+                hex_bytes("2601aabbcc"),
+            ],
+            2,
+        );
+
+        let sets = hevc_packet_parameter_sets(&packet);
+
+        assert_eq!(
+            sets.iter()
+                .map(|(nal_type, _)| *nal_type)
+                .collect::<Vec<_>>(),
+            vec![32, 33, 34]
+        );
+    }
+
     fn length_prefixed_sample(nals: &[Vec<u8>]) -> Vec<u8> {
+        length_prefixed_sample_with_size(nals, 4)
+    }
+
+    fn length_prefixed_sample_with_size(nals: &[Vec<u8>], length_size: usize) -> Vec<u8> {
         let mut sample = Vec::new();
 
         for nal in nals {
-            sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            let len = (nal.len() as u32).to_be_bytes();
+            sample.extend_from_slice(&len[4 - length_size..]);
             sample.extend_from_slice(nal);
         }
 
