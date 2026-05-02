@@ -17,7 +17,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
       |> maybe_add_rtsp_transport(camera.source)
       |> Kernel.++(camera.ffmpeg_input_args)
       |> Kernel.++(["-i", camera.source, "-map", "0:v:0", "-c:v", "copy"])
-      |> add_audio_args(camera)
+      |> apply_audio_policy(camera)
       |> add_output_args(config, camera, output_dir, segment_duration, init_filename)
 
     {:ok, args}
@@ -27,11 +27,11 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
     if rtsp_source?(source), do: args ++ ["-rtsp_transport", "tcp"], else: args
   end
 
-  defp add_audio_args(args, %Camera{disable_audio: true}) do
+  defp apply_audio_policy(args, %Camera{disable_audio: true}) do
     args ++ ["-an"]
   end
 
-  defp add_audio_args(args, _camera) do
+  defp apply_audio_policy(args, _camera) do
     args ++ ["-c:a", "copy"]
   end
 

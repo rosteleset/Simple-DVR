@@ -300,7 +300,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
       name: camera.name,
       source: camera.source,
       disable_audio: camera.disable_audio,
-      audio_args: camera.audio_args,
       membrane_storage: camera.membrane_storage,
       membrane_h265_repeat_parameter_sets: camera.membrane_h265_repeat_parameter_sets
     }
@@ -430,7 +429,6 @@ defmodule SimpleMediaServer.Ingest.MembraneProducer do
   defp maybe_log_recovery(state, _summaries), do: state
 
   defp audio_mode(%Camera{disable_audio: true}), do: :off
-  defp audio_mode(%Camera{audio_args: ["-an"]}), do: :off
   defp audio_mode(_camera), do: :asis
 
   defp storage_args(config, camera) do
