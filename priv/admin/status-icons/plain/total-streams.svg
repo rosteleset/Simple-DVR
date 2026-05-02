@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Всего">
+  <title>Всего</title>
+  <g color="#C1964E" stroke-linecap="round" stroke-linejoin="round">
+    
+    
+    <path d="M32 13 49 22 32 31 15 22 32 13Z" fill="currentColor" opacity="0.95"/>
+    <path d="M17 31 32 39 47 31" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M17 41 32 49 47 41" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    
+  </g>
+</svg>

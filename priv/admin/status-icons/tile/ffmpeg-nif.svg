@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="FFmpeg NIF">
+  <title>FFmpeg NIF</title>
+  <g color="#5A4B8B" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="#FAF8FF" stroke="#D9D1F0" stroke-width="1.6"/>
+    
+    <rect x="15" y="16" width="34" height="32" rx="4" fill="none" stroke="currentColor" stroke-width="4"/>
+    <path d="M22 16v7M32 16v7M42 16v7M22 41v7M32 41v7M42 41v7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+    <path d="M32 25v10" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="32" cy="40" r="2.6" fill="currentColor"/>
+    
+  </g>
+</svg>

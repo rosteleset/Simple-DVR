@@ -17,6 +17,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -277,6 +281,8 @@ label {
 
 .stream-stat {
   display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
   gap: 2px;
   min-width: 0;
   width: 100%;
@@ -286,6 +292,18 @@ label {
   color: inherit;
   padding: 8px;
   text-align: left;
+}
+
+.stream-stat-icon {
+  display: block;
+  width: 34px;
+  height: 34px;
+}
+
+.stream-stat-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 button.stream-stat {
@@ -352,7 +370,8 @@ button.stream-stat:hover,
 }
 
 .stream-sidebar-scroll-top,
-.panel-scroll-top {
+.panel-scroll-top,
+.scroll-top-button {
   position: sticky;
   bottom: 12px;
   z-index: 3;
@@ -362,25 +381,43 @@ button.stream-stat:hover,
   width: 38px;
   height: 38px;
   margin: 12px 0 0 auto;
-  border-radius: 999px;
+  border: 1px solid rgba(0, 124, 137, 0.35);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--gold, var(--accent));
   padding: 0;
-  box-shadow: var(--shadow);
+  box-shadow: 0 8px 24px rgba(28, 24, 17, 0.08);
 }
 
 .stream-sidebar-scroll-top[hidden],
-.panel-scroll-top[hidden] {
+.panel-scroll-top[hidden],
+.scroll-top-button[hidden] {
   display: none;
 }
 
 .stream-sidebar-scroll-top svg,
-.panel-scroll-top svg {
+.panel-scroll-top svg,
+.scroll-top-button svg {
   width: 20px;
   height: 20px;
   fill: currentColor;
 }
 
+.scroll-top-button {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 40;
+  margin: 0;
+}
+
 .stream-search {
   margin-bottom: 12px;
+  padding-left: 42px;
+  background-image: url("/admin/status-icons/plain/search.svg");
+  background-repeat: no-repeat;
+  background-position: left 12px center;
+  background-size: 22px 22px;
 }
 
 .bulk-toolbar {
@@ -2761,12 +2798,24 @@ label {
 
 .stream-stat {
   position: relative;
-  min-height: 72px;
+  grid-template-columns: 42px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 76px;
   border-color: var(--line);
   border-radius: var(--radius-xs);
   background: linear-gradient(180deg, #fff, #fcfaf7);
   padding: 10px 11px;
   overflow: hidden;
+}
+
+.stream-stat-icon {
+  width: 42px;
+  height: 42px;
+}
+
+.stream-stat-copy {
+  gap: 4px;
 }
 
 .stream-stat::before {
@@ -2832,7 +2881,8 @@ button.stream-stat:hover,
 .stream-search {
   min-height: 42px;
   margin-bottom: 14px;
-  padding: 0 14px;
+  padding: 0 14px 0 46px;
+  background-position: left 14px center;
 }
 
 .bulk-toolbar {
@@ -2862,20 +2912,22 @@ button.stream-stat:hover,
 }
 
 .stream-sidebar-scroll-top,
-.panel-scroll-top {
+.panel-scroll-top,
+.scroll-top-button {
   bottom: 16px;
   width: 42px;
   height: 42px;
-  border-color: rgba(31, 34, 40, 0.2);
-  background: var(--ink);
-  color: #fff;
-  box-shadow: var(--shadow);
+  border-color: rgba(0, 124, 137, 0.38);
+  background: #fff;
+  color: var(--gold);
+  box-shadow: 0 8px 24px rgba(28, 24, 17, 0.08);
 }
 
 .stream-sidebar-scroll-top:hover,
-.panel-scroll-top:hover {
-  border-color: rgba(31, 34, 40, 0.36);
-  background: #2a2d34;
+.panel-scroll-top:hover,
+.scroll-top-button:hover {
+  border-color: rgba(0, 124, 137, 0.55);
+  background: #fffdfa;
 }
 
 .stream-item {
@@ -3531,6 +3583,26 @@ input[type="radio"] {
     overflow: visible;
   }
 
+  .stream-stat {
+    grid-template-columns: 56px minmax(0, 1fr);
+    gap: 18px;
+    min-height: 96px;
+    padding: 16px 20px;
+  }
+
+  .stream-stat-icon {
+    width: 56px;
+    height: 56px;
+  }
+
+  .stream-stat-value {
+    font-size: 34px;
+  }
+
+  .stream-stat-label {
+    font-size: 15px;
+  }
+
   .onvif-layout .onvif-list-panel,
   .onvif-layout .onvif-device-workspace {
     max-height: none;
@@ -3605,6 +3677,26 @@ input[type="radio"] {
   .top-page.page-content > .panel,
   .dashboard {
     padding: 14px;
+  }
+
+  .stream-stat {
+    grid-template-columns: 48px minmax(0, 1fr);
+    gap: 12px;
+    min-height: 88px;
+    padding: 14px;
+  }
+
+  .stream-stat-icon {
+    width: 48px;
+    height: 48px;
+  }
+
+  .stream-stat-value {
+    font-size: 30px;
+  }
+
+  .stream-stat-label {
+    font-size: 14px;
   }
 
   .section-head,
@@ -3709,10 +3801,14 @@ input[type="radio"] {
     transform 160ms ease;
 }
 
-.square-icon-btn svg {
+.square-icon-btn svg,
+.square-icon-btn .action-icon-img {
   display: block;
   width: 22px;
   height: 22px;
+}
+
+.square-icon-btn svg {
   --icon-ink: var(--ink, #171717);
   --icon-accent: var(--gold, #C1964E);
 }

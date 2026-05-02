@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Пишут архив">
+  <title>Пишут архив</title>
+  <g color="#2F7D45" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="#F4FBF7" stroke="#C9E1D1" stroke-width="1.6"/>
+    
+    <ellipse cx="29" cy="18" rx="13" ry="6" fill="none" stroke="currentColor" stroke-width="4"/>
+    <path d="M16 18v22c0 3.3 5.8 6 13 6s13-2.7 13-6V18" fill="none" stroke="currentColor" stroke-width="4"/>
+    <path d="M16 29c0 3.3 5.8 6 13 6s13-2.7 13-6" fill="none" stroke="currentColor" stroke-width="4"/>
+    <circle cx="43" cy="43" r="8" fill="currentColor"/>
+        <path d="M39.5 43 42.3 45.8 47 40.5" fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

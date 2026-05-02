@@ -49,6 +49,10 @@ defmodule SimpleMediaServer.Web.Router do
     AdminController.index(conn)
   end
 
+  get "/admin/status-icons/:variant/:asset" do
+    AdminController.status_icon(conn, variant, asset)
+  end
+
   get "/admin/:asset" do
     AdminController.asset(conn, asset)
   end

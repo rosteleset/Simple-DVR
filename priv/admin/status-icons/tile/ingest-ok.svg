@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Ingest ok">
+  <title>Ingest ok</title>
+  <g color="#2F7D45" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="#F4FBF7" stroke="#C9E1D1" stroke-width="1.6"/>
+    
+    <path d="M32 13v24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <path d="M22 28 32 38 42 28" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M18 44v4h28v-4" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Config off">
+  <title>Config off</title>
+  <g color="#6E7177" stroke-linecap="round" stroke-linejoin="round">
+    
+    <path d="M32 12.5 47 18v11.5c0 10.5-6.4 17.6-15 22-8.6-4.4-15-11.5-15-22V18l15-5.5Z" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/><path d="M26.5 28.5 37.5 39.5M37.5 28.5 26.5 39.5" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

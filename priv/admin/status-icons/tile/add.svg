@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Добавить">
+  <title>Добавить</title>
+  <g color="#C1964E" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="#FFF8EA" stroke="#E8D4A8" stroke-width="1.6"/>
+    <path d="M32 17v30M17 32h30" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+  </g>
+</svg>

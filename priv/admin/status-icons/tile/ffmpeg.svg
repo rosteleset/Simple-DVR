@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="FFmpeg">
+  <title>FFmpeg</title>
+  <g color="#6E7177" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="#FAFAF9" stroke="#D7D7D4" stroke-width="1.6"/>
+    
+        <rect x="15" y="14" width="34" height="36" rx="3" fill="none" stroke="currentColor" stroke-width="4"/>
+        <path d="M25 14v36M39 14v36M15 26h34M15 38h34" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        
+  </g>
+</svg>

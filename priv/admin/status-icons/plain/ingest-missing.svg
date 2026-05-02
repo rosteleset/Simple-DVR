@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Ingest нет">
+  <title>Ingest нет</title>
+  <g color="#B12B2B" stroke-linecap="round" stroke-linejoin="round">
+    
+    
+    <path d="M32 13v24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <path d="M22 28 32 38 42 28" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M18 44v4h28v-4" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="46" cy="43" r="7.5" fill="currentColor"/>
+        <path d="M43.4 40.4 48.6 45.6M48.6 40.4 43.4 45.6" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+  </g>
+</svg>

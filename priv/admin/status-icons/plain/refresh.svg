@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Обновить">
+  <title>Обновить</title>
+  <g color="#C1964E" stroke-linecap="round" stroke-linejoin="round">
+    
+    
+    <path d="M44 21a16 16 0 0 0-26.2 5" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <path d="M19 16v10h10" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M20 43a16 16 0 0 0 26.2-5" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <path d="M45 48V38H35" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    
+  </g>
+</svg>

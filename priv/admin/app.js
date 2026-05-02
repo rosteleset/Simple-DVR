@@ -4,6 +4,24 @@
   const ONVIF_WORKSPACE_VISIBLE_KEY = "simple-dvr-onvif-workspace-visible";
   const ONVIF_CAPABILITIES_EXPANDED_KEY = "simple-dvr-onvif-capabilities-expanded";
   const ONVIF_SECTION_KEY = "simple-dvr-onvif-section";
+  const STATUS_ICON_BASE = "/admin/status-icons";
+  const STATUS_ICON_NAMES = new Set([
+    "add",
+    "archive-not-writing",
+    "archive-writing",
+    "config-off",
+    "config-on",
+    "ffmpeg",
+    "ffmpeg-nif",
+    "ingest-missing",
+    "ingest-ok",
+    "refresh",
+    "restart",
+    "runtime-off",
+    "runtime-on",
+    "search",
+    "total-streams"
+  ]);
   const ONVIF_SECTIONS = ["cameras", "events"];
   const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
   const DEFAULT_STREAM_PAGE_SIZE = 50;
@@ -106,6 +124,8 @@
     onvifEventCollectorsLoading: false,
     onvifEventCollectorsBusy: false,
     onvifEventCollectorSelection: new Set(),
+    onvifEventCollectorsPage: 1,
+    onvifEventCollectorsPageSize: 50,
     onvifWorkspaceVisible: loadBooleanSetting(ONVIF_WORKSPACE_VISIBLE_KEY, true),
     onvifCapabilitiesExpanded: loadBooleanSetting(ONVIF_CAPABILITIES_EXPANDED_KEY, true),
     onvifCapabilitiesChecking: false,
@@ -258,6 +278,12 @@
     toggleOnvifWorkspace: document.getElementById("toggle-onvif-workspace"),
     refreshOnvifCollectors: document.getElementById("refresh-onvif-collectors"),
     onvifCollectorsSummary: document.getElementById("onvif-collectors-summary"),
+    onvifCollectorsPaginationInfo: document.getElementById("onvif-collectors-pagination-info"),
+    firstOnvifCollectorsPage: document.getElementById("first-onvif-collectors-page"),
+    prevOnvifCollectorsPage: document.getElementById("prev-onvif-collectors-page"),
+    nextOnvifCollectorsPage: document.getElementById("next-onvif-collectors-page"),
+    lastOnvifCollectorsPage: document.getElementById("last-onvif-collectors-page"),
+    onvifCollectorsPageSize: document.getElementById("onvif-collectors-page-size"),
     onvifCollectors: document.getElementById("onvif-collectors"),
     selectPageOnvifCollectors: document.getElementById("select-page-onvif-collectors"),
     startSelectedOnvifCollectors: document.getElementById("start-selected-onvif-collectors"),
@@ -337,7 +363,14 @@
   };
 
   function actionIcon(name) {
+    if (STATUS_ICON_NAMES.has(name)) {
+      return `<img class="action-icon-img" src="${statusIconPath(name)}" alt="" aria-hidden="true">`;
+    }
     return `<svg aria-hidden="true" viewBox="0 0 24 24"><use href="/admin/icons.svg#${name}"></use></svg>`;
+  }
+
+  function statusIconPath(name, variant = "plain") {
+    return `${STATUS_ICON_BASE}/${variant}/${name}.svg`;
   }
 
   function setSquareIconButton(button, icon, label, options = {}) {
@@ -387,6 +420,19 @@
     setCollapseIconButton(els.toggleOnvifEditor, Boolean(state.onvifEditorExpanded), {
       collapse: "Свернуть параметры устройства",
       expand: "Развернуть параметры устройства"
+    });
+    setSquareIconButton(els.newStream, "add", "Новый поток");
+    pinOnvifToggleButtonsRight();
+  }
+
+  function pinOnvifToggleButtonsRight() {
+    [
+      els.toggleOnvifWorkspace,
+      els.toggleOnvifCapabilities,
+      els.toggleOnvifEditor
+    ].forEach((button) => {
+      const parent = button?.parentElement;
+      if (parent && parent.lastElementChild !== button) parent.appendChild(button);
     });
   }
 
@@ -785,14 +831,15 @@
   function renderStreamSummary() {
     const stats = streamStats();
     const items = [
-      { label: "Всего", value: stats.total, status: "total", filter: "all", title: "Все потоки в конфиге" },
-      { label: "Config on", value: stats.enabled, status: "enabled", filter: "enabled", title: "Потоки, включённые в конфиге" },
-      { label: "Config off", value: stats.disabled, status: "disabled", filter: "disabled", title: "Потоки, выключенные в конфиге" },
+      { label: "Всего", value: stats.total, status: "total", filter: "all", icon: "total-streams", title: "Все потоки в конфиге" },
+      { label: "Config on", value: stats.enabled, status: "enabled", filter: "enabled", icon: "config-on", title: "Потоки, включённые в конфиге" },
+      { label: "Config off", value: stats.disabled, status: "disabled", filter: "disabled", icon: "config-off", title: "Потоки, выключенные в конфиге" },
       {
         label: "Runtime on",
         value: stats.runtimeDesired,
         status: "ffmpeg-running",
         filter: "runtime-on",
+        icon: "runtime-on",
         title: "Потоки, которые должны быть запущены сейчас"
       },
       {
@@ -800,6 +847,7 @@
         value: stats.runtimeStopped,
         status: "disabled",
         filter: "runtime-off",
+        icon: "runtime-off",
         title: "Потоки, которые сейчас не должны быть запущены"
       },
       {
@@ -807,6 +855,7 @@
         value: stats.archiveWriting,
         status: "archive",
         filter: "archive-writing",
+        icon: "archive-writing",
         title: "Потоки, у которых сейчас идёт запись архива"
       },
       {
@@ -814,6 +863,7 @@
         value: stats.archiveNotWriting,
         status: "archive-missing",
         filter: "archive-not-writing",
+        icon: "archive-not-writing",
         title: "Потоки, где runtime нужен, но архив сейчас не пишется"
       },
       {
@@ -821,6 +871,7 @@
         value: stats.ffmpegRunning,
         status: "ffmpeg-running",
         filter: "ffmpeg-running",
+        icon: "ingest-ok",
         title: "Потоки, где ingest producer жив и отдаёт данные"
       },
       {
@@ -828,6 +879,7 @@
         value: stats.ffmpegFailed,
         status: "ffmpeg-failed",
         filter: "ffmpeg-failed",
+        icon: "ingest-missing",
         title: "Потоки, где runtime нужен, но ingest producer не жив"
       },
       {
@@ -835,6 +887,7 @@
         value: stats.ffmpegNif,
         status: "producer",
         filter: "producer-ffmpeg-nif",
+        icon: "ffmpeg-nif",
         title: "Потоки, которые пишутся через встроенный ffmpeg_nif ingest"
       },
       {
@@ -842,13 +895,14 @@
         value: stats.ffmpeg,
         status: "producer",
         filter: "producer-ffmpeg",
+        icon: "ffmpeg",
         title: "Потоки, которые пишутся через внешний ffmpeg-процесс"
       },
-      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting", title: "Потоки, которые сейчас находятся в рестарте" }
+      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting", icon: "restart", title: "Потоки, которые сейчас находятся в рестарте" }
     ];
 
     els.streamSummary.innerHTML = "";
-    for (const { label, value, status, filter, title = "" } of items) {
+    for (const { label, value, status, filter, icon, title = "" } of items) {
       const item = document.createElement("button");
       item.type = "button";
       item.className = `stream-stat is-${status}`;
@@ -858,8 +912,11 @@
       item.title = title || label;
       item.setAttribute("aria-label", `${label}: ${value}. ${title || ""}`.trim());
       item.innerHTML = `
-        <span class="stream-stat-value">${value}</span>
-        <span class="stream-stat-label">${label}</span>
+        <img class="stream-stat-icon" src="${statusIconPath(icon, "tile")}" alt="" aria-hidden="true" loading="lazy">
+        <span class="stream-stat-copy">
+          <span class="stream-stat-value">${value}</span>
+          <span class="stream-stat-label">${label}</span>
+        </span>
       `;
       els.streamSummary.appendChild(item);
     }
@@ -3202,6 +3259,7 @@
       running: Number(payload && payload.running) || 0,
       desired: Number(payload && payload.desired) || 0
     };
+    clampOnvifEventCollectorsPage();
     pruneOnvifEventCollectorSelection();
   }
 
@@ -3244,6 +3302,8 @@
     if (!els.onvifCollectors) return;
 
     const collectors = state.onvifEventCollectors;
+    clampOnvifEventCollectorsPage(collectors.length);
+    const pageCollectors = pagedOnvifEventCollectors(collectors);
     const busy = state.onvifEventCollectorsLoading || state.onvifEventCollectorsBusy;
     const summary = state.onvifEventCollectorsSummary || {};
     const selectedCount = state.onvifEventCollectorSelection.size;
@@ -3258,7 +3318,9 @@
         `Всего: ${summary.total || collectors.length}, запущено: ${summary.running || 0}, включено в конфиге: ${summary.desired || 0}, выбрано: ${selectedCount}${suffix}`;
     }
 
-    const visibleIds = collectors.map((collector) => collector.deviceId).filter(Boolean);
+    renderOnvifEventCollectorsPagination(collectors.length, busy);
+
+    const visibleIds = pageCollectors.map((collector) => collector.deviceId).filter(Boolean);
     const selectedVisible = visibleIds.filter((id) => state.onvifEventCollectorSelection.has(id));
 
     if (els.selectPageOnvifCollectors) {
@@ -3286,9 +3348,39 @@
       return;
     }
 
-    for (const collector of collectors) {
+    for (const collector of pageCollectors) {
       els.onvifCollectors.appendChild(onvifEventCollectorRow(collector, busy));
     }
+  }
+
+  function pagedOnvifEventCollectors(collectors = state.onvifEventCollectors) {
+    const start = (state.onvifEventCollectorsPage - 1) * state.onvifEventCollectorsPageSize;
+    return collectors.slice(start, start + state.onvifEventCollectorsPageSize);
+  }
+
+  function totalOnvifEventCollectorsPages(count = state.onvifEventCollectors.length) {
+    return Math.max(1, Math.ceil(count / state.onvifEventCollectorsPageSize));
+  }
+
+  function clampOnvifEventCollectorsPage(count = state.onvifEventCollectors.length) {
+    const pages = totalOnvifEventCollectorsPages(count);
+    state.onvifEventCollectorsPage = Math.min(Math.max(state.onvifEventCollectorsPage, 1), pages);
+  }
+
+  function renderOnvifEventCollectorsPagination(count, busy) {
+    const pages = totalOnvifEventCollectorsPages(count);
+    const hasRows = count > 0;
+    const start = hasRows ? (state.onvifEventCollectorsPage - 1) * state.onvifEventCollectorsPageSize + 1 : 0;
+    const end = hasRows ? Math.min(count, state.onvifEventCollectorsPage * state.onvifEventCollectorsPageSize) : 0;
+
+    if (els.onvifCollectorsPaginationInfo) {
+      els.onvifCollectorsPaginationInfo.textContent = `${start}-${end} из ${count} · стр. ${state.onvifEventCollectorsPage}/${pages}`;
+    }
+    if (els.firstOnvifCollectorsPage) els.firstOnvifCollectorsPage.disabled = !hasRows || state.onvifEventCollectorsPage <= 1 || busy;
+    if (els.prevOnvifCollectorsPage) els.prevOnvifCollectorsPage.disabled = !hasRows || state.onvifEventCollectorsPage <= 1 || busy;
+    if (els.nextOnvifCollectorsPage) els.nextOnvifCollectorsPage.disabled = !hasRows || state.onvifEventCollectorsPage >= pages || busy;
+    if (els.lastOnvifCollectorsPage) els.lastOnvifCollectorsPage.disabled = !hasRows || state.onvifEventCollectorsPage >= pages || busy;
+    if (els.onvifCollectorsPageSize) els.onvifCollectorsPageSize.value = String(state.onvifEventCollectorsPageSize);
   }
 
   function onvifEventCollectorRow(collector, busy) {
@@ -4406,7 +4498,7 @@
   }
 
   function setVisibleOnvifCollectorSelection(selected) {
-    for (const collector of state.onvifEventCollectors) {
+    for (const collector of pagedOnvifEventCollectors()) {
       if (!collector.deviceId) continue;
       if (selected) state.onvifEventCollectorSelection.add(collector.deviceId);
       else state.onvifEventCollectorSelection.delete(collector.deviceId);
@@ -5131,6 +5223,19 @@
     guarded(loadOnvifDevices);
   }
 
+  function setOnvifCollectorsPage(page) {
+    state.onvifEventCollectorsPage = Math.max(1, Math.min(page, totalOnvifEventCollectorsPages()));
+    renderOnvifEventCollectors();
+  }
+
+  function setOnvifCollectorsPageSize(value) {
+    const parsed = Number(value);
+    if (!STREAM_PAGE_SIZE_OPTIONS.includes(parsed)) return;
+    state.onvifEventCollectorsPageSize = parsed;
+    state.onvifEventCollectorsPage = 1;
+    renderOnvifEventCollectors();
+  }
+
   function setOnvifEventsPage(page) {
     state.onvifEventsPage = Math.max(1, Math.min(page, state.onvifEventsTotalPages || 1));
     guarded(() => loadOnvifEvents());
@@ -5436,6 +5541,11 @@
     });
     els.toggleOnvifWorkspace.addEventListener("click", toggleOnvifWorkspace);
     els.refreshOnvifCollectors.addEventListener("click", () => guarded(loadOnvifEventCollectors));
+    els.firstOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(1));
+    els.prevOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(state.onvifEventCollectorsPage - 1));
+    els.nextOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(state.onvifEventCollectorsPage + 1));
+    els.lastOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(totalOnvifEventCollectorsPages()));
+    els.onvifCollectorsPageSize.addEventListener("change", () => setOnvifCollectorsPageSize(els.onvifCollectorsPageSize.value));
     els.selectPageOnvifCollectors.addEventListener("change", () => setVisibleOnvifCollectorSelection(els.selectPageOnvifCollectors.checked));
     els.startSelectedOnvifCollectors.addEventListener("click", () => guarded(startSelectedOnvifCollectors));
     els.stopSelectedOnvifCollectors.addEventListener("click", () => guarded(stopSelectedOnvifCollectors));

@@ -156,6 +156,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     logo_conn = conn(:get, "/admin/logo.svg") |> Router.call([])
     icons_conn = conn(:get, "/admin/icons.svg") |> Router.call([])
     favicon_conn = conn(:get, "/admin/favicon.svg") |> Router.call([])
+    status_icon_conn = conn(:get, "/admin/status-icons/tile/total-streams.svg") |> Router.call([])
 
     assert js_conn.status == 200
     assert timeline_js_conn.status == 200
@@ -163,6 +164,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert logo_conn.status == 200
     assert icons_conn.status == 200
     assert favicon_conn.status == 200
+    assert status_icon_conn.status == 200
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
 
     assert get_resp_header(timeline_js_conn, "content-type") == [
@@ -176,9 +178,11 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert get_resp_header(logo_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
     assert get_resp_header(icons_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
     assert get_resp_header(favicon_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
+    assert get_resp_header(status_icon_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
     assert logo_conn.resp_body =~ "<svg"
     assert icons_conn.resp_body =~ ~s(id="streams")
     assert favicon_conn.resp_body =~ "<svg"
+    assert status_icon_conn.resp_body =~ "Всего"
     assert dashboard_js_conn.resp_body =~ "/api/system/ingest_profile"
     assert dashboard_js_conn.resp_body =~ "/api/system/history"
     assert dashboard_js_conn.resp_body =~ "renderIngestProfile"

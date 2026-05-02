@@ -24,6 +24,16 @@ defmodule SimpleMediaServer.Web.AdminController do
     end
   end
 
+  def status_icon(conn, variant, filename) when variant in ["plain", "tile"] do
+    if Regex.match?(~r/\A[a-z0-9-]+\.svg\z/, filename) do
+      serve_file(conn, Path.join(["status-icons", variant, filename]), "image/svg+xml")
+    else
+      send_resp(conn, 404, "Not found")
+    end
+  end
+
+  def status_icon(conn, _variant, _filename), do: send_resp(conn, 404, "Not found")
+
   defp serve_file(conn, filename, content_type) do
     path = Application.app_dir(:simple_media_server, Path.join(["priv", "admin", filename]))
 

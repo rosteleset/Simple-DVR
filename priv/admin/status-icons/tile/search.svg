@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Поиск">
+  <title>Поиск</title>
+  <g color="#6E7177" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="#FAFAF9" stroke="#D7D7D4" stroke-width="1.6"/>
+    
+    <circle cx="28" cy="28" r="12" fill="none" stroke="currentColor" stroke-width="4"/>
+    <path d="M37 37 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    
+  </g>
+</svg>
