@@ -261,7 +261,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
              "supported" => true,
              "eventsEnabled" => false,
              "eventsXaddr" => "http://10.0.0.1:8899/onvif/Events",
-             "pullIntervalMs" => 2_000
+             "pullIntervalMs" => 5_000
            } =
              Jason.decode!(status_conn.resp_body)
 

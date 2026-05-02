@@ -127,6 +127,7 @@ Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
 - `ffprobeMaxConcurrency`: глобальный лимит одновременно запущенных задач ffprobe, по умолчанию 3
+- `onvifEventPullIntervalMs`: глобальный интервал опроса ONVIF PullPoint событий по умолчанию в миллисекундах, по умолчанию `5000`. На уровне устройства его переопределяет `eventsPullIntervalMs`; в web UI оба значения редактируются в секундах.
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
 - `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; неподдержанные опции или недоступная native library откатываются к обычному ffmpeg CLI producer; `ffmpeg`/`ffmpeg_cli` можно задать глобально или на камере для принудительного CLI ffmpeg
@@ -144,7 +145,7 @@ Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
-- `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей. `eventsEnabled` хранит persistent-желание запускать PullPoint сборщик событий; такие сборщики поднимаются при boot и видны через `/api/onvif/events/subscriptions`.
+- `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, опциональный `eventsPullIntervalMs` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей. `eventsEnabled` хранит persistent-желание запускать PullPoint сборщик событий; такие сборщики поднимаются при boot и видны через `/api/onvif/events/subscriptions`. Каждый сборщик планирует следующий `PullMessages` только после завершения предыдущего запроса, поэтому один проблемный опрос не размножает параллельные очереди запросов по устройству.
 
 Дополнительные runtime-настройки индекса DVR задаются через environment:
 
@@ -179,8 +180,8 @@ scripts/build-ffmpeg-ingest-nif.sh
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
 - заполнять `ffmpegArgs` и предупреждать о HLS-несовместимом аудио по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел SimpleDVR
-- сканировать ONVIF устройства из RTSP URL потоков, проверять логин/пароль через ONVIF Device service, сохранять найденные устройства без дублей, а также вручную добавлять, редактировать, проверять, удалять и постранично просматривать список ONVIF устройств
-- показывать отдельный список ONVIF сборщиков событий, запускать/останавливать выбранные сборщики массово, останавливать все сборщики и сохранять `eventsEnabled`, чтобы подписка переживала restart сервиса
+- сканировать ONVIF устройства из RTSP URL потоков и работать с ними в разделе ONVIF `Камеры`: клик по строке открывает правую панель настроек, выбранная ONVIF камера может открыть связанный поток во вкладке `Потоки`, а выбранный поток может открыть соответствующую ONVIF камеру
+- работать со сборщиками событий в разделе ONVIF `События`: клик по строке сборщика открывает журнал собранных событий, а массовые операции запускают/останавливают выбранные сборщики и сохраняют `eventsEnabled`, чтобы подписка переживала restart сервиса
 - сворачивать блок ONVIF возможностей и скрывать/показывать правую ONVIF панель, когда нужен полный экран под таблицу устройств
 - показывать состояние сервера во вкладке `Dashboard`: режим `Графики` берёт 7-дневную историю из `GET /api/system/history` с масштабом неделя/сутки/6 часов/час, а режим `Текущее состояние` использует `GET /api/system/status` и `GET /api/system/ingest_profile` для CPU/ядер, load average, RAM/swap, top OS-процессов, per-stream ingest CPU/stage counters, сетевых counters/rates, дисков и BEAM diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)

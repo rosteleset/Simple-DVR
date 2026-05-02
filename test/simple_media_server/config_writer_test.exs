@@ -12,6 +12,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
       preview_jpeg_enabled: true,
       preview_min_interval_ms: 45_000,
       ffprobe_max_concurrency: 4,
+      onvif_event_pull_interval_ms: 7_000,
       ingest_producer: "ffmpeg_nif",
       onvif_devices: [
         %OnvifDevice{
@@ -50,6 +51,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
     assert encoded["previewJpegEnabled"] == true
     assert encoded["previewMinIntervalMs"] == 45_000
     assert encoded["ffprobeMaxConcurrency"] == 4
+    assert encoded["onvifEventPullIntervalMs"] == 7_000
     assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg"
 
     assert [

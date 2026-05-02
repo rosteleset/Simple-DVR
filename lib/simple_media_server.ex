@@ -18,7 +18,7 @@ defmodule SimpleMediaServer do
   @default_system_metrics_history_interval_ms 60_000
   @default_system_metrics_history_retention_ms 7 * 24 * 60 * 60 * 1_000
   @default_onvif_event_retention_days 7
-  @default_onvif_event_pull_interval_ms 2_000
+  @default_onvif_event_pull_interval_ms 5_000
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)
@@ -108,11 +108,23 @@ defmodule SimpleMediaServer do
 
   def onvif_event_pull_interval_ms do
     env_int("SIMPLE_MEDIA_SERVER_ONVIF_EVENT_PULL_INTERVAL_MS") ||
+      runtime_config_value(:onvif_event_pull_interval_ms) ||
       Application.get_env(
         :simple_media_server,
         :onvif_event_pull_interval_ms,
         @default_onvif_event_pull_interval_ms
       )
+  end
+
+  defp runtime_config_value(key) do
+    with pid when is_pid(pid) <- Process.whereis(SimpleMediaServer.Config.Store),
+         config <- SimpleMediaServer.Config.Store.get() do
+      Map.get(config, key)
+    else
+      _other -> nil
+    end
+  rescue
+    _error -> nil
   end
 
   def segment_index_refresh_ms do

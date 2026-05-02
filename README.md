@@ -126,6 +126,7 @@ Key parameters:
 - `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera
 - `ffprobeMaxConcurrency`: global limit for concurrently running ffprobe tasks, defaults to 3
+- `onvifEventPullIntervalMs`: default ONVIF PullPoint event polling interval in milliseconds, defaults to `5000`. A device-level `eventsPullIntervalMs` overrides it; the admin UI edits both values in seconds.
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
 - `ingestProducer`: ingest producer, `ffmpeg_nif` by default; unsupported options or an unavailable native library fall back to the regular ffmpeg CLI producer; set `ffmpeg`/`ffmpeg_cli` globally or per camera to force CLI ffmpeg
@@ -143,7 +144,7 @@ Key parameters:
 - `ffmpegArgs`: extra output args inserted before final playlist path for this camera when the ffmpeg producer is used
 - `authMode`: playback authorization mode for HLS playlists and the Simple-DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
-- `onvifDevices[]`: saved ONVIF inventory (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, and cached check metadata). `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot and listed by `/api/onvif/events/subscriptions`.
+- `onvifDevices[]`: saved ONVIF inventory (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, optional `eventsPullIntervalMs`, and cached check metadata). `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot and listed by `/api/onvif/events/subscriptions`. Each collector schedules the next PullMessages request only after the previous request returns, so polling does not create overlapping per-device request queues.
 
 Additional DVR index runtime tuning is configured through environment variables:
 
@@ -199,7 +200,8 @@ The panel can:
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab and run ffprobe on demand
 - fill `ffmpegArgs` and warn about HLS-incompatible audio from the selected stream's cached codec info and editable JSON rules in Settings
 - show client sessions in the `Clients` tab: active native WebRTC/WHEP clients and recent HLS playlist/segment clients observed by SimpleDVR
-- scan and manage saved ONVIF devices, run selected-device capability checks, and manage persistent ONVIF PullPoint event collectors from a dedicated collectors section with bulk start/stop actions
+- scan and manage saved ONVIF devices in the ONVIF `Камеры` section, open device settings by clicking table rows, jump from a selected ONVIF camera to linked streams in `Потоки`, and jump back from a selected stream to the matching ONVIF camera
+- manage persistent ONVIF PullPoint event collectors in the ONVIF `События` section: collector rows open the collected event log, and bulk actions start/stop selected collectors while preserving `eventsEnabled`
 - collapse ONVIF capabilities and hide/show the right ONVIF workspace so the device list can use the full page width
 - show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, and BEAM memory/process diagnostics
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)

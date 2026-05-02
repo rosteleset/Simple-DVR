@@ -348,6 +348,73 @@ defmodule SimpleMediaServer.OnvifTest do
             }} = Events.create_subscription(device)
   end
 
+  test "event subscriber schedules the next pull only after the current pull completes" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+    parent = self()
+    pull_counter = :atomics.new(1, [])
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+          send(parent, {:pull_started, count})
+
+          receive do
+            {:release_pull, ^count} -> {:ok, "<s:Body><tev:PullMessagesResponse/></s:Body>"}
+          after
+            1_000 -> {:error, :test_pull_timeout}
+          end
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "poll_guard_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 500,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:pull_started, 1}, 500
+    refute_receive {:pull_started, 2}, 650
+
+    send(pid, {:release_pull, 1})
+    assert_receive {:pull_started, 2}, 800
+
+    send(pid, {:release_pull, 2})
+    GenServer.stop(pid)
+  end
+
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
 

@@ -140,7 +140,7 @@ That makes local loopback archive export work even without nginx, although nginx
 
 Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, and `authToken`. `name` is used in API paths and archive paths; `/`, `.`, and `..` are rejected, so use `_` or `-` instead of path separators. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
 
-ONVIF inventory is stored in `config.json` as `onvifDevices[]`. `POST /api/onvif/devices/scan` builds candidates from camera RTSP `source` URLs, reusing host, login, and password, then verifies `GetDeviceInformation` with WS-Security UsernameToken and adds only successful non-duplicates. `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot, and the current collector list is available through `GET /api/onvif/events/subscriptions`.
+ONVIF inventory is stored in `config.json` as `onvifDevices[]`. `POST /api/onvif/devices/scan` builds candidates from camera RTSP `source` URLs, reusing host, login, and password, then verifies `GetDeviceInformation` with WS-Security UsernameToken and adds only successful non-duplicates. `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot, and the current collector list is available through `GET /api/onvif/events/subscriptions`. The global `onvifEventPullIntervalMs` setting defaults collector polling to 5000 ms; device-level `eventsPullIntervalMs` overrides it. A collector schedules its next PullMessages request only after the previous request finishes.
 
 Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor and ingest producer runner are started lazily; disabling the stream stops them again. Segment indexes are managed separately so archive metadata can still be read without holding per-camera runtime processes.
 
@@ -251,8 +251,8 @@ The panel also reads monitoring and playback endpoints:
 - `GET /api/streams/:name/ffprobe` for the cached `ffprobe` information matching the current stream source/input args; `POST /api/streams/:name/ffprobe` runs ffprobe on demand
 - `GET /api/streams/:name/ffmpeg-args/recommendation` returns recommended `ffmpegArgs`, HLS audio compatibility, and a warning from cached codec info and editable JSON rules; default audio rules do not rewrite camera audio settings, while HLS/fMP4 ingest skips incompatible audio without transcoding
 - `GET/PATCH /api/config` for global settings such as `authBackendUrl`
-- `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*` for saved ONVIF inventory, manual editing, and RTSP URL based scans
-- `GET /api/onvif/events/subscriptions` and `POST /api/onvif/events/subscriptions/bulk` for persistent ONVIF PullPoint event collectors and bulk start/stop through `eventsEnabled`
+- `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*` for saved ONVIF inventory, manual editing, RTSP URL based scans, and the ONVIF `Камеры` UI section with row selection and stream navigation
+- `GET /api/onvif/events/subscriptions` and `POST /api/onvif/events/subscriptions/bulk` for the ONVIF `События` UI section, persistent PullPoint event collectors, event-log row selection, and bulk start/stop through `eventsEnabled`
 - `GET /api/sessions` for client sessions: native WebRTC sessions are read from the NIF, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback

@@ -383,6 +383,7 @@ defmodule SimpleMediaServer.Config.Store do
                          "previewMaxConcurrency",
                          "previewMinIntervalMs",
                          "ffprobeMaxConcurrency",
+                         "onvifEventPullIntervalMs",
                          "liveWindow",
                          "cleanupIntervalMinutes",
                          "archiveStaleRestartAfterSeconds"
@@ -501,6 +502,7 @@ defmodule SimpleMediaServer.Config.Store do
   defp valid_integer?("liveWindow", value), do: value > 0
   defp valid_integer?("previewMaxConcurrency", value), do: value >= 0
   defp valid_integer?("ffprobeMaxConcurrency", value), do: value > 0
+  defp valid_integer?("onvifEventPullIntervalMs", value), do: value > 0
   defp valid_integer?("cleanupIntervalMinutes", value), do: value > 0
   defp valid_integer?(_key, value), do: value >= 0
 

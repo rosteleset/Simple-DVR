@@ -628,6 +628,14 @@ button.stream-stat:hover,
   justify-content: flex-end;
 }
 
+.selected-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .pill {
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1134,9 +1142,32 @@ video {
   font-size: 12px;
 }
 
+.onvif-section-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.onvif-section-tab.is-active {
+  border-color: var(--accent);
+  background: #e5f3f5;
+}
+
+.onvif-section-panel[hidden] {
+  display: none;
+}
+
 .onvif-layout {
   display: grid;
   grid-template-columns: minmax(520px, 1.15fr) minmax(380px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.onvif-events-layout {
+  display: grid;
+  grid-template-columns: minmax(520px, 1fr) minmax(360px, 0.72fr);
   gap: 14px;
   align-items: start;
 }
@@ -1148,14 +1179,16 @@ video {
 
 .onvif-form,
 .onvif-list-panel,
-.onvif-device-workspace {
+.onvif-device-workspace,
+.onvif-events-workspace {
   display: grid;
   align-content: start;
   gap: 12px;
   min-width: 0;
 }
 
-.onvif-device-workspace {
+.onvif-device-workspace,
+.onvif-events-workspace {
   position: sticky;
   top: 10px;
 }
@@ -1188,6 +1221,19 @@ video {
   line-height: 1.35;
   padding: 8px;
   overflow-wrap: anywhere;
+}
+
+.onvif-linked-streams {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.onvif-linked-streams button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
 }
 
 .onvif-editor-body {
@@ -1297,6 +1343,21 @@ video {
   border-bottom: 0;
 }
 
+.onvif-collectors-table tbody tr[role="button"],
+.onvif-table tbody tr[role="button"] {
+  cursor: pointer;
+}
+
+.onvif-collectors-table tbody tr[role="button"]:hover td,
+.onvif-table tbody tr[role="button"]:hover td {
+  background: #eef7f8;
+}
+
+.onvif-collectors-table tr.is-active td,
+.onvif-table tr.is-active td {
+  background: #e5f3f5;
+}
+
 .onvif-collector-state {
   display: grid;
   gap: 4px;
@@ -1345,10 +1406,6 @@ video {
 .select-col {
   width: 34px;
   text-align: center;
-}
-
-.onvif-table tr.is-active td {
-  background: #e5f3f5;
 }
 
 .onvif-row-actions {
@@ -1735,12 +1792,14 @@ video {
   .monitor-grid,
   .webrtc-grid,
   .onvif-layout,
+  .onvif-events-layout,
   .session-columns,
   .system-columns {
     grid-template-columns: 1fr;
   }
 
-  .onvif-device-workspace {
+  .onvif-device-workspace,
+  .onvif-events-workspace {
     position: static;
   }
 

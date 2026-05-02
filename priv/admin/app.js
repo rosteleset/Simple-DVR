@@ -3,6 +3,8 @@
   const STREAM_PAGE_SIZE_KEY = "simple-dvr-stream-page-size";
   const ONVIF_WORKSPACE_VISIBLE_KEY = "simple-dvr-onvif-workspace-visible";
   const ONVIF_CAPABILITIES_EXPANDED_KEY = "simple-dvr-onvif-capabilities-expanded";
+  const ONVIF_SECTION_KEY = "simple-dvr-onvif-section";
+  const ONVIF_SECTIONS = ["cameras", "events"];
   const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
   const DEFAULT_STREAM_PAGE_SIZE = 50;
   const EVENT_LOG_LEVELS = ["debug", "info", "warning", "error"];
@@ -22,6 +24,7 @@
     previewMaxConcurrency: "integer",
     previewMinIntervalMs: "integer",
     ffprobeMaxConcurrency: "integer",
+    onvifEventPullIntervalMs: "seconds-to-ms",
     segmentDuration: "number",
     liveWindow: "integer",
     ingestProducer: "string",
@@ -84,6 +87,8 @@
     eventLogLevels: new Set(EVENT_LOG_LEVELS),
     sessions: null,
     onvifDevices: [],
+    onvifSelectedDevice: null,
+    onvifSection: loadOnvifSection(),
     onvifPage: 1,
     onvifPageSize: 50,
     onvifTotal: 0,
@@ -159,6 +164,7 @@
     streamList: document.getElementById("stream-list"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
+    openStreamOnvif: document.getElementById("open-stream-onvif"),
     apiHelp: document.getElementById("api-help"),
     apiLinks: document.getElementById("api-links"),
     topNavItems: document.querySelectorAll("[data-page]"),
@@ -222,6 +228,9 @@
     hlsSessionCount: document.getElementById("hls-session-count"),
     scanOnvif: document.getElementById("scan-onvif"),
     refreshOnvif: document.getElementById("refresh-onvif"),
+    onvifSectionTabs: document.querySelectorAll("[data-onvif-section]"),
+    onvifCamerasSection: document.getElementById("onvif-cameras-section"),
+    onvifEventsSection: document.getElementById("onvif-events-section"),
     onvifScanSummary: document.getElementById("onvif-scan-summary"),
     onvifLayout: document.getElementById("onvif-layout"),
     toggleOnvifWorkspace: document.getElementById("toggle-onvif-workspace"),
@@ -264,7 +273,7 @@
     onvifPassword: document.getElementById("onvif-password"),
     onvifEnabled: document.getElementById("onvif-enabled"),
     onvifEventsRetentionDays: document.getElementById("onvif-events-retention-days"),
-    onvifEventsPullIntervalMs: document.getElementById("onvif-events-pull-interval-ms"),
+    onvifEventsPullIntervalSeconds: document.getElementById("onvif-events-pull-interval-seconds"),
     newOnvifDevice: document.getElementById("new-onvif-device"),
     checkOnvifDevice: document.getElementById("check-onvif-device"),
     deleteOnvifDevice: document.getElementById("delete-onvif-device"),
@@ -432,6 +441,8 @@
 
       if (type === "boolean") {
         field.checked = value === true;
+      } else if (type === "seconds-to-ms") {
+        field.value = value == null ? "" : String(Number(value) / 1000);
       } else {
         field.value = value == null ? "" : String(value);
       }
@@ -487,6 +498,12 @@
       if (!Number.isFinite(parsed)) throw new Error(`${key}: expected number`);
       return parsed;
     }
+    if (type === "seconds-to-ms") {
+      if (!value) throw new Error(`${key}: empty value`);
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${key}: expected positive seconds`);
+      return Math.round(parsed * 1000);
+    }
     return value;
   }
 
@@ -519,6 +536,15 @@
 
   function saveBooleanSetting(key, value) {
     window.localStorage.setItem(key, String(Boolean(value)));
+  }
+
+  function loadOnvifSection() {
+    const value = window.localStorage.getItem(ONVIF_SECTION_KEY);
+    return ONVIF_SECTIONS.includes(value) ? value : "cameras";
+  }
+
+  function saveOnvifSection(value) {
+    if (ONVIF_SECTIONS.includes(value)) window.localStorage.setItem(ONVIF_SECTION_KEY, value);
   }
 
   async function loadStreams(keepSelection = true, options = {}) {
@@ -1289,6 +1315,7 @@
     els.enableStream.disabled = !hasSelection;
     els.disableStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
+    if (els.openStreamOnvif) els.openStreamOnvif.disabled = !hasSelection;
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
     els.overlayPlayLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
     const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ingest producer не запущен" : "";
@@ -2979,12 +3006,40 @@
     state.onvifPageSize = Number(data.pageSize) || state.onvifPageSize;
     state.onvifTotal = Number(data.total) || 0;
     state.onvifTotalPages = Number(data.totalPages) || 1;
+    const selected = state.onvifDevices.find((device) => device.id === state.onvifEditingId);
+    if (selected) state.onvifSelectedDevice = selected;
     pruneOnvifSelection();
     renderOnvifDevices();
   }
 
   async function loadOnvifPage() {
     await Promise.all([loadOnvifDevices(), loadOnvifEventCollectors()]);
+  }
+
+  function renderOnvifSections() {
+    const section = ONVIF_SECTIONS.includes(state.onvifSection) ? state.onvifSection : "cameras";
+    state.onvifSection = section;
+
+    els.onvifSectionTabs.forEach((button) => {
+      const active = button.dataset.onvifSection === section;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-selected", String(active));
+    });
+
+    if (els.onvifCamerasSection) els.onvifCamerasSection.hidden = section !== "cameras";
+    if (els.onvifEventsSection) els.onvifEventsSection.hidden = section !== "events";
+  }
+
+  function switchOnvifSection(section, options = {}) {
+    if (!ONVIF_SECTIONS.includes(section)) return;
+    state.onvifSection = section;
+    saveOnvifSection(section);
+    if (section === "events" && state.onvifEditingId) state.onvifActiveCapability = "events";
+    renderOnvifSections();
+    renderOnvifDevices();
+    renderOnvifEventCollectors();
+    renderOnvifEventsPanel(selectedOnvifDevice());
+    if (section === "events" && state.onvifEditingId && options.loadEvents !== false) guarded(() => loadOnvifEvents());
   }
 
   async function loadOnvifEventCollectors() {
@@ -3012,6 +3067,7 @@
   }
 
   function renderOnvifDevices() {
+    renderOnvifSections();
     els.onvifDevices.innerHTML = "";
     renderOnvifPagination();
     renderOnvifScanSummary();
@@ -3098,6 +3154,9 @@
     const row = document.createElement("tr");
     const id = collector.deviceId || "";
     row.dataset.onvifCollectorId = id;
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    if (id && id === state.onvifEditingId && state.onvifSection === "events") row.classList.add("is-active");
 
     const selectCell = document.createElement("td");
     selectCell.className = "select-col";
@@ -3213,6 +3272,8 @@
   function onvifDeviceRow(device) {
     const row = document.createElement("tr");
     row.dataset.onvifId = device.id || "";
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
     if (device.id === state.onvifEditingId) row.classList.add("is-active");
 
     const selectCell = document.createElement("td");
@@ -3305,22 +3366,38 @@
 
   function selectedOnvifDevice() {
     if (!state.onvifEditingId) return null;
-    return state.onvifDevices.find((device) => device.id === state.onvifEditingId) || null;
+    return state.onvifDevices.find((device) => device.id === state.onvifEditingId) ||
+      (state.onvifSelectedDevice && state.onvifSelectedDevice.id === state.onvifEditingId
+        ? state.onvifSelectedDevice
+        : null);
   }
 
   function renderOnvifSelectedSummary(device) {
     if (!els.onvifSelectedSummary) return;
+    els.onvifSelectedSummary.innerHTML = "";
 
     if (!device) {
       els.onvifSelectedSummary.textContent = "Выберите камеру в списке или добавьте новое ONVIF устройство.";
       return;
     }
 
-    const streams = Array.isArray(device.sourceStreams) && device.sourceStreams.length > 0
-      ? ` · потоки: ${device.sourceStreams.join(", ")}`
-      : "";
-    els.onvifSelectedSummary.textContent =
-      `${device.name || onvifDeviceStreamLabel(device) || device.host} · ${device.host}:${device.port || 80}${device.path || ""}${streams}`;
+    const title = document.createElement("div");
+    title.textContent = `${device.name || onvifDeviceStreamLabel(device) || device.host} · ${device.host}:${device.port || 80}${device.path || ""}`;
+    els.onvifSelectedSummary.appendChild(title);
+
+    const streams = Array.isArray(device.sourceStreams) ? device.sourceStreams.filter(Boolean) : [];
+    if (streams.length > 0) {
+      const links = document.createElement("div");
+      links.className = "onvif-linked-streams";
+      for (const stream of streams) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = stream;
+        button.dataset.onvifOpenStream = stream;
+        links.appendChild(button);
+      }
+      els.onvifSelectedSummary.appendChild(links);
+    }
   }
 
   function ensureActiveOnvifCapability(device) {
@@ -3336,7 +3413,9 @@
     }
 
     if (!state.onvifActiveCapability || !names.includes(state.onvifActiveCapability)) {
-      state.onvifActiveCapability = names.includes("events") ? "events" : names[0];
+      state.onvifActiveCapability = state.onvifSection === "events" && names.includes("events")
+        ? "events"
+        : names.find((name) => name !== "events") || names[0];
     }
   }
 
@@ -3536,11 +3615,11 @@
   function renderOnvifEventsPanel(device) {
     if (!els.onvifEventsStatus || !els.onvifEventsList) return;
     els.onvifEventsList.innerHTML = "";
-    const isEventsActive = Boolean(device && state.onvifActiveCapability === "events");
-    if (els.onvifEventsPanel) els.onvifEventsPanel.hidden = !isEventsActive;
+    const isEventsSection = state.onvifSection === "events";
+    if (els.onvifEventsPanel) els.onvifEventsPanel.hidden = !isEventsSection;
 
-    if (!device || !isEventsActive) {
-      els.onvifEventsStatus.textContent = "Устройство не выбрано";
+    if (!device || !isEventsSection) {
+      els.onvifEventsStatus.textContent = isEventsSection ? "Выберите сборщик событий" : "Устройство не выбрано";
       updateOnvifEventButtons(false);
       renderOnvifEventsPagination();
       return;
@@ -3559,7 +3638,7 @@
     const dropped = Number(status.droppedRepeats) || 0;
     const pullInterval = status.pullIntervalMs || (state.onvifEventsStatus && state.onvifEventsStatus.pullIntervalMs);
     els.onvifEventsStatus.textContent = supported
-      ? `Статус: ${statusText}, получено: ${received}, сохранено: ${stored}, пропущено: ${dropped}${pullInterval ? ` · pull ${pullInterval} ms` : ""}${lastEvent}${error}${eventsXaddr ? ` · ${eventsXaddr}` : ""}`
+      ? `Статус: ${statusText}, получено: ${received}, сохранено: ${stored}, пропущено: ${dropped}${pullInterval ? ` · pull ${formatDurationSeconds(Number(pullInterval) / 1000)}` : ""}${lastEvent}${error}${eventsXaddr ? ` · ${eventsXaddr}` : ""}`
       : "Events/PullPoint не найдены в кеше возможностей";
 
     if (state.onvifEventsLoading) {
@@ -3749,6 +3828,13 @@
     renderOnvifWorkspaceState();
   }
 
+  function ensureOnvifWorkspaceVisible() {
+    if (state.onvifWorkspaceVisible) return;
+    state.onvifWorkspaceVisible = true;
+    saveBooleanSetting(ONVIF_WORKSPACE_VISIBLE_KEY, true);
+    renderOnvifWorkspaceState();
+  }
+
   function renderOnvifCapabilitiesPanelState() {
     if (!els.onvifCapabilitiesPanel) return;
     const expanded = Boolean(state.onvifCapabilitiesExpanded);
@@ -3808,6 +3894,7 @@
 
   function resetOnvifForm(expand = false) {
     state.onvifEditingId = null;
+    state.onvifSelectedDevice = null;
     state.onvifEditorExpanded = Boolean(expand);
     els.onvifFormTitle.textContent = expand ? "Добавить устройство" : "Параметры устройства";
     els.onvifId.value = "";
@@ -3819,7 +3906,7 @@
     els.onvifPassword.value = "";
     els.onvifEnabled.checked = true;
     els.onvifEventsRetentionDays.value = "";
-    els.onvifEventsPullIntervalMs.value = "";
+    els.onvifEventsPullIntervalSeconds.value = "";
     state.onvifEvents = [];
     state.onvifEventsPage = 1;
     state.onvifEventsTotal = 0;
@@ -3830,8 +3917,9 @@
     renderOnvifDevices();
   }
 
-  function fillOnvifForm(device) {
+  function fillOnvifForm(device, options = {}) {
     state.onvifEditingId = device.id || null;
+    state.onvifSelectedDevice = device;
     state.onvifEditorExpanded = true;
     els.onvifFormTitle.textContent = device.id ? "Редактировать устройство" : "Добавить устройство";
     els.onvifId.value = device.id || "";
@@ -3843,16 +3931,22 @@
     els.onvifPassword.value = device.password || "";
     els.onvifEnabled.checked = device.enabled !== false;
     els.onvifEventsRetentionDays.value = device.eventsRetentionDays == null ? "" : String(device.eventsRetentionDays);
-    els.onvifEventsPullIntervalMs.value = device.eventsPullIntervalMs == null ? "" : String(device.eventsPullIntervalMs);
+    els.onvifEventsPullIntervalSeconds.value =
+      device.eventsPullIntervalMs == null ? "" : String(Number(device.eventsPullIntervalMs) / 1000);
     state.onvifEvents = [];
     state.onvifEventsPage = 1;
     state.onvifEventsTotal = 0;
     state.onvifEventsTotalPages = 1;
     state.onvifEventsStatus = null;
-    ensureActiveOnvifCapability(device);
+    if (options.forceEvents) state.onvifActiveCapability = "events";
+    else ensureActiveOnvifCapability(device);
     updateOnvifFormButtons();
+    if (options.showWorkspace !== false) ensureOnvifWorkspaceVisible();
     renderOnvifDevices();
-    if (state.onvifActiveCapability === "events") guarded(() => loadOnvifEvents(device.id));
+    renderOnvifEventCollectors();
+    if (state.onvifSection === "events" || state.onvifActiveCapability === "events") {
+      guarded(() => loadOnvifEvents(device.id));
+    }
   }
 
   function updateOnvifFormButtons() {
@@ -3901,8 +3995,15 @@
       password: els.onvifPassword.value || null,
       enabled: els.onvifEnabled.checked,
       eventsRetentionDays: numberOrNull(els.onvifEventsRetentionDays.value),
-      eventsPullIntervalMs: numberOrNull(els.onvifEventsPullIntervalMs.value)
+      eventsPullIntervalMs: onvifEventsPullIntervalMs()
     };
+  }
+
+  function onvifEventsPullIntervalMs() {
+    const seconds = numberOrNull(els.onvifEventsPullIntervalSeconds.value);
+    if (seconds == null) return null;
+    if (!Number.isFinite(seconds) || seconds <= 0) throw new Error("ONVIF events pull interval must be positive seconds");
+    return Math.round(seconds * 1000);
   }
 
   async function saveOnvifDevice(event) {
@@ -4045,10 +4146,13 @@
     state.onvifActiveCapability = name;
     state.onvifEventsPage = 1;
     const device = selectedOnvifDevice();
+    if (name === "events") {
+      switchOnvifSection("events");
+      return;
+    }
     renderOnvifCapabilities(device);
     renderOnvifCapabilityWorkbench(device);
     renderOnvifEventsPanel(device);
-    if (name === "events") guarded(() => loadOnvifEvents());
   }
 
   function handleOnvifCapabilityAction(event) {
@@ -4215,6 +4319,48 @@
     renderOnvifSelection();
   }
 
+  function handleOnvifSelectedSummaryClick(event) {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest("[data-onvif-open-stream]");
+    if (!button) return;
+    const name = button.dataset.onvifOpenStream;
+    if (name) guarded(() => openStreamFromOnvif(name));
+  }
+
+  async function openStreamFromOnvif(name) {
+    state.summaryFilter = null;
+    state.streamFilter = name;
+    state.streamPage = 1;
+    if (els.streamSearch) els.streamSearch.value = name;
+    switchPage("main");
+    if (state.streams.length === 0 || !state.streams.some((stream) => stream.name === name)) {
+      await loadStreams(true, { refreshRanges: false });
+    }
+    const stream = state.streams.find((item) => item.name === name);
+    if (!stream) throw new Error(`Поток ${name} не найден`);
+    await selectStream(name);
+  }
+
+  async function openSelectedStreamOnvif() {
+    const stream = selectedStream();
+    if (!stream) throw new Error("Поток не выбран");
+
+    state.onvifFilter = stream.name;
+    state.onvifPage = 1;
+    if (els.onvifFilter) els.onvifFilter.value = stream.name;
+    switchPage("onvif");
+    switchOnvifSection("cameras");
+    await loadOnvifDevices();
+
+    const device = state.onvifDevices.find((item) => {
+      const streams = Array.isArray(item.sourceStreams) ? item.sourceStreams : [];
+      return streams.includes(stream.name);
+    }) || state.onvifDevices[0];
+
+    if (!device) throw new Error(`ONVIF камера для потока ${stream.name} не найдена`);
+    fillOnvifForm(device);
+  }
+
   function handleOnvifCollectorsChange(event) {
     const target = event.target;
     if (!(target instanceof HTMLInputElement) || !target.dataset.onvifCollectorSelect) return;
@@ -4226,11 +4372,56 @@
   function handleOnvifCollectorsClick(event) {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest("[data-onvif-collector-action]");
-    if (!button) return;
-    const action = button.dataset.onvifCollectorAction;
-    const id = button.dataset.onvifCollectorId;
-    if (!action || !id) return;
-    guarded(() => bulkOnvifEventCollectors(action, [id]));
+    if (button) {
+      const action = button.dataset.onvifCollectorAction;
+      const id = button.dataset.onvifCollectorId;
+      if (!action || !id) return;
+      guarded(() => bulkOnvifEventCollectors(action, [id]));
+      return;
+    }
+
+    if (event.target.closest("[data-onvif-collector-select]")) return;
+
+    const row = event.target.closest("[data-onvif-collector-id]");
+    const id = row ? row.dataset.onvifCollectorId : "";
+    const collector = state.onvifEventCollectors.find((item) => item.deviceId === id);
+    if (collector) selectOnvifEventCollector(collector);
+  }
+
+  function selectOnvifEventCollector(collector) {
+    const device = onvifDeviceFromCollector(collector);
+    switchOnvifSection("events", { loadEvents: false });
+    fillOnvifForm(device, { forceEvents: true, showWorkspace: false });
+  }
+
+  function onvifDeviceFromCollector(collector) {
+    const id = collector.deviceId || "";
+    const existing = state.onvifDevices.find((device) => device.id === id) ||
+      (state.onvifSelectedDevice && state.onvifSelectedDevice.id === id ? state.onvifSelectedDevice : null);
+    if (existing) return existing;
+
+    return {
+      id,
+      name: collector.deviceName || id,
+      host: collector.host || "",
+      port: collector.port || 80,
+      path: collector.path || "/onvif/device_service",
+      enabled: true,
+      eventsEnabled: collector.eventsEnabled === true,
+      eventsRetentionDays: collector.retentionDays,
+      eventsPullIntervalMs: collector.pullIntervalMs,
+      sourceStreams: Array.isArray(collector.sourceStreams) ? collector.sourceStreams : [],
+      capabilitiesStatus: collector.supported === false ? "error" : "ok",
+      capabilities: {
+        events: {
+          available: collector.supported !== false,
+          xaddr: collector.eventsXaddr || "",
+          features: {
+            WSPullPointSupport: collector.pullPointSupported !== false
+          }
+        }
+      }
+    };
   }
 
   function setOnvifPage(page) {
@@ -4494,6 +4685,7 @@
     els.streamList.addEventListener("change", handleStreamListChange);
     els.streamList.addEventListener("keydown", handleStreamListKeydown);
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
+    els.openStreamOnvif.addEventListener("click", () => guarded(openSelectedStreamOnvif));
     els.reloadEmbedPlayer.addEventListener("click", () => guarded(() => {
       renderEmbedPlayer(requireStream(), { force: true });
       toast("Embed player обновлён");
@@ -4508,6 +4700,9 @@
     els.refreshSessions.addEventListener("click", () => guarded(() => loadSessions({ forceRender: true })));
     els.scanOnvif.addEventListener("click", () => guarded(scanOnvifDevices));
     els.refreshOnvif.addEventListener("click", () => guarded(loadOnvifPage));
+    els.onvifSectionTabs.forEach((button) => {
+      button.addEventListener("click", () => switchOnvifSection(button.dataset.onvifSection));
+    });
     els.toggleOnvifWorkspace.addEventListener("click", toggleOnvifWorkspace);
     els.refreshOnvifCollectors.addEventListener("click", () => guarded(loadOnvifEventCollectors));
     els.selectPageOnvifCollectors.addEventListener("change", () => setVisibleOnvifCollectorSelection(els.selectPageOnvifCollectors.checked));
@@ -4535,6 +4730,7 @@
     els.onvifPageSize.addEventListener("change", () => setOnvifPageSize(els.onvifPageSize.value));
     els.onvifDevices.addEventListener("click", handleOnvifTableClick);
     els.onvifDevices.addEventListener("change", handleOnvifTableChange);
+    els.onvifSelectedSummary.addEventListener("click", handleOnvifSelectedSummaryClick);
     els.onvifCapabilities.addEventListener("click", handleOnvifCapabilityClick);
     els.onvifCapabilityWorkbench.addEventListener("click", handleOnvifCapabilityAction);
     els.onvifForm.addEventListener("submit", (event) => guarded(() => saveOnvifDevice(event)));
@@ -4804,6 +5000,7 @@
   setPlayerActive(false);
   setTimelineControlButtons(false);
   updateOnvifFormButtons();
+  renderOnvifSections();
   renderOnvifWorkspaceState();
   renderOnvifCapabilitiesPanelState();
   renderOnvifEventCollectors();

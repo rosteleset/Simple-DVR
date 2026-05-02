@@ -21,6 +21,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Global config"
     assert conn.resp_body =~ ~s(data-global-config-field="ingestProducer")
     assert conn.resp_body =~ ~s(data-global-config-field="previewJpegEnabled")
+    assert conn.resp_body =~ ~s(data-global-config-field="onvifEventPullIntervalMs")
     assert conn.resp_body =~ ~s(data-global-config-field="segmentDuration")
     refute conn.resp_body =~ ~s(data-global-config-field="rtmpPushEnabled")
     refute conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
@@ -102,8 +103,11 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "onvif-events-list"
     assert conn.resp_body =~ "onvif-events-pagination-info"
     assert conn.resp_body =~ "clear-onvif-events"
-    assert conn.resp_body =~ "onvif-events-pull-interval-ms"
+    assert conn.resp_body =~ "onvif-events-pull-interval-seconds"
+    assert conn.resp_body =~ ~s(data-onvif-section="cameras")
+    assert conn.resp_body =~ ~s(data-onvif-section="events")
     assert conn.resp_body =~ "subscribe-onvif-events"
+    assert conn.resp_body =~ "open-stream-onvif"
     assert conn.resp_body =~ "select-page-onvif"
     assert conn.resp_body =~ "Название / URL"
     assert conn.resp_body =~ "onvif-devices"
@@ -195,6 +199,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "stopSelectedOnvifCollectors"
     assert js_conn.resp_body =~ "toggleOnvifWorkspace"
     assert js_conn.resp_body =~ "toggleOnvifCapabilities"
+    assert js_conn.resp_body =~ "switchOnvifSection"
+    assert js_conn.resp_body =~ "openSelectedStreamOnvif"
+    assert js_conn.resp_body =~ "openStreamFromOnvif"
     assert js_conn.resp_body =~ "/api/onvif/events/subscriptions"
     assert js_conn.resp_body =~ "/api/onvif/events/subscriptions/bulk"
     assert js_conn.resp_body =~ "/events/subscribe"
@@ -205,6 +212,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "renderOnvifEditorState"
     assert js_conn.resp_body =~ "onvifDeviceLabel"
     assert js_conn.resp_body =~ "eventsPullIntervalMs"
+    assert js_conn.resp_body =~ "onvifEventPullIntervalMs"
     assert js_conn.resp_body =~ "droppedRepeats"
     assert js_conn.resp_body =~ "/api/onvif/devices/capabilities/check"
     assert js_conn.resp_body =~ "renderOnvifPagination"
@@ -305,6 +313,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".session-columns"
     assert css_conn.resp_body =~ ".onvif-layout"
     assert css_conn.resp_body =~ ".onvif-layout.is-workspace-hidden"
+    assert css_conn.resp_body =~ ".onvif-section-tabs"
+    assert css_conn.resp_body =~ ".onvif-events-layout"
+    assert css_conn.resp_body =~ ".onvif-linked-streams"
     assert css_conn.resp_body =~ ".onvif-collectors-panel"
     assert css_conn.resp_body =~ ".onvif-collectors-table"
     assert css_conn.resp_body =~ ".onvif-scan-summary.is-running"

@@ -34,6 +34,7 @@ defmodule SimpleMediaServer.Config.Writer do
       "previewMaxConcurrency" => config.preview_max_concurrency,
       "previewMinIntervalMs" => config.preview_min_interval_ms,
       "ffprobeMaxConcurrency" => config.ffprobe_max_concurrency,
+      "onvifEventPullIntervalMs" => config.onvif_event_pull_interval_ms,
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "ingestProducer" => config.ingest_producer,

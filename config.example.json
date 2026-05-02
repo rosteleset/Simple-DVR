@@ -5,6 +5,7 @@
   "previewMaxConcurrency": 1,
   "previewMinIntervalMs": 60000,
   "ffprobeMaxConcurrency": 3,
+  "onvifEventPullIntervalMs": 5000,
   "segmentDuration": 4,
   "liveWindow": 6,
   "ingestProducer": "ffmpeg_nif",

@@ -11,7 +11,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   alias SimpleMediaServer.Onvif.EventStore
   alias SimpleMediaServer.Onvif.Events
 
-  @pull_interval_ms 2_000
+  @pull_interval_ms 5_000
   @min_pull_interval_ms 500
   @max_pull_interval_ms 600_000
   @retry_delay_ms 10_000
@@ -199,6 +199,8 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
             motion_state: motion_state
         }
 
+        # The next poll is scheduled only after the current PullMessages request
+        # has returned, so one device never has overlapping ONVIF event pulls.
         Process.send_after(self(), :pull, state.pull_interval_ms)
         {:noreply, next_state}
 
