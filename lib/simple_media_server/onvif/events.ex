@@ -293,7 +293,7 @@ defmodule SimpleMediaServer.Onvif.Events do
   defp reference_parameters_header(value), do: value
 
   defp notification_blocks(body) do
-    ~r/<(?:\w+:)?NotificationMessage(?:\s[^>]*)?>(.*?)<\/(?:\w+:)?NotificationMessage>/s
+    ~r/<(?:[\w.-]+:)?NotificationMessage(?:\s[^>]*)?>(.*?)<\/(?:[\w.-]+:)?NotificationMessage>/s
     |> Regex.scan(body)
     |> Enum.map(fn [_full, block] -> block end)
   end
@@ -318,7 +318,7 @@ defmodule SimpleMediaServer.Onvif.Events do
   defp simple_items(nil), do: %{}
 
   defp simple_items(block) do
-    ~r/<(?:\w+:)?SimpleItem\b([^>]*)\/?>/s
+    ~r/<(?:[\w.-]+:)?SimpleItem\b([^>]*)\/?>/s
     |> Regex.scan(block)
     |> Enum.reduce(%{}, fn [_full, attrs_text], acc ->
       attrs = parse_attrs(attrs_text)
@@ -373,7 +373,7 @@ defmodule SimpleMediaServer.Onvif.Events do
   end
 
   defp tag_attrs(body, tag) do
-    case Regex.run(~r/<(?:\w+:)?#{tag}\b([^>]*)>/s, body) do
+    case Regex.run(~r/<(?:[\w.-]+:)?#{tag}\b([^>]*)>/s, body) do
       [_full, attrs] -> parse_attrs(attrs)
       _other -> %{}
     end
@@ -411,7 +411,7 @@ defmodule SimpleMediaServer.Onvif.Events do
   defp tag_block(nil, _tag), do: nil
 
   defp tag_block(body, tag) do
-    pattern = ~r/<(?:\w+:)?#{tag}(?:\s[^>]*)?>(.*?)<\/(?:\w+:)?#{tag}>/s
+    pattern = ~r/<(?:[\w.-]+:)?#{tag}(?:\s[^>]*)?>(.*?)<\/(?:[\w.-]+:)?#{tag}>/s
 
     case Regex.run(pattern, body) do
       [_full, value] -> value
@@ -420,7 +420,7 @@ defmodule SimpleMediaServer.Onvif.Events do
   end
 
   defp tag_text(body, tag) do
-    case Regex.run(~r/<(?:\w+:)?#{tag}[^>]*>(.*?)<\/(?:\w+:)?#{tag}>/s, body) do
+    case Regex.run(~r/<(?:[\w.-]+:)?#{tag}[^>]*>(.*?)<\/(?:[\w.-]+:)?#{tag}>/s, body) do
       [_full, value] -> value |> strip_xml() |> xml_unescape() |> string_or_nil()
       _other -> nil
     end

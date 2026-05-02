@@ -221,6 +221,8 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
                last_pull_at: pulled_at
            }}
         else
+          _ = Events.unsubscribe(state.device, state.subscription)
+
           EventLogStore.append(:warning, "ONVIF motion events pull failed: #{inspect(reason)}", %{
             source: "onvif",
             event: "onvif_events_pull_failed",

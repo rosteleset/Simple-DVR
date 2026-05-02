@@ -272,6 +272,28 @@ defmodule SimpleMediaServer.OnvifTest do
     assert event.data == %{"IsMotion" => false}
   end
 
+  test "extracts SOAP fault text with dash-prefixed namespaces" do
+    body = """
+    <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:ter="http://www.onvif.org/ver10/error">
+      <SOAP-ENV:Body>
+        <SOAP-ENV:Fault>
+          <SOAP-ENV:Code>
+            <SOAP-ENV:Value>SOAP-ENV:Receiver</SOAP-ENV:Value>
+            <SOAP-ENV:Subcode>
+              <SOAP-ENV:Value>ter:SubscribeCreationFailedFault</SOAP-ENV:Value>
+            </SOAP-ENV:Subcode>
+          </SOAP-ENV:Code>
+          <SOAP-ENV:Reason>
+            <SOAP-ENV:Text xml:lang="en">No idle pullpoint.</SOAP-ENV:Text>
+          </SOAP-ENV:Reason>
+        </SOAP-ENV:Fault>
+      </SOAP-ENV:Body>
+    </SOAP-ENV:Envelope>
+    """
+
+    assert {:error, {:soap_fault, "No idle pullpoint."}} = Events.parse_pull_messages(body)
+  end
+
   test "keeps only ONVIF motion state transitions" do
     events = [
       %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},
