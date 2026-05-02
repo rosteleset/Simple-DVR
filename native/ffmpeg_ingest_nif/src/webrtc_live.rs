@@ -12,7 +12,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_HEVC};
 use webrtc::api::APIBuilder;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
@@ -47,6 +47,52 @@ pub struct WebrtcSample {
     pub duration: Duration,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WebrtcVideoCodec {
+    H264,
+    H265,
+}
+
+impl WebrtcVideoCodec {
+    pub fn from_name(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "h264" | "avc" | "avc1" => Some(Self::H264),
+            "h265" | "hevc" | "hvc1" | "hev1" => Some(Self::H265),
+            _other => None,
+        }
+    }
+
+    fn mime_type(self) -> &'static str {
+        match self {
+            Self::H264 => MIME_TYPE_H264,
+            Self::H265 => MIME_TYPE_HEVC,
+        }
+    }
+
+    fn sdp_encoding_names(self) -> &'static [&'static str] {
+        match self {
+            Self::H264 => &["H264"],
+            Self::H265 => &["H265", "HEVC"],
+        }
+    }
+
+    fn sdp_fmtp_line(self) -> String {
+        match self {
+            Self::H264 => {
+                "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned()
+            }
+            Self::H265 => String::new(),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::H265 => "h265",
+        }
+    }
+}
+
 pub struct WhepAnswer {
     pub session_id: String,
     pub answer_sdp: String,
@@ -63,6 +109,7 @@ pub struct WebrtcSessionSnapshot {
 struct WebrtcSession {
     id: String,
     camera_name: String,
+    codec: WebrtcVideoCodec,
     pc: Arc<RTCPeerConnection>,
     sender: mpsc::Sender<WebrtcSample>,
     created_unix_ms: u64,
@@ -76,9 +123,13 @@ impl WebrtcSession {
     }
 }
 
-pub fn whep_offer(camera_name: String, offer_sdp: String) -> Result<WhepAnswer, String> {
+pub fn whep_offer(
+    camera_name: String,
+    offer_sdp: String,
+    codec: WebrtcVideoCodec,
+) -> Result<WhepAnswer, String> {
     let runtime = WEBRTC_RUNTIME.as_ref().map_err(Clone::clone)?;
-    runtime.block_on(async move { create_whep_session(camera_name, offer_sdp).await })
+    runtime.block_on(async move { create_whep_session(camera_name, offer_sdp, codec).await })
 }
 
 pub fn close_session(session_id: &str) -> bool {
@@ -128,6 +179,14 @@ pub fn list_sessions() -> Vec<WebrtcSessionSnapshot> {
 }
 
 pub fn broadcast_h264_sample(camera_name: &str, sample: WebrtcSample) {
+    broadcast_sample(camera_name, WebrtcVideoCodec::H264, sample);
+}
+
+pub fn broadcast_h265_sample(camera_name: &str, sample: WebrtcSample) {
+    broadcast_sample(camera_name, WebrtcVideoCodec::H265, sample);
+}
+
+fn broadcast_sample(camera_name: &str, codec: WebrtcVideoCodec, sample: WebrtcSample) {
     let sessions = {
         let mut sessions = sessions_guard();
         prune_expired_sessions(&mut sessions);
@@ -135,7 +194,9 @@ pub fn broadcast_h264_sample(camera_name: &str, sample: WebrtcSample) {
         sessions
             .values()
             .filter(|session| {
-                session.camera_name == camera_name && !session.closed.load(Ordering::Relaxed)
+                session.camera_name == camera_name
+                    && session.codec == codec
+                    && !session.closed.load(Ordering::Relaxed)
             })
             .cloned()
             .collect::<Vec<_>>()
@@ -159,7 +220,15 @@ pub fn broadcast_h264_sample(camera_name: &str, sample: WebrtcSample) {
     }
 }
 
-async fn create_whep_session(camera_name: String, offer_sdp: String) -> Result<WhepAnswer, String> {
+async fn create_whep_session(
+    camera_name: String,
+    offer_sdp: String,
+    codec: WebrtcVideoCodec,
+) -> Result<WhepAnswer, String> {
+    if !offer_supports_codec(&offer_sdp, codec) {
+        return Err(format!("webrtc_offer_missing_codec:{}", codec.label()));
+    }
+
     let session_id = next_session_id(&camera_name);
     let mut media_engine = MediaEngine::default();
     media_engine
@@ -184,10 +253,9 @@ async fn create_whep_session(camera_name: String, offer_sdp: String) -> Result<W
 
     let track = Arc::new(TrackLocalStaticSample::new(
         RTCRtpCodecCapability {
-            mime_type: MIME_TYPE_H264.to_owned(),
+            mime_type: codec.mime_type().to_owned(),
             clock_rate: 90_000,
-            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
-                .to_owned(),
+            sdp_fmtp_line: codec.sdp_fmtp_line(),
             ..Default::default()
         },
         format!("{session_id}-video"),
@@ -226,6 +294,7 @@ async fn create_whep_session(camera_name: String, offer_sdp: String) -> Result<W
     let session = Arc::new(WebrtcSession {
         id: session_id.clone(),
         camera_name: camera_name.clone(),
+        codec,
         pc: Arc::clone(&pc),
         sender,
         created_unix_ms: unix_epoch_ms(),
@@ -246,6 +315,70 @@ async fn create_whep_session(camera_name: String, offer_sdp: String) -> Result<W
         session_id,
         answer_sdp,
     })
+}
+
+fn offer_supports_codec(offer_sdp: &str, codec: WebrtcVideoCodec) -> bool {
+    offer_sdp.lines().any(|line| {
+        let Some(rest) = line.trim().strip_prefix("a=rtpmap:") else {
+            return false;
+        };
+
+        let Some(encoding) = rest.split_whitespace().nth(1) else {
+            return false;
+        };
+
+        let mut encoding_parts = encoding.split('/');
+        let Some(name) = encoding_parts.next() else {
+            return false;
+        };
+        let Some(clock_rate) = encoding_parts.next() else {
+            return false;
+        };
+
+        if clock_rate != "90000" {
+            return false;
+        }
+
+        codec
+            .sdp_encoding_names()
+            .iter()
+            .any(|expected| name.eq_ignore_ascii_case(expected))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offer_supports_h264_rtpmap() {
+        let offer = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n";
+
+        assert!(offer_supports_codec(offer, WebrtcVideoCodec::H264));
+        assert!(!offer_supports_codec(offer, WebrtcVideoCodec::H265));
+    }
+
+    #[test]
+    fn offer_supports_h265_rtpmap() {
+        let offer = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 98\r\na=rtpmap:98 H265/90000\r\n";
+
+        assert!(offer_supports_codec(offer, WebrtcVideoCodec::H265));
+        assert!(!offer_supports_codec(offer, WebrtcVideoCodec::H264));
+    }
+
+    #[test]
+    fn offer_supports_hevc_alias_rtpmap_case_insensitively() {
+        let offer = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 98\r\na=rtpmap:98 hevc/90000\r\n";
+
+        assert!(offer_supports_codec(offer, WebrtcVideoCodec::H265));
+    }
+
+    #[test]
+    fn offer_rejects_wrong_video_clock_rate() {
+        let offer = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 98\r\na=rtpmap:98 H265/8000\r\n";
+
+        assert!(!offer_supports_codec(offer, WebrtcVideoCodec::H265));
+    }
 }
 
 fn install_connection_cleanup(pc: &Arc<RTCPeerConnection>, session_id: String) {

@@ -256,8 +256,9 @@ WebRTC note:
 
 - WHEP is served by the Elixir application at `POST /:camera/whep/`; nginx may reverse-proxy this endpoint in production.
 - If operators open the panel through a different origin, set `WHEP base URL` in the panel to the public SimpleDVR origin.
-- WebRTC playback currently requires an active `ffmpeg_nif` producer and H.264/AVC video.
-- For browser WebRTC without transcoding, prefer H.264 Baseline or Constrained Baseline and a 2-5 second GOP/keyframe interval.
+- WebRTC playback requires an active `ffmpeg_nif` producer and H.264/AVC or HEVC/H.265 video.
+- HEVC WebRTC is used only when the browser offer advertises `H265/90000` or `HEVC/90000`; unsupported browsers should use HLS or an H.264 source/transcode fallback.
+- For browser WebRTC without transcoding, prefer H.264 Baseline/Constrained Baseline for widest compatibility, or HEVC only on clients whose WebRTC capabilities include `video/H265`/`video/HEVC`; use a 2-5 second GOP/keyframe interval.
 
 ## Production build
 

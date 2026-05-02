@@ -3,6 +3,7 @@ defmodule SimpleMediaServer.Web.WhepController do
 
   import Plug.Conn
 
+  alias SimpleMediaServer.Camera.FFprobeStore
   alias SimpleMediaServer.Native.FFmpegIngest
   alias SimpleMediaServer.Web.ControllerHelpers
   alias SimpleMediaServer.Web.PlaybackAuth
@@ -15,7 +16,8 @@ defmodule SimpleMediaServer.Web.WhepController do
       {:ok, _config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              {:ok, body, conn} <- read_sdp(conn, ""),
-             {:ok, answer} <- FFmpegIngest.webrtc_whep_offer(camera.name, body) do
+             {:ok, answer} <-
+               FFmpegIngest.webrtc_whep_offer(camera.name, body, webrtc_video_codec(camera)) do
           WebRTCSessionStore.track(conn, camera.name, answer.session_id)
 
           conn
@@ -111,4 +113,19 @@ defmodule SimpleMediaServer.Web.WhepController do
 
   defp offer_error?(reason) when is_binary(reason), do: String.contains?(reason, "offer")
   defp offer_error?(_reason), do: false
+
+  defp webrtc_video_codec(camera) do
+    case FFprobeStore.summary_current(camera) do
+      %{videoCodec: codec} when is_binary(codec) -> normalize_video_codec(codec)
+      %{"videoCodec" => codec} when is_binary(codec) -> normalize_video_codec(codec)
+      _other -> "h264"
+    end
+  end
+
+  defp normalize_video_codec(codec) do
+    case codec |> String.trim() |> String.downcase() do
+      codec when codec in ["hevc", "h265", "hvc1", "hev1"] -> "h265"
+      _other -> "h264"
+    end
+  end
 end

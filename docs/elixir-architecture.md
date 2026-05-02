@@ -15,8 +15,8 @@ cleanup, and the admin API. The filesystem under `dvrRoot`
 remains the source of truth; there is no database.
 
 `ffmpeg_nif` is the default ingest producer. It uses FFmpeg libraries through a
-Rustler NIF for HLS/fMP4 ingest and native H.264 WebRTC/WHEP without a separate
-`ffmpeg` OS process; when the `.so` is unavailable or camera options are
+Rustler NIF for HLS/fMP4 ingest and native H.264 plus browser-supported HEVC
+WebRTC/WHEP without a separate `ffmpeg` OS process; when the `.so` is unavailable or camera options are
 unsupported, it falls back to the regular ffmpeg CLI producer. `ingestProducer:
 "ffmpeg"`/`"ffmpeg_cli"` force the CLI producer. The module name
 `SimpleMediaServer.Camera.FFmpegRunner` is historical: it now owns the lifecycle
@@ -99,8 +99,8 @@ index.m3u8
 
 At this stage `ffmpeg_nif` writes the same HLS/fMP4 output through libavformat,
 but from a native thread inside the BEAM OS process instead of a separate
-`ffmpeg` process. H.264 video packets can also be forwarded to the native
-WebRTC/WHEP broadcaster without transcoding.
+`ffmpeg` process. H.264 and HEVC video packets can also be forwarded to the
+native WebRTC/WHEP broadcaster without transcoding.
 
 Preview files are separate from archive segments:
 
@@ -119,8 +119,8 @@ back to the nearest available JPEG preview when the exact minute is missing.
 1. `Camera.FFmpegRunner` refreshes config and chooses a producer via
    `Ingest.ProducerSelector`.
 2. `Ingest.FFmpegNifProducer` is the default path for simple HLS/fMP4 ingest
-   and native H.264 WebRTC/WHEP without custom input args or audio
-   transcoding; unsupported cases use `Ingest.FFmpegProducer`.
+   and native H.264 plus browser-supported HEVC WebRTC/WHEP without custom
+   input args or audio transcoding; unsupported cases use `Ingest.FFmpegProducer`.
 3. `DVR.SegmentWatcher` runs once for the whole `dvrRoot/segments` tree. It
    routes completed `.m4s`/`.fmp4` files and new hour-directory events to the
    right camera.
@@ -187,10 +187,11 @@ forward the original query string to the internal playlist URL.
 
 `Web.WhepController` accepts `POST /:camera/whep/` with an SDP offer
 (`application/sdp`), applies the same `PlaybackAuth` used by HLS playlists, and
-calls `Native.FFmpegIngest.webrtc_whep_offer/2`. The Rust NIF creates a WebRTC
+calls `Native.FFmpegIngest.webrtc_whep_offer/3`. The Rust NIF creates a WebRTC
 peer connection through `webrtc-rs`; ICE, DTLS, SRTP, RTP, and RTCP are handled
-by the library, while SimpleDVR forwards H.264 samples from the existing
-libavformat ingest loop.
+by the library, while SimpleDVR forwards H.264 or HEVC samples from the existing
+libavformat ingest loop. HEVC is selected only when stream metadata reports
+HEVC/H.265 and the browser offer advertises `H265/90000` or `HEVC/90000`.
 
 WHEP sessions live in a native registry by `session_id`; the response is
 `201 Created` with `Location: /:camera/whep/:session_id`, and cleanup is exposed
@@ -200,9 +201,10 @@ archive writing.
 
 Current experimental limitations:
 
-- H.264/AVC video copy only;
+- H.264/AVC or HEVC/H.265 video copy only;
 - no audio track yet;
 - no transcoding;
+- HEVC playback depends on browser `video/H265`/`video/HEVC` WebRTC support;
 - TURN/STUN configuration is not exposed yet.
 
 ## Runtime Management

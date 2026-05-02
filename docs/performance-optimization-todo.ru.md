@@ -1,6 +1,6 @@
 # TODO: оптимизация CPU SimpleDVR
 
-Дата актуализации: 2026-04-30.
+Дата актуализации: 2026-05-02.
 
 Этот документ оставлен как текущий список CPU follow-up после очистки
 production runtime. Исторические заметки по удаленным ingest/backend
@@ -19,8 +19,8 @@ production runtime. Исторические заметки по удаленн�
   `SegmentIndex`, native WebRTC и preview/retention schedulers.
 - ветка `elexir-webrtc` переведена на native SimpleDVR WHEP:
   ICE/DTLS/SRTP/RTP/RTCP делает готовая Rust `webrtc-rs` библиотека, а
-  `ffmpeg_nif` передаёт viewer'ам H.264 samples из уже существующего ingest
-  packet loop. SRS/RTMP publish и связанные runtime-модули удалены из
+  `ffmpeg_nif` передаёт viewer'ам H.264 или HEVC samples из уже существующего
+  ingest packet loop. SRS/RTMP publish и связанные runtime-модули удалены из
   поддерживаемого runtime; старые config keys игнорируются.
 
 Проверено 2026-04-30 на `video-server.freedom1.ru`:
@@ -120,6 +120,24 @@ production runtime. Исторические заметки по удаленн�
   или более дешевой структуры `pending_segment_paths`. Direct apply без очереди
   проверен и ухудшил профиль; configurable apply coalescing delay тоже проверен
   и не подтвердился.
+
+План H.265/HEVC WebRTC:
+
+- [x] `P1`: обновить Rust WebRTC stack до версии `webrtc-rs` с
+  `MIME_TYPE_HEVC` и `HevcPayloader`, не ломая текущий H.264 WHEP path.
+- [x] `P1`: передавать в NIF ожидаемый codec выбранной камеры из актуальной
+  ffprobe/runtime metadata, чтобы WHEP создавал H.264 или H.265 track по
+  реальному source codec, а не только по browser offer.
+- [x] `P1`: для HEVC WebRTC отдавать samples в Annex B с VPS/SPS/PPS перед
+  keyframe; не использовать `sprop-vps/sprop-sps/sprop-pps` в SDP.
+- [x] `P1`: выбирать H.265 только если browser offer содержит `H265/90000` или
+  `HEVC/90000`; иначе возвращать понятную ошибку и оставлять fallback на
+  HLS/H.264.
+- [x] `P2`: обновить admin UI: показывать HEVC WebRTC как условно доступный,
+  проверять `RTCRtpReceiver.getCapabilities("video")` на `video/H265` или
+  `video/HEVC` и оставлять HLS fallback для неподдерживаемых клиентов.
+- [ ] `P2`: провести production A/B на отдельной HEVC-камере: Chrome 136+
+  hardware-only и Safari 18, затем проверить `/api/sessions`, CPU и latency.
 
 План оптимизации `SegmentIndex`:
 

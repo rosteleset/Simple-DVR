@@ -892,26 +892,55 @@
   function webrtcTagSpec(stream) {
     const summary = stream.ffprobeSummary || null;
     const videoCodec = normalizeCodec(summary && summary.videoCodec);
-    const hasWebRtcVideoCodec = videoCodec === "h264" || videoCodec === "avc1";
+    const hasWebRtcVideoCodec = webRtcCodecAvailable(videoCodec);
     if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
+      const title = hevcCodec(videoCodec)
+        ? "HEVC WebRTC требует браузер с video/H265 или video/HEVC в RTCRtpReceiver capabilities"
+        : `Видео codec ${summary.videoCodec} не подходит для браузерного WebRTC`;
+
       return {
         label: "WebRTC codec нет",
         status: "bad",
-        title: `Видео codec ${summary.videoCodec} не подходит для браузерного WebRTC`
+        title
       };
     }
     if (hasWebRtcVideoCodec) {
       return {
-        label: "WebRTC ready",
+        label: hevcCodec(videoCodec) ? "WebRTC HEVC" : "WebRTC ready",
         status: "good",
-        title: "Собственный WHEP endpoint SimpleDVR"
+        title: hevcCodec(videoCodec)
+          ? "Собственный WHEP endpoint SimpleDVR, HEVC/H.265"
+          : "Собственный WHEP endpoint SimpleDVR"
       };
     }
-    return { label: "WebRTC ?", status: "warn", title: "Нужен H.264/AVC видеопоток" };
+    return {
+      label: "WebRTC ?",
+      status: "warn",
+      title: "Нужен H.264/AVC или HEVC/H.265 с поддержкой браузера"
+    };
   }
 
   function normalizeCodec(value) {
     return String(value || "").trim().toLowerCase();
+  }
+
+  function webRtcCodecAvailable(videoCodec) {
+    if (videoCodec === "h264" || videoCodec === "avc1") return true;
+    if (hevcCodec(videoCodec)) {
+      return browserSupportsAnyWebRtcMime(["video/h265", "video/hevc"]);
+    }
+    return false;
+  }
+
+  function hevcCodec(videoCodec) {
+    return ["hevc", "h265", "hvc1", "hev1"].includes(videoCodec);
+  }
+
+  function browserSupportsAnyWebRtcMime(mimeTypes) {
+    const capabilities = window.RTCRtpReceiver?.getCapabilities?.("video");
+    const codecs = Array.isArray(capabilities?.codecs) ? capabilities.codecs : [];
+    const normalizedMimeTypes = mimeTypes.map(normalizeCodec);
+    return codecs.some((codec) => normalizedMimeTypes.includes(normalizeCodec(codec.mimeType)));
   }
 
   async function quickStreamAction(name, action) {
@@ -1222,7 +1251,7 @@
       hasSelection && !liveAvailable
         ? liveTitle
         : hasSelection && !webRtcReady
-          ? "WebRTC требует H.264/AVC для выбранного потока"
+          ? "WebRTC требует H.264/AVC или HEVC/H.265 с поддержкой браузера"
           : "";
     els.overlayPlayLiveWebrtc.title = els.playLiveWebrtc.title;
     els.playArchiveHls.disabled = !hasSelection;
@@ -1240,7 +1269,7 @@
   function webRtcAvailable(stream) {
     const summary = stream && stream.ffprobeSummary ? stream.ffprobeSummary : null;
     const videoCodec = normalizeCodec(summary && summary.videoCodec);
-    return videoCodec === "h264" || videoCodec === "avc1";
+    return webRtcCodecAvailable(videoCodec);
   }
 
   function dotClass(stream) {
@@ -1884,7 +1913,7 @@
       throw new Error("Live WebRTC недоступен: ingest producer не запущен");
     }
     if (!webRtcAvailable(stream)) {
-      throw new Error("WebRTC недоступен: нужен H.264/AVC видеопоток");
+      throw new Error("WebRTC недоступен: нужен H.264/AVC или HEVC/H.265 с поддержкой браузера");
     }
     const url = whepUrl(stream);
     stopPlayback();
@@ -1895,7 +1924,8 @@
       state.pc = pc;
       const media = new MediaStream();
       els.player.srcObject = media;
-      pc.addTransceiver("video", { direction: "recvonly" });
+      const transceiver = pc.addTransceiver("video", { direction: "recvonly" });
+      preferWebRtcCodec(transceiver, stream);
       pc.ontrack = (event) => media.addTrack(event.track);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -1930,6 +1960,33 @@
       return new URL(value).origin;
     } catch (_error) {
       throw new Error("Некорректный WHEP base URL");
+    }
+  }
+
+  function preferWebRtcCodec(transceiver, stream) {
+    if (!transceiver.setCodecPreferences || !window.RTCRtpReceiver?.getCapabilities) return;
+
+    const summary = stream && stream.ffprobeSummary ? stream.ffprobeSummary : null;
+    const videoCodec = normalizeCodec(summary && summary.videoCodec);
+    const preferredMimes = hevcCodec(videoCodec)
+      ? ["video/h265", "video/hevc"]
+      : ["video/h264"];
+    const capabilities = window.RTCRtpReceiver.getCapabilities("video");
+    const codecs = Array.isArray(capabilities?.codecs) ? capabilities.codecs : [];
+    const normalizedPreferred = preferredMimes.map(normalizeCodec);
+    const preferred = codecs.filter((codec) =>
+      normalizedPreferred.includes(normalizeCodec(codec.mimeType))
+    );
+
+    if (preferred.length === 0) return;
+
+    const rest = codecs.filter((codec) =>
+      !normalizedPreferred.includes(normalizeCodec(codec.mimeType))
+    );
+    try {
+      transceiver.setCodecPreferences([...preferred, ...rest]);
+    } catch (_error) {
+      // Some browsers expose receive codecs that they still reject in preferences.
     }
   }
 

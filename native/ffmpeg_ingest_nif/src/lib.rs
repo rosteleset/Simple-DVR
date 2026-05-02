@@ -144,6 +144,7 @@ struct InputStreamInfo {
     medium: media::Type,
     codec_id: codec::Id,
     h264_parameter_sets: Vec<Vec<u8>>,
+    hevc_parameter_sets: Vec<Vec<u8>>,
 }
 
 struct BufferedPacket {
@@ -252,8 +253,17 @@ fn nif_start(
 fn nif_webrtc_whep_offer(
     camera_name: String,
     offer_sdp: String,
+    video_codec: String,
 ) -> NifResult<(Atom, String, String)> {
-    match webrtc_live::whep_offer(camera_name, offer_sdp) {
+    let Some(codec) = webrtc_live::WebrtcVideoCodec::from_name(&video_codec) else {
+        return Ok((
+            atoms::error(),
+            String::new(),
+            format!("webrtc_unsupported_codec:{video_codec}"),
+        ));
+    };
+
+    match webrtc_live::whep_offer(camera_name, offer_sdp, codec) {
         Ok(answer) => Ok((atoms::ok(), answer.session_id, answer.answer_sdp)),
         Err(reason) => Ok((atoms::error(), String::new(), reason)),
     }
@@ -601,6 +611,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             medium: stream.parameters().medium(),
             codec_id: stream.parameters().id(),
             h264_parameter_sets: h264_parameter_sets(&stream),
+            hevc_parameter_sets: hevc_parameter_sets(&stream),
         })
         .collect::<Vec<_>>();
 
@@ -1309,7 +1320,7 @@ fn maybe_broadcast_webrtc_sample(
         return;
     }
 
-    if stream_info.medium != media::Type::Video || stream_info.codec_id != codec::Id::H264 {
+    if stream_info.medium != media::Type::Video {
         return;
     }
 
@@ -1317,24 +1328,53 @@ fn maybe_broadcast_webrtc_sample(
         return;
     };
 
-    let parameter_sets = if packet.is_key() {
-        stream_info.h264_parameter_sets.clone()
-    } else {
-        Vec::new()
-    };
+    let duration = sample_duration(packet.duration(), input_time_base, estimated_duration);
 
-    let sample_data = match h264_sample_bytes(data, &parameter_sets, packet.is_key()) {
-        Some(data) => data,
-        None => return,
-    };
+    match stream_info.codec_id {
+        codec::Id::H264 => {
+            let parameter_sets = if packet.is_key() {
+                stream_info.h264_parameter_sets.clone()
+            } else {
+                Vec::new()
+            };
 
-    webrtc_live::broadcast_h264_sample(
-        &config.camera_name,
-        webrtc_live::WebrtcSample {
-            data: sample_data,
-            duration: sample_duration(packet.duration(), input_time_base, estimated_duration),
-        },
-    );
+            let Some(sample_data) = h264_sample_bytes(data, &parameter_sets, packet.is_key())
+            else {
+                return;
+            };
+
+            webrtc_live::broadcast_h264_sample(
+                &config.camera_name,
+                webrtc_live::WebrtcSample {
+                    data: sample_data,
+                    duration,
+                },
+            );
+        }
+
+        codec::Id::HEVC => {
+            let parameter_sets = if packet.is_key() {
+                stream_info.hevc_parameter_sets.clone()
+            } else {
+                Vec::new()
+            };
+
+            let Some(sample_data) = hevc_sample_bytes(data, &parameter_sets, packet.is_key())
+            else {
+                return;
+            };
+
+            webrtc_live::broadcast_h265_sample(
+                &config.camera_name,
+                webrtc_live::WebrtcSample {
+                    data: sample_data,
+                    duration,
+                },
+            );
+        }
+
+        _other => {}
+    }
 }
 
 fn h264_sample_bytes(
@@ -1355,6 +1395,33 @@ fn h264_sample_bytes(
     };
 
     if keyframe && !parameter_sets.is_empty() && !h264_sample_has_parameter_sets(&sample) {
+        let mut prefixed = Vec::with_capacity(parameter_sets_size(parameter_sets) + sample.len());
+
+        for parameter_set in parameter_sets {
+            prefixed.extend_from_slice(&[0, 0, 0, 1]);
+            prefixed.extend_from_slice(parameter_set);
+        }
+
+        prefixed.append(&mut sample);
+        sample = prefixed;
+    }
+
+    Some(bytes::Bytes::from(sample))
+}
+
+fn hevc_sample_bytes(
+    data: &[u8],
+    parameter_sets: &[Vec<u8>],
+    keyframe: bool,
+) -> Option<bytes::Bytes> {
+    let nals = hevc_packet_nals(data);
+    if nals.is_empty() {
+        return None;
+    }
+
+    let mut sample = annex_b_sample(&nals);
+
+    if keyframe && !parameter_sets.is_empty() && !hevc_sample_has_parameter_sets(&sample) {
         let mut prefixed = Vec::with_capacity(parameter_sets_size(parameter_sets) + sample.len());
 
         for parameter_set in parameter_sets {
@@ -1777,6 +1844,17 @@ fn hevc_packet_nals(data: &[u8]) -> Vec<Vec<u8>> {
         .unwrap_or_default()
 }
 
+fn annex_b_sample(nals: &[Vec<u8>]) -> Vec<u8> {
+    let mut sample = Vec::with_capacity(parameter_sets_size(nals));
+
+    for nal in nals {
+        sample.extend_from_slice(&[0, 0, 0, 1]);
+        sample.extend_from_slice(nal);
+    }
+
+    sample
+}
+
 fn length_prefixed_nals(data: &[u8], length_size: usize) -> Option<Vec<Vec<u8>>> {
     if length_size == 0 || length_size > 4 {
         return None;
@@ -1865,6 +1943,63 @@ fn h264_parameter_sets(stream: &ffmpeg::format::stream::Stream<'_>) -> Vec<Vec<u
     }
 }
 
+fn hevc_parameter_sets(stream: &ffmpeg::format::stream::Stream<'_>) -> Vec<Vec<u8>> {
+    let parameters = stream.parameters();
+
+    unsafe {
+        let params = parameters.as_ptr();
+
+        if params.is_null() || (*params).extradata.is_null() || (*params).extradata_size <= 0 {
+            return Vec::new();
+        }
+
+        let data =
+            std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
+
+        if has_annex_b_start_code(data) {
+            return annex_b_hevc_parameter_sets(data);
+        }
+
+        hvcc_parameter_sets(data)
+    }
+}
+
+fn hvcc_parameter_sets(data: &[u8]) -> Vec<Vec<u8>> {
+    if data.len() < 23 || data[0] != 1 {
+        return Vec::new();
+    }
+
+    let mut pos = 23usize;
+    let mut sets = Vec::new();
+
+    for _ in 0..data[22] {
+        if pos + 3 > data.len() {
+            return Vec::new();
+        }
+
+        let nal_type = data[pos] & 0x3f;
+        pos += 1;
+        let count = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+        pos += 2;
+
+        for _ in 0..count {
+            let Some(nal) = read_hvcc_nal(data, &mut pos) else {
+                return Vec::new();
+            };
+
+            if matches!(nal_type, HEVC_NAL_VPS | HEVC_NAL_SPS | HEVC_NAL_PPS) {
+                sets.push(nal);
+            }
+        }
+    }
+
+    if pos == data.len() {
+        sets
+    } else {
+        Vec::new()
+    }
+}
+
 fn avcc_parameter_sets(data: &[u8]) -> Vec<Vec<u8>> {
     if data.len() < 7 || data[0] != 1 {
         return Vec::new();
@@ -1932,6 +2067,37 @@ fn h264_sample_has_parameter_sets(sample: &[u8]) -> bool {
             .map(|header| matches!(header & 0x1f, 7 | 8))
             .unwrap_or(false)
     })
+}
+
+fn hevc_sample_has_parameter_sets(sample: &[u8]) -> bool {
+    let mut has_vps = false;
+    let mut has_sps = false;
+    let mut has_pps = false;
+
+    for nal_type in split_annex_b_nals(sample)
+        .into_iter()
+        .filter_map(|nal| hevc_nal_type(&nal))
+    {
+        match nal_type {
+            HEVC_NAL_VPS => has_vps = true,
+            HEVC_NAL_SPS => has_sps = true,
+            HEVC_NAL_PPS => has_pps = true,
+            _other => {}
+        }
+    }
+
+    has_vps && has_sps && has_pps
+}
+
+fn annex_b_hevc_parameter_sets(data: &[u8]) -> Vec<Vec<u8>> {
+    split_annex_b_nals(data)
+        .into_iter()
+        .filter(|nal| {
+            hevc_nal_type(nal)
+                .map(|nal_type| matches!(nal_type, HEVC_NAL_VPS | HEVC_NAL_SPS | HEVC_NAL_PPS))
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 fn split_annex_b_nals(data: &[u8]) -> Vec<Vec<u8>> {
@@ -2341,6 +2507,72 @@ mod tests {
                 .map(|(nal_type, _)| *nal_type)
                 .collect::<Vec<_>>(),
             vec![32, 33, 34]
+        );
+    }
+
+    #[test]
+    fn hevc_keyframes_are_prefixed_with_hvcc_parameter_sets() {
+        let parameter_sets = vec![
+            hex_bytes("40010c01"),
+            hex_bytes("42010121"),
+            hex_bytes("4401c0f7"),
+        ];
+        let sample = length_prefixed_sample(&[hex_bytes("2601aabbcc")]);
+
+        assert_eq!(
+            hevc_sample_bytes(&sample, &parameter_sets, true).map(|bytes| bytes.to_vec()),
+            Some(hex_bytes(
+                "0000000140010c01\
+                 0000000142010121\
+                 000000014401c0f7\
+                 000000012601aabbcc"
+            ))
+        );
+    }
+
+    #[test]
+    fn hevc_keyframes_do_not_duplicate_existing_parameter_sets() {
+        let parameter_sets = vec![
+            hex_bytes("40010c01"),
+            hex_bytes("42010121"),
+            hex_bytes("4401c0f7"),
+        ];
+        let sample = length_prefixed_sample(&[
+            hex_bytes("40010c01"),
+            hex_bytes("42010121"),
+            hex_bytes("4401c0f7"),
+            hex_bytes("2601aabbcc"),
+        ]);
+
+        assert_eq!(
+            hevc_sample_bytes(&sample, &parameter_sets, true).map(|bytes| bytes.to_vec()),
+            Some(hex_bytes(
+                "0000000140010c01\
+                 0000000142010121\
+                 000000014401c0f7\
+                 000000012601aabbcc"
+            ))
+        );
+    }
+
+    #[test]
+    fn hevc_keyframes_with_partial_parameter_sets_are_prefixed() {
+        let parameter_sets = vec![
+            hex_bytes("40010c01"),
+            hex_bytes("42010121"),
+            hex_bytes("4401c0f7"),
+        ];
+        let sample = length_prefixed_sample(&[hex_bytes("40010c01"), hex_bytes("2601aabbcc")]);
+
+        assert_eq!(
+            hevc_sample_bytes(&sample, &parameter_sets, true).map(|bytes| bytes.to_vec()),
+            Some(hex_bytes(
+                "0000000140010c01\
+                 0000000142010121\
+                 000000014401c0f7\
+                 0000000140010c01\
+                 000000012601aabbcc"
+            ))
         );
     }
 

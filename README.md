@@ -6,7 +6,7 @@ A lightweight DVR service built with Elixir + FFmpeg for:
 - archive playback by time range;
 - MP4 archive export;
 - automatic retention cleanup using `retentionDays`;
-- native WebRTC/WHEP playback for H.264 live streams.
+- native WebRTC/WHEP playback for H.264 and browser-supported HEVC live streams.
 
 Repository: `https://github.com/rosteleset/Simple-DVR.git`
 
@@ -136,7 +136,7 @@ Additional DVR index runtime tuning is configured through environment variables:
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
 - `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: `.segment_index.term` compression level, `0..9`, defaults to `6`. For CPU A/B, set it to `0` or `1` when snapshot size matters less than snapshot save CPU.
 
-`ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path and native H.264 WebRTC/WHEP forwarding. `ffmpeg_nif` still does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding; unsupported cameras automatically select the regular `ffmpeg` CLI producer. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer as well. Build the local NIF with:
+`ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path and native H.264 plus browser-supported HEVC WebRTC/WHEP forwarding. `ffmpeg_nif` still does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding; unsupported cameras automatically select the regular `ffmpeg` CLI producer. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer as well. Build the local NIF with:
 
 ```bash
 scripts/build-ffmpeg-ingest-nif.sh
@@ -148,14 +148,16 @@ The `/:camera/whep/` endpoint accepts a browser SDP offer with
 `content-type: application/sdp`, creates a native WebRTC session in the Rust NIF
 using `webrtc-rs`, and returns an SDP answer with `201 Created` and a `Location`
 header. ICE, DTLS, SRTP, RTP, and RTCP are handled by the WebRTC library; the
-ingest hot path only broadcasts copied H.264 samples from the existing
-libavformat packet loop.
+ingest hot path only broadcasts copied H.264 or HEVC samples from the existing
+libavformat packet loop. HEVC is selected only when the camera metadata reports
+HEVC/H.265 and the browser offer advertises `H265/90000` or `HEVC/90000`.
 
 Current experimental scope:
 
-- video only, H.264/AVC copy path;
+- video only, H.264/AVC or HEVC/H.265 copy path;
 - no audio track yet;
 - no transcoding;
+- HEVC playback depends on browser `video/H265`/`video/HEVC` WebRTC support;
 - no TURN/STUN configuration yet, so initial testing should use direct
   connectivity to the SimpleDVR host.
 
@@ -185,7 +187,7 @@ The panel can:
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
-- play live WebRTC through the native SimpleDVR WHEP endpoint for H.264 streams
+- play live WebRTC through the native SimpleDVR WHEP endpoint for H.264 streams and HEVC streams when the browser supports HEVC WebRTC
 - play archive HLS from `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons
@@ -200,11 +202,12 @@ When the panel is opened through the Elixir port `3000`, native WHEP is
 available on the same origin. `WHEP base URL` is now only needed when the panel
 must explicitly point at a different SimpleDVR/nginx origin.
 
-The stream-list `WebRTC ready` tag means the latest stream metadata reports an
-H.264/AVC video codec and the browser can attempt native WHEP playback. It does
-not prove that ICE/DTLS connected or that the browser decoded frames; for
-browser playback diagnostics, distinguish WHEP session establishment, ICE
-connection state, and actual playback in the video element.
+The stream-list `WebRTC ready`/`WebRTC HEVC` tag means the latest stream
+metadata reports H.264/AVC or HEVC/H.265 video and the browser can attempt
+native WHEP playback. It does not prove that ICE/DTLS connected or that the
+browser decoded frames; for browser playback diagnostics, distinguish WHEP
+session establishment, ICE connection state, and actual playback in the video
+element.
 
 SimpleDVR does not run ffprobe automatically. Running `ffmpeg_nif` streams fill the ffprobe-compatible cache from libavformat metadata after the input opens, and the cache is reused while the stream `source` and `ffmpegInputArgs` stay unchanged. The admin panel or `POST /api/streams/:name/ffprobe` still runs real ffprobe on demand for manual diagnostics and argument recommendation before a camera is running. The global `ffprobeMaxConcurrency` setting limits those manual ffprobe tasks. If ffprobe fails, the last manual error is stored in `ffprobeSummary` until runtime libavformat metadata or a later manual ffprobe replaces it.
 

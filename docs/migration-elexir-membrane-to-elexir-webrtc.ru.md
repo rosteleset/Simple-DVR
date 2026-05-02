@@ -5,8 +5,8 @@
 
 Главное отличие `elexir-webrtc`: live WebRTC больше не зависит от SRS и RTMP
 push. SimpleDVR сам отдаёт WHEP endpoint `POST /:camera/whep/`, а
-`ffmpeg_nif` передаёт H.264 samples из существующего ingest loop в WebRTC
-viewer'ов через Rust `webrtc-rs`.
+`ffmpeg_nif` передаёт H.264 или HEVC samples из существующего ingest loop в
+WebRTC viewer'ов через Rust `webrtc-rs`.
 
 ## Что меняется
 
@@ -18,7 +18,9 @@ viewer'ов через Rust `webrtc-rs`.
 - Persisted `ffmpeg-args-rules.json` автоматически мигрируется: старые RTMP/SRS
   rules удаляются, HLS rules остаются без `rtmpPush` match.
 - WebRTC playback сейчас рассчитан на active `ffmpeg_nif` stream и H.264/AVC
-  video. Audio track пока не публикуется, transcoding отсутствует.
+  или HEVC/H.265 video. HEVC выбирается только если browser offer содержит
+  `H265/90000` или `HEVC/90000`; audio track пока не публикуется, transcoding
+  отсутствует.
 
 ## Предварительные проверки
 
@@ -328,7 +330,8 @@ curl -fsS "${TOKEN_HEADER[@]}" http://127.0.0.1:3000/api/sessions | jq .
 
 - enabled потоки вернулись в `running`;
 - HLS live/archive работает;
-- для H.264 потоков с active `ffmpeg_nif` доступна кнопка `Live WebRTC`;
+- для H.264 потоков с active `ffmpeg_nif`, а также для HEVC потоков в
+  браузерах с HEVC WebRTC support, доступна кнопка `Live WebRTC`;
 - вкладка clients показывает WebRTC clients и HLS clients без SRS counters;
 - в UI нет `SRS live`, `SRS net`, `RTMP push URL`.
 
@@ -380,7 +383,8 @@ sudo systemctl enable --now srs
 - В nginx нет активных SRS upstream/location.
 - SRS service остановлен или удалён.
 - Архивные HLS и MP4 export работают на выбранных диапазонах.
-- Native WebRTC открывается на H.264 потоках, а `/api/sessions` видит WebRTC
+- Native WebRTC открывается на H.264 потоках и на HEVC потоках в клиентах,
+  которые advertise `H265/90000`/`HEVC/90000`, а `/api/sessions` видит WebRTC
   clients.
 - Количество `restarting` потоков не выросло относительно состояния до deploy;
   отдельные source timeouts разбираются как проблемы камер/сети, а не миграции.
