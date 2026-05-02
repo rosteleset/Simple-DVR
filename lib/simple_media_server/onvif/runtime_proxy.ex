@@ -1,7 +1,7 @@
 defmodule SimpleMediaServer.Onvif.RuntimeProxy do
   @moduledoc false
 
-  @timeout_ms 5_000
+  @timeout_ms 15_000
 
   def enabled? do
     is_binary(base_url()) and SimpleMediaServer.runtime_role() == :dvr
