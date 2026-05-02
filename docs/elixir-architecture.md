@@ -258,16 +258,20 @@ have these meanings:
   by logical core count; the raw `totalCpuPercent` in the profile keeps the
   "one core = 100%" scale.
 - `Simple DVR` is the sum of measurable in-service CPU layers: `Ingest` plus
-  `BEAM other`.
-- `BEAM other` is `beam.smp` OS CPU minus measured ingest CPU inside native
-  ingest threads. It includes HTTP/API, `SegmentWatcher`, `SegmentIndex`,
-  ONVIF, retention, stores, schedulers, and other Elixir/OTP work.
+  `BEAM other`. On split-runtime deployments this includes both
+  `simple-dvr.service` and `simple-dvr-onvif.service`.
+- `BEAM other` is Simple DVR `beam.smp` OS CPU minus measured ingest CPU inside
+  native ingest threads. It includes HTTP/API, `SegmentWatcher`, `SegmentIndex`,
+  ONVIF, retention, stores, schedulers, and other Elixir/OTP work. The Dashboard
+  finds split runtime BEAM processes through `/proc/<pid>/cgroup`.
 - `nginx` is a separate OS CPU layer from nginx processes in `/proc/*/stat`.
 - `Host other` is the difference between total host CPU and the measured
   `Simple DVR`/`nginx` layers.
 - `RX/TX` are byte-counter deltas between neighboring samples, converted to
   bits/sec.
-- RAM, BEAM memory, and disk usage are point-in-time gauges, not averages.
+- RAM, BEAM RSS, and disk usage are point-in-time gauges, not averages. Current
+  runtime Erlang memory is still shown separately in the BEAM detail panel; the
+  history chart uses summed BEAM RSS for all Simple DVR services.
 
 `ffmpeg`/`ffprobe` preview/probe/archive helpers are fallback or short-lived
 jobs in the normal runtime path, so the Dashboard does not split them into

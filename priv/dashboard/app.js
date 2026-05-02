@@ -211,7 +211,7 @@
       els.historyMemoryNote,
       `${formatBytes(latest.memoryUsedBytes)} из ${formatBytes(latest.memoryTotalBytes)}`
     );
-    setText(els.historyBeamNote, `BEAM memory ${formatBytes(latest.beamMemoryBytes)}`);
+    setText(els.historyBeamNote, `BEAM RSS ${formatBytes(latest.beamMemoryBytes)}`);
     renderDiskLegend(els.historyDiskLegend, diskSeries);
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
 
@@ -1264,8 +1264,11 @@
       },
       {
         label: "BEAM",
-        value: formatBytes(memory.beamTotalBytes),
-        detail: `${formatBytes(memory.beamProcessBytes)} processes`
+        value: formatBytes(memory.serviceBeamRssBytes ?? memory.beamTotalBytes),
+        detail:
+          memory.serviceBeamRssBytes == null
+            ? `${formatBytes(memory.beamProcessBytes)} processes`
+            : `${formatBytes(memory.beamTotalBytes)} runtime`
       }
     ]);
   }
@@ -1290,7 +1293,7 @@
     for (const row of rows) {
       const tr = document.createElement("tr");
       appendCell(tr, row.pid == null ? "-" : row.pid);
-      appendCell(tr, row.name || "-");
+      appendCell(tr, processDisplayName(row));
       appendCell(tr, row.stateLabel || row.state || "-");
       appendCell(tr, row.cpuPercent == null ? "-" : formatPercent(row.cpuPercent));
       appendCell(tr, formatBytes(row.rssBytes));
@@ -1333,6 +1336,14 @@
     const cpuDiff = (right.cpuPercent || 0) - (left.cpuPercent || 0);
     if (cpuDiff !== 0) return cpuDiff;
     return (right.rssBytes || 0) - (left.rssBytes || 0);
+  }
+
+  function processDisplayName(row) {
+    const name = row.name || "-";
+    const unit = typeof row.serviceUnit === "string" && row.serviceUnit ? row.serviceUnit.replace(/\.service$/, "") : "";
+    const role = typeof row.serviceRole === "string" && row.serviceRole ? row.serviceRole : "";
+    const suffix = unit || role;
+    return suffix ? `${name} · ${suffix}` : name;
   }
 
   function renderIngestProfile(profile) {
@@ -1452,10 +1463,15 @@
     const erlangMemory = memory.erlangMemory || {};
     const beam = (snapshot.processes && snapshot.processes.beam) || {};
     const beamSummary = beam.summary || {};
+    const serviceBeamRssBytes = numberOrNull(memory.serviceBeamRssBytes);
 
     renderMetricGrid(els.beamSummary, [
-      { label: "BEAM total", value: formatBytes(erlangMemory.total || memory.beamTotalBytes), detail: "runtime memory" },
-      { label: "Process heaps", value: formatBytes(erlangMemory.processes || memory.beamProcessBytes), detail: "Erlang processes" },
+      {
+        label: "BEAM RSS",
+        value: formatBytes(serviceBeamRssBytes ?? erlangMemory.total ?? memory.beamTotalBytes),
+        detail: serviceBeamRssBytes == null ? "current runtime" : "all DVR services"
+      },
+      { label: "Runtime total", value: formatBytes(erlangMemory.total || memory.beamTotalBytes), detail: "current node" },
       { label: "Binary", value: formatBytes(erlangMemory.binary), detail: "binary heap" },
       { label: "ETS", value: formatBytes(erlangMemory.ets), detail: "tables" },
       { label: "BEAM processes", value: beamSummary.total || 0, detail: "count" },

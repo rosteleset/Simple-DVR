@@ -52,6 +52,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "nginxCpuCorePercent",
                  "nginxCpuPercent",
                  "nginxCpuTimeJiffies",
+                 "serviceBeamRssBytes",
                  "beamOtherCpuPercent",
                  "processCount",
                  "rootDiskPercent",
@@ -61,6 +62,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "rxBytes",
                  "serviceCpuPercent",
                  "serviceOtherCpuPercent",
+                 "serviceTotalRssBytes",
                  "hostOtherCpuPercent",
                  "threadCount",
                  "txBitsPerSecond",
@@ -91,6 +93,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     ingest_profile = map_value(snapshot, :ingestProfile)
     memory = map_value(snapshot, :memory)
     processes = map_value(snapshot, :processes)
+    service_processes = map_value(processes, :simpleDvr)
     network = map_value(snapshot, :network)
     disks = map_list(snapshot, :disks)
     network_totals = network_totals(network)
@@ -98,7 +101,12 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     dvr_disk = disks |> Enum.reject(&disk_path?(&1, "/")) |> List.first()
     logical_cores = map_value(ingest_profile, :logicalCores) || map_value(cpu, :logicalCores)
     cpu_percent = cpu_percent(cpu, previous_sample)
-    beam_cpu_time = map_value(snapshot, :beamCpuTimeJiffies) || beam_cpu_time_jiffies()
+
+    beam_cpu_time =
+      map_value(snapshot, :beamCpuTimeJiffies) ||
+        map_value(service_processes, :beamCpuTimeJiffies) ||
+        beam_cpu_time_jiffies()
+
     nginx_cpu_time = map_value(snapshot, :nginxCpuTimeJiffies) || nginx_cpu_time_jiffies()
 
     beam_cpu_core_percent =
@@ -168,7 +176,10 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       memoryPercent: percent(map_value(memory, :usedBytes), map_value(memory, :totalBytes)),
       memoryUsedBytes: map_value(memory, :usedBytes),
       memoryTotalBytes: map_value(memory, :totalBytes),
-      beamMemoryBytes: map_value(memory, :beamTotalBytes),
+      beamMemoryBytes:
+        map_value(memory, :serviceBeamRssBytes) || map_value(memory, :beamTotalBytes),
+      serviceBeamRssBytes: map_value(memory, :serviceBeamRssBytes),
+      serviceTotalRssBytes: map_value(memory, :serviceTotalRssBytes),
       rxBytes: network_totals.rx_bytes,
       txBytes: network_totals.tx_bytes,
       rxBitsPerSecond: network_rate(:rx, unix_ms, network_totals, previous_sample),
@@ -373,6 +384,8 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         beamCpuCorePercent: nil,
         beamCpuPercent: nil,
         beamCpuTimeJiffies: nil,
+        serviceBeamRssBytes: nil,
+        serviceTotalRssBytes: nil,
         nginxCpuCorePercent: nil,
         nginxCpuPercent: nil,
         nginxCpuTimeJiffies: nil,

@@ -12,6 +12,7 @@ defmodule SimpleMediaServer.SystemMetrics do
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
+  @simple_dvr_units MapSet.new(["simple-dvr.service", "simple-dvr-onvif.service"])
 
   def snapshot(opts \\ []) do
     opts = snapshot_opts(opts)
@@ -56,15 +57,16 @@ defmodule SimpleMediaServer.SystemMetrics do
   defp build_snapshot(opts) do
     processes = process_samples()
     {cpu, processes} = cpu_and_process_usage(cpu_snapshot(), processes)
+    simple_dvr_processes = simple_dvr_process_snapshot(processes)
 
     %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
       host: host_snapshot(),
       hardware: hardware_snapshot(),
       cpu: cpu,
-      memory: memory_snapshot(),
+      memory: memory_snapshot(simple_dvr_processes),
       segmentWatcher: segment_watcher_snapshot(),
-      processes: process_snapshot(processes, opts),
+      processes: process_snapshot(processes, opts, simple_dvr_processes),
       network: network_snapshot(),
       disks: disk_snapshot()
     }
@@ -551,7 +553,7 @@ defmodule SimpleMediaServer.SystemMetrics do
     end
   end
 
-  defp memory_snapshot do
+  defp memory_snapshot(simple_dvr_processes) do
     meminfo = proc_meminfo()
     total = bytes_from_kb(meminfo["MemTotal"])
     available = bytes_from_kb(meminfo["MemAvailable"])
@@ -572,6 +574,8 @@ defmodule SimpleMediaServer.SystemMetrics do
       swapFreeBytes: bytes_from_kb(meminfo["SwapFree"]),
       beamTotalBytes: :erlang.memory(:total),
       beamProcessBytes: :erlang.memory(:processes),
+      serviceBeamRssBytes: simple_dvr_processes.beamRssBytes,
+      serviceTotalRssBytes: simple_dvr_processes.totalRssBytes,
       erlangMemory: erlang_memory_snapshot()
     }
   end
@@ -663,6 +667,8 @@ defmodule SimpleMediaServer.SystemMetrics do
       pid = parse_int(pid_text)
       status_state = status |> Map.get("State") |> state_code()
       stat_state = if stat, do: stat.state, else: nil
+      service_unit = proc_service_unit(pid_text)
+      service_role = simple_dvr_service_role(pid, service_unit)
 
       [
         %{
@@ -673,7 +679,9 @@ defmodule SimpleMediaServer.SystemMetrics do
           rssBytes: status |> Map.get("VmRSS") |> bytes_from_kb(),
           threads: status |> Map.get("Threads") |> parse_int(),
           uid: status |> Map.get("Uid") |> first_integer(),
-          cpuTimeJiffies: if(stat, do: stat.cpu_time_jiffies, else: nil)
+          cpuTimeJiffies: if(stat, do: stat.cpu_time_jiffies, else: nil),
+          serviceUnit: service_unit,
+          serviceRole: service_role
         }
       ]
     end
@@ -720,6 +728,40 @@ defmodule SimpleMediaServer.SystemMetrics do
     end
   end
 
+  defp proc_service_unit(pid_text) do
+    Path.join([@proc_root, pid_text, "cgroup"])
+    |> File.read()
+    |> case do
+      {:ok, content} -> service_unit_from_cgroup(content)
+      {:error, _reason} -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp service_unit_from_cgroup(content) when is_binary(content) do
+    Regex.run(~r/(simple-dvr(?:-onvif)?\.service)/, content, capture: :all_but_first)
+    |> case do
+      [unit] -> unit
+      _other -> nil
+    end
+  end
+
+  defp simple_dvr_service_role(pid, unit) when is_integer(pid) do
+    current_pid = System.pid() |> parse_int()
+
+    cond do
+      pid == current_pid -> SimpleMediaServer.runtime_role() |> Atom.to_string()
+      unit == "simple-dvr.service" -> "dvr"
+      unit == "simple-dvr-onvif.service" -> "onvif"
+      true -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp simple_dvr_service_role(_pid, _unit), do: nil
+
   defp fallback_process_samples do
     [
       %{
@@ -730,12 +772,14 @@ defmodule SimpleMediaServer.SystemMetrics do
         rssBytes: :erlang.memory(:total),
         threads: nil,
         uid: nil,
-        cpuTimeJiffies: nil
+        cpuTimeJiffies: nil,
+        serviceUnit: nil,
+        serviceRole: SimpleMediaServer.runtime_role() |> Atom.to_string()
       }
     ]
   end
 
-  defp process_snapshot(processes, opts) do
+  defp process_snapshot(processes, opts, simple_dvr_processes) do
     state_counts =
       processes
       |> Enum.map(&(&1.state || "?"))
@@ -755,6 +799,7 @@ defmodule SimpleMediaServer.SystemMetrics do
       topCpu: top_by(processes, :cpuPercent, 10),
       topMemory: top_by(processes, :rssBytes, 10),
       topCpuTime: top_by(processes, :cpuTimeJiffies, 10),
+      simpleDvr: simple_dvr_processes,
       beam: beam_process_snapshot(opts)
     }
 
@@ -764,6 +809,42 @@ defmodule SimpleMediaServer.SystemMetrics do
       snapshot
     end
   end
+
+  defp simple_dvr_process_snapshot(processes) do
+    service_processes = Enum.filter(processes, &simple_dvr_process?/1)
+    beam_processes = Enum.filter(service_processes, &beam_os_process?/1)
+
+    %{
+      total: length(service_processes),
+      beamProcesses: length(beam_processes),
+      pids: service_processes |> Enum.map(& &1.pid) |> Enum.reject(&is_nil/1),
+      beamPids: beam_processes |> Enum.map(& &1.pid) |> Enum.reject(&is_nil/1),
+      units:
+        service_processes |> Enum.map(& &1.serviceUnit) |> Enum.reject(&is_nil/1) |> Enum.uniq(),
+      roles:
+        service_processes |> Enum.map(& &1.serviceRole) |> Enum.reject(&is_nil/1) |> Enum.uniq(),
+      totalRssBytes: sum_key(service_processes, :rssBytes),
+      beamRssBytes: sum_key(beam_processes, :rssBytes),
+      cpuTimeJiffies: sum_key(service_processes, :cpuTimeJiffies),
+      beamCpuTimeJiffies: sum_key(beam_processes, :cpuTimeJiffies),
+      cpuPercent: sum_key(service_processes, :cpuPercent),
+      beamCpuPercent: sum_key(beam_processes, :cpuPercent)
+    }
+  end
+
+  defp simple_dvr_process?(%{serviceRole: role}) when is_binary(role), do: role != ""
+
+  defp simple_dvr_process?(%{serviceUnit: unit}) when is_binary(unit) do
+    MapSet.member?(@simple_dvr_units, unit)
+  end
+
+  defp simple_dvr_process?(_process), do: false
+
+  defp beam_os_process?(%{name: name}) when is_binary(name) do
+    name == "beam.smp" or name == "beam" or String.starts_with?(name, "beam.")
+  end
+
+  defp beam_os_process?(_process), do: false
 
   defp beam_process_snapshot(opts) do
     samples = beam_process_samples()

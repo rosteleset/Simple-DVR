@@ -32,7 +32,13 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
           unknownCpuStreams: 2
         }
       },
-      memory: %{usedBytes: 250, totalBytes: 1_000, beamTotalBytes: 128},
+      memory: %{
+        usedBytes: 250,
+        totalBytes: 1_000,
+        beamTotalBytes: 128,
+        serviceBeamRssBytes: 256,
+        serviceTotalRssBytes: 512
+      },
       processes: %{summary: %{total: 12, threads: 34}},
       network: %{
         interfaces: [
@@ -71,7 +77,9 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.ingestProcessStreams == 1
     assert sample.ingestUnknownCpuStreams == 2
     assert sample.memoryPercent == 25.0
-    assert sample.beamMemoryBytes == 128
+    assert sample.beamMemoryBytes == 256
+    assert sample.serviceBeamRssBytes == 256
+    assert sample.serviceTotalRssBytes == 512
     assert sample.rxBytes == 2_000
     assert sample.txBytes == 3_000
     assert sample.rxBitsPerSecond == 4_000.0
@@ -87,5 +95,27 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.rootDiskPercent == 10.0
     assert sample.dvrDiskPath == "/var/dvr"
     assert sample.dvrDiskPercent == 25.0
+  end
+
+  test "uses aggregated Simple DVR BEAM CPU time when snapshot includes split services" do
+    previous = %{unixMs: 1_000, cpuTotal: 100, cpuBusy: 25, beamCpuTimeJiffies: 10}
+
+    snapshot = %{
+      collectedAt: "1970-01-01T00:00:03Z",
+      cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 75}},
+      memory: %{usedBytes: 250, totalBytes: 1_000, beamTotalBytes: 128},
+      processes: %{
+        simpleDvr: %{beamCpuTimeJiffies: 50},
+        summary: %{total: 12, threads: 34}
+      },
+      network: %{interfaces: []},
+      disks: []
+    }
+
+    sample = SystemMetricsHistory.sample_from_snapshot(snapshot, previous)
+
+    assert sample.beamCpuTimeJiffies == 50
+    assert sample.beamCpuCorePercent == 160.0
+    assert sample.beamCpuPercent == 40.0
   end
 end
