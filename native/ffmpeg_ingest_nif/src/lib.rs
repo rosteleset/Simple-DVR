@@ -658,7 +658,11 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut packets = ictx.packets();
     let mut preheader_packets = Vec::new();
 
-    if let Some((hevc_ist_index, hevc_ost_index)) = hevc_video_mapping {
+    if let Some((hevc_ist_index, hevc_ost_index)) =
+        hevc_video_mapping.filter(|(_, hevc_ost_index)| {
+            output_hevc_hvcc_needs_packet_repair(&mut octx, *hevc_ost_index).unwrap_or(false)
+        })
+    {
         let scan_start = Instant::now();
 
         // Some cameras expose truncated HEVC hvcC parameter sets in extradata, while full
@@ -695,7 +699,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
                 None
             };
 
-            if repair_result.is_some() {
+            if matches!(repair_result, Some(true)) {
                 preheader_packets.clear();
                 preheader_packets.push(BufferedPacket { ist_index, packet });
                 break;
@@ -1410,6 +1414,35 @@ fn repair_output_hevc_extradata(
     }
 }
 
+fn output_hevc_hvcc_needs_packet_repair(
+    octx: &mut format::context::Output,
+    output_stream_index: usize,
+) -> Result<bool, String> {
+    let mut stream = octx
+        .stream_mut(output_stream_index)
+        .ok_or_else(|| "hevc_output_stream_missing".to_string())?;
+
+    unsafe {
+        let stream_ptr = stream.as_mut_ptr();
+        if stream_ptr.is_null() || (*stream_ptr).codecpar.is_null() {
+            return Ok(false);
+        }
+
+        let params = (*stream_ptr).codecpar;
+        if (*params).codec_id != codec::Id::HEVC.into()
+            || (*params).extradata.is_null()
+            || (*params).extradata_size <= 0
+        {
+            return Ok(false);
+        }
+
+        let extradata =
+            std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
+
+        Ok(hevc_hvcc_needs_packet_repair(extradata))
+    }
+}
+
 unsafe fn replace_codecpar_extradata(
     params: *mut ffi::AVCodecParameters,
     extradata: &[u8],
@@ -1439,6 +1472,54 @@ unsafe fn replace_codecpar_extradata(
 enum HevcHvccRepair {
     Unchanged,
     Repaired(Vec<u8>),
+}
+
+fn hevc_hvcc_needs_packet_repair(hvcc: &[u8]) -> bool {
+    if hvcc.len() < 23 || hvcc[0] != 1 {
+        return false;
+    }
+
+    let mut pos = 23usize;
+    let mut has_vps = false;
+    let mut has_sps = false;
+    let mut has_pps = false;
+    let mut has_short_parameter_set = false;
+
+    for _ in 0..hvcc[22] {
+        if pos + 3 > hvcc.len() {
+            return false;
+        }
+
+        let nal_type = hvcc[pos] & 0x3f;
+        pos += 1;
+
+        let count = u16::from_be_bytes([hvcc[pos], hvcc[pos + 1]]) as usize;
+        pos += 2;
+
+        for _ in 0..count {
+            let Some(nal) = read_hvcc_nal(hvcc, &mut pos) else {
+                return false;
+            };
+
+            match nal_type {
+                HEVC_NAL_VPS => {
+                    has_vps = true;
+                    has_short_parameter_set |= nal.len() < 12;
+                }
+                HEVC_NAL_SPS => {
+                    has_sps = true;
+                    has_short_parameter_set |= nal.len() < 20;
+                }
+                HEVC_NAL_PPS => {
+                    has_pps = true;
+                    has_short_parameter_set |= nal.len() < 5;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pos == hvcc.len() && (has_short_parameter_set || !has_vps || !has_sps || !has_pps)
 }
 
 fn repair_hevc_hvcc_parameter_sets(
@@ -2052,6 +2133,25 @@ mod tests {
         assert!(!repaired
             .windows(6)
             .any(|window| window == [0, 4, 0x44, 0x01, 0xc0, 0xf7]));
+    }
+
+    #[test]
+    fn hevc_hvcc_short_pps_needs_packet_repair() {
+        let short_hvcc = hex_bytes(
+            "01214000000090000000000096f000fcfdf8f800000f03\
+             a00001001840010c01ffff214000000300900000030000030096250240\
+             a10001002d420101214000000300900000030000030096a003c08010e59ebb91285cd404040410000003001000000300f080\
+             a2000100044401c0f7",
+        );
+        let repaired_hvcc = hex_bytes(
+            "01214000000090000000000096f000fcfdf8f800000f03\
+             a00001001840010c01ffff214000000300900000030000030096250240\
+             a10001002d420101214000000300900000030000030096a003c08010e59ebb91285cd404040410000003001000000300f080\
+             a2000100074401c0f7c0e6d9",
+        );
+
+        assert!(hevc_hvcc_needs_packet_repair(&short_hvcc));
+        assert!(!hevc_hvcc_needs_packet_repair(&repaired_hvcc));
     }
 
     #[test]
