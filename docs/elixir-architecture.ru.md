@@ -247,15 +247,25 @@ filename показывает non-expired content, и отправляет
 compact samples в state dir и держит 7 суток истории для масштаба неделя,
 сутки, 6 часов и час. Backend для выбранного масштаба только фильтрует samples
 по `unixMs`; downsampling, bucket aggregation и rolling average сейчас не
-применяются. Frontend `drawTimeChart` рисует все полученные точки как
-линейные series и ищет ближайшую raw-точку для tooltip. Поэтому значения на
-графиках нужно читать так:
+применяются. Frontend `drawTimeChart` рисует все полученные точки и ищет
+ближайшую raw-точку для tooltip. Для CPU используется stacked-area chart, а
+остальные графики остаются линейными. Поэтому значения на графиках нужно
+читать так:
 
 - `CPU` — процент за интервал между соседними samples по delta `busy/total`
   из `/proc/stat`;
 - `Ingest CPU` — сумма per-stream CPU из `IngestProfiler`, нормированная на
   число logical cores; raw `totalCpuPercent` в профиле остаётся в шкале
   "один core = 100%";
+- `Simple DVR` — сумма измеримых CPU слоёв внутри сервиса: `Ingest` плюс
+  `BEAM other`;
+- `BEAM other` — OS CPU процесса `beam.smp` за вычетом измеренного ingest CPU
+  внутри native ingest threads; сюда попадают HTTP/API, `SegmentWatcher`,
+  `SegmentIndex`, ONVIF, retention, stores, schedulers и прочая Elixir/OTP
+  работа;
+- `nginx` — отдельный OS CPU слой по nginx processes из `/proc/*/stat`;
+- `Остальной CPU` — разница между total host CPU и измеренными слоями
+  `Simple DVR`/`nginx`;
 - `RX/TX` — bytes delta между соседними samples, переведённая в bit/s;
 - RAM, BEAM memory и disks — point-in-time gauges, а не средние значения.
 
@@ -267,25 +277,18 @@ metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
 сегментов. Дорогие BEAM state-size samples и полный список OS process samples
 включаются только debug query options.
 
-Поверх `Ingest CPU` на historical CPU chart можно добавить ещё несколько
-измеримых server components, но с разной точностью:
+`ffmpeg`/`ffprobe` preview/probe/archive helpers в нормальном режиме являются
+fallback/короткими задачами, поэтому Dashboard не выделяет их отдельными CPU
+слоями. Если когда-нибудь их влияние станет заметным, для точного accounting
+нужно регистрировать PID/роль на start/stop; обычный periodic `/proc` snapshot
+может пропустить короткоживущий процесс.
 
-- `BEAM other CPU`: наиболее полезная прямое OS CPU метрика. Её можно считать
-  по delta `/proc/<beam_pid>/stat`, вычитая уже измеренные ingest native thread
-  deltas из `/proc/<beam_pid>/task/<tid>/stat`. Это даст CPU всего Elixir/OTP и
-  прочей работы внутри `beam.smp` вне ingest threads: HTTP controllers,
-  `SegmentWatcher`, `SegmentIndex`, ONVIF, retention, stores, schedulers и т.д.
-  Эта метрика хорошо ложится на тот же percent chart, но не делит BEAM CPU по
-  конкретным Elixir modules.
-- External helper processes: короткие `ffmpeg`/`ffprobe` preview/probe/archive
-  jobs можно считать по `/proc/<pid>/stat`, если сохранять PID и роль job'а в
-  runtime registry. Обычный periodic snapshot может пропустить короткоживущий
-  процесс, поэтому для точности нужен start/stop accounting.
-- BEAM component reductions: `BeamProfiler` и `ReconciliationProfiler` уже дают
-  proxy-нагрузку в reductions/sec по process/current function/stage. Это
-  полезно для диагностики `SegmentIndex`, reconciliation, ONVIF и web paths,
-  но reductions не равны OS CPU percent; лучше показывать это отдельным BEAM
-  chart или secondary axis, а не складывать напрямую с `Ingest CPU`.
+Детализация `BEAM other` показывается не как OS CPU percent, а как proxy по
+BEAM reductions. `BeamProfiler` группирует reductions/sec по компонентам:
+`DVR index/archive`, `Playback/API`, `WebRTC/session`, `ONVIF`,
+`Runtime/config`, `Retention`, `Metrics/logs`, `Preview`, `Export`, `Probe` и
+`BEAM runtime`. Это помогает понять, какая часть Elixir/OTP работы активна
+внутри `BEAM other`, но reductions нельзя складывать с CPU percent.
 
 `GET /api/system/beam_profile?light=true` делает low-impact total-reduction
 sample. Detailed profiler может группировать reductions по process, current

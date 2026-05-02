@@ -524,6 +524,10 @@ tr:last-child td {
 }
 
 .chart-value.is-cpu-total strong {
+  color: #1f2529;
+}
+
+.chart-value.is-service-cpu strong {
   color: #5b84ff;
 }
 
@@ -581,11 +585,27 @@ tr:last-child td {
 }
 
 .legend-item.is-cpu-total {
+  color: #1f2529;
+}
+
+.legend-item.is-service-cpu {
   color: #5b84ff;
 }
 
 .legend-item.is-ingest-cpu {
   color: #e06b2f;
+}
+
+.legend-item.is-beam-other-cpu {
+  color: #7c5cff;
+}
+
+.legend-item.is-nginx-cpu {
+  color: #4f9f38;
+}
+
+.legend-item.is-host-other-cpu {
+  color: #8b949e;
 }
 
 .legend-item.is-beam-memory {

@@ -248,36 +248,39 @@ stores compact samples in the state dir once per minute by default and retains
 7 days for the 1 hour, 6 hour, 24 hour, and 7 day ranges. The backend only
 filters samples by `unixMs`; it does not apply downsampling, bucket aggregation,
 or rolling averages for wider ranges. The frontend `drawTimeChart` renders every
-returned sample as a straight line series and uses the nearest raw sample for
-tooltips. Stored values have these meanings:
+returned sample and uses the nearest raw sample for tooltips. The CPU chart is a
+stacked area chart; the other history charts remain line charts. Stored values
+have these meanings:
 
 - `CPU` is the interval usage percent between neighboring samples from
   `/proc/stat` busy/total deltas.
 - `Ingest CPU` is the summed per-stream CPU from `IngestProfiler`, normalized
   by logical core count; the raw `totalCpuPercent` in the profile keeps the
   "one core = 100%" scale.
+- `Simple DVR` is the sum of measurable in-service CPU layers: `Ingest` plus
+  `BEAM other`.
+- `BEAM other` is `beam.smp` OS CPU minus measured ingest CPU inside native
+  ingest threads. It includes HTTP/API, `SegmentWatcher`, `SegmentIndex`,
+  ONVIF, retention, stores, schedulers, and other Elixir/OTP work.
+- `nginx` is a separate OS CPU layer from nginx processes in `/proc/*/stat`.
+- `Host other` is the difference between total host CPU and the measured
+  `Simple DVR`/`nginx` layers.
 - `RX/TX` are byte-counter deltas between neighboring samples, converted to
   bits/sec.
 - RAM, BEAM memory, and disk usage are point-in-time gauges, not averages.
 
-Additional server CPU layers can be added above `Ingest CPU`, but they have
-different measurement quality:
+`ffmpeg`/`ffprobe` preview/probe/archive helpers are fallback or short-lived
+jobs in the normal runtime path, so the Dashboard does not split them into
+separate CPU layers. If their cost becomes relevant, accurate accounting should
+register PID and role at job start/stop; periodic `/proc` snapshots can miss
+short-lived processes.
 
-- `BEAM other CPU` is the most useful direct OS CPU metric: sample
-  `/proc/<beam_pid>/stat` and subtract known ingest native-thread deltas from
-  `/proc/<beam_pid>/task/<tid>/stat`. This gives Elixir/OTP and other work
-  inside `beam.smp` outside ingest threads, including HTTP controllers,
-  `SegmentWatcher`, `SegmentIndex`, ONVIF, retention, stores, and schedulers.
-  It fits the same percent chart but does not split CPU by Elixir module.
-- External helper processes such as short-lived `ffmpeg`/`ffprobe`
-  preview/probe/archive jobs can be accounted from `/proc/<pid>/stat` if their
-  PID and role are registered at job start. Periodic snapshots can miss
-  short-lived processes, so accurate accounting needs start/stop tracking.
-- BEAM component reductions from `BeamProfiler` and `ReconciliationProfiler`
-  are useful for diagnosing `SegmentIndex`, reconciliation, ONVIF, and web
-  paths, but reductions/sec are a CPU proxy, not OS CPU percent. They should be
-  shown as a separate BEAM chart or secondary axis rather than summed directly
-  with `Ingest CPU`.
+`BEAM other` is broken down with BEAM reductions, not OS CPU percent.
+`BeamProfiler` groups reductions/sec by component: `DVR index/archive`,
+`Playback/API`, `WebRTC/session`, `ONVIF`, `Runtime/config`, `Retention`,
+`Metrics/logs`, `Preview`, `Export`, `Probe`, and `BEAM runtime`. This explains
+which Elixir/OTP paths are active inside `BEAM other`, but reductions must not
+be summed with CPU percent.
 
 `GET /api/system/ingest_profile` samples running ingest producers by stream.
 For `ffmpeg_nif` it joins the native Linux thread id exposed by the NIF with

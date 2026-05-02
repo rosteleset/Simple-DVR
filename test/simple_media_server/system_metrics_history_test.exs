@@ -8,17 +8,23 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
       unixMs: 1_000,
       cpuTotal: 100,
       cpuBusy: 25,
+      beamCpuTimeJiffies: 10,
+      nginxCpuTimeJiffies: 5,
       rxBytes: 1_000,
       txBytes: 2_000
     }
 
     snapshot = %{
       collectedAt: "1970-01-01T00:00:03Z",
-      cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 50}},
+      beamCpuTimeJiffies: 40,
+      nginxCpuTimeJiffies: 10,
+      cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 75}},
       ingestProfile: %{
         logicalCores: 4,
         summary: %{
-          totalCpuPercent: 200.0,
+          totalCpuPercent: 80.0,
+          nativeThreadCpuPercent: 60.0,
+          processCpuPercent: 20.0,
           runningStreams: 10,
           sampledCpuStreams: 8,
           nativeThreadStreams: 7,
@@ -42,9 +48,23 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
 
     sample = SystemMetricsHistory.sample_from_snapshot(snapshot, previous)
 
-    assert sample.cpuPercent == 25.0
-    assert sample.ingestCpuPercent == 50.0
-    assert sample.ingestCpuCorePercent == 200.0
+    assert sample.cpuPercent == 50.0
+    assert sample.beamCpuPercent == 30.0
+    assert sample.beamCpuCorePercent == 120.0
+    assert sample.beamCpuTimeJiffies == 40
+    assert sample.ingestCpuPercent == 20.0
+    assert sample.ingestCpuCorePercent == 80.0
+    assert sample.ingestNativeThreadCpuPercent == 15.0
+    assert sample.ingestNativeThreadCpuCorePercent == 60.0
+    assert sample.ingestProcessCpuPercent == 5.0
+    assert sample.ingestProcessCpuCorePercent == 20.0
+    assert sample.nginxCpuPercent == 5.0
+    assert sample.nginxCpuCorePercent == 20.0
+    assert sample.nginxCpuTimeJiffies == 10
+    assert sample.serviceCpuPercent == 35.0
+    assert sample.beamOtherCpuPercent == 15.0
+    assert sample.serviceOtherCpuPercent == 15.0
+    assert sample.hostOtherCpuPercent == 10.0
     assert sample.ingestRunningStreams == 10
     assert sample.ingestSampledCpuStreams == 8
     assert sample.ingestNativeThreadStreams == 7
@@ -58,10 +78,12 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.txBitsPerSecond == 4_000.0
     assert sample.processCount == 12
     assert sample.threadCount == 34
+
     assert [
              %{path: "/", usedPercent: 10.0},
              %{path: "/var/dvr", usedPercent: 25.0}
            ] = sample.disks
+
     assert sample.rootDiskPercent == 10.0
     assert sample.dvrDiskPath == "/var/dvr"
     assert sample.dvrDiskPercent == 25.0

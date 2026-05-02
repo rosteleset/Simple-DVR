@@ -55,12 +55,16 @@ defmodule SimpleMediaServer.Onvif.EventStore do
 
   @impl true
   def handle_call({:list, device_id, params}, _from, state) do
-    response =
+    events =
       state.dir
       |> event_path(device_id)
       |> load_events()
+
+    response =
+      events
       |> filter_events(params)
-      |> limited_response(device_id, params)
+      |> visible_list_events()
+      |> limited_response(device_id, params, events)
 
     {:reply, response, state}
   end
@@ -81,12 +85,13 @@ defmodule SimpleMediaServer.Onvif.EventStore do
 
   defp normalize_event(device_id, event) do
     received_at = string_value(event, :receivedAt) || DateTime.utc_now() |> DateTime.to_iso8601()
+    event_time = string_value(event, :eventTime) || received_at
 
     event
     |> stringify_keys()
     |> Map.put("deviceId", device_id)
     |> Map.put_new("receivedAt", received_at)
-    |> Map.put_new("unixMs", unix_ms(received_at))
+    |> Map.put_new("unixMs", unix_ms(event_time))
     |> Map.put_new("id", event_id(device_id, received_at, event))
   end
 
@@ -128,15 +133,17 @@ defmodule SimpleMediaServer.Onvif.EventStore do
     to_ms = unix_ms_param(params["to"] || params[:to])
 
     Enum.filter(events, fn event ->
-      unix_ms = unix_ms(event["unixMs"] || event["receivedAt"] || event["eventTime"])
+      unix_ms = event_unix_ms(event)
 
       (is_nil(from_ms) or unix_ms >= from_ms) and
         (is_nil(to_ms) or unix_ms <= to_ms)
     end)
   end
 
-  defp limited_response(events, device_id, params) do
-    timeline_events = if timeline_requested?(params), do: timeline_events(events), else: nil
+  defp limited_response(events, device_id, params, timeline_source) do
+    timeline_events =
+      if timeline_requested?(params), do: timeline_events(timeline_source), else: nil
+
     events = Enum.reverse(events)
 
     page_size =
@@ -164,6 +171,16 @@ defmodule SimpleMediaServer.Onvif.EventStore do
       Map.put(response, :timelineEvents, timeline_events)
     end
   end
+
+  defp visible_list_events(events) do
+    Enum.reject(events, &initial_motion_transition?/1)
+  end
+
+  defp initial_motion_transition?(%{"motionTransition" => %{"from" => nil, "to" => to}})
+       when is_boolean(to),
+       do: true
+
+  defp initial_motion_transition?(_event), do: false
 
   defp timeline_requested?(params) do
     value =
@@ -201,7 +218,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
           path
           |> load_events()
           |> Enum.filter(fn event ->
-            unix_ms(event["unixMs"] || event["receivedAt"] || event["eventTime"]) >= cutoff_ms
+            event_unix_ms(event) >= cutoff_ms
           end)
 
         tmp_path = "#{path}.tmp"
@@ -269,6 +286,10 @@ defmodule SimpleMediaServer.Onvif.EventStore do
 
   defp unix_ms_param(nil), do: nil
   defp unix_ms_param(value), do: unix_ms(value)
+
+  defp event_unix_ms(event) do
+    unix_ms(event["eventTime"] || event["unixMs"] || event["receivedAt"])
+  end
 
   defp unix_ms(value) when is_integer(value), do: value
 

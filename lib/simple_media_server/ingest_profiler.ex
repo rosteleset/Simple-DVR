@@ -132,6 +132,8 @@ defmodule SimpleMediaServer.IngestProfiler do
       processStreams: Enum.count(samples, &(&1.source_kind == "process")),
       unknownCpuStreams: Enum.count(samples, &is_nil(&1.cpu_time_jiffies)),
       totalCpuPercent: sum_numbers(streams, :cpuPercent),
+      nativeThreadCpuPercent: sum_cpu_by_source_kind(streams, "native_thread"),
+      processCpuPercent: sum_cpu_by_source_kind(streams, "process"),
       totalPacketsPerSecond: sum_numbers(streams, :packetsPerSecond),
       totalInputReadMsPerSecond: sum_numbers(streams, :inputReadMsPerSecond),
       totalTimestampNormalizeMsPerSecond: sum_numbers(streams, :timestampNormalizeMsPerSecond),
@@ -323,6 +325,12 @@ defmodule SimpleMediaServer.IngestProfiler do
     |> Enum.map(&Map.get(&1, key))
     |> Enum.filter(&is_number/1)
     |> Enum.sum()
+  end
+
+  defp sum_cpu_by_source_kind(rows, source_kind) do
+    rows
+    |> Enum.filter(&(Map.get(&1, :sourceKind) == source_kind))
+    |> sum_numbers(:cpuPercent)
   end
 
   defp sort_key(row) do

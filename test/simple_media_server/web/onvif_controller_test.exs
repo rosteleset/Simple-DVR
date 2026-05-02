@@ -236,8 +236,22 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
                "dev1",
                %{
                  topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-01T17:59:00Z",
+                 motion: false,
+                 motionTransition: %{from: nil, to: false},
+                 data: %{IsMotion: false}
+               },
+               7
+             )
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
                  eventTime: "2026-05-01T18:00:00Z",
                  motion: true,
+                 motionTransition: %{from: nil, to: true},
                  data: %{IsMotion: true}
                },
                7
@@ -250,6 +264,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
                  topic: "tns1:RuleEngine/CellMotionDetector/Motion",
                  eventTime: "2026-05-01T18:00:10Z",
                  motion: false,
+                 motionTransition: %{from: true, to: false},
                  data: %{IsMotion: false}
                },
                7
@@ -261,10 +276,13 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
 
     assert %{
              "deviceId" => "dev1",
-             "total" => 2,
+             "total" => 1,
              "events" => [
-               %{"motion" => false, "topic" => "tns1:RuleEngine/CellMotionDetector/Motion"},
-               %{"motion" => true, "topic" => "tns1:RuleEngine/CellMotionDetector/Motion"}
+               %{
+                 "motion" => false,
+                 "motionTransition" => %{"from" => true, "to" => false},
+                 "topic" => "tns1:RuleEngine/CellMotionDetector/Motion"
+               }
              ],
              "status" => %{"state" => "stopped", "running" => false}
            } = response = Jason.decode!(conn.resp_body)
@@ -277,13 +295,33 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
     assert timeline_conn.status == 200
 
     assert %{
-             "total" => 2,
+             "total" => 1,
              "events" => [%{"motion" => false}],
              "timelineEvents" => [
+               %{"motion" => false, "eventTime" => "2026-05-01T17:59:00Z"},
                %{"motion" => true, "eventTime" => "2026-05-01T18:00:00Z"},
                %{"motion" => false, "eventTime" => "2026-05-01T18:00:10Z"}
              ]
            } = Jason.decode!(timeline_conn.resp_body)
+
+    filtered_timeline_conn =
+      conn(
+        :get,
+        "/api/onvif/devices/dev1/events?pageSize=10&from=2026-05-01T18:00:05Z&to=2026-05-01T18:00:15Z&timeline=true"
+      )
+      |> Router.call([])
+
+    assert filtered_timeline_conn.status == 200
+
+    assert %{
+             "total" => 1,
+             "events" => [%{"motion" => false, "eventTime" => "2026-05-01T18:00:10Z"}],
+             "timelineEvents" => [
+               %{"motion" => false, "eventTime" => "2026-05-01T17:59:00Z"},
+               %{"motion" => true, "eventTime" => "2026-05-01T18:00:00Z"},
+               %{"motion" => false, "eventTime" => "2026-05-01T18:00:10Z"}
+             ]
+           } = Jason.decode!(filtered_timeline_conn.resp_body)
 
     status_conn = conn(:get, "/api/onvif/devices/dev1/events/status") |> Router.call([])
     assert status_conn.status == 200

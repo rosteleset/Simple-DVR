@@ -114,17 +114,20 @@ defmodule SimpleMediaServer.BeamProfiler do
 
       info ->
         initial_call = process_initial_call(info)
+        current_function = Keyword.get(info, :current_function)
+        registered_name = registered_name(Keyword.get(info, :registered_name))
 
         %{
           pid: pid,
           pidString: inspect(pid),
-          registeredName: registered_name(Keyword.get(info, :registered_name)),
+          registeredName: registered_name,
           memoryBytes: Keyword.get(info, :memory, 0),
           messageQueueLen: Keyword.get(info, :message_queue_len, 0),
           reductions: Keyword.get(info, :reductions, 0),
           initialCallMfa: initial_call,
           initialCall: mfa_to_string(initial_call),
-          currentFunction: mfa_to_string(Keyword.get(info, :current_function))
+          currentFunction: mfa_to_string(current_function),
+          componentModule: component_module(initial_call, current_function, registered_name)
         }
     end
   rescue
@@ -238,6 +241,61 @@ defmodule SimpleMediaServer.BeamProfiler do
   defp registered_name([]), do: nil
   defp registered_name(name) when is_atom(name), do: Atom.to_string(name)
   defp registered_name(name), do: inspect(name)
+
+  defp component_module(initial_call, current_function, registered_name) do
+    text =
+      [mfa_to_string(initial_call), mfa_to_string(current_function), registered_name]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+
+    cond do
+      text == "" ->
+        "BEAM runtime"
+
+      String.contains?(text, "SimpleMediaServer.Previews") ->
+        "Preview"
+
+      String.contains?(text, "SimpleMediaServer.Archive.Export") ->
+        "Export"
+
+      String.contains?(text, "SimpleMediaServer.Camera.FFprobe") or
+          String.contains?(text, "FFprobe") ->
+        "Probe"
+
+      String.contains?(text, "SimpleMediaServer.DVR.") or
+        String.contains?(text, "SegmentIndex") or
+          String.contains?(text, "SegmentWatcher") ->
+        "DVR index/archive"
+
+      String.contains?(text, "SimpleMediaServer.Web.Whep") or
+        String.contains?(text, "WebRTC") or
+          String.contains?(text, "WHEP") ->
+        "WebRTC/session"
+
+      String.contains?(text, "SimpleMediaServer.Web.") or
+        String.contains?(text, "Bandit.") or
+          String.contains?(text, "Plug.") ->
+        "Playback/API"
+
+      String.contains?(text, "SimpleMediaServer.Onvif") ->
+        "ONVIF"
+
+      String.contains?(text, "SimpleMediaServer.Camera.") or
+          String.contains?(text, "SimpleMediaServer.Config.") ->
+        "Runtime/config"
+
+      String.contains?(text, "SimpleMediaServer.Retention") ->
+        "Retention"
+
+      String.contains?(text, "SimpleMediaServer.SystemMetrics") or
+        String.contains?(text, "SimpleMediaServer.EventLogStore") or
+          String.contains?(text, "FFmpegLogStore") ->
+        "Metrics/logs"
+
+      true ->
+        "BEAM runtime"
+    end
+  end
 
   defp mfa_to_string({module, function, arity})
        when is_atom(module) and is_atom(function) and is_integer(arity) do

@@ -6,6 +6,9 @@
     refreshMs: 10000,
     dashboardMode: "charts",
     historyRange: "1h",
+    beamBreakdown: null,
+    beamBreakdownLoading: false,
+    beamBreakdownLoadedAt: 0,
     lastCpuUsage: {
       aggregate: null,
       cores: new Map()
@@ -28,11 +31,13 @@
     historyRxCurrent: document.getElementById("history-rx-current"),
     historyTxCurrent: document.getElementById("history-tx-current"),
     historyCpuCurrent: document.getElementById("history-cpu-current"),
+    historyServiceCpuCurrent: document.getElementById("history-service-cpu-current"),
     historyIngestCpuCurrent: document.getElementById("history-ingest-cpu-current"),
     historyMemoryCurrent: document.getElementById("history-memory-current"),
     historyBeamCurrent: document.getElementById("history-beam-current"),
     historyDiskCurrent: document.getElementById("history-disk-current"),
     historyCpuMeter: document.getElementById("history-cpu-meter"),
+    historyBeamBreakdownNote: document.getElementById("history-beam-breakdown-note"),
     historyMemoryMeter: document.getElementById("history-memory-meter"),
     historyDiskMeter: document.getElementById("history-disk-meter"),
     historyCpuNote: document.getElementById("history-cpu-note"),
@@ -129,8 +134,31 @@
     const data = await api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`);
     state.history = data;
     renderHistory(data);
+    void loadBeamBreakdown();
     els.connectionStatus.textContent = "online";
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
+  }
+
+  async function loadBeamBreakdown() {
+    const now = Date.now();
+    if (state.beamBreakdownLoading || now - state.beamBreakdownLoadedAt < 30_000) {
+      renderBeamBreakdownNote();
+      return;
+    }
+
+    state.beamBreakdownLoading = true;
+    renderBeamBreakdownNote("BEAM reductions: обновление...");
+
+    try {
+      const data = await api("/api/system/beam_profile?duration_ms=1000&limit=8");
+      state.beamBreakdown = data && data.beamProfile;
+      state.beamBreakdownLoadedAt = Date.now();
+      renderBeamBreakdownNote();
+    } catch (error) {
+      renderBeamBreakdownNote(`BEAM reductions: ${error.message || error}`);
+    } finally {
+      state.beamBreakdownLoading = false;
+    }
   }
 
   async function loadDashboard() {
@@ -159,11 +187,14 @@
     const latestDisks = historyDisksFromSample(latest);
     const diskSeries = historyDiskSeries(samples, latestDisks);
     const maxDiskPercent = maxUsedPercent(latestDisks);
+    const cpuLayers = historyCpuLayers();
+    const cpuOverlays = historyCpuOverlays();
 
     setText(els.historyUpdatedAt, latest.collectedAt ? `Обновлено ${formatDateTime(latest.collectedAt)}` : "Истории пока нет");
     setText(els.historyRxCurrent, formatBitsPerSecond(latest.rxBitsPerSecond));
     setText(els.historyTxCurrent, formatBitsPerSecond(latest.txBitsPerSecond));
     setText(els.historyCpuCurrent, formatPercent(latest.cpuPercent));
+    setText(els.historyServiceCpuCurrent, formatPercent(historyServiceCpu(latest)));
     setText(els.historyIngestCpuCurrent, formatPercent(latest.ingestCpuPercent));
     setText(els.historyMemoryCurrent, formatPercent(latest.memoryPercent));
     setText(els.historyBeamCurrent, formatBytes(latest.beamMemoryBytes));
@@ -173,7 +204,7 @@
     setMeter(els.historyDiskMeter, maxDiskPercent);
     setText(
       els.historyCpuNote,
-      `Ingest ${formatPercent(latest.ingestCpuPercent)} · ${latest.threadCount || 0} threads · ${latest.processCount || 0} processes`
+      `Сервис ${formatPercent(historyServiceCpu(latest))} · Ingest ${formatPercent(latest.ingestCpuPercent)} · BEAM other ${formatPercent(historyBeamOtherCpu(latest))} · nginx ${formatPercent(latest.nginxCpuPercent)}`
     );
     setText(
       els.historyMemoryNote,
@@ -193,10 +224,9 @@
     drawTimeChart(els.cpuHistoryChart, samples, {
       unit: "%",
       maxY: 100,
-      series: [
-        { key: "cpuPercent", label: "CPU", color: "#5b84ff", format: formatPercent },
-        { key: "ingestCpuPercent", label: "Ingest CPU", color: "#e06b2f", format: formatPercent }
-      ]
+      stackedArea: true,
+      series: cpuLayers,
+      overlays: cpuOverlays
     });
     drawTimeChart(els.memoryHistoryChart, samples, {
       unit: "%",
@@ -212,6 +242,139 @@
       maxY: 100,
       series: diskSeries
     });
+
+    renderBeamBreakdownNote();
+  }
+
+  function renderBeamBreakdownNote(message) {
+    if (!els.historyBeamBreakdownNote) return;
+    if (message) {
+      setText(els.historyBeamBreakdownNote, message);
+      return;
+    }
+
+    const profile = state.beamBreakdown || {};
+    const rows = Array.isArray(profile.byComponentModule) ? profile.byComponentModule : [];
+    const top = rows
+      .filter((row) => row && row.componentModule && Number(row.percent) > 0)
+      .slice(0, 5)
+      .map((row) => `${beamComponentLabel(row.componentModule)} ${formatPercent(row.percent)}`);
+
+    if (top.length === 0) {
+      setText(els.historyBeamBreakdownNote, "BEAM reductions: данных пока нет");
+      return;
+    }
+
+    setText(els.historyBeamBreakdownNote, `BEAM reductions: ${top.join(" · ")}`);
+  }
+
+  function beamComponentLabel(value) {
+    switch (value) {
+      case "DVR index/archive":
+        return "DVR index/archive";
+      case "Playback/API":
+        return "Playback/API";
+      case "WebRTC/session":
+        return "WebRTC/session";
+      case "Runtime/config":
+        return "Runtime/config";
+      case "Metrics/logs":
+        return "Metrics/logs";
+      case "BEAM runtime":
+        return "BEAM runtime";
+      default:
+        return value || "unknown";
+    }
+  }
+
+  function historyCpuLayers() {
+    return [
+      {
+        label: "Ingest",
+        color: "#e06b2f",
+        fillColor: "rgba(224, 107, 47, 0.72)",
+        value: historyIngestCpu,
+        format: formatPercent
+      },
+      {
+        label: "BEAM other",
+        color: "#7c5cff",
+        fillColor: "rgba(124, 92, 255, 0.52)",
+        value: historyBeamOtherCpu,
+        format: formatPercent
+      },
+      {
+        label: "nginx",
+        color: "#4f9f38",
+        fillColor: "rgba(79, 159, 56, 0.42)",
+        value: (row) => numberOrNull(row && row.nginxCpuPercent),
+        format: formatPercent
+      },
+      {
+        label: "Остальной CPU",
+        color: "#8b949e",
+        fillColor: "rgba(139, 148, 158, 0.36)",
+        value: historyHostOtherCpu,
+        format: formatPercent
+      }
+    ];
+  }
+
+  function historyCpuOverlays() {
+    return [
+      { key: "cpuPercent", label: "CPU всего", color: "#1f2529", format: formatPercent, lineWidth: 2 },
+      { label: "Сервис", color: "#5b84ff", value: historyServiceCpu, format: formatPercent, lineWidth: 2 }
+    ];
+  }
+
+  function historyIngestCpu(row) {
+    const ingest = numberOrNull(row && row.ingestCpuPercent);
+    const total = numberOrNull(row && row.cpuPercent);
+    if (ingest == null) return null;
+    return total == null ? clamp(ingest, 0, 100) : clamp(ingest, 0, total);
+  }
+
+  function historyServiceCpu(row) {
+    const service = numberOrNull(row && row.serviceCpuPercent);
+    if (service != null) return clamp(service, 0, 100);
+
+    const beam = numberOrNull(row && row.beamCpuPercent);
+    const ingestProcess = numberOrNull(row && row.ingestProcessCpuPercent);
+    const ingest = numberOrNull(row && row.ingestCpuPercent);
+
+    if (beam != null || ingestProcess != null) {
+      return clamp(Math.max((beam || 0) + (ingestProcess || 0), ingest || 0), 0, 100);
+    }
+
+    return ingest == null ? null : clamp(ingest, 0, 100);
+  }
+
+  function historyBeamOtherCpu(row) {
+    const beamOther = numberOrNull(row && row.beamOtherCpuPercent);
+    if (beamOther != null) return clamp(beamOther, 0, 100);
+
+    const serviceOther = numberOrNull(row && row.serviceOtherCpuPercent);
+    if (serviceOther != null) return clamp(serviceOther, 0, 100);
+
+    const service = historyServiceCpu(row);
+    const ingest = numberOrNull(row && row.ingestCpuPercent);
+    if (service == null) return null;
+    return clamp(service - (ingest || 0), 0, 100);
+  }
+
+  function historyServiceOtherCpu(row) {
+    return historyBeamOtherCpu(row);
+  }
+
+  function historyHostOtherCpu(row) {
+    const hostOther = numberOrNull(row && row.hostOtherCpuPercent);
+    if (hostOther != null) return clamp(hostOther, 0, 100);
+
+    const total = numberOrNull(row && row.cpuPercent);
+    const service = historyServiceCpu(row);
+    const nginx = numberOrNull(row && row.nginxCpuPercent);
+    if (total == null) return null;
+    return clamp(total - (service || 0) - (nginx || 0), 0, 100);
   }
 
   function historyDisksFromSample(sample) {
@@ -376,11 +539,38 @@
     drawChartYAxis(ctx, pad, height, yMax, options.unit);
     drawChartXAxis(ctx, pad, width, height, minTime, maxTime);
 
-    for (const item of series) {
+    if (options.stackedArea) {
+      drawStackedChartSeries(ctx, rows, series, pad, width, height, minTime, maxTime, yMax);
+    } else {
+      for (const item of series) {
+        drawChartSeries(ctx, rows, item, pad, width, height, minTime, maxTime, yMax);
+      }
+    }
+
+    const overlays = Array.isArray(options.overlays) ? options.overlays : [];
+    for (const item of overlays) {
       drawChartSeries(ctx, rows, item, pad, width, height, minTime, maxTime, yMax);
     }
 
-    drawChartHover(ctx, canvas, rows, series, pad, width, height, cssWidth, cssHeight, minTime, maxTime, yMax, options.unit);
+    const hoverSeries = options.stackedArea
+      ? [...overlays, ...series.map((item) => ({ ...item, marker: false }))]
+      : [...series, ...overlays];
+
+    drawChartHover(
+      ctx,
+      canvas,
+      rows,
+      hoverSeries,
+      pad,
+      width,
+      height,
+      cssWidth,
+      cssHeight,
+      minTime,
+      maxTime,
+      yMax,
+      options.unit
+    );
   }
 
   function ensureChartHoverHandlers(canvas) {
@@ -468,7 +658,8 @@
     const span = Math.max(maxTime - minTime, 1);
     let started = false;
     ctx.strokeStyle = item.color;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = item.lineWidth || 2;
+    ctx.setLineDash(item.dash || []);
     ctx.beginPath();
 
     for (const row of rows) {
@@ -488,6 +679,53 @@
     }
 
     ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function drawStackedChartSeries(ctx, rows, series, pad, width, height, minTime, maxTime, yMax) {
+    const span = Math.max(maxTime - minTime, 1);
+    const baselines = rows.map(() => 0);
+
+    for (const item of series) {
+      const tops = [];
+      const bottoms = [];
+
+      rows.forEach((row, index) => {
+        const x = pad.left + ((row.unixMs - minTime) / span) * width;
+        const bottomValue = baselines[index];
+        const rawValue = chartValue(row, item);
+        const value = Number.isFinite(rawValue) ? Math.max(rawValue, 0) : 0;
+        const topValue = bottomValue + value;
+        baselines[index] = topValue;
+
+        tops.push({ x, y: chartY(topValue, pad, height, yMax) });
+        bottoms.push({ x, y: chartY(bottomValue, pad, height, yMax) });
+      });
+
+      if (tops.length === 0) continue;
+
+      ctx.fillStyle = item.fillColor || item.color;
+      ctx.strokeStyle = item.color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      tops.forEach((point, index) => {
+        if (index === 0) ctx.moveTo(point.x, point.y);
+        else ctx.lineTo(point.x, point.y);
+      });
+
+      for (let index = bottoms.length - 1; index >= 0; index -= 1) {
+        const point = bottoms[index];
+        ctx.lineTo(point.x, point.y);
+      }
+
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  function chartY(value, pad, height, yMax) {
+    return pad.top + height - clamp(value / yMax, 0, 1) * height;
   }
 
   function drawChartHover(ctx, canvas, rows, series, pad, width, height, cssWidth, cssHeight, minTime, maxTime, yMax, unit) {
@@ -512,6 +750,7 @@
     ctx.stroke();
 
     for (const entry of entries) {
+      if (entry.item.marker === false) continue;
       const value = chartValue(row, entry.item);
       if (!Number.isFinite(value)) continue;
       const y = pad.top + height - clamp(value / yMax, 0, 1) * height;
@@ -633,7 +872,10 @@
   }
 
   function chartRawValue(row, item) {
-    if (typeof item.value === "function") return Number(item.value(row));
+    if (typeof item.value === "function") {
+      const value = item.value(row);
+      return value == null ? NaN : Number(value);
+    }
     return Number(row[item.key]);
   }
 

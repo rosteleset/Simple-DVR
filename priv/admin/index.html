@@ -358,17 +358,23 @@
                       <h3>CPU</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-cpu-total"><strong id="history-cpu-current">-</strong><small>CPU</small></span>
+                      <span class="chart-value is-cpu-total"><strong id="history-cpu-current">-</strong><small>CPU всего</small></span>
+                      <span class="chart-value is-service-cpu"><strong id="history-service-cpu-current">-</strong><small>Simple DVR</small></span>
                       <span class="chart-value is-ingest-cpu"><strong id="history-ingest-cpu-current">-</strong><small>Ingest</small></span>
                     </div>
                   </div>
                   <canvas id="cpu-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-cpu-total">CPU</span>
-                    <span class="legend-item is-ingest-cpu">Ingest CPU</span>
+                    <span class="legend-item is-cpu-total">CPU всего</span>
+                    <span class="legend-item is-service-cpu">Simple DVR</span>
+                    <span class="legend-item is-ingest-cpu">Ingest</span>
+                    <span class="legend-item is-beam-other-cpu">BEAM other</span>
+                    <span class="legend-item is-nginx-cpu">nginx</span>
+                    <span class="legend-item is-host-other-cpu">Остальной CPU</span>
                   </div>
                   <div class="chart-meter"><span id="history-cpu-meter"></span></div>
                   <div class="chart-note" id="history-cpu-note">-</div>
+                  <div class="chart-note" id="history-beam-breakdown-note">-</div>
                 </div>
 
                 <div class="chart-card">

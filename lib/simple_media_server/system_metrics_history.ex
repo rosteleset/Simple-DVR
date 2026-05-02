@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
   alias SimpleMediaServer.IngestProfiler
   alias SimpleMediaServer.SystemMetrics
 
+  @proc_root "/proc"
   @sample_timeout_ms 10_000
   @call_timeout_ms 5_000
   @file_rewrite_interval_ms :timer.hours(1)
@@ -22,6 +23,9 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
   }
   @sample_keys MapSet.new([
                  "beamMemoryBytes",
+                 "beamCpuCorePercent",
+                 "beamCpuPercent",
+                 "beamCpuTimeJiffies",
                  "collectedAt",
                  "cpuBusy",
                  "cpuPercent",
@@ -33,7 +37,11 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "dvrDiskUsedBytes",
                  "ingestCpuCorePercent",
                  "ingestCpuPercent",
+                 "ingestNativeThreadCpuCorePercent",
+                 "ingestNativeThreadCpuPercent",
                  "ingestNativeThreadStreams",
+                 "ingestProcessCpuCorePercent",
+                 "ingestProcessCpuPercent",
                  "ingestProcessStreams",
                  "ingestRunningStreams",
                  "ingestSampledCpuStreams",
@@ -41,12 +49,19 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "memoryPercent",
                  "memoryTotalBytes",
                  "memoryUsedBytes",
+                 "nginxCpuCorePercent",
+                 "nginxCpuPercent",
+                 "nginxCpuTimeJiffies",
+                 "beamOtherCpuPercent",
                  "processCount",
                  "rootDiskPercent",
                  "rootDiskTotalBytes",
                  "rootDiskUsedBytes",
                  "rxBitsPerSecond",
                  "rxBytes",
+                 "serviceCpuPercent",
+                 "serviceOtherCpuPercent",
+                 "hostOtherCpuPercent",
                  "threadCount",
                  "txBitsPerSecond",
                  "txBytes",
@@ -81,15 +96,70 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     network_totals = network_totals(network)
     root_disk = disk_for_path(disks, "/")
     dvr_disk = disks |> Enum.reject(&disk_path?(&1, "/")) |> List.first()
+    logical_cores = map_value(ingest_profile, :logicalCores) || map_value(cpu, :logicalCores)
+    cpu_percent = cpu_percent(cpu, previous_sample)
+    beam_cpu_time = map_value(snapshot, :beamCpuTimeJiffies) || beam_cpu_time_jiffies()
+    nginx_cpu_time = map_value(snapshot, :nginxCpuTimeJiffies) || nginx_cpu_time_jiffies()
+
+    beam_cpu_core_percent =
+      beam_cpu_core_percent(beam_cpu_time, cpu, previous_sample, logical_cores)
+
+    nginx_cpu_core_percent =
+      nginx_cpu_core_percent(nginx_cpu_time, cpu, previous_sample, logical_cores)
+
+    beam_cpu_percent = cpu_core_to_host_percent(beam_cpu_core_percent, logical_cores)
+    nginx_cpu_percent = cpu_core_to_host_percent(nginx_cpu_core_percent, logical_cores)
+    ingest_cpu_percent = ingest_cpu_percent(ingest_profile, cpu)
+
+    ingest_native_thread_cpu_core_percent =
+      get_in_map(ingest_profile, [:summary, :nativeThreadCpuPercent])
+
+    ingest_process_cpu_core_percent = get_in_map(ingest_profile, [:summary, :processCpuPercent])
+
+    ingest_native_thread_cpu_percent =
+      cpu_core_to_host_percent(ingest_native_thread_cpu_core_percent, logical_cores)
+
+    ingest_process_cpu_percent =
+      cpu_core_to_host_percent(ingest_process_cpu_core_percent, logical_cores)
+
+    beam_other_cpu_percent =
+      service_other_cpu_percent(
+        service_cpu_percent(beam_cpu_percent, ingest_process_cpu_percent, ingest_cpu_percent),
+        ingest_cpu_percent
+      )
+
+    service_cpu_percent =
+      service_cpu_percent([
+        ingest_cpu_percent,
+        beam_other_cpu_percent
+      ])
+
+    service_other_cpu_percent = beam_other_cpu_percent
+
+    host_other_cpu_percent =
+      host_other_cpu_percent(cpu_percent, [
+        service_cpu_percent,
+        nginx_cpu_percent
+      ])
 
     %{
       collectedAt: collected_at || DateTime.utc_now() |> DateTime.to_iso8601(),
       unixMs: unix_ms,
-      cpuPercent: cpu_percent(cpu, previous_sample),
+      cpuPercent: cpu_percent,
       cpuTotal: get_in_map(cpu, [:aggregate, :total]),
       cpuBusy: get_in_map(cpu, [:aggregate, :busy]),
-      ingestCpuPercent: ingest_cpu_percent(ingest_profile, cpu),
+      beamCpuPercent: beam_cpu_percent,
+      beamCpuCorePercent: beam_cpu_core_percent,
+      beamCpuTimeJiffies: beam_cpu_time,
+      nginxCpuPercent: nginx_cpu_percent,
+      nginxCpuCorePercent: nginx_cpu_core_percent,
+      nginxCpuTimeJiffies: nginx_cpu_time,
+      ingestCpuPercent: ingest_cpu_percent,
       ingestCpuCorePercent: ingest_cpu_core_percent(ingest_profile),
+      ingestNativeThreadCpuPercent: ingest_native_thread_cpu_percent,
+      ingestNativeThreadCpuCorePercent: ingest_native_thread_cpu_core_percent,
+      ingestProcessCpuPercent: ingest_process_cpu_percent,
+      ingestProcessCpuCorePercent: ingest_process_cpu_core_percent,
       ingestRunningStreams: get_in_map(ingest_profile, [:summary, :runningStreams]),
       ingestSampledCpuStreams: get_in_map(ingest_profile, [:summary, :sampledCpuStreams]),
       ingestNativeThreadStreams: get_in_map(ingest_profile, [:summary, :nativeThreadStreams]),
@@ -103,6 +173,10 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       txBytes: network_totals.tx_bytes,
       rxBitsPerSecond: network_rate(:rx, unix_ms, network_totals, previous_sample),
       txBitsPerSecond: network_rate(:tx, unix_ms, network_totals, previous_sample),
+      serviceCpuPercent: service_cpu_percent,
+      beamOtherCpuPercent: beam_other_cpu_percent,
+      serviceOtherCpuPercent: service_other_cpu_percent,
+      hostOtherCpuPercent: host_other_cpu_percent,
       processCount: get_in_map(processes, [:summary, :total]),
       threadCount: get_in_map(processes, [:summary, :threads]),
       disks: history_disks(disks),
@@ -287,11 +361,25 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       %{
         ingestCpuCorePercent: nil,
         ingestCpuPercent: nil,
+        ingestNativeThreadCpuCorePercent: nil,
+        ingestNativeThreadCpuPercent: nil,
         ingestNativeThreadStreams: nil,
+        ingestProcessCpuCorePercent: nil,
+        ingestProcessCpuPercent: nil,
         ingestProcessStreams: nil,
         ingestRunningStreams: nil,
         ingestSampledCpuStreams: nil,
-        ingestUnknownCpuStreams: nil
+        ingestUnknownCpuStreams: nil,
+        beamCpuCorePercent: nil,
+        beamCpuPercent: nil,
+        beamCpuTimeJiffies: nil,
+        nginxCpuCorePercent: nil,
+        nginxCpuPercent: nil,
+        nginxCpuTimeJiffies: nil,
+        serviceCpuPercent: nil,
+        beamOtherCpuPercent: nil,
+        serviceOtherCpuPercent: nil,
+        hostOtherCpuPercent: nil
       },
       sample
     )
@@ -347,12 +435,105 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     total_cpu_percent = ingest_cpu_core_percent(ingest_profile)
     logical_cores = map_value(ingest_profile, :logicalCores) || map_value(cpu, :logicalCores)
 
+    cpu_core_to_host_percent(total_cpu_percent, logical_cores)
+  end
+
+  defp cpu_core_to_host_percent(total_cpu_percent, logical_cores) do
     if is_number(total_cpu_percent) and is_number(logical_cores) and logical_cores > 0 do
       total_cpu_percent
       |> Kernel./(logical_cores)
       |> clamp(0, 100)
     end
   end
+
+  defp beam_cpu_core_percent(beam_cpu_time, cpu, previous, logical_cores) do
+    process_cpu_core_percent(
+      beam_cpu_time,
+      map_value(previous, :beamCpuTimeJiffies),
+      get_in_map(cpu, [:aggregate, :total]),
+      map_value(previous, :cpuTotal),
+      logical_cores
+    )
+  end
+
+  defp nginx_cpu_core_percent(nginx_cpu_time, cpu, previous, logical_cores) do
+    process_cpu_core_percent(
+      nginx_cpu_time,
+      map_value(previous, :nginxCpuTimeJiffies),
+      get_in_map(cpu, [:aggregate, :total]),
+      map_value(previous, :cpuTotal),
+      logical_cores
+    )
+  end
+
+  defp process_cpu_core_percent(current_time, previous_time, current_total, previous_total, cores)
+       when is_integer(current_time) and is_integer(previous_time) and is_integer(current_total) and
+              is_integer(previous_total) and current_time >= previous_time and
+              current_total > previous_total and is_number(cores) and cores > 0 do
+    current_time
+    |> Kernel.-(previous_time)
+    |> Kernel./(current_total - previous_total)
+    |> Kernel.*(cores * 100)
+    |> clamp(0, cores * 100)
+  end
+
+  defp process_cpu_core_percent(
+         _current_time,
+         _previous_time,
+         _current_total,
+         _previous_total,
+         _cores
+       ),
+       do: nil
+
+  defp service_cpu_percent(beam_cpu_percent, ingest_process_cpu_percent, ingest_cpu_percent) do
+    cond do
+      is_number(beam_cpu_percent) or is_number(ingest_process_cpu_percent) ->
+        [beam_cpu_percent, ingest_process_cpu_percent]
+        |> Enum.filter(&is_number/1)
+        |> Enum.sum()
+        |> Kernel.max(if(is_number(ingest_cpu_percent), do: ingest_cpu_percent, else: 0))
+        |> clamp(0, 100)
+
+      is_number(ingest_cpu_percent) ->
+        ingest_cpu_percent
+
+      true ->
+        nil
+    end
+  end
+
+  defp service_cpu_percent(components) when is_list(components) do
+    values = Enum.filter(components, &is_number/1)
+
+    case values do
+      [] -> nil
+      _values -> values |> Enum.sum() |> clamp(0, 100)
+    end
+  end
+
+  defp service_other_cpu_percent(service_cpu_percent, ingest_cpu_percent)
+       when is_number(service_cpu_percent) do
+    service_cpu_percent
+    |> Kernel.-(if(is_number(ingest_cpu_percent), do: ingest_cpu_percent, else: 0))
+    |> clamp(0, 100)
+  end
+
+  defp service_other_cpu_percent(_service_cpu_percent, _ingest_cpu_percent), do: nil
+
+  defp host_other_cpu_percent(cpu_percent, components)
+       when is_number(cpu_percent) and is_list(components) do
+    component_total =
+      components
+      |> Enum.filter(&is_number/1)
+      |> Enum.sum()
+
+    cpu_percent
+    |> Kernel.-(component_total)
+    |> clamp(0, 100)
+  end
+
+  defp host_other_cpu_percent(_cpu_percent, _components), do: nil
 
   defp maybe_put_ingest_profile(snapshot) do
     case history_ingest_profile() do
@@ -406,6 +587,75 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     }
   end
 
+  defp beam_cpu_time_jiffies do
+    proc_stat_cpu_time(Path.join([@proc_root, to_string(System.pid()), "stat"]))
+  end
+
+  defp nginx_cpu_time_jiffies do
+    if File.dir?(@proc_root) do
+      @proc_root
+      |> File.ls!()
+      |> Enum.reduce(0, fn pid_text, acc ->
+        case nginx_process_cpu_time(pid_text) do
+          cpu_time when is_integer(cpu_time) -> acc + cpu_time
+          _other -> acc
+        end
+      end)
+    else
+      0
+    end
+  rescue
+    _error -> 0
+  end
+
+  defp nginx_process_cpu_time(pid_text) do
+    with true <- numeric_text?(pid_text),
+         {:ok, %{comm: comm, cpu_time_jiffies: cpu_time}} <-
+           proc_stat_sample(Path.join([@proc_root, pid_text, "stat"])),
+         true <- nginx_process?(comm, proc_cmdline(pid_text)) do
+      cpu_time
+    else
+      _other -> nil
+    end
+  end
+
+  defp nginx_process?("nginx", _cmdline), do: true
+
+  defp nginx_process?(_comm, cmdline) when is_binary(cmdline) do
+    String.contains?(cmdline, "nginx") and String.contains?(cmdline, "worker process")
+  end
+
+  defp nginx_process?(_comm, _cmdline), do: false
+
+  defp proc_cmdline(pid_text) do
+    Path.join([@proc_root, pid_text, "cmdline"])
+    |> File.read()
+    |> case do
+      {:ok, content} -> String.replace(content, <<0>>, " ")
+      _other -> ""
+    end
+  end
+
+  defp proc_stat_cpu_time(path) do
+    with {:ok, %{cpu_time_jiffies: cpu_time}} <- proc_stat_sample(path), do: cpu_time
+  end
+
+  defp proc_stat_sample(path) do
+    with {:ok, content} <- File.read(path),
+         [_pid, comm, rest] <-
+           Regex.run(~r/^(\d+) \((.*)\) [A-Z] (.*)$/, content, capture: :all_but_first) do
+      fields = String.split(rest, ~r/\s+/, trim: true)
+      utime = fields |> Enum.at(10) |> parse_int()
+      stime = fields |> Enum.at(11) |> parse_int()
+
+      if is_integer(utime) or is_integer(stime) do
+        {:ok, %{comm: comm, cpu_time_jiffies: (utime || 0) + (stime || 0)}}
+      end
+    else
+      _other -> nil
+    end
+  end
+
   defp disk_for_path(disks, path), do: Enum.find(disks, &disk_path?(&1, path))
 
   defp disk_path?(disk, path), do: disk_path(disk) == path
@@ -424,7 +674,9 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     disks
     |> Enum.map(&history_disk/1)
     |> Enum.reject(&is_nil/1)
-    |> Enum.uniq_by(&(map_value(&1, :path) || map_value(&1, :mount) || map_value(&1, :filesystem)))
+    |> Enum.uniq_by(
+      &(map_value(&1, :path) || map_value(&1, :mount) || map_value(&1, :filesystem))
+    )
   end
 
   defp history_disk(disk) when is_map(disk) do
@@ -490,6 +742,25 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
   end
 
   defp unix_ms(_value), do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+
+  defp parse_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, _rest} -> int
+      :error -> nil
+    end
+  end
+
+  defp parse_int(value) when is_integer(value), do: value
+  defp parse_int(_value), do: nil
+
+  defp numeric_text?(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {_int, ""} -> true
+      _other -> false
+    end
+  end
+
+  defp numeric_text?(_value), do: false
 
   defp clamp(value, min, max), do: value |> Kernel.max(min) |> Kernel.min(max)
 end

@@ -84,7 +84,7 @@ mix run --no-halt
 - `PUT /api/onvif/devices/:id` или `PATCH /api/onvif/devices/:id`
 - `POST /api/onvif/devices/:id/check`
 - `DELETE /api/onvif/devices/:id`
-- `GET /api/onvif/devices/:id/events` (`timeline=true` добавляет `timelineEvents` для UI timeline без влияния на пагинацию)
+- `GET /api/onvif/devices/:id/events` (`from`/`to` фильтруют страницу событий; начальные `motionTransition.from=null` скрываются из списка, а `timeline=true` добавляет полный `timelineEvents` для масштабируемой UI timeline без влияния на пагинацию)
 - `GET /api/onvif/devices/:id/events/status`
 - `POST /api/onvif/devices/:id/events/subscribe`
 - `POST /api/onvif/devices/:id/events/unsubscribe`
