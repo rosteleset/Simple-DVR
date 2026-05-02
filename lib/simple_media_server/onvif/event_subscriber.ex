@@ -15,6 +15,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   @min_pull_interval_ms 500
   @max_pull_interval_ms 600_000
   @retry_delay_ms 10_000
+  @status_table :simple_media_server_onvif_event_subscriber_status
 
   def start_link(%OnvifDevice{} = device) do
     GenServer.start_link(__MODULE__, device, name: Names.onvif_event_subscriber(device.id))
@@ -53,7 +54,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
   def status(device_id) when is_binary(device_id) do
     case lookup(device_id) do
-      {:ok, pid} -> GenServer.call(pid, :status, 1_000)
+      {:ok, pid} -> cached_status(device_id, pid)
       :error -> %{state: "stopped", running: false}
     end
   catch
@@ -92,25 +93,28 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   @impl true
   def init(%OnvifDevice{} = device) do
     Process.flag(:fullsweep_after, 10)
+    ensure_status_table()
     send(self(), :connect)
 
-    {:ok,
-     %{
-       device: device,
-       state: "connecting",
-       subscription: nil,
-       started_at: DateTime.utc_now() |> DateTime.to_iso8601(),
-       connected_at: nil,
-       last_pull_at: nil,
-       last_event_at: nil,
-       last_error: nil,
-       received: 0,
-       stored: 0,
-       dropped_repeats: 0,
-       motion_state: %{},
-       pull_interval_ms: pull_interval_ms(device),
-       filtered: nil
-     }}
+    state = %{
+      device: device,
+      state: "connecting",
+      subscription: nil,
+      started_at: DateTime.utc_now() |> DateTime.to_iso8601(),
+      connected_at: nil,
+      last_pull_at: nil,
+      last_event_at: nil,
+      last_error: nil,
+      received: 0,
+      stored: 0,
+      dropped_repeats: 0,
+      motion_state: %{},
+      pull_interval_ms: pull_interval_ms(device),
+      filtered: nil
+    }
+
+    put_status(state)
+    {:ok, state}
   end
 
   @impl true
@@ -144,7 +148,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         }
 
         Process.send_after(self(), :pull, 0)
-        {:noreply, next_state}
+        {:noreply, put_status(next_state)}
 
       {:error, reason} ->
         EventLogStore.append(
@@ -160,14 +164,16 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         )
 
         Process.send_after(self(), :connect, @retry_delay_ms)
-        {:noreply, %{state | state: "error", last_error: inspect(reason), subscription: nil}}
+
+        {:noreply,
+         put_status(%{state | state: "error", last_error: inspect(reason), subscription: nil})}
     end
   end
 
   @impl true
   def handle_info(:pull, %{subscription: nil} = state) do
     Process.send_after(self(), :connect, @retry_delay_ms)
-    {:noreply, %{state | state: "connecting"}}
+    {:noreply, put_status(%{state | state: "connecting"})}
   end
 
   @impl true
@@ -202,7 +208,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         # The next poll is scheduled only after the current PullMessages request
         # has returned, so one device never has overlapping ONVIF event pulls.
         Process.send_after(self(), :pull, state.pull_interval_ms)
-        {:noreply, next_state}
+        {:noreply, put_status(next_state)}
 
       {:error, reason} ->
         if pull_timeout?(reason) do
@@ -214,12 +220,12 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
           Process.send_after(self(), :pull, state.pull_interval_ms)
 
           {:noreply,
-           %{
+           put_status(%{
              state
              | state: "running",
                last_error: nil,
                last_pull_at: pulled_at
-           }}
+           })}
         else
           _ = Events.unsubscribe(state.device, state.subscription)
 
@@ -234,13 +240,13 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
           Process.send_after(self(), :connect, @retry_delay_ms)
 
           {:noreply,
-           %{
+           put_status(%{
              state
              | state: "error",
                subscription: nil,
                last_error: inspect(reason),
                last_pull_at: DateTime.utc_now() |> DateTime.to_iso8601()
-           }}
+           })}
         end
     end
   end
@@ -249,6 +255,12 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   def terminate(_reason, %{subscription: subscription, device: device})
       when is_map(subscription) do
     _ = Events.unsubscribe(device, subscription)
+    delete_status(device.id)
+    :ok
+  end
+
+  def terminate(_reason, %{device: device}) do
+    delete_status(device.id)
     :ok
   end
 
@@ -278,6 +290,46 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       filtered: state.filtered,
       eventsXaddr: Events.event_xaddr(state.device)
     }
+  end
+
+  defp cached_status(device_id, pid) do
+    ensure_status_table()
+
+    case :ets.lookup(@status_table, device_id) do
+      [{^device_id, ^pid, status}] ->
+        status
+
+      _other ->
+        GenServer.call(pid, :status, 100)
+    end
+  end
+
+  defp put_status(state) do
+    ensure_status_table()
+    :ets.insert(@status_table, {state.device.id, self(), status_map(state)})
+    state
+  end
+
+  defp delete_status(device_id) do
+    ensure_status_table()
+
+    case :ets.lookup(@status_table, device_id) do
+      [{^device_id, pid, _status}] when pid == self() -> :ets.delete(@status_table, device_id)
+      _other -> :ok
+    end
+  end
+
+  defp ensure_status_table do
+    case :ets.whereis(@status_table) do
+      :undefined ->
+        :ets.new(@status_table, [:named_table, :public, read_concurrency: true])
+        :ok
+
+      _table ->
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
   end
 
   defp event_retention_days(%OnvifDevice{events_retention_days: days}) when is_number(days),
