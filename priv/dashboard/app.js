@@ -9,6 +9,7 @@
     beamBreakdown: null,
     beamBreakdownLoading: false,
     beamBreakdownLoadedAt: 0,
+    fullscreenChart: null,
     lastCpuUsage: {
       aggregate: null,
       cores: new Map()
@@ -243,6 +244,7 @@
       series: diskSeries
     });
 
+    syncFullscreenChart();
     renderBeamBreakdownNote();
   }
 
@@ -595,6 +597,127 @@
   function redrawStoredChart(canvas) {
     if (!canvas._chartSamples || !canvas._chartOptions) return;
     drawTimeChart(canvas, canvas._chartSamples, canvas._chartOptions);
+  }
+
+  function setupChartFullscreenControls() {
+    document.querySelectorAll(".history-chart").forEach((canvas) => {
+      if (canvas._chartFullscreenButton) return;
+
+      const card = canvas.closest(".chart-card");
+      const head = card && card.querySelector(".chart-card-head");
+      if (!card || !head) return;
+
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "chart-fullscreen-button";
+      button.setAttribute("aria-label", "Открыть график на весь экран");
+      button.title = "Открыть график на весь экран";
+      button.innerHTML =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h6v2H8.4l3.1 3.1-1.4 1.4L7 8.4V11H5V5zm8 0h6v6h-2V8.4l-3.1 3.1-1.4-1.4L15.6 7H13V5zM7 15.6l3.1-3.1 1.4 1.4L8.4 17H11v2H5v-6h2v2.6zm6.9-3.1 3.1 3.1V13h2v6h-6v-2h2.6l-3.1-3.1 1.4-1.4z"/></svg>';
+      button.addEventListener("click", () => openChartFullscreen(canvas));
+
+      canvas._chartFullscreenButton = button;
+      head.appendChild(button);
+    });
+  }
+
+  function openChartFullscreen(sourceCanvas) {
+    if (!sourceCanvas || !sourceCanvas._chartSamples || !sourceCanvas._chartOptions) {
+      toast("График ещё не загружен");
+      return;
+    }
+
+    closeChartFullscreen({ exitNative: false });
+
+    const overlay = document.createElement("div");
+    overlay.className = "chart-fullscreen-overlay";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+
+    const panel = document.createElement("div");
+    panel.className = "chart-fullscreen-panel";
+    overlay.appendChild(panel);
+
+    const header = document.createElement("div");
+    header.className = "chart-fullscreen-head";
+    panel.appendChild(header);
+
+    const title = document.createElement("h2");
+    title.textContent = fullscreenChartTitle(sourceCanvas);
+    header.appendChild(title);
+
+    const closeButton = document.createElement("button");
+    closeButton.type = "button";
+    closeButton.className = "chart-fullscreen-close";
+    closeButton.setAttribute("aria-label", "Закрыть");
+    closeButton.title = "Закрыть";
+    closeButton.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.4 5 5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5z"/></svg>';
+    closeButton.addEventListener("click", () => closeChartFullscreen());
+    header.appendChild(closeButton);
+
+    const body = document.createElement("div");
+    body.className = "chart-fullscreen-body";
+    panel.appendChild(body);
+
+    const canvas = document.createElement("canvas");
+    canvas.className = "chart-fullscreen-canvas";
+    body.appendChild(canvas);
+
+    const card = sourceCanvas.closest(".chart-card");
+    const legend = card && card.querySelector(".chart-legend");
+    if (legend) {
+      const footer = document.createElement("div");
+      footer.className = "chart-fullscreen-footer";
+      footer.appendChild(legend.cloneNode(true));
+      panel.appendChild(footer);
+    }
+
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) closeChartFullscreen();
+    });
+
+    document.body.appendChild(overlay);
+    document.body.classList.add("chart-fullscreen-open");
+    state.fullscreenChart = { sourceCanvas, overlay, canvas };
+
+    window.requestAnimationFrame(syncFullscreenChart);
+  }
+
+  function closeChartFullscreen(_options = {}) {
+    const current = state.fullscreenChart;
+    if (!current) return;
+
+    state.fullscreenChart = null;
+    document.body.classList.remove("chart-fullscreen-open");
+    current.overlay.remove();
+  }
+
+  function syncFullscreenChart() {
+    const current = state.fullscreenChart;
+    if (!current || !current.sourceCanvas._chartSamples || !current.sourceCanvas._chartOptions) return;
+    drawTimeChart(current.canvas, current.sourceCanvas._chartSamples, current.sourceCanvas._chartOptions);
+  }
+
+  function fullscreenChartTitle(canvas) {
+    const card = canvas.closest(".chart-card");
+    const title = card && card.querySelector(".chart-title h3");
+    const titleText = title ? title.textContent.trim() : "График";
+    return `${titleText} · ${historyRangeLabel(state.historyRange)}`;
+  }
+
+  function historyRangeLabel(range) {
+    switch (range) {
+      case "7d":
+        return "Неделя";
+      case "24h":
+        return "Сутки";
+      case "6h":
+        return "6 часов";
+      case "1h":
+      default:
+        return "Час";
+    }
   }
 
   function drawChartGrid(ctx, pad, width, height, cssWidth, cssHeight) {
@@ -1676,6 +1799,7 @@
   function wireEvents() {
     applyQueryToken();
     setupScrollTopButton();
+    setupChartFullscreenControls();
     state.refreshMs = Number(els.refreshInterval.value) || state.refreshMs;
     els.refreshNow.addEventListener("click", () => guarded(loadDashboard));
     els.refreshInterval.addEventListener("change", () => {
@@ -1693,8 +1817,12 @@
     document.addEventListener("visibilitychange", () => {
       if (dashboardVisible()) guarded(loadDashboard);
     });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeChartFullscreen();
+    });
     window.addEventListener("resize", () => {
       if (dashboardVisible() && state.dashboardMode === "charts" && state.history) renderHistory(state.history);
+      syncFullscreenChart();
     });
   }
 
