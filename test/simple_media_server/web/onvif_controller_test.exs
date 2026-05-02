@@ -349,6 +349,61 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
     assert %{"total" => 0, "events" => []} = Jason.decode!(empty_conn.resp_body)
   end
 
+  test "events endpoint uses received time when ONVIF event time is incorrectly in the future" do
+    dir =
+      Path.join(System.tmp_dir!(), "sms_onvif_api_events_#{System.unique_integer([:positive])}")
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-02T11:41:00Z",
+                 receivedAt: "2026-05-02T08:41:01Z",
+                 motion: true,
+                 motionTransition: %{from: false, to: true},
+                 data: %{IsMotion: true}
+               },
+               7
+             )
+
+    conn =
+      conn(
+        :get,
+        "/api/onvif/devices/dev1/events?from=2026-05-02T08:40:00Z&to=2026-05-02T08:42:00Z&timeline=true"
+      )
+      |> Router.call([])
+
+    assert conn.status == 200
+    corrected_unix_ms = DateTime.to_unix(~U[2026-05-02 08:41:01Z], :millisecond)
+
+    assert %{
+             "total" => 1,
+             "events" => [
+               %{"eventTime" => "2026-05-02T11:41:00Z", "unixMs" => ^corrected_unix_ms}
+             ],
+             "timelineEvents" => [%{"unixMs" => ^corrected_unix_ms}]
+           } = Jason.decode!(conn.resp_body)
+
+    future_conn =
+      conn(
+        :get,
+        "/api/onvif/devices/dev1/events?from=2026-05-02T11:40:00Z&to=2026-05-02T11:42:00Z"
+      )
+      |> Router.call([])
+
+    assert %{"total" => 0, "events" => []} = Jason.decode!(future_conn.resp_body)
+  end
+
   test "event collectors endpoint lists persisted desired subscriptions" do
     {:ok, device} = Store.fetch_onvif_device("dev1")
     assert {:ok, _device} = Store.update_onvif_device(%{device | events_enabled: true})

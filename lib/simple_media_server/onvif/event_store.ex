@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   @default_limit 200
   @max_limit 2_000
   @max_timeline_events 10_000
+  @future_event_time_skew_ms 120_000
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -86,12 +87,13 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   defp normalize_event(device_id, event) do
     received_at = string_value(event, :receivedAt) || DateTime.utc_now() |> DateTime.to_iso8601()
     event_time = string_value(event, :eventTime) || received_at
+    effective_unix_ms = event_unix_ms(event_time, received_at, string_value(event, :unixMs))
 
     event
     |> stringify_keys()
     |> Map.put("deviceId", device_id)
     |> Map.put_new("receivedAt", received_at)
-    |> Map.put_new("unixMs", unix_ms(event_time))
+    |> Map.put("unixMs", effective_unix_ms)
     |> Map.put_new("id", event_id(device_id, received_at, event))
   end
 
@@ -144,7 +146,10 @@ defmodule SimpleMediaServer.Onvif.EventStore do
     timeline_events =
       if timeline_requested?(params), do: timeline_events(timeline_source), else: nil
 
-    events = Enum.reverse(events)
+    events =
+      events
+      |> Enum.reverse()
+      |> Enum.map(&put_effective_unix_ms/1)
 
     page_size =
       normalize_limit(
@@ -193,6 +198,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   defp timeline_events(events) do
     events
     |> Enum.take(-@max_timeline_events)
+    |> Enum.map(&put_effective_unix_ms/1)
     |> Enum.map(
       &Map.take(&1, [
         "id",
@@ -288,7 +294,25 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   defp unix_ms_param(value), do: unix_ms(value)
 
   defp event_unix_ms(event) do
-    unix_ms(event["eventTime"] || event["unixMs"] || event["receivedAt"])
+    event_unix_ms(event["eventTime"], event["receivedAt"], event["unixMs"])
+  end
+
+  defp event_unix_ms(event_time, received_at, stored_unix_ms) do
+    event_ms = unix_ms_or_nil(event_time)
+    received_ms = unix_ms_or_nil(received_at)
+    stored_ms = unix_ms_or_nil(stored_unix_ms)
+
+    cond do
+      future_event_time?(event_ms, received_ms) -> received_ms
+      not is_nil(event_ms) -> event_ms
+      not is_nil(stored_ms) -> stored_ms
+      not is_nil(received_ms) -> received_ms
+      true -> now_ms()
+    end
+  end
+
+  defp put_effective_unix_ms(event) when is_map(event) do
+    Map.put(event, "unixMs", event_unix_ms(event))
   end
 
   defp unix_ms(value) when is_integer(value), do: value
@@ -301,14 +325,38 @@ defmodule SimpleMediaServer.Onvif.EventStore do
         String.to_integer(value)
 
       true ->
+        unix_ms_or_nil(value) || now_ms()
+    end
+  end
+
+  defp unix_ms(_value), do: now_ms()
+
+  defp unix_ms_or_nil(value) when is_integer(value), do: value
+  defp unix_ms_or_nil(value) when is_float(value), do: trunc(value)
+
+  defp unix_ms_or_nil(value) when is_binary(value) do
+    cond do
+      value =~ ~r/^\d+$/ ->
+        String.to_integer(value)
+
+      true ->
         case DateTime.from_iso8601(value) do
           {:ok, datetime, _offset} -> DateTime.to_unix(datetime, :millisecond)
-          _other -> DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+          _other -> nil
         end
     end
   end
 
-  defp unix_ms(_value), do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+  defp unix_ms_or_nil(_value), do: nil
+
+  defp future_event_time?(event_ms, received_ms)
+       when is_integer(event_ms) and is_integer(received_ms) do
+    event_ms - received_ms > @future_event_time_skew_ms
+  end
+
+  defp future_event_time?(_event_ms, _received_ms), do: false
+
+  defp now_ms, do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
 
   defp string_value(map, key) do
     Map.get(map, key) || Map.get(map, to_string(key))

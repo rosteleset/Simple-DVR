@@ -12,6 +12,8 @@
   const HLS_MAX_RECOVERY_ATTEMPTS = 3;
   const HLS_MAX_AUTO_RESTARTS = 3;
   const HLS_RESTART_RESET_MS = 30000;
+  const ONVIF_EVENT_FUTURE_SKEW_MS = 120000;
+  const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const ONVIF_SCAN_BUTTON_TEXT = "Сканировать RTSP";
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
@@ -3689,17 +3691,23 @@
       return;
     }
 
+    const now = nowUnix();
     const archiveIntervals = onvifArchiveTimelineIntervals();
     const eventMarkers = onvifEventMarkers(state.onvifTimelineEvents);
-    const initialBounds = timeline.intervalBounds([archiveIntervals, eventMarkers], archiveIntervals.length > 0 ? 0 : 300);
-    const motionIntervals = onvifMotionTimelineIntervals(state.onvifTimelineEvents, initialBounds);
-    const bounds = timeline.intervalBounds([archiveIntervals, motionIntervals, eventMarkers], archiveIntervals.length > 0 ? 0 : 300);
+    const dataBounds = timeline.intervalBounds([archiveIntervals, eventMarkers], archiveIntervals.length > 0 ? 0 : 300);
+    const motionBounds = dataBounds
+      ? { start: dataBounds.start, end: Math.min(dataBounds.end, now) }
+      : null;
+    const motionIntervals = onvifMotionTimelineIntervals(state.onvifTimelineEvents, motionBounds);
+    const contentBounds = timeline.intervalBounds([archiveIntervals, motionIntervals, eventMarkers], archiveIntervals.length > 0 ? 0 : 300);
+    const bounds = onvifTimelineDisplayBounds(contentBounds, now);
     const streamName = onvifTimelineStreamName(device);
     ensureOnvifTimelineView(bounds);
 
     timeline.renderIntervalTimeline(els.onvifEventsTimeline, {
       start: bounds && bounds.start,
       end: bounds && bounds.end,
+      now,
       viewStart: state.onvifTimelineViewStart,
       viewEnd: state.onvifTimelineViewEnd,
       selectionStart: state.onvifTimelineSelectionStart,
@@ -3774,6 +3782,22 @@
     state.onvifTimelineViewEnd = end;
   }
 
+  function onvifTimelineDisplayBounds(bounds, now) {
+    if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end <= bounds.start) {
+      return null;
+    }
+
+    const span = Math.max(bounds.end - bounds.start, TIMELINE_MIN_WINDOW_SECONDS);
+    const futureEnd = Number.isFinite(now)
+      ? now + Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.round(span / 2))
+      : bounds.end;
+
+    return {
+      start: bounds.start,
+      end: Math.max(bounds.end, futureEnd)
+    };
+  }
+
   function setOnvifTimelineSelection(selection) {
     if (!selection || !Number.isFinite(selection.start) || !Number.isFinite(selection.end) || selection.end <= selection.start) {
       state.onvifTimelineSelectionStart = null;
@@ -3826,7 +3850,7 @@
     let active = null;
     let previousMotion = false;
     const fallbackStart = bounds && Number.isFinite(bounds.start) ? bounds.start : null;
-    const fallbackEnd = bounds && Number.isFinite(bounds.end) ? bounds.end : Math.floor(Date.now() / 1000);
+    const fallbackEnd = bounds && Number.isFinite(bounds.end) ? bounds.end : nowUnix();
 
     for (const entry of sorted) {
       const transition = onvifMotionTransition(entry.event, previousMotion);
@@ -3900,17 +3924,26 @@
 
   function onvifEventUnixSeconds(event) {
     if (!event || typeof event !== "object") return null;
-    const raw = event.eventTime || event.unixMs || event.receivedAt;
-    if (typeof raw === "number" && Number.isFinite(raw)) {
-      return raw > 10_000_000_000 ? Math.floor(raw / 1000) : raw;
+    const eventMs = timestampMs(event.eventTime);
+    const receivedMs = timestampMs(event.receivedAt);
+    const unixMs = timestampMs(event.unixMs);
+
+    if (Number.isFinite(eventMs) && Number.isFinite(receivedMs) && eventMs - receivedMs > ONVIF_EVENT_FUTURE_SKEW_MS) {
+      return Math.floor(receivedMs / 1000);
     }
-    if (typeof raw === "string" && raw.trim()) {
-      const numeric = Number(raw);
-      if (Number.isFinite(numeric)) return numeric > 10_000_000_000 ? Math.floor(numeric / 1000) : numeric;
-      const parsed = new Date(raw).getTime();
-      return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null;
-    }
-    return null;
+
+    const value = Number.isFinite(eventMs)
+      ? eventMs
+      : Number.isFinite(unixMs)
+        ? unixMs
+        : receivedMs;
+    return Number.isFinite(value) ? Math.floor(value / 1000) : null;
+  }
+
+  function formatOnvifEventTime(event) {
+    const unix = onvifEventUnixSeconds(event);
+    if (unix != null) return formatDateTime(unix);
+    return formatIsoDateTime(event && (event.eventTime || event.receivedAt));
   }
 
   function resetOnvifEventTimelineState() {
@@ -3933,7 +3966,7 @@
     const item = document.createElement("div");
     item.className = "onvif-event-item";
     const title = document.createElement("strong");
-    title.textContent = `${formatIsoDateTime(event.eventTime || event.receivedAt)} · ${onvifMotionText(event)}`;
+    title.textContent = `${formatOnvifEventTime(event)} · ${onvifMotionText(event)}`;
     item.appendChild(title);
 
     const topic = document.createElement("span");
@@ -4895,6 +4928,28 @@
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value || "-";
     return date.toLocaleString();
+  }
+
+  function timestampMs(value) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value > 10_000_000_000 ? Math.floor(value) : Math.floor(value * 1000);
+    }
+
+    if (typeof value === "string" && value.trim()) {
+      const numeric = Number(value);
+      if (Number.isFinite(numeric)) {
+        return numeric > 10_000_000_000 ? Math.floor(numeric) : Math.floor(numeric * 1000);
+      }
+
+      const parsed = new Date(value).getTime();
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    return null;
+  }
+
+  function nowUnix() {
+    return Math.floor(Date.now() / 1000);
   }
 
   function shortDateTime(unix) {

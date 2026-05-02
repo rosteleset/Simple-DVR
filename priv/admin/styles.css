@@ -1772,6 +1772,23 @@ video {
   box-shadow: 0 0 10px rgba(34, 181, 115, 0.22);
 }
 
+.interval-timeline-future {
+  position: absolute;
+  top: 0;
+  background: rgba(176, 183, 194, 0.12);
+  pointer-events: none;
+}
+
+.interval-timeline-now {
+  position: absolute;
+  top: 0;
+  z-index: 4;
+  width: 2px;
+  background: rgba(91, 168, 255, 0.82);
+  pointer-events: none;
+  transform: translateX(-1px);
+}
+
 .interval-timeline-bar.is-archive {
   background: var(--accent);
 }

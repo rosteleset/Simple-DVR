@@ -106,6 +106,7 @@
     function draw() {
       const span = view.end - view.start;
       const width = Math.max(canvas.clientWidth || container.clientWidth || 720, 1);
+      const now = finiteNumber(options.now);
       const viewLabel = `${formatShortDateTime(view.start)} - ${formatShortDateTime(view.end)}`;
       rangeLabel.textContent = options.label ? `${options.label} · ${viewLabel}` : viewLabel;
       selectionLabel.textContent = selection
@@ -116,6 +117,7 @@
       ticks.innerHTML = "";
 
       renderTrackGrid(track, view.start, view.end, span, width, canvasHeight);
+      renderFutureArea(track, view.start, view.end, span, canvasHeight, now);
       for (const [index, lane] of lanes.entries()) {
         renderLaneLine(track, index);
         renderLaneBars(track, lane, index, view.start, view.end, span);
@@ -123,6 +125,30 @@
       renderBottomTicks(ticks, view.start, view.end, span, width);
       updateSelectionOverlay();
       updateControlState();
+    }
+
+    function renderFutureArea(parent, start, end, span, height, now) {
+      if (!Number.isFinite(now) || end <= now) return;
+
+      const futureStart = Math.max(start, now);
+      const width = end - futureStart;
+      if (width <= 0) return;
+
+      const area = document.createElement("span");
+      area.className = "interval-timeline-future";
+      area.style.left = `${((futureStart - start) / span) * 100}%`;
+      area.style.width = `${(width / span) * 100}%`;
+      area.style.height = `${height}px`;
+      parent.appendChild(area);
+
+      if (now >= start && now <= end) {
+        const marker = document.createElement("span");
+        marker.className = "interval-timeline-now";
+        marker.style.left = `${((now - start) / span) * 100}%`;
+        marker.style.height = `${height}px`;
+        marker.title = `Сейчас: ${formatDateTime(now)}`;
+        parent.appendChild(marker);
+      }
     }
 
     function renderLaneBars(parent, lane, laneIndex, start, end, span) {
