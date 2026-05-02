@@ -190,6 +190,44 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
            end)
   end
 
+  test "returns ONVIF runtime logs in SimpleDVR global logs", %{camera: camera} do
+    local_message = "local DVR event #{System.unique_integer([:positive])}"
+    remote_message = "remote ONVIF event #{System.unique_integer([:positive])}"
+
+    EventLogStore.append(:info, local_message, %{
+      source: "test",
+      camera: camera.name,
+      timestamp: "2026-05-02T10:00:00Z"
+    })
+
+    remote_body =
+      Jason.encode!(%{
+        logs: [
+          %{
+            timestamp: "2026-05-02T10:00:01Z",
+            level: "info",
+            source: "onvif",
+            message: remote_message,
+            event: "onvif_test"
+          }
+        ]
+      })
+
+    {port, server_task} = start_http_json_server(remote_body)
+
+    with_runtime_proxy("http://127.0.0.1:#{port}", fn ->
+      conn = conn(:get, "/api/logs?limit=50") |> Router.call([])
+
+      assert conn.status == 200
+      assert %{"logs" => logs} = Jason.decode!(conn.resp_body)
+
+      assert Enum.any?(logs, &(&1["message"] == local_message and &1["source"] == "test"))
+      assert Enum.any?(logs, &(&1["message"] == remote_message and &1["source"] == "onvif"))
+    end)
+
+    Task.await(server_task, 1_000)
+  end
+
   test "returns stream ffprobe info", %{camera: camera} do
     empty_conn = conn(:get, "/api/streams/#{camera.name}/ffprobe") |> Router.call([])
 
@@ -623,7 +661,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "authBackendUrl" => nil,
              "dvrRoot" => dvr_root,
              "ingestProducer" => "ffmpeg_nif",
-             "onvifEventPullIntervalMs" => 5_000,
+             "onvifEventPullIntervalMs" => 10_000,
              "previewJpegEnabled" => false,
              "segmentDuration" => 4
            } = Jason.decode!(show_conn.resp_body)
@@ -804,6 +842,67 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
   defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
+
+  defp with_runtime_proxy(url, fun) do
+    old_role_env = System.get_env("SIMPLE_DVR_ROLE")
+    old_role_env_alt = System.get_env("SIMPLE_MEDIA_SERVER_ROLE")
+    old_runtime_url_env = System.get_env("SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL")
+    old_runtime_url_env_alt = System.get_env("SIMPLE_DVR_ONVIF_RUNTIME_URL")
+    old_role = Application.get_env(:simple_media_server, :runtime_role)
+    old_url = Application.get_env(:simple_media_server, :onvif_runtime_url)
+
+    System.delete_env("SIMPLE_DVR_ROLE")
+    System.delete_env("SIMPLE_MEDIA_SERVER_ROLE")
+    System.delete_env("SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL")
+    System.delete_env("SIMPLE_DVR_ONVIF_RUNTIME_URL")
+    Application.put_env(:simple_media_server, :runtime_role, "dvr")
+    Application.put_env(:simple_media_server, :onvif_runtime_url, url)
+
+    try do
+      fun.()
+    after
+      restore_env("SIMPLE_DVR_ROLE", old_role_env)
+      restore_env("SIMPLE_MEDIA_SERVER_ROLE", old_role_env_alt)
+      restore_env("SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL", old_runtime_url_env)
+      restore_env("SIMPLE_DVR_ONVIF_RUNTIME_URL", old_runtime_url_env_alt)
+      restore_app_env(:runtime_role, old_role)
+      restore_app_env(:onvif_runtime_url, old_url)
+    end
+  end
+
+  defp start_http_json_server(body) do
+    {:ok, listen_socket} =
+      :gen_tcp.listen(0, [
+        :binary,
+        packet: :raw,
+        active: false,
+        reuseaddr: true,
+        ip: {127, 0, 0, 1}
+      ])
+
+    {:ok, port} = :inet.port(listen_socket)
+
+    task =
+      Task.async(fn ->
+        {:ok, socket} = :gen_tcp.accept(listen_socket, 5_000)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, 5_000)
+
+        response = [
+          "HTTP/1.1 200 OK\r\n",
+          "content-type: application/json\r\n",
+          "content-length: #{byte_size(body)}\r\n",
+          "connection: close\r\n",
+          "\r\n",
+          body
+        ]
+
+        :ok = :gen_tcp.send(socket, response)
+        :ok = :gen_tcp.close(socket)
+        :ok = :gen_tcp.close(listen_socket)
+      end)
+
+    {port, task}
+  end
 
   defp legacy_key(suffix), do: "ems" <> "Lite" <> suffix
 

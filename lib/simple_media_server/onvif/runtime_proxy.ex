@@ -11,6 +11,11 @@ defmodule SimpleMediaServer.Onvif.RuntimeProxy do
     get_json("/api/onvif/events/subscriptions")
   end
 
+  def list_logs(limit) do
+    query = URI.encode_query(%{"limit" => to_string(limit)})
+    get_json("/api/logs?#{query}")
+  end
+
   def events_status(id) when is_binary(id) do
     get_json("/api/onvif/devices/#{URI.encode_www_form(id)}/events/status")
   end

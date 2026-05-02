@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Web.OnvifRuntimeRouter do
   import Plug.Conn
 
   alias SimpleMediaServer.Web.ControllerHelpers
+  alias SimpleMediaServer.Web.LogController
   alias SimpleMediaServer.Web.OnvifController
 
   plug(Plug.Head)
@@ -15,6 +16,10 @@ defmodule SimpleMediaServer.Web.OnvifRuntimeRouter do
 
   get "/api/onvif/events/subscriptions" do
     OnvifController.event_collectors(conn)
+  end
+
+  get "/api/logs" do
+    LogController.index(conn)
   end
 
   get "/api/onvif/devices/:id/events/status" do
