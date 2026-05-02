@@ -453,8 +453,11 @@ defmodule SimpleMediaServer.Onvif do
   end
 
   defp list_event_collectors_local do
+    registered_ids = EventSubscriber.registered_ids()
+
     collectors =
       Store.onvif_devices()
+      |> Enum.filter(&(&1.events_enabled == true or MapSet.member?(registered_ids, &1.id)))
       |> Enum.map(&event_collector_json/1)
       |> Enum.filter(fn collector ->
         collector.eventsEnabled == true or collector.subscription.state != "stopped"

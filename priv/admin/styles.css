@@ -1311,7 +1311,7 @@ video {
 
 .onvif-collectors-table {
   width: 100%;
-  min-width: 1360px;
+  min-width: 1460px;
   table-layout: fixed;
   border-collapse: collapse;
   border: 1px solid var(--line);
@@ -1375,12 +1375,19 @@ video {
 
 .onvif-collectors-table th:nth-child(7),
 .onvif-collectors-table td:nth-child(7) {
-  width: 240px;
+  width: 280px;
 }
 
 .onvif-collectors-table th:nth-child(8),
 .onvif-collectors-table td:nth-child(8) {
-  width: 150px;
+  width: 190px;
+}
+
+.onvif-collectors-table td:nth-child(7) {
+  overflow: hidden;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .onvif-collectors-table tr:last-child td {
@@ -1475,14 +1482,14 @@ video {
 }
 
 .onvif-row-actions {
-  white-space: nowrap;
-}
-
-.onvif-row-actions button + button {
-  margin-left: 6px;
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  flex-wrap: wrap;
 }
 
 .onvif-row-actions button {
+  flex: 0 0 auto;
   min-height: 28px;
   padding: 3px 8px;
   font-size: 12px;

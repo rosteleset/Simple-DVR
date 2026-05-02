@@ -61,6 +61,15 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
     :exit, _reason -> %{state: "unknown", running: false}
   end
 
+  def registered_ids do
+    Registry.select(SimpleMediaServer.Registry, [
+      {{{:onvif_event_subscriber, :"$1"}, :_, :_}, [], [:"$1"]}
+    ])
+    |> MapSet.new()
+  catch
+    :exit, _reason -> MapSet.new()
+  end
+
   def filter_motion_transitions(events, last_motion_state \\ %{})
       when is_list(events) and is_map(last_motion_state) do
     {stored, motion_state, dropped} =
@@ -124,6 +133,8 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
   @impl true
   def handle_info(:connect, state) do
+    state = put_status(%{state | state: "connecting"})
+
     case Events.create_subscription(state.device) do
       {:ok, subscription} ->
         EventLogStore.append(
@@ -300,7 +311,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         status
 
       _other ->
-        GenServer.call(pid, :status, 100)
+        %{state: "starting", running: false}
     end
   end
 
