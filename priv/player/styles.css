@@ -413,14 +413,7 @@ video {
 }
 
 .motion-event-bar.is-unavailable {
-  background:
-    repeating-linear-gradient(
-      90deg,
-      rgba(239, 68, 68, 0.72) 0,
-      rgba(239, 68, 68, 0.72) 5px,
-      rgba(107, 114, 128, 0.58) 5px,
-      rgba(107, 114, 128, 0.58) 10px
-    );
+  background: rgba(239, 68, 68, 0.76);
 }
 
 .timeline-selection {

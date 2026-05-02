@@ -53,6 +53,8 @@
     motionPlaybackLoading: null,
     motionPlaybackRequestSeq: 0,
     motionPlaybackSeeking: false,
+    motionPlaybackActiveWindow: null,
+    motionPlaybackSeenUntil: null,
     liveFollow: false,
     timelineDrag: null,
     playheadDrag: null,
@@ -415,16 +417,20 @@
 
   function invalidateMotionIntervals() {
     state.motionLoadedKey = null;
-    resetMotionPlaybackWindows();
+    resetMotionPlaybackWindows({ keepPlaybackPosition: true });
     ensureMotionIntervalsForView();
   }
 
-  function resetMotionPlaybackWindows() {
+  function resetMotionPlaybackWindows(options = {}) {
     state.motionPlaybackWindows = [];
     state.motionPlaybackLoadedFrom = null;
     state.motionPlaybackLoadedTo = null;
     state.motionPlaybackLoading = null;
     state.motionPlaybackRequestSeq += 1;
+    if (!options.keepPlaybackPosition) {
+      state.motionPlaybackActiveWindow = null;
+      state.motionPlaybackSeenUntil = null;
+    }
   }
 
   function normalizeMotionIntervals(intervals) {
@@ -669,13 +675,26 @@
   }
 
   function currentMotionPlaybackWindow(unix) {
-    return state.motionPlaybackWindows.find((window) => unix >= window.start && unix < window.end) || null;
+    const activeWindow = state.motionPlaybackActiveWindow;
+    if (activeWindow && unix >= activeWindow.start && unix < activeWindow.end) return activeWindow;
+
+    const window = state.motionPlaybackWindows.find((item) => unix >= item.start && unix < item.end) || null;
+    if (window) activateMotionPlaybackWindow(window);
+    return window;
+  }
+
+  function activateMotionPlaybackWindow(window) {
+    state.motionPlaybackActiveWindow = window;
+    state.motionPlaybackSeenUntil = Math.max(state.motionPlaybackSeenUntil || 0, window.end);
   }
 
   function nextMotionPlaybackWindow(unix) {
+    const seenUntil = Number.isFinite(state.motionPlaybackSeenUntil) ? state.motionPlaybackSeenUntil : null;
+    const notSeen = (window) => seenUntil == null || window.end > seenUntil + 0.25;
+
     return (
-      state.motionPlaybackWindows.find((window) => unix >= window.start && unix < window.end) ||
-      state.motionPlaybackWindows.find((window) => window.start > unix) ||
+      state.motionPlaybackWindows.find((window) => notSeen(window) && unix >= window.start && unix < window.end) ||
+      state.motionPlaybackWindows.find((window) => notSeen(window) && window.start > unix) ||
       null
     );
   }
@@ -696,6 +715,8 @@
   async function jumpToMotionPlaybackWindow(window) {
     if (!window) return false;
     if (state.archivePlaybackMode !== "motion" || state.mode !== "archive") return false;
+
+    activateMotionPlaybackWindow(window);
 
     if (state.mode === "archive" && window.start >= state.archiveStart && window.start < state.archiveEnd) {
       els.video.currentTime = Math.max(0, window.start - state.archiveStart);
@@ -1066,6 +1087,7 @@
     state.mode = "live";
     state.archiveStart = null;
     state.archiveEnd = null;
+    resetMotionPlaybackWindows();
     state.liveFollow = true;
     state.playheadUnix = nowUnix();
     syncLiveTimelineBounds(state.playheadUnix, true);
@@ -1084,6 +1106,7 @@
 
     state.archiveStart = null;
     state.archiveEnd = null;
+    resetMotionPlaybackWindows();
     state.liveFollow = true;
     state.playheadUnix = nowUnix();
     syncLiveTimelineBounds(state.playheadUnix, true);
@@ -1112,6 +1135,7 @@
     state.mode = "archive";
     state.archiveStart = start;
     state.archiveEnd = end;
+    if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) resetMotionPlaybackWindows();
     state.liveFollow = false;
     state.playheadUnix = start;
     els.modeLabel.textContent = "Archive";
