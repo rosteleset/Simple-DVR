@@ -11,9 +11,10 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   alias SimpleMediaServer.Onvif.EventStore
   alias SimpleMediaServer.Onvif.Events
 
-  @pull_interval_ms 5_000
+  @pull_interval_ms 10_000
   @min_pull_interval_ms 500
   @max_pull_interval_ms 600_000
+  @pull_message_limit 50
   @retry_delay_ms 10_000
   @status_table :simple_media_server_onvif_event_subscriber_status
 
@@ -194,8 +195,10 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
   @impl true
   def handle_info(:pull, state) do
-    case Events.pull_messages(state.device, state.subscription) do
-      {:ok, events} ->
+    case Events.pull_messages_with_metadata(state.device, state.subscription,
+           limit: @pull_message_limit
+         ) do
+      {:ok, %{events: events, notification_count: notification_count}} ->
         received_at = received_at()
         state = maybe_record_connection_restored(state, received_at, "pull")
 
@@ -224,7 +227,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
         # The next poll is scheduled only after the current PullMessages request
         # has returned, so one device never has overlapping ONVIF event pulls.
-        Process.send_after(self(), :pull, state.pull_interval_ms)
+        Process.send_after(self(), :pull, next_pull_delay_ms(notification_count, state))
         {:noreply, put_status(next_state)}
 
       {:error, reason} ->
@@ -420,6 +423,12 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
     do: clamp(ms, @min_pull_interval_ms, @max_pull_interval_ms)
 
   defp normalize_pull_interval_ms(_ms), do: @pull_interval_ms
+
+  defp next_pull_delay_ms(notification_count, _state)
+       when notification_count >= @pull_message_limit,
+       do: 0
+
+  defp next_pull_delay_ms(_notification_count, state), do: state.pull_interval_ms
 
   defp pull_timeout?(:timeout), do: true
   defp pull_timeout?({:timeout, _reason}), do: true

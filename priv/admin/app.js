@@ -250,6 +250,10 @@
     onvifEventsSection: document.getElementById("onvif-events-section"),
     onvifScanSummary: document.getElementById("onvif-scan-summary"),
     onvifLayout: document.getElementById("onvif-layout"),
+    onvifListPanel: document.getElementById("onvif-list-panel"),
+    onvifDeviceWorkspace: document.getElementById("onvif-device-workspace"),
+    onvifListScrollTop: document.getElementById("onvif-list-scroll-top"),
+    onvifWorkspaceScrollTop: document.getElementById("onvif-workspace-scroll-top"),
     onvifEventsLayout: document.querySelector(".onvif-events-layout"),
     toggleOnvifWorkspace: document.getElementById("toggle-onvif-workspace"),
     refreshOnvifCollectors: document.getElementById("refresh-onvif-collectors"),
@@ -745,20 +749,37 @@
   }
 
   function updateStreamSidebarScrollTop() {
-    if (!els.streamsSidebar || !els.streamSidebarScrollTop) return;
+    updatePanelScrollTop(els.streamsSidebar, els.streamSidebarScrollTop, state.activePage === "main");
+  }
+
+  function updatePanelScrollTop(panel, button, active = true) {
+    if (!panel || !button) return;
 
     window.requestAnimationFrame(() => {
-      const sidebar = els.streamsSidebar;
-      const canScroll = sidebar.scrollHeight > sidebar.clientHeight + 24;
-      const scrolled = sidebar.scrollTop > 120;
-      els.streamSidebarScrollTop.hidden = !(state.activePage === "main" && canScroll && scrolled);
+      const canScroll = panel.scrollHeight > panel.clientHeight + 24;
+      const scrolled = panel.scrollTop > 120;
+      button.hidden = !(active && canScroll && scrolled);
     });
   }
 
   function scrollStreamsSidebarTop() {
-    if (!els.streamsSidebar) return;
-    els.streamsSidebar.scrollTo({ top: 0, behavior: "smooth" });
+    scrollPanelTop(els.streamsSidebar);
     updateStreamSidebarScrollTop();
+  }
+
+  function updateOnvifColumnScrollTops() {
+    const active = state.activePage === "onvif" && state.onvifSection === "cameras";
+    updatePanelScrollTop(els.onvifListPanel, els.onvifListScrollTop, active);
+    updatePanelScrollTop(
+      els.onvifDeviceWorkspace,
+      els.onvifWorkspaceScrollTop,
+      active && state.onvifWorkspaceVisible
+    );
+  }
+
+  function scrollPanelTop(panel) {
+    if (!panel) return;
+    panel.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function renderStreamSummary() {
@@ -3145,6 +3166,7 @@
 
     if (els.onvifCamerasSection) els.onvifCamerasSection.hidden = section !== "cameras";
     if (els.onvifEventsSection) els.onvifEventsSection.hidden = section !== "events";
+    updateOnvifColumnScrollTops();
   }
 
   function switchOnvifSection(section, options = {}) {
@@ -3208,12 +3230,14 @@
       cell.textContent = state.onvifFilter.trim() ? "По фильтру ничего не найдено" : "ONVIF устройств нет";
       row.appendChild(cell);
       els.onvifDevices.appendChild(row);
+      updateOnvifColumnScrollTops();
       return;
     }
 
     for (const device of state.onvifDevices) {
       els.onvifDevices.appendChild(onvifDeviceRow(device));
     }
+    updateOnvifColumnScrollTops();
   }
 
   function renderOnvifEventCollectors() {
@@ -3453,7 +3477,7 @@
       Array.isArray(device.sourceStreams) && device.sourceStreams.length > 0 ? device.sourceStreams.join(", ") : "-"
     ].forEach((value, index) => {
       const cell = document.createElement("td");
-      if (index === 3) cell.appendChild(onvifStatusBadge(device));
+      if (index === 3) cell.appendChild(onvifStatusBadges(device));
       else if (index === 4) cell.appendChild(onvifCapabilitiesBadge(device));
       else cell.textContent = value;
       row.appendChild(cell);
@@ -3489,13 +3513,34 @@
     return "не проверено";
   }
 
-  function onvifStatusBadge(device) {
-    const badge = document.createElement("span");
+  function onvifStatusBadges(device) {
+    const wrap = document.createElement("div");
+    wrap.className = "onvif-status-tags";
+    wrap.appendChild(onvifDeviceStatusBadge(device));
+    wrap.appendChild(onvifEventsConfigBadge(device));
+    return wrap;
+  }
+
+  function onvifDeviceStatusBadge(device) {
     const status = device.lastStatus === "ok" ? "good" : device.lastStatus === "error" ? "bad" : "warn";
-    badge.className = `onvif-status is-${status}`;
-    badge.textContent = device.lastStatus === "ok" ? "ok" : device.lastStatus === "error" ? "error" : "?";
-    badge.title = onvifStatusText(device);
-    return badge;
+    return onvifFilterBadge({
+      status,
+      text: device.lastStatus === "ok" ? "ok" : device.lastStatus === "error" ? "error" : "?",
+      title: onvifStatusText(device),
+      filter: device.lastStatus === "ok" ? "status:ok" : device.lastStatus === "error" ? "status:error" : "status:unchecked",
+      label: "статус устройства"
+    });
+  }
+
+  function onvifEventsConfigBadge(device) {
+    const enabled = device.eventsEnabled === true;
+    return onvifFilterBadge({
+      status: enabled ? "good" : "warn",
+      text: enabled ? "events on" : "events off",
+      title: enabled ? "Сбор событий включён в config" : "Сбор событий выключен в config",
+      filter: enabled ? "events:on" : "events:off",
+      label: "сбор событий"
+    });
   }
 
   function onvifCapabilitiesSummary(device) {
@@ -3506,13 +3551,34 @@
   }
 
   function onvifCapabilitiesBadge(device) {
-    const badge = document.createElement("span");
     const names = onvifCapabilityNames(device);
     const status = device.capabilitiesStatus === "ok" ? "good" : device.capabilitiesStatus === "error" ? "bad" : "warn";
-    badge.className = `onvif-status is-${status}`;
-    badge.textContent = names.length > 0 ? `${names.length}` : device.capabilitiesStatus === "error" ? "error" : "?";
-    badge.title = onvifCapabilitiesSummary(device);
+    return onvifFilterBadge({
+      status,
+      text: names.length > 0 ? `${names.length}` : device.capabilitiesStatus === "error" ? "error" : "?",
+      title: onvifCapabilitiesSummary(device),
+      filter: device.capabilitiesStatus === "ok"
+        ? "capabilities:ok"
+        : device.capabilitiesStatus === "error"
+          ? "capabilities:error"
+          : "capabilities:unchecked",
+      label: "возможности"
+    });
+  }
+
+  function onvifFilterBadge({ status, text, title, filter, label }) {
+    const badge = document.createElement("button");
+    badge.type = "button";
+    badge.className = `onvif-status onvif-status-filter is-${status}${onvifFilterActive(filter) ? " is-active" : ""}`;
+    badge.textContent = text;
+    badge.title = `${title}. Нажмите, чтобы фильтровать: ${filter}`;
+    badge.dataset.onvifFilter = filter;
+    badge.dataset.onvifFilterLabel = label || filter;
     return badge;
+  }
+
+  function onvifFilterActive(filter) {
+    return state.onvifFilter.trim().toLowerCase() === String(filter || "").toLowerCase();
   }
 
   function onvifCapabilityNames(device) {
@@ -4358,6 +4424,7 @@
         expand: "Показать панель"
       });
     }
+    updateOnvifColumnScrollTops();
   }
 
   function toggleOnvifWorkspace() {
@@ -4894,6 +4961,13 @@
 
   function handleOnvifTableClick(event) {
     if (!(event.target instanceof Element)) return;
+    const filterButton = event.target.closest("[data-onvif-filter]");
+    if (filterButton) {
+      event.preventDefault();
+      guarded(() => applyOnvifFilter(filterButton.dataset.onvifFilter, filterButton.dataset.onvifFilterLabel));
+      return;
+    }
+
     const button = event.target.closest("[data-onvif-action]");
     const row = event.target.closest("[data-onvif-id]");
     const id = row ? row.dataset.onvifId : "";
@@ -4910,6 +4984,16 @@
     }
 
     fillOnvifForm(device);
+  }
+
+  async function applyOnvifFilter(filter, label) {
+    const nextFilter = String(filter || "").trim();
+    const currentFilter = state.onvifFilter.trim();
+    state.onvifFilter = currentFilter.toLowerCase() === nextFilter.toLowerCase() ? "" : nextFilter;
+    state.onvifPage = 1;
+    if (els.onvifFilter) els.onvifFilter.value = state.onvifFilter;
+    await loadOnvifDevices();
+    toast(state.onvifFilter ? `Фильтр: ${label || state.onvifFilter}` : "Фильтр сброшен");
   }
 
   function handleOnvifTableChange(event) {
@@ -5317,7 +5401,20 @@
     els.streamList.addEventListener("keydown", handleStreamListKeydown);
     els.streamsSidebar.addEventListener("scroll", updateStreamSidebarScrollTop, { passive: true });
     els.streamSidebarScrollTop.addEventListener("click", scrollStreamsSidebarTop);
-    window.addEventListener("resize", updateStreamSidebarScrollTop);
+    els.onvifListPanel.addEventListener("scroll", updateOnvifColumnScrollTops, { passive: true });
+    els.onvifDeviceWorkspace.addEventListener("scroll", updateOnvifColumnScrollTops, { passive: true });
+    els.onvifListScrollTop.addEventListener("click", () => {
+      scrollPanelTop(els.onvifListPanel);
+      updateOnvifColumnScrollTops();
+    });
+    els.onvifWorkspaceScrollTop.addEventListener("click", () => {
+      scrollPanelTop(els.onvifDeviceWorkspace);
+      updateOnvifColumnScrollTops();
+    });
+    window.addEventListener("resize", () => {
+      updateStreamSidebarScrollTop();
+      updateOnvifColumnScrollTops();
+    });
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.openStreamOnvif.addEventListener("click", () => guarded(openSelectedStreamOnvif));
     els.reloadEmbedPlayer.addEventListener("click", () => guarded(() => {
@@ -5593,6 +5690,7 @@
       page.classList.toggle("is-active", pageName === name);
     });
     updateStreamSidebarScrollTop();
+    updateOnvifColumnScrollTops();
     if (name === "logs") guarded(loadEvents);
     if (name === "clients") guarded(() => loadSessions({ forceRender: true }));
     if (name === "onvif") guarded(loadOnvifPage);

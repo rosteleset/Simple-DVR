@@ -14,7 +14,7 @@ defmodule SimpleMediaServer.Config do
             preview_max_concurrency: 1,
             preview_min_interval_ms: 60_000,
             ffprobe_max_concurrency: 3,
-            onvif_event_pull_interval_ms: 5_000,
+            onvif_event_pull_interval_ms: 10_000,
             segment_duration: 4,
             live_window: 6,
             ingest_producer: "ffmpeg_nif",

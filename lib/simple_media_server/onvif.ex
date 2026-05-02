@@ -1134,12 +1134,32 @@ defmodule SimpleMediaServer.Onvif do
       device.path,
       device.username,
       onvif_url(device),
+      device_status_filter_text(device),
+      device_capabilities_filter_text(device),
+      device_events_filter_text(device),
       Enum.join(device.source_streams || [], " ")
     ]
     |> Enum.map(&search_value/1)
     |> Enum.join(" ")
     |> String.downcase()
   end
+
+  defp device_status_filter_text(%OnvifDevice{last_status: "ok"}), do: "status:ok"
+  defp device_status_filter_text(%OnvifDevice{last_status: "error"}), do: "status:error"
+  defp device_status_filter_text(%OnvifDevice{}), do: "status:unchecked"
+
+  defp device_capabilities_filter_text(%OnvifDevice{capabilities_status: "ok"}),
+    do: "capabilities:ok"
+
+  defp device_capabilities_filter_text(%OnvifDevice{capabilities_status: "error"}),
+    do: "capabilities:error"
+
+  defp device_capabilities_filter_text(%OnvifDevice{}), do: "capabilities:unchecked"
+
+  defp device_events_filter_text(%OnvifDevice{events_enabled: true}),
+    do: "events:on events:enabled"
+
+  defp device_events_filter_text(%OnvifDevice{}), do: "events:off events:disabled"
 
   defp search_value(nil), do: ""
   defp search_value(value), do: to_string(value)

@@ -19,7 +19,7 @@ defmodule SimpleMediaServer do
   @default_system_metrics_history_interval_ms 60_000
   @default_system_metrics_history_retention_ms 7 * 24 * 60 * 60 * 1_000
   @default_onvif_event_retention_days 7
-  @default_onvif_event_pull_interval_ms 5_000
+  @default_onvif_event_pull_interval_ms 10_000
 
   def app_port do
     env_int("PORT") || Application.get_env(:simple_media_server, :port, @default_port)

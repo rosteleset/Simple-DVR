@@ -118,6 +118,49 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
              Jason.decode!(conn.resp_body)
   end
 
+  test "filters ONVIF devices by badge tokens" do
+    devices = [
+      %OnvifDevice{
+        id: "ok-events",
+        host: "10.1.0.1",
+        last_status: "ok",
+        events_enabled: true,
+        capabilities_status: "ok",
+        capabilities: %{"events" => %{"available" => true}}
+      },
+      %OnvifDevice{
+        id: "error-off",
+        host: "10.1.0.2",
+        last_status: "error",
+        events_enabled: false,
+        capabilities_status: "error"
+      },
+      %OnvifDevice{id: "unchecked-off", host: "10.1.0.3", events_enabled: false}
+    ]
+
+    :sys.replace_state(Store, fn config -> %{config | onvif_devices: devices} end)
+
+    status_conn = conn(:get, "/api/onvif/devices?q=status:ok&pageSize=25") |> Router.call([])
+
+    assert %{"total" => 1, "devices" => [%{"id" => "ok-events"}]} =
+             Jason.decode!(status_conn.resp_body)
+
+    events_on_conn = conn(:get, "/api/onvif/devices?q=events:on&pageSize=25") |> Router.call([])
+
+    assert %{"total" => 1, "devices" => [%{"id" => "ok-events"}]} =
+             Jason.decode!(events_on_conn.resp_body)
+
+    events_off_conn = conn(:get, "/api/onvif/devices?q=events:off&pageSize=25") |> Router.call([])
+    assert %{"total" => 2, "devices" => events_off} = Jason.decode!(events_off_conn.resp_body)
+    assert Enum.map(events_off, & &1["id"]) == ["error-off", "unchecked-off"]
+
+    capabilities_conn =
+      conn(:get, "/api/onvif/devices?q=capabilities:error&pageSize=25") |> Router.call([])
+
+    assert %{"total" => 1, "devices" => [%{"id" => "error-off"}]} =
+             Jason.decode!(capabilities_conn.resp_body)
+  end
+
   test "creates, updates, checks and deletes ONVIF device", %{config_path: config_path} do
     create_conn =
       conn(
@@ -331,7 +374,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
              "supported" => true,
              "eventsEnabled" => false,
              "eventsXaddr" => "http://10.0.0.1:8899/onvif/Events",
-             "pullIntervalMs" => 5_000
+             "pullIntervalMs" => 10_000
            } =
              Jason.decode!(status_conn.resp_body)
 

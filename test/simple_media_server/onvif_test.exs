@@ -464,6 +464,7 @@ defmodule SimpleMediaServer.OnvifTest do
     Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
       assert request.body =~ "PullMessages"
       assert request.body =~ "<tev:Timeout>PT5S</tev:Timeout>"
+      assert request.body =~ "<tev:MessageLimit>50</tev:MessageLimit>"
       assert request.timeout_ms > 5_000
       {:ok, "<s:Body><tev:PullMessagesResponse/></s:Body>"}
     end)
@@ -540,6 +541,72 @@ defmodule SimpleMediaServer.OnvifTest do
     assert_receive {:pull_started, 2}, 800
 
     send(pid, {:release_pull, 2})
+    GenServer.stop(pid)
+  end
+
+  test "event subscriber drains full PullMessages batches without waiting the poll interval" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+    parent = self()
+    pull_counter = :atomics.new(1, [])
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+          assert request.body =~ "<tev:MessageLimit>50</tev:MessageLimit>"
+          send(parent, {:pull_started, count})
+
+          response =
+            if count == 1,
+              do: pull_response_with_notifications(50),
+              else: pull_response_with_notifications(0)
+
+          {:ok, response}
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "pull_drain_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 30_000,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:pull_started, 1}, 500
+    assert_receive {:pull_started, 2}, 500
+    refute_receive {:pull_started, 3}, 300
+
     GenServer.stop(pid)
   end
 
@@ -708,4 +775,24 @@ defmodule SimpleMediaServer.OnvifTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:simple_media_server, key)
   defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
+
+  defp pull_response_with_notifications(count) do
+    notifications =
+      if count > 0 do
+        for index <- 1..count, into: "" do
+          """
+          <wsnt:NotificationMessage>
+            <wsnt:Topic>tns1:RuleEngine/OtherEvent/#{index}</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-01T18:00:00Z" PropertyOperation="Changed"/>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+          """
+        end
+      else
+        ""
+      end
+
+    "<s:Body><tev:PullMessagesResponse>#{notifications}</tev:PullMessagesResponse></s:Body>"
+  end
 end

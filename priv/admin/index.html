@@ -676,7 +676,7 @@
           <div class="onvif-section-panel" id="onvif-cameras-section">
             <div class="onvif-scan-summary" id="onvif-scan-summary"></div>
             <div class="onvif-layout" id="onvif-layout">
-              <div class="onvif-list-panel">
+              <div class="onvif-list-panel" id="onvif-list-panel">
                 <div class="onvif-toolbar">
                   <label class="search-field">
                     Фильтр
@@ -725,13 +725,23 @@
                     <tbody id="onvif-devices"></tbody>
                   </table>
                 </div>
+                <button
+                  class="panel-scroll-top"
+                  id="onvif-list-scroll-top"
+                  type="button"
+                  aria-label="К началу списка ONVIF камер"
+                  title="К началу списка ONVIF камер"
+                  hidden
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>
+                </button>
               </div>
-              <div class="onvif-device-workspace">
+              <div class="onvif-device-workspace" id="onvif-device-workspace">
                 <form class="onvif-form is-collapsed" id="onvif-form">
                   <div class="section-head">
                     <h4 id="onvif-form-title">Параметры устройства</h4>
                     <div class="button-row">
-                      <button type="button" id="new-onvif-device">Новый</button>
+                      <button type="button" id="new-onvif-device">Новое</button>
                       <button type="button" id="toggle-onvif-editor">Развернуть</button>
                     </div>
                   </div>
@@ -775,7 +785,7 @@
                       </label>
                       <label>
                         Интервал опроса событий, сек
-                        <input id="onvif-events-pull-interval-seconds" type="number" min="1" step="0.5" placeholder="5" />
+                        <input id="onvif-events-pull-interval-seconds" type="number" min="1" step="0.5" placeholder="10" />
                       </label>
                     </div>
                     <label class="inline-check"><input id="onvif-enabled" type="checkbox" checked /> Enabled</label>
@@ -791,8 +801,8 @@
                   <div class="section-head">
                     <h4>ONVIF возможности</h4>
                     <div class="button-row">
-                      <button type="button" id="toggle-onvif-capabilities" aria-expanded="true">Свернуть</button>
                       <button type="button" id="refresh-onvif-capabilities">Обновить возможности</button>
+                      <button type="button" id="toggle-onvif-capabilities" aria-expanded="true">Свернуть</button>
                     </div>
                   </div>
                   <div class="onvif-capabilities-body">
@@ -803,6 +813,16 @@
                 <div class="onvif-capability-workbench" id="onvif-capability-workbench">
                   <div class="muted-text">Выберите ONVIF возможность, чтобы открыть доступные действия.</div>
                 </div>
+                <button
+                  class="panel-scroll-top"
+                  id="onvif-workspace-scroll-top"
+                  type="button"
+                  aria-label="К началу панели ONVIF устройства"
+                  title="К началу панели ONVIF устройства"
+                  hidden
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>
+                </button>
               </div>
             </div>
           </div>

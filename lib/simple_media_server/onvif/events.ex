@@ -37,6 +37,14 @@ defmodule SimpleMediaServer.Onvif.Events do
 
   def pull_messages(%OnvifDevice{} = device, subscription, opts \\ [])
       when is_map(subscription) do
+    case pull_messages_with_metadata(device, subscription, opts) do
+      {:ok, %{events: events}} -> {:ok, events}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def pull_messages_with_metadata(%OnvifDevice{} = device, subscription, opts \\ [])
+      when is_map(subscription) do
     url = Map.get(subscription, :url) || Map.get(subscription, "url")
 
     reference_parameters =
@@ -49,11 +57,11 @@ defmodule SimpleMediaServer.Onvif.Events do
         url,
         reference_parameters,
         Keyword.get(opts, :timeout, "PT5S"),
-        Keyword.get(opts, :limit, 20)
+        Keyword.get(opts, :limit, 50)
       )
 
     case soap_post(url, body, Keyword.get(opts, :timeout_ms, @pull_messages_http_timeout_ms)) do
-      {:ok, response_body} -> parse_pull_messages(response_body)
+      {:ok, response_body} -> parse_pull_messages_metadata(response_body)
       {:error, reason} -> {:error, reason}
     end
   end
@@ -73,13 +81,25 @@ defmodule SimpleMediaServer.Onvif.Events do
   end
 
   def parse_pull_messages(body) when is_binary(body) do
+    case parse_pull_messages_metadata(body) do
+      {:ok, %{events: events}} -> {:ok, events}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp parse_pull_messages_metadata(body) when is_binary(body) do
     cond do
       body =~ "PullMessagesResponse" ->
+        blocks = notification_blocks(body)
+
         {:ok,
-         body
-         |> notification_blocks()
-         |> Enum.map(&notification_event/1)
-         |> Enum.filter(&motion_event?/1)}
+         %{
+           events:
+             blocks
+             |> Enum.map(&notification_event/1)
+             |> Enum.filter(&motion_event?/1),
+           notification_count: length(blocks)
+         }}
 
       auth_fault?(body) ->
         {:error, {:auth_failed, fault_text(body)}}

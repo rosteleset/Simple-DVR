@@ -42,7 +42,7 @@ defmodule SimpleMediaServer.Config.Loader do
          preview_max_concurrency: integer_value(raw, "previewMaxConcurrency", 1),
          preview_min_interval_ms: integer_value(raw, "previewMinIntervalMs", 60_000),
          ffprobe_max_concurrency: integer_value(raw, "ffprobeMaxConcurrency", 3),
-         onvif_event_pull_interval_ms: integer_value(raw, "onvifEventPullIntervalMs", 5_000),
+         onvif_event_pull_interval_ms: integer_value(raw, "onvifEventPullIntervalMs", 10_000),
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ingest_producer: ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
