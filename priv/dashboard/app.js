@@ -61,6 +61,7 @@
     beamStateSizes: document.getElementById("beam-state-sizes"),
     beamInitialCalls: document.getElementById("beam-initial-calls"),
     beamModuleCounts: document.getElementById("beam-module-counts"),
+    scrollTopButton: document.getElementById("scroll-top-button"),
     toast: document.getElementById("toast")
   };
 
@@ -1344,6 +1345,53 @@
     toast.timer = window.setTimeout(() => els.toast.classList.remove("is-visible"), 3200);
   }
 
+  function setupScrollTopButton() {
+    const button = els.scrollTopButton;
+    if (!button) return;
+
+    let frame = null;
+    const update = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        setScrollTopButtonVisible(anyScrollContainerScrolled());
+      });
+    };
+
+    button.addEventListener("click", scrollAllContainersToTop);
+    window.addEventListener("scroll", update, { passive: true });
+    document.addEventListener("scroll", update, { capture: true, passive: true });
+    update();
+  }
+
+  function scrollContainers() {
+    return Array.from(
+      document.querySelectorAll(
+        ".sidebar, .workspace, .table-shell, .onvif-events-list, .session-table-wrap"
+      )
+    ).filter((element) => element && element.scrollHeight > element.clientHeight + 8);
+  }
+
+  function anyScrollContainerScrolled() {
+    const viewportTop = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+    if (viewportTop > 220) return true;
+    return scrollContainers().some((element) => element.scrollTop > 220);
+  }
+
+  function setScrollTopButtonVisible(visible) {
+    if (!els.scrollTopButton) return;
+    els.scrollTopButton.hidden = !visible;
+    els.scrollTopButton.classList.toggle("is-visible", visible);
+  }
+
+  function scrollAllContainersToTop() {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    for (const container of scrollContainers()) {
+      container.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    setScrollTopButtonVisible(false);
+  }
+
   async function guarded(fn) {
     try {
       await fn();
@@ -1385,6 +1433,7 @@
 
   function wireEvents() {
     applyQueryToken();
+    setupScrollTopButton();
     state.refreshMs = Number(els.refreshInterval.value) || state.refreshMs;
     els.refreshNow.addEventListener("click", () => guarded(loadDashboard));
     els.refreshInterval.addEventListener("change", () => {

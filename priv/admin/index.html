@@ -18,11 +18,11 @@
       </div>
       <nav class="topnav" aria-label="Разделы админки">
         <button class="topnav-item is-active" type="button" data-page="main">Потоки</button>
-        <button class="topnav-item" type="button" data-page="dashboard">Dashboard</button>
-        <button class="topnav-item" type="button" data-page="logs">Logs</button>
-        <button class="topnav-item" type="button" data-page="clients">Clients</button>
+        <button class="topnav-item" type="button" data-page="dashboard">Мониторинг</button>
+        <button class="topnav-item" type="button" data-page="logs">Журналы</button>
+        <button class="topnav-item" type="button" data-page="clients">Клиенты</button>
         <button class="topnav-item" type="button" data-page="onvif">ONVIF</button>
-        <button class="topnav-item" type="button" data-page="settings">Settings</button>
+        <button class="topnav-item" type="button" data-page="settings">Настройки</button>
       </nav>
     </header>
 
@@ -960,6 +960,9 @@
       </section>
     </main>
 
+    <button class="scroll-top-button" id="scroll-top-button" type="button" aria-label="Наверх" title="Наверх" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>
+    </button>
     <div class="toast" id="toast" aria-live="polite"></div>
     <script src="/dashboard/app.js"></script>
     <script src="/admin/app.js"></script>

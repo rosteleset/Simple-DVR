@@ -45,7 +45,8 @@
     rangeGrowthTimer: null,
     liveTimer: null,
     loadedOnce: false,
-    previewImage: null
+    previewImage: null,
+    fullscreenPointerY: null
   };
 
   const els = {
@@ -186,8 +187,12 @@
     els.video.addEventListener("ended", updatePlayButton);
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
     els.video.addEventListener("error", () => setStatus("media error", "error"));
-    document.addEventListener("fullscreenchange", updateFullscreenButton);
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("pointermove", handleDocumentPointerMove, { passive: true });
+    document.addEventListener("pointerup", handleDocumentPointerRelease, { passive: true });
+    document.addEventListener("pointercancel", handleDocumentPointerRelease, { passive: true });
     window.addEventListener("resize", redrawInitialPreview);
+    window.addEventListener("resize", updateFullscreenControlsVisibility);
     window.addEventListener("beforeunload", cleanup);
   }
 
@@ -1369,13 +1374,58 @@
   }
 
   function updateFullscreenButton() {
-    const active = Boolean(document.fullscreenElement);
+    const active = fullscreenActive();
     els.fullscreenButton.classList.toggle("is-active", active);
+  }
+
+  function handleFullscreenChange() {
+    const active = fullscreenActive();
+    els.app.classList.toggle("is-fullscreen", active);
+    updateFullscreenButton();
+    updateFullscreenControlsVisibility();
   }
 
   function toggleFullscreen() {
     if (document.fullscreenElement) return document.exitFullscreen();
     return els.app.requestFullscreen();
+  }
+
+  function fullscreenActive() {
+    return document.fullscreenElement === els.app;
+  }
+
+  function handleDocumentPointerMove(event) {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    state.fullscreenPointerY = event.clientY;
+    updateFullscreenControlsVisibility(event.clientY, event.buttons);
+  }
+
+  function handleDocumentPointerRelease(event) {
+    if (event.pointerType && event.pointerType !== "mouse") return;
+    state.fullscreenPointerY = event.clientY;
+    updateFullscreenControlsVisibility(event.clientY, 0);
+  }
+
+  function updateFullscreenControlsVisibility(pointerY = state.fullscreenPointerY, pointerButtons = 0) {
+    if (!fullscreenActive()) {
+      els.app.classList.remove("controls-hidden");
+      return;
+    }
+
+    const keepVisible =
+      pointerButtons > 0 ||
+      state.timelineDrag ||
+      state.playheadDrag ||
+      state.selectionDrag ||
+      pointerInControlsZone(pointerY);
+
+    els.app.classList.toggle("controls-hidden", !keepVisible);
+  }
+
+  function pointerInControlsZone(pointerY) {
+    if (!Number.isFinite(pointerY)) return true;
+    const controlsHeight = Math.max(els.controls.offsetHeight || 0, 56);
+    return pointerY >= window.innerHeight - controlsHeight;
   }
 
   function updateClock() {

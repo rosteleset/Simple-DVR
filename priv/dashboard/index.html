@@ -13,11 +13,11 @@
         <p>Состояние сервера Simple DVR</p>
       </div>
       <nav class="topnav" aria-label="Разделы админки">
-        <a class="topnav-item" href="/admin">Main</a>
-        <a class="topnav-item is-active" href="/dashboard">Dashboard</a>
-        <a class="topnav-item" href="/admin#logs">Logs</a>
-        <a class="topnav-item" href="/admin#clients">Clients</a>
-        <a class="topnav-item" href="/admin#settings">Settings</a>
+        <a class="topnav-item" href="/admin">Потоки</a>
+        <a class="topnav-item is-active" href="/dashboard">Мониторинг</a>
+        <a class="topnav-item" href="/admin#logs">Журналы</a>
+        <a class="topnav-item" href="/admin#clients">Клиенты</a>
+        <a class="topnav-item" href="/admin#settings">Настройки</a>
       </nav>
     </header>
 
@@ -195,6 +195,9 @@
       </div>
     </main>
 
+    <button class="scroll-top-button" id="scroll-top-button" type="button" aria-label="Наверх" title="Наверх" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>
+    </button>
     <div class="toast" id="toast" aria-live="polite"></div>
     <script src="/dashboard/app.js"></script>
   </body>
