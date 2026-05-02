@@ -104,6 +104,19 @@ Runtime management endpoints:
 - `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
+- `GET /api/onvif/devices`
+- `POST /api/onvif/devices/scan`
+- `POST /api/onvif/devices`
+- `PUT /api/onvif/devices/:id`
+- `PATCH /api/onvif/devices/:id`
+- `POST /api/onvif/devices/:id/check`
+- `DELETE /api/onvif/devices/:id`
+- `GET /api/onvif/devices/:id/events`
+- `GET /api/onvif/devices/:id/events/status`
+- `POST /api/onvif/devices/:id/events/subscribe`
+- `POST /api/onvif/devices/:id/events/unsubscribe`
+- `GET /api/onvif/events/subscriptions`
+- `POST /api/onvif/events/subscriptions/bulk`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -125,7 +138,9 @@ That makes local loopback archive export work even without nginx, although nginx
 
 ## Runtime stream management
 
-Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, and `authToken`. `name` is used in API paths and archive paths; `/`, `.`, and `..` are rejected, so use `_` or `-` instead of path separators. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, and `authToken`. `name` is used in API paths and archive paths; `/`, `.`, and `..` are rejected, so use `_` or `-` instead of path separators. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+
+ONVIF inventory is stored in `config.json` as `onvifDevices[]`. `POST /api/onvif/devices/scan` builds candidates from camera RTSP `source` URLs, reusing host, login, and password, then verifies `GetDeviceInformation` with WS-Security UsernameToken and adds only successful non-duplicates. `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot, and the current collector list is available through `GET /api/onvif/events/subscriptions`.
 
 Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor and ingest producer runner are started lazily; disabling the stream stops them again. Segment indexes are managed separately so archive metadata can still be read without holding per-camera runtime processes.
 
@@ -182,6 +197,11 @@ curl -X POST http://127.0.0.1:3000/api/streams/bulk \
 
 # The bulk POST returns 202 Accepted with id/pollUrl.
 curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
+
+curl http://127.0.0.1:3000/api/onvif/events/subscriptions
+curl -X POST http://127.0.0.1:3000/api/onvif/events/subscriptions/bulk \
+  -H 'content-type: application/json' \
+  -d '{"action":"start","ids":["onvif-device-id"]}'
 ```
 
 Bulk `action` accepts `start`, `stop`, `enable`, `disable`, and `delete`. `POST /api/streams/bulk` is asynchronous: it validates the request, creates an in-memory job, returns `202 Accepted`, and runs the selected streams in the background. Poll `GET /api/streams/bulk/:id` until `status` becomes `completed` or `failed`. `start`/`stop` are runtime-only; `enable`/`disable` persist `enabled` to config.
@@ -229,8 +249,10 @@ The panel also reads monitoring and playback endpoints:
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr-style lines from the selected stream's ingest producer
 - `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ingest lifecycle, retention cleanup, archive indexing, preview generation, and archive export events
 - `GET /api/streams/:name/ffprobe` for the cached `ffprobe` information matching the current stream source/input args; `POST /api/streams/:name/ffprobe` runs ffprobe on demand
-- `GET /api/streams/:name/ffmpeg-args/recommendation` returns recommended `ffmpegArgs`, `disableAudio`, and `audioArgs` from cached codec info and editable JSON rules; default audio rules disable non-AAC audio for HLS/fMP4 copy mode
+- `GET /api/streams/:name/ffmpeg-args/recommendation` returns recommended `ffmpegArgs`, HLS audio compatibility, and a warning from cached codec info and editable JSON rules; default audio rules do not rewrite camera audio settings, while HLS/fMP4 ingest skips incompatible audio without transcoding
 - `GET/PATCH /api/config` for global settings such as `authBackendUrl`
+- `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*` for saved ONVIF inventory, manual editing, and RTSP URL based scans
+- `GET /api/onvif/events/subscriptions` and `POST /api/onvif/events/subscriptions/bulk` for persistent ONVIF PullPoint event collectors and bulk start/stop through `eventsEnabled`
 - `GET /api/sessions` for client sessions: native WebRTC sessions are read from the NIF, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback

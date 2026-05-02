@@ -32,7 +32,6 @@ defmodule SimpleMediaServer.Config do
               enabled: true,
               retention_days: nil,
               disable_audio: false,
-              audio_args: [],
               ffmpeg_input_args: [],
               ffmpeg_args: [],
               ingest_producer: nil,
@@ -63,6 +62,7 @@ defmodule SimpleMediaServer.Config do
               capabilities_status: nil,
               capabilities_error: nil,
               capabilities_checked_at: nil,
+              events_enabled: false,
               events_retention_days: nil,
               events_pull_interval_ms: nil,
               source_streams: []

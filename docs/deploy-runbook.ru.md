@@ -226,6 +226,7 @@ ssh "$SERVER" '
   curl -fsS "${H[@]}" http://127.0.0.1:3000/api/system/version | jq .version
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/system/history?range=1h" | jq "{range, samples:(.samples|length)}"
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=1" | jq "{total,page,pageSize}"
+  curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/events/subscriptions" | jq "{total,running,desired}"
 
   find /opt/simple-dvr/_build/prod/rel/simple_media_server \
     -path "*/priv/native/ffmpeg_ingest_nif.so" -type f -print -exec file {} \;

@@ -243,15 +243,6 @@
 
                 <div class="args-grid">
                   <label>
-                    Audio args
-                    <textarea
-                      id="stream-audio-args"
-                      rows="4"
-                      spellcheck="false"
-                      placeholder='по одному аргументу на строку или ["-an"]'
-                    ></textarea>
-                  </label>
-                  <label>
                     FFmpeg input args
                     <textarea
                       id="stream-input-args"
@@ -639,10 +630,40 @@
             <div class="button-row">
               <button id="scan-onvif" type="button">Сканировать RTSP</button>
               <button id="refresh-onvif" type="button" title="Перечитать сохранённый список ONVIF устройств без сканирования">Обновить список</button>
+              <button id="toggle-onvif-workspace" type="button" aria-expanded="true">Скрыть панель</button>
             </div>
           </div>
           <div class="onvif-scan-summary" id="onvif-scan-summary"></div>
-          <div class="onvif-layout">
+          <div class="onvif-collectors-panel">
+            <div class="section-head">
+              <h4>Сборщики событий</h4>
+              <div class="button-row">
+                <button id="refresh-onvif-collectors" type="button">Обновить</button>
+                <button id="start-selected-onvif-collectors" type="button">Запустить выбранные</button>
+                <button id="stop-selected-onvif-collectors" type="button">Остановить выбранные</button>
+                <button id="stop-all-onvif-collectors" type="button" class="danger">Остановить все</button>
+              </div>
+            </div>
+            <div class="bulk-count" id="onvif-collectors-summary">0 сборщиков</div>
+            <div class="table-shell">
+              <table class="onvif-collectors-table">
+                <thead>
+                  <tr>
+                    <th class="select-col"><input id="select-page-onvif-collectors" type="checkbox" aria-label="Выбрать сборщики событий" /></th>
+                    <th>Устройство</th>
+                    <th>Endpoint</th>
+                    <th>Потоки</th>
+                    <th>Config</th>
+                    <th>Состояние</th>
+                    <th>События</th>
+                    <th>Действия</th>
+                  </tr>
+                </thead>
+                <tbody id="onvif-collectors"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="onvif-layout" id="onvif-layout">
             <div class="onvif-list-panel">
               <div class="onvif-toolbar">
                 <label class="search-field">
@@ -653,6 +674,7 @@
                   <button id="select-visible-onvif" type="button">Выбрать видимые</button>
                   <button id="clear-onvif-selection" type="button">Снять выбор</button>
                   <button id="check-onvif-capabilities" type="button">Проверить возможности</button>
+                  <button id="subscribe-selected-onvif-events" type="button">Запустить события</button>
                 </div>
               </div>
               <div class="bulk-count" id="onvif-selection-count">0 выбрано</div>
@@ -753,12 +775,17 @@
                 </div>
               </form>
 
-              <div class="onvif-capabilities-panel">
+              <div class="onvif-capabilities-panel" id="onvif-capabilities-panel">
                 <div class="section-head">
                   <h4>ONVIF возможности</h4>
-                  <button type="button" id="refresh-onvif-capabilities">Обновить возможности</button>
+                  <div class="button-row">
+                    <button type="button" id="toggle-onvif-capabilities" aria-expanded="true">Свернуть</button>
+                    <button type="button" id="refresh-onvif-capabilities">Обновить возможности</button>
+                  </div>
                 </div>
-                <div class="onvif-capabilities" id="onvif-capabilities">Устройство не выбрано</div>
+                <div class="onvif-capabilities-body">
+                  <div class="onvif-capabilities" id="onvif-capabilities">Устройство не выбрано</div>
+                </div>
               </div>
 
               <div class="onvif-capability-workbench" id="onvif-capability-workbench">

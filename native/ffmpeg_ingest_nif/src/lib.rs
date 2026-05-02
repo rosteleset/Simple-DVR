@@ -645,13 +645,22 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut hevc_video_mapping = None;
 
     for (ist_index, ist) in ictx.streams().enumerate() {
-        let medium = ist.parameters().medium();
+        let parameters = ist.parameters();
+        let medium = parameters.medium();
+        let codec_id = parameters.id();
+
+        ist_time_bases[ist_index] = ist.time_base();
+        generated_durations[ist_index] =
+            estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
+
         let include = match medium {
             media::Type::Video if !video_selected => {
                 video_selected = true;
                 true
             }
-            media::Type::Audio if config.copy_audio && !audio_selected => {
+            media::Type::Audio
+                if config.copy_audio && hls_audio_codec_compatible(codec_id) && !audio_selected =>
+            {
                 audio_selected = true;
                 true
             }
@@ -663,19 +672,16 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         }
 
         stream_mapping[ist_index] = ost_index;
-        ist_time_bases[ist_index] = ist.time_base();
-        generated_durations[ist_index] =
-            estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
         ost_index += 1;
 
         let mut ost = octx
             .add_stream(encoder::find(codec::Id::None))
             .map_err(|e| format!("output_stream_create_failed:{e}"))?;
-        ost.set_parameters(ist.parameters());
+        ost.set_parameters(parameters);
 
-        set_output_codec_tag(&mut ost, ist.parameters().id());
+        set_output_codec_tag(&mut ost, codec_id);
 
-        if medium == media::Type::Video && ist.parameters().id() == codec::Id::HEVC {
+        if medium == media::Type::Video && codec_id == codec::Id::HEVC {
             hevc_video_mapping = Some((ist_index, stream_mapping[ist_index] as usize));
         }
     }
@@ -845,15 +851,22 @@ fn process_ingest_packet(
     octx: &mut format::context::Output,
 ) -> Result<(), String> {
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+    let info = input_stream_infos
+        .get(ist_index)
+        .ok_or_else(|| "input_stream_info_missing".to_string())?;
 
     if mapped < 0 {
+        maybe_broadcast_webrtc_sample(
+            config,
+            info,
+            &packet,
+            ist_time_bases[ist_index],
+            generated_durations[ist_index],
+        );
         shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
         return Ok(());
     }
 
-    let info = input_stream_infos
-        .get(ist_index)
-        .ok_or_else(|| "input_stream_info_missing".to_string())?;
     let ost = octx
         .stream(mapped as usize)
         .ok_or_else(|| "output_stream_missing".to_string())?;
@@ -1402,6 +1415,10 @@ fn maybe_broadcast_webrtc_sample(
         }
 
         media::Type::Audio => {
+            if !config.copy_audio {
+                return;
+            }
+
             let Some(duration) = g711_passthrough_duration(
                 data.len(),
                 packet.duration(),
@@ -1432,6 +1449,13 @@ fn maybe_broadcast_webrtc_sample(
 
         _other => {}
     }
+}
+
+fn hls_audio_codec_compatible(codec_id: codec::Id) -> bool {
+    matches!(
+        codec_id,
+        codec::Id::AAC | codec::Id::AAC_LATM | codec::Id::MP3 | codec::Id::AC3 | codec::Id::EAC3
+    )
 }
 
 fn g711_passthrough_duration(
@@ -2442,6 +2466,14 @@ mod tests {
             g711_passthrough_duration(160, 160, Rational(1, 16000), 1, Some(16_000)),
             None
         );
+    }
+
+    #[test]
+    fn hls_audio_compatibility_excludes_g711_passthrough_codecs() {
+        assert!(hls_audio_codec_compatible(codec::Id::AAC));
+        assert!(hls_audio_codec_compatible(codec::Id::MP3));
+        assert!(!hls_audio_codec_compatible(codec::Id::PCM_ALAW));
+        assert!(!hls_audio_codec_compatible(codec::Id::PCM_MULAW));
     }
 
     #[test]

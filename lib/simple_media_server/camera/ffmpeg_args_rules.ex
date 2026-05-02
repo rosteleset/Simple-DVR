@@ -8,10 +8,8 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
   @version 2
   @default_hls_audio %{
     "compatibleCodecs" => ["aac"],
-    "incompatibleDisableAudio" => true,
-    "incompatibleAudioArgs" => ["-an"],
     "incompatibleWarning" =>
-      "Audio codec is not compatible with HLS/fMP4 copy mode; audio will be disabled."
+      "Audio codec is not compatible with HLS/fMP4 copy mode; HLS will omit audio without changing stream audio settings."
   }
   @current_rule_descriptions %{
     "h264-hls" => "H.264 HLS/fMP4 archive",
@@ -224,33 +222,30 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
           @default_hls_audio["compatibleCodecs"]
       end
 
-    audio_args =
-      case normalize_string_list(Map.get(hls_audio, "incompatibleAudioArgs")) do
-        {:ok, args} -> args
-        {:error, _reason} -> @default_hls_audio["incompatibleAudioArgs"]
-      end
-
-    disable_audio =
-      case Map.get(hls_audio, "incompatibleDisableAudio") do
-        value when is_boolean(value) -> value
-        _other -> @default_hls_audio["incompatibleDisableAudio"]
-      end
-
     warning =
       case Map.get(hls_audio, "incompatibleWarning") do
-        value when is_binary(value) -> value
-        _other -> @default_hls_audio["incompatibleWarning"]
+        value when is_binary(value) ->
+          if legacy_audio_disable_warning?(value) do
+            @default_hls_audio["incompatibleWarning"]
+          else
+            value
+          end
+
+        _other ->
+          @default_hls_audio["incompatibleWarning"]
       end
 
     %{
       "compatibleCodecs" => compatible_codecs,
-      "incompatibleDisableAudio" => disable_audio,
-      "incompatibleAudioArgs" => audio_args,
       "incompatibleWarning" => warning
     }
   end
 
   defp normalize_hls_audio(_hls_audio), do: @default_hls_audio
+
+  defp legacy_audio_disable_warning?(value) when is_binary(value) do
+    value =~ ~r/audio will be disabled|аудио отключ/i
+  end
 
   defp normalize_match(nil), do: {:ok, %{}}
 
@@ -359,7 +354,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
       audioCodec: context["audioCodec"],
       ffmpegArgs: Map.fetch!(rule, "ffmpegArgs"),
       disableAudio: audio.disableAudio,
-      audioArgs: audio.audioArgs,
       hlsAudioCompatible: audio.hlsAudioCompatible,
       audioWarning: audio.warning,
       rule: rule_summary(rule),
@@ -377,7 +371,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
       enabled: false,
       ffmpegArgs: [],
       disableAudio: audio.disableAudio,
-      audioArgs: audio.audioArgs,
       hlsAudioCompatible: audio.hlsAudioCompatible,
       audioWarning: audio.warning,
       videoParametersComplete: false,
@@ -388,7 +381,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
   defp audio_recommendation(%{"audioCodec" => nil}) do
     %{
       disableAudio: false,
-      audioArgs: [],
       hlsAudioCompatible: true,
       warning: nil
     }
@@ -400,14 +392,12 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRules do
     if audio_codec in compatible_codecs do
       %{
         disableAudio: false,
-        audioArgs: [],
         hlsAudioCompatible: true,
         warning: nil
       }
     else
       %{
-        disableAudio: Map.get(hls_audio, "incompatibleDisableAudio", true),
-        audioArgs: Map.get(hls_audio, "incompatibleAudioArgs", ["-an"]),
+        disableAudio: false,
         hlsAudioCompatible: false,
         warning: Map.get(hls_audio, "incompatibleWarning")
       }

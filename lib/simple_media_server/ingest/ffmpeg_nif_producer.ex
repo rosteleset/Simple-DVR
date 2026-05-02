@@ -21,8 +21,7 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
 
   def compatible?(%Config{} = config, %Camera{} = camera) do
     camera.ffmpeg_input_args == [] and
-      supported_ffmpeg_args?(config, camera) and
-      supported_audio_args?(camera)
+      supported_ffmpeg_args?(config, camera)
   end
 
   @impl true
@@ -193,12 +192,7 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
   end
 
   defp copy_audio?(%Camera{disable_audio: true}), do: false
-  defp copy_audio?(%Camera{audio_args: ["-an"]}), do: false
   defp copy_audio?(_camera), do: true
-
-  defp supported_audio_args?(%Camera{audio_args: []}), do: true
-  defp supported_audio_args?(%Camera{audio_args: ["-an"]}), do: true
-  defp supported_audio_args?(_camera), do: false
 
   defp ffprobe_summary(%Camera{} = camera) do
     FFprobeStore.summary_current(camera)

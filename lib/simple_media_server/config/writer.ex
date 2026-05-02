@@ -60,7 +60,6 @@ defmodule SimpleMediaServer.Config.Writer do
       "source" => camera.source,
       "enabled" => camera.enabled,
       "disableAudio" => camera.disable_audio,
-      "audioArgs" => camera.audio_args,
       "ffmpegInputArgs" => camera.ffmpeg_input_args,
       "ffmpegArgs" => camera.ffmpeg_args
     }
@@ -77,6 +76,7 @@ defmodule SimpleMediaServer.Config.Writer do
       "port" => device.port,
       "path" => device.path,
       "enabled" => device.enabled,
+      "eventsEnabled" => device.events_enabled,
       "sourceStreams" => device.source_streams
     }
     |> put_optional("name", device.name)

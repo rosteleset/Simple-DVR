@@ -41,7 +41,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
 
     assert recommendation.ffmpegArgs == []
     assert recommendation.disableAudio == false
-    assert recommendation.audioArgs == []
     assert recommendation.hlsAudioCompatible == true
     assert recommendation.rule["name"] == "h264-hls"
   end
@@ -127,7 +126,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
     assert recommendation.rule["name"] == "h264-hls"
   end
 
-  test "recommends disabling audio when codec is not compatible with HLS" do
+  test "reports incompatible HLS audio without changing stream audio settings" do
     camera = %Camera{name: "cam_audio", source: "rtsp://example.invalid/stream"}
 
     assert {:ok, recommendation} =
@@ -138,8 +137,7 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
              })
 
     assert recommendation.ffmpegArgs == []
-    assert recommendation.disableAudio == true
-    assert recommendation.audioArgs == ["-an"]
+    assert recommendation.disableAudio == false
     assert recommendation.hlsAudioCompatible == false
     assert recommendation.audioWarning =~ "Audio codec is not compatible"
   end
@@ -174,7 +172,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgsRulesTest do
              })
 
     assert recommendation.disableAudio == false
-    assert recommendation.audioArgs == []
     assert recommendation.hlsAudioCompatible == true
   end
 

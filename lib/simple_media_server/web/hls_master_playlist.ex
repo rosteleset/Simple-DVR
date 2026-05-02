@@ -247,9 +247,6 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
       audio_disabled?(camera) ->
         {:ok, []}
 
-      custom_audio_args?(camera) ->
-        :error
-
       true ->
         audio_stream_codec_strings(find_stream(streams, "audio"))
     end
@@ -263,21 +260,12 @@ defmodule SimpleMediaServer.Web.HLSMasterPlaylist do
       "mp3" -> {:ok, ["mp4a.40.34"]}
       "ac3" -> {:ok, ["ac-3"]}
       "eac3" -> {:ok, ["ec-3"]}
-      _other -> :error
+      _other -> {:ok, []}
     end
   end
 
   defp audio_disabled?(%Camera{disable_audio: true}), do: true
-
-  defp audio_disabled?(%Camera{audio_args: args}) when is_list(args) do
-    Enum.member?(args, "-an")
-  end
-
   defp audio_disabled?(_camera), do: false
-
-  defp custom_audio_args?(%Camera{audio_args: []}), do: false
-  defp custom_audio_args?(%Camera{audio_args: args}) when is_list(args), do: true
-  defp custom_audio_args?(_camera), do: false
 
   defp output_video_copied?(%Camera{ffmpeg_args: args}) when is_list(args) do
     case last_option_value(args, @video_codec_options) do

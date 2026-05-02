@@ -64,8 +64,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
     clear_retention_days: :boolean,
     disable_audio: :boolean,
     enable_audio: :boolean,
-    audio_arg: :keep,
-    clear_audio_args: :boolean,
     ffmpeg_input_arg: :keep,
     clear_ffmpeg_input_args: :boolean,
     ffmpeg_arg: :keep,
@@ -229,11 +227,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
         Keyword.get(opts, :enable_audio)
       )
       |> put_list_choice(
-        "audioArgs",
-        Keyword.get_values(opts, :audio_arg),
-        Keyword.get(opts, :clear_audio_args)
-      )
-      |> put_list_choice(
         "ffmpegInputArgs",
         Keyword.get_values(opts, :ffmpeg_input_arg),
         Keyword.get(opts, :clear_ffmpeg_input_args)
@@ -262,11 +255,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
       "disableAudio",
       Keyword.get(opts, :disable_audio),
       Keyword.get(opts, :enable_audio)
-    )
-    |> put_list_choice(
-      "audioArgs",
-      Keyword.get_values(opts, :audio_arg),
-      Keyword.get(opts, :clear_audio_args)
     )
     |> put_list_choice(
       "ffmpegInputArgs",
@@ -359,7 +347,6 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
 
   defp put_list_choice(body, _key, _values, _clear), do: body
 
-  defp option_name("audioArgs"), do: "audio-arg"
   defp option_name("ffmpegInputArgs"), do: "ffmpeg-input-arg"
   defp option_name("ffmpegArgs"), do: "ffmpeg-arg"
 

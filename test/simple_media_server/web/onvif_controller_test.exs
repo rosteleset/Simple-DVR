@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
   alias SimpleMediaServer.Config.OnvifDevice
   alias SimpleMediaServer.Config.Store
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.Onvif.EventSubscriber
   alias SimpleMediaServer.Onvif.EventStore
   alias SimpleMediaServer.Web.Router
 
@@ -17,6 +18,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
     config_path = Path.join(System.tmp_dir!(), "sms_onvif_api_config_#{unique}.json")
     old_config_path = System.get_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH")
     old_probe_fun = Application.get_env(:simple_media_server, :onvif_probe_fun)
+    old_events_client = Application.get_env(:simple_media_server, :onvif_events_client)
 
     old_capabilities_probe_fun =
       Application.get_env(:simple_media_server, :onvif_capabilities_probe_fun)
@@ -78,9 +80,11 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
     end)
 
     on_exit(fn ->
+      EventSubscriber.stop("dev1")
       restore_env("SIMPLE_MEDIA_SERVER_CONFIG_PATH", old_config_path)
       restore_app_env(:onvif_probe_fun, old_probe_fun)
       restore_app_env(:onvif_capabilities_probe_fun, old_capabilities_probe_fun)
+      restore_app_env(:onvif_events_client, old_events_client)
       File.rm(config_path)
     end)
 
@@ -255,6 +259,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
 
     assert %{
              "supported" => true,
+             "eventsEnabled" => false,
              "eventsXaddr" => "http://10.0.0.1:8899/onvif/Events",
              "pullIntervalMs" => 2_000
            } =
@@ -275,8 +280,148 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
     assert %{"total" => 0, "events" => []} = Jason.decode!(empty_conn.resp_body)
   end
 
+  test "event collectors endpoint lists persisted desired subscriptions" do
+    {:ok, device} = Store.fetch_onvif_device("dev1")
+    assert {:ok, _device} = Store.update_onvif_device(%{device | events_enabled: true})
+
+    conn = conn(:get, "/api/onvif/events/subscriptions") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "total" => 1,
+             "desired" => 1,
+             "collectors" => [
+               %{
+                 "deviceId" => "dev1",
+                 "eventsEnabled" => true,
+                 "supported" => true,
+                 "subscription" => %{"state" => "stopped", "running" => false}
+               }
+             ]
+           } = Jason.decode!(conn.resp_body)
+  end
+
+  test "bulk event collectors starts and stops persistent subscriptions" do
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          {:ok, subscription_response()}
+
+        request.body =~ "PullMessages" ->
+          {:ok, pull_messages_response()}
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, unsubscribe_response()}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    start_conn =
+      conn(
+        :post,
+        "/api/onvif/events/subscriptions/bulk",
+        Jason.encode!(%{"action" => "start", "ids" => ["dev1"]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert start_conn.status == 200
+
+    assert %{
+             "action" => "start",
+             "selected" => 1,
+             "ok" => 1,
+             "failed" => 0
+           } = Jason.decode!(start_conn.resp_body)
+
+    assert {:ok, %{events_enabled: true}} = Store.fetch_onvif_device("dev1")
+
+    collectors_conn = conn(:get, "/api/onvif/events/subscriptions") |> Router.call([])
+
+    assert %{"total" => 1, "collectors" => [%{"deviceId" => "dev1", "eventsEnabled" => true}]} =
+             Jason.decode!(collectors_conn.resp_body)
+
+    stop_conn =
+      conn(
+        :post,
+        "/api/onvif/events/subscriptions/bulk",
+        Jason.encode!(%{"action" => "stop", "ids" => ["dev1"]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert stop_conn.status == 200
+
+    assert %{"action" => "stop", "selected" => 1, "ok" => 1, "failed" => 0} =
+             Jason.decode!(stop_conn.resp_body)
+
+    assert {:ok, %{events_enabled: false}} = Store.fetch_onvif_device("dev1")
+  end
+
+  test "bulk event collectors validates action and selection" do
+    invalid_action_conn =
+      conn(
+        :post,
+        "/api/onvif/events/subscriptions/bulk",
+        Jason.encode!(%{"action" => "restart", "ids" => ["dev1"]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert invalid_action_conn.status == 422
+    assert %{"error" => "invalid_bulk_action"} = Jason.decode!(invalid_action_conn.resp_body)
+
+    empty_conn =
+      conn(
+        :post,
+        "/api/onvif/events/subscriptions/bulk",
+        Jason.encode!(%{"action" => "stop", "ids" => []})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert empty_conn.status == 422
+    assert %{"error" => "empty_selection"} = Jason.decode!(empty_conn.resp_body)
+  end
+
   defp put_json_content_type(conn) do
     put_req_header(conn, "content-type", "application/json")
+  end
+
+  defp subscription_response do
+    """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+      <s:Body>
+        <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+          <tev:SubscriptionReference>
+            <wsa:Address>http://10.0.0.1:8899/onvif/subscription/1</wsa:Address>
+            <wsa:ReferenceParameters><tev:SubscriptionId>1</tev:SubscriptionId></wsa:ReferenceParameters>
+          </tev:SubscriptionReference>
+          <wsnt:CurrentTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-05-01T18:00:00Z</wsnt:CurrentTime>
+          <wsnt:TerminationTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-05-01T19:00:00Z</wsnt:TerminationTime>
+        </tev:CreatePullPointSubscriptionResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+  end
+
+  defp pull_messages_response do
+    """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body><tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl"/></s:Body>
+    </s:Envelope>
+    """
+  end
+
+  defp unsubscribe_response do
+    """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body><wsnt:UnsubscribeResponse xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"/></s:Body>
+    </s:Envelope>
+    """
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

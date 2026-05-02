@@ -67,7 +67,6 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     camera = %Camera{
       name: "cam1",
       source: "rtsp://example.invalid",
-      audio_args: ["-an"],
       ffmpeg_args: ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
     }
 
@@ -81,7 +80,6 @@ defmodule SimpleMediaServer.Ingest.ProducerTest do
     camera = %Camera{
       name: "cam1",
       source: "rtsp://example.invalid",
-      audio_args: ["-an"],
       ffmpeg_args: ["-vf", "scale=1280:720"]
     }
 

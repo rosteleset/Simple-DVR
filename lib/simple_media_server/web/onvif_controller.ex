@@ -30,6 +30,23 @@ defmodule SimpleMediaServer.Web.OnvifController do
     end
   end
 
+  def event_collectors(conn) do
+    ControllerHelpers.send_json(conn, 200, Onvif.list_event_collectors())
+  end
+
+  def bulk_event_collectors(conn) do
+    with {:ok, body, conn} <- read_json_object(conn),
+         action when is_binary(action) <- Map.get(body, "action"),
+         ids when is_list(ids) <- Map.get(body, "ids"),
+         {:ok, result} <- Onvif.bulk_event_collectors(action, ids) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_bulk_request)
+    end
+  end
+
   def create(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, device} <- Onvif.add_device(body) do
@@ -171,6 +188,14 @@ defmodule SimpleMediaServer.Web.OnvifController do
 
   defp send_error(conn, :invalid_ids) do
     ControllerHelpers.send_json(conn, 400, %{error: "ids_array_required"})
+  end
+
+  defp send_error(conn, :invalid_bulk_request) do
+    ControllerHelpers.send_json(conn, 400, %{error: "invalid_bulk_request"})
+  end
+
+  defp send_error(conn, :invalid_bulk_action) do
+    ControllerHelpers.send_json(conn, 422, %{error: "invalid_bulk_action"})
   end
 
   defp send_error(conn, :disabled) do

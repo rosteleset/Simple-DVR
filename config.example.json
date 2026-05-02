@@ -18,8 +18,7 @@
       "source": "rtsp://login:password@camera-host/stream",
       "enabled": true,
       "retentionDays": 1,
-      "authMode": "none",
-      "audioArgs": ["-an"]
+      "authMode": "none"
     },
     {
       "name": "cam2",
@@ -28,7 +27,6 @@
       "retentionDays": "6h",
       "authMode": "static",
       "authToken": "change-this-token",
-      "audioArgs": ["-an"],
       "ffmpegArgs": []
     }
   ],

@@ -24,7 +24,6 @@ defmodule SimpleMediaServer.Streams do
     enabled: "enabled",
     retention_days: "retentionDays",
     disable_audio: "disableAudio",
-    audio_args: "audioArgs",
     ffmpeg_input_args: "ffmpegInputArgs",
     ffmpeg_args: "ffmpegArgs",
     ingest_producer: "ingestProducer",
@@ -36,7 +35,6 @@ defmodule SimpleMediaServer.Streams do
     :source,
     :enabled,
     :disable_audio,
-    :audio_args,
     :ffmpeg_input_args,
     :ffmpeg_args,
     :ingest_producer
@@ -286,7 +284,6 @@ defmodule SimpleMediaServer.Streams do
       ffmpegUptimeSeconds: runtime.ffmpeg_uptime_seconds,
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
-      audioArgs: camera.audio_args,
       ffmpegInputArgs: camera.ffmpeg_input_args,
       ffmpegArgs: camera.ffmpeg_args,
       ingestProducer: camera.ingest_producer,

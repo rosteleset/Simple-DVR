@@ -18,6 +18,7 @@ defmodule SimpleMediaServer.Onvif do
   @default_page_size 50
   @max_page_size 200
   @max_capability_batch_size 200
+  @max_event_subscription_batch_size 200
   @capability_tags [
     {"Analytics", "analytics"},
     {"AnalyticsDevice", "analyticsDevice"},
@@ -106,6 +107,7 @@ defmodule SimpleMediaServer.Onvif do
       {:ok,
        %{
          deviceId: id,
+         eventsEnabled: device.events_enabled,
          supported: events_supported?(device),
          pullPointSupported: Events.supports_pull_point?(device),
          eventsXaddr: Events.event_xaddr(device),
@@ -116,13 +118,81 @@ defmodule SimpleMediaServer.Onvif do
     end
   end
 
+  def list_event_collectors do
+    collectors =
+      Store.onvif_devices()
+      |> Enum.map(&event_collector_json/1)
+      |> Enum.filter(fn collector ->
+        collector.eventsEnabled == true or collector.subscription.state != "stopped"
+      end)
+
+    %{
+      collectors: collectors,
+      total: length(collectors),
+      running: Enum.count(collectors, &(&1.subscription.running == true)),
+      desired: Enum.count(collectors, &(&1.eventsEnabled == true))
+    }
+  end
+
+  def bulk_event_collectors(action, ids) when is_list(ids) do
+    ids = normalize_ids(ids, @max_event_subscription_batch_size)
+
+    cond do
+      ids == [] ->
+        {:error, :empty_selection}
+
+      action not in ["start", "stop"] ->
+        {:error, :invalid_bulk_action}
+
+      true ->
+        results =
+          Enum.map(ids, fn id ->
+            case bulk_event_collector_action(action, id) do
+              {:ok, result} ->
+                Map.put(result, :ok, true)
+
+              {:error, reason} ->
+                %{
+                  id: id,
+                  ok: false,
+                  error: error_name(reason),
+                  reason: inspect(reason)
+                }
+            end
+          end)
+
+        EventLogStore.append(:info, "ONVIF event collectors bulk #{action} completed", %{
+          source: "onvif",
+          event: "onvif_event_collectors_bulk",
+          action: action,
+          selected: length(ids),
+          ok: Enum.count(results, & &1.ok),
+          failed: Enum.count(results, &(not &1.ok))
+        })
+
+        {:ok,
+         %{
+           action: action,
+           selected: length(ids),
+           ok: Enum.count(results, & &1.ok),
+           failed: Enum.count(results, &(not &1.ok)),
+           results: results,
+           collectors: list_event_collectors()
+         }}
+    end
+  end
+
+  def bulk_event_collectors(_action, _ids), do: {:error, :invalid_ids}
+
   def subscribe_events(id) when is_binary(id) do
     with {:ok, device} <- fetch_device(id),
          :ok <- validate_events_subscription_device(device),
-         {:ok, status} <- EventSubscriber.start(device) do
+         {:ok, status} <- EventSubscriber.start(device),
+         {:ok, device} <- persist_events_enabled(device, true) do
       {:ok,
        %{
          deviceId: id,
+         eventsEnabled: device.events_enabled,
          supported: true,
          eventsXaddr: Events.event_xaddr(device),
          retentionDays: event_retention_days(device),
@@ -133,10 +203,33 @@ defmodule SimpleMediaServer.Onvif do
   end
 
   def unsubscribe_events(id) when is_binary(id) do
-    with {:ok, _device} <- fetch_device(id),
-         :ok <- EventSubscriber.stop(id) do
-      {:ok, %{deviceId: id, subscription: EventSubscriber.status(id)}}
+    with {:ok, device} <- fetch_device(id),
+         :ok <- EventSubscriber.stop(id),
+         {:ok, device} <- persist_events_enabled(device, false) do
+      {:ok,
+       %{
+         deviceId: id,
+         eventsEnabled: device.events_enabled,
+         subscription: EventSubscriber.status(id)
+       }}
     end
+  end
+
+  def start_configured_event_collectors do
+    Store.onvif_devices()
+    |> Enum.filter(& &1.events_enabled)
+    |> Enum.map(fn device ->
+      case validate_events_subscription_device(device) do
+        :ok ->
+          case EventSubscriber.start(device) do
+            {:ok, status} -> %{id: device.id, ok: true, subscription: status}
+            {:error, reason} -> %{id: device.id, ok: false, reason: inspect(reason)}
+          end
+
+        {:error, reason} ->
+          %{id: device.id, ok: false, reason: inspect(reason)}
+      end
+    end)
   end
 
   def list_events(id, params \\ %{}) when is_binary(id) do
@@ -334,10 +427,57 @@ defmodule SimpleMediaServer.Onvif do
 
   def device_json(%OnvifDevice{} = device), do: Writer.onvif_device_to_map(device)
 
+  defp event_collector_json(%OnvifDevice{} = device) do
+    %{
+      deviceId: device.id,
+      deviceName: device.name || List.first(device.source_streams || []) || device.host,
+      host: device.host,
+      port: device.port,
+      path: device.path,
+      sourceStreams: device.source_streams,
+      eventsEnabled: device.events_enabled,
+      supported: events_supported?(device),
+      pullPointSupported: Events.supports_pull_point?(device),
+      eventsXaddr: Events.event_xaddr(device),
+      retentionDays: event_retention_days(device),
+      pullIntervalMs: event_pull_interval_ms(device),
+      subscription: EventSubscriber.status(device.id)
+    }
+  end
+
+  defp bulk_event_collector_action("start", id), do: subscribe_events(id)
+  defp bulk_event_collector_action("stop", id), do: unsubscribe_events(id)
+
+  defp normalize_ids(ids, max) do
+    ids
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+    |> Enum.take(max)
+  end
+
+  defp persist_events_enabled(%OnvifDevice{} = device, enabled) when is_boolean(enabled) do
+    Store.update_onvif_device(%{device | events_enabled: enabled})
+  end
+
   defp restart_event_subscription_if_running(%OnvifDevice{} = device) do
-    if EventSubscriber.status(device.id).running == true do
-      _ = EventSubscriber.stop(device.id)
-      _ = EventSubscriber.start(device)
+    status = EventSubscriber.status(device.id)
+
+    cond do
+      device.events_enabled ->
+        _ = if status.state != "stopped", do: EventSubscriber.stop(device.id), else: :ok
+
+        case validate_events_subscription_device(device) do
+          :ok -> _ = EventSubscriber.start(device)
+          {:error, _reason} -> :ok
+        end
+
+      status.state != "stopped" ->
+        _ = EventSubscriber.stop(device.id)
+
+      true ->
+        :ok
     end
 
     :ok
@@ -466,6 +606,7 @@ defmodule SimpleMediaServer.Onvif do
     |> alias_key("capabilities_status", "capabilitiesStatus")
     |> alias_key("capabilities_error", "capabilitiesError")
     |> alias_key("capabilities_checked_at", "capabilitiesCheckedAt")
+    |> alias_key("events_enabled", "eventsEnabled")
     |> alias_key("events_retention_days", "eventsRetentionDays")
     |> alias_key("eventsRetensionDays", "eventsRetentionDays")
     |> alias_key("events_pull_interval_ms", "eventsPullIntervalMs")
@@ -483,6 +624,10 @@ defmodule SimpleMediaServer.Onvif do
 
   defp maybe_put_existing_id(raw, %OnvifDevice{id: id}), do: Map.put(raw, "id", id)
   defp maybe_put_existing_id(raw, _existing), do: raw
+
+  defp error_name(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp error_name({reason, _detail}) when is_atom(reason), do: Atom.to_string(reason)
+  defp error_name(_reason), do: "onvif_failed"
 
   defp candidates_from_camera(%Camera{source: source, name: name}, ports) do
     case URI.parse(source || "") do

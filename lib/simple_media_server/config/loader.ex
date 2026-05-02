@@ -104,7 +104,6 @@ defmodule SimpleMediaServer.Config.Loader do
              enabled: boolean_value(raw, "enabled", true),
              retention_days: retention_days,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
-             audio_args: string_list_value(raw, "audioArgs"),
              ffmpeg_input_args: ffmpeg_input_args,
              ffmpeg_args: ffmpeg_args,
              ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
@@ -157,6 +156,7 @@ defmodule SimpleMediaServer.Config.Loader do
             capabilities_status: optional_string(raw, "capabilitiesStatus"),
             capabilities_error: optional_string(raw, "capabilitiesError"),
             capabilities_checked_at: optional_string(raw, "capabilitiesCheckedAt"),
+            events_enabled: boolean_value(raw, "eventsEnabled", false),
             events_retention_days: events_retention_days,
             events_pull_interval_ms: events_pull_interval_ms,
             source_streams: string_list_value(raw, "sourceStreams")

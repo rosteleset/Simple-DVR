@@ -77,6 +77,18 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
+- `GET /api/onvif/devices`
+- `POST /api/onvif/devices/scan`
+- `POST /api/onvif/devices`
+- `PUT /api/onvif/devices/:id` or `PATCH /api/onvif/devices/:id`
+- `POST /api/onvif/devices/:id/check`
+- `DELETE /api/onvif/devices/:id`
+- `GET /api/onvif/devices/:id/events`
+- `GET /api/onvif/devices/:id/events/status`
+- `POST /api/onvif/devices/:id/events/subscribe`
+- `POST /api/onvif/devices/:id/events/unsubscribe`
+- `GET /api/onvif/events/subscriptions`
+- `POST /api/onvif/events/subscriptions/bulk`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -121,16 +133,17 @@ Key parameters:
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`
-- `audioArgs`: per-camera audio args passed to ffmpeg (e.g. `["-an"]` or `["-c:a","aac","-b:a","96k"]`)
+- `disableAudio`: forced audio off switch. When it is `false`, SimpleDVR decides per output: HLS writes only copy-compatible audio, and WebRTC publishes only supported passthrough codecs.
 - `ffmpegInputArgs`: extra input args inserted before `-i` for this source
 - `ffmpegArgs`: extra output args inserted before final playlist path for this camera when the ffmpeg producer is used
 - `authMode`: playback authorization mode for HLS playlists and the Simple-DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
+- `onvifDevices[]`: saved ONVIF inventory (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, and cached check metadata). `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot and listed by `/api/onvif/events/subscriptions`.
 
 Additional DVR index runtime tuning is configured through environment variables:
 
@@ -184,8 +197,10 @@ The panel can:
 - show bounded in-memory stdout/stderr-style logs from the selected stream's ingest producer
 - show the bounded in-memory global SimpleDVR event log for stream management, ingest lifecycle, retention cleanup, archive indexing, previews, and exports
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab and run ffprobe on demand
-- fill `ffmpegArgs`, `disableAudio`, and `audioArgs` from the selected stream's cached codec info and editable JSON rules in Settings
+- fill `ffmpegArgs` and warn about HLS-incompatible audio from the selected stream's cached codec info and editable JSON rules in Settings
 - show client sessions in the `Clients` tab: active native WebRTC/WHEP clients and recent HLS playlist/segment clients observed by SimpleDVR
+- scan and manage saved ONVIF devices, run selected-device capability checks, and manage persistent ONVIF PullPoint event collectors from a dedicated collectors section with bulk start/stop actions
+- collapse ONVIF capabilities and hide/show the right ONVIF workspace so the device list can use the full page width
 - show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, and BEAM memory/process diagnostics
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
 - show the archive timeline from `/:camera/recording_status.json`
@@ -237,7 +252,7 @@ curl -X POST http://127.0.0.1:3000/api/streams \
 
 curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
   -H 'content-type: application/json' \
-  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"],"retentionDays":"6h"}'
+  -d '{"source":"rtsp://login:password@camera-host/new-stream","disableAudio":true,"retentionDays":"6h"}'
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
@@ -262,7 +277,7 @@ CLI examples:
 ```bash
 mix simple_media_server.streams list
 mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
-mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an --retention-days 180m
+mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --disable-audio --retention-days 180m
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams disable cam3

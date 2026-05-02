@@ -276,7 +276,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
              "audioCodec" => "aac",
              "ffmpegArgs" => [],
              "disableAudio" => false,
-             "audioArgs" => [],
              "hlsAudioCompatible" => true,
              "rule" => %{"name" => "h264-hls"}
            } = Jason.decode!(conn.resp_body)
@@ -284,7 +283,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert name == camera.name
   end
 
-  test "returns audio disable recommendation for HLS-incompatible audio", %{camera: camera} do
+  test "returns HLS audio compatibility warning without disabling stream audio", %{camera: camera} do
     :ok =
       FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
         status: "ok",
@@ -305,8 +304,7 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert %{
              "audioCodec" => "pcm_alaw",
              "ffmpegArgs" => [],
-             "disableAudio" => true,
-             "audioArgs" => ["-an"],
+             "disableAudio" => false,
              "hlsAudioCompatible" => false,
              "audioWarning" => audio_warning
            } = Jason.decode!(conn.resp_body)
@@ -520,7 +518,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
         "/api/streams/#{name}",
         Jason.encode!(%{
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
-          "audioArgs" => ["-an"],
           "retensionDays" => "180m",
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
@@ -537,7 +534,6 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
 
     assert %{
              "source" => updated_source,
-             "audioArgs" => ["-an"],
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",
              "authMode" => "authBackend",
@@ -545,12 +541,12 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
            } = updated_body
 
     assert String.ends_with?(updated_source, "missing-updated-input.mp4")
+    refute Map.has_key?(updated_body, "audioArgs")
     refute Map.has_key?(updated_body, "rtmpPushUrl")
     refute Map.has_key?(updated_body, "srsStreamName")
 
     assert {:ok, updated} = Store.fetch_camera(name)
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
-    assert updated.audio_args == ["-an"]
     assert updated.retention_days == 0.125
     assert updated.ingest_producer == nil
     assert updated.auth_mode == "authBackend"

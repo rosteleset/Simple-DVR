@@ -27,10 +27,6 @@ defmodule SimpleMediaServer.Camera.FFmpegArgs do
     if rtsp_source?(source), do: args ++ ["-rtsp_transport", "tcp"], else: args
   end
 
-  defp add_audio_args(args, %Camera{audio_args: [_ | _] = audio_args}) do
-    args ++ audio_args
-  end
-
   defp add_audio_args(args, %Camera{disable_audio: true}) do
     args ++ ["-an"]
   end

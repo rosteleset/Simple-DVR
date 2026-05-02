@@ -84,6 +84,12 @@ mix run --no-halt
 - `PUT /api/onvif/devices/:id` или `PATCH /api/onvif/devices/:id`
 - `POST /api/onvif/devices/:id/check`
 - `DELETE /api/onvif/devices/:id`
+- `GET /api/onvif/devices/:id/events`
+- `GET /api/onvif/devices/:id/events/status`
+- `POST /api/onvif/devices/:id/events/subscribe`
+- `POST /api/onvif/devices/:id/events/unsubscribe`
+- `GET /api/onvif/events/subscriptions`
+- `POST /api/onvif/events/subscriptions/bulk`
 - `GET /api/streams`
 - `GET /api/streams/:name`
 - `GET /api/streams/:name/logs`
@@ -128,17 +134,17 @@ Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `audioArgs`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
-- `audioArgs`: аргументы аудио на камеру для ffmpeg (например `["-an"]` или `["-c:a","aac","-b:a","96k"]`)
+- `disableAudio`: принудительное отключение звука. Если `false`, SimpleDVR сам решает по каждому output: HLS пишет только совместимое copy-аудио, WebRTC публикует только поддержанные passthrough codecs.
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
-- `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей.
+- `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей. `eventsEnabled` хранит persistent-желание запускать PullPoint сборщик событий; такие сборщики поднимаются при boot и видны через `/api/onvif/events/subscriptions`.
 
 Дополнительные runtime-настройки индекса DVR задаются через environment:
 
@@ -171,9 +177,11 @@ scripts/build-ffmpeg-ingest-nif.sh
 - показывать ограниченный in-memory stdout/stderr-style log ingest producer для выбранного потока
 - показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
-- заполнять `ffmpegArgs`, `disableAudio` и `audioArgs` по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
+- заполнять `ffmpegArgs` и предупреждать о HLS-несовместимом аудио по кешированной codec-информации выбранного потока и редактируемым JSON-rules в Settings
 - показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел SimpleDVR
 - сканировать ONVIF устройства из RTSP URL потоков, проверять логин/пароль через ONVIF Device service, сохранять найденные устройства без дублей, а также вручную добавлять, редактировать, проверять, удалять и постранично просматривать список ONVIF устройств
+- показывать отдельный список ONVIF сборщиков событий, запускать/останавливать выбранные сборщики массово, останавливать все сборщики и сохранять `eventsEnabled`, чтобы подписка переживала restart сервиса
+- сворачивать блок ONVIF возможностей и скрывать/показывать правую ONVIF панель, когда нужен полный экран под таблицу устройств
 - показывать состояние сервера во вкладке `Dashboard`: режим `Графики` берёт 7-дневную историю из `GET /api/system/history` с масштабом неделя/сутки/6 часов/час, а режим `Текущее состояние` использует `GET /api/system/status` и `GET /api/system/ingest_profile` для CPU/ядер, load average, RAM/swap, top OS-процессов, per-stream ingest CPU/stage counters, сетевых counters/rates, дисков и BEAM diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
@@ -218,7 +226,7 @@ curl -X POST http://127.0.0.1:3000/api/streams \
 
 curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
   -H 'content-type: application/json' \
-  -d '{"source":"rtsp://login:password@camera-host/new-stream","audioArgs":["-an"],"retentionDays":"6h"}'
+  -d '{"source":"rtsp://login:password@camera-host/new-stream","disableAudio":true,"retentionDays":"6h"}'
 
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/stop
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/start
@@ -242,6 +250,10 @@ curl 'http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=50'
 curl -X POST http://127.0.0.1:3000/api/onvif/devices \
   -H 'content-type: application/json' \
   -d '{"host":"camera-host","port":80,"username":"login","password":"password"}'
+curl http://127.0.0.1:3000/api/onvif/events/subscriptions
+curl -X POST http://127.0.0.1:3000/api/onvif/events/subscriptions/bulk \
+  -H 'content-type: application/json' \
+  -d '{"action":"start","ids":["onvif-device-id"]}'
 ```
 
 Примеры CLI:
@@ -249,7 +261,7 @@ curl -X POST http://127.0.0.1:3000/api/onvif/devices \
 ```bash
 mix simple_media_server.streams list
 mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
-mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --audio-arg=-an --retention-days 180m
+mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --disable-audio --retention-days 180m
 mix simple_media_server.streams stop cam3
 mix simple_media_server.streams start cam3
 mix simple_media_server.streams disable cam3

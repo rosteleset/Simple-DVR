@@ -131,6 +131,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
             },
             "capabilitiesStatus" => "ok",
             "capabilitiesCheckedAt" => "2026-05-01T12:00:00Z",
+            "eventsEnabled" => true,
             "eventsRetentionDays" => "3d",
             "eventsPullIntervalMs" => "10000"
           },
@@ -214,6 +215,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
                },
                capabilities_status: "ok",
                capabilities_checked_at: "2026-05-01T12:00:00Z",
+               events_enabled: true,
                events_retention_days: 3,
                events_pull_interval_ms: 10_000
              }
@@ -230,7 +232,7 @@ defmodule SimpleMediaServer.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).retention_days == 0.25
     assert Enum.at(config.cameras, 1).auth_mode == "static"
     assert Enum.at(config.cameras, 1).auth_token == "secret-token"
-    assert Enum.at(config.cameras, 1).audio_args == ["-an"]
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :audio_args)
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :rtmp_push_url)

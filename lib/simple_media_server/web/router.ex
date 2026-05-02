@@ -126,6 +126,14 @@ defmodule SimpleMediaServer.Web.Router do
     OnvifController.check_capabilities(conn)
   end
 
+  get "/api/onvif/events/subscriptions" do
+    OnvifController.event_collectors(conn)
+  end
+
+  post "/api/onvif/events/subscriptions/bulk" do
+    OnvifController.bulk_event_collectors(conn)
+  end
+
   post "/api/onvif/devices" do
     OnvifController.create(conn)
   end

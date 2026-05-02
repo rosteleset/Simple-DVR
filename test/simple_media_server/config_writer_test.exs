@@ -26,6 +26,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
           capabilities: %{"media" => %{"available" => true}},
           capabilities_status: "ok",
           capabilities_checked_at: "2026-05-01T12:00:00Z",
+          events_enabled: true,
           events_retention_days: 3,
           events_pull_interval_ms: 10_000,
           source_streams: ["cam1"]
@@ -64,6 +65,7 @@ defmodule SimpleMediaServer.Config.WriterTest do
                "capabilities" => %{"media" => %{"available" => true}},
                "capabilitiesStatus" => "ok",
                "capabilitiesCheckedAt" => "2026-05-01T12:00:00Z",
+               "eventsEnabled" => true,
                "eventsRetentionDays" => 3,
                "eventsPullIntervalMs" => 10_000,
                "sourceStreams" => ["cam1"]
