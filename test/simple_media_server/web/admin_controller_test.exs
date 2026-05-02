@@ -52,6 +52,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "beam-history-chart"
     assert conn.resp_body =~ "disk-history-chart"
     assert conn.resp_body =~ "history-disk-legend"
+    assert conn.resp_body =~ "history-dvr-memory-current"
+    assert conn.resp_body =~ "is-dvr-memory"
+    assert conn.resp_body =~ "is-nginx-memory"
     assert conn.resp_body =~ "BEAM"
     assert conn.resp_body =~ "Ingest CPU"
     assert conn.resp_body =~ "is-beam-memory"
@@ -447,6 +450,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "drawChartHover"
     assert js_conn.resp_body =~ "formatChartTooltipValue"
     assert js_conn.resp_body =~ "historyDiskSeries"
+    assert js_conn.resp_body =~ "historyMemoryLayers"
+    assert js_conn.resp_body =~ "historyDvrMemoryBytes"
     assert js_conn.resp_body =~ "renderDiskDetails"
 
     assert css_conn.status == 200
@@ -454,6 +459,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".metric-grid"
     assert css_conn.resp_body =~ ".bar-row"
     assert css_conn.resp_body =~ ".legend-item.is-beam-memory"
+    assert css_conn.resp_body =~ ".legend-item.is-dvr-memory"
+    assert css_conn.resp_body =~ ".legend-item.is-nginx-memory"
     assert css_conn.resp_body =~ ".legend-item.is-root-disk"
     assert css_conn.resp_body =~ ".legend-item.is-dvr-disk"
     assert css_conn.resp_body =~ ".disk-detail-row"

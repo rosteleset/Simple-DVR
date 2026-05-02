@@ -405,9 +405,22 @@
                       <span class="chart-icon is-ram">▦</span>
                       <h3>RAM</h3>
                     </div>
-                    <strong id="history-memory-current">-</strong>
+                    <div class="chart-values">
+                      <span class="chart-value is-memory-total"><strong id="history-memory-current">-</strong><small>RAM всего</small></span>
+                      <span class="chart-value is-dvr-memory"><strong id="history-dvr-memory-current">-</strong><small>Simple DVR</small></span>
+                      <span class="chart-value is-ingest-memory"><strong id="history-ingest-memory-current">-</strong><small>Ingest</small></span>
+                      <span class="chart-value is-onvif-memory"><strong id="history-onvif-memory-current">-</strong><small>ONVIF</small></span>
+                    </div>
                   </div>
                   <canvas id="memory-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-memory-total">RAM всего</span>
+                    <span class="legend-item is-dvr-memory">Simple DVR</span>
+                    <span class="legend-item is-ingest-memory">Ingest</span>
+                    <span class="legend-item is-onvif-memory">ONVIF</span>
+                    <span class="legend-item is-nginx-memory">nginx</span>
+                    <span class="legend-item is-host-other-memory">Остальная RAM</span>
+                  </div>
                   <div class="chart-meter"><span id="history-memory-meter"></span></div>
                   <div class="chart-note" id="history-memory-note">-</div>
                 </div>

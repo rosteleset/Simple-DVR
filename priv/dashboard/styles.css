@@ -581,6 +581,22 @@ tr:last-child td {
   color: #0891b2;
 }
 
+.chart-value.is-memory-total strong {
+  color: #2aa876;
+}
+
+.chart-value.is-dvr-memory strong {
+  color: #5b84ff;
+}
+
+.chart-value.is-ingest-memory strong {
+  color: #e06b2f;
+}
+
+.chart-value.is-onvif-memory strong {
+  color: #0891b2;
+}
+
 .history-chart {
   display: block;
   width: 100%;
@@ -732,6 +748,30 @@ body.chart-fullscreen-open {
 
 .legend-item.is-beam-memory {
   color: #7c5cff;
+}
+
+.legend-item.is-memory-total {
+  color: #2aa876;
+}
+
+.legend-item.is-dvr-memory {
+  color: #5b84ff;
+}
+
+.legend-item.is-ingest-memory {
+  color: #e06b2f;
+}
+
+.legend-item.is-onvif-memory {
+  color: #0891b2;
+}
+
+.legend-item.is-nginx-memory {
+  color: #4f9f38;
+}
+
+.legend-item.is-host-other-memory {
+  color: #8b949e;
 }
 
 .legend-item.is-root-disk {

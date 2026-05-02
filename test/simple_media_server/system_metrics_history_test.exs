@@ -37,7 +37,11 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
         totalBytes: 1_000,
         beamTotalBytes: 128,
         serviceBeamRssBytes: 256,
-        serviceTotalRssBytes: 512
+        serviceTotalRssBytes: 512,
+        dvrRssBytes: 200,
+        ingestRssBytes: 40,
+        onvifRssBytes: 30,
+        nginxRssBytes: 10
       },
       processes: %{summary: %{total: 12, threads: 34}},
       network: %{
@@ -83,6 +87,11 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.beamMemoryBytes == 256
     assert sample.serviceBeamRssBytes == 256
     assert sample.serviceTotalRssBytes == 512
+    assert sample.dvrMemoryBytes == 200
+    assert sample.ingestMemoryBytes == 40
+    assert sample.onvifMemoryBytes == 30
+    assert sample.nginxMemoryBytes == 10
+    assert sample.hostOtherMemoryBytes == 0
     assert sample.rxBytes == 2_000
     assert sample.txBytes == 3_000
     assert sample.rxBitsPerSecond == 4_000.0
@@ -116,7 +125,10 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
       processes: %{
         simpleDvr: %{
           beamCpuTimeJiffies: 50,
-          byRole: %{onvif: %{cpuTimeJiffies: 12}}
+          byRole: %{
+            dvr: %{totalRssBytes: 180, ingestRssBytes: 20},
+            onvif: %{cpuTimeJiffies: 12, totalRssBytes: 70}
+          }
         },
         summary: %{total: 12, threads: 34}
       },

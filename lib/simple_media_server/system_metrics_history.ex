@@ -43,18 +43,22 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "ingestProcessCpuCorePercent",
                  "ingestProcessCpuPercent",
                  "ingestProcessStreams",
+                 "ingestMemoryBytes",
                  "ingestRunningStreams",
                  "ingestSampledCpuStreams",
                  "ingestUnknownCpuStreams",
+                 "dvrMemoryBytes",
                  "memoryPercent",
                  "memoryTotalBytes",
                  "memoryUsedBytes",
                  "nginxCpuCorePercent",
                  "nginxCpuPercent",
                  "nginxCpuTimeJiffies",
+                 "nginxMemoryBytes",
                  "onvifCpuCorePercent",
                  "onvifCpuPercent",
                  "onvifCpuTimeJiffies",
+                 "onvifMemoryBytes",
                  "serviceBeamRssBytes",
                  "beamOtherCpuPercent",
                  "processCount",
@@ -66,6 +70,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "serviceCpuPercent",
                  "serviceOtherCpuPercent",
                  "serviceTotalRssBytes",
+                 "hostOtherMemoryBytes",
                  "hostOtherCpuPercent",
                  "threadCount",
                  "txBitsPerSecond",
@@ -97,6 +102,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
     memory = map_value(snapshot, :memory)
     processes = map_value(snapshot, :processes)
     service_processes = map_value(processes, :simpleDvr)
+    dvr_processes = get_in_map(service_processes, [:byRole, :dvr])
     onvif_processes = get_in_map(service_processes, [:byRole, :onvif])
     network = map_value(snapshot, :network)
     disks = map_list(snapshot, :disks)
@@ -172,6 +178,29 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         nginx_cpu_percent
       ])
 
+    dvr_memory_bytes =
+      map_value(memory, :dvrRssBytes) ||
+        subtract_bytes(
+          get_in_map(dvr_processes, [:totalRssBytes]),
+          map_value(memory, :ingestRssBytes) || get_in_map(dvr_processes, [:ingestRssBytes])
+        )
+
+    ingest_memory_bytes =
+      map_value(memory, :ingestRssBytes) || get_in_map(dvr_processes, [:ingestRssBytes])
+
+    onvif_memory_bytes =
+      map_value(memory, :onvifRssBytes) || get_in_map(onvif_processes, [:totalRssBytes])
+
+    nginx_memory_bytes = map_value(memory, :nginxRssBytes) || map_value(snapshot, :nginxRssBytes)
+
+    host_other_memory_bytes =
+      host_other_memory_bytes(map_value(memory, :usedBytes), [
+        dvr_memory_bytes,
+        ingest_memory_bytes,
+        onvif_memory_bytes,
+        nginx_memory_bytes
+      ])
+
     %{
       collectedAt: collected_at || DateTime.utc_now() |> DateTime.to_iso8601(),
       unixMs: unix_ms,
@@ -201,6 +230,11 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       memoryPercent: percent(map_value(memory, :usedBytes), map_value(memory, :totalBytes)),
       memoryUsedBytes: map_value(memory, :usedBytes),
       memoryTotalBytes: map_value(memory, :totalBytes),
+      dvrMemoryBytes: dvr_memory_bytes,
+      ingestMemoryBytes: ingest_memory_bytes,
+      onvifMemoryBytes: onvif_memory_bytes,
+      nginxMemoryBytes: nginx_memory_bytes,
+      hostOtherMemoryBytes: host_other_memory_bytes,
       beamMemoryBytes:
         map_value(memory, :serviceBeamRssBytes) || map_value(memory, :beamTotalBytes),
       serviceBeamRssBytes: map_value(memory, :serviceBeamRssBytes),
@@ -403,23 +437,28 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         ingestProcessCpuCorePercent: nil,
         ingestProcessCpuPercent: nil,
         ingestProcessStreams: nil,
+        ingestMemoryBytes: nil,
         ingestRunningStreams: nil,
         ingestSampledCpuStreams: nil,
         ingestUnknownCpuStreams: nil,
+        dvrMemoryBytes: nil,
         beamCpuCorePercent: nil,
         beamCpuPercent: nil,
         beamCpuTimeJiffies: nil,
         onvifCpuCorePercent: nil,
         onvifCpuPercent: nil,
         onvifCpuTimeJiffies: nil,
+        onvifMemoryBytes: nil,
         serviceBeamRssBytes: nil,
         serviceTotalRssBytes: nil,
         nginxCpuCorePercent: nil,
         nginxCpuPercent: nil,
         nginxCpuTimeJiffies: nil,
+        nginxMemoryBytes: nil,
         serviceCpuPercent: nil,
         beamOtherCpuPercent: nil,
         serviceOtherCpuPercent: nil,
+        hostOtherMemoryBytes: nil,
         hostOtherCpuPercent: nil
       },
       sample
@@ -583,6 +622,24 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
   end
 
   defp host_other_cpu_percent(_cpu_percent, _components), do: nil
+
+  defp subtract_bytes(total, subtract) when is_number(total) and is_number(subtract) do
+    max(total - subtract, 0)
+  end
+
+  defp subtract_bytes(_total, _subtract), do: nil
+
+  defp host_other_memory_bytes(used_bytes, components)
+       when is_number(used_bytes) and is_list(components) do
+    values = Enum.filter(components, &is_number/1)
+
+    case values do
+      [] -> nil
+      _values -> max(used_bytes - Enum.sum(values), 0)
+    end
+  end
+
+  defp host_other_memory_bytes(_used_bytes, _components), do: nil
 
   defp maybe_put_ingest_profile(snapshot) do
     case history_ingest_profile() do

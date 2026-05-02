@@ -36,6 +36,9 @@
     historyIngestCpuCurrent: document.getElementById("history-ingest-cpu-current"),
     historyOnvifCpuCurrent: document.getElementById("history-onvif-cpu-current"),
     historyMemoryCurrent: document.getElementById("history-memory-current"),
+    historyDvrMemoryCurrent: document.getElementById("history-dvr-memory-current"),
+    historyIngestMemoryCurrent: document.getElementById("history-ingest-memory-current"),
+    historyOnvifMemoryCurrent: document.getElementById("history-onvif-memory-current"),
     historyBeamCurrent: document.getElementById("history-beam-current"),
     historyDiskCurrent: document.getElementById("history-disk-current"),
     historyCpuMeter: document.getElementById("history-cpu-meter"),
@@ -212,6 +215,9 @@
     setText(els.historyIngestCpuCurrent, formatPercent(latest.ingestCpuPercent));
     setText(els.historyOnvifCpuCurrent, formatPercent(historyOnvifCpu(latest)));
     setText(els.historyMemoryCurrent, formatPercent(latest.memoryPercent));
+    setText(els.historyDvrMemoryCurrent, formatBytes(historyDvrMemoryBytes(latest)));
+    setText(els.historyIngestMemoryCurrent, formatBytes(historyIngestMemoryBytes(latest)));
+    setText(els.historyOnvifMemoryCurrent, formatBytes(historyOnvifMemoryBytes(latest)));
     setText(els.historyBeamCurrent, formatBytes(latest.beamMemoryBytes));
     setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
     setMeter(els.historyCpuMeter, latest.cpuPercent);
@@ -223,7 +229,7 @@
     );
     setText(
       els.historyMemoryNote,
-      `${formatBytes(latest.memoryUsedBytes)} из ${formatBytes(latest.memoryTotalBytes)}`
+      historyMemoryNote(latest)
     );
     setText(els.historyBeamNote, `BEAM RSS ${formatBytes(latest.beamMemoryBytes)}`);
     renderDiskLegend(els.historyDiskLegend, diskSeries);
@@ -246,7 +252,9 @@
     drawTimeChart(els.memoryHistoryChart, samples, {
       unit: "%",
       maxY: 100,
-      series: [{ key: "memoryPercent", label: "RAM", color: "#2aa876", format: formatPercent }]
+      stackedArea: true,
+      series: historyMemoryLayers(),
+      overlays: historyMemoryOverlays()
     });
     drawTimeChart(els.beamHistoryChart, samples, {
       unit: "MB",
@@ -350,6 +358,52 @@
     ];
   }
 
+  function historyMemoryLayers() {
+    return [
+      {
+        label: "Simple DVR",
+        color: "#5b84ff",
+        fillColor: "rgba(91, 132, 255, 0.46)",
+        value: historyDvrMemoryPercent,
+        format: formatPercent
+      },
+      {
+        label: "Ingest",
+        color: "#e06b2f",
+        fillColor: "rgba(224, 107, 47, 0.62)",
+        value: historyIngestMemoryPercent,
+        format: formatPercent
+      },
+      {
+        label: "ONVIF",
+        color: "#0891b2",
+        fillColor: "rgba(8, 145, 178, 0.42)",
+        value: historyOnvifMemoryPercent,
+        format: formatPercent
+      },
+      {
+        label: "nginx",
+        color: "#4f9f38",
+        fillColor: "rgba(79, 159, 56, 0.38)",
+        value: historyNginxMemoryPercent,
+        format: formatPercent
+      },
+      {
+        label: "Остальная RAM",
+        color: "#8b949e",
+        fillColor: "rgba(139, 148, 158, 0.34)",
+        value: historyHostOtherMemoryPercent,
+        format: formatPercent
+      }
+    ];
+  }
+
+  function historyMemoryOverlays() {
+    return [
+      { key: "memoryPercent", label: "RAM всего", color: "#2aa876", format: formatPercent, lineWidth: 2 }
+    ];
+  }
+
   function historyIngestCpu(row) {
     const ingest = numberOrNull(row && row.ingestCpuPercent);
     const total = numberOrNull(row && row.cpuPercent);
@@ -405,6 +459,88 @@
     const nginx = numberOrNull(row && row.nginxCpuPercent);
     if (total == null) return null;
     return clamp(total - (service || 0) - (nginx || 0), 0, 100);
+  }
+
+  function historyDvrMemoryBytes(row) {
+    const value = numberOrNull(row && row.dvrMemoryBytes);
+    if (value != null) return value;
+
+    const service = numberOrNull(row && row.serviceTotalRssBytes);
+    const ingest = numberOrNull(row && row.ingestMemoryBytes) || 0;
+    const onvif = numberOrNull(row && row.onvifMemoryBytes) || 0;
+    if (service != null) return Math.max(service - ingest - onvif, 0);
+
+    return numberOrNull(row && row.beamMemoryBytes);
+  }
+
+  function historyIngestMemoryBytes(row) {
+    return numberOrNull(row && row.ingestMemoryBytes);
+  }
+
+  function historyOnvifMemoryBytes(row) {
+    return numberOrNull(row && row.onvifMemoryBytes);
+  }
+
+  function historyNginxMemoryBytes(row) {
+    return numberOrNull(row && row.nginxMemoryBytes);
+  }
+
+  function historyHostOtherMemoryBytes(row) {
+    const value = numberOrNull(row && row.hostOtherMemoryBytes);
+    if (value != null) return value;
+
+    const used = numberOrNull(row && row.memoryUsedBytes);
+    if (used == null) return null;
+
+    const components = [
+      historyDvrMemoryBytes(row),
+      historyIngestMemoryBytes(row),
+      historyOnvifMemoryBytes(row),
+      historyNginxMemoryBytes(row)
+    ].filter((item) => item != null);
+
+    return components.length === 0 ? null : Math.max(used - components.reduce((sum, item) => sum + item, 0), 0);
+  }
+
+  function historyDvrMemoryPercent(row) {
+    return historyMemoryPercent(row, historyDvrMemoryBytes(row));
+  }
+
+  function historyIngestMemoryPercent(row) {
+    return historyMemoryPercent(row, historyIngestMemoryBytes(row));
+  }
+
+  function historyOnvifMemoryPercent(row) {
+    return historyMemoryPercent(row, historyOnvifMemoryBytes(row));
+  }
+
+  function historyNginxMemoryPercent(row) {
+    return historyMemoryPercent(row, historyNginxMemoryBytes(row));
+  }
+
+  function historyHostOtherMemoryPercent(row) {
+    return historyMemoryPercent(row, historyHostOtherMemoryBytes(row));
+  }
+
+  function historyMemoryPercent(row, bytes) {
+    const total = numberOrNull(row && row.memoryTotalBytes);
+    if (bytes == null || total == null || total <= 0) return null;
+    return clamp((bytes / total) * 100, 0, 100);
+  }
+
+  function historyMemoryNote(row) {
+    const base = `${formatBytes(row && row.memoryUsedBytes)} из ${formatBytes(row && row.memoryTotalBytes)}`;
+    const parts = [
+      ["Simple DVR", historyDvrMemoryBytes(row)],
+      ["Ingest", historyIngestMemoryBytes(row)],
+      ["ONVIF", historyOnvifMemoryBytes(row)],
+      ["nginx", historyNginxMemoryBytes(row)],
+      ["остальная RAM", historyHostOtherMemoryBytes(row)]
+    ]
+      .filter(([_label, value]) => value != null)
+      .map(([label, value]) => `${label} ${formatBytes(value)}`);
+
+    return parts.length === 0 ? base : `${base} · ${parts.join(" · ")}`;
   }
 
   function historyDisksFromSample(sample) {
