@@ -21,6 +21,11 @@ const NIF_THREAD_STACK_SIZE: usize = 1024 * 1024;
 const RTSP_IO_TIMEOUT_US: &str = "15000000";
 const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
 const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
+const HEVC_HEADER_REPAIR_MAX_PACKETS: usize = 512;
+const HEVC_HEADER_REPAIR_MAX_WAIT: Duration = Duration::from_secs(12);
+const HEVC_NAL_VPS: u8 = 32;
+const HEVC_NAL_SPS: u8 = 33;
+const HEVC_NAL_PPS: u8 = 34;
 
 mod atoms {
     rustler::atoms! {
@@ -132,6 +137,18 @@ struct TimestampState {
     last_dts: Option<i64>,
     last_raw_dts: Option<i64>,
     wrap_offset: i64,
+}
+
+#[derive(Clone)]
+struct InputStreamInfo {
+    medium: media::Type,
+    codec_id: codec::Id,
+    h264_parameter_sets: Vec<Vec<u8>>,
+}
+
+struct BufferedPacket {
+    ist_index: usize,
+    packet: ffmpeg::Packet,
 }
 
 static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
@@ -578,6 +595,15 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let output_setup_start = Instant::now();
     let (mut octx, output_options) = output_context(&config)?;
 
+    let input_stream_infos = ictx
+        .streams()
+        .map(|stream| InputStreamInfo {
+            medium: stream.parameters().medium(),
+            codec_id: stream.parameters().id(),
+            h264_parameter_sets: h264_parameter_sets(&stream),
+        })
+        .collect::<Vec<_>>();
+
     let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
     let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
     let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
@@ -585,6 +611,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut ost_index = 0i32;
     let mut video_selected = false;
     let mut audio_selected = false;
+    let mut hevc_video_mapping = None;
 
     for (ist_index, ist) in ictx.streams().enumerate() {
         let medium = ist.parameters().medium();
@@ -616,6 +643,10 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         ost.set_parameters(ist.parameters());
 
         set_output_codec_tag(&mut ost, ist.parameters().id());
+
+        if medium == media::Type::Video && ist.parameters().id() == codec::Id::HEVC {
+            hevc_video_mapping = Some((ist_index, stream_mapping[ist_index] as usize));
+        }
     }
 
     if !video_selected {
@@ -623,6 +654,54 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     }
 
     add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
+
+    let mut packets = ictx.packets();
+    let mut preheader_packets = Vec::new();
+
+    if let Some((hevc_ist_index, hevc_ost_index)) = hevc_video_mapping {
+        let scan_start = Instant::now();
+
+        // Some cameras expose truncated HEVC hvcC parameter sets in extradata, while full
+        // VPS/SPS/PPS arrive only in-band on the first keyframe.
+        while preheader_packets.len() < HEVC_HEADER_REPAIR_MAX_PACKETS
+            && scan_start.elapsed() < HEVC_HEADER_REPAIR_MAX_WAIT
+        {
+            if shared.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+
+            let input_read_start = Instant::now();
+            let next_packet = packets.next();
+            add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+
+            let Some((stream, packet)) = next_packet else {
+                break;
+            };
+
+            let ist_index = stream.index();
+            let Some(info) = input_stream_infos.get(ist_index) else {
+                continue;
+            };
+
+            count_packet_stats(&shared, info.medium);
+
+            let key_hevc_packet = ist_index == hevc_ist_index && packet.is_key();
+            let repaired = if key_hevc_packet {
+                match packet.data() {
+                    Some(data) => repair_output_hevc_extradata(&mut octx, hevc_ost_index, data)?,
+                    None => false,
+                }
+            } else {
+                false
+            };
+
+            preheader_packets.push(BufferedPacket { ist_index, packet });
+
+            if key_hevc_packet || repaired {
+                break;
+            }
+        }
+    }
 
     let write_header_start = Instant::now();
     octx.write_header_with(output_options)
@@ -635,9 +714,32 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut pending_packets = (0..ost_index).map(|_| None).collect::<Vec<_>>();
 
     let mut ingest_result = Ok(());
-    let mut packets = ictx.packets();
+
+    for buffered in preheader_packets {
+        if let Err(reason) = process_ingest_packet(
+            &config,
+            &shared,
+            &input_stream_infos,
+            buffered.ist_index,
+            buffered.packet,
+            &ist_time_bases,
+            &generated_durations,
+            &mut generated_next_dts,
+            &mut timestamp_states,
+            &stream_mapping,
+            &mut pending_packets,
+            &mut octx,
+        ) {
+            ingest_result = Err(reason);
+            break;
+        }
+    }
 
     loop {
+        if ingest_result.is_err() {
+            break;
+        }
+
         if shared.stop.load(Ordering::Relaxed) {
             break;
         }
@@ -646,79 +748,31 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         let next_packet = packets.next();
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
-        let Some((stream, mut packet)) = next_packet else {
+        let Some((stream, packet)) = next_packet else {
             break;
         };
 
-        shared.stats.packets_total.fetch_add(1, Ordering::Relaxed);
-        shared
-            .stats
-            .last_packet_unix_ms
-            .store(unix_epoch_ms(), Ordering::Relaxed);
+        let ist_index = stream.index();
+        let Some(info) = input_stream_infos.get(ist_index) else {
+            continue;
+        };
 
-        match stream.parameters().medium() {
-            media::Type::Video => {
-                shared.stats.video_packets.fetch_add(1, Ordering::Relaxed);
-            }
-            media::Type::Audio => {
-                shared.stats.audio_packets.fetch_add(1, Ordering::Relaxed);
-            }
-            _ => {}
-        }
+        count_packet_stats(&shared, info.medium);
 
-        let packet_result = (|| -> Result<(), String> {
-            let ist_index = stream.index();
-            let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
-
-            if mapped < 0 {
-                shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-                return Ok(());
-            }
-
-            let ost = octx
-                .stream(mapped as usize)
-                .ok_or_else(|| "output_stream_missing".to_string())?;
-
-            let timestamp_start = Instant::now();
-            fill_missing_input_timestamps(
-                &mut packet,
-                &mut generated_next_dts[ist_index],
-                generated_durations[ist_index],
-            );
-            maybe_broadcast_webrtc_sample(
-                &config,
-                &stream,
-                &packet,
-                ist_time_bases[ist_index],
-                generated_durations[ist_index],
-            );
-            packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
-            normalize_packet_duration(
-                &mut packet,
-                ist_time_bases[ist_index],
-                ost.time_base(),
-                generated_durations[ist_index],
-            );
-            packet.set_position(-1);
-            packet.set_stream(mapped as usize);
-            normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped as usize]);
-            add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
-
-            let write_start = Instant::now();
-            write_packet_with_next_duration(
-                packet,
-                &mut pending_packets[mapped as usize],
-                &mut octx,
-            )
-            .map(|result| {
-                add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
-                result
-            })
-            .map_err(|reason| {
-                add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
-                reason
-            })
-        })();
+        let packet_result = process_ingest_packet(
+            &config,
+            &shared,
+            &input_stream_infos,
+            ist_index,
+            packet,
+            &ist_time_bases,
+            &generated_durations,
+            &mut generated_next_dts,
+            &mut timestamp_states,
+            &stream_mapping,
+            &mut pending_packets,
+            &mut octx,
+        );
 
         if let Err(reason) = packet_result {
             ingest_result = Err(reason);
@@ -736,6 +790,90 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     }
 
     ingest_result.and(cleanup_result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_ingest_packet(
+    config: &IngestConfig,
+    shared: &SharedState,
+    input_stream_infos: &[InputStreamInfo],
+    ist_index: usize,
+    mut packet: ffmpeg::Packet,
+    ist_time_bases: &[Rational],
+    generated_durations: &[i64],
+    generated_next_dts: &mut [Option<i64>],
+    timestamp_states: &mut [TimestampState],
+    stream_mapping: &[i32],
+    pending_packets: &mut [Option<ffmpeg::Packet>],
+    octx: &mut format::context::Output,
+) -> Result<(), String> {
+    let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+
+    if mapped < 0 {
+        shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    let info = input_stream_infos
+        .get(ist_index)
+        .ok_or_else(|| "input_stream_info_missing".to_string())?;
+    let ost = octx
+        .stream(mapped as usize)
+        .ok_or_else(|| "output_stream_missing".to_string())?;
+
+    let timestamp_start = Instant::now();
+    fill_missing_input_timestamps(
+        &mut packet,
+        &mut generated_next_dts[ist_index],
+        generated_durations[ist_index],
+    );
+    maybe_broadcast_webrtc_sample(
+        config,
+        info,
+        &packet,
+        ist_time_bases[ist_index],
+        generated_durations[ist_index],
+    );
+    packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
+    normalize_packet_duration(
+        &mut packet,
+        ist_time_bases[ist_index],
+        ost.time_base(),
+        generated_durations[ist_index],
+    );
+    packet.set_position(-1);
+    packet.set_stream(mapped as usize);
+    normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped as usize]);
+    add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
+
+    let write_start = Instant::now();
+    write_packet_with_next_duration(packet, &mut pending_packets[mapped as usize], octx)
+        .map(|result| {
+            add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+            result
+        })
+        .map_err(|reason| {
+            add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+            reason
+        })
+}
+
+fn count_packet_stats(shared: &SharedState, medium: media::Type) {
+    shared.stats.packets_total.fetch_add(1, Ordering::Relaxed);
+    shared
+        .stats
+        .last_packet_unix_ms
+        .store(unix_epoch_ms(), Ordering::Relaxed);
+
+    match medium {
+        media::Type::Video => {
+            shared.stats.video_packets.fetch_add(1, Ordering::Relaxed);
+        }
+        media::Type::Audio => {
+            shared.stats.audio_packets.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => {}
+    }
 }
 
 fn fill_missing_input_timestamps(
@@ -1156,7 +1294,7 @@ fn finish_output(
 
 fn maybe_broadcast_webrtc_sample(
     config: &IngestConfig,
-    stream: &ffmpeg::format::stream::Stream<'_>,
+    stream_info: &InputStreamInfo,
     packet: &ffmpeg::Packet,
     input_time_base: Rational,
     estimated_duration: i64,
@@ -1165,9 +1303,7 @@ fn maybe_broadcast_webrtc_sample(
         return;
     }
 
-    if stream.parameters().medium() != media::Type::Video
-        || stream.parameters().id() != codec::Id::H264
-    {
+    if stream_info.medium != media::Type::Video || stream_info.codec_id != codec::Id::H264 {
         return;
     }
 
@@ -1176,7 +1312,7 @@ fn maybe_broadcast_webrtc_sample(
     };
 
     let parameter_sets = if packet.is_key() {
-        h264_parameter_sets(stream)
+        stream_info.h264_parameter_sets.clone()
     } else {
         Vec::new()
     };
@@ -1225,6 +1361,233 @@ fn h264_sample_bytes(
     }
 
     Some(bytes::Bytes::from(sample))
+}
+
+fn repair_output_hevc_extradata(
+    octx: &mut format::context::Output,
+    output_stream_index: usize,
+    packet_data: &[u8],
+) -> Result<bool, String> {
+    let packet_sets = hevc_packet_parameter_sets(packet_data);
+
+    if packet_sets.is_empty() {
+        return Ok(false);
+    }
+
+    let mut stream = octx
+        .stream_mut(output_stream_index)
+        .ok_or_else(|| "hevc_output_stream_missing".to_string())?;
+
+    unsafe {
+        let stream_ptr = stream.as_mut_ptr();
+        if stream_ptr.is_null() || (*stream_ptr).codecpar.is_null() {
+            return Ok(false);
+        }
+
+        let params = (*stream_ptr).codecpar;
+        if (*params).codec_id != codec::Id::HEVC.into()
+            || (*params).extradata.is_null()
+            || (*params).extradata_size <= 0
+        {
+            return Ok(false);
+        }
+
+        let extradata =
+            std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
+        let Some(repaired) = repair_hevc_hvcc_parameter_sets(extradata, &packet_sets) else {
+            return Ok(false);
+        };
+
+        replace_codecpar_extradata(params, &repaired)?;
+        Ok(true)
+    }
+}
+
+unsafe fn replace_codecpar_extradata(
+    params: *mut ffi::AVCodecParameters,
+    extradata: &[u8],
+) -> Result<(), String> {
+    let padding = ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize;
+    let allocation_size = extradata
+        .len()
+        .checked_add(padding)
+        .ok_or_else(|| "hevc_extradata_too_large".to_string())?;
+    let ptr = ffi::av_mallocz(allocation_size) as *mut u8;
+
+    if ptr.is_null() {
+        return Err("hevc_extradata_alloc_failed".to_string());
+    }
+
+    std::ptr::copy_nonoverlapping(extradata.as_ptr(), ptr, extradata.len());
+
+    if !(*params).extradata.is_null() {
+        ffi::av_free((*params).extradata as *mut libc::c_void);
+    }
+
+    (*params).extradata = ptr;
+    (*params).extradata_size = extradata.len() as i32;
+    Ok(())
+}
+
+fn repair_hevc_hvcc_parameter_sets(hvcc: &[u8], packet_sets: &[(u8, Vec<u8>)]) -> Option<Vec<u8>> {
+    if hvcc.len() < 23 || hvcc[0] != 1 {
+        return None;
+    }
+
+    let mut pos = 23usize;
+    let mut changed = false;
+    let mut out = Vec::with_capacity(hvcc.len() + 32);
+    out.extend_from_slice(&hvcc[..23]);
+
+    for _ in 0..hvcc[22] {
+        if pos + 3 > hvcc.len() {
+            return None;
+        }
+
+        let header = hvcc[pos];
+        pos += 1;
+        let nal_type = header & 0x3f;
+        let count = u16::from_be_bytes([hvcc[pos], hvcc[pos + 1]]) as usize;
+        pos += 2;
+
+        let mut nals = Vec::with_capacity(count.max(1));
+
+        for _ in 0..count {
+            let nal = read_hvcc_nal(hvcc, &mut pos)?;
+            nals.push(nal);
+        }
+
+        if matches!(nal_type, HEVC_NAL_VPS | HEVC_NAL_SPS | HEVC_NAL_PPS) {
+            if let Some(packet_nal) = packet_sets
+                .iter()
+                .find_map(|(packet_type, nal)| (*packet_type == nal_type).then_some(nal))
+            {
+                let should_replace = nals.is_empty()
+                    || nals
+                        .iter()
+                        .any(|existing| existing.len() < packet_nal.len());
+
+                if should_replace {
+                    nals.clear();
+                    nals.push(packet_nal.clone());
+                    changed = true;
+                }
+            }
+        }
+
+        out.push(header);
+        out.extend_from_slice(&(nals.len() as u16).to_be_bytes());
+
+        for nal in nals {
+            if nal.len() > u16::MAX as usize {
+                return None;
+            }
+
+            out.extend_from_slice(&(nal.len() as u16).to_be_bytes());
+            out.extend_from_slice(&nal);
+        }
+    }
+
+    if pos == hvcc.len() && changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn read_hvcc_nal(data: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
+    if *pos + 2 > data.len() {
+        return None;
+    }
+
+    let len = u16::from_be_bytes([data[*pos], data[*pos + 1]]) as usize;
+    *pos += 2;
+
+    if len == 0 || *pos + len > data.len() {
+        return None;
+    }
+
+    let nal = data[*pos..*pos + len].to_vec();
+    *pos += len;
+    Some(nal)
+}
+
+fn hevc_packet_parameter_sets(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    hevc_packet_nals(data)
+        .into_iter()
+        .filter_map(|nal| {
+            let nal_type = hevc_nal_type(&nal)?;
+
+            if matches!(nal_type, HEVC_NAL_VPS | HEVC_NAL_SPS | HEVC_NAL_PPS) {
+                Some((nal_type, nal))
+            } else {
+                None
+            }
+        })
+        .fold(Vec::new(), |mut acc, (nal_type, nal)| {
+            if !acc
+                .iter()
+                .any(|(existing_type, _)| *existing_type == nal_type)
+            {
+                acc.push((nal_type, nal));
+            }
+
+            acc
+        })
+}
+
+fn hevc_packet_nals(data: &[u8]) -> Vec<Vec<u8>> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+
+    if has_annex_b_start_code(data) {
+        return split_annex_b_nals(data);
+    }
+
+    if let Some(nals) = length_prefixed_nals(data, 4) {
+        return nals;
+    }
+
+    hevc_nal_type(data)
+        .map(|_| vec![data.to_vec()])
+        .unwrap_or_default()
+}
+
+fn length_prefixed_nals(data: &[u8], length_size: usize) -> Option<Vec<Vec<u8>>> {
+    if length_size == 0 || length_size > 4 {
+        return None;
+    }
+
+    let mut pos = 0usize;
+    let mut nals = Vec::new();
+
+    while pos + length_size <= data.len() {
+        let mut len = 0usize;
+
+        for byte in &data[pos..pos + length_size] {
+            len = (len << 8) | usize::from(*byte);
+        }
+
+        pos += length_size;
+
+        if len == 0 || pos + len > data.len() {
+            return None;
+        }
+
+        nals.push(data[pos..pos + len].to_vec());
+        pos += len;
+    }
+
+    if pos == data.len() && !nals.is_empty() {
+        Some(nals)
+    } else {
+        None
+    }
+}
+
+fn hevc_nal_type(nal: &[u8]) -> Option<u8> {
+    nal.first().map(|header| (header >> 1) & 0x3f)
 }
 
 fn has_annex_b_start_code(data: &[u8]) -> bool {
@@ -1637,6 +2000,78 @@ mod tests {
                 0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0xaa
             ])
         );
+    }
+
+    #[test]
+    fn hevc_keyframe_parameter_sets_repair_short_hvcc_pps() {
+        let hvcc = hex_bytes(
+            "01214000000090000000000096f000fcfdf8f800000f03\
+             a00001000440010c01\
+             a10001000442010121\
+             a2000100044401c0f7",
+        );
+        let full_pps = hex_bytes("4401c0f7c0e6d9");
+        let packet = length_prefixed_sample(&[
+            hex_bytes("40010c01"),
+            hex_bytes("42010121"),
+            full_pps.clone(),
+            hex_bytes("2601aabbcc"),
+        ]);
+        let packet_sets = hevc_packet_parameter_sets(&packet);
+
+        let repaired = repair_hevc_hvcc_parameter_sets(&hvcc, &packet_sets).unwrap();
+
+        assert!(repaired.len() > hvcc.len());
+        assert!(repaired
+            .windows(full_pps.len())
+            .any(|window| window == full_pps));
+        assert!(!repaired
+            .windows(6)
+            .any(|window| window == [0, 4, 0x44, 0x01, 0xc0, 0xf7]));
+    }
+
+    #[test]
+    fn hevc_packet_parameter_sets_parse_length_prefixed_samples() {
+        let packet = length_prefixed_sample(&[
+            hex_bytes("40010c01"),
+            hex_bytes("42010121"),
+            hex_bytes("4401c0f7c0e6d9"),
+            hex_bytes("2601aabbcc"),
+        ]);
+
+        let sets = hevc_packet_parameter_sets(&packet);
+
+        assert_eq!(
+            sets.iter()
+                .map(|(nal_type, _)| *nal_type)
+                .collect::<Vec<_>>(),
+            vec![32, 33, 34]
+        );
+    }
+
+    fn length_prefixed_sample(nals: &[Vec<u8>]) -> Vec<u8> {
+        let mut sample = Vec::new();
+
+        for nal in nals {
+            sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            sample.extend_from_slice(nal);
+        }
+
+        sample
+    }
+
+    fn hex_bytes(value: &str) -> Vec<u8> {
+        let clean = value
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>();
+
+        assert_eq!(clean.len() % 2, 0);
+
+        (0..clean.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&clean[index..index + 2], 16).unwrap())
+            .collect()
     }
 }
 
