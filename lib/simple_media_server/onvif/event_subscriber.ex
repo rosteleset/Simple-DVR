@@ -17,6 +17,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   @pull_message_limit 50
   @retry_delay_ms 10_000
   @status_table :simple_media_server_onvif_event_subscriber_status
+  @compact_memory_threshold_bytes 1_000_000
 
   def start_link(%OnvifDevice{} = device) do
     GenServer.start_link(__MODULE__, device, name: Names.onvif_event_subscriber(device.id))
@@ -164,7 +165,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         }
 
         Process.send_after(self(), :pull, 0)
-        {:noreply, put_status(next_state)}
+        put_status_and_noreply(next_state)
 
       {:error, reason} ->
         EventLogStore.append(
@@ -182,15 +183,19 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         Process.send_after(self(), :connect, @retry_delay_ms)
         state = maybe_record_connection_lost(state, reason, "subscribe")
 
-        {:noreply,
-         put_status(%{state | state: "error", last_error: inspect(reason), subscription: nil})}
+        put_status_and_noreply(%{
+          state
+          | state: "error",
+            last_error: inspect(reason),
+            subscription: nil
+        })
     end
   end
 
   @impl true
   def handle_info(:pull, %{subscription: nil} = state) do
     Process.send_after(self(), :connect, @retry_delay_ms)
-    {:noreply, put_status(%{state | state: "connecting"})}
+    put_status_and_noreply(%{state | state: "connecting"})
   end
 
   @impl true
@@ -228,7 +233,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         # The next poll is scheduled only after the current PullMessages request
         # has returned, so one device never has overlapping ONVIF event pulls.
         Process.send_after(self(), :pull, next_pull_delay_ms(notification_count, state))
-        {:noreply, put_status(next_state)}
+        put_status_and_noreply(next_state)
 
       {:error, reason} ->
         if pull_timeout?(reason) do
@@ -239,13 +244,12 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
           # of dropping the collector and losing the desired subscription state.
           Process.send_after(self(), :pull, state.pull_interval_ms)
 
-          {:noreply,
-           put_status(%{
-             state
-             | state: "running",
-               last_error: nil,
-               last_pull_at: pulled_at
-           })}
+          put_status_and_noreply(%{
+            state
+            | state: "running",
+              last_error: nil,
+              last_pull_at: pulled_at
+          })
         else
           _ = Events.unsubscribe(state.device, state.subscription)
           state = maybe_record_connection_lost(state, reason, "pull")
@@ -260,14 +264,13 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
           Process.send_after(self(), :connect, @retry_delay_ms)
 
-          {:noreply,
-           put_status(%{
-             state
-             | state: "error",
-               subscription: nil,
-               last_error: inspect(reason),
-               last_pull_at: received_at()
-           })}
+          put_status_and_noreply(%{
+            state
+            | state: "error",
+              subscription: nil,
+              last_error: inspect(reason),
+              last_pull_at: received_at()
+          })
         end
     end
   end
@@ -330,6 +333,23 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
     ensure_status_table()
     :ets.insert(@status_table, {state.device.id, self(), status_map(state)})
     state
+  end
+
+  defp put_status_and_noreply(state) do
+    state = put_status(state)
+
+    if large_process_heap?() do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp large_process_heap? do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when bytes >= @compact_memory_threshold_bytes -> true
+      _other -> false
+    end
   end
 
   defp delete_status(device_id) do

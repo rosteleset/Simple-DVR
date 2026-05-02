@@ -9,6 +9,8 @@ defmodule SimpleMediaServer.Onvif.Boot do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Onvif
 
+  @compact_memory_threshold_bytes 1_000_000
+
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
@@ -38,6 +40,17 @@ defmodule SimpleMediaServer.Onvif.Boot do
       onvifEventCollectorFailures: failed
     })
 
-    {:noreply, state}
+    if large_process_heap?() do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp large_process_heap? do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when bytes >= @compact_memory_threshold_bytes -> true
+      _other -> false
+    end
   end
 end
