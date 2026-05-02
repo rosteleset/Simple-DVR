@@ -117,8 +117,16 @@ defmodule SimpleMediaServer.Web.OnvifController do
 
   def reload_runtime_config(conn) do
     case SimpleMediaServer.Config.Store.reload() do
-      {:ok, config} -> ControllerHelpers.send_json(conn, 200, %{ok: true, config: config})
-      {:error, reason} -> send_error(conn, {:config_reload_failed, reason})
+      {:ok, config} ->
+        ControllerHelpers.send_json(conn, 200, %{
+          ok: true,
+          cameras: length(config.cameras || []),
+          onvifDevices: length(config.onvif_devices || []),
+          eventCollectors: Enum.count(config.onvif_devices || [], &(&1.events_enabled == true))
+        })
+
+      {:error, reason} ->
+        send_error(conn, {:config_reload_failed, reason})
     end
   end
 

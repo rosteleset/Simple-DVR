@@ -11,6 +11,7 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
   alias SimpleMediaServer.Config.Writer
   alias SimpleMediaServer.Onvif.EventSubscriber
   alias SimpleMediaServer.Onvif.EventStore
+  alias SimpleMediaServer.Web.OnvifRuntimeRouter
   alias SimpleMediaServer.Web.Router
 
   setup do
@@ -483,6 +484,36 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
              Jason.decode!(stop_conn.resp_body)
 
     assert {:ok, %{events_enabled: false}} = Store.fetch_onvif_device("dev1")
+  end
+
+  test "runtime config reload returns JSON summary", %{config_path: config_path} do
+    :ok =
+      File.write!(
+        config_path,
+        Jason.encode!(
+          Writer.to_map(%Config{
+            cameras: [%Camera{name: "cam1", source: "rtsp://example.invalid/live"}],
+            onvif_devices: [
+              %OnvifDevice{id: "dev1", host: "10.0.0.1", events_enabled: true},
+              %OnvifDevice{id: "dev2", host: "10.0.0.2", events_enabled: false}
+            ]
+          })
+        )
+      )
+
+    conn =
+      conn(:post, "/api/onvif/runtime/config/reload", Jason.encode!(%{}))
+      |> put_json_content_type()
+      |> OnvifRuntimeRouter.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "ok" => true,
+             "cameras" => 1,
+             "onvifDevices" => 2,
+             "eventCollectors" => 1
+           } = Jason.decode!(conn.resp_body)
   end
 
   test "bulk event collectors validates action and selection" do
