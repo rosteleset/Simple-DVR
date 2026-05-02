@@ -668,6 +668,7 @@
     container.appendChild(reset);
 
     const clear = timelineButton("×", "Сбросить фильтр");
+    clear.classList.add("is-clear-selection");
     clear.dataset.timelineAction = "clear-selection";
     clear.disabled = !selection;
     container.appendChild(clear);

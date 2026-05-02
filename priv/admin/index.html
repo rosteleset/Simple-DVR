@@ -44,7 +44,7 @@
     <main class="app-pages">
       <section class="top-page is-active" id="page-main">
         <div class="layout">
-          <aside class="sidebar">
+          <aside class="sidebar" id="streams-sidebar">
             <div class="section-head">
               <h2>Потоки</h2>
               <div class="sidebar-actions">
@@ -99,6 +99,16 @@
               </div>
             </div>
             <div class="stream-list" id="stream-list"></div>
+            <button
+              class="stream-sidebar-scroll-top"
+              id="stream-sidebar-scroll-top"
+              type="button"
+              aria-label="К началу списка потоков"
+              title="К началу списка потоков"
+              hidden
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>
+            </button>
           </aside>
 
           <section class="workspace">

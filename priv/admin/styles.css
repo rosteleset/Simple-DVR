@@ -349,14 +349,36 @@ button.stream-stat:hover,
   gap: 8px;
 }
 
+.stream-sidebar-scroll-top {
+  position: sticky;
+  bottom: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  margin: 12px 0 0 auto;
+  border-radius: 999px;
+  padding: 0;
+  box-shadow: var(--shadow);
+}
+
+.stream-sidebar-scroll-top[hidden] {
+  display: none;
+}
+
+.stream-sidebar-scroll-top svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
 .stream-search {
   margin-bottom: 12px;
 }
 
 .bulk-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
   display: grid;
   gap: 8px;
   margin-bottom: 12px;
@@ -644,6 +666,7 @@ button.stream-stat:hover,
 }
 
 .api-help {
+  margin-top: 22px;
   margin-bottom: 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -653,14 +676,15 @@ button.stream-stat:hover,
 
 .api-help summary {
   cursor: pointer;
-  padding: 12px 14px;
+  padding: 18px 24px;
   font-weight: 650;
+  line-height: 1.25;
 }
 
 .api-link-list {
   display: grid;
   gap: 8px;
-  padding: 0 14px 14px;
+  padding: 0 24px 18px;
 }
 
 .api-group-title {
@@ -1756,6 +1780,28 @@ video {
   opacity: 0.62;
 }
 
+.interval-timeline-button.is-clear-selection {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  min-width: 30px;
+  padding: 0;
+  font-size: 18px;
+}
+
+.interval-timeline-button.is-clear-selection:not(:disabled) {
+  border-color: rgba(246, 204, 106, 0.58);
+  color: #ffd98d;
+}
+
+.interval-timeline-button.is-clear-selection:disabled {
+  border-color: rgba(246, 204, 106, 0.34);
+  background: rgba(246, 204, 106, 0.14);
+  color: rgba(255, 217, 141, 0.74);
+  opacity: 1;
+}
+
 .interval-timeline-control-divider {
   width: 1px;
   height: 22px;
@@ -2325,7 +2371,7 @@ video {
   --line-strong: #d8cfc2;
   --accent: #c9943f;
   --accent-2: #1f9e63;
-  --gold: #c9943f;
+  --gold: #C1964E;
   --gold-2: #e6c77d;
   --gold-soft: #fbf4e5;
   --green: #1f9e63;
@@ -2762,7 +2808,6 @@ button.stream-stat:hover,
 }
 
 .bulk-toolbar {
-  top: 0;
   gap: 10px;
   margin-bottom: 14px;
   border-color: var(--line);
@@ -2786,6 +2831,21 @@ button.stream-stat:hover,
 
 .stream-list {
   gap: 10px;
+}
+
+.stream-sidebar-scroll-top {
+  bottom: 16px;
+  width: 42px;
+  height: 42px;
+  border-color: rgba(31, 34, 40, 0.2);
+  background: var(--ink);
+  color: #fff;
+  box-shadow: var(--shadow);
+}
+
+.stream-sidebar-scroll-top:hover {
+  border-color: rgba(31, 34, 40, 0.36);
+  background: #2a2d34;
 }
 
 .stream-item {
@@ -2925,16 +2985,21 @@ button.stream-stat:hover,
 }
 
 .api-help {
-  margin: 14px 0;
+  margin: 22px 0 16px;
   border-color: var(--line);
   border-radius: var(--radius-sm);
   background: #fff;
 }
 
 .api-help summary {
-  min-height: 48px;
-  padding: 0 16px;
+  min-height: 0;
+  padding: 20px 28px;
   font-weight: 750;
+  line-height: 1.25;
+}
+
+.api-help .api-link-list {
+  padding: 0 28px 22px;
 }
 
 .api-row {
@@ -3343,5 +3408,186 @@ input[type="radio"] {
   .history-range-tabs,
   .onvif-section-tabs {
     overflow-x: auto;
+  }
+}
+
+/* Mobile fixes for the redesign layer. These live at the end on purpose:
+   the redesign block is appended after the legacy responsive rules. */
+@media (max-width: 1100px) {
+  .layout,
+  .monitor-grid,
+  .webrtc-grid,
+  .onvif-layout,
+  .onvif-events-layout,
+  .session-columns,
+  .system-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .layout {
+    gap: 16px;
+    width: 100%;
+  }
+
+  .sidebar,
+  .workspace,
+  .onvif-device-workspace,
+  .onvif-events-workspace {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    max-height: none;
+  }
+
+  .workspace {
+    overflow: visible;
+  }
+}
+
+@media (max-width: 760px) {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .brand {
+    justify-content: flex-start;
+  }
+
+  .topnav,
+  .main-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 8px;
+    margin-left: 0;
+  }
+
+  .topnav-item,
+  .nav-link {
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    padding: 0 8px;
+  }
+
+  .topnav-item.is-active::after,
+  .nav-link.is-active::after {
+    display: none;
+  }
+
+  .app-pages {
+    width: 100%;
+    padding: 12px;
+  }
+
+  .sidebar,
+  .workspace,
+  .top-page.page-content > .panel,
+  .dashboard,
+  .panel,
+  .editor,
+  .section,
+  .chart-card,
+  .resource-card,
+  .onvif-form,
+  .onvif-list-panel,
+  .onvif-collectors-panel,
+  .onvif-capabilities-panel,
+  .onvif-capability-workbench,
+  .onvif-events-panel {
+    border-radius: 14px;
+  }
+
+  .sidebar,
+  .workspace,
+  .top-page.page-content > .panel,
+  .dashboard {
+    padding: 14px;
+  }
+
+  .section-head,
+  .status-band,
+  .chart-card-head,
+  .resource-head,
+  .session-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .status-band,
+  .api-row,
+  .time-fields,
+  .form-grid,
+  .args-grid,
+  .settings-grid,
+  .global-settings-grid,
+  .settings-checks,
+  .system-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .selected-actions,
+  .status-pills,
+  .button-row,
+  .input-row,
+  .bulk-row,
+  .pagination-row,
+  .sidebar-actions {
+    justify-content: flex-start;
+  }
+
+  .tabs,
+  .dashboard-mode-tabs,
+  .history-range-tabs,
+  .onvif-section-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .tab,
+  .dashboard-mode-tab,
+  .history-range-tab,
+  .onvif-section-tab {
+    flex: 0 0 auto;
+  }
+
+  .api-url {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .table-shell,
+  .session-table-wrap {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .interval-timeline-body {
+    grid-template-columns: minmax(58px, 72px) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 380px) {
+  .brand-logo {
+    width: 150px;
+  }
+
+  .topnav,
+  .main-nav {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stream-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

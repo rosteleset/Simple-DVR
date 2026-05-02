@@ -70,6 +70,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "disable-stream"
     assert conn.resp_body =~ "stream-pagination-info"
     assert conn.resp_body =~ "На странице"
+    assert conn.resp_body =~ ~s(id="stream-sidebar-scroll-top")
+    assert conn.resp_body =~ "К началу списка потоков"
     assert conn.resp_body =~ "API методы выбранного потока"
     assert conn.resp_body =~ ~s(data-tab="monitor">HLS)
     assert conn.resp_body =~ ~s(data-tab="webrtc">WebRTC)
@@ -206,6 +208,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/logs?limit=500"
     assert js_conn.resp_body =~ "renderLogs"
     assert js_conn.resp_body =~ "renderEvents"
+    assert js_conn.resp_body =~ "updateStreamSidebarScrollTop"
+    assert js_conn.resp_body =~ "scrollStreamsSidebarTop"
     assert js_conn.resp_body =~ "eventMessageText"
     assert js_conn.resp_body =~ "copyLogEntries"
     assert js_conn.resp_body =~ "clearLogs"
@@ -389,6 +393,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".stream-tag.is-good"
     assert css_conn.resp_body =~ ".bulk-toolbar"
     assert css_conn.resp_body =~ ".stream-quick-actions"
+    assert css_conn.resp_body =~ ".stream-sidebar-scroll-top"
     assert css_conn.resp_body =~ ".stream-summary-grid"
     assert css_conn.resp_body =~ ".stream-stat"
     assert css_conn.resp_body =~ ".stream-stat.is-active"

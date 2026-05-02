@@ -158,6 +158,7 @@
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
     serverVersion: document.getElementById("server-version"),
+    streamsSidebar: document.getElementById("streams-sidebar"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
     streamSummary: document.getElementById("stream-summary"),
@@ -173,6 +174,7 @@
     lastStreamPage: document.getElementById("last-stream-page"),
     streamPageSize: document.getElementById("stream-page-size"),
     streamList: document.getElementById("stream-list"),
+    streamSidebarScrollTop: document.getElementById("stream-sidebar-scroll-top"),
     selectedTitle: document.getElementById("selected-title"),
     statusPills: document.getElementById("status-pills"),
     openStreamOnvif: document.getElementById("open-stream-onvif"),
@@ -620,11 +622,13 @@
     if (state.streams.length === 0) {
       renderStreamEmpty("Потоков нет");
       updateBulkToolbar();
+      updateStreamSidebarScrollTop();
       return;
     }
     if (streams.length === 0) {
       renderStreamEmpty("Ничего не найдено");
       updateBulkToolbar();
+      updateStreamSidebarScrollTop();
       return;
     }
     for (const stream of pageStreams(streams)) {
@@ -679,6 +683,24 @@
     }
     els.streamList.appendChild(fragment);
     updateBulkToolbar();
+    updateStreamSidebarScrollTop();
+  }
+
+  function updateStreamSidebarScrollTop() {
+    if (!els.streamsSidebar || !els.streamSidebarScrollTop) return;
+
+    window.requestAnimationFrame(() => {
+      const sidebar = els.streamsSidebar;
+      const canScroll = sidebar.scrollHeight > sidebar.clientHeight + 24;
+      const scrolled = sidebar.scrollTop > 120;
+      els.streamSidebarScrollTop.hidden = !(state.activePage === "main" && canScroll && scrolled);
+    });
+  }
+
+  function scrollStreamsSidebarTop() {
+    if (!els.streamsSidebar) return;
+    els.streamsSidebar.scrollTo({ top: 0, behavior: "smooth" });
+    updateStreamSidebarScrollTop();
   }
 
   function renderStreamSummary() {
@@ -5174,6 +5196,9 @@
     els.streamList.addEventListener("click", handleStreamListClick);
     els.streamList.addEventListener("change", handleStreamListChange);
     els.streamList.addEventListener("keydown", handleStreamListKeydown);
+    els.streamsSidebar.addEventListener("scroll", updateStreamSidebarScrollTop, { passive: true });
+    els.streamSidebarScrollTop.addEventListener("click", scrollStreamsSidebarTop);
+    window.addEventListener("resize", updateStreamSidebarScrollTop);
     els.refreshStreams.addEventListener("click", () => guarded(() => loadStreams(true)));
     els.openStreamOnvif.addEventListener("click", () => guarded(openSelectedStreamOnvif));
     els.reloadEmbedPlayer.addEventListener("click", () => guarded(() => {
@@ -5445,6 +5470,7 @@
     Object.entries(els.pages).forEach(([pageName, page]) => {
       page.classList.toggle("is-active", pageName === name);
     });
+    updateStreamSidebarScrollTop();
     if (name === "logs") guarded(loadEvents);
     if (name === "clients") guarded(() => loadSessions({ forceRender: true }));
     if (name === "onvif") guarded(loadOnvifPage);

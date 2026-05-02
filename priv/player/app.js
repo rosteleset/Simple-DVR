@@ -166,9 +166,7 @@
     els.liveButton.addEventListener("click", () => guarded(activateLive));
     els.seekBack.addEventListener("click", () => guarded(() => seekRelative(-SEEK_STEP_SECONDS)));
     els.seekForward.addEventListener("click", () => guarded(() => seekRelative(SEEK_STEP_SECONDS)));
-    els.speedSelect.addEventListener("change", () => {
-      els.video.playbackRate = Number(els.speedSelect.value) || 1;
-    });
+    els.speedSelect.addEventListener("change", applySelectedPlaybackRate);
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
     els.muteToggle.addEventListener("click", () => {
       els.video.muted = !els.video.muted;
@@ -724,6 +722,7 @@
       updateClock();
       renderMarkers();
       if (els.video.paused) await maybePlay();
+      restorePlaybackStatus();
       return true;
     }
 
@@ -740,7 +739,7 @@
       if (state.archivePlaybackMode !== "motion" || state.mode !== "archive") return;
       if (!window) {
         els.video.pause();
-        setStatus("нет событий движения", "");
+        restorePlaybackStatus();
         return;
       }
       await jumpToMotionPlaybackWindow(window);
@@ -1168,7 +1167,9 @@
     try {
       if (els.video.canPlayType("application/vnd.apple.mpegurl")) {
         els.video.src = url;
+        applySelectedPlaybackRate();
         await maybePlay();
+        applySelectedPlaybackRate();
         setStatus(label, options.live ? "live" : "");
         return;
       }
@@ -1185,7 +1186,11 @@
       });
       state.hls.on(window.Hls.Events.ERROR, (_event, data = {}) => handleHlsError(context, data));
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        maybePlay().then(() => setStatus(label, options.live ? "live" : ""));
+        applySelectedPlaybackRate();
+        maybePlay().then(() => {
+          applySelectedPlaybackRate();
+          setStatus(label, options.live ? "live" : "");
+        });
       });
       state.hls.loadSource(url);
       state.hls.attachMedia(els.video);
@@ -1238,6 +1243,17 @@
   async function maybePlay() {
     await els.video.play().catch(() => {});
     updatePlayButton();
+  }
+
+  function selectedPlaybackRate() {
+    const rate = Number(els.speedSelect.value);
+    return Number.isFinite(rate) && rate > 0 ? rate : 1;
+  }
+
+  function applySelectedPlaybackRate() {
+    const rate = selectedPlaybackRate();
+    els.video.defaultPlaybackRate = rate;
+    els.video.playbackRate = rate;
   }
 
   function togglePlayback() {
@@ -1747,6 +1763,19 @@
     els.status.classList.toggle("is-error", type === "error");
   }
 
+  function restorePlaybackStatus() {
+    if (state.hlsContext?.label) {
+      setStatus(state.hlsContext.label, state.hlsContext.live ? "live" : "");
+      return;
+    }
+
+    if (state.mode === "live") {
+      setStatus("Live", "live");
+    } else if (state.mode === "archive" && state.archiveStart) {
+      setStatus(`Archive ${formatDateTime(state.archiveStart)}`, "");
+    }
+  }
+
   function updatePlayButton() {
     const paused = els.video.paused;
     els.centerPlay.classList.toggle("is-visible", paused);
@@ -1768,6 +1797,8 @@
 
     if (state.archivePlaybackMode === "motion" && state.mode === "archive") {
       await alignMotionPlaybackToCurrent();
+    } else {
+      restorePlaybackStatus();
     }
   }
 
@@ -1783,9 +1814,8 @@
       motionMode ? "Архив: только движение" : "Архив: все"
     );
     els.motionPlaybackToggle.title = motionMode ? "Архив: только движение" : "Архив: все";
-    els.motionPlaybackToggle.innerHTML = motionMode
-      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 6 13h5l-1 8 8-11h-5l1-7z" /></svg>'
-      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v2H4V7zm0 4h16v2H4v-2zm0 4h16v2H4v-2z" /></svg>';
+    els.motionPlaybackToggle.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 6 13h5l-1 8 8-11h-5l1-7z" /></svg>';
   }
 
   function updateFullscreenButton() {
