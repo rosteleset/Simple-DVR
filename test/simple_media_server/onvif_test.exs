@@ -294,6 +294,42 @@ defmodule SimpleMediaServer.OnvifTest do
     assert {:error, {:soap_fault, "No idle pullpoint."}} = Events.parse_pull_messages(body)
   end
 
+  test "stores receivedAt as effective event time when camera eventTime is stale" do
+    dir =
+      Path.join(System.tmp_dir!(), "sms_onvif_events_skew_#{System.unique_integer([:positive])}")
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-02T12:40:17Z",
+                 receivedAt: "2026-05-02T13:39:10Z",
+                 motion: true
+               },
+               7
+             )
+
+    assert %{total: 1, events: [stored], timelineEvents: [timeline_event]} =
+             EventStore.list("dev1", %{
+               "from" => "1777729000000",
+               "to" => "1777729200000",
+               "timeline" => "true"
+             })
+
+    assert stored["unixMs"] == 1_777_729_150_000
+    assert timeline_event["unixMs"] == 1_777_729_150_000
+  end
+
   test "keeps only ONVIF motion state transitions" do
     events = [
       %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},

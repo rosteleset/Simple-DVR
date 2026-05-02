@@ -72,6 +72,18 @@
     toast: document.getElementById("toast")
   };
 
+  function actionIcon(name) {
+    return `<svg aria-hidden="true" viewBox="0 0 24 24"><use href="/admin/icons.svg#${name}"></use></svg>`;
+  }
+
+  function setRefreshIconButton(button, label) {
+    if (!button) return;
+    button.classList.add("square-icon-btn");
+    button.innerHTML = actionIcon("refresh");
+    button.title = label;
+    button.setAttribute("aria-label", label);
+  }
+
   function token() {
     return sessionStorage.getItem("simple-dvr-token") || "";
   }
@@ -1881,6 +1893,7 @@
   }
 
   wireEvents();
+  setRefreshIconButton(els.refreshNow, "Обновить мониторинг");
   if (dashboardVisible()) guarded(loadDashboard);
   restartTimer();
 })();

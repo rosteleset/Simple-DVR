@@ -81,6 +81,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "clear-logs"
     assert conn.resp_body =~ "SimpleDVR лог"
     assert conn.resp_body =~ "event-logs"
+    assert conn.resp_body =~ ~s(data-event-source-filter="dvr")
+    assert conn.resp_body =~ ~s(data-event-source-filter="onvif")
     assert conn.resp_body =~ "copy-events"
     assert conn.resp_body =~ "clear-events"
     assert conn.resp_body =~ "Ffprobe инфо"
@@ -250,6 +252,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "renderOnvifEventTimeline"
     assert js_conn.resp_body =~ "onvifTimelineSelectionStart"
     assert js_conn.resp_body =~ "onvifEventsFilterBounds"
+    assert js_conn.resp_body =~ "const unixMs = timestampMs(event.unixMs);"
+    assert js_conn.resp_body =~ "Number.isFinite(unixMs)"
     assert js_conn.resp_body =~ "timeline: \"true\""
     assert js_conn.resp_body =~ "query.set(\"from\""
     assert js_conn.resp_body =~ "recording_status.json"
@@ -357,6 +361,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".api-row"
     assert css_conn.resp_body =~ ".ffmpeg-logs"
     assert css_conn.resp_body =~ ".event-logs"
+    assert css_conn.resp_body =~ ".log-source-filters"
     assert css_conn.resp_body =~ "text-overflow: ellipsis"
     assert css_conn.resp_body =~ ".ffprobe-info"
     assert css_conn.resp_body =~ ".ffprobe-streams"

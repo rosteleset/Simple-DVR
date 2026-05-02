@@ -378,7 +378,7 @@ defmodule SimpleMediaServer.Onvif do
          _available,
          _motion
        ),
-       do: {true, nil}
+       do: {true, false}
 
   defp motion_state_after_event(%{motion: motion}, _available, _previous_motion)
        when is_boolean(motion),

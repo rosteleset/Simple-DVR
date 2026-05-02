@@ -190,6 +190,11 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
                &1
              )
            )
+
+    assert Enum.any?(
+             intervals,
+             &match?(%{"state" => "idle", "from" => 1_777_658_440, "to" => 1_777_658_450}, &1)
+           )
   end
 
   test "requires playback auth for static-token embed player" do

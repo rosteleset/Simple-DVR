@@ -8,6 +8,7 @@
   const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
   const DEFAULT_STREAM_PAGE_SIZE = 50;
   const EVENT_LOG_LEVELS = ["debug", "info", "warning", "error"];
+  const EVENT_LOG_SOURCES = ["dvr", "onvif"];
   const HLS_STALL_CHECK_MS = 10000;
   const HLS_MAX_RECOVERY_ATTEMPTS = 3;
   const HLS_MAX_AUTO_RESTARTS = 3;
@@ -87,6 +88,7 @@
     ffmpegLogLevels: new Set(EVENT_LOG_LEVELS),
     eventLogs: [],
     eventLogLevels: new Set(EVENT_LOG_LEVELS),
+    eventLogSources: new Set(EVENT_LOG_SOURCES),
     sessions: null,
     onvifDevices: [],
     onvifSelectedDevice: null,
@@ -231,8 +233,10 @@
     clearEvents: document.getElementById("clear-events"),
     autoRefreshEvents: document.getElementById("auto-refresh-events"),
     eventLevelFilters: document.querySelectorAll("[data-event-level-filter]"),
+    eventSourceFilters: document.querySelectorAll("[data-event-source-filter]"),
     eventLogs: document.getElementById("event-logs"),
     refreshFfprobe: document.getElementById("refresh-ffprobe"),
+    refreshNow: document.getElementById("refresh-now"),
     ffprobeInfo: document.getElementById("ffprobe-info"),
     refreshSessions: document.getElementById("refresh-sessions"),
     webrtcSessions: document.getElementById("webrtc-sessions"),
@@ -327,6 +331,60 @@
     deleteStream: document.getElementById("delete-stream"),
     toast: document.getElementById("toast")
   };
+
+  function actionIcon(name) {
+    return `<svg aria-hidden="true" viewBox="0 0 24 24"><use href="/admin/icons.svg#${name}"></use></svg>`;
+  }
+
+  function setSquareIconButton(button, icon, label, options = {}) {
+    if (!button) return;
+    button.classList.add("square-icon-btn");
+    button.innerHTML = actionIcon(icon);
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    if (Object.prototype.hasOwnProperty.call(options, "expanded")) {
+      button.setAttribute("aria-expanded", String(options.expanded));
+    }
+  }
+
+  function setRefreshIconButton(button, label) {
+    setSquareIconButton(button, "refresh", label || "Обновить");
+  }
+
+  function setCollapseIconButton(button, expanded, labels) {
+    const label = expanded ? labels.collapse : labels.expand;
+    setSquareIconButton(button, expanded ? "collapse-right" : "expand-right", label, { expanded });
+  }
+
+  function configureIconButtons() {
+    [
+      [els.refreshStreams, "Обновить потоки"],
+      [els.reloadEmbedPlayer, "Обновить Embed"],
+      [els.refreshRanges, "Обновить интервалы архива"],
+      [els.refreshLogs, "Обновить лог потока"],
+      [els.refreshEvents, "Обновить SimpleDVR лог"],
+      [els.refreshFfprobe, "Обновить ffprobe"],
+      [els.refreshNow, "Обновить мониторинг"],
+      [els.refreshSessions, "Обновить клиентские сессии"],
+      [els.refreshOnvif, "Обновить список ONVIF устройств"],
+      [els.refreshOnvifCollectors, "Обновить сборщики событий"],
+      [els.refreshOnvifCapabilities, "Обновить ONVIF возможности"],
+      [els.refreshOnvifEvents, "Обновить журнал событий"]
+    ].forEach(([button, label]) => setRefreshIconButton(button, label));
+
+    setCollapseIconButton(els.toggleOnvifWorkspace, Boolean(state.onvifWorkspaceVisible), {
+      collapse: "Скрыть панель",
+      expand: "Показать панель"
+    });
+    setCollapseIconButton(els.toggleOnvifCapabilities, Boolean(state.onvifCapabilitiesExpanded), {
+      collapse: "Свернуть ONVIF возможности",
+      expand: "Развернуть ONVIF возможности"
+    });
+    setCollapseIconButton(els.toggleOnvifEditor, Boolean(state.onvifEditorExpanded), {
+      collapse: "Свернуть параметры устройства",
+      expand: "Развернуть параметры устройства"
+    });
+  }
 
   function token() {
     return sessionStorage.getItem("simple-dvr-token") || "";
@@ -2617,7 +2675,7 @@
     }
 
     if (logs.length === 0) {
-      renderEventLogEmpty("Нет событий для выбранных уровней");
+      renderEventLogEmpty("Нет событий для выбранных фильтров");
       return;
     }
 
@@ -2649,12 +2707,23 @@
   }
 
   function filteredEventLogs() {
-    return state.eventLogs.filter((entry) => state.eventLogLevels.has(eventLevel(entry)));
+    return state.eventLogs.filter(
+      (entry) =>
+        state.eventLogLevels.has(eventLevel(entry)) &&
+        state.eventLogSources.has(eventSourceBucket(entry))
+    );
   }
 
   function eventLevel(entry) {
     const level = String((entry && entry.level) || "info").toLowerCase();
     return EVENT_LOG_LEVELS.includes(level) ? level : "info";
+  }
+
+  function eventSourceBucket(entry) {
+    const source = String((entry && entry.source) || "").toLowerCase();
+    const message = String((entry && entry.message) || "").toLowerCase();
+    if (source.startsWith("onvif") || message.includes("onvif")) return "onvif";
+    return "dvr";
   }
 
   function eventMessageText(entry) {
@@ -2693,6 +2762,20 @@
       state.eventLogLevels.add(level);
     } else {
       state.eventLogLevels.delete(level);
+    }
+
+    renderEventRows();
+  }
+
+  function handleEventSourceFilterChange(event) {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    const source = event.target.dataset.eventSourceFilter;
+    if (!EVENT_LOG_SOURCES.includes(source)) return;
+
+    if (event.target.checked) {
+      state.eventLogSources.add(source);
+    } else {
+      state.eventLogSources.delete(source);
     }
 
     renderEventRows();
@@ -3607,7 +3690,11 @@
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.onvifCapabilityAction = action;
-    button.textContent = label;
+    if (action === "refresh-capabilities") {
+      setRefreshIconButton(button, label);
+    } else {
+      button.textContent = label;
+    }
     button.disabled = Boolean(disabled);
     return button;
   }
@@ -4016,9 +4103,11 @@
 
   function onvifEventUnixSeconds(event) {
     if (!event || typeof event !== "object") return null;
+    const unixMs = timestampMs(event.unixMs);
+    if (Number.isFinite(unixMs)) return Math.floor(unixMs / 1000);
+
     const eventMs = timestampMs(event.eventTime);
     const receivedMs = timestampMs(event.receivedAt);
-    const unixMs = timestampMs(event.unixMs);
 
     if (Number.isFinite(eventMs) && Number.isFinite(receivedMs) && eventMs - receivedMs > ONVIF_EVENT_FUTURE_SKEW_MS) {
       return Math.floor(receivedMs / 1000);
@@ -4026,9 +4115,7 @@
 
     const value = Number.isFinite(eventMs)
       ? eventMs
-      : Number.isFinite(unixMs)
-        ? unixMs
-        : receivedMs;
+      : receivedMs;
     return Number.isFinite(value) ? Math.floor(value / 1000) : null;
   }
 
@@ -4243,8 +4330,10 @@
     if (els.onvifLayout) els.onvifLayout.classList.toggle("is-workspace-hidden", !visible);
     if (els.onvifEventsLayout) els.onvifEventsLayout.classList.toggle("is-workspace-hidden", !visible);
     if (els.toggleOnvifWorkspace) {
-      els.toggleOnvifWorkspace.textContent = visible ? "Скрыть панель" : "Показать панель";
-      els.toggleOnvifWorkspace.setAttribute("aria-expanded", String(visible));
+      setCollapseIconButton(els.toggleOnvifWorkspace, visible, {
+        collapse: "Скрыть панель",
+        expand: "Показать панель"
+      });
     }
   }
 
@@ -4266,8 +4355,10 @@
     const expanded = Boolean(state.onvifCapabilitiesExpanded);
     els.onvifCapabilitiesPanel.classList.toggle("is-collapsed", !expanded);
     if (els.toggleOnvifCapabilities) {
-      els.toggleOnvifCapabilities.textContent = expanded ? "Свернуть" : "Развернуть";
-      els.toggleOnvifCapabilities.setAttribute("aria-expanded", String(expanded));
+      setCollapseIconButton(els.toggleOnvifCapabilities, expanded, {
+        collapse: "Свернуть ONVIF возможности",
+        expand: "Развернуть ONVIF возможности"
+      });
     }
   }
 
@@ -4383,7 +4474,10 @@
     els.deleteOnvifDevice.disabled = !editing || state.onvifCapabilitiesChecking;
     if (els.refreshOnvifCapabilities) {
       els.refreshOnvifCapabilities.disabled = !editing || state.onvifCapabilitiesChecking;
-      els.refreshOnvifCapabilities.textContent = state.onvifCapabilitiesChecking ? "Проверяем..." : "Обновить возможности";
+      setRefreshIconButton(
+        els.refreshOnvifCapabilities,
+        state.onvifCapabilitiesChecking ? "Проверяем ONVIF возможности" : "Обновить ONVIF возможности"
+      );
     }
   }
 
@@ -4393,8 +4487,10 @@
     const expanded = Boolean(state.onvifEditorExpanded);
     els.onvifForm.classList.toggle("is-collapsed", !expanded);
     if (els.toggleOnvifEditor) {
-      els.toggleOnvifEditor.textContent = expanded ? "Свернуть" : "Развернуть";
-      els.toggleOnvifEditor.setAttribute("aria-expanded", String(expanded));
+      setCollapseIconButton(els.toggleOnvifEditor, expanded, {
+        collapse: "Свернуть параметры устройства",
+        expand: "Развернуть параметры устройства"
+      });
     }
   }
 
@@ -5287,6 +5383,9 @@
     els.eventLevelFilters.forEach((input) => {
       input.addEventListener("change", handleEventLevelFilterChange);
     });
+    els.eventSourceFilters.forEach((input) => {
+      input.addEventListener("change", handleEventSourceFilterChange);
+    });
     els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
     els.overlayPlayLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
     els.playArchiveHls.addEventListener("click", () => {
@@ -5515,6 +5614,7 @@
   }
 
   wireEvents();
+  configureIconButtons();
   setButtons(null);
   setPlayerActive(false);
   setTimelineControlButtons(false);

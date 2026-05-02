@@ -8,7 +8,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   @default_limit 200
   @max_limit 2_000
   @max_timeline_events 10_000
-  @future_event_time_skew_ms 120_000
+  @event_time_skew_ms 120_000
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -85,17 +85,28 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   end
 
   defp normalize_event(device_id, event) do
-    received_at = string_value(event, :receivedAt) || DateTime.utc_now() |> DateTime.to_iso8601()
-    event_time = string_value(event, :eventTime) || received_at
-    effective_unix_ms = event_unix_ms(event_time, received_at, string_value(event, :unixMs))
+    explicit_received_at = string_value(event, :receivedAt)
+    received_at = explicit_received_at || DateTime.utc_now() |> DateTime.to_iso8601()
+    event_time_value = string_value(event, :eventTime)
+    event_time = event_time_value || received_at
+
+    effective_unix_ms =
+      event_unix_ms(event_time, explicit_received_at, string_value(event, :unixMs))
+
+    store_received_at? = not is_nil(explicit_received_at) or is_nil(event_time_value)
 
     event
     |> stringify_keys()
     |> Map.put("deviceId", device_id)
-    |> Map.put_new("receivedAt", received_at)
+    |> maybe_put_received_at(received_at, store_received_at?)
     |> Map.put("unixMs", effective_unix_ms)
     |> Map.put_new("id", event_id(device_id, received_at, event))
   end
+
+  defp maybe_put_received_at(event, received_at, true),
+    do: Map.put_new(event, "receivedAt", received_at)
+
+  defp maybe_put_received_at(event, _received_at, false), do: event
 
   defp stringify_keys(map) do
     Map.new(map, fn {key, value} -> {to_string(key), normalize_value(value)} end)
@@ -304,7 +315,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
     stored_ms = unix_ms_or_nil(stored_unix_ms)
 
     cond do
-      future_event_time?(event_ms, received_ms) -> received_ms
+      skewed_event_time?(event_ms, received_ms) -> received_ms
       not is_nil(event_ms) -> event_ms
       not is_nil(stored_ms) -> stored_ms
       not is_nil(received_ms) -> received_ms
@@ -350,12 +361,12 @@ defmodule SimpleMediaServer.Onvif.EventStore do
 
   defp unix_ms_or_nil(_value), do: nil
 
-  defp future_event_time?(event_ms, received_ms)
+  defp skewed_event_time?(event_ms, received_ms)
        when is_integer(event_ms) and is_integer(received_ms) do
-    event_ms - received_ms > @future_event_time_skew_ms
+    abs(event_ms - received_ms) > @event_time_skew_ms
   end
 
-  defp future_event_time?(_event_ms, _received_ms), do: false
+  defp skewed_event_time?(_event_ms, _received_ms), do: false
 
   defp now_ms, do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
 
