@@ -507,6 +507,103 @@ defmodule SimpleMediaServer.OnvifTest do
     GenServer.stop(pid)
   end
 
+  test "event subscriber stores collector connection loss and restoration events" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+    old_store_state = :sys.get_state(EventStore)
+    dir = Path.join(System.tmp_dir!(), "sms_onvif_events_#{System.unique_integer([:positive])}")
+    parent = self()
+    subscription_counter = :atomics.new(1, [])
+    pull_counter = :atomics.new(1, [])
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          count = :atomics.add_get(subscription_counter, 1, 1)
+          send(parent, {:subscription_created, count})
+
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/#{count}</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+
+          if count == 1 do
+            send(parent, {:pull_failed, count})
+            {:error, :econnrefused}
+          else
+            send(parent, {:pull_ok, count})
+            {:ok, "<s:Body><tev:PullMessagesResponse/></s:Body>"}
+          end
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn ->
+      restore_app_env(:onvif_events_client, old_client)
+      :sys.replace_state(EventStore, fn _state -> old_store_state end)
+      File.rm_rf(dir)
+    end)
+
+    device = %OnvifDevice{
+      id: "connection_events_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 500,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:subscription_created, 1}, 500
+    assert_receive {:pull_failed, 1}, 500
+
+    assert %{state: "error", connectionState: "offline"} = GenServer.call(pid, :status)
+    assert %{total: 1, events: [lost]} = EventStore.list(device.id, %{"limit" => "10"})
+    assert lost["operation"] == "collector_connection_lost"
+    assert lost["data"]["status"] == "offline"
+    assert lost["data"]["request"] == "pull"
+    assert lost["data"]["reason"] =~ ":econnrefused"
+
+    send(pid, :connect)
+    assert_receive {:subscription_created, 2}, 500
+
+    assert %{state: "running", connectionState: "online"} = GenServer.call(pid, :status)
+    assert %{total: 2, events: events} = EventStore.list(device.id, %{"limit" => "10"})
+
+    operations = Enum.map(events, & &1["operation"])
+    assert "collector_connection_lost" in operations
+    assert "collector_connection_restored" in operations
+
+    restored = Enum.find(events, &(&1["operation"] == "collector_connection_restored"))
+    assert restored["data"]["status"] == "online"
+    assert restored["data"]["request"] == "subscribe"
+
+    GenServer.stop(pid)
+  end
+
   test "event subscriber keeps running when PullMessages times out" do
     old_client = Application.get_env(:simple_media_server, :onvif_events_client)
     parent = self()

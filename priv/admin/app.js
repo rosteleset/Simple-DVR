@@ -4065,8 +4065,11 @@
   function onvifEventItem(event) {
     const item = document.createElement("div");
     item.className = "onvif-event-item";
+    const connectionState = onvifConnectionEventState(event);
+    if (connectionState) item.classList.add(`is-connection-${connectionState}`);
+
     const title = document.createElement("strong");
-    title.textContent = `${formatOnvifEventTime(event)} · ${onvifMotionText(event)}`;
+    title.textContent = `${formatOnvifEventTime(event)} · ${onvifEventTitle(event)}`;
     item.appendChild(title);
 
     const topic = document.createElement("span");
@@ -4082,6 +4085,16 @@
   function onvifEventDetails(event) {
     const data = event && event.data && typeof event.data === "object" ? event.data : {};
     const source = event && event.source && typeof event.source === "object" ? event.source : {};
+    const connectionState = onvifConnectionEventState(event);
+    if (connectionState) {
+      const endpoint = [source.host, source.port].filter((part) => part != null && part !== "").join(":");
+      return [
+        endpoint ? `камера: ${endpoint}` : "",
+        data.request ? `запрос: ${data.request}` : "",
+        data.reason ? `причина: ${data.reason}` : ""
+      ].filter(Boolean).join(" · ") || "-";
+    }
+
     const transition = event && event.motionTransition && typeof event.motionTransition === "object"
       ? `transition: ${event.motionTransition.from} -> ${event.motionTransition.to}`
       : "";
@@ -4094,6 +4107,20 @@
     if (event.motion === true) return "motion=true";
     if (event.motion === false) return "motion=false";
     return "motion";
+  }
+
+  function onvifEventTitle(event) {
+    const connectionState = onvifConnectionEventState(event);
+    if (connectionState === "lost") return "связь с камерой потеряна";
+    if (connectionState === "restored") return "связь с камерой восстановлена";
+    return onvifMotionText(event);
+  }
+
+  function onvifConnectionEventState(event) {
+    const operation = event && event.operation;
+    if (operation === "collector_connection_lost") return "lost";
+    if (operation === "collector_connection_restored") return "restored";
+    return "";
   }
 
   function onvifEventsSupported(device) {

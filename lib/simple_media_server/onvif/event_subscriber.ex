@@ -118,6 +118,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       stored: 0,
       dropped_repeats: 0,
       motion_state: %{},
+      connectivity: :unknown,
       pull_interval_ms: pull_interval_ms(device),
       filtered: nil
     }
@@ -149,11 +150,14 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
           }
         )
 
+        connected_at = received_at()
+        state = maybe_record_connection_restored(state, connected_at, "subscribe")
+
         next_state = %{
           state
           | state: "running",
             subscription: subscription,
-            connected_at: DateTime.utc_now() |> DateTime.to_iso8601(),
+            connected_at: connected_at,
             last_error: nil,
             filtered: subscription.filtered
         }
@@ -175,6 +179,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         )
 
         Process.send_after(self(), :connect, @retry_delay_ms)
+        state = maybe_record_connection_lost(state, reason, "subscribe")
 
         {:noreply,
          put_status(%{state | state: "error", last_error: inspect(reason), subscription: nil})}
@@ -191,7 +196,8 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   def handle_info(:pull, state) do
     case Events.pull_messages(state.device, state.subscription) do
       {:ok, events} ->
-        received_at = DateTime.utc_now() |> DateTime.to_iso8601()
+        received_at = received_at()
+        state = maybe_record_connection_restored(state, received_at, "pull")
 
         {stored_events, motion_state, dropped} =
           filter_motion_transitions(events, state.motion_state)
@@ -223,7 +229,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
       {:error, reason} ->
         if pull_timeout?(reason) do
-          pulled_at = DateTime.utc_now() |> DateTime.to_iso8601()
+          pulled_at = received_at()
 
           # Some ONVIF PullPoint implementations long-poll and return no body
           # before the HTTP client timeout. Treat that as an empty pull instead
@@ -239,6 +245,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
            })}
         else
           _ = Events.unsubscribe(state.device, state.subscription)
+          state = maybe_record_connection_lost(state, reason, "pull")
 
           EventLogStore.append(:warning, "ONVIF motion events pull failed: #{inspect(reason)}", %{
             source: "onvif",
@@ -256,7 +263,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
              | state: "error",
                subscription: nil,
                last_error: inspect(reason),
-               last_pull_at: DateTime.utc_now() |> DateTime.to_iso8601()
+               last_pull_at: received_at()
            })}
         end
     end
@@ -297,6 +304,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       stored: state.stored,
       droppedRepeats: state.dropped_repeats,
       motionState: state.motion_state,
+      connectionState: Atom.to_string(state.connectivity),
       pullIntervalMs: state.pull_interval_ms,
       filtered: state.filtered,
       eventsXaddr: Events.event_xaddr(state.device)
@@ -347,6 +355,58 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
     do: days
 
   defp event_retention_days(_device), do: SimpleMediaServer.onvif_event_retention_days()
+
+  defp maybe_record_connection_lost(%{connectivity: :offline} = state, _reason, _request),
+    do: state
+
+  defp maybe_record_connection_lost(state, reason, request) do
+    timestamp = received_at()
+
+    EventStore.append(
+      state.device.id,
+      connection_event(state.device, "collector_connection_lost", timestamp, %{
+        status: "offline",
+        request: request,
+        reason: inspect(reason)
+      }),
+      event_retention_days(state.device)
+    )
+
+    %{state | connectivity: :offline}
+  end
+
+  defp maybe_record_connection_restored(%{connectivity: :offline} = state, timestamp, request) do
+    EventStore.append(
+      state.device.id,
+      connection_event(state.device, "collector_connection_restored", timestamp, %{
+        status: "online",
+        request: request
+      }),
+      event_retention_days(state.device)
+    )
+
+    %{state | connectivity: :online}
+  end
+
+  defp maybe_record_connection_restored(state, _timestamp, _request),
+    do: %{state | connectivity: :online}
+
+  defp connection_event(device, operation, timestamp, data) do
+    %{
+      topic: "simple-dvr:onvif/collector/connection",
+      operation: operation,
+      eventTime: timestamp,
+      receivedAt: timestamp,
+      source: %{
+        deviceId: device.id,
+        host: device.host,
+        port: device.port
+      },
+      data: data
+    }
+  end
+
+  defp received_at, do: DateTime.utc_now() |> DateTime.to_iso8601()
 
   defp pull_interval_ms(%OnvifDevice{events_pull_interval_ms: ms}) when is_integer(ms) and ms > 0,
     do: clamp(ms, @min_pull_interval_ms, @max_pull_interval_ms)

@@ -2073,6 +2073,16 @@ video {
   font-size: 12px;
 }
 
+.onvif-event-item.is-connection-lost {
+  border-color: rgba(185, 28, 28, 0.32);
+  background: #fff5f5;
+}
+
+.onvif-event-item.is-connection-restored {
+  border-color: rgba(22, 101, 52, 0.28);
+  background: #f0fdf4;
+}
+
 .onvif-event-item strong {
   color: var(--text);
 }
