@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
 
   @default_limit 200
   @max_limit 2_000
+  @max_timeline_events 10_000
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -135,6 +136,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   end
 
   defp limited_response(events, device_id, params) do
+    timeline_events = if timeline_requested?(params), do: timeline_events(events), else: nil
     events = Enum.reverse(events)
 
     page_size =
@@ -147,7 +149,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
     page = normalize_page(params["page"] || params[:page], total_pages)
     offset = (page - 1) * page_size
 
-    %{
+    response = %{
       deviceId: device_id,
       total: total,
       page: page,
@@ -155,6 +157,38 @@ defmodule SimpleMediaServer.Onvif.EventStore do
       totalPages: total_pages,
       events: Enum.slice(events, offset, page_size)
     }
+
+    if is_nil(timeline_events) do
+      response
+    else
+      Map.put(response, :timelineEvents, timeline_events)
+    end
+  end
+
+  defp timeline_requested?(params) do
+    value =
+      params["timeline"] || params[:timeline] || params["includeTimeline"] ||
+        params[:include_timeline]
+
+    value in [true, "true", "1", 1, "yes", "on"]
+  end
+
+  defp timeline_events(events) do
+    events
+    |> Enum.take(-@max_timeline_events)
+    |> Enum.map(
+      &Map.take(&1, [
+        "id",
+        "eventTime",
+        "receivedAt",
+        "unixMs",
+        "motion",
+        "motionTransition",
+        "topic",
+        "source",
+        "data"
+      ])
+    )
   end
 
   defp trim_file(path, retention_days) do

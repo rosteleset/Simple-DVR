@@ -13,6 +13,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     assert conn.resp_body =~ "Simple DVR"
     assert conn.resp_body =~ "/admin/app.js"
+    assert conn.resp_body =~ "/admin/timeline.js"
     assert conn.resp_body =~ "/dashboard/app.js"
     assert conn.resp_body =~ "/dashboard/styles.css"
     assert conn.resp_body =~ ~s(id="server-version")
@@ -101,6 +102,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "toggle-onvif-editor"
     assert conn.resp_body =~ ~s(class="onvif-form is-collapsed")
     assert conn.resp_body =~ "onvif-events-list"
+    assert conn.resp_body =~ "onvif-events-timeline"
     assert conn.resp_body =~ "onvif-events-pagination-info"
     assert conn.resp_body =~ "clear-onvif-events"
     assert conn.resp_body =~ "onvif-events-pull-interval-seconds"
@@ -133,12 +135,18 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
 
   test "serves admin assets" do
     js_conn = conn(:get, "/admin/app.js") |> Router.call([])
+    timeline_js_conn = conn(:get, "/admin/timeline.js") |> Router.call([])
     dashboard_js_conn = conn(:get, "/dashboard/app.js") |> Router.call([])
     css_conn = conn(:get, "/admin/styles.css") |> Router.call([])
 
     assert js_conn.status == 200
+    assert timeline_js_conn.status == 200
     assert dashboard_js_conn.status == 200
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
+
+    assert get_resp_header(timeline_js_conn, "content-type") == [
+             "application/javascript; charset=utf-8"
+           ]
 
     assert get_resp_header(dashboard_js_conn, "content-type") == [
              "application/javascript; charset=utf-8"
@@ -154,6 +162,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert dashboard_js_conn.resp_body =~ "formatChartTooltipValue"
     assert dashboard_js_conn.resp_body =~ "switchDashboardMode"
     assert dashboard_js_conn.resp_body =~ "setHistoryRange"
+    assert timeline_js_conn.resp_body =~ "renderIntervalTimeline"
+    assert timeline_js_conn.resp_body =~ "intervalBounds"
     assert js_conn.resp_body =~ "api/streams"
     assert js_conn.resp_body =~ "simple-dvr-whep-base"
     assert js_conn.resp_body =~ "applyQueryToken"
@@ -206,6 +216,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/onvif/events/subscriptions/bulk"
     assert js_conn.resp_body =~ "/events/subscribe"
     assert js_conn.resp_body =~ "clearOnvifEvents"
+    assert js_conn.resp_body =~ "renderOnvifEventTimeline"
+    assert js_conn.resp_body =~ "timeline: \"true\""
+    assert js_conn.resp_body =~ "recording_status.json"
     assert js_conn.resp_body =~ "setOnvifEventsPage"
     assert js_conn.resp_body =~ "handleOnvifCapabilityClick"
     assert js_conn.resp_body =~ "toggleOnvifEditor"
@@ -325,6 +338,8 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".onvif-capability-item.is-active"
     assert css_conn.resp_body =~ ".onvif-form.is-collapsed .onvif-editor-body"
     assert css_conn.resp_body =~ ".onvif-events-list"
+    assert css_conn.resp_body =~ ".onvif-events-timeline"
+    assert css_conn.resp_body =~ ".interval-timeline"
     assert css_conn.resp_body =~ ".onvif-status.is-good"
     assert css_conn.resp_body =~ ".onvif-table"
     assert css_conn.resp_body =~ ".topnav-item"

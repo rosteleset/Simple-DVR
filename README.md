@@ -83,7 +83,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `PUT /api/onvif/devices/:id` or `PATCH /api/onvif/devices/:id`
 - `POST /api/onvif/devices/:id/check`
 - `DELETE /api/onvif/devices/:id`
-- `GET /api/onvif/devices/:id/events`
+- `GET /api/onvif/devices/:id/events` (`timeline=true` adds `timelineEvents` for the UI timeline without changing pagination)
 - `GET /api/onvif/devices/:id/events/status`
 - `POST /api/onvif/devices/:id/events/subscribe`
 - `POST /api/onvif/devices/:id/events/unsubscribe`
@@ -202,6 +202,7 @@ The panel can:
 - show client sessions in the `Clients` tab: active native WebRTC/WHEP clients and recent HLS playlist/segment clients observed by SimpleDVR
 - scan and manage saved ONVIF devices in the ONVIF `Камеры` section, open device settings by clicking table rows, jump from a selected ONVIF camera to linked streams in `Потоки`, and jump back from a selected stream to the matching ONVIF camera
 - manage persistent ONVIF PullPoint event collectors in the ONVIF `События` section: collector rows open the collected event log, and bulk actions start/stop selected collectors while preserving `eventsEnabled`
+- show a shared two-lane timeline in the motion event log: linked stream archive intervals and ONVIF motion=true intervals on the same scale, with hover tooltips for each interval
 - collapse ONVIF capabilities and hide/show the right ONVIF workspace so the device list can use the full page width
 - show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, and BEAM memory/process diagnostics
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)

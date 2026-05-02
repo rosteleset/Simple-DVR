@@ -84,7 +84,7 @@ mix run --no-halt
 - `PUT /api/onvif/devices/:id` или `PATCH /api/onvif/devices/:id`
 - `POST /api/onvif/devices/:id/check`
 - `DELETE /api/onvif/devices/:id`
-- `GET /api/onvif/devices/:id/events`
+- `GET /api/onvif/devices/:id/events` (`timeline=true` добавляет `timelineEvents` для UI timeline без влияния на пагинацию)
 - `GET /api/onvif/devices/:id/events/status`
 - `POST /api/onvif/devices/:id/events/subscribe`
 - `POST /api/onvif/devices/:id/events/unsubscribe`
@@ -182,6 +182,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел SimpleDVR
 - сканировать ONVIF устройства из RTSP URL потоков и работать с ними в разделе ONVIF `Камеры`: клик по строке открывает правую панель настроек, выбранная ONVIF камера может открыть связанный поток во вкладке `Потоки`, а выбранный поток может открыть соответствующую ONVIF камеру
 - работать со сборщиками событий в разделе ONVIF `События`: клик по строке сборщика открывает журнал собранных событий, а массовые операции запускают/останавливают выбранные сборщики и сохраняют `eventsEnabled`, чтобы подписка переживала restart сервиса
+- показывать в `Журнале событий движения` общий двухстрочный timeline: доступные интервалы архива связанного потока и интервалы motion=true из ONVIF событий в одном масштабе, с подсказками на каждом интервале
 - сворачивать блок ONVIF возможностей и скрывать/показывать правую ONVIF панель, когда нужен полный экран под таблицу устройств
 - показывать состояние сервера во вкладке `Dashboard`: режим `Графики` берёт 7-дневную историю из `GET /api/system/history` с масштабом неделя/сутки/6 часов/час, а режим `Текущее состояние` использует `GET /api/system/status` и `GET /api/system/ingest_profile` для CPU/ядер, load average, RAM/swap, top OS-процессов, per-stream ingest CPU/stage counters, сетевых counters/rates, дисков и BEAM diagnostics
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)

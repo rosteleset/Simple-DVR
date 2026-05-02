@@ -5,6 +5,7 @@ defmodule SimpleMediaServer.Web.AdminController do
 
   @assets %{
     "app.js" => "application/javascript",
+    "timeline.js" => "application/javascript",
     "styles.css" => "text/css"
   }
 

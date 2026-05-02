@@ -111,6 +111,10 @@
     onvifEventsTotal: 0,
     onvifEventsTotalPages: 1,
     onvifEventsStatus: null,
+    onvifTimelineEvents: [],
+    onvifTimelineRanges: [],
+    onvifTimelineRangeStream: null,
+    onvifTimelineRangesLoading: false,
     onvifEventsLoading: false,
     onvifActiveCapability: null,
     onvifScanSummary: null,
@@ -282,6 +286,7 @@
     refreshOnvifEvents: document.getElementById("refresh-onvif-events"),
     clearOnvifEvents: document.getElementById("clear-onvif-events"),
     onvifEventsPanel: document.getElementById("onvif-events-panel"),
+    onvifEventsTimeline: document.getElementById("onvif-events-timeline"),
     onvifEventsPaginationInfo: document.getElementById("onvif-events-pagination-info"),
     firstOnvifEventsPage: document.getElementById("first-onvif-events-page"),
     prevOnvifEventsPage: document.getElementById("prev-onvif-events-page"),
@@ -3620,6 +3625,7 @@
 
     if (!device || !isEventsSection) {
       els.onvifEventsStatus.textContent = isEventsSection ? "Выберите сборщик событий" : "Устройство не выбрано";
+      renderOnvifEventTimeline(null);
       updateOnvifEventButtons(false);
       renderOnvifEventsPagination();
       return;
@@ -3640,6 +3646,7 @@
     els.onvifEventsStatus.textContent = supported
       ? `Статус: ${statusText}, получено: ${received}, сохранено: ${stored}, пропущено: ${dropped}${pullInterval ? ` · pull ${formatDurationSeconds(Number(pullInterval) / 1000)}` : ""}${lastEvent}${error}${eventsXaddr ? ` · ${eventsXaddr}` : ""}`
       : "Events/PullPoint не найдены в кеше возможностей";
+    renderOnvifEventTimeline(device);
 
     if (state.onvifEventsLoading) {
       els.onvifEventsList.textContent = "Загрузка событий...";
@@ -3653,6 +3660,170 @@
 
     updateOnvifEventButtons(supported);
     renderOnvifEventsPagination();
+  }
+
+  function renderOnvifEventTimeline(device) {
+    if (!els.onvifEventsTimeline) return;
+    const timeline = window.SimpleDvrTimeline;
+    if (!timeline || typeof timeline.renderIntervalTimeline !== "function") {
+      els.onvifEventsTimeline.textContent = "";
+      return;
+    }
+
+    if (!device) {
+      timeline.renderIntervalTimeline(els.onvifEventsTimeline, {
+        emptyText: "Выберите сборщик событий"
+      });
+      return;
+    }
+
+    const archiveIntervals = onvifArchiveTimelineIntervals();
+    const eventMarkers = onvifEventMarkers(state.onvifTimelineEvents);
+    const initialBounds = timeline.intervalBounds([archiveIntervals, eventMarkers], archiveIntervals.length > 0 ? 0 : 300);
+    const motionIntervals = onvifMotionTimelineIntervals(state.onvifTimelineEvents, initialBounds);
+    const bounds = timeline.intervalBounds([archiveIntervals, motionIntervals, eventMarkers], archiveIntervals.length > 0 ? 0 : 300);
+    const streamName = onvifTimelineStreamName(device);
+
+    timeline.renderIntervalTimeline(els.onvifEventsTimeline, {
+      start: bounds && bounds.start,
+      end: bounds && bounds.end,
+      label: onvifTimelineLabel(streamName, bounds),
+      emptyText: onvifTimelineEmptyText(device),
+      lanes: [
+        {
+          id: "archive",
+          label: "Архив",
+          title: streamName ? `Связанный поток: ${streamName}` : "",
+          emptyText: state.onvifTimelineRangesLoading
+            ? "загрузка архива"
+            : streamName
+              ? "записей нет"
+              : "поток не связан",
+          intervals: archiveIntervals
+        },
+        {
+          id: "motion",
+          label: "Движение",
+          emptyText: state.onvifEventsLoading ? "загрузка событий" : "движения нет",
+          intervals: motionIntervals
+        }
+      ]
+    });
+  }
+
+  function onvifArchiveTimelineIntervals() {
+    return (Array.isArray(state.onvifTimelineRanges) ? state.onvifTimelineRanges : [])
+      .map((range) => {
+        const start = Number(range.from);
+        const duration = Number(range.duration);
+        const end = start + duration;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+        return {
+          start,
+          end,
+          title: `Архив: ${formatDateTime(start)} - ${formatDateTime(end)}\nДлительность: ${formatDurationSeconds(duration)}`
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function onvifEventMarkers(events) {
+    return (Array.isArray(events) ? events : [])
+      .map((event) => {
+        const unix = onvifEventUnixSeconds(event);
+        return unix == null ? null : { start: unix, end: unix };
+      })
+      .filter(Boolean);
+  }
+
+  function onvifMotionTimelineIntervals(events, bounds) {
+    const sorted = (Array.isArray(events) ? events : [])
+      .map((event) => ({ event, unix: onvifEventUnixSeconds(event) }))
+      .filter((entry) => entry.unix != null)
+      .sort((left, right) => left.unix - right.unix);
+    const intervals = [];
+    let active = null;
+    const fallbackEnd = bounds && Number.isFinite(bounds.end) ? bounds.end : Math.floor(Date.now() / 1000);
+
+    for (const entry of sorted) {
+      const motion = entry.event.motion;
+      if (motion === true) {
+        if (!active) active = entry;
+      } else if (motion === false && active) {
+        if (entry.unix > active.unix) {
+          intervals.push(onvifMotionTimelineInterval(active, entry));
+        }
+        active = null;
+      }
+    }
+
+    if (active && fallbackEnd > active.unix) {
+      intervals.push(onvifMotionTimelineInterval(active, { unix: fallbackEnd, event: null }));
+    }
+
+    return intervals;
+  }
+
+  function onvifMotionTimelineInterval(startEntry, endEntry) {
+    const start = startEntry.unix;
+    const end = endEntry.unix;
+    const endEvent = endEntry.event;
+    const title = [
+      `Движение: ${formatDateTime(start)} - ${formatDateTime(end)}`,
+      `Длительность: ${formatDurationSeconds(end - start)}`,
+      startEntry.event && startEntry.event.topic ? `Topic: ${startEntry.event.topic}` : "",
+      startEntry.event ? onvifEventDetails(startEntry.event) : "",
+      endEvent ? `Окончание: ${onvifEventDetails(endEvent)}` : "Окончание: активный интервал"
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    return { start, end, title };
+  }
+
+  function onvifTimelineLabel(streamName, bounds) {
+    const parts = [];
+    if (streamName) parts.push(`Поток ${streamName}`);
+    if (bounds && bounds.end > bounds.start) {
+      parts.push(`${formatDateTime(bounds.start)} - ${formatDateTime(bounds.end)}`);
+    }
+    if (state.onvifTimelineRangesLoading) parts.push("загрузка архива");
+    return parts.join(" · ");
+  }
+
+  function onvifTimelineEmptyText(device) {
+    if (state.onvifEventsLoading || state.onvifTimelineRangesLoading) return "Загрузка timeline...";
+    const streamName = onvifTimelineStreamName(device);
+    return streamName
+      ? "Нет архивных интервалов и событий движения для timeline"
+      : "У ONVIF устройства нет связанного потока для строки архива";
+  }
+
+  function onvifEventUnixSeconds(event) {
+    if (!event || typeof event !== "object") return null;
+    const raw = event.unixMs || event.receivedAt || event.eventTime;
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return raw > 10_000_000_000 ? Math.floor(raw / 1000) : raw;
+    }
+    if (typeof raw === "string" && raw.trim()) {
+      const numeric = Number(raw);
+      if (Number.isFinite(numeric)) return numeric > 10_000_000_000 ? Math.floor(numeric / 1000) : numeric;
+      const parsed = new Date(raw).getTime();
+      return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null;
+    }
+    return null;
+  }
+
+  function resetOnvifEventTimelineState() {
+    state.onvifTimelineEvents = [];
+    state.onvifTimelineRanges = [];
+    state.onvifTimelineRangeStream = null;
+    state.onvifTimelineRangesLoading = false;
+  }
+
+  function onvifTimelineStreamName(device) {
+    const streams = Array.isArray(device && device.sourceStreams) ? device.sourceStreams.filter(Boolean) : [];
+    return streams[0] || "";
   }
 
   function onvifEventItem(event) {
@@ -3912,6 +4083,7 @@
     state.onvifEventsTotal = 0;
     state.onvifEventsTotalPages = 1;
     state.onvifEventsStatus = null;
+    resetOnvifEventTimelineState();
     state.onvifActiveCapability = null;
     updateOnvifFormButtons();
     renderOnvifDevices();
@@ -3938,6 +4110,7 @@
     state.onvifEventsTotal = 0;
     state.onvifEventsTotalPages = 1;
     state.onvifEventsStatus = null;
+    resetOnvifEventTimelineState();
     if (options.forceEvents) state.onvifActiveCapability = "events";
     else ensureActiveOnvifCapability(device);
     updateOnvifFormButtons();
@@ -4209,6 +4382,7 @@
       state.onvifEventsTotal = 0;
       state.onvifEventsTotalPages = 1;
       state.onvifEventsStatus = null;
+      resetOnvifEventTimelineState();
       renderOnvifEventsPanel(null);
       return;
     }
@@ -4218,18 +4392,50 @@
     try {
       const query = new URLSearchParams({
         page: String(state.onvifEventsPage),
-        pageSize: String(state.onvifEventsPageSize)
+        pageSize: String(state.onvifEventsPageSize),
+        timeline: "true"
       });
       const data = await api(`/api/onvif/devices/${encodeURIComponent(id)}/events?${query.toString()}`);
       state.onvifEvents = Array.isArray(data.events) ? data.events : [];
+      state.onvifTimelineEvents = Array.isArray(data.timelineEvents) ? data.timelineEvents : state.onvifEvents;
       state.onvifEventsPage = Number(data.page) || 1;
       state.onvifEventsPageSize = Number(data.pageSize) || state.onvifEventsPageSize;
       state.onvifEventsTotal = Number(data.total) || 0;
       state.onvifEventsTotalPages = Number(data.totalPages) || 1;
       state.onvifEventsStatus = data.status ? { subscription: data.status } : null;
+      await loadOnvifEventTimelineRanges(selectedOnvifDevice(), id);
     } finally {
       state.onvifEventsLoading = false;
       renderOnvifEventsPanel(selectedOnvifDevice());
+    }
+  }
+
+  async function loadOnvifEventTimelineRanges(device, expectedDeviceId = state.onvifEditingId) {
+    const streamName = onvifTimelineStreamName(device);
+    if (!streamName) {
+      state.onvifTimelineRanges = [];
+      state.onvifTimelineRangeStream = null;
+      return;
+    }
+
+    if (state.onvifTimelineRangeStream === streamName && !state.onvifTimelineRangesLoading) return;
+
+    state.onvifTimelineRangesLoading = true;
+    renderOnvifEventsPanel(device);
+    try {
+      const data = await api(`/${encodeURIComponent(streamName)}/recording_status.json`);
+      if (state.onvifEditingId !== expectedDeviceId) return;
+      state.onvifTimelineRanges =
+        Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+      state.onvifTimelineRangeStream = streamName;
+    } catch (_error) {
+      if (state.onvifEditingId !== expectedDeviceId) return;
+      state.onvifTimelineRanges = [];
+      state.onvifTimelineRangeStream = streamName;
+    } finally {
+      if (state.onvifEditingId === expectedDeviceId) {
+        state.onvifTimelineRangesLoading = false;
+      }
     }
   }
 
@@ -4273,6 +4479,7 @@
     if (!window.confirm("Очистить журнал ONVIF событий выбранной камеры?")) return;
     const data = await api(`/api/onvif/devices/${encodeURIComponent(state.onvifEditingId)}/events`, { method: "DELETE" });
     state.onvifEvents = [];
+    state.onvifTimelineEvents = [];
     state.onvifEventsPage = 1;
     state.onvifEventsTotal = Number(data.total) || 0;
     state.onvifEventsTotalPages = Number(data.totalPages) || 1;

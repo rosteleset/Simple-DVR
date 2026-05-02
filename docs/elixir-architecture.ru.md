@@ -245,13 +245,47 @@ filename показывает non-expired content, и отправляет
 содержит вкладку Dashboard. Режим `Графики` читает
 `GET /api/system/history`: `SystemMetricsHistory` раз в минуту сохраняет
 compact samples в state dir и держит 7 суток истории для масштаба неделя,
-сутки, 6 часов и час. Режим `Текущее состояние` использует
+сутки, 6 часов и час. Backend для выбранного масштаба только фильтрует samples
+по `unixMs`; downsampling, bucket aggregation и rolling average сейчас не
+применяются. Frontend `drawTimeChart` рисует все полученные точки как
+линейные series и ищет ближайшую raw-точку для tooltip. Поэтому значения на
+графиках нужно читать так:
+
+- `CPU` — процент за интервал между соседними samples по delta `busy/total`
+  из `/proc/stat`;
+- `Ingest CPU` — сумма per-stream CPU из `IngestProfiler`, нормированная на
+  число logical cores; raw `totalCpuPercent` в профиле остаётся в шкале
+  "один core = 100%";
+- `RX/TX` — bytes delta между соседними samples, переведённая в bit/s;
+- RAM, BEAM memory и disks — point-in-time gauges, а не средние значения.
+
+Режим `Текущее состояние` использует
 `GET /api/system/status`, который по умолчанию возвращает cached system
 metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
 Также в snapshot отдаётся `segmentWatcher` с `pendingSegments` и
 `staleMessageDrops`, что помогает отслеживать churn debounce-очереди
 сегментов. Дорогие BEAM state-size samples и полный список OS process samples
 включаются только debug query options.
+
+Поверх `Ingest CPU` на historical CPU chart можно добавить ещё несколько
+измеримых server components, но с разной точностью:
+
+- `BEAM other CPU`: наиболее полезная прямое OS CPU метрика. Её можно считать
+  по delta `/proc/<beam_pid>/stat`, вычитая уже измеренные ingest native thread
+  deltas из `/proc/<beam_pid>/task/<tid>/stat`. Это даст CPU всего Elixir/OTP и
+  прочей работы внутри `beam.smp` вне ingest threads: HTTP controllers,
+  `SegmentWatcher`, `SegmentIndex`, ONVIF, retention, stores, schedulers и т.д.
+  Эта метрика хорошо ложится на тот же percent chart, но не делит BEAM CPU по
+  конкретным Elixir modules.
+- External helper processes: короткие `ffmpeg`/`ffprobe` preview/probe/archive
+  jobs можно считать по `/proc/<pid>/stat`, если сохранять PID и роль job'а в
+  runtime registry. Обычный periodic snapshot может пропустить короткоживущий
+  процесс, поэтому для точности нужен start/stop accounting.
+- BEAM component reductions: `BeamProfiler` и `ReconciliationProfiler` уже дают
+  proxy-нагрузку в reductions/sec по process/current function/stage. Это
+  полезно для диагностики `SegmentIndex`, reconciliation, ONVIF и web paths,
+  но reductions не равны OS CPU percent; лучше показывать это отдельным BEAM
+  chart или secondary axis, а не складывать напрямую с `Ingest CPU`.
 
 `GET /api/system/beam_profile?light=true` делает low-impact total-reduction
 sample. Detailed profiler может группировать reductions по process, current
