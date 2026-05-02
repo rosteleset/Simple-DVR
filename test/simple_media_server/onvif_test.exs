@@ -610,6 +610,55 @@ defmodule SimpleMediaServer.OnvifTest do
     GenServer.stop(pid)
   end
 
+  test "event subscriber logs subscription failures with ONVIF device context" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+    parent = self()
+    EventLogStore.clear()
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      if request.body =~ "CreatePullPointSubscription" do
+        send(parent, :subscription_attempted)
+        {:error, {:http_status, 400, "bad topic"}}
+      else
+        {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "log_context_#{System.unique_integer([:positive])}",
+      name: "front gate",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      source_streams: ["front-stream"],
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive :subscription_attempted, 500
+    Process.sleep(25)
+
+    assert log =
+             EventLogStore.list(20)
+             |> Enum.find(&(&1.event == "onvif_events_subscription_failed"))
+
+    assert log.message =~ "front gate"
+    assert log.message =~ "http://camera.local/onvif/Events"
+    assert log.onvifDeviceId == device.id
+    assert log.deviceName == "front gate"
+    assert log.sourceStreams == ["front-stream"]
+
+    GenServer.stop(pid)
+  end
+
   test "event subscriber stores collector connection loss and restoration events" do
     old_client = Application.get_env(:simple_media_server, :onvif_events_client)
     old_store_state = :sys.get_state(EventStore)

@@ -944,12 +944,13 @@
       item.setAttribute("aria-pressed", summaryCardActive(filter) ? "true" : "false");
       item.title = title || label;
       item.setAttribute("aria-label", `${label}: ${value}. ${title || ""}`.trim());
+      item.dataset.valueDigits = String(value).length;
       item.innerHTML = `
-        <img class="stream-stat-icon" src="${statusIconPath(icon, "tile")}" alt="" aria-hidden="true" loading="lazy">
-        <span class="stream-stat-copy">
+        <span class="stream-stat-metric">
+          <img class="stream-stat-icon" src="${statusIconPath(icon, "tile")}" alt="" aria-hidden="true" loading="lazy">
           <span class="stream-stat-value">${value}</span>
-          <span class="stream-stat-label">${label}</span>
         </span>
+        <span class="stream-stat-label">${label}</span>
       `;
       els.streamSummary.appendChild(item);
     }
@@ -2861,22 +2862,38 @@
     for (const entry of logs) {
       const row = document.createElement("div");
       row.className = `log-row is-${eventLevel(entry)}`;
+      const onvifContext = eventOnvifContext(entry);
 
       const meta = document.createElement("span");
       meta.className = "log-meta";
-      meta.textContent = [
+      const metaText = [
         formatLogTime(entry.timestamp),
         eventLevel(entry),
         entry.source || ""
       ]
         .filter(Boolean)
         .join(" ");
-      meta.title = [meta.textContent, entry.camera || ""].filter(Boolean).join(" ");
+
+      if (onvifContext) {
+        const metaPrefix = document.createElement("span");
+        metaPrefix.className = "log-meta-text";
+        metaPrefix.textContent = metaText;
+        meta.appendChild(metaPrefix);
+        meta.appendChild(eventOnvifLink(onvifContext));
+      } else {
+        meta.textContent = metaText;
+      }
+
+      meta.title = [
+        metaText,
+        entry.camera || "",
+        onvifContext ? onvifContext.title : ""
+      ].filter(Boolean).join(" ");
       row.appendChild(meta);
 
       const message = document.createElement("span");
       message.className = "log-message";
-      message.textContent = eventMessageText(entry);
+      message.textContent = eventMessageText(entry, { includeContext: false });
       row.appendChild(message);
 
       els.eventLogs.appendChild(row);
@@ -2905,11 +2922,79 @@
     return "dvr";
   }
 
-  function eventMessageText(entry) {
+  function eventMessageText(entry, options = {}) {
     const message = entry.message || "";
     const camera = entry.camera || "";
-    if (!camera || message.includes(camera)) return message;
-    return `[${camera}] ${message}`;
+    const onvifContext = eventOnvifContext(entry);
+    const contextLabel = camera || (onvifContext ? onvifContext.label : "");
+
+    if (options.includeContext === false || !contextLabel || message.includes(contextLabel)) {
+      return message;
+    }
+
+    return `[${contextLabel}] ${message}`;
+  }
+
+  function eventOnvifContext(entry) {
+    if (!entry || eventSourceBucket(entry) !== "onvif") return null;
+
+    const sourceStreams = Array.isArray(entry.sourceStreams)
+      ? entry.sourceStreams.filter(Boolean)
+      : [];
+    const id = firstNonEmpty(entry.onvifDeviceId, entry.deviceId, entry.id);
+    const host = firstNonEmpty(entry.host);
+    const port = firstNonEmpty(entry.port);
+    const path = firstNonEmpty(entry.path);
+    const endpoint = firstNonEmpty(entry.eventsXaddr, entry.endpoint) || onvifEndpointFromParts(host, port, path);
+    const label = firstNonEmpty(entry.deviceName, entry.name, sourceStreams[0], host, id);
+
+    if (!id && !host && !label) return null;
+
+    return {
+      id,
+      host,
+      label: label || "ONVIF камера",
+      title: endpoint || host || id || label
+    };
+  }
+
+  function eventOnvifLink(context) {
+    const link = document.createElement("a");
+    link.href = "#onvif";
+    link.className = "log-onvif-link";
+    link.textContent = context.label;
+    link.title = `Открыть ONVIF устройство ${context.title || context.label}`;
+    if (context.id) link.dataset.eventOnvifDevice = context.id;
+    if (context.host) link.dataset.eventOnvifHost = context.host;
+    if (context.label) link.dataset.eventOnvifLabel = context.label;
+    return link;
+  }
+
+  function onvifEndpointFromParts(host, port, path) {
+    if (!host) return "";
+    return `${host}:${port || 80}${path || ""}`;
+  }
+
+  function firstNonEmpty(...values) {
+    for (const value of values) {
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim();
+      if (text) return text;
+    }
+    return "";
+  }
+
+  function handleEventLogsClick(event) {
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest("[data-event-onvif-device], [data-event-onvif-host]");
+    if (!link) return;
+
+    event.preventDefault();
+    guarded(() => openOnvifDeviceFromLog({
+      id: link.dataset.eventOnvifDevice || "",
+      host: link.dataset.eventOnvifHost || "",
+      label: link.dataset.eventOnvifLabel || ""
+    }));
   }
 
   function clearEvents() {
@@ -3646,8 +3731,7 @@
       device.username || "-",
       [device.manufacturer, device.model].filter(Boolean).join(" ") || "-",
       onvifStatusText(device),
-      onvifCapabilitiesSummary(device),
-      Array.isArray(device.sourceStreams) && device.sourceStreams.length > 0 ? device.sourceStreams.join(", ") : "-"
+      onvifCapabilitiesSummary(device)
     ].forEach((value, index) => {
       const cell = document.createElement("td");
       if (index === 3) cell.appendChild(onvifStatusBadges(device));
@@ -3655,6 +3739,10 @@
       else cell.textContent = value;
       row.appendChild(cell);
     });
+
+    const streamsCell = document.createElement("td");
+    appendOnvifDeviceStreamLinks(streamsCell, device);
+    row.appendChild(streamsCell);
 
     const actionCell = document.createElement("td");
     actionCell.className = "onvif-row-actions";
@@ -3665,6 +3753,27 @@
     actionCell.appendChild(check);
     row.appendChild(actionCell);
     return row;
+  }
+
+  function appendOnvifDeviceStreamLinks(cell, device) {
+    const streams = Array.isArray(device.sourceStreams) ? device.sourceStreams.filter(Boolean) : [];
+    if (streams.length === 0) {
+      cell.textContent = "-";
+      return;
+    }
+
+    const links = document.createElement("div");
+    links.className = "onvif-collector-stream-links";
+    for (const stream of streams) {
+      const link = document.createElement("a");
+      link.href = "#main";
+      link.className = "onvif-stream-link";
+      link.dataset.onvifOpenStream = stream;
+      link.textContent = stream;
+      link.title = `Открыть поток ${stream}`;
+      links.appendChild(link);
+    }
+    cell.appendChild(links);
   }
 
   function onvifDeviceLabel(device) {
@@ -5134,6 +5243,15 @@
 
   function handleOnvifTableClick(event) {
     if (!(event.target instanceof Element)) return;
+    const streamLink = event.target.closest("[data-onvif-open-stream]");
+    if (streamLink) {
+      event.preventDefault();
+      event.stopPropagation();
+      const name = streamLink.dataset.onvifOpenStream;
+      if (name) guarded(() => openStreamFromOnvif(name));
+      return;
+    }
+
     const filterButton = event.target.closest("[data-onvif-filter]");
     if (filterButton) {
       event.preventDefault();
@@ -5199,6 +5317,40 @@
     const stream = state.streams.find((item) => item.name === name);
     if (!stream) throw new Error(`Поток ${name} не найден`);
     await selectStream(name);
+  }
+
+  async function openOnvifDeviceFromLog(context) {
+    const id = (context && context.id) || "";
+    const host = (context && context.host) || "";
+    const label = (context && context.label) || "";
+    const filter = host || label || id;
+
+    if (!filter) throw new Error("В логе нет ссылки на ONVIF устройство");
+
+    state.onvifFilter = filter;
+    state.onvifPage = 1;
+    if (els.onvifFilter) els.onvifFilter.value = filter;
+    switchPage("onvif");
+    switchOnvifSection("cameras");
+    await loadOnvifDevices();
+
+    const device = state.onvifDevices.find((item) => onvifDeviceMatchesLogContext(item, { id, host, label })) ||
+      state.onvifDevices[0];
+
+    if (!device) throw new Error(`ONVIF устройство ${label || host || id} не найдено`);
+    fillOnvifForm(device);
+  }
+
+  function onvifDeviceMatchesLogContext(device, context) {
+    if (!device) return false;
+    if (context.id && device.id === context.id) return true;
+    if (context.host && device.host === context.host) return true;
+
+    const streams = Array.isArray(device.sourceStreams) ? device.sourceStreams : [];
+    return Boolean(context.label) && (
+      device.name === context.label ||
+      streams.includes(context.label)
+    );
   }
 
   async function openSelectedStreamOnvif() {
@@ -5695,6 +5847,7 @@
     els.refreshEvents.addEventListener("click", () => guarded(loadEvents));
     els.copyEvents.addEventListener("click", () => guarded(copyEvents));
     els.clearEvents.addEventListener("click", clearEvents);
+    els.eventLogs.addEventListener("click", handleEventLogsClick);
     els.eventLevelFilters.forEach((input) => {
       input.addEventListener("change", handleEventLevelFilterChange);
     });

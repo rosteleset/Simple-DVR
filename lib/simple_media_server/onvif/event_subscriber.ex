@@ -142,14 +142,10 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       {:ok, subscription} ->
         EventLogStore.append(
           :info,
-          "ONVIF motion events subscription started: #{state.device.host}",
-          %{
-            source: "onvif",
-            event: "onvif_events_subscription_started",
-            id: state.device.id,
-            host: state.device.host,
+          "ONVIF motion events subscription started for #{event_log_device_reference(state.device)}",
+          event_log_meta(state.device, "onvif_events_subscription_started", %{
             filtered: subscription.filtered
-          }
+          })
         )
 
         connected_at = received_at()
@@ -170,14 +166,10 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       {:error, reason} ->
         EventLogStore.append(
           :warning,
-          "ONVIF motion events subscription failed: #{inspect(reason)}",
-          %{
-            source: "onvif",
-            event: "onvif_events_subscription_failed",
-            id: state.device.id,
-            host: state.device.host,
+          "ONVIF motion events subscription failed for #{event_log_device_reference(state.device)}: #{inspect(reason)}",
+          event_log_meta(state.device, "onvif_events_subscription_failed", %{
             reason: inspect(reason)
-          }
+          })
         )
 
         Process.send_after(self(), :connect, @retry_delay_ms)
@@ -254,13 +246,13 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
           _ = Events.unsubscribe(state.device, state.subscription)
           state = maybe_record_connection_lost(state, reason, "pull")
 
-          EventLogStore.append(:warning, "ONVIF motion events pull failed: #{inspect(reason)}", %{
-            source: "onvif",
-            event: "onvif_events_pull_failed",
-            id: state.device.id,
-            host: state.device.host,
-            reason: inspect(reason)
-          })
+          EventLogStore.append(
+            :warning,
+            "ONVIF motion events pull failed for #{event_log_device_reference(state.device)}: #{inspect(reason)}",
+            event_log_meta(state.device, "onvif_events_pull_failed", %{
+              reason: inspect(reason)
+            })
+          )
 
           Process.send_after(self(), :connect, @retry_delay_ms)
 
@@ -427,6 +419,52 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       },
       data: data
     }
+  end
+
+  defp event_log_meta(%OnvifDevice{} = device, event, extra) when is_map(extra) do
+    %{
+      source: "onvif",
+      event: event,
+      id: device.id,
+      onvifDeviceId: device.id,
+      deviceName: event_log_device_name(device),
+      host: device.host,
+      port: device.port,
+      path: device.path,
+      endpoint: event_log_device_endpoint(device),
+      eventsXaddr: Events.event_xaddr(device),
+      sourceStreams: device.source_streams || []
+    }
+    |> Map.merge(extra)
+  end
+
+  defp event_log_device_reference(%OnvifDevice{} = device) do
+    name = event_log_device_name(device)
+    endpoint = event_log_device_endpoint(device)
+
+    cond do
+      is_binary(name) and is_binary(endpoint) -> "#{name} (#{endpoint})"
+      is_binary(name) -> name
+      is_binary(endpoint) -> endpoint
+      true -> "unknown ONVIF device"
+    end
+  end
+
+  defp event_log_device_name(%OnvifDevice{} = device) do
+    device.name || List.first(device.source_streams || []) || device.host || device.id
+  end
+
+  defp event_log_device_endpoint(%OnvifDevice{} = device) do
+    cond do
+      is_binary(Events.event_xaddr(device)) ->
+        Events.event_xaddr(device)
+
+      is_binary(device.host) ->
+        "#{device.host}:#{device.port || 80}#{device.path || ""}"
+
+      true ->
+        nil
+    end
   end
 
   defp received_at, do: DateTime.utc_now() |> DateTime.to_iso8601()
