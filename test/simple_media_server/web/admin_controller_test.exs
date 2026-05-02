@@ -11,12 +11,18 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
 
     assert conn.status == 200
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
-    assert conn.resp_body =~ "Simple DVR"
+    assert conn.resp_body =~ "SesameDVR"
+    assert conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
     assert conn.resp_body =~ "/admin/app.js"
     assert conn.resp_body =~ "/admin/timeline.js"
+    assert conn.resp_body =~ "/admin/favicon.svg"
+    assert conn.resp_body =~ "/admin/icons.svg#streams"
+    assert conn.resp_body =~ "/admin/logo.svg"
     assert conn.resp_body =~ "/dashboard/app.js"
     assert conn.resp_body =~ "/dashboard/styles.css"
+    refute conn.resp_body =~ "Администрирование и мониторинг потоков"
     assert conn.resp_body =~ ~s(id="server-version")
+    assert conn.resp_body =~ "Версия сервера"
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
@@ -143,10 +149,16 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     timeline_js_conn = conn(:get, "/admin/timeline.js") |> Router.call([])
     dashboard_js_conn = conn(:get, "/dashboard/app.js") |> Router.call([])
     css_conn = conn(:get, "/admin/styles.css") |> Router.call([])
+    logo_conn = conn(:get, "/admin/logo.svg") |> Router.call([])
+    icons_conn = conn(:get, "/admin/icons.svg") |> Router.call([])
+    favicon_conn = conn(:get, "/admin/favicon.svg") |> Router.call([])
 
     assert js_conn.status == 200
     assert timeline_js_conn.status == 200
     assert dashboard_js_conn.status == 200
+    assert logo_conn.status == 200
+    assert icons_conn.status == 200
+    assert favicon_conn.status == 200
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
 
     assert get_resp_header(timeline_js_conn, "content-type") == [
@@ -157,6 +169,12 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
              "application/javascript; charset=utf-8"
            ]
 
+    assert get_resp_header(logo_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
+    assert get_resp_header(icons_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
+    assert get_resp_header(favicon_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
+    assert logo_conn.resp_body =~ "<svg"
+    assert icons_conn.resp_body =~ ~s(id="streams")
+    assert favicon_conn.resp_body =~ "<svg"
     assert dashboard_js_conn.resp_body =~ "/api/system/ingest_profile"
     assert dashboard_js_conn.resp_body =~ "/api/system/history"
     assert dashboard_js_conn.resp_body =~ "renderIngestProfile"
@@ -363,6 +381,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".onvif-table"
     assert css_conn.resp_body =~ ".topnav-item"
     assert css_conn.resp_body =~ ".top-page"
+    assert css_conn.resp_body =~ ".app-copyright"
     assert css_conn.resp_body =~ ".settings-grid"
     assert css_conn.resp_body =~ ".global-settings-grid"
     assert css_conn.resp_body =~ ".settings-checks"
@@ -426,6 +445,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".disk-detail-row"
     assert css_conn.resp_body =~ ".topnav-item"
     assert css_conn.resp_body =~ ".topnav-item.is-active"
+    assert css_conn.resp_body =~ ".app-copyright"
   end
 
   defp removed_archive_mirror_label, do: "EMS" <> "-lite"

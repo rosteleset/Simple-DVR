@@ -137,6 +137,16 @@ label {
   padding: 18px;
 }
 
+.app-copyright {
+  max-width: 1480px;
+  margin: 2px auto 28px;
+  padding: 0 18px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: center;
+}
+
 .status-strip,
 .section {
   border: 1px solid var(--line);

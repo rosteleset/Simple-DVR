@@ -270,6 +270,252 @@ defmodule SimpleMediaServer.Onvif do
     end
   end
 
+  def motion_timeline_for_stream(camera_name, params \\ %{}) when is_binary(camera_name) do
+    {from, to} = motion_timeline_bounds(params)
+
+    devices =
+      Store.onvif_devices()
+      |> Enum.filter(&(camera_name in (&1.source_streams || [])))
+
+    intervals =
+      devices
+      |> Enum.flat_map(&motion_timeline_device_intervals(&1, from, to))
+      |> Enum.sort_by(&{&1.from, &1.deviceId, &1.state})
+
+    %{
+      stream: camera_name,
+      from: from,
+      to: to,
+      devices: Enum.map(devices, &motion_timeline_device_json/1),
+      intervals: intervals
+    }
+  end
+
+  defp motion_timeline_bounds(params) do
+    now = DateTime.utc_now() |> DateTime.to_unix()
+    from = motion_unix_second_param(params["from"] || params[:from]) || now - 86_400
+    to = motion_unix_second_param(params["to"] || params[:to]) || now
+
+    if to > from do
+      {from, to}
+    else
+      {from, from + 1}
+    end
+  end
+
+  defp motion_timeline_device_intervals(%OnvifDevice{} = device, from, to) do
+    points =
+      device.id
+      |> EventStore.list(%{"timeline" => "true", "limit" => "1"})
+      |> motion_timeline_events()
+      |> Enum.flat_map(&motion_timeline_event_point/1)
+      |> Enum.filter(&(&1.unix <= to))
+      |> Enum.sort_by(& &1.unix)
+
+    {intervals, cursor, available, motion} =
+      Enum.reduce(points, {[], from, true, nil}, fn point,
+                                                    {intervals, cursor, available, motion} ->
+        if point.unix < from do
+          {available, motion} = motion_state_after_event(point, available, motion)
+          {intervals, cursor, available, motion}
+        else
+          event_unix = clamp(point.unix, from, to)
+
+          intervals =
+            append_motion_timeline_interval(
+              intervals,
+              device,
+              motion_timeline_state(available, motion),
+              cursor,
+              event_unix
+            )
+
+          {available, motion} = motion_state_after_event(point, available, motion)
+          {intervals, event_unix, available, motion}
+        end
+      end)
+
+    intervals
+    |> append_motion_timeline_interval(
+      device,
+      motion_timeline_state(available, motion),
+      cursor,
+      to
+    )
+    |> Enum.reverse()
+    |> merge_motion_timeline_intervals()
+  end
+
+  defp motion_timeline_events(response) when is_map(response) do
+    Map.get(response, :timelineEvents) || Map.get(response, "timelineEvents") || []
+  end
+
+  defp motion_timeline_events(_response), do: []
+
+  defp motion_timeline_event_point(event) when is_map(event) do
+    case motion_event_unix_seconds(event) do
+      nil ->
+        []
+
+      unix ->
+        [
+          %{
+            unix: unix,
+            operation: motion_event_string(event, :operation),
+            motion: motion_event_bool(event, :motion)
+          }
+        ]
+    end
+  end
+
+  defp motion_timeline_event_point(_event), do: []
+
+  defp motion_state_after_event(%{operation: "collector_connection_lost"}, _available, _motion),
+    do: {false, nil}
+
+  defp motion_state_after_event(
+         %{operation: "collector_connection_restored"},
+         _available,
+         _motion
+       ),
+       do: {true, nil}
+
+  defp motion_state_after_event(%{motion: motion}, _available, _previous_motion)
+       when is_boolean(motion),
+       do: {true, motion}
+
+  defp motion_state_after_event(_point, available, motion), do: {available, motion}
+
+  defp motion_timeline_state(false, _motion), do: :unavailable
+  defp motion_timeline_state(true, true), do: :motion
+  defp motion_timeline_state(true, false), do: :idle
+  defp motion_timeline_state(_available, _motion), do: nil
+
+  defp append_motion_timeline_interval(intervals, _device, nil, _from, _to), do: intervals
+
+  defp append_motion_timeline_interval(intervals, _device, _state, from, to) when to <= from,
+    do: intervals
+
+  defp append_motion_timeline_interval(intervals, %OnvifDevice{} = device, state, from, to) do
+    start_unix = trunc(from)
+    end_unix = trunc(to)
+
+    [
+      %{
+        deviceId: device.id,
+        deviceName: motion_timeline_device_name(device),
+        sourceStreams: device.source_streams || [],
+        state: Atom.to_string(state),
+        from: start_unix,
+        to: end_unix,
+        duration: end_unix - start_unix
+      }
+      | intervals
+    ]
+  end
+
+  defp merge_motion_timeline_intervals(intervals) do
+    intervals
+    |> Enum.sort_by(&{&1.deviceId, &1.from, &1.state})
+    |> Enum.reduce([], fn interval, acc ->
+      case acc do
+        [last | rest] ->
+          if last.deviceId == interval.deviceId and last.state == interval.state and
+               interval.from <= last.to + 1 do
+            end_unix = max(last.to, interval.to)
+            [%{last | to: end_unix, duration: end_unix - last.from} | rest]
+          else
+            [interval | acc]
+          end
+
+        [] ->
+          [interval]
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.sort_by(&{&1.from, &1.deviceId, &1.state})
+  end
+
+  defp motion_timeline_device_json(%OnvifDevice{} = device) do
+    %{
+      deviceId: device.id,
+      deviceName: motion_timeline_device_name(device),
+      sourceStreams: device.source_streams || []
+    }
+  end
+
+  defp motion_timeline_device_name(%OnvifDevice{} = device) do
+    device.name || List.first(device.source_streams || []) || device.host || device.id
+  end
+
+  defp motion_event_unix_seconds(event) do
+    motion_unix_second_param(
+      motion_event_value(event, :unixMs) ||
+        motion_event_value(event, :eventTime) ||
+        motion_event_value(event, :receivedAt)
+    )
+  end
+
+  defp motion_event_string(event, key) do
+    case motion_event_value(event, key) do
+      value when is_binary(value) -> value
+      value when is_atom(value) -> Atom.to_string(value)
+      _other -> nil
+    end
+  end
+
+  defp motion_event_bool(event, key) do
+    case motion_event_value(event, key) do
+      value when is_boolean(value) -> value
+      "true" -> true
+      "false" -> false
+      _other -> nil
+    end
+  end
+
+  defp motion_event_value(event, key) do
+    string_key = Atom.to_string(key)
+
+    cond do
+      Map.has_key?(event, key) -> Map.get(event, key)
+      Map.has_key?(event, string_key) -> Map.get(event, string_key)
+      true -> nil
+    end
+  end
+
+  defp motion_unix_second_param(nil), do: nil
+
+  defp motion_unix_second_param(value) when is_integer(value),
+    do: normalize_motion_unix_seconds(value)
+
+  defp motion_unix_second_param(value) when is_float(value),
+    do: value |> trunc() |> normalize_motion_unix_seconds()
+
+  defp motion_unix_second_param(value) when is_binary(value) do
+    value = String.trim(value)
+
+    cond do
+      value == "" ->
+        nil
+
+      value =~ ~r/^\d+$/ ->
+        value |> String.to_integer() |> normalize_motion_unix_seconds()
+
+      true ->
+        case DateTime.from_iso8601(value) do
+          {:ok, datetime, _offset} -> DateTime.to_unix(datetime)
+          _other -> nil
+        end
+    end
+  end
+
+  defp motion_unix_second_param(_value), do: nil
+
+  defp normalize_motion_unix_seconds(value) when value > 10_000_000_000, do: div(value, 1000)
+  defp normalize_motion_unix_seconds(value), do: value
+
+  defp clamp(value, min, max), do: value |> max(min) |> min(max)
+
   def check_device(id, opts \\ []) when is_binary(id) do
     with {:ok, device} <- fetch_device(id) do
       checked = probe_device(device, opts)

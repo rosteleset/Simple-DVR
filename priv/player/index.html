@@ -83,6 +83,17 @@
             <option value="8">8x</option>
             <option value="16">16x</option>
           </select>
+          <button
+            class="icon-button motion-playback-toggle"
+            id="motion-playback-toggle"
+            type="button"
+            aria-label="Архив: все"
+            aria-pressed="false"
+            title="Архив: все"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v2H4V7zm0 4h16v2H4v-2zm0 4h16v2H4v-2z" /></svg>
+          </button>
           <div class="timeline-zoom" id="timeline-zoom" role="group" aria-label="Масштаб таймлайна">
             <button class="icon-button" type="button" data-zoom="out" aria-label="Уменьшить масштаб" title="Уменьшить масштаб">-</button>
             <button class="icon-button" type="button" data-zoom="in" aria-label="Увеличить масштаб" title="Увеличить масштаб">+</button>
@@ -97,6 +108,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h6V3H3v8h2V5zm8-2v2h6v6h2V3h-8zM5 13H3v8h8v-2H5v-6zm14 6h-6v2h8v-8h-2v6z" /></svg>
           </button>
         </div>
+        <div class="player-copyright" aria-label="Copyright">Copyright Sesameware FZ-LLC 2026</div>
       </section>
     </main>
     <script src="/player/app.js"></script>

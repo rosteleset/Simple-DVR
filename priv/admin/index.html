@@ -3,26 +3,41 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Simple DVR Admin</title>
+    <title>SesameDVR Admin</title>
+    <link rel="icon" href="/admin/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/dashboard/styles.css" />
     <link rel="stylesheet" href="/admin/styles.css" />
   </head>
   <body>
     <header class="topbar">
-      <div>
-        <h1>Simple DVR</h1>
-        <p>
-          Администрирование и мониторинг потоков
-          <span class="server-version" id="server-version"></span>
-        </p>
-      </div>
-      <nav class="topnav" aria-label="Разделы админки">
-        <button class="topnav-item is-active" type="button" data-page="main">Потоки</button>
-        <button class="topnav-item" type="button" data-page="dashboard">Мониторинг</button>
-        <button class="topnav-item" type="button" data-page="logs">Журналы</button>
-        <button class="topnav-item" type="button" data-page="clients">Клиенты</button>
-        <button class="topnav-item" type="button" data-page="onvif">ONVIF</button>
-        <button class="topnav-item" type="button" data-page="settings">Настройки</button>
+      <a class="brand" href="/admin" aria-label="SesameDVR">
+        <img class="brand-logo" src="/admin/logo.svg" alt="SesameDVR" />
+      </a>
+      <nav class="topnav main-nav" aria-label="Разделы админки">
+        <button class="topnav-item nav-link is-active" type="button" data-page="main">
+          <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#streams"></use></svg>
+          <span>Потоки</span>
+        </button>
+        <button class="topnav-item nav-link" type="button" data-page="dashboard">
+          <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#monitor"></use></svg>
+          <span>Мониторинг</span>
+        </button>
+        <button class="topnav-item nav-link" type="button" data-page="logs">
+          <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#logs"></use></svg>
+          <span>Журналы</span>
+        </button>
+        <button class="topnav-item nav-link" type="button" data-page="clients">
+          <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#clients"></use></svg>
+          <span>Клиенты</span>
+        </button>
+        <button class="topnav-item nav-link" type="button" data-page="onvif">
+          <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#onvif"></use></svg>
+          <span>ONVIF</span>
+        </button>
+        <button class="topnav-item nav-link" type="button" data-page="settings">
+          <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#settings"></use></svg>
+          <span>Настройки</span>
+        </button>
       </nav>
     </header>
 
@@ -855,6 +870,10 @@
           <div class="section-head">
             <h3>Настройки</h3>
           </div>
+          <div class="settings-version">
+            <span>Версия сервера</span>
+            <strong class="server-version" id="server-version"></strong>
+          </div>
           <div class="settings-grid">
             <form class="token-form" id="token-form">
               <label for="token-input">Management token</label>
@@ -953,6 +972,7 @@
       </section>
     </main>
 
+    <footer class="app-copyright" aria-label="Copyright">Copyright Sesameware FZ-LLC 2026</footer>
     <button class="scroll-top-button" id="scroll-top-button" type="button" aria-label="Наверх" title="Наверх" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>
     </button>

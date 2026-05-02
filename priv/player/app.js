@@ -4,7 +4,10 @@
   const LIVE_REFRESH_MS = 10000;
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
+  const MOTION_VIEW_BUCKET_SECONDS = 10;
+  const MOTION_PLAYBACK_PADDING_SECONDS = 5;
   const SEEK_STEP_SECONDS = 30;
+  const KEYBOARD_SEEK_SECONDS = 15;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const TIMELINE_DRAG_THRESHOLD_PX = 4;
   const LIVE_EDGE_FOLLOW_SECONDS = 15;
@@ -37,6 +40,19 @@
     playheadUnix: null,
     exportStart: null,
     exportEnd: null,
+    archivePlaybackMode: "all",
+    motionIntervals: [],
+    motionLoadTimer: null,
+    motionTimer: null,
+    motionLoadedKey: null,
+    motionLoadingKey: null,
+    motionRequestSeq: 0,
+    motionPlaybackWindows: [],
+    motionPlaybackLoadedFrom: null,
+    motionPlaybackLoadedTo: null,
+    motionPlaybackLoading: null,
+    motionPlaybackRequestSeq: 0,
+    motionPlaybackSeeking: false,
     liveFollow: false,
     timelineDrag: null,
     playheadDrag: null,
@@ -46,7 +62,9 @@
     liveTimer: null,
     loadedOnce: false,
     previewImage: null,
-    fullscreenPointerY: null
+    fullscreenPointerY: null,
+    fullscreenFallback: false,
+    nativeVideoFullscreen: false
   };
 
   const els = {
@@ -82,6 +100,7 @@
     jumpInput: document.getElementById("jump-input"),
     jumpButton: document.getElementById("jump-button"),
     speedSelect: document.getElementById("speed-select"),
+    motionPlaybackToggle: document.getElementById("motion-playback-toggle"),
     muteToggle: document.getElementById("mute-toggle"),
     downloadButton: document.getElementById("download-button"),
     fullscreenButton: document.getElementById("fullscreen-button")
@@ -95,6 +114,7 @@
     wireEvents();
     updatePlayButton();
     updateMuteButton();
+    updateArchivePlaybackToggle();
     updateClock();
 
     if (state.dvrEnabled) {
@@ -107,6 +127,7 @@
       });
       state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
       state.rangeGrowthTimer = window.setInterval(optimisticGrowLatestRange, RANGE_GROWTH_MS);
+      state.motionTimer = window.setInterval(() => guarded(invalidateMotionIntervals), RANGE_REFRESH_MS);
     } else if (state.autoplay) {
       guarded(playLive);
     }
@@ -146,6 +167,7 @@
     els.speedSelect.addEventListener("change", () => {
       els.video.playbackRate = Number(els.speedSelect.value) || 1;
     });
+    els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
     els.muteToggle.addEventListener("click", () => {
       els.video.muted = !els.video.muted;
       updateMuteButton();
@@ -178,6 +200,7 @@
     });
     els.timeline.addEventListener("wheel", handleTimelineWheel, { passive: false });
     els.timeline.addEventListener("keydown", handleTimelineKeyboard);
+    document.addEventListener("keydown", handleDocumentKeyboard);
     els.playhead.addEventListener("pointerdown", handlePlayheadPointerDown);
     bindSelectionHandle(els.selectionStart, "start");
     bindSelectionHandle(els.selectionEnd, "end");
@@ -188,6 +211,11 @@
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
     els.video.addEventListener("error", () => setStatus("media error", "error"));
     document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+    document.addEventListener("mozfullscreenchange", handleFullscreenChange);
+    document.addEventListener("MSFullscreenChange", handleFullscreenChange);
+    els.video.addEventListener("webkitbeginfullscreen", handleVideoFullscreenBegin);
+    els.video.addEventListener("webkitendfullscreen", handleVideoFullscreenEnd);
     document.addEventListener("pointermove", handleDocumentPointerMove, { passive: true });
     document.addEventListener("pointerup", handleDocumentPointerRelease, { passive: true });
     document.addEventListener("pointercancel", handleDocumentPointerRelease, { passive: true });
@@ -297,12 +325,23 @@
       const data = await response.json();
       const ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
       state.ranges = normalizeRanges(ranges);
+      if (state.ranges.length === 0) {
+        state.motionIntervals = [];
+        state.motionLoadedKey = null;
+        state.motionLoadingKey = null;
+        resetMotionPlaybackWindows();
+      }
       updateTimelineBounds();
       ensureExportSelection();
       renderTimeline();
+      ensureMotionIntervalsForView();
       state.loadedOnce = true;
     } catch (error) {
       state.ranges = [];
+      state.motionIntervals = [];
+      state.motionLoadedKey = null;
+      state.motionLoadingKey = null;
+      resetMotionPlaybackWindows();
       updateTimelineBounds();
       ensureExportSelection();
       renderTimeline();
@@ -323,6 +362,94 @@
     last.duration = Math.min(now, currentEnd + 1) - last.from;
     updateTimelineBounds();
     renderTimeline();
+  }
+
+  function ensureMotionIntervalsForView() {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return;
+    const key = motionViewKey();
+    if (!key || state.motionLoadedKey === key || state.motionLoadingKey === key) return;
+    if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
+    state.motionLoadTimer = window.setTimeout(() => loadMotionIntervals(key), 120);
+  }
+
+  async function loadMotionIntervals(key = motionViewKey()) {
+    if (!key || state.motionLoadingKey === key) return;
+    const [from, to] = key.split(":").map((value) => Number(value));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return;
+
+    state.motionLoadingKey = key;
+    const requestSeq = ++state.motionRequestSeq;
+
+    try {
+      const path =
+        `/${encodeURIComponent(state.cameraName)}/motion_events.json?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      const intervals = await fetchMotionIntervals(path);
+      if (requestSeq !== state.motionRequestSeq) return;
+
+      state.motionIntervals = intervals;
+      state.motionLoadedKey = key;
+      renderTimeline();
+    } catch (_error) {
+      if (requestSeq === state.motionRequestSeq) {
+        state.motionIntervals = [];
+        state.motionLoadedKey = null;
+      }
+    } finally {
+      if (state.motionLoadingKey === key) state.motionLoadingKey = null;
+    }
+  }
+
+  async function fetchMotionIntervals(path) {
+    const response = await fetch(withPlaybackToken(path), { headers: { accept: "application/json" } });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    return normalizeMotionIntervals(data.intervals || []);
+  }
+
+  function motionViewKey() {
+    if (!state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return null;
+    const from = Math.floor(state.viewStart / MOTION_VIEW_BUCKET_SECONDS) * MOTION_VIEW_BUCKET_SECONDS;
+    const to = Math.ceil(state.viewEnd / MOTION_VIEW_BUCKET_SECONDS) * MOTION_VIEW_BUCKET_SECONDS;
+    return `${from}:${to}`;
+  }
+
+  function invalidateMotionIntervals() {
+    state.motionLoadedKey = null;
+    resetMotionPlaybackWindows();
+    ensureMotionIntervalsForView();
+  }
+
+  function resetMotionPlaybackWindows() {
+    state.motionPlaybackWindows = [];
+    state.motionPlaybackLoadedFrom = null;
+    state.motionPlaybackLoadedTo = null;
+    state.motionPlaybackLoading = null;
+    state.motionPlaybackRequestSeq += 1;
+  }
+
+  function normalizeMotionIntervals(intervals) {
+    return intervals
+      .map((interval) => {
+        const from = Number(interval.from);
+        const to = Number(interval.to || from + Number(interval.duration));
+        return {
+          from,
+          to,
+          duration: Math.max(0, to - from),
+          state: String(interval.state || ""),
+          deviceId: interval.deviceId || interval.device_id || "",
+          deviceName: interval.deviceName || interval.device_name || "",
+          sourceStreams: Array.isArray(interval.sourceStreams) ? interval.sourceStreams : []
+        };
+      })
+      .filter(
+        (interval) =>
+          Number.isFinite(interval.from) &&
+          Number.isFinite(interval.to) &&
+          interval.to > interval.from &&
+          ["motion", "idle", "unavailable"].includes(interval.state)
+      )
+      .sort((left, right) => left.from - right.from || left.to - right.to);
   }
 
   function normalizeRanges(ranges) {
@@ -406,10 +533,12 @@
     }
 
     appendGaps(visibleRanges, span);
+    renderMotionSegments(span);
     renderTicks(span);
     renderMarkers();
     els.rangeLabel.textContent = `${formatShortDateTime(state.viewStart)} - ${formatShortDateTime(state.viewEnd)}`;
     updateZoomButtons();
+    ensureMotionIntervalsForView();
   }
 
   function appendBar(className, start, end, span) {
@@ -419,6 +548,208 @@
     bar.style.width = `${Math.max(((end - start) / span) * 100, 0.2)}%`;
     bar.title = `${formatDateTime(start)} - ${formatDateTime(end)}`;
     els.timelineTrack.appendChild(bar);
+  }
+
+  function renderMotionSegments(span) {
+    for (const interval of state.motionIntervals) {
+      const start = Math.max(interval.from, state.viewStart);
+      const end = Math.min(interval.to, state.viewEnd);
+      if (end <= start) continue;
+
+      const segment = document.createElement(interval.state === "motion" ? "button" : "div");
+      if (interval.state === "motion") segment.type = "button";
+      segment.className = `motion-event-bar is-${interval.state}`;
+      segment.style.left = `${((start - state.viewStart) / span) * 100}%`;
+      segment.style.width = `${Math.max(((end - start) / span) * 100, 0.15)}%`;
+      segment.title = motionIntervalTitle(interval);
+      segment.setAttribute("aria-label", segment.title);
+
+      if (interval.state === "motion") {
+        segment.addEventListener("pointerdown", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+        segment.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          selectMotionInterval(interval);
+        });
+      } else {
+        segment.tabIndex = -1;
+        segment.setAttribute("aria-hidden", "true");
+      }
+
+      els.timelineTrack.appendChild(segment);
+    }
+  }
+
+  function motionIntervalTitle(interval) {
+    const labels = {
+      motion: "Движение",
+      idle: "Нет движения",
+      unavailable: "Нет данных ONVIF"
+    };
+    const device = interval.deviceName ? ` · ${interval.deviceName}` : "";
+    return `${labels[interval.state] || interval.state}${device}: ${formatDateTime(interval.from)} - ${formatDateTime(interval.to)}`;
+  }
+
+  function selectMotionInterval(interval) {
+    if (interval.state !== "motion" || state.ranges.length === 0) return;
+    const min = state.ranges[0].from;
+    const max = Math.floor(lastRangeEnd());
+    const start = Math.max(min, Math.floor(interval.from - MOTION_PLAYBACK_PADDING_SECONDS));
+    const end = Math.min(max, Math.ceil(interval.to + MOTION_PLAYBACK_PADDING_SECONDS));
+    if (end <= start) return;
+    state.exportStart = start;
+    state.exportEnd = end;
+    renderTimeline();
+  }
+
+  function motionPlaybackWindowsFromIntervals(intervals) {
+    if (state.ranges.length === 0) return [];
+    const min = state.ranges[0].from;
+    const max = Math.floor(lastRangeEnd());
+
+    return intervals
+      .filter((interval) => interval.state === "motion")
+      .map((interval) => ({
+        start: Math.max(min, Math.floor(interval.from - MOTION_PLAYBACK_PADDING_SECONDS)),
+        end: Math.min(max, Math.ceil(interval.to + MOTION_PLAYBACK_PADDING_SECONDS))
+      }))
+      .filter((window) => Number.isFinite(window.start) && Number.isFinite(window.end) && window.end > window.start)
+      .sort((left, right) => left.start - right.start || left.end - right.end)
+      .reduce((acc, window) => {
+        const last = acc[acc.length - 1];
+        if (!last || window.start > last.end) {
+          acc.push(window);
+        } else {
+          last.end = Math.max(last.end, window.end);
+        }
+        return acc;
+      }, []);
+  }
+
+  async function ensureMotionPlaybackWindows(searchFrom) {
+    if (state.ranges.length === 0) return [];
+
+    const min = state.ranges[0].from;
+    const max = Math.floor(lastRangeEnd());
+    const safeFrom = Math.min(max, Math.max(min, Math.floor(Number(searchFrom) || min)));
+    const safeTo = max;
+
+    if (
+      state.motionPlaybackLoadedFrom != null &&
+      state.motionPlaybackLoadedTo != null &&
+      state.motionPlaybackLoadedFrom <= safeFrom &&
+      state.motionPlaybackLoadedTo >= safeTo
+    ) {
+      return state.motionPlaybackWindows;
+    }
+
+    if (state.motionPlaybackLoading) return state.motionPlaybackLoading;
+
+    const path =
+      `/${encodeURIComponent(state.cameraName)}/motion_events.json?from=${encodeURIComponent(safeFrom)}&to=${encodeURIComponent(safeTo)}`;
+
+    const requestSeq = ++state.motionPlaybackRequestSeq;
+
+    state.motionPlaybackLoading = fetchMotionIntervals(path)
+      .then((intervals) => {
+        if (requestSeq !== state.motionPlaybackRequestSeq) return state.motionPlaybackWindows;
+        state.motionPlaybackWindows = motionPlaybackWindowsFromIntervals(intervals);
+        state.motionPlaybackLoadedFrom = safeFrom;
+        state.motionPlaybackLoadedTo = safeTo;
+        return state.motionPlaybackWindows;
+      })
+      .finally(() => {
+        if (requestSeq === state.motionPlaybackRequestSeq) state.motionPlaybackLoading = null;
+      });
+
+    return state.motionPlaybackLoading;
+  }
+
+  function currentMotionPlaybackWindow(unix) {
+    return state.motionPlaybackWindows.find((window) => unix >= window.start && unix < window.end) || null;
+  }
+
+  function nextMotionPlaybackWindow(unix) {
+    return (
+      state.motionPlaybackWindows.find((window) => unix >= window.start && unix < window.end) ||
+      state.motionPlaybackWindows.find((window) => window.start > unix) ||
+      null
+    );
+  }
+
+  async function findNextMotionPlaybackWindow(unix) {
+    await ensureMotionPlaybackWindows(unix);
+    let window = nextMotionPlaybackWindow(unix);
+    if (window) return window;
+
+    if (state.motionPlaybackLoadedTo != null && state.motionPlaybackLoadedTo < Math.floor(lastRangeEnd())) {
+      await ensureMotionPlaybackWindows(state.motionPlaybackLoadedTo + 1);
+      window = nextMotionPlaybackWindow(unix);
+    }
+
+    return window;
+  }
+
+  async function jumpToMotionPlaybackWindow(window) {
+    if (!window) return false;
+    if (state.archivePlaybackMode !== "motion" || state.mode !== "archive") return false;
+
+    if (state.mode === "archive" && window.start >= state.archiveStart && window.start < state.archiveEnd) {
+      els.video.currentTime = Math.max(0, window.start - state.archiveStart);
+      state.playheadUnix = window.start;
+      updateClock();
+      renderMarkers();
+      if (els.video.paused) await maybePlay();
+      return true;
+    }
+
+    await playArchiveAt(window.start, { skipMotionAlign: true });
+    return true;
+  }
+
+  async function jumpToNextMotionPlayback(searchFrom) {
+    if (state.motionPlaybackSeeking) return;
+    state.motionPlaybackSeeking = true;
+
+    try {
+      const window = await findNextMotionPlaybackWindow(searchFrom);
+      if (state.archivePlaybackMode !== "motion" || state.mode !== "archive") return;
+      if (!window) {
+        els.video.pause();
+        setStatus("нет событий движения", "");
+        return;
+      }
+      await jumpToMotionPlaybackWindow(window);
+    } finally {
+      state.motionPlaybackSeeking = false;
+    }
+  }
+
+  function enforceMotionPlayback() {
+    if (state.archivePlaybackMode !== "motion" || state.mode !== "archive" || state.motionPlaybackSeeking) return;
+    const unix = currentPlaybackUnix();
+    if (!Number.isFinite(unix)) return;
+
+    const window = currentMotionPlaybackWindow(unix);
+    if (window && unix < window.end - 0.35) return;
+
+    const searchFrom = window ? window.end + 0.1 : unix;
+    jumpToNextMotionPlayback(searchFrom).catch((error) => setStatus(error.message || String(error), "error"));
+  }
+
+  async function alignMotionPlaybackToCurrent() {
+    if (state.archivePlaybackMode !== "motion" || state.mode !== "archive") return;
+    const unix = currentPlaybackUnix();
+    if (!Number.isFinite(unix)) return;
+
+    await ensureMotionPlaybackWindows(unix);
+    const window = currentMotionPlaybackWindow(unix);
+    if (window) return;
+
+    await jumpToNextMotionPlayback(unix);
   }
 
   function appendGaps(visibleRanges, span) {
@@ -741,6 +1072,7 @@
     renderTimeline();
     els.modeLabel.textContent = "Live";
     els.liveButton.classList.add("is-live");
+    updateArchivePlaybackToggle();
     els.speedSelect.value = "1";
     els.video.playbackRate = 1;
     updateJumpInput();
@@ -760,12 +1092,13 @@
     updateJumpInput();
     els.modeLabel.textContent = "Live";
     els.liveButton.classList.add("is-live");
+    updateArchivePlaybackToggle();
     els.speedSelect.value = "1";
     els.video.playbackRate = 1;
     if (els.video.paused) await maybePlay();
   }
 
-  async function playArchiveAt(unix) {
+  async function playArchiveAt(unix, options = {}) {
     if (!state.dvrEnabled) throw new Error("DVR disabled");
     if (state.ranges.length === 0) await loadRanges();
 
@@ -783,6 +1116,7 @@
     state.playheadUnix = start;
     els.modeLabel.textContent = "Archive";
     els.liveButton.classList.remove("is-live");
+    updateArchivePlaybackToggle();
     updateJumpInput();
     ensurePlayheadVisible(start);
 
@@ -791,6 +1125,9 @@
     const path =
       `/${encodeURIComponent(state.cameraName)}/dvr.m3u8?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
     await playHls(withPlaybackToken(path), `Archive ${formatDateTime(start)}`, { live: false });
+    if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) {
+      await alignMotionPlaybackToCurrent();
+    }
   }
 
   async function playHls(url, label, options = {}) {
@@ -912,6 +1249,7 @@
     let timelineChanged = false;
     if (state.mode === "archive" && state.archiveStart) {
       state.playheadUnix = Math.min(state.archiveStart + els.video.currentTime, state.archiveEnd || Infinity);
+      enforceMotionPlayback();
     } else if (state.mode === "live") {
       state.playheadUnix = nowUnix();
       timelineChanged = syncLiveTimelineBounds(state.playheadUnix, false);
@@ -1224,10 +1562,12 @@
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      panTimeline(-1);
+      event.stopPropagation();
+      guarded(() => seekRelative(-KEYBOARD_SEEK_SECONDS));
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
-      panTimeline(1);
+      event.stopPropagation();
+      guarded(() => seekRelative(KEYBOARD_SEEK_SECONDS));
     } else if (event.key === "Home") {
       event.preventDefault();
       playArchiveAt(state.allStart).catch((error) => setStatus(error.message || String(error), "error"));
@@ -1237,6 +1577,30 @@
         setStatus(error.message || String(error), "error")
       );
     }
+  }
+
+  function handleDocumentKeyboard(event) {
+    if (event.key === "Escape" && state.fullscreenFallback) {
+      event.preventDefault();
+      setFullscreenFallback(false);
+      return;
+    }
+
+    if (keyboardEventFromEditor(event) || event.defaultPrevented) return;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      guarded(() => seekRelative(-KEYBOARD_SEEK_SECONDS));
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      guarded(() => seekRelative(KEYBOARD_SEEK_SECONDS));
+    }
+  }
+
+  function keyboardEventFromEditor(event) {
+    const target = event.target;
+    if (!target || target === document.body) return false;
+    if (target.isContentEditable) return true;
+    return ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(target.tagName);
   }
 
   function panTimeline(direction) {
@@ -1373,25 +1737,143 @@
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm11.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" /></svg>';
   }
 
+  async function toggleArchivePlaybackMode() {
+    state.archivePlaybackMode = state.archivePlaybackMode === "motion" ? "all" : "motion";
+    resetMotionPlaybackWindows();
+    updateArchivePlaybackToggle();
+
+    if (state.archivePlaybackMode === "motion" && state.mode === "archive") {
+      await alignMotionPlaybackToCurrent();
+    }
+  }
+
+  function updateArchivePlaybackToggle() {
+    if (!els.motionPlaybackToggle) return;
+    const archiveMode = state.dvrEnabled && state.mode === "archive";
+    const motionMode = state.archivePlaybackMode === "motion";
+    els.motionPlaybackToggle.hidden = !archiveMode;
+    els.motionPlaybackToggle.classList.toggle("is-active", motionMode);
+    els.motionPlaybackToggle.setAttribute("aria-pressed", motionMode ? "true" : "false");
+    els.motionPlaybackToggle.setAttribute(
+      "aria-label",
+      motionMode ? "Архив: только движение" : "Архив: все"
+    );
+    els.motionPlaybackToggle.title = motionMode ? "Архив: только движение" : "Архив: все";
+    els.motionPlaybackToggle.innerHTML = motionMode
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 6 13h5l-1 8 8-11h-5l1-7z" /></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v2H4V7zm0 4h16v2H4v-2zm0 4h16v2H4v-2z" /></svg>';
+  }
+
   function updateFullscreenButton() {
     const active = fullscreenActive();
     els.fullscreenButton.classList.toggle("is-active", active);
+    els.fullscreenButton.setAttribute("aria-pressed", active ? "true" : "false");
   }
 
   function handleFullscreenChange() {
-    const active = fullscreenActive();
+    if (!fullscreenElement()) state.fullscreenFallback = false;
+    const active = appFullscreenActive();
     els.app.classList.toggle("is-fullscreen", active);
     updateFullscreenButton();
     updateFullscreenControlsVisibility();
   }
 
-  function toggleFullscreen() {
-    if (document.fullscreenElement) return document.exitFullscreen();
-    return els.app.requestFullscreen();
+  function handleVideoFullscreenBegin() {
+    state.nativeVideoFullscreen = true;
+    updateFullscreenButton();
+  }
+
+  function handleVideoFullscreenEnd() {
+    state.nativeVideoFullscreen = false;
+    updateFullscreenButton();
+  }
+
+  async function toggleFullscreen() {
+    if (fullscreenActive()) return exitFullscreen();
+
+    const request = requestElementFullscreen(els.app);
+    if (request.supported) {
+      try {
+        await request.result;
+        return;
+      } catch (_error) {
+        // Mobile WebKit can expose a prefixed API but reject it for embedded pages.
+      }
+    }
+
+    if (enterNativeVideoFullscreen()) return;
+    setFullscreenFallback(true);
+  }
+
+  function requestElementFullscreen(element) {
+    const method =
+      element.requestFullscreen ||
+      element.webkitRequestFullscreen ||
+      element.mozRequestFullScreen ||
+      element.msRequestFullscreen;
+
+    if (typeof method !== "function") return { supported: false, result: null };
+    return { supported: true, result: method.call(element) };
+  }
+
+  function exitFullscreen() {
+    if (state.fullscreenFallback) {
+      setFullscreenFallback(false);
+      return Promise.resolve();
+    }
+
+    if (state.nativeVideoFullscreen && typeof els.video.webkitExitFullscreen === "function") {
+      els.video.webkitExitFullscreen();
+      return Promise.resolve();
+    }
+
+    const method =
+      document.exitFullscreen ||
+      document.webkitExitFullscreen ||
+      document.mozCancelFullScreen ||
+      document.msExitFullscreen;
+
+    return typeof method === "function" ? method.call(document) : Promise.resolve();
+  }
+
+  function enterNativeVideoFullscreen() {
+    if (typeof els.video.webkitEnterFullscreen !== "function") return false;
+
+    try {
+      els.video.webkitEnterFullscreen();
+      state.nativeVideoFullscreen = true;
+      updateFullscreenButton();
+      return true;
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  function setFullscreenFallback(active) {
+    state.fullscreenFallback = Boolean(active);
+    document.body.classList.toggle("is-player-fullscreen-fallback", state.fullscreenFallback);
+    els.app.classList.toggle("is-fullscreen-fallback", state.fullscreenFallback);
+    els.app.classList.toggle("is-fullscreen", appFullscreenActive());
+    updateFullscreenButton();
+    updateFullscreenControlsVisibility();
   }
 
   function fullscreenActive() {
-    return document.fullscreenElement === els.app;
+    return appFullscreenActive() || state.nativeVideoFullscreen;
+  }
+
+  function appFullscreenActive() {
+    return state.fullscreenFallback || fullscreenElement() === els.app;
+  }
+
+  function fullscreenElement() {
+    return (
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      null
+    );
   }
 
   function handleDocumentPointerMove(event) {
@@ -1462,7 +1944,10 @@
     stopHls();
     if (state.rangeTimer) window.clearInterval(state.rangeTimer);
     if (state.rangeGrowthTimer) window.clearInterval(state.rangeGrowthTimer);
+    if (state.motionTimer) window.clearInterval(state.motionTimer);
+    if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
     if (state.liveTimer) window.clearInterval(state.liveTimer);
+    document.removeEventListener("keydown", handleDocumentKeyboard);
   }
 
   function guarded(fn) {

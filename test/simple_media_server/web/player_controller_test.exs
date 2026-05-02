@@ -6,7 +6,9 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
 
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Camera
+  alias SimpleMediaServer.Config.OnvifDevice
   alias SimpleMediaServer.Config.Store
+  alias SimpleMediaServer.Onvif.EventStore
   alias SimpleMediaServer.Web.Router
 
   setup do
@@ -28,11 +30,13 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
     assert conn.status == 200
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     assert conn.resp_body =~ "Simple DVR Player"
+    assert conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
     assert conn.resp_body =~ ~s(id="player-video")
     assert conn.resp_body =~ ~s(id="preview-canvas")
     assert conn.resp_body =~ ~s(id="timeline-selection")
     assert conn.resp_body =~ ~s(id="selection-start")
     assert conn.resp_body =~ ~s(id="selection-end")
+    assert conn.resp_body =~ ~s(id="motion-playback-toggle")
     assert conn.resp_body =~ "/player/app.js"
     assert conn.resp_body =~ "/player/styles.css"
   end
@@ -45,19 +49,142 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
     assert js_conn.resp_body =~ "playArchiveAt"
     assert js_conn.resp_body =~ "recording_status.json"
+    assert js_conn.resp_body =~ "motion_events.json"
     assert js_conn.resp_body =~ "withPlaybackToken"
     assert js_conn.resp_body =~ "updateExportSelection"
+    assert js_conn.resp_body =~ "MOTION_PLAYBACK_PADDING_SECONDS = 5"
+    assert js_conn.resp_body =~ "toggleArchivePlaybackMode"
+    assert js_conn.resp_body =~ "enforceMotionPlayback"
+    assert js_conn.resp_body =~ "KEYBOARD_SEEK_SECONDS = 15"
     assert js_conn.resp_body =~ "formatDuration"
     assert js_conn.resp_body =~ "loadInitialPreview"
     assert js_conn.resp_body =~ "/preview.jpg"
+    assert js_conn.resp_body =~ "webkitRequestFullscreen"
+    assert js_conn.resp_body =~ "webkitEnterFullscreen"
+    assert js_conn.resp_body =~ "is-fullscreen-fallback"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
     assert css_conn.resp_body =~ ".timeline-selection"
+    assert css_conn.resp_body =~ ".motion-event-bar"
+    assert css_conn.resp_body =~ ".motion-playback-toggle.is-active"
     assert css_conn.resp_body =~ ".timeline-handle"
     assert css_conn.resp_body =~ ".center-play"
     assert css_conn.resp_body =~ ".preview-canvas.is-visible"
+    assert css_conn.resp_body =~ ".player-app.is-fullscreen-fallback"
+    assert css_conn.resp_body =~ ".player-copyright"
+  end
+
+  test "serves ONVIF motion intervals for embed player timeline" do
+    dir = Path.join(System.tmp_dir!(), "sms_player_events_#{System.unique_integer([:positive])}")
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | onvif_devices: [
+            %OnvifDevice{
+              id: "dev1",
+              name: "front yard",
+              host: "camera.local",
+              source_streams: ["cam1"]
+            }
+          ]
+      }
+    end)
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-01T18:00:00Z",
+                 motion: false
+               },
+               7
+             )
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-01T18:00:10Z",
+                 motion: true
+               },
+               7
+             )
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-01T18:00:20Z",
+                 motion: false
+               },
+               7
+             )
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "simple-dvr:onvif/collector/connection",
+                 operation: "collector_connection_lost",
+                 eventTime: "2026-05-01T18:00:30Z"
+               },
+               7
+             )
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "simple-dvr:onvif/collector/connection",
+                 operation: "collector_connection_restored",
+                 eventTime: "2026-05-01T18:00:40Z"
+               },
+               7
+             )
+
+    conn =
+      conn(:get, "/cam1/motion_events.json?from=1777658400&to=1777658450")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "stream" => "cam1",
+             "devices" => [%{"deviceId" => "dev1", "deviceName" => "front yard"}],
+             "intervals" => intervals
+           } = Jason.decode!(conn.resp_body)
+
+    assert Enum.any?(
+             intervals,
+             &match?(%{"state" => "idle", "from" => 1_777_658_400, "to" => 1_777_658_410}, &1)
+           )
+
+    assert Enum.any?(
+             intervals,
+             &match?(%{"state" => "motion", "from" => 1_777_658_410, "to" => 1_777_658_420}, &1)
+           )
+
+    assert Enum.any?(
+             intervals,
+             &match?(
+               %{"state" => "unavailable", "from" => 1_777_658_430, "to" => 1_777_658_440},
+               &1
+             )
+           )
   end
 
   test "requires playback auth for static-token embed player" do
@@ -73,9 +200,15 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
 
     denied_conn = conn(:get, "/cam1/embed.html?dvr=true") |> Router.call([])
     allowed_conn = conn(:get, "/cam1/embed.html?dvr=true&token=secret-token") |> Router.call([])
+    denied_events_conn = conn(:get, "/cam1/motion_events.json") |> Router.call([])
+
+    allowed_events_conn =
+      conn(:get, "/cam1/motion_events.json?token=secret-token") |> Router.call([])
 
     assert denied_conn.status == 403
     assert allowed_conn.status == 200
+    assert denied_events_conn.status == 403
+    assert allowed_events_conn.status == 200
   end
 
   test "returns 404 for missing camera embed player" do

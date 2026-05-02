@@ -205,6 +205,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
         "eventTime",
         "receivedAt",
         "unixMs",
+        "operation",
         "motion",
         "motionTransition",
         "topic",

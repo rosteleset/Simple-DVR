@@ -281,6 +281,10 @@ defmodule SimpleMediaServer.Web.Router do
     StatusController.show(conn, camera)
   end
 
+  get "/:camera/motion_events.json" do
+    StatusController.motion_events(conn, camera)
+  end
+
   get "/:camera/preview.mp4" do
     PreviewController.latest(conn, camera)
   end
@@ -362,6 +366,7 @@ defmodule SimpleMediaServer.Web.Router do
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.mp4"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "recording_status.json"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_events.json"]}), do: true
 
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, resource]}) do
     MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-") or

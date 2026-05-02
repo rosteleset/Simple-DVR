@@ -5,6 +5,10 @@ defmodule SimpleMediaServer.Web.AdminController do
 
   @assets %{
     "app.js" => "application/javascript",
+    "brand-mark.svg" => "image/svg+xml",
+    "favicon.svg" => "image/svg+xml",
+    "icons.svg" => "image/svg+xml",
+    "logo.svg" => "image/svg+xml",
     "timeline.js" => "application/javascript",
     "styles.css" => "text/css"
   }
