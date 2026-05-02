@@ -348,6 +348,24 @@ defmodule SimpleMediaServer.OnvifTest do
             }} = Events.create_subscription(device)
   end
 
+  test "PullMessages HTTP timeout is longer than the ONVIF long-poll window" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      assert request.body =~ "PullMessages"
+      assert request.body =~ "<tev:Timeout>PT5S</tev:Timeout>"
+      assert request.timeout_ms > 5_000
+      {:ok, "<s:Body><tev:PullMessagesResponse/></s:Body>"}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{id: "dev1", host: "camera.local", port: 8899}
+    subscription = %{url: "http://camera.local/onvif/subscription/1"}
+
+    assert {:ok, []} = Events.pull_messages(device, subscription)
+  end
+
   test "event subscriber schedules the next pull only after the current pull completes" do
     old_client = Application.get_env(:simple_media_server, :onvif_events_client)
     parent = self()
@@ -412,6 +430,69 @@ defmodule SimpleMediaServer.OnvifTest do
     assert_receive {:pull_started, 2}, 800
 
     send(pid, {:release_pull, 2})
+    GenServer.stop(pid)
+  end
+
+  test "event subscriber keeps running when PullMessages times out" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+    parent = self()
+    pull_counter = :atomics.new(1, [])
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+          send(parent, {:pull_timed_out, count})
+          {:error, :timeout}
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "pull_timeout_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 500,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:pull_timed_out, 1}, 500
+
+    assert %{state: "running", running: true, lastError: nil, lastPullAt: last_pull_at} =
+             GenServer.call(pid, :status)
+
+    assert is_binary(last_pull_at)
+    assert_receive {:pull_timed_out, 2}, 800
+
     GenServer.stop(pid)
   end
 

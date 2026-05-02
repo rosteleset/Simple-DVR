@@ -205,24 +205,41 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         {:noreply, next_state}
 
       {:error, reason} ->
-        EventLogStore.append(:warning, "ONVIF motion events pull failed: #{inspect(reason)}", %{
-          source: "onvif",
-          event: "onvif_events_pull_failed",
-          id: state.device.id,
-          host: state.device.host,
-          reason: inspect(reason)
-        })
+        if pull_timeout?(reason) do
+          pulled_at = DateTime.utc_now() |> DateTime.to_iso8601()
 
-        Process.send_after(self(), :connect, @retry_delay_ms)
+          # Some ONVIF PullPoint implementations long-poll and return no body
+          # before the HTTP client timeout. Treat that as an empty pull instead
+          # of dropping the collector and losing the desired subscription state.
+          Process.send_after(self(), :pull, state.pull_interval_ms)
 
-        {:noreply,
-         %{
-           state
-           | state: "error",
-             subscription: nil,
-             last_error: inspect(reason),
-             last_pull_at: DateTime.utc_now() |> DateTime.to_iso8601()
-         }}
+          {:noreply,
+           %{
+             state
+             | state: "running",
+               last_error: nil,
+               last_pull_at: pulled_at
+           }}
+        else
+          EventLogStore.append(:warning, "ONVIF motion events pull failed: #{inspect(reason)}", %{
+            source: "onvif",
+            event: "onvif_events_pull_failed",
+            id: state.device.id,
+            host: state.device.host,
+            reason: inspect(reason)
+          })
+
+          Process.send_after(self(), :connect, @retry_delay_ms)
+
+          {:noreply,
+           %{
+             state
+             | state: "error",
+               subscription: nil,
+               last_error: inspect(reason),
+               last_pull_at: DateTime.utc_now() |> DateTime.to_iso8601()
+           }}
+        end
     end
   end
 
@@ -278,6 +295,12 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
     do: clamp(ms, @min_pull_interval_ms, @max_pull_interval_ms)
 
   defp normalize_pull_interval_ms(_ms), do: @pull_interval_ms
+
+  defp pull_timeout?(:timeout), do: true
+  defp pull_timeout?({:timeout, _reason}), do: true
+  defp pull_timeout?({:exit, :timeout}), do: true
+  defp pull_timeout?({:exit, {:timeout, _reason}}), do: true
+  defp pull_timeout?(_reason), do: false
 
   defp motion_state_value(event) do
     case event_value(event, :motion) do

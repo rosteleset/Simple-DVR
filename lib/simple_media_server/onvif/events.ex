@@ -4,6 +4,7 @@ defmodule SimpleMediaServer.Onvif.Events do
   alias SimpleMediaServer.Config.OnvifDevice
 
   @default_timeout_ms 5_000
+  @pull_messages_http_timeout_ms 15_000
   @motion_topic "tns1:RuleEngine/CellMotionDetector/Motion"
   @motion_topic_dialect "http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet"
 
@@ -48,7 +49,7 @@ defmodule SimpleMediaServer.Onvif.Events do
         Keyword.get(opts, :limit, 20)
       )
 
-    case soap_post(url, body, Keyword.get(opts, :timeout_ms, @default_timeout_ms)) do
+    case soap_post(url, body, Keyword.get(opts, :timeout_ms, @pull_messages_http_timeout_ms)) do
       {:ok, response_body} -> parse_pull_messages(response_body)
       {:error, reason} -> {:error, reason}
     end
