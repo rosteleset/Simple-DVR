@@ -660,7 +660,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     if let Some((hevc_ist_index, hevc_ost_index)) =
         hevc_video_mapping.filter(|(_, hevc_ost_index)| {
-            output_hevc_hvcc_needs_packet_repair(&mut octx, *hevc_ost_index).unwrap_or(false)
+            output_hevc_extradata_needs_packet_repair(&mut octx, *hevc_ost_index).unwrap_or(false)
         })
     {
         let scan_start = Instant::now();
@@ -1400,13 +1400,13 @@ fn repair_output_hevc_extradata(
 
         let extradata =
             std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
-        let Some(repair) = repair_hevc_hvcc_parameter_sets(extradata, &packet_sets) else {
+        let Some(repair) = repair_hevc_extradata_parameter_sets(extradata, &packet_sets) else {
             return Ok(None);
         };
 
         match repair {
-            HevcHvccRepair::Unchanged => Ok(Some(false)),
-            HevcHvccRepair::Repaired(repaired) => {
+            HevcExtradataRepair::Unchanged => Ok(Some(false)),
+            HevcExtradataRepair::Repaired(repaired) => {
                 replace_codecpar_extradata(params, &repaired)?;
                 Ok(Some(true))
             }
@@ -1414,7 +1414,7 @@ fn repair_output_hevc_extradata(
     }
 }
 
-fn output_hevc_hvcc_needs_packet_repair(
+fn output_hevc_extradata_needs_packet_repair(
     octx: &mut format::context::Output,
     output_stream_index: usize,
 ) -> Result<bool, String> {
@@ -1439,7 +1439,7 @@ fn output_hevc_hvcc_needs_packet_repair(
         let extradata =
             std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
 
-        Ok(hevc_hvcc_needs_packet_repair(extradata))
+        Ok(hevc_extradata_needs_packet_repair(extradata))
     }
 }
 
@@ -1469,9 +1469,21 @@ unsafe fn replace_codecpar_extradata(
     Ok(())
 }
 
-enum HevcHvccRepair {
+enum HevcExtradataRepair {
     Unchanged,
     Repaired(Vec<u8>),
+}
+
+fn hevc_extradata_needs_packet_repair(extradata: &[u8]) -> bool {
+    if extradata.len() >= 23 && extradata[0] == 1 {
+        return hevc_hvcc_needs_packet_repair(extradata);
+    }
+
+    if has_annex_b_start_code(extradata) {
+        return hevc_annex_b_needs_packet_repair(extradata);
+    }
+
+    false
 }
 
 fn hevc_hvcc_needs_packet_repair(hvcc: &[u8]) -> bool {
@@ -1522,10 +1534,56 @@ fn hevc_hvcc_needs_packet_repair(hvcc: &[u8]) -> bool {
     pos == hvcc.len() && (has_short_parameter_set || !has_vps || !has_sps || !has_pps)
 }
 
+fn hevc_annex_b_needs_packet_repair(data: &[u8]) -> bool {
+    let mut has_vps = false;
+    let mut has_sps = false;
+    let mut has_pps = false;
+    let mut has_short_parameter_set = false;
+
+    for nal in split_annex_b_nals(data) {
+        let Some(nal_type) = hevc_nal_type(&nal) else {
+            continue;
+        };
+
+        match nal_type {
+            HEVC_NAL_VPS => {
+                has_vps = true;
+                has_short_parameter_set |= nal.len() < 12;
+            }
+            HEVC_NAL_SPS => {
+                has_sps = true;
+                has_short_parameter_set |= nal.len() < 20;
+            }
+            HEVC_NAL_PPS => {
+                has_pps = true;
+                has_short_parameter_set |= nal.len() < 5;
+            }
+            _ => {}
+        }
+    }
+
+    has_short_parameter_set || !has_vps || !has_sps || !has_pps
+}
+
+fn repair_hevc_extradata_parameter_sets(
+    extradata: &[u8],
+    packet_sets: &[(u8, Vec<u8>)],
+) -> Option<HevcExtradataRepair> {
+    if extradata.len() >= 23 && extradata[0] == 1 {
+        return repair_hevc_hvcc_parameter_sets(extradata, packet_sets);
+    }
+
+    if has_annex_b_start_code(extradata) {
+        return repair_hevc_annex_b_parameter_sets(extradata, packet_sets);
+    }
+
+    None
+}
+
 fn repair_hevc_hvcc_parameter_sets(
     hvcc: &[u8],
     packet_sets: &[(u8, Vec<u8>)],
-) -> Option<HevcHvccRepair> {
+) -> Option<HevcExtradataRepair> {
     if hvcc.len() < 23 || hvcc[0] != 1 {
         return None;
     }
@@ -1589,10 +1647,73 @@ fn repair_hevc_hvcc_parameter_sets(
     }
 
     Some(if changed {
-        HevcHvccRepair::Repaired(out)
+        HevcExtradataRepair::Repaired(out)
     } else {
-        HevcHvccRepair::Unchanged
+        HevcExtradataRepair::Unchanged
     })
+}
+
+fn repair_hevc_annex_b_parameter_sets(
+    data: &[u8],
+    packet_sets: &[(u8, Vec<u8>)],
+) -> Option<HevcExtradataRepair> {
+    let mut nals = split_annex_b_nals(data);
+
+    if nals.is_empty() {
+        return None;
+    }
+
+    let mut changed = false;
+
+    for nal in &mut nals {
+        let Some(nal_type) = hevc_nal_type(nal) else {
+            continue;
+        };
+
+        if !matches!(nal_type, HEVC_NAL_VPS | HEVC_NAL_SPS | HEVC_NAL_PPS) {
+            continue;
+        }
+
+        if let Some(packet_nal) = packet_sets
+            .iter()
+            .find_map(|(packet_type, packet_nal)| (*packet_type == nal_type).then_some(packet_nal))
+        {
+            if nal.len() < packet_nal.len() {
+                *nal = packet_nal.clone();
+                changed = true;
+            }
+        }
+    }
+
+    let mut existing_types = nals
+        .iter()
+        .filter_map(|nal| hevc_nal_type(nal))
+        .collect::<Vec<_>>();
+
+    for (packet_type, packet_nal) in packet_sets {
+        if matches!(*packet_type, HEVC_NAL_VPS | HEVC_NAL_SPS | HEVC_NAL_PPS)
+            && !existing_types
+                .iter()
+                .any(|existing| existing == packet_type)
+        {
+            nals.push(packet_nal.clone());
+            existing_types.push(*packet_type);
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return Some(HevcExtradataRepair::Unchanged);
+    }
+
+    let mut out = Vec::with_capacity(data.len() + 32);
+
+    for nal in nals {
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&nal);
+    }
+
+    Some(HevcExtradataRepair::Repaired(out))
 }
 
 fn read_hvcc_nal(data: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
@@ -2122,8 +2243,8 @@ mod tests {
         let packet_sets = hevc_packet_parameter_sets(&packet);
 
         let repaired = match repair_hevc_hvcc_parameter_sets(&hvcc, &packet_sets).unwrap() {
-            HevcHvccRepair::Repaired(repaired) => repaired,
-            HevcHvccRepair::Unchanged => panic!("expected repaired hvcC"),
+            HevcExtradataRepair::Repaired(repaired) => repaired,
+            HevcExtradataRepair::Unchanged => panic!("expected repaired hvcC"),
         };
 
         assert!(repaired.len() > hvcc.len());
@@ -2150,8 +2271,36 @@ mod tests {
              a2000100074401c0f7c0e6d9",
         );
 
-        assert!(hevc_hvcc_needs_packet_repair(&short_hvcc));
-        assert!(!hevc_hvcc_needs_packet_repair(&repaired_hvcc));
+        assert!(hevc_extradata_needs_packet_repair(&short_hvcc));
+        assert!(!hevc_extradata_needs_packet_repair(&repaired_hvcc));
+    }
+
+    #[test]
+    fn hevc_annex_b_extradata_parameter_sets_repair_short_pps() {
+        let full_pps = hex_bytes("4401c0f7c0e6d9");
+        let annex_b = annex_b_sample(&[
+            hex_bytes("40010c01ffff214000000300900000030000030096250240"),
+            hex_bytes("420101214000000300900000030000030096a003c08010e59ebb91285cd404040410000003001000000300f080"),
+            hex_bytes("4401c0f7"),
+        ]);
+        let packet = annex_b_sample(&[
+            hex_bytes("40010c01ffff214000000300900000030000030096250240"),
+            hex_bytes("420101214000000300900000030000030096a003c08010e59ebb91285cd404040410000003001000000300f080"),
+            full_pps.clone(),
+            hex_bytes("2601aabbcc"),
+        ]);
+        let packet_sets = hevc_packet_parameter_sets(&packet);
+
+        let repaired = match repair_hevc_extradata_parameter_sets(&annex_b, &packet_sets).unwrap() {
+            HevcExtradataRepair::Repaired(repaired) => repaired,
+            HevcExtradataRepair::Unchanged => panic!("expected repaired Annex B extradata"),
+        };
+
+        assert!(hevc_extradata_needs_packet_repair(&annex_b));
+        assert!(repaired
+            .windows(full_pps.len())
+            .any(|window| window == full_pps));
+        assert!(!hevc_extradata_needs_packet_repair(&repaired));
     }
 
     #[test]
@@ -2205,6 +2354,17 @@ mod tests {
         for nal in nals {
             let len = (nal.len() as u32).to_be_bytes();
             sample.extend_from_slice(&len[4 - length_size..]);
+            sample.extend_from_slice(nal);
+        }
+
+        sample
+    }
+
+    fn annex_b_sample(nals: &[Vec<u8>]) -> Vec<u8> {
+        let mut sample = Vec::new();
+
+        for nal in nals {
+            sample.extend_from_slice(&[0, 0, 0, 1]);
             sample.extend_from_slice(nal);
         }
 
