@@ -40,6 +40,8 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
         serviceTotalRssBytes: 512,
         dvrMemoryBytes: 190,
         ingestMemoryBytes: 35,
+        ingestNativeMemoryBytes: 30,
+        ingestProcessMemoryBytes: 5,
         onvifMemoryBytes: 25,
         nginxMemoryBytes: 5,
         dvrRssBytes: 200,
@@ -93,6 +95,8 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.serviceTotalRssBytes == 512
     assert sample.dvrMemoryBytes == 190
     assert sample.ingestMemoryBytes == 35
+    assert sample.ingestNativeMemoryBytes == 30
+    assert sample.ingestProcessMemoryBytes == 5
     assert sample.onvifMemoryBytes == 25
     assert sample.nginxMemoryBytes == 5
     assert sample.hostOtherMemoryBytes == 0

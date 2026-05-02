@@ -2,6 +2,7 @@ defmodule SimpleMediaServer.SystemMetrics do
   @moduledoc false
 
   alias SimpleMediaServer.DVR.SegmentWatcher
+  alias SimpleMediaServer.Camera.RuntimeState
   alias SimpleMediaServer.Config.Store
 
   @proc_root "/proc"
@@ -564,7 +565,32 @@ defmodule SimpleMediaServer.SystemMetrics do
     used = subtract_present(total, computed_available)
     dvr_processes = get_in(simple_dvr_processes, [:byRole, :dvr]) || %{}
     onvif_processes = get_in(simple_dvr_processes, [:byRole, :onvif]) || %{}
-    ingest_rss_bytes = Map.get(simple_dvr_processes, :ingestRssBytes)
+    beam_total_bytes = :erlang.memory(:total)
+    native_ingest_running = native_ingest_running?()
+    ingest_process_memory_bytes = Map.get(dvr_processes, :ingestMemoryBytes)
+
+    ingest_native_memory_bytes =
+      ingest_native_memory_bytes(
+        Map.get(dvr_processes, :totalMemoryBytes),
+        beam_total_bytes,
+        ingest_process_memory_bytes,
+        native_ingest_running
+      )
+
+    ingest_memory_bytes =
+      sum_present([ingest_process_memory_bytes, ingest_native_memory_bytes])
+
+    ingest_process_rss_bytes = Map.get(dvr_processes, :ingestRssBytes)
+
+    ingest_native_rss_bytes =
+      ingest_native_memory_bytes(
+        Map.get(dvr_processes, :totalRssBytes),
+        beam_total_bytes,
+        ingest_process_rss_bytes,
+        native_ingest_running
+      )
+
+    ingest_rss_bytes = sum_present([ingest_process_rss_bytes, ingest_native_rss_bytes])
 
     %{
       totalBytes: total,
@@ -575,7 +601,7 @@ defmodule SimpleMediaServer.SystemMetrics do
       cachedBytes: cached,
       swapTotalBytes: bytes_from_kb(meminfo["SwapTotal"]),
       swapFreeBytes: bytes_from_kb(meminfo["SwapFree"]),
-      beamTotalBytes: :erlang.memory(:total),
+      beamTotalBytes: beam_total_bytes,
       beamProcessBytes: :erlang.memory(:processes),
       serviceBeamRssBytes: simple_dvr_processes.beamRssBytes,
       serviceTotalRssBytes: simple_dvr_processes.totalRssBytes,
@@ -583,17 +609,50 @@ defmodule SimpleMediaServer.SystemMetrics do
       dvrMemoryBytes:
         subtract_present(
           Map.get(dvr_processes, :totalMemoryBytes),
-          Map.get(simple_dvr_processes, :ingestMemoryBytes)
+          ingest_memory_bytes
         ),
-      ingestMemoryBytes: Map.get(simple_dvr_processes, :ingestMemoryBytes),
+      ingestMemoryBytes: ingest_memory_bytes,
+      ingestNativeMemoryBytes: ingest_native_memory_bytes,
+      ingestProcessMemoryBytes: ingest_process_memory_bytes,
+      ingestNativeMemoryEstimated: native_ingest_running,
       onvifMemoryBytes: Map.get(onvif_processes, :totalMemoryBytes),
       nginxMemoryBytes: nginx_memory_bytes(processes),
       dvrRssBytes: subtract_present(Map.get(dvr_processes, :totalRssBytes), ingest_rss_bytes),
       ingestRssBytes: ingest_rss_bytes,
+      ingestNativeRssBytes: ingest_native_rss_bytes,
+      ingestProcessRssBytes: ingest_process_rss_bytes,
       onvifRssBytes: Map.get(onvif_processes, :totalRssBytes),
       nginxRssBytes: nginx_rss_bytes(processes),
       erlangMemory: erlang_memory_snapshot()
     }
+  end
+
+  defp ingest_native_memory_bytes(dvr_total_bytes, beam_total_bytes, ingest_process_bytes, true) do
+    dvr_total_bytes
+    |> subtract_present(sum_present([beam_total_bytes, ingest_process_bytes]))
+    |> non_negative_or_zero()
+  end
+
+  defp ingest_native_memory_bytes(
+         _dvr_total_bytes,
+         _beam_total_bytes,
+         _ingest_process_bytes,
+         _running
+       ),
+       do: 0
+
+  defp native_ingest_running? do
+    config = Store.get()
+
+    config.cameras
+    |> RuntimeState.runtime_statuses()
+    |> Enum.any?(fn {_name, status} ->
+      Map.get(status, :running) == true and Map.get(status, :ingest_producer) == "ffmpeg_nif"
+    end)
+  rescue
+    _error -> false
+  catch
+    _kind, _reason -> false
   end
 
   defp segment_watcher_snapshot do
@@ -1277,6 +1336,9 @@ defmodule SimpleMediaServer.SystemMetrics do
   end
 
   defp subtract_present(_total, _available), do: nil
+
+  defp non_negative_or_zero(value) when is_integer(value), do: max(value, 0)
+  defp non_negative_or_zero(_value), do: 0
 
   defp numeric?(value), do: String.match?(value, ~r/^\d+$/)
 

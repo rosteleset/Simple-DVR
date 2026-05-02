@@ -275,9 +275,13 @@ have these meanings:
   `Simple DVR`/`nginx` layers.
 - `RX/TX` are byte-counter deltas between neighboring samples, converted to
   bits/sec.
-- RAM, BEAM RSS, and disk usage are point-in-time gauges, not averages. Current
-  runtime Erlang memory is still shown separately in the BEAM detail panel; the
-  history chart uses summed BEAM RSS for all Simple DVR services.
+- RAM, BEAM RSS, and disk usage are point-in-time gauges, not averages.
+  `Ingest RAM` includes exact RSS/PSS for external CLI `ffmpeg` processes and
+  an estimated native `ffmpeg_nif` part inside the main DVR `beam.smp`
+  (`dvr beam RSS/PSS - erlang:memory(:total)` while `ffmpeg_nif` streams are
+  running). Current runtime Erlang memory is still shown separately in the BEAM
+  detail panel; the history chart uses summed BEAM RSS for all Simple DVR
+  services.
 
 `ffmpeg`/`ffprobe` preview/probe/archive helpers are fallback or short-lived
 jobs in the normal runtime path, so the Dashboard does not split them into

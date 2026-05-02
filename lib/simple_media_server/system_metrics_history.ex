@@ -44,6 +44,8 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
                  "ingestProcessCpuPercent",
                  "ingestProcessStreams",
                  "ingestMemoryBytes",
+                 "ingestNativeMemoryBytes",
+                 "ingestProcessMemoryBytes",
                  "ingestRunningStreams",
                  "ingestSampledCpuStreams",
                  "ingestUnknownCpuStreams",
@@ -178,20 +180,24 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         nginx_cpu_percent
       ])
 
+    ingest_memory_bytes =
+      map_value(memory, :ingestMemoryBytes) || map_value(memory, :ingestRssBytes) ||
+        get_in_map(dvr_processes, [:ingestMemoryBytes]) ||
+        get_in_map(dvr_processes, [:ingestRssBytes])
+
+    ingest_native_memory_bytes =
+      map_value(memory, :ingestNativeMemoryBytes) || map_value(memory, :ingestNativeRssBytes)
+
+    ingest_process_memory_bytes =
+      map_value(memory, :ingestProcessMemoryBytes) || map_value(memory, :ingestProcessRssBytes)
+
     dvr_memory_bytes =
       map_value(memory, :dvrMemoryBytes) || map_value(memory, :dvrRssBytes) ||
         subtract_bytes(
           get_in_map(dvr_processes, [:totalMemoryBytes]) ||
             get_in_map(dvr_processes, [:totalRssBytes]),
-          map_value(memory, :ingestMemoryBytes) || map_value(memory, :ingestRssBytes) ||
-            get_in_map(dvr_processes, [:ingestMemoryBytes]) ||
-            get_in_map(dvr_processes, [:ingestRssBytes])
+          ingest_memory_bytes
         )
-
-    ingest_memory_bytes =
-      map_value(memory, :ingestMemoryBytes) || map_value(memory, :ingestRssBytes) ||
-        get_in_map(dvr_processes, [:ingestMemoryBytes]) ||
-        get_in_map(dvr_processes, [:ingestRssBytes])
 
     onvif_memory_bytes =
       map_value(memory, :onvifMemoryBytes) || map_value(memory, :onvifRssBytes) ||
@@ -241,6 +247,8 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       memoryTotalBytes: map_value(memory, :totalBytes),
       dvrMemoryBytes: dvr_memory_bytes,
       ingestMemoryBytes: ingest_memory_bytes,
+      ingestNativeMemoryBytes: ingest_native_memory_bytes,
+      ingestProcessMemoryBytes: ingest_process_memory_bytes,
       onvifMemoryBytes: onvif_memory_bytes,
       nginxMemoryBytes: nginx_memory_bytes,
       hostOtherMemoryBytes: host_other_memory_bytes,
@@ -447,6 +455,8 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         ingestProcessCpuPercent: nil,
         ingestProcessStreams: nil,
         ingestMemoryBytes: nil,
+        ingestNativeMemoryBytes: nil,
+        ingestProcessMemoryBytes: nil,
         ingestRunningStreams: nil,
         ingestSampledCpuStreams: nil,
         ingestUnknownCpuStreams: nil,

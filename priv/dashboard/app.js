@@ -477,6 +477,14 @@
     return numberOrNull(row && row.ingestMemoryBytes);
   }
 
+  function historyIngestNativeMemoryBytes(row) {
+    return numberOrNull(row && row.ingestNativeMemoryBytes);
+  }
+
+  function historyIngestProcessMemoryBytes(row) {
+    return numberOrNull(row && row.ingestProcessMemoryBytes);
+  }
+
   function historyOnvifMemoryBytes(row) {
     return numberOrNull(row && row.onvifMemoryBytes);
   }
@@ -530,15 +538,23 @@
 
   function historyMemoryNote(row) {
     const base = `${formatBytes(row && row.memoryUsedBytes)} из ${formatBytes(row && row.memoryTotalBytes)}`;
+    const ingestNative = historyIngestNativeMemoryBytes(row);
+    const ingestProcess = historyIngestProcessMemoryBytes(row);
     const parts = [
       ["Simple DVR", historyDvrMemoryBytes(row)],
-      ["Ingest", historyIngestMemoryBytes(row)],
+      [
+        "Ingest",
+        historyIngestMemoryBytes(row),
+        ingestNative != null || ingestProcess != null
+          ? `NIF ${formatBytes(ingestNative || 0)}, ffmpeg ${formatBytes(ingestProcess || 0)}`
+          : null
+      ],
       ["ONVIF", historyOnvifMemoryBytes(row)],
       ["nginx", historyNginxMemoryBytes(row)],
       ["остальная RAM", historyHostOtherMemoryBytes(row)]
     ]
       .filter(([_label, value]) => value != null)
-      .map(([label, value]) => `${label} ${formatBytes(value)}`);
+      .map(([label, value, detail]) => `${label} ${formatBytes(value)}${detail ? ` (${detail})` : ""}`);
 
     return parts.length === 0 ? base : `${base} · ${parts.join(" · ")}`;
   }
