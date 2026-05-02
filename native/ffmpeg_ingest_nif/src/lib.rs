@@ -658,12 +658,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut packets = ictx.packets();
     let mut preheader_packets = Vec::new();
 
-    let hevc_repair_mapping = hevc_video_mapping.and_then(|(hevc_ist_index, hevc_ost_index)| {
-        output_hevc_extradata_needs_repair(&mut octx, hevc_ost_index)
-            .then_some((hevc_ist_index, hevc_ost_index))
-    });
-
-    if let Some((hevc_ist_index, hevc_ost_index)) = hevc_repair_mapping {
+    if let Some((hevc_ist_index, hevc_ost_index)) = hevc_video_mapping {
         let scan_start = Instant::now();
 
         // Some cameras expose truncated HEVC hvcC parameter sets in extradata, while full
@@ -1370,34 +1365,6 @@ fn h264_sample_bytes(
     Some(bytes::Bytes::from(sample))
 }
 
-fn output_hevc_extradata_needs_repair(
-    octx: &mut format::context::Output,
-    output_stream_index: usize,
-) -> bool {
-    let Some(mut stream) = octx.stream_mut(output_stream_index) else {
-        return false;
-    };
-
-    unsafe {
-        let stream_ptr = stream.as_mut_ptr();
-        if stream_ptr.is_null() || (*stream_ptr).codecpar.is_null() {
-            return false;
-        }
-
-        let params = (*stream_ptr).codecpar;
-        if (*params).codec_id != codec::Id::HEVC.into()
-            || (*params).extradata.is_null()
-            || (*params).extradata_size <= 0
-        {
-            return false;
-        }
-
-        let extradata =
-            std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
-        hevc_hvcc_needs_parameter_set_repair(extradata)
-    }
-}
-
 fn repair_output_hevc_extradata(
     octx: &mut format::context::Output,
     output_stream_index: usize,
@@ -1545,47 +1512,6 @@ fn repair_hevc_hvcc_parameter_sets(
     } else {
         HevcHvccRepair::Unchanged
     })
-}
-
-fn hevc_hvcc_needs_parameter_set_repair(hvcc: &[u8]) -> bool {
-    if hvcc.len() < 23 || hvcc[0] != 1 {
-        return false;
-    }
-
-    let mut pos = 23usize;
-    let mut suspicious = false;
-
-    for _ in 0..hvcc[22] {
-        if pos + 3 > hvcc.len() {
-            return false;
-        }
-
-        let nal_type = hvcc[pos] & 0x3f;
-        pos += 1;
-        let count = u16::from_be_bytes([hvcc[pos], hvcc[pos + 1]]) as usize;
-        pos += 2;
-
-        for _ in 0..count {
-            if pos + 2 > hvcc.len() {
-                return false;
-            }
-
-            let len = u16::from_be_bytes([hvcc[pos], hvcc[pos + 1]]) as usize;
-            pos += 2;
-
-            if pos + len > hvcc.len() {
-                return false;
-            }
-
-            if nal_type == HEVC_NAL_PPS && len < 5 {
-                suspicious = true;
-            }
-
-            pos += len;
-        }
-    }
-
-    pos == hvcc.len() && suspicious
 }
 
 fn read_hvcc_nal(data: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
@@ -2124,8 +2050,6 @@ mod tests {
         assert!(!repaired
             .windows(6)
             .any(|window| window == [0, 4, 0x44, 0x01, 0xc0, 0xf7]));
-        assert!(hevc_hvcc_needs_parameter_set_repair(&hvcc));
-        assert!(!hevc_hvcc_needs_parameter_set_repair(&repaired));
     }
 
     #[test]
