@@ -126,6 +126,18 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
         last_status: "ok",
         events_enabled: true,
         capabilities_status: "ok",
+        capabilities: %{
+          "events" => %{
+            "available" => true,
+            "xaddr" => "http://10.1.0.1:8899/onvif/Events",
+            "features" => %{"WSPullPointSupport" => "true"}
+          }
+        }
+      },
+      %OnvifDevice{
+        id: "unsupported-events",
+        host: "10.1.0.4",
+        events_enabled: true,
         capabilities: %{"events" => %{"available" => true}}
       },
       %OnvifDevice{
@@ -145,10 +157,25 @@ defmodule SimpleMediaServer.Web.OnvifControllerTest do
     assert %{"total" => 1, "devices" => [%{"id" => "ok-events"}]} =
              Jason.decode!(status_conn.resp_body)
 
-    events_on_conn = conn(:get, "/api/onvif/devices?q=events:on&pageSize=25") |> Router.call([])
+    events_enabled_conn =
+      conn(:get, "/api/onvif/devices?q=events:enabled&pageSize=25") |> Router.call([])
+
+    assert %{"total" => 2, "devices" => events_enabled} =
+             Jason.decode!(events_enabled_conn.resp_body)
+
+    assert Enum.map(events_enabled, & &1["id"]) == ["ok-events", "unsupported-events"]
+
+    events_stopped_conn =
+      conn(:get, "/api/onvif/devices?q=events:stopped&pageSize=25") |> Router.call([])
 
     assert %{"total" => 1, "devices" => [%{"id" => "ok-events"}]} =
-             Jason.decode!(events_on_conn.resp_body)
+             Jason.decode!(events_stopped_conn.resp_body)
+
+    events_error_conn =
+      conn(:get, "/api/onvif/devices?q=events:error&pageSize=25") |> Router.call([])
+
+    assert %{"total" => 1, "devices" => [%{"id" => "unsupported-events"}]} =
+             Jason.decode!(events_error_conn.resp_body)
 
     events_off_conn = conn(:get, "/api/onvif/devices?q=events:off&pageSize=25") |> Router.call([])
     assert %{"total" => 2, "devices" => events_off} = Jason.decode!(events_off_conn.resp_body)

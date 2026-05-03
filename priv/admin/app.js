@@ -3752,13 +3752,17 @@
   }
 
   function onvifCollectorStatusBadge(collector) {
-    const badge = document.createElement("span");
     const supported = collector.supported !== false && collector.pullPointSupported !== false && Boolean(collector.eventsXaddr);
     const stateName = onvifCollectorDisplayState(collector, supported);
     const status = stateName === "running" || stateName === "on" ? "good" : stateName === "error" ? "bad" : "warn";
-    badge.className = `onvif-status is-${status}`;
-    badge.textContent = stateName;
-    return badge;
+
+    return onvifFilterBadge({
+      status,
+      text: stateName,
+      title: `События: ${stateName}`,
+      filter: `events:${stateName}`,
+      label: `события ${stateName}`
+    });
   }
 
   function onvifCollectorDisplayState(collector, supported) {
@@ -5423,6 +5427,14 @@
       event.preventDefault();
       const name = streamLink.dataset.onvifOpenStream;
       if (name) guarded(() => openStreamFromOnvif(name));
+      return;
+    }
+
+    const filterButton = event.target.closest("[data-onvif-filter]");
+    if (filterButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      guarded(() => applyOnvifFilter(filterButton.dataset.onvifFilter, filterButton.dataset.onvifFilterLabel));
       return;
     }
 

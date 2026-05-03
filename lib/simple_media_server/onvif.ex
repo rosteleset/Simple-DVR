@@ -20,6 +20,7 @@ defmodule SimpleMediaServer.Onvif do
   @max_page_size 200
   @max_capability_batch_size 200
   @max_event_subscription_batch_size 200
+  @event_state_filters ~w(on off running error stopped)
   @capability_tags [
     {"Analytics", "analytics"},
     {"AnalyticsDevice", "analyticsDevice"},
@@ -1113,18 +1114,110 @@ defmodule SimpleMediaServer.Onvif do
       |> String.trim()
       |> String.downcase()
 
-    if query == "" do
-      devices
-    else
-      Enum.filter(devices, fn device ->
-        device
-        |> device_search_text()
-        |> String.contains?(query)
-      end)
+    cond do
+      query == "" ->
+        devices
+
+      event_state_filter_value(query) ->
+        filter_devices_by_event_state(devices, event_state_filter_value(query))
+
+      true ->
+        Enum.filter(devices, fn device ->
+          device
+          |> device_search_text()
+          |> String.contains?(query)
+        end)
     end
   end
 
   defp filter_devices(devices, _query), do: devices
+
+  defp filter_devices_by_event_state(devices, state) do
+    collectors_by_id =
+      if state == "off" do
+        %{}
+      else
+        event_collectors_by_device_id()
+      end
+
+    Enum.filter(devices, fn device ->
+      device_event_display_state(device, Map.get(collectors_by_id, device.id)) == state
+    end)
+  end
+
+  defp event_state_filter_value("events:stoped"), do: "stopped"
+
+  defp event_state_filter_value("events:" <> state) do
+    if state in @event_state_filters, do: state, else: nil
+  end
+
+  defp event_state_filter_value(_query), do: nil
+
+  defp event_collectors_by_device_id do
+    event_collectors_payload()
+    |> payload_collectors()
+    |> Enum.reduce(%{}, fn collector, acc ->
+      case map_value(collector, :deviceId) || map_value(collector, :device_id) do
+        id when is_binary(id) and id != "" -> Map.put(acc, id, collector)
+        _other -> acc
+      end
+    end)
+  end
+
+  defp payload_collectors(payload) when is_map(payload) do
+    case map_value(payload, :collectors) do
+      collectors when is_list(collectors) -> collectors
+      _other -> []
+    end
+  end
+
+  defp payload_collectors(_payload), do: []
+
+  defp device_event_display_state(%OnvifDevice{} = device, collector) do
+    if collector_events_enabled?(collector, device) do
+      if collector_events_supported?(collector, device) do
+        subscription = map_value(collector || %{}, :subscription) || %{}
+
+        if map_value(subscription, :running) == true do
+          "running"
+        else
+          case map_value(subscription, :state) || "stopped" do
+            state when state in ["error", "stopped", "off", "running"] -> state
+            _other -> "on"
+          end
+        end
+      else
+        "error"
+      end
+    else
+      "off"
+    end
+  end
+
+  defp collector_events_enabled?(collector, %OnvifDevice{} = device) do
+    case map_value(collector || %{}, :eventsEnabled) do
+      nil -> device.events_enabled == true
+      enabled -> enabled == true
+    end
+  end
+
+  defp collector_events_supported?(collector, %OnvifDevice{} = device) do
+    supported = map_value(collector || %{}, :supported)
+    pull_point_supported = map_value(collector || %{}, :pullPointSupported)
+    events_xaddr = map_value(collector || %{}, :eventsXaddr) || Events.event_xaddr(device)
+
+    supported != false and pull_point_supported != false and events_supported?(device) and
+      Events.supports_pull_point?(device) and is_binary(events_xaddr) and events_xaddr != ""
+  end
+
+  defp map_value(map, key) when is_map(map) and is_atom(key) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> value
+      :error -> Map.get(map, Atom.to_string(key))
+    end
+  end
+
+  defp map_value(_map, _key), do: nil
 
   defp device_search_text(%OnvifDevice{} = device) do
     [
@@ -1157,7 +1250,7 @@ defmodule SimpleMediaServer.Onvif do
   defp device_capabilities_filter_text(%OnvifDevice{}), do: "capabilities:unchecked"
 
   defp device_events_filter_text(%OnvifDevice{events_enabled: true}),
-    do: "events:on events:enabled"
+    do: "events:enabled"
 
   defp device_events_filter_text(%OnvifDevice{}), do: "events:off events:disabled"
 
