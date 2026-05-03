@@ -311,7 +311,13 @@ defmodule SimpleMediaServer.Streams do
       {:ok, %{collectors: collectors}} when is_list(collectors) ->
         Map.new(collectors, &{Map.get(&1, :deviceId) || Map.get(&1, "deviceId"), &1})
 
+      {:ok, %{"collectors" => collectors}} when is_list(collectors) ->
+        Map.new(collectors, &{Map.get(&1, :deviceId) || Map.get(&1, "deviceId"), &1})
+
       %{collectors: collectors} when is_list(collectors) ->
+        Map.new(collectors, &{Map.get(&1, :deviceId) || Map.get(&1, "deviceId"), &1})
+
+      %{"collectors" => collectors} when is_list(collectors) ->
         Map.new(collectors, &{Map.get(&1, :deviceId) || Map.get(&1, "deviceId"), &1})
 
       _other ->
