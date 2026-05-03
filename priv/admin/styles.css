@@ -1351,37 +1351,9 @@ video {
   align-items: start;
 }
 
-.onvif-selected-summary {
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.35;
-  padding: 8px;
-  overflow-wrap: anywhere;
-}
-
-.onvif-linked-streams {
-  display: flex;
-  gap: 6px;
-  margin-top: 8px;
-  flex-wrap: wrap;
-}
-
-.onvif-linked-streams button {
-  min-height: 28px;
-  padding: 3px 8px;
-  font-size: 12px;
-}
-
 .onvif-editor-body {
   display: grid;
   gap: 12px;
-}
-
-.onvif-form.is-collapsed .onvif-editor-body {
-  display: none;
 }
 
 .onvif-toolbar {
@@ -1390,12 +1362,6 @@ video {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-#toggle-onvif-workspace,
-#toggle-onvif-editor,
-#toggle-onvif-capabilities {
-  order: 99;
 }
 
 .search-field {
@@ -1710,10 +1676,6 @@ video {
 .onvif-events-panel {
   display: grid;
   gap: 8px;
-}
-
-.onvif-capabilities-panel.is-collapsed .onvif-capabilities-body {
-  display: none;
 }
 
 .onvif-events-panel[hidden] {
@@ -3005,8 +2967,7 @@ button.stream-stat:hover,
 .bulk-row button,
 .pagination-actions button,
 .mini-button,
-.onvif-row-actions button,
-.onvif-linked-streams button {
+.onvif-row-actions button {
   min-height: 31px;
   border-radius: 7px;
   padding: 0 10px;
@@ -3310,7 +3271,6 @@ button.stream-tag:hover {
 .event-logs,
 .ffprobe-info,
 .onvif-capabilities,
-.onvif-selected-summary,
 .session-notice,
 .stream-empty {
   border-color: var(--line);
