@@ -7,6 +7,7 @@ defmodule SimpleMediaServer.Config do
   defstruct dvr_root: "/var/dvr",
             ffmpeg_restart_delay_ms: 5_000,
             camera_stop_timeout_ms: 3_000,
+            admin_ui_password_hash: nil,
             preview_enabled: true,
             preview_duration: 0.2,
             preview_jpeg_enabled: false,

@@ -156,6 +156,59 @@ label {
   gap: 12px;
 }
 
+.settings-password-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-password-status {
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.admin-auth-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(9, 13, 20, 0.52);
+  backdrop-filter: blur(6px);
+}
+
+.admin-auth-card {
+  width: min(420px, 100%);
+  display: grid;
+  gap: 14px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+}
+
+.admin-auth-card h2,
+.admin-auth-card p {
+  margin: 0;
+}
+
+.admin-auth-card p {
+  color: var(--muted);
+}
+
+.admin-auth-card label {
+  display: grid;
+  gap: 8px;
+}
+
+body.admin-auth-locked {
+  overflow: hidden;
+}
+
 .global-config-form {
   display: grid;
   gap: 14px;
@@ -3915,6 +3968,7 @@ input[type="radio"] {
   .form-grid,
   .args-grid,
   .settings-grid,
+  .settings-password-grid,
   .global-settings-grid,
   .settings-checks,
   .system-summary-grid {

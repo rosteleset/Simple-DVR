@@ -8,6 +8,7 @@ defmodule SimpleMediaServer.Web.Router do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.DVR.StorageLayout
   alias SimpleMediaServer.Web.AdminController
+  alias SimpleMediaServer.Web.AdminAuthController
   alias SimpleMediaServer.Web.ArchiveController
   alias SimpleMediaServer.Web.ConfigController
   alias SimpleMediaServer.Web.ControllerHelpers
@@ -71,6 +72,18 @@ defmodule SimpleMediaServer.Web.Router do
 
   get "/api/system/status" do
     SystemController.show(conn)
+  end
+
+  get "/api/admin/session" do
+    AdminAuthController.session(conn)
+  end
+
+  post "/api/admin/login" do
+    AdminAuthController.login(conn)
+  end
+
+  post "/api/admin/logout" do
+    AdminAuthController.logout(conn)
   end
 
   get "/api/system/version" do

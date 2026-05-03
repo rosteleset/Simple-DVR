@@ -1,6 +1,7 @@
 defmodule SimpleMediaServer.Web.StreamControllerTest do
   use ExUnit.Case, async: false
 
+  import Plug.Conn
   import Plug.Test
 
   alias SimpleMediaServer.Camera.Manager
@@ -715,6 +716,51 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyEnabled"))
     refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyMinAgeSeconds"))
     assert is_list(persisted["cameras"])
+  end
+
+  test "stores admin ui password hash and allows cookie login", %{config_path: config_path} do
+    Application.put_env(:simple_media_server, :management_token, "secret")
+    Application.put_env(:simple_media_server, :management_allow_remote, true)
+
+    password_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "test-pass-123"}))
+      |> put_json_content_type()
+      |> put_req_header("authorization", "Bearer secret")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert password_conn.status == 200
+
+    assert %{"adminUiPasswordConfigured" => true} = Jason.decode!(password_conn.resp_body)
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert is_binary(persisted["adminUiPasswordHash"])
+    refute persisted["adminUiPasswordHash"] == "test-pass-123"
+
+    denied_conn =
+      conn(:get, "/api/config")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert denied_conn.status == 401
+
+    login_conn =
+      conn(:post, "/api/admin/login", Jason.encode!(%{"password" => "test-pass-123"}))
+      |> put_json_content_type()
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert login_conn.status == 200
+    assert get_resp_header(login_conn, "set-cookie") != []
+
+    config_conn =
+      conn(:get, "/api/config")
+      |> recycle_cookies(login_conn)
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert config_conn.status == 200
+    assert %{"adminUiPasswordConfigured" => true} = Jason.decode!(config_conn.resp_body)
   end
 
   test "rejects unknown global admin config fields" do

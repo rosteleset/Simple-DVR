@@ -35,6 +35,7 @@ defmodule SimpleMediaServer.Config.Loader do
          dvr_root: string_value(raw, "dvrRoot", "/var/dvr"),
          ffmpeg_restart_delay_ms: integer_value(raw, "ffmpegRestartDelayMs", 5_000),
          camera_stop_timeout_ms: integer_value(raw, "cameraStopTimeoutMs", 3_000),
+         admin_ui_password_hash: optional_string(raw, "adminUiPasswordHash"),
          preview_enabled: boolean_value(raw, "previewEnabled", true),
          preview_duration: float_value(raw, "previewDuration", 0.2),
          preview_jpeg_enabled: boolean_value(raw, "previewJpegEnabled", false),

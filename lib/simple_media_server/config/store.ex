@@ -6,6 +6,7 @@ defmodule SimpleMediaServer.Config.Store do
   alias SimpleMediaServer.Config
   alias SimpleMediaServer.Config.Loader
   alias SimpleMediaServer.Config.Writer
+  alias SimpleMediaServer.Web.AdminPassword
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -370,10 +371,13 @@ defmodule SimpleMediaServer.Config.Store do
 
     case normalize_global_updates(updates) do
       {:ok, normalized_updates} ->
+        {password, normalized_updates} = Map.pop(normalized_updates, "adminUiPassword")
+
         next_raw =
           config
           |> Writer.to_map()
           |> Map.merge(normalized_updates)
+          |> maybe_put_admin_password_hash(password)
 
         case Loader.from_map(next_raw) do
           {:ok, next_config} -> persist_and_reply(next_config, {:ok, next_config}, state)
@@ -387,6 +391,7 @@ defmodule SimpleMediaServer.Config.Store do
 
   @string_global_keys MapSet.new(["dvrRoot"])
   @optional_string_global_keys MapSet.new(["authBackendUrl"])
+  @password_global_keys MapSet.new(["adminUiPassword"])
 
   @integer_global_keys MapSet.new([
                          "ffmpegRestartDelayMs",
@@ -430,7 +435,7 @@ defmodule SimpleMediaServer.Config.Store do
                           MapSet.union(@integer_global_keys, @number_global_keys)
                         ),
                         MapSet.union(
-                          @boolean_global_keys,
+                          MapSet.union(@boolean_global_keys, @password_global_keys),
                           MapSet.new(Map.keys(@enum_global_values))
                         )
                       )
@@ -464,6 +469,9 @@ defmodule SimpleMediaServer.Config.Store do
       MapSet.member?(@optional_string_global_keys, key) ->
         {:ok, normalize_optional_string(value)}
 
+      MapSet.member?(@password_global_keys, key) ->
+        normalize_password(value)
+
       MapSet.member?(@integer_global_keys, key) ->
         normalize_integer(key, value)
 
@@ -484,6 +492,13 @@ defmodule SimpleMediaServer.Config.Store do
   end
 
   defp normalize_required_string(_value), do: {:error, :invalid_global_config_value}
+
+  defp normalize_password(value) when is_binary(value) do
+    value = String.trim(value)
+    if value == "", do: {:error, :invalid_global_config_value}, else: {:ok, value}
+  end
+
+  defp normalize_password(_value), do: {:error, :invalid_global_config_value}
 
   defp normalize_integer(key, value) when is_integer(value) do
     if valid_integer?(key, value), do: {:ok, value}, else: {:error, :invalid_global_config_value}
@@ -541,6 +556,12 @@ defmodule SimpleMediaServer.Config.Store do
   defp normalize_optional_string(value) when is_binary(value) do
     value = String.trim(value)
     if value == "", do: nil, else: value
+  end
+
+  defp maybe_put_admin_password_hash(raw, nil), do: raw
+
+  defp maybe_put_admin_password_hash(raw, password) when is_binary(password) do
+    Map.put(raw, "adminUiPasswordHash", AdminPassword.hash_password(password))
   end
 
   defp persist_and_reply(%Config{} = next_config, reply, previous_state) do

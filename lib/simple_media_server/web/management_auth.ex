@@ -3,19 +3,38 @@ defmodule SimpleMediaServer.Web.ManagementAuth do
 
   import Plug.Conn
 
+  alias SimpleMediaServer.Web.AdminPassword
   alias SimpleMediaServer.Web.ControllerHelpers
 
   def init(opts), do: opts
 
+  def authorized?(conn) do
+    remote_allowed_request?(conn) and
+      (admin_session_allowed?(conn) or token_allowed?(conn))
+  end
+
+  def remote_allowed_request?(conn), do: remote_allowed?(conn)
+
+  def call(%Plug.Conn{path_info: ["api", "admin", action]} = conn, _opts)
+      when action in ["session", "login", "logout"] do
+    if remote_allowed?(conn) do
+      conn
+    else
+      conn
+      |> ControllerHelpers.send_json(403, %{error: "management_api_local_only"})
+      |> halt()
+    end
+  end
+
   def call(%Plug.Conn{path_info: ["api", api_group | _rest]} = conn, _opts)
-      when api_group in ["streams", "system", "sessions", "config", "logs"] do
+      when api_group in ["streams", "system", "sessions", "config", "logs", "onvif", "admin"] do
     cond do
       not remote_allowed?(conn) ->
         conn
         |> ControllerHelpers.send_json(403, %{error: "management_api_local_only"})
         |> halt()
 
-      not token_allowed?(conn) ->
+      not authorized?(conn) ->
         conn
         |> ControllerHelpers.send_json(401, %{error: "management_api_unauthorized"})
         |> halt()
@@ -71,6 +90,20 @@ defmodule SimpleMediaServer.Web.ManagementAuth do
   defp local_ip?({127, _b, _c, _d}), do: true
   defp local_ip?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
   defp local_ip?(_ip), do: false
+
+  defp admin_session_allowed?(conn) do
+    password_hash = AdminPassword.password_hash()
+
+    if is_binary(password_hash) and password_hash != "" do
+      conn
+      |> fetch_cookies()
+      |> Map.get(:cookies, %{})
+      |> Map.get(AdminPassword.cookie_name())
+      |> AdminPassword.valid_session_token?(password_hash)
+    else
+      false
+    end
+  end
 
   defp token_allowed?(conn) do
     case SimpleMediaServer.management_token() do

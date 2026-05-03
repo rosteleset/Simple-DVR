@@ -99,6 +99,7 @@
     streamPageSize: loadStreamPageSize(),
     activePage: "main",
     activeTab: "monitor",
+    adminSession: { authenticated: false, passwordConfigured: false },
     serverConfig: null,
     serverVersion: null,
     ffmpegLogs: null,
@@ -170,6 +171,14 @@
   let selectionFieldsFrame = null;
 
   const els = {
+    adminAuthOverlay: document.getElementById("admin-auth-overlay"),
+    adminLoginForm: document.getElementById("admin-login-form"),
+    adminLoginPassword: document.getElementById("admin-login-password"),
+    adminPasswordForm: document.getElementById("admin-password-form"),
+    adminPasswordStatus: document.getElementById("admin-password-status"),
+    adminPasswordInput: document.getElementById("admin-password-input"),
+    adminPasswordConfirm: document.getElementById("admin-password-confirm"),
+    adminLogout: document.getElementById("admin-logout"),
     tokenForm: document.getElementById("token-form"),
     tokenInput: document.getElementById("token-input"),
     clearToken: document.getElementById("clear-token"),
@@ -448,6 +457,7 @@
   async function api(path, options = {}) {
     const response = await fetch(path, {
       ...options,
+      credentials: "same-origin",
       headers: apiHeaders(options.headers || {})
     });
     const text = await response.text();
@@ -459,7 +469,10 @@
     }
     if (!response.ok) {
       const message = body && (body.message || body.error) ? body.message || body.error : `HTTP ${response.status}`;
-      throw new Error(message);
+      const error = new Error(message);
+      error.status = response.status;
+      error.body = body;
+      throw error;
     }
     return body;
   }
@@ -470,6 +483,55 @@
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload || {})
     });
+  }
+
+  async function loadAdminSession() {
+    const data = await api("/api/admin/session");
+    state.adminSession = {
+      authenticated: data && data.authenticated === true,
+      passwordConfigured: data && data.passwordConfigured === true
+    };
+    renderAdminSession();
+  }
+
+  function renderAdminSession() {
+    const session = state.adminSession || {};
+    const locked = session.passwordConfigured === true && session.authenticated !== true;
+
+    document.body.classList.toggle("admin-auth-locked", locked);
+
+    if (els.adminAuthOverlay) {
+      els.adminAuthOverlay.hidden = !locked;
+    }
+
+    if (els.adminPasswordStatus) {
+      els.adminPasswordStatus.textContent = session.passwordConfigured
+        ? "Пароль админ-панели задан"
+        : "Пароль админ-панели не задан";
+    }
+
+    if (els.adminLogout) {
+      els.adminLogout.hidden = session.authenticated !== true;
+    }
+  }
+
+  async function loginAdmin(event) {
+    event.preventDefault();
+    const password = els.adminLoginPassword.value.trim();
+    if (!password) throw new Error("Введите пароль");
+    await jsonApi("/api/admin/login", "POST", { password });
+    els.adminLoginPassword.value = "";
+    await loadAdminSession();
+    await loadServerVersion();
+    await loadServerConfig();
+    await loadStreams(false);
+    toast("Вход выполнен");
+  }
+
+  async function logoutAdmin() {
+    await jsonApi("/api/admin/logout", "POST", {});
+    await loadAdminSession();
+    toast("Выход выполнен");
   }
 
   async function loadServerConfig() {
@@ -524,6 +586,23 @@
     toast("Глобальные настройки сохранены");
   }
 
+  async function saveAdminPassword(event) {
+    event.preventDefault();
+    const password = els.adminPasswordInput.value.trim();
+    const confirm = els.adminPasswordConfirm.value.trim();
+
+    if (!password) throw new Error("Введите новый пароль");
+    if (password !== confirm) throw new Error("Пароли не совпадают");
+
+    const data = await jsonApi("/api/config", "PATCH", { adminUiPassword: password });
+    state.serverConfig = data || {};
+    els.adminPasswordInput.value = "";
+    els.adminPasswordConfirm.value = "";
+    renderServerConfig();
+    await loadAdminSession();
+    toast("Пароль админ-панели сохранён");
+  }
+
   function renderServerConfig() {
     els.globalConfigFields.forEach((field) => {
       const key = field.dataset.globalConfigField;
@@ -538,6 +617,7 @@
         field.value = value == null ? "" : String(value);
       }
     });
+    renderAdminSession();
   }
 
   function serverConfigPayload() {
@@ -5733,15 +5813,26 @@
     applyQueryToken();
     els.tokenInput.value = token();
     els.whepBaseInput.value = whepBase();
+    if (els.adminLoginForm) {
+      els.adminLoginForm.addEventListener("submit", (event) => guarded(() => loginAdmin(event)));
+    }
+    if (els.adminPasswordForm) {
+      els.adminPasswordForm.addEventListener("submit", (event) => guarded(() => saveAdminPassword(event)));
+    }
+    if (els.adminLogout) {
+      els.adminLogout.addEventListener("click", () => guarded(logoutAdmin));
+    }
     els.tokenForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
+      await guarded(loadAdminSession);
       await guarded(loadServerConfig);
       await guarded(() => loadStreams(false));
     });
     els.clearToken.addEventListener("click", async () => {
       sessionStorage.removeItem("simple-dvr-token");
       els.tokenInput.value = "";
+      await guarded(loadAdminSession);
       await guarded(loadServerConfig);
       await guarded(() => loadStreams(false));
     });
@@ -6126,6 +6217,13 @@
     try {
       await fn();
     } catch (error) {
+      if (error && error.status === 401) {
+        try {
+          await loadAdminSession();
+        } catch (_sessionError) {
+          // Ignore follow-up auth refresh failures; show original error below.
+        }
+      }
       toast(error.message || String(error));
     }
   }
@@ -6161,14 +6259,21 @@
   renderOnvifEventCollectors();
   switchPage(initialPage());
   guarded(async () => {
-    await loadServerVersion();
-    await loadServerConfig();
-    await loadStreams(false);
+    await loadAdminSession();
+    if (state.adminSession.authenticated || !state.adminSession.passwordConfigured) {
+      await loadServerVersion();
+      await loadServerConfig();
+      await loadStreams(false);
+    }
   });
   state.refreshTimer = window.setInterval(() => {
-    if (!document.hidden) guarded(() => loadStreams(true));
+    if (!document.hidden && (state.adminSession.authenticated || !state.adminSession.passwordConfigured)) {
+      guarded(() => loadStreams(true));
+    }
   }, ADMIN_REFRESH_MS);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) guarded(() => loadStreams(true, { forceRender: true }));
+    if (!document.hidden && (state.adminSession.authenticated || !state.adminSession.passwordConfigured)) {
+      guarded(() => loadStreams(true, { forceRender: true }));
+    }
   });
 })();

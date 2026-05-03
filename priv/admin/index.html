@@ -9,6 +9,17 @@
     <link rel="stylesheet" href="/admin/styles.css" />
   </head>
   <body>
+    <div class="admin-auth-overlay" id="admin-auth-overlay" hidden>
+      <form class="admin-auth-card" id="admin-login-form">
+        <h2>Вход в админ-панель</h2>
+        <p>Введите пароль админ-панели.</p>
+        <label>
+          Пароль
+          <input id="admin-login-password" type="password" autocomplete="current-password" />
+        </label>
+        <button type="submit">Войти</button>
+      </form>
+    </div>
     <header class="topbar">
       <a class="brand" href="/admin" aria-label="SesameDVR">
         <img class="brand-logo" src="/admin/logo.svg" alt="SesameDVR" />
@@ -919,6 +930,18 @@
                 <input id="whep-base-input" type="url" placeholder="https://host:8443" />
                 <button type="submit">Применить</button>
                 <button type="button" id="clear-whep-base">Сброс</button>
+              </div>
+            </form>
+            <form class="token-form" id="admin-password-form">
+              <label for="admin-password-input">Пароль UI панели</label>
+              <div class="settings-password-status" id="admin-password-status"></div>
+              <div class="settings-password-grid">
+                <input id="admin-password-input" type="password" autocomplete="new-password" placeholder="Новый пароль" />
+                <input id="admin-password-confirm" type="password" autocomplete="new-password" placeholder="Повторите пароль" />
+              </div>
+              <div class="input-row">
+                <button type="submit">Сохранить пароль</button>
+                <button type="button" id="admin-logout" hidden>Выйти</button>
               </div>
             </form>
           </div>

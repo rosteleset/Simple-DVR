@@ -44,15 +44,18 @@ defmodule SimpleMediaServer.Config.Writer do
       "cameras" => Enum.map(config.cameras, &camera_to_map/1),
       "onvifDevices" => Enum.map(config.onvif_devices, &onvif_device_to_map/1)
     }
+    |> put_optional("adminUiPasswordHash", config.admin_ui_password_hash)
     |> put_optional("authBackendUrl", config.auth_backend_url)
   end
 
   def global_to_map(%Config{} = config) do
     config
     |> to_map()
+    |> Map.delete("adminUiPasswordHash")
     |> Map.delete("cameras")
     |> Map.delete("onvifDevices")
     |> Map.put("authBackendUrl", config.auth_backend_url)
+    |> Map.put("adminUiPasswordConfigured", is_binary(config.admin_ui_password_hash))
   end
 
   def camera_to_map(%Camera{} = camera) do
