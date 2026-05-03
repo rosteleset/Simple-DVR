@@ -3463,6 +3463,12 @@ button.stream-tag:hover {
   padding-bottom: 18px;
 }
 
+.onvif-layout .onvif-list-panel {
+  max-height: none;
+  overflow: visible;
+  overscroll-behavior: auto;
+}
+
 .onvif-layout .onvif-device-workspace {
   position: relative;
   top: auto;
