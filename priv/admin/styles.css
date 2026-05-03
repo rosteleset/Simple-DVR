@@ -1599,7 +1599,8 @@ video {
 
 .onvif-table {
   width: 100%;
-  min-width: 1320px;
+  min-width: 0;
+  table-layout: fixed;
   border-collapse: collapse;
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -1643,17 +1644,19 @@ video {
 }
 
 .onvif-row-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   align-items: flex-start;
-  flex-wrap: wrap;
 }
 
 .onvif-row-actions button {
-  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
   min-height: 28px;
   padding: 3px 8px;
   font-size: 12px;
+  white-space: normal;
 }
 
 .onvif-status-tags {
@@ -3484,8 +3487,70 @@ button.stream-tag:hover {
   overflow: auto;
 }
 
+.onvif-layout .onvif-list-panel .onvif-table {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+
 .onvif-layout .onvif-list-panel .onvif-table th {
   position: static;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(1),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(1) {
+  width: 42px;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(2),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(2) {
+  width: 31%;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(3),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(3) {
+  width: 58px;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(4),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(4) {
+  width: 18%;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(5),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(5) {
+  width: 96px;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(6),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(6) {
+  width: 128px;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(7),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(7) {
+  width: 92px;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(8),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(8) {
+  width: 15%;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th:nth-child(9),
+.onvif-layout .onvif-list-panel .onvif-table td:nth-child(9) {
+  width: 128px;
+}
+
+.onvif-layout .onvif-list-panel .onvif-table th,
+.onvif-layout .onvif-list-panel .onvif-table td {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.onvif-layout .onvif-list-panel .onvif-row-actions {
+  align-items: stretch;
 }
 
 .onvif-layout .panel-scroll-top {
