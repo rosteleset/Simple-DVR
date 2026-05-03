@@ -1,0 +1,507 @@
+# TODO: installer, license server и protected NIF-core
+
+Дата создания: 2026-05-03.
+
+Цель: перейти к модели, где production-инсталляция получает уже собранный
+protected artifact, не содержит исходников и не требует локальной сборки на
+сервере клиента. Ключевые runtime-функции должны зависеть от валидной лицензии,
+короткоживущего online lease и персонального native anchor. Самые ценные части
+логики постепенно переносятся в NIF, а небольшой, но значимый кусок runtime
+алгоритмов выносится в per-instance `license_anchor.so`, собранный под
+fingerprint конкретного сервера.
+
+Важно: абсолютной DRM-защиты от администратора с root-доступом не существует.
+Цель этой работы — убрать простые обходы: правку `license.json`, отключение
+env-переменной, перенос release на другой сервер, запуск unprotected сборки
+через официальный installer, патч одного Elixir controller или включение CLI
+fallback вместо protected NIF path.
+
+## Принятые решения
+
+- Production installer ставит только precompiled protected build.
+- На сервер клиента не ставятся Git checkout, исходники проекта, Rust/Elixir
+  build toolchain и private license keys.
+- Официальный installer не умеет собирать release на целевом сервере.
+- Offline `license.json` остается базой: signed payload, host fingerprint,
+  `expiresAt`, features и limits.
+- Online license server добавляет короткоживущий signed `lease.json`.
+- Protected NIF functions сами проверяют native license state, anchor state и
+  capabilities.
+- Общий protected artifact не пересобирается под каждый сервер; персонально под
+  instance собирается маленький `license_anchor.so`.
+- `license_anchor.so` не является только challenge-response проверкой. Он
+  содержит обязательную часть runtime-логики для критических NIF paths.
+- Начинаем с выноса `SegmentIndex` core в NIF ради производительности, затем
+  добавляем functional anchor boundary и используем тот же native license guard
+  для protected runtime-функций.
+
+## Threat model и границы защиты
+
+- Защищаемся от копирования artifacts/config/license между серверами.
+- Защищаемся от продления срока лицензии редактированием JSON.
+- Защищаемся от отключения проверки через env/config в protected build.
+- Защищаемся от простого patch/fallback в Elixir-коде для штатных функций:
+  ingest, WebRTC, MP4 export и HLS playlist.
+- Повышаем порог обхода native path: без instance-bound `license_anchor.so`
+  общий NIF не должен иметь всего алгоритма для нормальной работы
+  `SegmentIndex`/HLS/ingest-related paths.
+- Не обещаем защиту от полноценного reverse engineering release/NIF, патча
+  машинного кода или замены всего приложения сторонней сборкой.
+
+## Phase 0: baseline и packaging-дисциплина
+
+- [ ] Зафиксировать naming:
+  - `protected` build — license required, no source delivery, no unprotected
+    fallbacks для защищённых функций;
+  - `unprotected` build — только внутренние стенды, отдельный artifact channel.
+- [ ] Добавить build metadata в artifact:
+  - branch, commit, build time;
+  - protected/unprotected flag;
+  - license public key id;
+  - NIF ABI/version;
+  - anchor ABI/version constraints;
+  - target OS/arch.
+- [ ] Проверить production release на наличие исходников/debug chunks:
+  - в artifact не должно быть `.git`, `lib/**/*.ex`, `test/`, `native/src`;
+  - для BEAM-файлов проверить, нет ли лишнего debug info/abstract code там, где
+    это не нужно для runtime;
+  - release logs/crash dumps не должны раскрывать private internals больше
+    необходимого для поддержки.
+- [ ] Ввести отдельный artifact registry или static download bucket:
+  - `simple-dvr_<version>_<arch>_protected.tar.zst`;
+  - `simple-dvr_<version>_<arch>_protected.deb`;
+  - checksum file;
+  - detached signature.
+- [ ] Подписывать artifacts release-signing key, отдельным от license-signing
+  key.
+- [ ] Installer обязан проверять checksum и signature до установки.
+
+## Phase 1: installer без сборки на сервере клиента
+
+- [ ] Сделать bootstrap installer:
+
+```bash
+curl -fsSL https://install.example.com/simple-dvr.sh | sudo bash -s -- \
+  --license SDVR-XXXX-XXXX \
+  --dvr-root /var/dvr \
+  --tmp-dir /var/dvr/tmp
+```
+
+- [ ] Installer responsibilities:
+  - определить OS/arch;
+  - поставить только runtime-зависимости (`ffmpeg`, `openssl`, `ca-certificates`,
+    system libs для NIF);
+  - создать user/group `simple-dvr`;
+  - создать `/opt/simple-dvr`, `/var/lib/simple-dvr`, `/var/dvr/tmp`;
+  - скачать precompiled protected artifact;
+  - проверить artifact signature;
+  - распаковать/установить artifact без исходников;
+  - поставить systemd units;
+  - собрать host fingerprint через release eval/helper;
+  - активировать license key на license server;
+  - сохранить `/var/lib/simple-dvr/license.json`;
+  - сохранить `/var/lib/simple-dvr/license-lease.json`;
+  - скачать и проверить персональный `license_anchor.so`;
+  - включить service;
+  - проверить health endpoint, загрузку `ffmpeg_ingest_nif.so` и anchor.
+- [ ] Installer не должен:
+  - делать `git clone`;
+  - запускать `mix deps.get`, `mix compile`, `cargo build`;
+  - хранить private keys;
+  - ставить unprotected artifact по protected URL.
+- [ ] Добавить uninstall/repair mode:
+  - repair переустанавливает artifact и сохраняет `config.json`,
+    `license.json`, `license-lease.json`;
+  - uninstall не удаляет `/var/dvr/segments` без явного флага.
+- [ ] Добавить offline install mode для закрытых сетей:
+  - local `.deb`/`.tar.zst`;
+  - local signed `license.json`;
+  - первый lease можно выдать заранее с ограниченным сроком.
+
+## Phase 2: license server и online lease
+
+- [ ] Спроектировать license server API:
+  - `POST /v1/activate`;
+  - `POST /v1/lease/renew`;
+  - `POST /v1/deactivate`;
+  - `GET /v1/licenses/:id/status` для admin/support.
+- [ ] Activation request:
+  - license key;
+  - fingerprint snapshot;
+  - build id;
+  - SimpleDVR version;
+  - hostname;
+  - optional customer/server label.
+- [ ] Activation response:
+  - signed `license.json`;
+  - signed short-lived `lease.json`;
+  - signed/download URL для персонального `license_anchor.so` или job id его
+    сборки;
+  - `activationId`;
+  - server time;
+  - renewal interval hint.
+- [ ] Добавить anchor build endpoint:
+  - `POST /v1/anchor/build`;
+  - вход: activation id, fingerprint, artifact build id, target OS/arch;
+  - выход: signed anchor artifact metadata/download URL.
+- [ ] Anchor artifact metadata:
+  - `anchorId`;
+  - `activationId`;
+  - `licenseId`;
+  - fingerprint hash;
+  - artifact build id/channel;
+  - ABI version;
+  - target OS/arch;
+  - checksum;
+  - signature.
+- [ ] License payload fields:
+  - `schema`;
+  - `licenseId`;
+  - `customerId`;
+  - `serverName`;
+  - `fingerprints`;
+  - `features`;
+  - `limits`;
+  - `issuedAt`;
+  - `notBefore`;
+  - `expiresAt`;
+  - `keyId`.
+- [ ] Lease payload fields:
+  - `schema`;
+  - `licenseId`;
+  - `activationId`;
+  - `fingerprint`;
+  - `features`;
+  - `limits`;
+  - `issuedAt`;
+  - `validUntil`;
+  - `serverTime`;
+  - `buildChannel`;
+  - `minVersion`;
+  - `revocationCounter`;
+  - `keyId`.
+- [ ] License server DB:
+  - raw license key не хранить, только slow hash;
+  - license status: active, suspended, revoked, expired;
+  - max activations;
+  - activation history;
+  - last seen;
+  - lease issue history;
+  - admin audit log.
+- [ ] Поддержать revocation:
+  - revoked license больше не получает lease;
+  - revoked activation больше не получает lease;
+  - protected runtime переходит в blocked state после grace period.
+- [ ] Поддержать key rotation:
+  - `keyId` в license/lease;
+  - несколько public keys в release/NIF;
+  - old key revoke date.
+
+## Phase 3: LicenseGuard в Elixir runtime
+
+- [ ] Добавить `SimpleMediaServer.LicenseGuard` GenServer.
+- [ ] Responsibilities:
+  - читать `license.json` и `license-lease.json`;
+  - проверять offline license подпись/expiry/fingerprint;
+  - renew lease по расписанию;
+  - сохранять последний successful server time;
+  - детектить rollback локального времени;
+  - держать current license status в memory;
+  - пушить status в native license state;
+  - отдавать status для admin UI/API.
+- [ ] Grace policy:
+  - короткая network ошибка не останавливает DVR;
+  - `lease.validUntil` + configurable grace, например 24-72 часа;
+  - после grace: blocked state.
+- [ ] Blocked state:
+  - остановить ingest;
+  - запретить WebRTC WHEP;
+  - запретить MP4 export;
+  - запретить HLS playlist generation;
+  - оставить admin license screen, logs и limited status.
+- [ ] Protected build должен игнорировать попытку отключить обязательную
+  лицензию через env/config.
+- [ ] Admin UI:
+  - license status;
+  - expiresAt;
+  - lease validUntil;
+  - last successful renewal;
+  - activationId;
+  - кнопка renew now;
+  - понятные ошибки invalid/expired/revoked/network.
+
+## Phase 4: native license guard в NIF
+
+- [ ] Добавить Rust-модуль `license_guard`.
+- [ ] NIF API:
+  - `license_load(license_json, lease_json, fingerprint_json)`;
+  - `license_status()`;
+  - `license_capabilities()`;
+  - `anchor_load(path_or_bytes)`;
+  - `anchor_status()`;
+  - protected internal `require_capability(capability)`.
+- [ ] NIF сам проверяет:
+  - canonical JSON signature;
+  - `keyId`;
+  - license expiry;
+  - lease `validUntil`;
+  - fingerprint match;
+  - feature/limit capability.
+- [ ] Protected NIF functions не должны доверять строке `"ok"` или bool,
+  переданным из Elixir. Они должны проверять internal native state.
+- [ ] Native state должен быть invalid by default до успешного `license_load`.
+- [ ] Native protected capabilities должны быть inactive до успешной загрузки
+  compatible anchor.
+- [ ] Добавить capability names:
+  - `segment_index`;
+  - `ffmpeg_ingest`;
+  - `webrtc_whep`;
+  - `mp4_export`;
+  - `hls_playlist`;
+  - `jpeg_preview`.
+- [ ] Добавить tests для подписи/expiry/fingerprint/features на Rust side.
+- [ ] Обновить Elixir tests с fake signed license/lease fixtures.
+
+## Phase 4.5: per-instance functional `license_anchor.so`
+
+Цель: сделать anchor не только проверкой лицензии, а обязательной частью
+runtime-алгоритма. Общий NIF без anchor должен уметь стартовать и отдавать
+диагностику, но critical paths должны либо отказываться работать, либо работать
+некорректно без функционального вклада anchor.
+
+- [ ] Создать отдельный crate/library для anchor:
+  - маленький код;
+  - стабильный C ABI;
+  - минимум зависимостей;
+  - deterministic build для выбранного target;
+  - per-instance constants вшиваются build service'ом.
+- [ ] Anchor вшивает:
+  - allowed fingerprint hash;
+  - activation id;
+  - license id;
+  - build id/channel constraints;
+  - ABI version;
+  - notBefore/expiresAt или policy id;
+  - obfuscated constants/tables для runtime algorithms.
+- [ ] Общий protected NIF загружает anchor через `dlopen`/platform equivalent.
+- [ ] Anchor ABI должен быть не `is_valid()`, а functional vtable:
+  - `anchor_metadata()`;
+  - `anchor_init(build_id, fingerprint, license, lease)`;
+  - `anchor_capabilities()`;
+  - `segment_index_normalize_entry(...)`;
+  - `segment_index_finalize_ranges(...)`;
+  - `hls_playlist_finalize(...)`;
+  - `ingest_timestamp_plan(...)`;
+  - `codec_sample_plan(...)`.
+- [ ] Handshake:
+  - общий NIF генерирует challenge;
+  - anchor использует instance constants и license/lease payload;
+  - общий NIF проверяет response;
+  - handshake повторяется периодически, а не только на старте.
+- [ ] Functional dependency rules:
+  - результат anchor должен реально использоваться в critical path;
+  - нельзя свести anchor к bool, который легко заменить stub'ом;
+  - fallback на Elixir implementation разрешён только dev/unprotected builds.
+- [ ] Performance guard:
+  - не делать тяжелую crypto-проверку на каждый packet;
+  - per-packet anchor calls допускаются только для очень дешевых deterministic
+    transforms;
+  - для hot ingest лучше получать session plan и использовать его локально.
+- [ ] Installer сохраняет anchor:
+  - `/var/lib/simple-dvr/license_anchor.so` или другой protected state path;
+  - owner `simple-dvr`, mode `0640`/`0750`;
+  - проверка signature/checksum до установки.
+- [ ] Update flow:
+  - при обновлении common artifact проверять ABI compatibility с anchor;
+  - при incompatible ABI автоматически запросить новый anchor;
+  - rollback должен откатывать common artifact и anchor согласованно.
+- [ ] Acceptance criteria:
+  - protected NIF без anchor не запускает critical capabilities;
+  - anchor от другого fingerprint/build id rejected;
+  - замена anchor на stub без functional algorithms ломает compatibility tests;
+  - overhead anchor path не виден на production CPU в пределах noise.
+
+## Phase 5: SegmentIndex core в NIF
+
+Цель первой NIF-миграции: получить CPU/RSS benefit без изменения внешнего API
+и без полного переписывания OTP orchestration.
+
+- [ ] Снять baseline на production:
+  - BEAM reductions/sec;
+  - `SegmentIndex` reductions/sec;
+  - `beam.smp` OS CPU;
+  - p95/p99 latency `live_entries` и `entries_in_range`;
+  - RSS before/after;
+  - размер snapshot и время save/load.
+- [ ] Выделить pure core boundary:
+  - timestamp parsing;
+  - storage layout recognition;
+  - segment entry normalize;
+  - range building;
+  - live window selection;
+  - archive range selection;
+  - apply segment path batch;
+  - apply hour replacement;
+  - snapshot encode/decode candidate.
+- [ ] Разделить SegmentIndex native core на common NIF и functional anchor part:
+  - common NIF держит resource/state, bulk data structures и public NIF API;
+  - anchor отвечает за небольшой, но значимый кусок normalization/range glue;
+  - без anchor native core не должен проходить compatibility tests.
+- [ ] Сначала перенести pure functions:
+  - `DVR.Timestamps`;
+  - `DVR.StorageLayout.segment_entry_from_relative/1`;
+  - `DVR.RangeBuilder`;
+  - hot path `apply_segment_path`.
+- [ ] Выбрать первые anchor-owned функции для SegmentIndex:
+  - segment path normalization policy;
+  - compact entry pack/unpack salt/version;
+  - duration inference edge rules;
+  - final range boundary normalization.
+- [ ] Ввести Rust compact entry representation:
+  - start unix;
+  - duration;
+  - layout enum;
+  - relative path intern/id;
+  - init id;
+  - flags.
+- [ ] Спроектировать native resource per camera:
+  - `segment_index_new(camera_name, dvr_root, segment_duration)`;
+  - `segment_index_apply_paths(resource, relative_paths)`;
+  - `segment_index_replace_hour(resource, hour_key, entries)`;
+  - `segment_index_live_entries(resource, window)`;
+  - `segment_index_entries_in_range(resource, from, to)`;
+  - `segment_index_ranges(resource)`;
+  - `segment_index_latest(resource)`;
+  - `segment_index_snapshot(resource)`.
+- [ ] На первом этапе оставить GenServer в Elixir:
+  - timers;
+  - watcher events;
+  - reconciliation scheduling;
+  - logging/profiling;
+  - process supervision.
+- [ ] NIF calls:
+  - CPU-heavy pure compute — DirtyCpu;
+  - filesystem scanning/snapshot IO, если переносим позже — DirtyIo.
+- [ ] Сохранить fallback на Elixir implementation только для dev/unprotected.
+  Protected build должен использовать NIF path.
+- [ ] Сделать compatibility tests:
+  - одна и та же fixture camera archive;
+  - Elixir core vs NIF core output byte-for-byte или structurally equal;
+  - live HLS playlist equal;
+  - archive playlist equal;
+  - gaps/ranges equal;
+  - deletion/replacement scenarios.
+- [ ] Сделать production A/B flag:
+  - `SIMPLE_DVR_SEGMENT_INDEX_BACKEND=elixir|native`;
+  - для protected target default `native`;
+  - убрать/закрыть fallback после стабилизации.
+- [ ] Acceptance criteria:
+  - `SegmentIndex` reductions/sec падает минимум на 50%;
+  - p99 `entries_in_range` не хуже текущего;
+  - no archive gaps/regressions на known fixtures;
+  - native path fails closed без compatible anchor в protected mode;
+  - no NIF crash за 24h soak на production-like сервере.
+
+## Phase 6: protected runtime functions через NIF license check
+
+- [ ] `ffmpeg_nif producer`:
+  - `nif_start` требует capability `ffmpeg_ingest`;
+  - ingest session plan частично получается из anchor;
+  - candidates для anchor-owned logic: timestamp normalization plan,
+    codec/sample adaptation policy, HEVC parameter-set repair policy;
+  - protected build не fallback'ится на CLI `ffmpeg` при license error;
+  - errors должны быть понятными: `license_required`, `license_expired`,
+    `license_lease_expired`, `feature_disabled`, `max_streams_exceeded`.
+- [ ] `WebRTC WHEP`:
+  - `nif_webrtc_whep_offer` требует capability `webrtc_whep`;
+  - codec sample adaptation для WebRTC должен зависеть от anchor plan;
+  - session creation refused без valid native license state;
+  - close/list sessions можно оставить доступными для cleanup/status.
+- [ ] `MP4 export`:
+  - `nif_export_mp4` требует capability `mp4_export`;
+  - protected build не использует CLI fallback при license/capability error.
+- [ ] `HLS playlist core`:
+  - live/archive playlist generation использует native core;
+  - native core требует capability `hls_playlist`;
+  - playlist finalization/gap/discontinuity normalization использует anchor;
+  - protected build не должен иметь простой Elixir-only path, который можно
+    включить config flag'ом.
+- [ ] `JPEG preview`:
+  - опционально защищать capability `jpeg_preview`;
+  - низкий priority, потому что preview не основная ценность продукта.
+
+## Phase 7: installer/update integration
+
+- [ ] `.deb` package:
+  - `simple-dvr-protected`;
+  - systemd units;
+  - tmpfiles.d;
+  - default env;
+  - postinst health checks.
+- [ ] `simple-dvr-update` command:
+  - проверить license status;
+  - скачать signed artifact;
+  - verify signature;
+  - atomic switch current release symlink;
+  - restart service;
+  - rollback on failed health check.
+- [ ] Support multiple servers:
+  - installer config profile: `video-server`, `rbt`, future customer nodes;
+  - per-server paths: `/var/dvr/tmp`, state dir, dvr root;
+  - protected/unprotected channel.
+- [ ] Health checks после install/update:
+  - `/api/system/version`;
+  - `/api/system/status`;
+  - license status;
+  - NIF loaded;
+  - anchor loaded;
+  - `ffmpeg_ingest_nif.so` ABI/version;
+  - `license_anchor.so` ABI/version/build id;
+  - sample protected NIF capability check.
+
+## Phase 8: documentation и operational playbooks
+
+- [ ] `INSTALL-PROTECTED.ru.md`:
+  - one-line install;
+  - offline install;
+  - activation;
+  - renewal;
+  - migration from source deploy;
+  - troubleshooting.
+- [ ] License server runbook:
+  - issue key;
+  - revoke key;
+  - extend expiration;
+  - move activation to new host;
+  - rotate signing key.
+- [ ] Support diagnostics:
+  - `simple-dvr license status`;
+  - `simple-dvr license renew`;
+  - `simple-dvr license fingerprint`;
+  - safe support bundle without private keys.
+- [ ] Update existing docs:
+  - `README.ru.md`;
+  - `INSTALL-ELIXIR.ru.md`;
+  - `docs/deploy-runbook.ru.md`;
+  - `docs/performance-optimization-todo.ru.md` после старта
+    `SegmentIndex` NIF work.
+
+## Suggested implementation order
+
+- [ ] 1. Создать fixtures и benchmark harness для `SegmentIndex`.
+- [ ] 2. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
+- [ ] 3. Подключить native backend под feature flag и сравнить с Elixir output.
+- [ ] 4. Провести production A/B SegmentIndex native vs Elixir.
+- [ ] 5. Разделить SegmentIndex native core на common NIF + functional anchor
+  boundary, пока с dev/test anchor.
+- [ ] 6. Реализовать license server draft и signed lease format.
+- [ ] 7. Реализовать anchor build service/API и installer download flow.
+- [ ] 8. Реализовать Elixir `LicenseGuard`.
+- [ ] 9. Реализовать Rust `license_guard`, anchor loader и native capability
+  checks.
+- [ ] 10. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
+  `HLS playlist core`.
+- [ ] 11. Собрать protected precompiled artifact pipeline.
+- [ ] 12. Сделать installer и update flow.
+- [ ] 13. Убрать protected CLI/source-build bypass paths из официального
+  production channel.
