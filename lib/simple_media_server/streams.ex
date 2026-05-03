@@ -13,6 +13,7 @@ defmodule SimpleMediaServer.Streams do
   alias SimpleMediaServer.EventLogStore
   alias SimpleMediaServer.Ingest.Producer
   alias SimpleMediaServer.Native.FFmpegIngest
+  alias SimpleMediaServer.Onvif
   alias SimpleMediaServer.Streams.BulkJobStore
 
   @min_archive_stale_seconds 300
@@ -47,10 +48,11 @@ defmodule SimpleMediaServer.Streams do
     config = Store.get()
     ffprobe_summaries = FFprobeStore.summaries_current(config.cameras)
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
+    onvif_statuses = onvif_statuses(config)
 
     Enum.map(
       config.cameras,
-      &stream_status(&1, config, ffprobe_summaries, runtime_statuses)
+      &stream_status(&1, config, ffprobe_summaries, runtime_statuses, onvif_statuses)
     )
   end
 
@@ -64,7 +66,8 @@ defmodule SimpleMediaServer.Streams do
            camera,
            config,
            %{name => FFprobeStore.summary_current(camera)},
-           RuntimeState.runtime_statuses([camera])
+           RuntimeState.runtime_statuses([camera]),
+           onvif_statuses(config)
          )}
 
       :error ->
@@ -254,11 +257,12 @@ defmodule SimpleMediaServer.Streams do
       camera,
       Store.get(),
       %{camera.name => FFprobeStore.summary_current(camera)},
-      RuntimeState.runtime_statuses([camera])
+      RuntimeState.runtime_statuses([camera]),
+      onvif_statuses(Store.get())
     )
   end
 
-  defp stream_status(%Camera{} = camera, config, ffprobe_summaries, runtime_statuses) do
+  defp stream_status(%Camera{} = camera, config, ffprobe_summaries, runtime_statuses, onvif_statuses) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
 
@@ -281,12 +285,61 @@ defmodule SimpleMediaServer.Streams do
       ffmpegArgs: camera.ffmpeg_args,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
+      onvifStatus: Map.get(onvif_statuses, camera.name),
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
       archiveStatus: archive_status(camera, runtime, config, ffprobe_summary),
       ffprobeSummary: ffprobe_summary
     }
   end
+
+  defp onvif_statuses(config) do
+    devices = Map.get(config, :onvif_devices, [])
+    collectors_by_device_id = event_collectors_by_device_id()
+
+    Enum.reduce(devices, %{}, fn device, acc ->
+      status = onvif_status(device, Map.get(collectors_by_device_id, device.id))
+
+      Enum.reduce(device.source_streams || [], acc, fn stream_name, stream_acc ->
+        Map.update(stream_acc, stream_name, status, &merge_onvif_status(&1, status))
+      end)
+    end)
+  end
+
+  defp event_collectors_by_device_id do
+    case Onvif.list_event_collectors() do
+      {:ok, %{collectors: collectors}} when is_list(collectors) ->
+        Map.new(collectors, &{Map.get(&1, :deviceId) || Map.get(&1, "deviceId"), &1})
+
+      %{collectors: collectors} when is_list(collectors) ->
+        Map.new(collectors, &{Map.get(&1, :deviceId) || Map.get(&1, "deviceId"), &1})
+
+      _other ->
+        %{}
+    end
+  end
+
+  defp onvif_status(device, _collector) when device.events_enabled != true, do: "off"
+
+  defp onvif_status(_device, collector) when is_map(collector) do
+    subscription = Map.get(collector, :subscription) || Map.get(collector, "subscription") || %{}
+    running = Map.get(subscription, :running) || Map.get(subscription, "running")
+    state = Map.get(subscription, :state) || Map.get(subscription, "state")
+
+    cond do
+      running == true -> "on"
+      is_binary(state) and state == "running" -> "on"
+      true -> "err"
+    end
+  end
+
+  defp onvif_status(_device, _collector), do: "err"
+
+  defp merge_onvif_status("on", _other), do: "on"
+  defp merge_onvif_status(_existing, "on"), do: "on"
+  defp merge_onvif_status("err", _other), do: "err"
+  defp merge_onvif_status(_existing, "err"), do: "err"
+  defp merge_onvif_status(existing, _other), do: existing
 
   defp archive_status(
          %Camera{} = camera,

@@ -1096,6 +1096,8 @@
         title: stream.ffmpegStartedAtUnix ? `started ${formatDateTime(stream.ffmpegStartedAtUnix)}` : ""
       });
     }
+    const onvifTag = onvifTagSpec(stream);
+    if (onvifTag) specs.push(onvifTag);
     if (summary && summary.status === "ok") {
       if (summary.videoCodec) {
         specs.push({
@@ -1122,6 +1124,35 @@
     }
     specs.push(webrtcTagSpec(stream));
     return specs;
+  }
+
+  function onvifTagSpec(stream) {
+    const status = normalizeOnvifStatus(stream && stream.onvifStatus);
+    switch (status) {
+      case "on":
+        return {
+          label: "onvif on",
+          status: "good",
+          filter: "onvif:on",
+          title: "Для потока есть ONVIF-сборщик, он включён и сейчас работает"
+        };
+      case "off":
+        return {
+          label: "onvif off",
+          status: "media",
+          filter: "onvif:off",
+          title: "Для потока есть ONVIF-устройство, но сборщик событий отключён"
+        };
+      case "err":
+        return {
+          label: "onvif err",
+          status: "bad",
+          filter: "onvif:err",
+          title: "Для потока есть ONVIF-сборщик, но он сейчас не работает"
+        };
+      default:
+        return null;
+    }
   }
 
   function producerTagSpec(stream) {
@@ -1472,6 +1503,17 @@
     return String(stream.effectiveIngestProducer || stream.ingestProducer || "ffmpeg_nif").trim().toLowerCase();
   }
 
+  function normalizeOnvifStatus(value) {
+    switch (String(value || "").trim().toLowerCase()) {
+      case "on":
+      case "off":
+      case "err":
+        return String(value || "").trim().toLowerCase();
+      default:
+        return "";
+    }
+  }
+
   function renderStreamEmpty(message) {
     const empty = document.createElement("div");
     empty.className = "stream-empty";
@@ -1500,6 +1542,7 @@
     if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
       addPill(`ingest uptime ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`, true);
     }
+    renderOnvifPill(stream);
     addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
     addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
     renderArchivePill(stream);
@@ -1546,6 +1589,23 @@
     pill.textContent = text;
     if (title) pill.title = title;
     els.statusPills.appendChild(pill);
+  }
+
+  function renderOnvifPill(stream) {
+    const status = normalizeOnvifStatus(stream && stream.onvifStatus);
+    switch (status) {
+      case "on":
+        addPill("onvif on", true);
+        return;
+      case "off":
+        addPill("onvif off", true);
+        return;
+      case "err":
+        addPill("onvif err", false);
+        return;
+      default:
+        return;
+    }
   }
 
   function setButtons(stream) {
