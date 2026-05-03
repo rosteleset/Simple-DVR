@@ -90,6 +90,7 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.ingestProcessStreams == 1
     assert sample.ingestUnknownCpuStreams == 2
     assert sample.memoryPercent == 25.0
+    assert sample.beamRuntimeBytes == 128
     assert sample.beamMemoryBytes == 256
     assert sample.serviceBeamRssBytes == 256
     assert sample.serviceTotalRssBytes == 512

@@ -40,6 +40,7 @@
     historyIngestMemoryCurrent: document.getElementById("history-ingest-memory-current"),
     historyOnvifMemoryCurrent: document.getElementById("history-onvif-memory-current"),
     historyBeamCurrent: document.getElementById("history-beam-current"),
+    historyBeamRuntimeCurrent: document.getElementById("history-beam-runtime-current"),
     historyDiskCurrent: document.getElementById("history-disk-current"),
     historyCpuMeter: document.getElementById("history-cpu-meter"),
     historyBeamBreakdownNote: document.getElementById("history-beam-breakdown-note"),
@@ -218,7 +219,8 @@
     setText(els.historyDvrMemoryCurrent, formatBytes(historyDvrMemoryBytes(latest)));
     setText(els.historyIngestMemoryCurrent, formatBytes(historyIngestMemoryBytes(latest)));
     setText(els.historyOnvifMemoryCurrent, formatBytes(historyOnvifMemoryBytes(latest)));
-    setText(els.historyBeamCurrent, formatBytes(latest.beamMemoryBytes));
+    setText(els.historyBeamCurrent, formatBytes(historyBeamRssBytes(latest)));
+    setText(els.historyBeamRuntimeCurrent, formatBytes(historyBeamRuntimeBytes(latest)));
     setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
     setMeter(els.historyCpuMeter, latest.cpuPercent);
     setMeter(els.historyMemoryMeter, latest.memoryPercent);
@@ -231,7 +233,7 @@
       els.historyMemoryNote,
       historyMemoryNote(latest)
     );
-    setText(els.historyBeamNote, `BEAM RSS ${formatBytes(latest.beamMemoryBytes)}`);
+    setText(els.historyBeamNote, historyBeamNote(latest));
     renderDiskLegend(els.historyDiskLegend, diskSeries);
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
 
@@ -258,7 +260,10 @@
     });
     drawTimeChart(els.beamHistoryChart, samples, {
       unit: "MB",
-      series: [{ key: "beamMemoryBytes", label: "BEAM memory", color: "#7c5cff", scale: bytesToMb, format: formatBytes }]
+      series: [
+        { label: "BEAM runtime", color: "#7c5cff", value: historyBeamRuntimeBytes, scale: bytesToMb, format: formatBytes },
+        { label: "BEAM RSS / native", color: "#b96500", value: historyBeamRssBytes, scale: bytesToMb, format: formatBytes }
+      ]
     });
     drawTimeChart(els.diskHistoryChart, samples, {
       unit: "%",
@@ -508,6 +513,40 @@
     ].filter((item) => item != null);
 
     return components.length === 0 ? null : Math.max(used - components.reduce((sum, item) => sum + item, 0), 0);
+  }
+
+  function historyBeamRuntimeBytes(row) {
+    if (!row) return null;
+    return numberOrNull(row && (row.beamRuntimeBytes ?? row.beamTotalBytes));
+  }
+
+  function historyBeamRssBytes(row) {
+    if (!row) return null;
+    const rss = numberOrNull(row && row.serviceBeamRssBytes);
+    if (rss != null) return rss;
+    return numberOrNull(row && row.beamMemoryBytes);
+  }
+
+  function historyBeamNativeBytes(row) {
+    const rss = historyBeamRssBytes(row);
+    const runtime = historyBeamRuntimeBytes(row);
+    if (rss == null || runtime == null) return null;
+    return Math.max(rss - runtime, 0);
+  }
+
+  function historyBeamNote(row) {
+    const rss = historyBeamRssBytes(row);
+    const runtime = historyBeamRuntimeBytes(row);
+    const native = historyBeamNativeBytes(row);
+    const parts = [
+      ["runtime", runtime],
+      ["RSS/native", rss],
+      ["RSS-runtime gap", native]
+    ]
+      .filter(([_label, value]) => value != null)
+      .map(([label, value]) => `${label} ${formatBytes(value)}`);
+
+    return parts.length === 0 ? "-" : parts.join(" · ");
   }
 
   function historyDvrMemoryPercent(row) {

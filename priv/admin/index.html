@@ -429,13 +429,17 @@
                   <div class="chart-card-head">
                     <div class="chart-title">
                       <span class="chart-icon is-beam">◇</span>
-                      <h3>BEAM</h3>
+                      <h3>BEAM RSS / native</h3>
                     </div>
-                    <strong id="history-beam-current">-</strong>
+                    <div class="chart-values">
+                      <span class="chart-value is-beam-runtime"><strong id="history-beam-runtime-current">-</strong><small>runtime</small></span>
+                      <span class="chart-value is-beam-rss"><strong id="history-beam-current">-</strong><small>RSS/native</small></span>
+                    </div>
                   </div>
                   <canvas id="beam-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-beam-memory">BEAM memory</span>
+                    <span class="legend-item is-beam-runtime">BEAM runtime</span>
+                    <span class="legend-item is-beam-rss">BEAM RSS / native</span>
                   </div>
                   <div class="chart-note" id="history-beam-note">-</div>
                 </div>

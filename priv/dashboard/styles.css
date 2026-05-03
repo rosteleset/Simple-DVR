@@ -597,6 +597,14 @@ tr:last-child td {
   color: #0891b2;
 }
 
+.chart-value.is-beam-runtime strong {
+  color: #7c5cff;
+}
+
+.chart-value.is-beam-rss strong {
+  color: #b96500;
+}
+
 .history-chart {
   display: block;
   width: 100%;
@@ -746,8 +754,13 @@ body.chart-fullscreen-open {
   color: #8b949e;
 }
 
-.legend-item.is-beam-memory {
+.legend-item.is-beam-memory,
+.legend-item.is-beam-runtime {
   color: #7c5cff;
+}
+
+.legend-item.is-beam-rss {
+  color: #b96500;
 }
 
 .legend-item.is-memory-total {

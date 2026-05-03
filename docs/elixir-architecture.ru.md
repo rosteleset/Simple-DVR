@@ -270,7 +270,11 @@ compact samples в state dir и держит 7 суток истории для 
 - `Остальной CPU` — разница между total host CPU и измеренными слоями
   `Simple DVR`/`nginx`;
 - `RX/TX` — bytes delta между соседними samples, переведённая в bit/s;
-- RAM, BEAM memory и disks — point-in-time gauges, а не средние значения.
+- RAM, BEAM runtime/RSS и disks — point-in-time gauges, а не средние
+  значения. `BEAM runtime` берётся из `:erlang.memory(:total)`, а
+  `BEAM RSS / native` — из summed RSS процессов `beam.smp` Simple DVR. Разница
+  между ними обычно показывает native-память внутри BEAM process, включая
+  `ffmpeg_nif`/libav и thread stacks.
 
 Режим `Текущее состояние` использует
 `GET /api/system/status`, который по умолчанию возвращает cached system

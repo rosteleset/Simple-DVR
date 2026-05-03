@@ -144,6 +144,7 @@ defmodule SimpleMediaServer.Web.SystemControllerTest do
         assert Map.has_key?(latest, "cpuPercent")
         assert Map.has_key?(latest, "beamCpuPercent")
         assert Map.has_key?(latest, "onvifCpuPercent")
+        assert Map.has_key?(latest, "beamRuntimeBytes")
         assert Map.has_key?(latest, "serviceBeamRssBytes")
         assert Map.has_key?(latest, "serviceTotalRssBytes")
         assert Map.has_key?(latest, "dvrMemoryBytes")

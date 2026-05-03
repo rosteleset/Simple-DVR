@@ -23,6 +23,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
   }
   @sample_keys MapSet.new([
                  "beamMemoryBytes",
+                 "beamRuntimeBytes",
                  "beamCpuCorePercent",
                  "beamCpuPercent",
                  "beamCpuTimeJiffies",
@@ -216,6 +217,11 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         nginx_memory_bytes
       ])
 
+    beam_runtime_bytes =
+      map_value(memory, :beamTotalBytes) || get_in_map(memory, [:erlangMemory, :total])
+
+    beam_rss_bytes = map_value(memory, :serviceBeamRssBytes)
+
     %{
       collectedAt: collected_at || DateTime.utc_now() |> DateTime.to_iso8601(),
       unixMs: unix_ms,
@@ -252,9 +258,9 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
       onvifMemoryBytes: onvif_memory_bytes,
       nginxMemoryBytes: nginx_memory_bytes,
       hostOtherMemoryBytes: host_other_memory_bytes,
-      beamMemoryBytes:
-        map_value(memory, :serviceBeamRssBytes) || map_value(memory, :beamTotalBytes),
-      serviceBeamRssBytes: map_value(memory, :serviceBeamRssBytes),
+      beamRuntimeBytes: beam_runtime_bytes,
+      beamMemoryBytes: beam_rss_bytes || beam_runtime_bytes,
+      serviceBeamRssBytes: beam_rss_bytes,
       serviceTotalRssBytes: map_value(memory, :serviceTotalRssBytes),
       rxBytes: network_totals.rx_bytes,
       txBytes: network_totals.tx_bytes,
@@ -461,6 +467,7 @@ defmodule SimpleMediaServer.SystemMetricsHistory do
         ingestSampledCpuStreams: nil,
         ingestUnknownCpuStreams: nil,
         dvrMemoryBytes: nil,
+        beamRuntimeBytes: nil,
         beamCpuCorePercent: nil,
         beamCpuPercent: nil,
         beamCpuTimeJiffies: nil,
