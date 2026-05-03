@@ -30,6 +30,7 @@
   const HLS_MAX_AUTO_RESTARTS = 3;
   const HLS_RESTART_RESET_MS = 30000;
   const ONVIF_EVENT_FUTURE_SKEW_MS = 120000;
+  const ONVIF_FILTER_DEBOUNCE_MS = 250;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const ONVIF_SCAN_BUTTON_TEXT = "Сканировать RTSP";
   const GLOBAL_CONFIG_FIELD_TYPES = {
@@ -119,6 +120,8 @@
     onvifEditingId: null,
     onvifEditorExpanded: true,
     onvifFilter: "",
+    onvifDevicesLoading: false,
+    onvifDevicesRequestId: 0,
     onvifSelection: new Set(),
     onvifEventCollectors: [],
     onvifEventCollectorsSummary: { total: 0, running: 0, desired: 0 },
@@ -169,6 +172,7 @@
   };
 
   let selectionFieldsFrame = null;
+  let onvifFilterTimer = null;
 
   const els = {
     adminAuthOverlay: document.getElementById("admin-auth-overlay"),
@@ -300,6 +304,7 @@
     stopAllOnvifCollectors: document.getElementById("stop-all-onvif-collectors"),
     onvifDevices: document.getElementById("onvif-devices"),
     onvifFilter: document.getElementById("onvif-filter"),
+    onvifListStatus: document.getElementById("onvif-list-status"),
     onvifSelectionCount: document.getElementById("onvif-selection-count"),
     selectPageOnvif: document.getElementById("select-page-onvif"),
     selectVisibleOnvif: document.getElementById("select-visible-onvif"),
@@ -3456,22 +3461,39 @@
   }
 
   async function loadOnvifDevices() {
+    const requestId = state.onvifDevicesRequestId + 1;
+    state.onvifDevicesRequestId = requestId;
+    state.onvifDevicesLoading = true;
+    renderOnvifListStatus();
+    renderOnvifPagination();
+
     const query = new URLSearchParams({
       page: String(state.onvifPage),
       pageSize: String(state.onvifPageSize)
     });
     const filter = state.onvifFilter.trim();
     if (filter) query.set("q", filter);
-    const data = await api(`/api/onvif/devices?${query.toString()}`);
-    state.onvifDevices = Array.isArray(data.devices) ? data.devices : [];
-    state.onvifPage = Number(data.page) || 1;
-    state.onvifPageSize = Number(data.pageSize) || state.onvifPageSize;
-    state.onvifTotal = Number(data.total) || 0;
-    state.onvifTotalPages = Number(data.totalPages) || 1;
-    const selected = state.onvifDevices.find((device) => device.id === state.onvifEditingId);
-    if (selected) state.onvifSelectedDevice = selected;
-    pruneOnvifSelection();
-    renderOnvifDevices();
+
+    try {
+      const data = await api(`/api/onvif/devices?${query.toString()}`);
+      if (requestId !== state.onvifDevicesRequestId) return;
+
+      state.onvifDevices = Array.isArray(data.devices) ? data.devices : [];
+      state.onvifPage = Number(data.page) || 1;
+      state.onvifPageSize = Number(data.pageSize) || state.onvifPageSize;
+      state.onvifTotal = Number(data.total) || 0;
+      state.onvifTotalPages = Number(data.totalPages) || 1;
+      const selected = state.onvifDevices.find((device) => device.id === state.onvifEditingId);
+      if (selected) state.onvifSelectedDevice = selected;
+      pruneOnvifSelection();
+      renderOnvifDevices();
+    } finally {
+      if (requestId === state.onvifDevicesRequestId) {
+        state.onvifDevicesLoading = false;
+        renderOnvifListStatus();
+        renderOnvifPagination();
+      }
+    }
   }
 
   async function loadOnvifPage() {
@@ -3600,6 +3622,7 @@
     renderOnvifSections();
     els.onvifDevices.innerHTML = "";
     renderOnvifPagination();
+    renderOnvifListStatus();
     renderOnvifScanSummary();
     renderOnvifSelection();
     renderOnvifWorkspaceState();
@@ -3908,32 +3931,42 @@
     selectCell.appendChild(checkbox);
     row.appendChild(selectCell);
 
-    appendOnvifTextCell(row, onvifDeviceLabel(device), "onvif-device-name-cell");
-    appendOnvifTextCell(row, device.username || "-", "onvif-device-login-cell");
-    appendOnvifTextCell(row, [device.manufacturer, device.model].filter(Boolean).join(" ") || "-", "onvif-device-model-cell");
+    appendOnvifTextCell(row, onvifDeviceLabel(device), "onvif-device-name-cell", "Название / URL");
+    appendOnvifTextCell(row, device.username || "-", "onvif-device-login-cell", "Login");
+    appendOnvifTextCell(
+      row,
+      [device.manufacturer, device.model].filter(Boolean).join(" ") || "-",
+      "onvif-device-model-cell",
+      "Модель"
+    );
 
     const statusCell = document.createElement("td");
+    statusCell.dataset.label = "Статус";
     statusCell.appendChild(onvifStatusBadges(device));
     row.appendChild(statusCell);
 
     const eventsCell = document.createElement("td");
+    eventsCell.dataset.label = "События";
     appendOnvifDeviceEventState(eventsCell, device);
     row.appendChild(eventsCell);
 
     const capabilitiesCell = document.createElement("td");
+    capabilitiesCell.dataset.label = "Возможности";
     capabilitiesCell.appendChild(onvifCapabilitiesBadge(device));
     row.appendChild(capabilitiesCell);
 
     const streamsCell = document.createElement("td");
+    streamsCell.dataset.label = "Потоки";
     appendOnvifDeviceStreamLinks(streamsCell, device);
     row.appendChild(streamsCell);
 
     return row;
   }
 
-  function appendOnvifTextCell(row, value, className = "") {
+  function appendOnvifTextCell(row, value, className = "", label = "") {
     const cell = document.createElement("td");
     if (className) cell.className = className;
+    if (label) cell.dataset.label = label;
     cell.textContent = value == null || value === "" ? "-" : String(value);
     row.appendChild(cell);
     return cell;
@@ -4794,13 +4827,38 @@
     const hasRows = total > 0;
     const start = hasRows ? (state.onvifPage - 1) * state.onvifPageSize + 1 : 0;
     const end = hasRows ? Math.min(total, state.onvifPage * state.onvifPageSize) : 0;
+    const loading = state.onvifDevicesLoading;
 
-    els.onvifPaginationInfo.textContent = `${start}-${end} из ${total} · стр. ${state.onvifPage}/${state.onvifTotalPages}`;
-    els.firstOnvifPage.disabled = !hasRows || state.onvifPage <= 1;
-    els.prevOnvifPage.disabled = !hasRows || state.onvifPage <= 1;
-    els.nextOnvifPage.disabled = !hasRows || state.onvifPage >= state.onvifTotalPages;
-    els.lastOnvifPage.disabled = !hasRows || state.onvifPage >= state.onvifTotalPages;
+    els.onvifPaginationInfo.textContent =
+      `${start}-${end} из ${total} · стр. ${state.onvifPage}/${state.onvifTotalPages}${loading ? " · обновление" : ""}`;
+    els.firstOnvifPage.disabled = loading || !hasRows || state.onvifPage <= 1;
+    els.prevOnvifPage.disabled = loading || !hasRows || state.onvifPage <= 1;
+    els.nextOnvifPage.disabled = loading || !hasRows || state.onvifPage >= state.onvifTotalPages;
+    els.lastOnvifPage.disabled = loading || !hasRows || state.onvifPage >= state.onvifTotalPages;
     els.onvifPageSize.value = String(state.onvifPageSize);
+  }
+
+  function renderOnvifListStatus() {
+    if (!els.onvifListStatus) return;
+
+    const filter = state.onvifFilter.trim();
+    els.onvifListStatus.classList.toggle("is-loading", state.onvifDevicesLoading);
+
+    if (state.onvifDevicesLoading) {
+      els.onvifListStatus.hidden = false;
+      els.onvifListStatus.textContent = filter
+        ? `Обновление списка по фильтру: ${filter}`
+        : "Обновление списка ONVIF устройств";
+      return;
+    }
+
+    if (filter) {
+      els.onvifListStatus.hidden = false;
+      els.onvifListStatus.textContent = `Фильтр: ${filter} · найдено ${state.onvifTotal}`;
+    } else {
+      els.onvifListStatus.hidden = true;
+      els.onvifListStatus.textContent = "";
+    }
   }
 
   function renderOnvifSelection() {
@@ -5403,6 +5461,7 @@
   }
 
   async function applyOnvifFilter(filter, label) {
+    cancelScheduledOnvifFilterLoad();
     const nextFilter = String(filter || "").trim();
     const currentFilter = state.onvifFilter.trim();
     state.onvifFilter = currentFilter.toLowerCase() === nextFilter.toLowerCase() ? "" : nextFilter;
@@ -5577,6 +5636,7 @@
   }
 
   function setOnvifPage(page) {
+    cancelScheduledOnvifFilterLoad();
     state.onvifPage = Math.max(1, Math.min(page, state.onvifTotalPages || 1));
     guarded(loadOnvifDevices);
   }
@@ -5584,9 +5644,31 @@
   function setOnvifPageSize(value) {
     const parsed = Number(value);
     if (!STREAM_PAGE_SIZE_OPTIONS.includes(parsed)) return;
+    cancelScheduledOnvifFilterLoad();
     state.onvifPageSize = parsed;
     state.onvifPage = 1;
     guarded(loadOnvifDevices);
+  }
+
+  function scheduleOnvifFilterLoad() {
+    state.onvifFilter = els.onvifFilter.value;
+    state.onvifPage = 1;
+    state.onvifDevicesRequestId += 1;
+    state.onvifDevicesLoading = true;
+    renderOnvifListStatus();
+    renderOnvifPagination();
+
+    cancelScheduledOnvifFilterLoad();
+    onvifFilterTimer = window.setTimeout(() => {
+      onvifFilterTimer = null;
+      guarded(loadOnvifDevices);
+    }, ONVIF_FILTER_DEBOUNCE_MS);
+  }
+
+  function cancelScheduledOnvifFilterLoad() {
+    if (!onvifFilterTimer) return;
+    window.clearTimeout(onvifFilterTimer);
+    onvifFilterTimer = null;
   }
 
   function setOnvifCollectorsPage(page) {
@@ -5932,9 +6014,7 @@
       els.onvifCollectors.addEventListener("click", handleOnvifCollectorsClick);
     }
     els.onvifFilter.addEventListener("input", () => {
-      state.onvifFilter = els.onvifFilter.value;
-      state.onvifPage = 1;
-      guarded(loadOnvifDevices);
+      scheduleOnvifFilterLoad();
     });
     els.selectPageOnvif.addEventListener("change", () => setVisibleOnvifSelection(els.selectPageOnvif.checked));
     els.selectVisibleOnvif.addEventListener("click", () => setVisibleOnvifSelection(true));

@@ -1430,6 +1430,28 @@ video {
   font-size: 12px;
 }
 
+.onvif-list-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 18px;
+}
+
+.onvif-list-status[hidden] {
+  display: none;
+}
+
+.onvif-list-status.is-loading::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid #b9c5cd;
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: onvif-spin 0.8s linear infinite;
+  flex: 0 0 auto;
+}
+
 .table-shell {
   overflow: auto;
 }
@@ -4013,6 +4035,91 @@ input[type="radio"] {
   .session-table-wrap {
     width: 100%;
     max-width: 100%;
+  }
+
+  .onvif-layout .onvif-list-panel > .table-shell {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table {
+    display: block;
+    border: 0;
+    background: transparent;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table thead {
+    display: none;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table tbody {
+    display: grid;
+    gap: 12px;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table tbody tr {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 10px 14px;
+    align-items: start;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #fff;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table tbody tr[role="button"]:hover td,
+  .onvif-layout .onvif-list-panel .onvif-table tr.is-active td {
+    background: transparent;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: 14px;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table td.select-col {
+    grid-column: 1;
+    grid-row: 1 / span 7;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 2px;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table td:not(.select-col)::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 4px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 780;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table .onvif-device-name-cell {
+    font-weight: 700;
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table .onvif-collector-state,
+  .onvif-layout .onvif-list-panel .onvif-table .status-cluster {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .onvif-layout .onvif-list-panel .onvif-table .onvif-stream-link {
+    display: inline-flex;
+    margin-right: 8px;
+    margin-bottom: 4px;
   }
 
   .interval-timeline-body {
