@@ -91,7 +91,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStoreTest do
 
     on_exit(fn -> FFprobeStore.clear(name) end)
 
-    assert :ok =
+    assert :stored =
              FFprobeStore.put_runtime_metadata(name, source, input_args, %{
                streams: [
                  %{
@@ -107,6 +107,12 @@ defmodule SimpleMediaServer.Camera.FFprobeStoreTest do
                  %{"codec_type" => "audio", "codec_name" => "aac", "bit_rate" => 128_000}
                ],
                format: %{"bit_rate" => 3_128_000}
+             })
+
+    assert :current =
+             FFprobeStore.put_runtime_metadata(name, source, input_args, %{
+               streams: [%{"codec_type" => "video", "codec_name" => "h264"}],
+               format: %{}
              })
 
     camera = %Camera{name: name, source: source, ffmpeg_input_args: input_args}

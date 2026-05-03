@@ -317,7 +317,9 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 - `Camera.Manager`: запускает/останавливает runtime supervisors и segment
   indexes.
 - `Camera.FFmpegRunner`: владелец lifecycle выбранного ingest producer; хранит
-  bounded status/log state и hibernate'ится после idle work.
+  bounded status/log state и hibernate'ится после idle work. Частые status/health
+  reads не пишут runtime metadata в `FFprobeStore`; metadata из libavformat
+  сохраняется отдельно и только пока cache не стал current для running source.
 - `Ingest.ProducerSelector`: выбирает default `ffmpeg_nif`, явный CLI
   `ffmpeg` и нормализует удалённые/неизвестные producer names обратно к
   поддерживаемым значениям.

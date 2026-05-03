@@ -91,19 +91,8 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
     FFmpegProducer.runtime_info(handle)
   end
 
-  def runtime_info(%{ref: ref, args: args, started_at_unix: started_at_unix} = handle) do
-    stats = ingest_stats(ref)
-    persist_runtime_metadata(stats, handle)
-
-    %{
-      port: nil,
-      os_pid: nil,
-      args: args,
-      started_at_unix: started_at_unix,
-      native_thread_id: Map.get(stats, :nativeThreadId),
-      native_thread_name: Map.get(stats, :nativeThreadName),
-      ingest_stats: stats
-    }
+  def runtime_info(%{ref: _ref, args: _args, started_at_unix: _started_at_unix} = handle) do
+    runtime_info(handle, persist_metadata: true)
   end
 
   def runtime_info(_handle) do
@@ -114,9 +103,38 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
       started_at_unix: nil,
       native_thread_id: nil,
       native_thread_name: nil,
+      metadata_persist_result: :skipped,
       ingest_stats: %{}
     }
   end
+
+  def runtime_info(%{producer: :ffmpeg, handle: handle}, _opts) do
+    FFmpegProducer.runtime_info(handle)
+  end
+
+  def runtime_info(%{ref: ref, args: args, started_at_unix: started_at_unix} = handle, opts) do
+    stats = ingest_stats(ref)
+
+    metadata_result =
+      if Keyword.get(opts, :persist_metadata, true) do
+        persist_runtime_metadata(stats, handle)
+      else
+        :skipped
+      end
+
+    %{
+      port: nil,
+      os_pid: nil,
+      args: args,
+      started_at_unix: started_at_unix,
+      native_thread_id: Map.get(stats, :nativeThreadId),
+      native_thread_name: Map.get(stats, :nativeThreadName),
+      metadata_persist_result: metadata_result,
+      ingest_stats: stats
+    }
+  end
+
+  def runtime_info(handle, _opts), do: runtime_info(handle)
 
   defp start_ffmpeg_fallback(%Config{} = config, %Camera{} = camera, start_unix) do
     with {:ok, handle} <- FFmpegProducer.start(config, camera, start_unix) do
@@ -153,12 +171,12 @@ defmodule SimpleMediaServer.Ingest.FFmpegNifProducer do
               is_list(streams) and streams != [] do
     FFprobeStore.put_runtime_metadata(name, source, ffmpeg_input_args, metadata)
   rescue
-    _error -> :ok
+    _error -> :unavailable
   catch
-    :exit, _reason -> :ok
+    :exit, _reason -> :unavailable
   end
 
-  defp persist_runtime_metadata(_stats, _handle), do: :ok
+  defp persist_runtime_metadata(_stats, _handle), do: :unavailable
 
   defp compact_args(opts) do
     args = [

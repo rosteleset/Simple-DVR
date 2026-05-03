@@ -327,7 +327,9 @@ noticeable CPU.
 - `Camera.FFmpegRunner`: lifecycle owner for the selected ingest producer;
   keeps bounded status/log state and hibernates after idle work. Health checks
   publish runtime stats for `ffmpeg_nif`, so runners compact immediately when
-  that temporary status heap grows.
+  that temporary status heap grows. Runtime libavformat metadata is persisted to
+  `FFprobeStore` separately from frequent status reads, only until the cache is
+  current for the running source.
 - `Ingest.ProducerSelector`: chooses default `ffmpeg_nif`, explicit CLI
   `ffmpeg`, and normalizes removed/unknown producer names back to supported
   values.

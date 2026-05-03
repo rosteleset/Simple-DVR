@@ -180,10 +180,10 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
 
     cond do
       is_nil(info) ->
-        {:reply, :ok, state}
+        {:reply, :unavailable, state}
 
       current_info_sufficient?(entry, source, ffmpeg_input_args) ->
-        {:reply, :ok, state}
+        {:reply, :current, state}
 
       true ->
         next_entry =
@@ -194,7 +194,7 @@ defmodule SimpleMediaServer.Camera.FFprobeStore do
           |> Map.put(:running, false)
           |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
-        {:reply, :ok, put_entry(state, camera_name, next_entry, persist?: :deferred)}
+        {:reply, :stored, put_entry(state, camera_name, next_entry, persist?: :deferred)}
     end
   end
 

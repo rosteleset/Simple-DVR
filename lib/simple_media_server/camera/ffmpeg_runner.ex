@@ -23,6 +23,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @restart_backoff_max_ms 5 * 60_000
   @restart_success_reset_seconds 120
   @compact_memory_threshold_bytes 1_000_000
+  @metadata_persist_retry_ms 60_000
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -76,7 +77,9 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       restart_delay_ms: config.ffmpeg_restart_delay_ms,
       camera_stop_timeout_ms: config.camera_stop_timeout_ms,
       last_args: [],
-      log_partial: ""
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
     }
 
     publish_runtime_status(state)
@@ -108,6 +111,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       state
       |> refresh_runtime_state()
       |> recover_missing_ffmpeg()
+      |> maybe_persist_runtime_metadata()
 
     schedule_health_check()
     noreply(state)
@@ -172,7 +176,9 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
             restart_delay_ms: config.ffmpeg_restart_delay_ms,
             camera_stop_timeout_ms: config.camera_stop_timeout_ms,
             last_args: last_args,
-            log_partial: ""
+            log_partial: "",
+            metadata_persisted: false,
+            metadata_persist_attempt_ms: nil
           })
 
         noreply(next_state, :hibernate)
@@ -235,7 +241,9 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
           os_pid: nil,
           producer_handle: nil,
           ffmpeg_started_at_unix: nil,
-          restart_timer: nil
+          restart_timer: nil,
+          metadata_persisted: false,
+          metadata_persist_attempt_ms: nil
       }
 
       noreply(next_state, :hibernate)
@@ -291,7 +299,9 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         ffmpeg_started_at_unix: nil,
         restart_timer: nil,
         restart_failures: 0,
-        log_partial: ""
+        log_partial: "",
+        metadata_persisted: false,
+        metadata_persist_attempt_ms: nil
       })
     else
       Map.merge(state, %{
@@ -300,7 +310,9 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         producer_handle: nil,
         ffmpeg_started_at_unix: nil,
         restart_timer: nil,
-        restart_failures: 0
+        restart_failures: 0,
+        metadata_persisted: false,
+        metadata_persist_attempt_ms: nil
       })
     end
   end
@@ -333,6 +345,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
         |> Map.put(:producer_handle, nil)
         |> Map.put(:ffmpeg_started_at_unix, nil)
         |> Map.put(:log_partial, "")
+        |> Map.put(:metadata_persisted, false)
+        |> Map.put(:metadata_persist_attempt_ms, nil)
         |> schedule_restart()
     end
   end
@@ -348,6 +362,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       |> Map.put(:producer_handle, nil)
       |> Map.put(:ffmpeg_started_at_unix, nil)
       |> Map.put(:log_partial, "")
+      |> Map.put(:metadata_persisted, false)
+      |> Map.put(:metadata_persist_attempt_ms, nil)
 
     if state.recording_enabled do
       schedule_restart(state)
@@ -389,12 +405,28 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     :exit, _reason -> nil
   end
 
-  defp producer_runtime_info(state) do
-    producer_module(state).runtime_info(producer_handle(state))
+  defp producer_runtime_info(state, opts) do
+    module = producer_module(state)
+    handle = producer_handle(state)
+
+    if function_exported?(module, :runtime_info, 2) do
+      module.runtime_info(handle, opts)
+    else
+      module.runtime_info(handle)
+    end
   rescue
-    _error -> %{native_thread_id: nil, native_thread_name: nil, ingest_stats: %{}}
+    _error -> empty_runtime_info()
   catch
-    :exit, _reason -> %{native_thread_id: nil, native_thread_name: nil, ingest_stats: %{}}
+    :exit, _reason -> empty_runtime_info()
+  end
+
+  defp empty_runtime_info do
+    %{
+      native_thread_id: nil,
+      native_thread_name: nil,
+      metadata_persist_result: :skipped,
+      ingest_stats: %{}
+    }
   end
 
   defp producer_module(%{producer_module: producer_module}) when is_atom(producer_module) do
@@ -437,7 +469,9 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
     running = producer_alive?(state)
     started_at_unix = if running, do: Map.get(state, :ffmpeg_started_at_unix)
     module = producer_module(state)
-    runtime_info = if running, do: producer_runtime_info(state), else: %{}
+
+    runtime_info =
+      if running, do: producer_runtime_info(state, persist_metadata: false), else: %{}
 
     %{
       enabled: Map.get(state, :recording_enabled, false),
@@ -454,6 +488,35 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
       ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
       runner_pid: self()
     }
+  end
+
+  defp maybe_persist_runtime_metadata(%{metadata_persisted: true} = state), do: state
+
+  defp maybe_persist_runtime_metadata(state) do
+    cond do
+      not producer_alive?(state) ->
+        state
+
+      not metadata_persist_due?(state) ->
+        state
+
+      true ->
+        runtime_info = producer_runtime_info(state, persist_metadata: true)
+        result = Map.get(runtime_info, :metadata_persist_result)
+
+        %{
+          state
+          | metadata_persisted: result in [:stored, :current],
+            metadata_persist_attempt_ms: System.monotonic_time(:millisecond)
+        }
+    end
+  end
+
+  defp metadata_persist_due?(state) do
+    case Map.get(state, :metadata_persist_attempt_ms) do
+      nil -> true
+      attempt_ms -> System.monotonic_time(:millisecond) - attempt_ms >= @metadata_persist_retry_ms
+    end
   end
 
   defp publish_runtime_status(%{camera: %Camera{name: camera_name}} = state) do
