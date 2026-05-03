@@ -1990,7 +1990,7 @@
   function scrollContainers() {
     return Array.from(
       document.querySelectorAll(
-        ".sidebar, .workspace, .table-shell, .onvif-events-list, .session-table-wrap"
+        ".sidebar, .workspace, .table-shell, .onvif-list-panel, .onvif-device-workspace, .onvif-events-list, .session-table-wrap"
       )
     ).filter((element) => element && element.scrollHeight > element.clientHeight + 8);
   }
