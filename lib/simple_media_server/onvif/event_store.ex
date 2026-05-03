@@ -9,6 +9,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   @max_limit 2_000
   @max_timeline_events 10_000
   @event_time_skew_ms 120_000
+  @trim_interval_ms 60 * 60_000
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -35,7 +36,12 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   @impl true
   def init(opts) do
     Process.flag(:fullsweep_after, 10)
-    {:ok, %{dir: Keyword.get(opts, :dir, SimpleMediaServer.onvif_events_dir())}}
+
+    {:ok,
+     %{
+       dir: Keyword.get(opts, :dir, SimpleMediaServer.onvif_events_dir()),
+       trim_next_at: %{}
+     }}
   end
 
   @impl true
@@ -45,8 +51,7 @@ defmodule SimpleMediaServer.Onvif.EventStore do
 
     with :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- File.write(path, Jason.encode!(event) <> "\n", [:append]) do
-      trim_file(path, retention_days)
-      {:reply, :ok, state}
+      {:reply, :ok, maybe_trim_file(state, path, retention_days)}
     else
       {:error, reason} ->
         Logger.warning("Failed to append ONVIF event for #{device_id}: #{inspect(reason)}")
@@ -80,6 +85,8 @@ defmodule SimpleMediaServer.Onvif.EventStore do
         {:error, :enoent} -> {:ok, %{deviceId: device_id, deleted: false, total: 0, events: []}}
         {:error, reason} -> {:error, reason}
       end
+
+    state = update_trim_next_at(state, &Map.delete(&1, path))
 
     {:reply, result, state}
   end
@@ -226,23 +233,52 @@ defmodule SimpleMediaServer.Onvif.EventStore do
     )
   end
 
-  defp trim_file(path, retention_days) do
+  defp maybe_trim_file(state, path, retention_days) do
     case retention_cutoff_ms(retention_days) do
       nil ->
-        :ok
+        state
 
       cutoff_ms ->
-        events =
-          path
-          |> load_events()
-          |> Enum.filter(fn event ->
-            event_unix_ms(event) >= cutoff_ms
-          end)
+        now_ms = System.monotonic_time(:millisecond)
+        trim_next_at = Map.get(state, :trim_next_at, %{})
 
-        tmp_path = "#{path}.tmp"
-        File.write!(tmp_path, Enum.map_join(events, "", &(Jason.encode!(&1) <> "\n")))
-        File.rename!(tmp_path, path)
+        case Map.get(trim_next_at, path) do
+          nil ->
+            schedule_trim(state, path, now_ms + stable_trim_jitter_ms(path))
+
+          next_at when now_ms < next_at ->
+            state
+
+          _due ->
+            trim_file(path, cutoff_ms)
+            schedule_trim(state, path, now_ms + @trim_interval_ms)
+        end
     end
+  end
+
+  defp schedule_trim(state, path, next_at) do
+    update_trim_next_at(state, &Map.put(&1, path, next_at))
+  end
+
+  defp update_trim_next_at(state, fun) when is_function(fun, 1) do
+    Map.put(state, :trim_next_at, fun.(Map.get(state, :trim_next_at, %{})))
+  end
+
+  defp stable_trim_jitter_ms(path) do
+    :erlang.phash2(path, @trim_interval_ms)
+  end
+
+  defp trim_file(path, cutoff_ms) do
+    events =
+      path
+      |> load_events()
+      |> Enum.filter(fn event ->
+        event_unix_ms(event) >= cutoff_ms
+      end)
+
+    tmp_path = "#{path}.tmp"
+    File.write!(tmp_path, Enum.map_join(events, "", &(Jason.encode!(&1) <> "\n")))
+    File.rename!(tmp_path, path)
   rescue
     error ->
       Logger.warning("Failed to trim ONVIF events file #{path}: #{Exception.message(error)}")

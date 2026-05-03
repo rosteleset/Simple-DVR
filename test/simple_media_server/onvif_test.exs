@@ -330,6 +330,49 @@ defmodule SimpleMediaServer.OnvifTest do
     assert timeline_event["unixMs"] == 1_777_729_150_000
   end
 
+  test "throttles ONVIF event retention trimming outside append hot path" do
+    dir =
+      Path.join(System.tmp_dir!(), "sms_onvif_events_trim_#{System.unique_integer([:positive])}")
+
+    old_state = :sys.get_state(EventStore)
+    device_id = "dev_trim"
+    path = Path.join(dir, "#{device_id}.jsonl")
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+
+    assert :ok =
+             EventStore.append(
+               device_id,
+               %{topic: "motion", eventTime: "2020-01-01T00:00:00Z", motion: false},
+               7
+             )
+
+    assert %{total: 1} = EventStore.list(device_id, %{"limit" => "10"})
+
+    :sys.replace_state(EventStore, fn state ->
+      Map.put(state, :trim_next_at, %{path => System.monotonic_time(:millisecond) - 1})
+    end)
+
+    assert :ok =
+             EventStore.append(
+               device_id,
+               %{
+                 topic: "motion",
+                 eventTime: DateTime.utc_now() |> DateTime.to_iso8601(),
+                 motion: true
+               },
+               7
+             )
+
+    assert %{total: 1, events: [%{"motion" => true}]} =
+             EventStore.list(device_id, %{"limit" => "10"})
+  end
+
   test "keeps only ONVIF motion state transitions" do
     events = [
       %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},

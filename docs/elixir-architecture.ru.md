@@ -340,5 +340,10 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 - `DVR.InitMap`: init-map epoch support для `.m4s` archives.
 - `Previews.Scheduler` и `Previews.Generator`: bounded preview generation.
 - `Retention.Cleaner`: cleanup archive и preview data.
+- `Onvif.EventSubscriber`: один PullPoint collector на configured ONVIF device;
+  следующий pull планируется только после завершения текущего запроса.
+- `Onvif.EventStore`: JSONL-хранилище motion events. Append остаётся дешёвым;
+  retention pruning throttled per file и не сканирует/переписывает историю после
+  каждого сохранённого события.
 - `SystemMetrics`, `SystemMetricsHistory` и `BeamProfiler`: dashboard,
   historical charts и BEAM CPU diagnostics.

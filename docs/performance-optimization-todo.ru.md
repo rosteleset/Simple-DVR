@@ -107,6 +107,18 @@ production runtime. Исторические заметки по удаленн�
   уровня после lazy recent view (`~3.5-3.8M` общий BEAM и `~2.86-3.21M`
   `SegmentIndex`).
 
+Проверено 2026-05-03 на `video-server.freedom1.ru`, commit `b91eba725924`:
+
+- отдельный `simple-dvr-onvif.service` обслуживал `522` desired collectors,
+  примерно `480` running; ONVIF RSS был около `0.26 GB`;
+- 5-секундный BEAM reductions sample показал главный ONVIF hot path не в
+  PullMessages/httpc, а в `Onvif.EventStore`: один процесс делал около `104M`
+  reductions и находился в `prim_file.read_line_1/4`;
+- причина: `EventStore.append/3` после каждого сохранённого события запускал
+  `trim_file/2`, а тот полностью перечитывал JSONL файл событий камеры и
+  переписывал его. При сотнях collectors это превращало append одного события в
+  O(size_of_file) работу.
+
 Актуальные follow-up:
 
 - выделить ONVIF collector runtime в отдельный OS service без отдельного
@@ -121,6 +133,10 @@ production runtime. Исторические заметки по удаленн�
 - проверять memory plateau только на clean window без start/stop churn;
 - при новом росте RSS сравнить allocator tunables или изоляцию ingest в worker
   process.
+- если после throttled trim ONVIF всё ещё заметен в BEAM profile, следующий шаг
+  не обязательно сразу PostgreSQL/ClickHouse: сначала проверить day-sharded JSONL
+  (`onvif-events/<device>/<YYYY-MM-DD>.jsonl`) или SQLite/PostgreSQL индекс по
+  `(device_id, unix_ms)` для `list/timeline`.
 - следующий BEAM-кандидат после lazy sync и dirty `hour_metadata` в
   `SegmentIndex`: посмотреть, можно ли снизить оставшиеся `~2M
   reductions/sec` за счет меньшего числа сообщений/timers в `SegmentWatcher`
@@ -227,6 +243,11 @@ production runtime. Исторические заметки по удаленн�
   заполняет ffprobe-compatible cache из уже открытого libavformat input, а
   настоящий `ffprobe` остаётся ручным инструментом в UI/API для диагностики и
   подбора аргументов до запуска камеры.
+- `P1`, реализовано локально, требуется production-проверка: убрать full-scan
+  ONVIF event retention из hot path `EventStore.append/3`. Retention trim для
+  каждого JSONL файла теперь throttled с jitter и выполняется не чаще одного
+  раза в час на файл, поэтому обычный append больше не перечитывает всю историю
+  событий камеры.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы
