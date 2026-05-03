@@ -417,6 +417,11 @@
     return sessionStorage.getItem("simple-dvr-token") || "";
   }
 
+  function clearManagementToken() {
+    sessionStorage.removeItem("simple-dvr-token");
+    if (els.tokenInput) els.tokenInput.value = "";
+  }
+
   function whepBase() {
     return sessionStorage.getItem("simple-dvr-whep-base") || "";
   }
@@ -530,6 +535,7 @@
 
   async function logoutAdmin() {
     await jsonApi("/api/admin/logout", "POST", {});
+    clearManagementToken();
     await loadAdminSession();
     toast("Выход выполнен");
   }
@@ -5830,8 +5836,7 @@
       await guarded(() => loadStreams(false));
     });
     els.clearToken.addEventListener("click", async () => {
-      sessionStorage.removeItem("simple-dvr-token");
-      els.tokenInput.value = "";
+      clearManagementToken();
       await guarded(loadAdminSession);
       await guarded(loadServerConfig);
       await guarded(() => loadStreams(false));
