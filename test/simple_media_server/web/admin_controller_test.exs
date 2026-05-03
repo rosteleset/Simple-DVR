@@ -98,14 +98,20 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "scan-onvif"
     assert conn.resp_body =~ "Обновить список"
     assert conn.resp_body =~ "без нового сканирования"
-    assert conn.resp_body =~ "toggle-onvif-workspace"
-    assert conn.resp_body =~ "Сборщики событий"
-    assert conn.resp_body =~ "onvif-collectors"
+    assert conn.resp_body =~ "new-onvif-device"
+    assert conn.resp_body =~ "back-onvif-list"
+    assert conn.resp_body =~ "onvif-detail-title"
+    assert conn.resp_body =~ ~s(data-onvif-detail-tab="events")
+    assert conn.resp_body =~ ~s(data-onvif-detail-tab="edit")
+    assert conn.resp_body =~ ~s(data-onvif-detail-tab="capabilities")
+    refute conn.resp_body =~ "toggle-onvif-workspace"
+    refute conn.resp_body =~ "Сборщики событий"
+    refute conn.resp_body =~ ~s(id="onvif-collectors")
     assert conn.resp_body =~ "refresh-onvif-collectors"
-    assert conn.resp_body =~ "start-selected-onvif-collectors"
     assert conn.resp_body =~ "stop-selected-onvif-collectors"
     assert conn.resp_body =~ "stop-all-onvif-collectors"
-    assert conn.resp_body =~ "select-page-onvif-collectors"
+    refute conn.resp_body =~ "start-selected-onvif-collectors"
+    refute conn.resp_body =~ "select-page-onvif-collectors"
     assert conn.resp_body =~ "onvif-filter"
     assert conn.resp_body =~ "check-onvif-capabilities"
     assert conn.resp_body =~ "subscribe-selected-onvif-events"
@@ -114,14 +120,14 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "onvif-capability-workbench"
     assert conn.resp_body =~ "refresh-onvif-capabilities"
     assert conn.resp_body =~ "toggle-onvif-editor"
-    assert conn.resp_body =~ ~s(class="onvif-form is-collapsed")
+    assert conn.resp_body =~ ~s(class="onvif-form")
     assert conn.resp_body =~ "onvif-events-list"
     assert conn.resp_body =~ "onvif-events-timeline"
     assert conn.resp_body =~ "onvif-events-pagination-info"
     assert conn.resp_body =~ "clear-onvif-events"
     assert conn.resp_body =~ "onvif-events-pull-interval-seconds"
-    assert conn.resp_body =~ ~s(data-onvif-section="cameras")
-    assert conn.resp_body =~ ~s(data-onvif-section="events")
+    refute conn.resp_body =~ ~s(data-onvif-section="cameras")
+    refute conn.resp_body =~ ~s(data-onvif-section="events")
     assert conn.resp_body =~ "subscribe-onvif-events"
     assert conn.resp_body =~ "open-stream-onvif"
     assert conn.resp_body =~ "select-page-onvif"
@@ -245,12 +251,12 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "loadOnvifEventCollectors"
     assert js_conn.resp_body =~ "bulkOnvifEventCollectors"
     assert js_conn.resp_body =~ "subscribeSelectedOnvifEvents"
-    assert js_conn.resp_body =~ "startSelectedOnvifCollectors"
     assert js_conn.resp_body =~ "stopSelectedOnvifCollectors"
-    assert js_conn.resp_body =~ "toggleOnvifWorkspace"
-    assert js_conn.resp_body =~ "onvifEventsLayout"
+    assert js_conn.resp_body =~ "openOnvifDetail"
+    assert js_conn.resp_body =~ "showOnvifList"
+    assert js_conn.resp_body =~ "switchOnvifDetailTab"
+    assert js_conn.resp_body =~ "renderOnvifDetailHeader"
     assert js_conn.resp_body =~ "toggleOnvifCapabilities"
-    assert js_conn.resp_body =~ "switchOnvifSection"
     assert js_conn.resp_body =~ "openSelectedStreamOnvif"
     assert js_conn.resp_body =~ "openStreamFromOnvif"
     assert js_conn.resp_body =~ "/api/onvif/events/subscriptions"
@@ -376,6 +382,10 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".session-table"
     assert css_conn.resp_body =~ ".session-columns"
     assert css_conn.resp_body =~ ".onvif-layout"
+    assert css_conn.resp_body =~ ".onvif-layout.is-detail"
+    assert css_conn.resp_body =~ ".onvif-detail-view"
+    assert css_conn.resp_body =~ ".onvif-detail-tabs"
+    assert css_conn.resp_body =~ ".onvif-capabilities-detail-layout"
     assert css_conn.resp_body =~ ".onvif-layout.is-workspace-hidden"
     assert css_conn.resp_body =~ ".onvif-events-layout.is-workspace-hidden"
     assert css_conn.resp_body =~ ".onvif-section-tabs"

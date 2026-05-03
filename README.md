@@ -197,10 +197,11 @@ The panel can:
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab and run ffprobe on demand
 - expose manual `ffmpegInputArgs`/`ffmpegArgs` only for streams explicitly configured to use the CLI `ffmpeg` producer
 - show client sessions in the `Clients` tab: active native WebRTC/WHEP clients and recent HLS playlist/segment clients observed by SimpleDVR
-- scan and manage saved ONVIF devices in the ONVIF `Камеры` section, open device settings by clicking table rows, jump from a selected ONVIF camera to linked streams in `Потоки`, and jump back from a selected stream to the matching ONVIF camera
-- manage persistent ONVIF PullPoint event collectors in the ONVIF `События` section: collector rows open the collected event log, and bulk actions start/stop selected collectors while preserving `eventsEnabled`
+- scan and manage saved ONVIF devices in one ONVIF camera list; rows include PullPoint event collector runtime when event recording is enabled
+- open an ONVIF detail screen from a camera row, then switch between `Журнал событий движения`, `Редактировать устройство`, and `ONVIF возможности`; linked streams still jump to `Потоки`, and selected streams can jump back to the matching ONVIF detail screen
+- manage persistent ONVIF PullPoint event collectors from the unified ONVIF list with bulk start/stop actions while preserving `eventsEnabled`
 - show a shared two-lane timeline in the motion event log: linked stream archive intervals and ONVIF motion=true intervals on the same scale, with hover tooltips for each interval
-- collapse ONVIF capabilities and hide/show the right ONVIF workspace so the device list can use the full page width
+- inspect ONVIF capabilities in the detail screen: the capability list stays on the left and the selected capability workbench opens on the right
 - show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, and BEAM memory/process diagnostics
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
 - show the archive timeline from `/:camera/recording_status.json`
