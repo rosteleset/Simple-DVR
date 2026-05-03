@@ -22,6 +22,7 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @max_arg_bytes 512
   @restart_backoff_max_ms 5 * 60_000
   @restart_success_reset_seconds 120
+  @compact_memory_threshold_bytes 1_000_000
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -85,8 +86,8 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
   @impl true
   def handle_call(:status, _from, state) do
     status = runtime_status(state)
-    publish_runtime_status(state)
-    {:reply, status, state}
+    publish_runtime_status(state, status)
+    reply_status(status, state)
   end
 
   @impl true
@@ -461,14 +462,41 @@ defmodule SimpleMediaServer.Camera.FFmpegRunner do
 
   defp publish_runtime_status(_state), do: :ok
 
+  defp publish_runtime_status(%{camera: %Camera{name: camera_name}}, status)
+       when is_map(status) do
+    RuntimeState.put_status(camera_name, status)
+  end
+
+  defp publish_runtime_status(_state, _status), do: :ok
+
   defp noreply(state) do
     publish_runtime_status(state)
-    {:noreply, state}
+
+    if large_process_heap?() do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
   end
 
   defp noreply(state, timeout) do
     publish_runtime_status(state)
     {:noreply, state, timeout}
+  end
+
+  defp reply_status(status, state) do
+    if large_process_heap?() do
+      {:reply, status, state, :hibernate}
+    else
+      {:reply, status, state}
+    end
+  end
+
+  defp large_process_heap? do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when bytes >= @compact_memory_threshold_bytes -> true
+      _other -> false
+    end
   end
 
   defp refresh_runtime_state(state) do

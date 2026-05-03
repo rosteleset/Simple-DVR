@@ -325,7 +325,9 @@ noticeable CPU.
   configured camera; starts runtime only for desired streams.
 - `Camera.Manager`: starts/stops camera runtime supervisors and segment indexes.
 - `Camera.FFmpegRunner`: lifecycle owner for the selected ingest producer;
-  keeps bounded status/log state and hibernates after idle work.
+  keeps bounded status/log state and hibernates after idle work. Health checks
+  publish runtime stats for `ffmpeg_nif`, so runners compact immediately when
+  that temporary status heap grows.
 - `Ingest.ProducerSelector`: chooses default `ffmpeg_nif`, explicit CLI
   `ffmpeg`, and normalizes removed/unknown producer names back to supported
   values.
