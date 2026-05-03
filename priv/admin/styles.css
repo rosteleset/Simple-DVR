@@ -3916,6 +3916,7 @@ button.square-icon-btn:disabled {
 }
 
 .stream-summary-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -3927,8 +3928,8 @@ button.square-icon-btn:disabled {
   align-content: space-between;
   align-items: stretch;
   min-height: 104px;
-  padding: 14px 11px 13px;
-  gap: 11px;
+  padding: 13px 9px 12px;
+  gap: 10px;
 }
 
 .stream-stat-metric {
@@ -3936,15 +3937,15 @@ button.square-icon-btn:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 5px;
   min-width: 0;
   width: 100%;
 }
 
 .stream-stat-icon {
-  flex: 0 0 34px;
-  width: 34px;
-  height: 34px;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
 }
 
 .stream-stat-copy {
@@ -3956,7 +3957,7 @@ button.square-icon-btn:disabled {
   align-self: center;
   min-width: 0;
   overflow: visible;
-  font-size: 32px;
+  font-size: 28px;
   line-height: 0.95;
   text-align: right;
   text-overflow: clip;
@@ -3964,12 +3965,12 @@ button.square-icon-btn:disabled {
 }
 
 .stream-stat[data-value-digits="3"] .stream-stat-value {
-  font-size: 30px;
+  font-size: 25px;
 }
 
 .stream-stat[data-value-digits="4"] .stream-stat-value,
 .stream-stat[data-value-digits="5"] .stream-stat-value {
-  font-size: 26px;
+  font-size: 22px;
 }
 
 .stream-stat-label {
@@ -4006,27 +4007,27 @@ button.square-icon-btn:disabled {
   .stream-stat {
     grid-template-columns: minmax(0, 1fr);
     min-height: 104px;
-    padding: 14px 11px 13px;
-    gap: 11px;
+    padding: 13px 9px 12px;
+    gap: 10px;
   }
 
   .stream-stat-icon {
-    flex-basis: 32px;
-    width: 32px;
-    height: 32px;
+    flex-basis: 26px;
+    width: 26px;
+    height: 26px;
   }
 
   .stream-stat-value {
-    font-size: 30px;
+    font-size: 28px;
   }
 
   .stream-stat[data-value-digits="3"] .stream-stat-value {
-    font-size: 28px;
+    font-size: 25px;
   }
 
   .stream-stat[data-value-digits="4"] .stream-stat-value,
   .stream-stat[data-value-digits="5"] .stream-stat-value {
-    font-size: 24px;
+    font-size: 22px;
   }
 
   .stream-stat-label {
