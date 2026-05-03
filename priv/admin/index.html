@@ -14,8 +14,12 @@
         <h2>Вход в админ-панель</h2>
         <p>Введите пароль админ-панели.</p>
         <label>
+          Логин
+          <input id="admin-login-username" name="username" type="text" autocomplete="username" value="admin" readonly />
+        </label>
+        <label>
           Пароль
-          <input id="admin-login-password" type="password" autocomplete="current-password" />
+          <input id="admin-login-password" name="password" type="password" autocomplete="current-password" required />
         </label>
         <button type="submit">Войти</button>
       </form>
@@ -717,6 +721,7 @@
                   </div>
                 </div>
                 <div class="bulk-count" id="onvif-selection-count">0 выбрано</div>
+                <div class="bulk-count onvif-list-status" id="onvif-list-status" hidden></div>
                 <div class="bulk-count" id="onvif-collectors-summary">0 сборщиков</div>
                 <div class="pagination-row">
                   <span id="onvif-pagination-info">0-0 из 0</span>

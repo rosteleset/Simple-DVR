@@ -20,6 +20,9 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "/admin/logo.svg"
     assert conn.resp_body =~ "/dashboard/app.js"
     assert conn.resp_body =~ "/dashboard/styles.css"
+    assert conn.resp_body =~ ~s(id="admin-login-username")
+    assert conn.resp_body =~ ~s(autocomplete="username" value="admin" readonly)
+    assert conn.resp_body =~ ~s(id="admin-login-password" name="password")
     refute conn.resp_body =~ "Администрирование и мониторинг потоков"
     assert conn.resp_body =~ ~s(id="server-version")
     assert conn.resp_body =~ "Версия сервера"
