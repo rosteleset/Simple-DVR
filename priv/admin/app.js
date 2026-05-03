@@ -3767,17 +3767,31 @@
 
   function onvifCollectorStatusBadge(collector) {
     const badge = document.createElement("span");
-    const stateName = onvifCollectorState(collector);
-    if (collector && collector.eventsEnabled !== true && stateName === "off") {
-      badge.className = "onvif-status is-warn";
-      badge.textContent = "off";
-      return badge;
-    }
     const supported = collector.supported !== false && collector.pullPointSupported !== false && Boolean(collector.eventsXaddr);
-    const status = onvifCollectorRunning(collector) ? "good" : stateName === "error" || !supported ? "bad" : "warn";
+    const stateName = onvifCollectorDisplayState(collector, supported);
+    const status = stateName === "running" || stateName === "on" ? "good" : stateName === "error" ? "bad" : "warn";
     badge.className = `onvif-status is-${status}`;
-    badge.textContent = supported ? stateName : "unsupported";
+    badge.textContent = stateName;
     return badge;
+  }
+
+  function onvifCollectorDisplayState(collector, supported) {
+    if (collector && collector.eventsEnabled !== true) return "off";
+    if (!supported) return "error";
+    if (onvifCollectorRunning(collector)) return "running";
+
+    switch (onvifCollectorState(collector)) {
+      case "error":
+        return "error";
+      case "stopped":
+        return "stopped";
+      case "off":
+        return "off";
+      case "running":
+        return "running";
+      default:
+        return "on";
+    }
   }
 
   function onvifCollectorStatusDetail(collector) {
@@ -3838,26 +3852,6 @@
     appendOnvifDeviceStreamLinks(streamsCell, device);
     row.appendChild(streamsCell);
 
-    const actionCell = document.createElement("td");
-    actionCell.className = "onvif-row-actions";
-    const details = document.createElement("button");
-    details.type = "button";
-    details.textContent = "Открыть";
-    details.dataset.onvifAction = "details";
-    actionCell.appendChild(details);
-    const check = document.createElement("button");
-    check.type = "button";
-    check.textContent = "Проверить";
-    check.dataset.onvifAction = "check";
-    actionCell.appendChild(check);
-    const collector = onvifCollectorForDevice(device);
-    const eventsAction = document.createElement("button");
-    eventsAction.type = "button";
-    eventsAction.textContent = onvifCollectorRunning(collector) ? "Стоп событий" : "Старт событий";
-    eventsAction.dataset.onvifAction = onvifCollectorRunning(collector) ? "stop-events" : "start-events";
-    eventsAction.disabled = state.onvifEventCollectorsBusy || device.eventsEnabled !== true;
-    actionCell.appendChild(eventsAction);
-    row.appendChild(actionCell);
     return row;
   }
 
@@ -3874,15 +3868,6 @@
     const wrap = document.createElement("div");
     wrap.className = "onvif-collector-state";
     wrap.appendChild(onvifCollectorStatusBadge(collector));
-    const counters = document.createElement("small");
-    counters.textContent = onvifCollectorCounters(collector);
-    wrap.appendChild(counters);
-    const detail = onvifCollectorStatusDetail(collector);
-    if (detail) {
-      const detailEl = document.createElement("small");
-      detailEl.textContent = detail;
-      wrap.appendChild(detailEl);
-    }
     cell.appendChild(wrap);
   }
 
@@ -3952,7 +3937,6 @@
     const wrap = document.createElement("div");
     wrap.className = "onvif-status-tags";
     wrap.appendChild(onvifDeviceStatusBadge(device));
-    wrap.appendChild(onvifEventsConfigBadge(device));
     return wrap;
   }
 
@@ -3964,17 +3948,6 @@
       title: onvifStatusText(device),
       filter: device.lastStatus === "ok" ? "status:ok" : device.lastStatus === "error" ? "status:error" : "status:unchecked",
       label: "статус устройства"
-    });
-  }
-
-  function onvifEventsConfigBadge(device) {
-    const enabled = device.eventsEnabled === true;
-    return onvifFilterBadge({
-      status: enabled ? "good" : "warn",
-      text: enabled ? "events on" : "events off",
-      title: enabled ? "Сбор событий включён в config" : "Сбор событий выключен в config",
-      filter: enabled ? "events:on" : "events:off",
-      label: "сбор событий"
     });
   }
 
@@ -5398,30 +5371,16 @@
       return;
     }
 
-    const button = event.target.closest("[data-onvif-action]");
     const row = event.target.closest("[data-onvif-id]");
     const id = row ? row.dataset.onvifId : "";
     const device = state.onvifDevices.find((item) => item.id === id);
     if (!device) return;
 
-    if (button && button.dataset.onvifAction === "check") {
-      guarded(() => checkOnvifDevice(id));
-      return;
-    }
-    if (button && button.dataset.onvifAction === "start-events") {
-      guarded(() => bulkOnvifEventCollectors("start", [id]));
-      return;
-    }
-    if (button && button.dataset.onvifAction === "stop-events") {
-      guarded(() => bulkOnvifEventCollectors("stop", [id]));
-      return;
-    }
-
     if (event.target.closest("[data-onvif-select]")) {
       return;
     }
 
-    openOnvifDetail(device, { tab: button && button.dataset.onvifAction === "details" ? defaultOnvifDetailTab(device) : undefined });
+    openOnvifDetail(device);
   }
 
   async function applyOnvifFilter(filter, label) {

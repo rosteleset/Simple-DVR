@@ -3505,7 +3505,7 @@ button.stream-tag:hover {
 
 .onvif-layout .onvif-list-panel .onvif-table th:nth-child(2),
 .onvif-layout .onvif-list-panel .onvif-table td:nth-child(2) {
-  width: 31%;
+  width: 36%;
 }
 
 .onvif-layout .onvif-list-panel .onvif-table th:nth-child(3),
@@ -3515,7 +3515,7 @@ button.stream-tag:hover {
 
 .onvif-layout .onvif-list-panel .onvif-table th:nth-child(4),
 .onvif-layout .onvif-list-panel .onvif-table td:nth-child(4) {
-  width: 18%;
+  width: 22%;
 }
 
 .onvif-layout .onvif-list-panel .onvif-table th:nth-child(5),
@@ -3525,7 +3525,7 @@ button.stream-tag:hover {
 
 .onvif-layout .onvif-list-panel .onvif-table th:nth-child(6),
 .onvif-layout .onvif-list-panel .onvif-table td:nth-child(6) {
-  width: 128px;
+  width: 100px;
 }
 
 .onvif-layout .onvif-list-panel .onvif-table th:nth-child(7),
@@ -3535,12 +3535,7 @@ button.stream-tag:hover {
 
 .onvif-layout .onvif-list-panel .onvif-table th:nth-child(8),
 .onvif-layout .onvif-list-panel .onvif-table td:nth-child(8) {
-  width: 15%;
-}
-
-.onvif-layout .onvif-list-panel .onvif-table th:nth-child(9),
-.onvif-layout .onvif-list-panel .onvif-table td:nth-child(9) {
-  width: 128px;
+  width: 21%;
 }
 
 .onvif-layout .onvif-list-panel .onvif-table th,
