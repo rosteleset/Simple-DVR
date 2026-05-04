@@ -233,6 +233,45 @@ Backup-каталог `sesame-dvr-migration-*` держать только ес�
 для ближайшего rollback; на чистой первичной установке пустой backup тоже
 удалять. Саму директорию `/var/dvr/tmp` не удалять: её использует runtime.
 
+### Постоянный protected artifact builder
+
+Для protected customer deploy использовать один repeatable packer, а не ручную
+подгонку Docker-контейнеров:
+
+```bash
+docker build --platform linux/arm64 \
+  -t sesame-dvr-builder:ubuntu24-otp25-elixir1184 \
+  -f docker/builder/ubuntu24-otp25-elixir1184/Dockerfile .
+
+scripts/build-protected-artifact.sh \
+  --client onvif.mlzone.ru \
+  --license-repo ../SimpleDVR-License-Keys
+```
+
+Скрипт собирает artifact из clean `git archive` выбранного commit, пишет
+`priv/server-version.json`, переиспользует готовый Linux `x86-64` NIF из
+последнего artifact клиента, собирает no-ERTS release в постоянном builder
+image, проверяет boot paths/NIF/source leaks/macOS metadata и сохраняет
+`tar.gz`, `license.json`, `fingerprint.txt`, `manifest.json`, `sha256.txt` и
+`README.md` в:
+
+```text
+SesameDVR-License-Keys/clients/<client>/artifacts/<ts>_<commit>_protected_noerts_ubuntu2404_otp25328_linux_amd64_nif/
+```
+
+Кэши Hex/Rebar/deps/_build живут в Docker volumes:
+
+```text
+sesame-dvr-builder-mix
+sesame-dvr-builder-hex
+sesame-dvr-builder-deps
+sesame-dvr-builder-build
+```
+
+Если native-код менялся, сначала собрать новый Linux `x86-64` NIF на подходящем
+builder host и передать artifact/путь через `--nif-artifact`; не переиспользовать
+старый NIF вслепую.
+
 ### Временный protected deploy с локальной no-ERTS сборкой
 
 Этот путь использовать только как временный workaround, когда нужно собрать
