@@ -23,6 +23,7 @@ SKIP_START=0
 SKIP_CHECKSUM=0
 KEEP_REMOTE_ARTIFACT=0
 EXTRA_REMOTE_ARGS=()
+LOCAL_TAR_CREATE_FLAGS=()
 
 usage() {
   cat <<USAGE
@@ -81,6 +82,27 @@ require_arg() {
 
 quote() {
   printf '%q' "$1"
+}
+
+detect_local_tar_create_flags() {
+  local tmp flag
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-tar-probe.XXXXXX")"
+  printf probe > "$tmp/probe"
+
+  for flag in --no-xattrs --no-mac-metadata --disable-copyfile; do
+    if COPYFILE_DISABLE=1 tar "$flag" -C "$tmp" -cf "$tmp/probe.tar" probe >/dev/null 2>&1; then
+      LOCAL_TAR_CREATE_FLAGS+=("$flag")
+    fi
+    rm -f "$tmp/probe.tar"
+  done
+
+  rm -rf "$tmp"
+}
+
+tar_stream() {
+  local base_dir="$1"
+  shift
+  COPYFILE_DISABLE=1 tar "${LOCAL_TAR_CREATE_FLAGS[@]}" -C "$base_dir" -cf - "$@"
 }
 
 set_action() {
@@ -279,14 +301,15 @@ for arg in "${remote_installer_args[@]}"; do
 done
 
 remote_script_dir="$(dirname "$REMOTE_INSTALLER")"
+detect_local_tar_create_flags
 
 log "uploading installer to $SERVER:$REMOTE_INSTALLER"
-COPYFILE_DISABLE=1 tar -C "$ROOT_DIR" -cf - scripts/install-protected-artifact.sh |
+tar_stream "$ROOT_DIR" scripts/install-protected-artifact.sh |
   ssh -o BatchMode=yes "$SERVER" \
     "install -d -m 0755 $(quote "$remote_script_dir") && tar --strip-components=1 -C $(quote "$remote_script_dir") -xf - && chmod 0755 $(quote "$REMOTE_INSTALLER")"
 
 log "uploading artifact to $SERVER:$REMOTE_ARTIFACT_DIR"
-COPYFILE_DISABLE=1 tar -C "$ARTIFACT_DIR" -cf - . |
+tar_stream "$ARTIFACT_DIR" . |
   ssh -o BatchMode=yes "$SERVER" \
     "rm -rf $(quote "$REMOTE_ARTIFACT_DIR") && install -d -m 0755 $(quote "$REMOTE_ARTIFACT_DIR") && tar -C $(quote "$REMOTE_ARTIFACT_DIR") -xf -"
 
