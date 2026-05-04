@@ -144,7 +144,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
 - `authMode`: режим playback-авторизации для HLS playlists и Sesame-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
-- `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, опциональный `eventsPullIntervalMs` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей. `eventsEnabled` хранит persistent-желание запускать PullPoint сборщик событий; такие сборщики поднимаются при boot и видны через `/api/onvif/events/subscriptions`. Каждый сборщик планирует следующий `PullMessages` только после завершения предыдущего запроса, поэтому один проблемный опрос не размножает параллельные очереди запросов по устройству.
+- `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, опциональный `eventsPullIntervalMs` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей. Если камера в ONVIF capabilities отдаёт Events/Device XAddr на другой host, Sesame DVR переписывает этот XAddr на host/port настроенного устройства, чтобы PullPoint работал за NAT/VPN и с камерами, рекламирующими недоступный адрес. `eventsEnabled` хранит persistent-желание запускать PullPoint сборщик событий; такие сборщики поднимаются при boot и видны через `/api/onvif/events/subscriptions`. Каждый сборщик планирует следующий `PullMessages` только после завершения предыдущего запроса, поэтому один проблемный опрос не размножает параллельные очереди запросов по устройству.
 
 Дополнительные runtime-настройки индекса DVR задаются через environment:
 
@@ -191,6 +191,7 @@ scripts/build-sesame-dvr-native.sh
 - воспроизводить live WebRTC через native Sesame DVR WHEP endpoint для H.264 потоков и HEVC потоков, когда браузер поддерживает HEVC WebRTC; для `pcm_alaw`/`pcm_mulaw` доступен audio passthrough как `PCMA/8000` или `PCMU/8000`
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
+- включать отдельный режим выделения интервала на embed timeline, чтобы клики по motion-интервалам не меняли export selection случайно
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования
 
 Старый URL `/dashboard` для совместимости перенаправляет на `/admin#dashboard`.

@@ -140,7 +140,7 @@ Key parameters:
 - `ffmpegArgs`: extra output args inserted before final playlist path only when the ffmpeg CLI producer is used
 - `authMode`: playback authorization mode for HLS playlists and the Sesame DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
-- `onvifDevices[]`: saved ONVIF inventory (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, optional `eventsPullIntervalMs`, and cached check metadata). `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot and listed by `/api/onvif/events/subscriptions`. Each collector schedules the next PullMessages request only after the previous request returns, so polling does not create overlapping per-device request queues.
+- `onvifDevices[]`: saved ONVIF inventory (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, optional `eventsPullIntervalMs`, and cached check metadata). If ONVIF capabilities advertise Events/Device XAddr on a different host, Sesame DVR rewrites that XAddr to the configured device host/port so PullPoint still works behind NAT/VPN and with cameras that publish an unreachable address. `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot and listed by `/api/onvif/events/subscriptions`. Each collector schedules the next PullMessages request only after the previous request returns, so polling does not create overlapping per-device request queues.
 
 Additional DVR index runtime tuning is configured through environment variables:
 
@@ -208,6 +208,7 @@ The panel can:
 - play live WebRTC through the native Sesame DVR WHEP endpoint for H.264 streams and HEVC streams when the browser supports HEVC WebRTC
 - play archive HLS from `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
+- require an explicit export-selection mode on the embed timeline, so motion interval clicks do not accidentally change the MP4 export selection
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons
 
 The old `/dashboard` URL redirects to `/admin#dashboard` for compatibility.
