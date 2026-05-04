@@ -165,7 +165,7 @@ SegmentWatcher
   -> SegmentIndex.segment_created(camera, full_path, metadata)
   -> GenServer cast {:segment_created, full_path, metadata}
   -> pending_segment_paths
-  -> timer :apply_pending_segment_paths
+  -> self-message :apply_pending_segment_paths
   -> apply_segment_path
   -> add_segment_entry
 ```
@@ -174,10 +174,11 @@ SegmentWatcher
 сразу: segment кладется в `pending_segment_paths`.
 
 Если refresh/reconcile не идет, событие все равно проходит через
-`pending_segment_paths` и `Process.send_after(self(), :apply_pending_segment_paths, 0)`.
-Это намеренно сохраненный batching/yield point. Production A/B показал, что
-прямой apply из `handle_cast` ухудшал профиль BEAM reductions, поэтому очередь
-вернули.
+`pending_segment_paths` и `send(self(), :apply_pending_segment_paths)`. Это
+намеренно сохраненный batching/yield point. Production A/B показал, что прямой
+apply из `handle_cast` ухудшал профиль BEAM reductions, поэтому очередь
+вернули. Нулевой `Process.send_after/3` здесь не используется: на каждом
+segment event он создавал timer object без полезной задержки.
 
 `pending_segment_paths` dedupe'ит события по `full_path`. Если одно и то же
 событие пришло несколько раз, metadata merge'ится, а segment применяется один
@@ -618,6 +619,11 @@ NIF недоступен или возвращает ошибку, `SegmentIndex
 - Не читать filesystem metadata на каждый segment append. Использовать
   `hour_metadata_dirty_keys` и batch sync.
 - Не переписывать `recent_hour_entries` на каждый monotonic append.
+- Не форсировать `:hibernate` после каждого segment apply. `SegmentIndex`
+  запускается с `hibernate_after`, поэтому активные камеры остаются горячими
+  между сегментами, реально idle процессы всё равно уходят в hibernate, а
+  активный hot path может hibernate'иться после snapshot flush для ограничения
+  heap growth.
   `entries_array` является source of truth для чтения.
 - Не убирать pending queue без повторного production A/B. Direct apply из
   `handle_cast` уже проверялся и дал худший профиль reductions.

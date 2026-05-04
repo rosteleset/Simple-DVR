@@ -140,15 +140,19 @@ production runtime. Исторические заметки по удаленн�
 - `SegmentIndex` native fast path добавлен в `ffmpeg_ingest_nif`:
   `scan_hour_entries`, `segment_entry_from_path` и `RangeBuilder.from_entries`
   могут выполняться через dirty NIF с fallback на Elixir
-  (`SESAME_DVR_SEGMENT_INDEX_NATIVE=0` отключает). Следующий шаг — production
-  A/B после deploy: сравнить `GET /api/system/beam_profile?duration_ms=10000`,
-  `GET /api/system/reconciliation_profile?duration_ms=10000`, `beam.smp` CPU и
-  archive correctness на live window.
-- следующий BEAM-кандидат после native scan/ranges: посмотреть, можно ли
-  снизить оставшиеся reductions за счет меньшего числа сообщений/timers в
-  `SegmentWatcher` или более дешевой структуры `pending_segment_paths`. Direct
-  apply без очереди проверен и ухудшил профиль; configurable apply coalescing
-  delay тоже проверен и не подтвердился.
+  (`SESAME_DVR_SEGMENT_INDEX_NATIVE=0` отключает). Production A/B на
+  `5d56937930cc` показал, что этот перенос сам по себе почти не снизил CPU:
+  главный steady-state cost оказался в per-segment GenServer/message path 900
+  `SegmentIndex` процессов, а не в scan/parse/range batch-операциях.
+- следующий BEAM-кандидат после native scan/ranges: снизить число и стоимость
+  сообщений/timers в hot path. Direct apply без очереди проверен и ухудшил
+  профиль; configurable apply coalescing delay тоже проверен и не подтвердился.
+  Текущая правка убирает forced `:hibernate` после каждого
+  `:apply_pending_segment_paths` и заменяет нулевой `Process.send_after/3` на
+  обычный self-message, чтобы активные stream indexes не создавали timer object
+  и не проходили wake/sleep цикл на каждый сегмент. Для контроля RSS hot path
+  всё ещё может hibernate'иться после snapshot flush, то есть примерно раз в
+  `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_FLUSH_SEGMENTS` append-событий.
 
 План H.265/HEVC WebRTC:
 

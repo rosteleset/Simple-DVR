@@ -4,6 +4,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   use GenServer
 
   @segment_apply_batch_size 100
+  # Let OTP hibernate only after real idle time. The per-segment append path is
+  # hot for every running stream, so forcing :hibernate after each segment makes
+  # 900 SegmentIndex processes wake/sleep constantly.
   @hibernate_after_ms 5_000
 
   alias SesameDvr.Camera.RuntimeState
@@ -446,7 +449,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         state
       end
 
-    {:noreply, state, :hibernate}
+    segment_apply_reply(state)
   end
 
   @impl true
@@ -1476,9 +1479,20 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp schedule_segment_apply(%{segment_apply_scheduled: true} = state), do: state
 
   defp schedule_segment_apply(state) do
-    Process.send_after(self(), :apply_pending_segment_paths, 0)
+    send(self(), :apply_pending_segment_paths)
     %{state | segment_apply_scheduled: true}
   end
+
+  defp segment_apply_reply(%{pending_segment_paths: pending_segment_paths} = state)
+       when map_size(pending_segment_paths) > 0 do
+    {:noreply, state}
+  end
+
+  defp segment_apply_reply(%{unsaved_segment_count: 0} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  defp segment_apply_reply(state), do: {:noreply, state}
 
   defp apply_segment_path(state, full_path, metadata) do
     Profiling.span(
