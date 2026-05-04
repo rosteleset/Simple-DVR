@@ -204,11 +204,16 @@ video {
 
 .video-overlay-actions {
   position: absolute;
-  right: 14px;
-  bottom: 14px;
+  right: 8px;
+  bottom: 8px;
   z-index: 7;
   display: flex;
+  min-width: 104px;
+  min-height: 52px;
+  align-items: flex-end;
+  justify-content: flex-end;
   gap: 8px;
+  padding: 6px;
 }
 
 .overlay-button {
@@ -216,6 +221,21 @@ video {
   background: rgba(23, 25, 29, 0.72);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
   backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease,
+    border-color 120ms ease,
+    background 120ms ease;
+}
+
+.video-overlay-actions:hover .overlay-button,
+.video-overlay-actions:focus-within .overlay-button {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
 }
 
 .overlay-button.is-active {
@@ -273,6 +293,7 @@ video {
 .player-app.no-dvr #jump-button,
 .player-app.no-dvr #jump-input,
 .player-app.no-dvr #speed-select,
+.player-app.no-dvr #selection-toggle,
 .player-app.no-dvr #motion-playback-toggle,
 .player-app.no-dvr #timeline-zoom {
   display: none;
@@ -686,7 +707,8 @@ video {
   fill: currentColor;
 }
 
-.motion-playback-toggle.is-active {
+.motion-playback-toggle.is-active,
+.selection-toggle.is-active {
   border-color: rgba(245, 184, 75, 0.72);
   background: rgba(245, 184, 75, 0.18);
   color: #ffd166;
@@ -750,59 +772,60 @@ video {
   order: 3;
 }
 
-.control-download {
+.control-select {
   order: 4;
 }
 
-.control-clock {
+.control-download {
   order: 5;
 }
 
-.control-jump {
+.control-clock {
   order: 6;
 }
 
-.control-seek {
+.control-jump {
   order: 7;
 }
 
-.control-zoom {
+.control-mute,
+.control-fullscreen {
   order: 8;
 }
 
-.control-live {
+.control-seek {
   order: 9;
 }
 
-.control-mute {
+.control-zoom {
   order: 10;
 }
 
-.control-fullscreen {
+.control-live {
   order: 11;
 }
 
 @media (max-width: 1180px) {
-  .control-mute,
-  .control-fullscreen {
-    display: none;
-  }
-}
-
-@media (max-width: 1080px) {
   .control-live {
     display: none;
   }
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1080px) {
   .control-zoom {
     display: none;
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 980px) {
   .control-seek {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .control-mute,
+  .control-fullscreen {
     display: none;
   }
 }
@@ -893,5 +916,13 @@ video {
     right: 9px;
     bottom: 9px;
     gap: 6px;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .overlay-button {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
   }
 }

@@ -36,6 +36,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert conn.resp_body =~ ~s(id="timeline-selection")
     assert conn.resp_body =~ ~s(id="selection-start")
     assert conn.resp_body =~ ~s(id="selection-end")
+    assert conn.resp_body =~ ~s(id="selection-toggle")
     assert conn.resp_body =~ ~s(id="motion-playback-toggle")
     assert conn.resp_body =~ "/player/app.js"
     assert conn.resp_body =~ "/player/styles.css"
@@ -52,6 +53,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "motion_events.json"
     assert js_conn.resp_body =~ "withPlaybackToken"
     assert js_conn.resp_body =~ "updateExportSelection"
+    assert js_conn.resp_body =~ "exportSelectionEnabled"
+    assert js_conn.resp_body =~ "toggleExportSelectionMode"
     assert js_conn.resp_body =~ "MOTION_PLAYBACK_PADDING_SECONDS = 5"
     assert js_conn.resp_body =~ "toggleArchivePlaybackMode"
     assert js_conn.resp_body =~ "enforceMotionPlayback"
@@ -73,6 +76,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
     assert css_conn.resp_body =~ ".timeline-selection"
+    assert css_conn.resp_body =~ ".selection-toggle.is-active"
+    assert css_conn.resp_body =~ ".video-overlay-actions:hover .overlay-button"
     assert css_conn.resp_body =~ ".motion-event-bar"
     assert css_conn.resp_body =~ ".motion-playback-toggle.is-active"
     assert css_conn.resp_body =~ ".timeline-handle"

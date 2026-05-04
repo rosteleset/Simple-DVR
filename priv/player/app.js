@@ -41,6 +41,7 @@
     playheadUnix: null,
     exportStart: null,
     exportEnd: null,
+    exportSelectionEnabled: false,
     archivePlaybackMode: "all",
     motionIntervals: [],
     motionLoadTimer: null,
@@ -103,6 +104,7 @@
     jumpInput: document.getElementById("jump-input"),
     jumpButton: document.getElementById("jump-button"),
     speedSelect: document.getElementById("speed-select"),
+    selectionToggle: document.getElementById("selection-toggle"),
     motionPlaybackToggle: document.getElementById("motion-playback-toggle"),
     muteToggle: document.getElementById("mute-toggle"),
     muteOverlayToggle: document.getElementById("mute-overlay-toggle"),
@@ -119,6 +121,7 @@
     wireEvents();
     updatePlayButton();
     updateMuteButton();
+    updateSelectionToggle();
     updateArchivePlaybackToggle();
     updateClock();
 
@@ -170,6 +173,7 @@
     els.seekBack.addEventListener("click", () => guarded(() => seekRelative(-SEEK_STEP_SECONDS)));
     els.seekForward.addEventListener("click", () => guarded(() => seekRelative(SEEK_STEP_SECONDS)));
     els.speedSelect.addEventListener("change", applySelectedPlaybackRate);
+    els.selectionToggle.addEventListener("click", () => guarded(toggleExportSelectionMode));
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
     [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
       button?.addEventListener("click", toggleMute);
@@ -603,7 +607,7 @@
   }
 
   function selectMotionInterval(interval) {
-    if (interval.state !== "motion" || state.ranges.length === 0) return;
+    if (!state.exportSelectionEnabled || interval.state !== "motion" || state.ranges.length === 0) return;
     const min = state.ranges[0].from;
     const max = Math.floor(lastRangeEnd());
     const start = Math.max(min, Math.floor(interval.from - MOTION_PLAYBACK_PADDING_SECONDS));
@@ -877,6 +881,7 @@
   function renderMarkers() {
     els.liveMarker.classList.remove("is-visible");
     positionMarker(els.playhead, state.playheadUnix, false);
+    updateSelectionToggle();
     renderExportSelection();
   }
 
@@ -902,6 +907,11 @@
   }
 
   function renderExportSelection() {
+    if (!state.exportSelectionEnabled) {
+      hideExportSelection();
+      return;
+    }
+
     const bounds = currentExportBounds();
     if (!bounds || !state.viewStart || !state.viewEnd) {
       hideExportSelection();
@@ -977,6 +987,7 @@
   }
 
   function currentExportBounds() {
+    if (!state.exportSelectionEnabled) return null;
     if (state.exportStart == null || state.exportEnd == null) return null;
     return normalizeExportBounds(state.exportStart, state.exportEnd);
   }
@@ -1825,6 +1836,34 @@
       button.setAttribute("aria-label", label);
       button.title = label;
     });
+  }
+
+  function toggleExportSelectionMode() {
+    setExportSelectionEnabled(!state.exportSelectionEnabled);
+    renderTimeline();
+  }
+
+  function setExportSelectionEnabled(enabled) {
+    state.exportSelectionEnabled = Boolean(enabled && state.dvrEnabled);
+    if (state.exportSelectionEnabled) {
+      ensureExportSelection();
+    } else {
+      state.selectionDrag = null;
+      hideTimelineTooltip();
+    }
+    updateSelectionToggle();
+  }
+
+  function updateSelectionToggle() {
+    if (!els.selectionToggle) return;
+    const enabled = state.dvrEnabled && state.exportSelectionEnabled;
+    els.selectionToggle.classList.toggle("is-active", enabled);
+    els.selectionToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+    els.selectionToggle.setAttribute(
+      "aria-label",
+      enabled ? "Выбор отрезка включён" : "Выбрать отрезок"
+    );
+    els.selectionToggle.title = enabled ? "Выбор отрезка включён" : "Выбрать отрезок";
   }
 
   async function toggleArchivePlaybackMode() {
