@@ -101,8 +101,9 @@ defmodule SesameDvr.DVR.SegmentIndexSnapshot do
   defp encode_entries(entries) do
     Enum.map(entries, fn %{relative: relative, unix: unix} = entry ->
       entry
-      |> Map.take([:layout, :relative, :unix, :unix_ms, :hour_key])
+      |> Map.take([:layout, :relative, :unix, :unix_ms, :hour_key, :duration])
       |> Map.merge(%{relative: relative, unix: unix})
+      |> normalize_entry_duration()
     end)
   end
 
@@ -126,9 +127,17 @@ defmodule SesameDvr.DVR.SegmentIndexSnapshot do
     }
 
     base
-    |> Map.merge(Map.take(entry, [:layout, :unix_ms, :hour_key]))
+    |> Map.merge(Map.take(entry, [:layout, :unix_ms, :hour_key, :duration]))
+    |> normalize_entry_duration()
     |> enrich_entry_from_relative()
   end
+
+  defp normalize_entry_duration(%{duration: duration} = entry)
+       when is_number(duration) and duration > 0 do
+    entry
+  end
+
+  defp normalize_entry_duration(entry), do: Map.delete(entry, :duration)
 
   defp enrich_entry_from_relative(%{relative: relative} = entry) do
     case StorageLayout.segment_entry_from_relative(relative) do

@@ -278,6 +278,16 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     latest_entry = SegmentIndex.latest_entry(camera.name)
     assert latest_entry.duration == 3.75
 
+    camera_path = Path.join(dvr_root, camera.name)
+    wait_for_snapshot_duration(camera_path, camera.name, dvr_root, third_segment_path, 3.75)
+    if Process.alive?(pid), do: GenServer.stop(pid)
+
+    {:ok, pid} = SegmentIndex.start_link(camera)
+    wait_for_total_count(camera.name, 3)
+
+    latest_entry = SegmentIndex.latest_entry(camera.name)
+    assert latest_entry.duration == 3.75
+
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
@@ -839,6 +849,69 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       _other ->
         Process.sleep(25)
         wait_for_snapshot(camera_path, camera_name, dvr_root, attempts - 1)
+    end
+  end
+
+  defp wait_for_snapshot_duration(
+         camera_path,
+         camera_name,
+         dvr_root,
+         segment_path,
+         expected_duration,
+         attempts \\ 40
+       )
+
+  defp wait_for_snapshot_duration(
+         _camera_path,
+         _camera_name,
+         _dvr_root,
+         _segment_path,
+         _expected_duration,
+         0
+       ) do
+    flunk("segment index snapshot did not persist duration in time")
+  end
+
+  defp wait_for_snapshot_duration(
+         camera_path,
+         camera_name,
+         dvr_root,
+         segment_path,
+         expected_duration,
+         attempts
+       ) do
+    basename = Path.basename(segment_path)
+
+    case SegmentIndexSnapshot.load(camera_path, camera_name, dvr_root, 4) do
+      {:ok, %{entries: entries}} ->
+        entry = Enum.find(entries, &(Path.basename(&1.relative) == basename))
+
+        if match?(%{duration: ^expected_duration}, entry) do
+          :ok
+        else
+          Process.sleep(25)
+
+          wait_for_snapshot_duration(
+            camera_path,
+            camera_name,
+            dvr_root,
+            segment_path,
+            expected_duration,
+            attempts - 1
+          )
+        end
+
+      _other ->
+        Process.sleep(25)
+
+        wait_for_snapshot_duration(
+          camera_path,
+          camera_name,
+          dvr_root,
+          segment_path,
+          expected_duration,
+          attempts - 1
+        )
     end
   end
 
