@@ -21,6 +21,7 @@ ALLOW_FFMPEG_CLI=0
 SKIP_SMOKE=0
 SKIP_START=0
 SKIP_CHECKSUM=0
+KEEP_REMOTE_ARTIFACT=0
 EXTRA_REMOTE_ARGS=()
 
 usage() {
@@ -52,6 +53,7 @@ Remote installer options:
   --skip-smoke               Pass through to remote installer.
   --skip-start               Pass through to remote installer.
   --skip-checksum            Pass through to remote installer.
+  --keep-remote-artifact     Keep uploaded remote artifact dir after success.
   --remote-arg ARG           Extra raw argument for remote installer. Can be repeated.
   -h, --help                 Show this help.
 
@@ -176,6 +178,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_CHECKSUM=1
       shift
       ;;
+    --keep-remote-artifact)
+      KEEP_REMOTE_ARTIFACT=1
+      shift
+      ;;
     --remote-arg)
       require_arg "$1" "${2:-}"
       EXTRA_REMOTE_ARGS+=("$2")
@@ -287,3 +293,9 @@ COPYFILE_DISABLE=1 tar -C "$ARTIFACT_DIR" -cf - . |
 log "running remote installer action: $ACTION"
 ssh -o BatchMode=yes "$SERVER" \
   "$(quote "$REMOTE_INSTALLER") ${remote_installer_args_quoted[*]}"
+
+if [[ "$KEEP_REMOTE_ARTIFACT" != "1" ]]; then
+  log "cleaning remote artifact dir: $REMOTE_ARTIFACT_DIR"
+  ssh -o BatchMode=yes "$SERVER" \
+    "rm -rf $(quote "$REMOTE_ARTIFACT_DIR")"
+fi

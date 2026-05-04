@@ -142,7 +142,8 @@ fallback вместо protected NIF path.
 - есть local remote wrapper `scripts/deploy-protected-artifact.sh`: он
   доставляет server-side installer и artifact directory через tar-over-ssh и
   запускает удалённый `--fingerprint-only`, `--preflight-only` или full
-  `--install` action.
+  `--install` action, после успешного action удаляет загруженный remote
+  artifact directory, если не передан `--keep-remote-artifact`.
 
 Ближайший практический долг:
 
@@ -324,6 +325,7 @@ fallback вместо protected NIF path.
   - доставляет `install-protected-artifact.sh`;
   - требует явного action: `--fingerprint-only`, `--preflight-only` или
     `--install`;
+  - удаляет загруженный remote artifact directory после успешного action;
   - не запускает сборку на целевом сервере.
 - [ ] Обобщить это в full customer self-service download wrapper:
   - installer скачивает или получает уже собранный customer-specific package;
@@ -874,6 +876,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 6. Добавить local remote wrapper для доставки и запуска installer:
   - tar-over-ssh upload artifact и server-side installer;
   - explicit action `--fingerprint-only`, `--preflight-only` или `--install`;
+  - cleanup uploaded remote artifact directory после success;
   - без сборки на целевом сервере.
 - [x] 7. Добавить строгий `artifact.json` contract:
   - build id/channel/protected flag;

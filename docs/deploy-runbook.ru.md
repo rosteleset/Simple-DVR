@@ -312,7 +312,9 @@ scripts/deploy-protected-artifact.sh \
 `manifest.json`/`/var/lib/sesame-dvr/installed-artifact-manifest.json`,
 сохранение `/var/lib/sesame-dvr/installed-artifact-contract.json` и cleanup
 `sesame-dvr-artifact-*`, `sesame-dvr-release-test-*`,
-`sesame-dvr-install-backup-*`. Для ручного rollback окна можно добавить
+`sesame-dvr-install-backup-*`. Local wrapper дополнительно удаляет загруженный
+remote artifact directory после успешного action; для отладки можно передать
+`--keep-remote-artifact`. Для ручного rollback окна можно добавить
 `--keep-backup`; иначе backup удаляется после успешного smoke.
 
 Если `license.json` для нового сервера ещё не выпущен, тот же script можно
