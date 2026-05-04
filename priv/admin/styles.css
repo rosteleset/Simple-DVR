@@ -4326,3 +4326,35 @@ button.square-icon-btn:disabled {
     font-size: 14px;
   }
 }
+
+/* Desktop stream page: keep the stream list and selected stream workspace as
+   independent scroll regions. Without this the long left column controls the
+   document height and the right pane starts scrolling only after the list end. */
+@media (min-width: 1101px) {
+  #page-main.is-active {
+    min-height: 0;
+  }
+
+  #page-main .layout {
+    height: calc(100vh - var(--topbar-h) - 68px);
+    height: calc(100dvh - var(--topbar-h) - 68px);
+    min-height: 0;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  #page-main .sidebar,
+  #page-main .workspace {
+    position: relative;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  #page-main .workspace {
+    top: auto;
+    overflow-x: hidden;
+  }
+}
