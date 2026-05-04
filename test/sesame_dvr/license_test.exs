@@ -71,6 +71,129 @@ defmodule SesameDvr.LicenseTest do
     assert {:error, :expired} = License.verify_document(document, public_key, "host-fp", @now)
   end
 
+  test "reports valid license status" do
+    {private_key, public_key} = rsa_key_pair()
+
+    payload = %{
+      "schema" => "sesame-dvr-license-v1",
+      "licenseId" => "lic-test",
+      "customerId" => "customer-test",
+      "serverName" => "test-server",
+      "fingerprints" => ["host-fp"],
+      "issuedAt" => "2026-04-28T00:00:00Z",
+      "expiresAt" => "2026-04-29T00:00:00Z",
+      "features" => ["protected"],
+      "limits" => %{"streams" => 4}
+    }
+
+    path = write_license_document(License.build_document(payload, private_key))
+
+    status =
+      License.status(
+        path: path,
+        required: true,
+        fingerprint: "host-fp",
+        now: @now,
+        public_key: public_key
+      )
+
+    assert status.status == "valid"
+    assert status.valid == true
+    assert status.required == true
+    assert status.configured == true
+    assert status.error == nil
+    assert status.license.trusted == true
+    assert status.license.licenseId == "lic-test"
+    assert status.license.customerId == "customer-test"
+    assert status.license.serverName == "test-server"
+    assert status.license.fingerprintCount == 1
+    assert status.license.fingerprintMatched == true
+    assert status.license.features == ["protected"]
+    assert status.license.limits == %{"streams" => 4}
+  end
+
+  test "reports missing required license status" do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_missing_license_status_#{System.unique_integer([:positive])}.json"
+      )
+
+    status = License.status(path: path, required: true, fingerprint: "host-fp", now: @now)
+
+    assert status.status == "missing"
+    assert status.valid == false
+    assert status.required == true
+    assert status.configured == false
+    assert status.error.reason == "missing_license"
+    assert status.license == nil
+  end
+
+  test "reports trusted invalid license status for fingerprint mismatch" do
+    {private_key, public_key} = rsa_key_pair()
+
+    path =
+      write_license_document(
+        License.build_document(
+          %{
+            "schema" => "sesame-dvr-license-v1",
+            "licenseId" => "lic-test",
+            "serverName" => "test-server",
+            "fingerprints" => ["allowed-fp"],
+            "issuedAt" => "2026-04-28T00:00:00Z"
+          },
+          private_key
+        )
+      )
+
+    status =
+      License.status(
+        path: path,
+        required: true,
+        fingerprint: "other-fp",
+        now: @now,
+        public_key: public_key
+      )
+
+    assert status.status == "invalid"
+    assert status.valid == false
+    assert status.error.reason == "fingerprint_mismatch"
+    assert status.license.trusted == true
+    assert status.license.licenseId == "lic-test"
+    assert status.license.fingerprintMatched == false
+  end
+
+  test "does not trust tampered license status payload" do
+    {private_key, public_key} = rsa_key_pair()
+
+    document =
+      License.build_document(
+        %{
+          "schema" => "sesame-dvr-license-v1",
+          "licenseId" => "lic-test",
+          "serverName" => "test-server",
+          "fingerprints" => ["host-fp"]
+        },
+        private_key
+      )
+
+    path = write_license_document(put_in(document, ["payload", "serverName"], "tampered"))
+
+    status =
+      License.status(
+        path: path,
+        required: true,
+        fingerprint: "host-fp",
+        now: @now,
+        public_key: public_key
+      )
+
+    assert status.status == "invalid"
+    assert status.valid == false
+    assert status.error.reason == "invalid_signature"
+    assert status.license == %{trusted: false}
+  end
+
   test "startup check is no-op without required license or license file" do
     old_required = System.get_env("SESAME_DVR_LICENSE_REQUIRED")
     old_path = System.get_env("SESAME_DVR_LICENSE_PATH")
@@ -90,6 +213,18 @@ defmodule SesameDvr.LicenseTest do
     end)
 
     assert :ok = License.check_startup!()
+  end
+
+  defp write_license_document(document) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_license_status_#{System.unique_integer([:positive])}.json"
+      )
+
+    File.write!(path, Jason.encode!(document))
+    on_exit(fn -> File.rm(path) end)
+    path
   end
 
   defp rsa_key_pair do

@@ -3,6 +3,7 @@ defmodule SesameDvr.Web.SystemController do
 
   alias SesameDvr.BeamProfiler
   alias SesameDvr.IngestProfiler
+  alias SesameDvr.License
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.SystemMetricsHistory
   alias SesameDvr.SystemMetrics
@@ -23,6 +24,10 @@ defmodule SesameDvr.Web.SystemController do
 
   def version(conn) do
     ControllerHelpers.send_json(conn, 200, %{version: Version.info()})
+  end
+
+  def license(conn) do
+    ControllerHelpers.send_json(conn, 200, %{license: License.status()})
   end
 
   def history(conn) do

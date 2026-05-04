@@ -26,6 +26,9 @@ defmodule SesameDvr.Web.AdminControllerTest do
     refute conn.resp_body =~ "Администрирование и мониторинг потоков"
     assert conn.resp_body =~ ~s(id="server-version")
     assert conn.resp_body =~ "Версия сервера"
+    assert conn.resp_body =~ ~s(id="license-status-badge")
+    assert conn.resp_body =~ ~s(id="license-status-details")
+    assert conn.resp_body =~ "Лицензия"
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
@@ -289,8 +292,10 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "Глобальный лог Sesame DVR"
     assert js_conn.resp_body =~ "/api/config"
     assert js_conn.resp_body =~ "/api/system/version"
+    assert js_conn.resp_body =~ "/api/system/license"
     assert js_conn.resp_body =~ "loadServerConfig"
     assert js_conn.resp_body =~ "loadServerVersion"
+    assert js_conn.resp_body =~ "loadLicenseStatus"
     assert js_conn.resp_body =~ "updateFfmpegArgsVisibility"
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
     assert js_conn.resp_body =~ "serverConfigPayload"

@@ -160,6 +160,49 @@ defmodule SesameDvr.Web.SystemControllerTest do
            } = Jason.decode!(conn.resp_body)
   end
 
+  test "serves license status" do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_missing_system_license_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_required = System.get_env("SESAME_DVR_LICENSE_REQUIRED")
+    old_path = System.get_env("SESAME_DVR_LICENSE_PATH")
+
+    System.put_env("SESAME_DVR_LICENSE_REQUIRED", "true")
+    System.put_env("SESAME_DVR_LICENSE_PATH", path)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_LICENSE_REQUIRED", old_required)
+      restore_env("SESAME_DVR_LICENSE_PATH", old_path)
+    end)
+
+    conn = conn(:get, "/api/system/license") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "license" => %{
+               "status" => "missing",
+               "valid" => false,
+               "required" => true,
+               "configured" => false,
+               "path" => ^path,
+               "fingerprint" => fingerprint,
+               "checkedAt" => checked_at,
+               "license" => nil,
+               "error" => %{
+                 "reason" => "missing_license",
+                 "message" => "license file is missing"
+               }
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert is_binary(fingerprint)
+    assert is_binary(checked_at)
+  end
+
   test "serves system metrics history for dashboard charts" do
     conn = conn(:get, "/api/system/history?range=6h") |> Router.call([])
 
@@ -346,6 +389,21 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     with_token =
       conn(:get, "/api/system/history")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "license status uses management auth" do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/license") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/license")
       |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
       |> Router.call([])
 

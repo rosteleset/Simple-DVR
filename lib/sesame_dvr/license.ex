@@ -75,6 +75,36 @@ defmodule SesameDvr.License do
     end
   end
 
+  def status(opts \\ []) do
+    path = Keyword.get(opts, :path) || license_path()
+    required? = Keyword.get_lazy(opts, :required, &required?/0)
+    fingerprint = Keyword.get_lazy(opts, :fingerprint, &HostFingerprint.fingerprint/0)
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+
+    base = %{
+      status: "unknown",
+      valid: false,
+      required: required?,
+      configured: File.exists?(path),
+      path: path,
+      checkedAt: DateTime.to_iso8601(now),
+      fingerprint: fingerprint,
+      license: nil,
+      error: nil
+    }
+
+    cond do
+      not base.configured and required? ->
+        put_status_error(base, "missing", :missing_license)
+
+      not base.configured ->
+        %{base | status: "not_required", valid: true}
+
+      true ->
+        status_from_file(base, path, fingerprint, now, opts)
+    end
+  end
+
   def verify_document(document, public_key, fingerprint, now \\ DateTime.utc_now())
 
   def verify_document(
@@ -137,14 +167,113 @@ defmodule SesameDvr.License do
   def public_key_from_private(_private_key), do: nil
 
   def format_error({:file_error, reason}), do: inspect(reason)
+  def format_error({:file_read_failed, reason}), do: "cannot read license file: #{reason}"
+  def format_error({:invalid_license_json, _message}), do: "invalid license JSON"
   def format_error({:invalid_signature_encoding, _reason}), do: "invalid signature encoding"
   def format_error(:invalid_signature), do: "invalid signature"
   def format_error(:expired), do: "license expired"
   def format_error(:not_yet_valid), do: "license is not valid yet"
   def format_error(:fingerprint_mismatch), do: "host fingerprint does not match license"
   def format_error(:missing_fingerprint), do: "license has no fingerprints"
+  def format_error(:missing_license), do: "license file is missing"
   def format_error(:invalid_license_document), do: "invalid license document"
   def format_error(reason), do: inspect(reason)
+
+  defp status_from_file(base, path, fingerprint, now, opts) do
+    with {:ok, raw} <- read_license_file(path),
+         {:ok, document} <- decode_license_json(raw),
+         {:ok, payload, encoded_signature} <- decode_license_document(document),
+         {:ok, signature} <- decode_signature(encoded_signature),
+         {:ok, public_key} <- status_public_key(opts) do
+      case verify_signature(payload, signature, public_key) do
+        :ok ->
+          summarize_verified_status(base, payload, fingerprint, now)
+
+        {:error, reason} ->
+          base
+          |> Map.put(:license, %{trusted: false})
+          |> put_status_error("invalid", reason)
+      end
+    else
+      {:error, reason} -> put_status_error(base, "invalid", reason)
+    end
+  end
+
+  defp summarize_verified_status(base, payload, fingerprint, now) do
+    license = license_status_summary(payload, fingerprint)
+
+    with :ok <- verify_time_window(payload, now),
+         :ok <- verify_fingerprint(payload, fingerprint) do
+      %{base | status: "valid", valid: true, license: license}
+    else
+      {:error, reason} ->
+        base
+        |> Map.put(:license, license)
+        |> put_status_error("invalid", reason)
+    end
+  end
+
+  defp read_license_file(path) do
+    case File.read(path) do
+      {:ok, raw} -> {:ok, raw}
+      {:error, reason} -> {:error, {:file_read_failed, reason}}
+    end
+  end
+
+  defp decode_license_json(raw) do
+    case Jason.decode(raw) do
+      {:ok, document} -> {:ok, document}
+      {:error, error} -> {:error, {:invalid_license_json, Exception.message(error)}}
+    end
+  end
+
+  defp decode_license_document(%{"payload" => payload, "signature" => signature})
+       when is_map(payload) and is_binary(signature) do
+    {:ok, payload, signature}
+  end
+
+  defp decode_license_document(_document), do: {:error, :invalid_license_document}
+
+  defp status_public_key(opts) do
+    case Keyword.fetch(opts, :public_key) do
+      {:ok, {:ok, public_key}} -> {:ok, public_key}
+      {:ok, public_key} -> {:ok, public_key}
+      :error -> public_key()
+    end
+  end
+
+  defp license_status_summary(payload, fingerprint) do
+    fingerprints = payload_fingerprints(payload)
+
+    %{
+      trusted: true,
+      schema: Map.get(payload, "schema"),
+      licenseId: Map.get(payload, "licenseId"),
+      customerId: Map.get(payload, "customerId"),
+      serverName: Map.get(payload, "serverName"),
+      issuedAt: Map.get(payload, "issuedAt"),
+      notBefore: Map.get(payload, "notBefore"),
+      expiresAt: Map.get(payload, "expiresAt"),
+      keyId: Map.get(payload, "keyId"),
+      features: Map.get(payload, "features"),
+      limits: Map.get(payload, "limits"),
+      fingerprintCount: length(fingerprints),
+      fingerprintMatched: fingerprint in fingerprints
+    }
+  end
+
+  defp put_status_error(status, status_name, reason) do
+    %{
+      status
+      | status: status_name,
+        valid: false,
+        error: %{reason: reason_code(reason), message: format_error(reason)}
+    }
+  end
+
+  defp reason_code(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp reason_code({reason, _detail}) when is_atom(reason), do: Atom.to_string(reason)
+  defp reason_code(reason), do: inspect(reason)
 
   defp decode_pem(pem, accepted_types) do
     case :public_key.pem_decode(pem) do

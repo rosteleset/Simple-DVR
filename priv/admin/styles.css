@@ -2765,6 +2765,80 @@ label {
   font-weight: 700;
 }
 
+.settings-license {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  padding: 12px;
+}
+
+.settings-license-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.license-status-badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.license-status-badge.is-good {
+  border-color: rgba(49, 140, 84, 0.35);
+  background: rgba(49, 140, 84, 0.12);
+  color: #286f44;
+}
+
+.license-status-badge.is-bad {
+  border-color: rgba(196, 73, 73, 0.35);
+  background: rgba(196, 73, 73, 0.12);
+  color: #9c3030;
+}
+
+.license-status-badge.is-neutral {
+  border-color: rgba(152, 114, 44, 0.35);
+  background: rgba(191, 147, 64, 0.12);
+  color: #8a6423;
+}
+
+.license-status-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px 14px;
+}
+
+.license-status-row {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.license-status-row span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.license-status-row strong {
+  min-width: 0;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .topnav,
 .main-nav {
   display: flex;

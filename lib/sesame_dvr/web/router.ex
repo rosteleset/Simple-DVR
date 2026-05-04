@@ -90,6 +90,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.version(conn)
   end
 
+  get "/api/system/license" do
+    SystemController.license(conn)
+  end
+
   get "/api/system/history" do
     SystemController.history(conn)
   end

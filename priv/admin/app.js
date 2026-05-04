@@ -105,6 +105,7 @@
     adminSession: { authenticated: false, passwordConfigured: false },
     serverConfig: null,
     serverVersion: null,
+    licenseStatus: null,
     ffmpegLogs: null,
     ffmpegLogLevels: new Set(EVENT_LOG_LEVELS),
     eventLogs: [],
@@ -194,6 +195,8 @@
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
     serverVersion: document.getElementById("server-version"),
+    licenseStatusBadge: document.getElementById("license-status-badge"),
+    licenseStatusDetails: document.getElementById("license-status-details"),
     streamsSidebar: document.getElementById("streams-sidebar"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
@@ -535,6 +538,7 @@
     els.adminLoginPassword.value = "";
     await loadAdminSession();
     await loadServerVersion();
+    await loadLicenseStatus();
     await loadServerConfig();
     await loadStreams(false);
     toast("Вход выполнен");
@@ -557,6 +561,12 @@
     const data = await api("/api/system/version");
     state.serverVersion = data && data.version ? data.version : {};
     renderServerVersion();
+  }
+
+  async function loadLicenseStatus() {
+    const data = await api("/api/system/license");
+    state.licenseStatus = data && data.license ? data.license : {};
+    renderLicenseStatus();
   }
 
   function renderServerVersion() {
@@ -591,6 +601,73 @@
     ].filter(([, value]) => value != null && value !== "");
 
     return rows.map(([label, value]) => `${label}: ${value}`).join("\n");
+  }
+
+  function renderLicenseStatus() {
+    const badge = els.licenseStatusBadge;
+    const details = els.licenseStatusDetails;
+    const status = state.licenseStatus || {};
+    const license = status.license || {};
+
+    if (badge) {
+      const statusName = status.status || "unknown";
+      badge.textContent = licenseStatusLabel(statusName);
+      badge.className = `license-status-badge ${licenseStatusClass(statusName)}`;
+      badge.title = status.error && status.error.message ? status.error.message : "";
+    }
+
+    if (!details) return;
+
+    details.replaceChildren();
+
+    const rows = [
+      ["ID", license.trusted ? license.licenseId : ""],
+      ["Server", license.trusted ? license.serverName : ""],
+      ["Expires", license.trusted ? license.expiresAt : ""],
+      ["Fingerprint", shortFingerprint(status.fingerprint)],
+      ["Match", license.trusted ? licenseMatchLabel(license.fingerprintMatched) : ""],
+      ["Error", status.error && status.error.message ? status.error.message : ""]
+    ].filter(([, value]) => value != null && value !== "");
+
+    rows.forEach(([label, value]) => {
+      const row = document.createElement("div");
+      row.className = "license-status-row";
+
+      const labelEl = document.createElement("span");
+      labelEl.textContent = label;
+
+      const valueEl = document.createElement("strong");
+      valueEl.textContent = String(value);
+      if (label === "Fingerprint") valueEl.title = status.fingerprint || "";
+
+      row.append(labelEl, valueEl);
+      details.appendChild(row);
+    });
+  }
+
+  function licenseStatusLabel(status) {
+    if (status === "valid") return "valid";
+    if (status === "missing") return "missing";
+    if (status === "invalid") return "invalid";
+    if (status === "not_required") return "not required";
+    return "unknown";
+  }
+
+  function licenseStatusClass(status) {
+    if (status === "valid") return "is-good";
+    if (status === "not_required") return "is-neutral";
+    return "is-bad";
+  }
+
+  function licenseMatchLabel(value) {
+    if (value === true) return "yes";
+    if (value === false) return "no";
+    return "";
+  }
+
+  function shortFingerprint(value) {
+    if (!value || typeof value !== "string") return "";
+    return value.length > 18 ? `${value.slice(0, 10)}...${value.slice(-6)}` : value;
   }
 
   function formatVersionDate(value) {
@@ -2738,6 +2815,7 @@
           apiItem("Глобальный лог Sesame DVR", "GET", "/api/logs"),
           apiItem("Глобальные настройки", "GET", "/api/config"),
           apiItem("Системная диагностика", "GET", "/api/system/status"),
+          apiItem("Статус лицензии", "GET", "/api/system/license"),
           apiItem("ONVIF устройства", "GET", "/api/onvif/devices"),
           apiItem("ONVIF возможности", "POST", "/api/onvif/devices/capabilities/check"),
           apiItem("ONVIF события", "GET", "/api/onvif/devices/<id>/events"),
@@ -6305,7 +6383,13 @@
     if (name === "logs") guarded(loadEvents);
     if (name === "clients") guarded(() => loadSessions({ forceRender: true }));
     if (name === "onvif") guarded(loadOnvifPage);
-    if (name === "settings") guarded(loadServerConfig);
+    if (name === "settings") {
+      guarded(async () => {
+        await loadServerVersion();
+        await loadLicenseStatus();
+        await loadServerConfig();
+      });
+    }
   }
 
   function switchTab(name) {
@@ -6367,6 +6451,7 @@
     await loadAdminSession();
     if (state.adminSession.authenticated || !state.adminSession.passwordConfigured) {
       await loadServerVersion();
+      await loadLicenseStatus();
       await loadServerConfig();
       await loadStreams(false);
     }
