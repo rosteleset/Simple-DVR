@@ -92,144 +92,141 @@ Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
 - admin/browser token не коммитить. Для локальных smoke-check берите token из
   env file на сервере и передавайте header `X-Management-Token`.
 
-### Deploy через rsync
+### Protected deploy только через artifact
 
-Сначала локально убедиться, что нужный commit уже закоммичен и запушен.
-На `video-server` нет `.git`, поэтому version file надо формировать с
-локальными git metadata.
+Для customer/protected сервера `video-server.freedom1.ru` исходники на сервер не
+копировать и сборку на сервере не выполнять. На сервер должны попадать только:
 
-```bash
-SERVER=root@video-server.freedom1.ru
-REMOTE_DIR=/opt/simple-dvr
+- готовый release artifact (`tar.gz`/`tar.zst`/`.deb`);
+- server license (`license.json`);
+- systemd/nginx конфигурация без исходников.
 
-rsync -az --delete \
-  --no-owner \
-  --no-group \
-  --chmod=Du=rwx,Dgo=rx \
-  --exclude '.git/' \
-  --exclude '_build/' \
-  --exclude 'deps/' \
-  --exclude 'config.json' \
-  --exclude 'license.json' \
-  --exclude '.elixir_ls/' \
-  --exclude 'native/ffmpeg_ingest_nif/target/' \
-  --exclude 'native/ffmpeg_ingest_nif/tmp/' \
-  --exclude 'priv/native/ffmpeg_ingest_nif.so' \
-  --exclude 'erl_crash.dump' \
-  --exclude '.DS_Store' \
-  ./ "$SERVER:$REMOTE_DIR/"
-
-ssh "$SERVER" "chown root:root '$REMOTE_DIR' && chmod 755 '$REMOTE_DIR'"
-```
-
-Если deploy делается из временного `git archive`/`mktemp -d` каталога, этот
-шаг обязателен: `rsync -a` от root может перенести на install dir права
-временного каталога (`0700`, владелец локальный UID), после чего `systemd`
-получит `status=200/CHDIR`, потому что service user не сможет зайти в
-`WorkingDirectory`.
-
-Версионный файл:
+Репозиторий исходников, `mix.exs`, `lib/`, `native/`, `test/`, `docs/`, Cargo
+cache и build cache не должны оставаться на клиентском сервере. Если случайно
+синхронизировали исходники в `/opt/sesame-dvr`, сразу удалить эту копию:
 
 ```bash
-commit_sha="$(git rev-parse HEAD)"
-commit_short="$(git rev-parse --short=12 HEAD)"
-commit_date="$(git show -s --format=%cI HEAD)"
-branch="$(git branch --show-current)"
-generated_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-
-ssh "$SERVER" "
-  cd '$REMOTE_DIR' &&
-  SESAME_DVR_VERSION_COMMIT_SHA='$commit_sha' \
-  SESAME_DVR_VERSION_COMMIT='$commit_short' \
-  SESAME_DVR_VERSION_COMMIT_DATE='$commit_date' \
-  SESAME_DVR_VERSION_BRANCH='$branch' \
-  SESAME_DVR_VERSION_GENERATED_AT='$generated_at' \
-  scripts/write-version-info.sh
-"
-```
-
-Сборка на сервере:
-
-```bash
-ssh "$SERVER" '
-  cd /opt/simple-dvr
-  export MIX_ENV=prod
-  export TMPDIR=/var/dvr/tmp/simple-dvr-mix-tmp
-  export TMP_DIR="$TMPDIR"
-  export RELEASE_TMP=/var/lib/simple-dvr/tmp
-  export CARGO_HOME=/var/dvr/tmp/cargo
-  export RUSTUP_HOME=/var/dvr/tmp/rustup
-  export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
-
-  if [ ! -d /tmp ]; then
-    install -d -m 1777 /tmp
-  else
-    chmod 1777 /tmp
-  fi
-
-  mkdir -p "$TMPDIR" "$RELEASE_TMP" "$CARGO_HOME" "$RUSTUP_HOME" "$CARGO_TARGET_DIR"
-  touch "$TMPDIR/simple-dvr-touch-test" && rm -f "$TMPDIR/simple-dvr-touch-test"
-  mix deps.get --only prod
-  mix compile
-  scripts/build-ffmpeg-ingest-nif.sh
-  mix release --overwrite
-
-  NIF="_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so"
-  if [ ! -f "$NIF" ] && [ -f priv/native/ffmpeg_ingest_nif.so ]; then
-    mkdir -p "$(dirname "$NIF")"
-    cp -f priv/native/ffmpeg_ingest_nif.so "$NIF"
-  fi
-  test -f "$NIF"
-  file "$NIF"
+ssh root@video-server.freedom1.ru '
+  rm -rf /opt/sesame-dvr
+  install -d -o root -g root -m 0755 /opt/sesame-dvr
 '
 ```
 
-`ffmpeg_ingest_nif.so` должен быть собран до `mix release`, потому что release
-забирает содержимое `priv/` в момент сборки. Если `.so` отсутствует в release,
-`ffmpeg_nif` тихо уходит в fallback на отдельный `/usr/bin/ffmpeg` для каждого
-потока, и `simple-dvr.service` начинает держать десятки гигабайт памяти в
-дочерних `ffmpeg` процессах. Production deploy должен падать, а не продолжать
-установку, если файл
-`_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`
-не найден.
+Собирать artifact нужно на нашем builder host/CI под target architecture. До
+появления полноценного Linux `x86_64` builder допустим только временный
+no-ERTS artifact, собранный локально и проверенный на серверном ERTS. Любой
+artifact, установленный клиенту, должен быть сохранён в приватном репозитории
+ключей:
 
-Важно: не оставлять `TMPDIR=/tmp` для `mix deps.get`, `mix compile` и
-`mix release` на `video-server.freedom1.ru`. На этом сервере уже было падение
-`mix deps.get` с `could not touch "/tmp/mix_user_check_...": no such file or
-directory`, хотя `/tmp` визуально существовал. Запускайте build/deploy с
-`TMPDIR=/var/dvr/tmp/simple-dvr-mix-tmp` или аналогичным writable каталогом под
-`/var/dvr/tmp`.
-
-Для Rust NIF отдельно не оставлять `TMP_DIR=/tmp`: `build-ffmpeg-ingest-nif.sh`
-читает именно `TMP_DIR`, затем перезаписывает `TMPDIR`. Иначе linker/`cc` может
-упасть с `Cannot create temporary file in /tmp/: No such file or directory`.
-
-Если `scripts/build-ffmpeg-ingest-nif.sh` падает с ошибкой Cargo lock вроде
-`lock file version 4 requires -Znext-lockfile-bump`, системный Rust слишком
-старый. Ставить временный toolchain нужно в `/var/dvr/tmp`, не в `/root` и не в
-маленький `/`:
-
-```bash
-export RUST_ROOT=/var/dvr/tmp/sesame-dvr-rust
-export CARGO_HOME="$RUST_ROOT/.cargo"
-export RUSTUP_HOME="$RUST_ROOT/.rustup"
-export TMPDIR=/var/dvr/tmp
-mkdir -p "$RUST_ROOT" "$TMPDIR"
-curl -sSfL https://static.rust-lang.org/rustup/rustup-init.sh -o /var/dvr/tmp/rustup-init.sh
-chmod +x /var/dvr/tmp/rustup-init.sh
-/var/dvr/tmp/rustup-init.sh -y --no-modify-path --default-toolchain stable --profile minimal
-. "$CARGO_HOME/env"
+```text
+SimpleDVR-License-Keys/clients/<server>/artifacts/<installed-at>_<commit>_<kind>/
+  simple_media_server-...tar.gz
+  license.json
+  manifest.json
+  sha256.txt
+  README.md
 ```
 
-Если rustup/mktemp падает с `failed to create directory via template
-'/tmp/tmp.XXXXXXXXXX'`, значит `/tmp` отсутствует или имеет неправильные права:
+Для `video-server.freedom1.ru` последняя установленная копия хранится здесь:
 
-```bash
-install -d -m 1777 /tmp
+```text
+clients/video-server.freedom1.ru/artifacts/
+  2026-05-04T05-21-20Z_88ef207_protected_noerts_otp281_linux_amd64/
 ```
 
-После этого повторить сборку NIF с `TMPDIR=/var/dvr/tmp` и
-`CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target`.
+`manifest.json` обязан фиксировать source repo/branch/commit, dirty flag,
+target OS/arch, artifact SHA256, license id/fingerprint, install path, service
+units и smoke-check результат. Это даёт rollback без повторной сборки и без
+попадания исходников на сервер клиента.
+
+### Установка artifact на video-server
+
+Текущий server state до финальной миграции всё ещё legacy:
+`simple-dvr`/`simple-dvr-onvif`, `/opt/simple-dvr`, `/var/lib/simple-dvr`.
+После миграции использовать `sesame-dvr`/`sesame-dvr-onvif`, `/opt/sesame-dvr`,
+`/var/lib/sesame-dvr`.
+
+Общий порядок:
+
+```bash
+SERVER=root@video-server.freedom1.ru
+CLIENT=video-server.freedom1.ru
+ART_DIR=../SimpleDVR-License-Keys/clients/$CLIENT/artifacts/<artifact-dir>
+ARTIFACT=$ART_DIR/simple_media_server-...tar.gz
+LICENSE=$ART_DIR/license.json
+REMOTE_TMP=/var/dvr/tmp/sesame-dvr-artifact-$(date -u +%Y%m%dT%H%M%SZ)
+
+ssh "$SERVER" "install -d -m 0755 '$REMOTE_TMP'"
+scp "$ARTIFACT" "$LICENSE" "$ART_DIR/manifest.json" "$ART_DIR/sha256.txt" "$SERVER:$REMOTE_TMP/"
+
+ssh "$SERVER" "
+  cd '$REMOTE_TMP' && sha256sum -c sha256.txt
+"
+```
+
+Перед переключением распаковать во временный каталог и проверить release без
+замены production:
+
+```bash
+ssh "$SERVER" '
+  set -euo pipefail
+  TEST_DIR=/var/dvr/tmp/sesame-dvr-release-test-$(date -u +%Y%m%dT%H%M%SZ)
+  install -d -m 0755 "$TEST_DIR"
+  tar -xzf "$REMOTE_TMP"/*.tar.gz -C "$TEST_DIR"
+  "$TEST_DIR/simple_media_server/bin/simple_media_server" eval '\''
+    path = SimpleMediaServer.License.license_path()
+    lic = SimpleMediaServer.License.verify_file(path)
+    nif = SimpleMediaServer.Native.FFmpegIngest.version()
+    IO.inspect(%{license: lic, nif: nif, version: SimpleMediaServer.Version.info()})
+  '\''
+'
+```
+
+Если eval не видит core Erlang modules, release собран с несовместимым ERTS или
+без корректного server PATH. Для no-ERTS deployment на `video-server` в unit
+нужен drop-in:
+
+```ini
+[Service]
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+```
+
+После успешного eval остановить старые units, сделать backup release/state,
+распаковать artifact в целевой install dir, положить `license.json` в state dir
+и стартовать новые units. Для финальной миграции на `sesame-dvr`:
+
+```bash
+ssh "$SERVER" '
+  set -euo pipefail
+  TS=$(date -u +%Y%m%dT%H%M%SZ)
+  BACKUP=/var/dvr/tmp/sesame-dvr-migration-$TS
+  install -d -m 0755 "$BACKUP"
+  cp -a /etc/systemd/system/simple-dvr.service* "$BACKUP/" 2>/dev/null || true
+  cp -a /etc/systemd/system/simple-dvr-onvif.service* "$BACKUP/" 2>/dev/null || true
+  cp -a /opt/simple-dvr "$BACKUP/opt-simple-dvr" 2>/dev/null || true
+  cp -a /var/lib/simple-dvr "$BACKUP/var-lib-simple-dvr" 2>/dev/null || true
+
+  systemctl stop simple-dvr-onvif simple-dvr 2>/dev/null || true
+
+  getent group sesame-dvr >/dev/null || groupadd --system sesame-dvr
+  id -u sesame-dvr >/dev/null 2>&1 || \
+    useradd --system --gid sesame-dvr --home-dir /var/lib/sesame-dvr --shell /usr/sbin/nologin sesame-dvr
+
+  rm -rf /opt/sesame-dvr
+  install -d -o root -g root -m 0755 /opt/sesame-dvr
+  tar -xzf "$REMOTE_TMP"/*.tar.gz -C /opt/sesame-dvr --strip-components=1
+
+  install -d -o sesame-dvr -g sesame-dvr -m 0750 /var/lib/sesame-dvr
+  rsync -a /var/lib/simple-dvr/ /var/lib/sesame-dvr/ 2>/dev/null || true
+  install -m 0640 -o sesame-dvr -g sesame-dvr "$REMOTE_TMP/license.json" /var/lib/sesame-dvr/license.json
+  chown -R sesame-dvr:sesame-dvr /var/lib/sesame-dvr
+'
+```
+
+Создать `sesame-dvr.service` и `sesame-dvr-onvif.service` без ссылок на
+`simple-dvr`. После запуска smoke-check должен проверить license, version,
+NIF, API и отсутствие ingest CLI fallback. Только после этого удалять legacy
+`simple-dvr*` units и каталоги.
 
 ### Временный protected deploy с локальной no-ERTS сборкой
 
