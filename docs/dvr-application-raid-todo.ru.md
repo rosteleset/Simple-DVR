@@ -237,9 +237,14 @@ TODO:
 
 - [ ] отказаться от FFmpeg HLS muxer как владельца файловой раскладки или
   добавить custom segment writer в `ffmpeg_nif`;
-- [ ] писать self-initializing fMP4 segments
-  `YYYY/MM/DD/HH/<unix_ms>.fmp4`, чтобы каждый segment был самодостаточным и
-  не зависел от `init.mp4` на конкретном volume;
+- [ ] сначала сохранить HLS fMP4 `.m4s` model, но сделать init-файлы
+  volume-safe: versioned init files должны лежать в metadata root и
+  дублироваться на все readable volumes, где есть или могут появиться сегменты
+  этой камеры;
+- [ ] позже рассмотреть self-initializing fMP4 segments
+  `YYYY/MM/DD/HH/<unix_ms>.fmp4`, чтобы каждый segment был самодостаточным.
+  Это не MVP, а способ упростить дальнейший per-segment writer и убрать
+  отдельную init-зависимость полностью;
 - [ ] перед записью каждого segment спрашивать `VolumeManager` о target volume;
 - [ ] писать во временный файл на том же volume и atomically rename в финальный
   path;
@@ -254,9 +259,14 @@ TODO:
 
 - [ ] перенести `.segment_index.term` в
   `<metadataRoot>/metadata/segment_indexes/<camera>.term`;
-- [ ] перенести `init_map.json` и versioned init files в
-  `<metadataRoot>/metadata/init/<camera>/...` или перейти на self-initializing
-  fMP4 для нового writer path;
+- [ ] перенести `init_map.json` и canonical versioned init files в
+  `<metadataRoot>/metadata/init/<camera>/...`;
+- [ ] добавить `InitReplicator`: при старте камеры, смене epoch/init и
+  добавлении нового volume копировать актуальные init files на все readable
+  volumes; запись делать через temp file + rename;
+- [ ] playlist может ссылаться либо на stable metadata URL для init, либо на
+  volume-local copy. Для HLS compatibility проще начать с stable metadata URL,
+  а volume-local copies оставить как recovery/cache слой;
 - [ ] legacy loader должен читать старые `.segment_index.term` из camera dir,
   но новый save должен писать в metadata root;
 - [ ] snapshot должен включать storage schema version и volume ids.
@@ -361,9 +371,10 @@ UI:
 
 - `ffmpeg_nif`/FFmpeg HLS muxer сейчас не умеет динамически выбирать диск на
   каждый сегмент.
-- Если оставить `init.mp4` на archive volume, потеря одного volume может ломать
-  воспроизведение сегментов на других volume; metadata/init надо вынести или
-  перейти на self-initializing fMP4.
+- Если оставить единственный `init.mp4` только на одном archive volume, потеря
+  этого volume может ломать воспроизведение сегментов на других volume.
+  Ближайшее решение проще self-initializing fMP4: canonical init files в
+  metadata root плюс репликация init на все readable volumes.
 - Snapshot и `relative` path без `volume_id` не описывают multi-volume архив.
 - Нельзя начинать писать в directory, если HDD не смонтирован: это главный
   production footgun.
