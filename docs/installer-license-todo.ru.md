@@ -122,16 +122,24 @@ fallback вместо protected NIF path.
   делает backup release/license, переключает `/opt/sesame-dvr`, стартует
   systemd services, выполняет smoke-check, записывает install/smoke result в
   `manifest.json` и чистит временные deploy/test/backup directories после
-  успешного smoke.
+  успешного smoke;
+- тот же script поддерживает bootstrap mode `--fingerprint-only`: он
+  распаковывает artifact во временную директорию, запускает release eval,
+  выводит `SesameDvr.HostFingerprint.snapshot()` в JSON или raw format и ничего
+  не устанавливает. Для нового сервера это даёт fingerprint без Git/source,
+  Mix и Cargo.
 
 Ближайший практический долг:
 
 - packer и первый install/update script уже закрывают repeatable build +
-  repeatable server-side switch. Следующий полезный шаг — artifact signing:
-  отдельный release-signing key, detached signature для `sha256.txt` или
-  будущего `artifact.json`, проверка подписи installer'ом до распаковки;
-- затем нужен source-less fingerprint helper/diagnostic command. Это даст базу
-  для bootstrap installer без Git/source на сервере клиента.
+  repeatable server-side switch + fingerprint bootstrap. Следующий полезный шаг
+  — full customer installer/download wrapper:
+  - доставляет или скачивает artifact;
+  - умеет `fingerprint-only`;
+  - после выпуска `license.json` вызывает server-side install/update primitive;
+  - не ставит Git/source, Mix или Cargo на сервер клиента;
+- artifact signing оставить как optional hardening перед public/self-service
+  installer или external artifact registry.
 
 Не реализовано:
 
@@ -139,8 +147,8 @@ fallback вместо protected NIF path.
 - CI job/remote builder для protected artifact packer;
 - отдельный Linux `x86-64` NIF builder job;
 - full customer installer/download wrapper вокруг готового artifact;
-- signature verification для artifacts;
-- source-less customer installer;
+- optional signature verification для artifacts;
+- full source-less customer installer;
 - license server, activation, online lease, revocation;
 - `SesameDvr.LicenseGuard` как runtime GenServer со status API/UI;
 - native Rust `license_guard`;
@@ -242,10 +250,11 @@ fallback вместо protected NIF path.
 - [x] Получить host fingerprint через текущий код:
   - `mix sesame_dvr.license fingerprint`;
   - release eval с `SesameDvr.HostFingerprint.snapshot()`.
-- [ ] Добавить source-less способ получить host fingerprint:
-  - временный fingerprint helper;
-  - одноразовый diagnostic command;
-  - bootstrap installer в режиме `fingerprint-only`.
+- [x] Добавить source-less способ получить host fingerprint:
+  - bootstrap installer в режиме `fingerprint-only`;
+  - artifact распаковывается только во временную директорию;
+  - release eval выводит JSON snapshot или raw fingerprint;
+  - Git/source, Mix и Cargo на целевом сервере не нужны.
 - [x] На нашей trusted build-машине собрать protected server под fingerprint
   первых hosts: `video-server.freedom1.ru`, `rbt.sesameware.com`,
   `onvif.mlzone.ru`.
@@ -844,7 +853,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - CI/private builder job или private builder image digest.
 - [ ] 7. Расширить runtime build metadata: protected flag, public key id,
   NIF ABI, target OS/arch.
-- [ ] 8. Добавить source-less fingerprint helper/diagnostic command.
+- [x] 8. Добавить bootstrap installer mode `fingerprint-only`.
 - [ ] 9. Добавить signature/checksum verification для artifacts.
 - [ ] 10. Добавить license status API/UI без online lease: status, fingerprint,
   licenseId, expiresAt, error reason.

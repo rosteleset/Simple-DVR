@@ -9,6 +9,9 @@ ARTIFACT_PATH=""
 LICENSE_PATH=""
 MANIFEST_PATH=""
 SHA256_PATH=""
+FINGERPRINT_ONLY=0
+FINGERPRINT_OUTPUT=""
+FINGERPRINT_FORMAT="json"
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
@@ -52,6 +55,7 @@ usage() {
 Usage:
   $SCRIPT_NAME --artifact-dir <dir> [options]
   $SCRIPT_NAME --artifact <tar.gz> --license <license.json> [options]
+  $SCRIPT_NAME --fingerprint-only --artifact-dir <dir> [options]
 
 Options:
   --artifact-dir <dir>       Directory with artifact tar.gz, license.json, sha256.txt.
@@ -60,6 +64,10 @@ Options:
   --manifest <path>          Manifest file. Default: manifest.json next to artifact.
   --sha256 <path>            sha256.txt file. Default: sha256.txt next to artifact.
   --skip-checksum            Allow install without sha256.txt verification.
+
+  --fingerprint-only         Bootstrap mode: print host fingerprint from the artifact release and exit.
+  --fingerprint-output PATH  Write fingerprint output to PATH.
+  --fingerprint-format FMT   json or raw. Default: json.
 
   --install-dir <path>       Default: /opt/sesame-dvr.
   --state-dir <path>         Default: /var/lib/sesame-dvr.
@@ -90,7 +98,7 @@ USAGE
 }
 
 log() {
-  printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
+  printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
 }
 
 warn() {
@@ -140,6 +148,20 @@ while [[ $# -gt 0 ]]; do
     --skip-checksum)
       SKIP_CHECKSUM=1
       shift
+      ;;
+    --fingerprint-only)
+      FINGERPRINT_ONLY=1
+      shift
+      ;;
+    --fingerprint-output)
+      require_arg "$1" "${2:-}"
+      FINGERPRINT_OUTPUT="$2"
+      shift 2
+      ;;
+    --fingerprint-format)
+      require_arg "$1" "${2:-}"
+      FINGERPRINT_FORMAT="$2"
+      shift 2
       ;;
     --install-dir)
       require_arg "$1" "${2:-}"
@@ -363,8 +385,11 @@ resolve_inputs() {
   fi
 
   ARTIFACT_PATH="$(abs_existing_file "$ARTIFACT_PATH")"
-  [[ -n "$LICENSE_PATH" ]] || die "license.json is required"
-  LICENSE_PATH="$(abs_existing_file "$LICENSE_PATH")"
+  if [[ -n "$LICENSE_PATH" ]]; then
+    LICENSE_PATH="$(abs_existing_file "$LICENSE_PATH")"
+  elif [[ "$FINGERPRINT_ONLY" != "1" ]]; then
+    die "license.json is required"
+  fi
   if [[ -n "$MANIFEST_PATH" ]]; then
     MANIFEST_PATH="$(abs_existing_file "$MANIFEST_PATH")"
   fi
@@ -380,6 +405,14 @@ resolve_inputs() {
   ENV_FILE="$(maybe_abs_path "$ENV_FILE")"
   TMP_DIR="$(maybe_abs_path "$TMP_DIR")"
   DVR_ROOT="$(maybe_abs_path "$DVR_ROOT")"
+  if [[ -n "$FINGERPRINT_OUTPUT" ]]; then
+    FINGERPRINT_OUTPUT="$(maybe_abs_path "$FINGERPRINT_OUTPUT")"
+  fi
+
+  case "$FINGERPRINT_FORMAT" in
+    json|raw) ;;
+    *) die "--fingerprint-format must be json or raw" ;;
+  esac
 }
 
 select_services() {
@@ -411,7 +444,9 @@ prepare_workspace() {
 
   install -d -m 0755 "$WORK_DIR" "$STAGE_DIR" "$BACKUP_DIR"
   cp "$ARTIFACT_PATH" "$WORK_DIR/"
-  cp "$LICENSE_PATH" "$WORK_DIR/license.json"
+  if [[ -n "$LICENSE_PATH" ]]; then
+    cp "$LICENSE_PATH" "$WORK_DIR/license.json"
+  fi
   if [[ -n "$SHA256_PATH" ]]; then
     cp "$SHA256_PATH" "$WORK_DIR/sha256.txt"
   fi
@@ -422,7 +457,9 @@ prepare_workspace() {
   fi
 
   WORK_ARTIFACT="$WORK_DIR/$(basename "$ARTIFACT_PATH")"
-  WORK_LICENSE="$WORK_DIR/license.json"
+  if [[ -n "$LICENSE_PATH" ]]; then
+    WORK_LICENSE="$WORK_DIR/license.json"
+  fi
   WORK_MANIFEST="$WORK_DIR/manifest.json"
   : > "$SMOKE_LOG"
 }
@@ -434,7 +471,7 @@ verify_checksum() {
   fi
 
   log "checking artifact checksum"
-  (cd "$WORK_DIR" && sha256sum -c sha256.txt)
+  (cd "$WORK_DIR" && sha256sum -c sha256.txt >&2)
 }
 
 check_archive_contents() {
@@ -466,9 +503,58 @@ release_root() {
   die "could not find release root with bin/sesame_dvr in $STAGE_DIR"
 }
 
-unpack_and_preflight() {
-  log "unpacking artifact for preflight"
+unpack_artifact() {
+  log "unpacking artifact"
   tar -xzf "$WORK_ARTIFACT" -C "$STAGE_DIR"
+}
+
+fingerprint_only() {
+  local root
+  root="$(release_root)"
+
+  local output_file="$WORK_DIR/fingerprint-output"
+
+  log "collecting host fingerprint"
+  SESAME_DVR_LICENSE_REQUIRED=false \
+  SESAME_DVR_FINGERPRINT_FORMAT="$FINGERPRINT_FORMAT" \
+  SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
+  SESAME_DVR_STATE_DIR="$STATE_DIR" \
+  TMPDIR="$TMP_DIR" \
+  RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS" \
+  ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
+    "$root/bin/sesame_dvr" eval "
+      snapshot = SesameDvr.HostFingerprint.snapshot()
+      output =
+        case System.fetch_env!(\"SESAME_DVR_FINGERPRINT_FORMAT\") do
+          \"raw\" ->
+            snapshot[\"fingerprint\"] <> \"\\n\"
+
+          \"json\" ->
+            Jason.encode!(
+              %{
+                \"mode\" => \"fingerprint-only\",
+                \"generatedAt\" => DateTime.utc_now() |> DateTime.to_iso8601(),
+                \"version\" => SesameDvr.Version.info(),
+                \"fingerprint\" => snapshot[\"fingerprint\"],
+                \"snapshot\" => snapshot
+              },
+              pretty: true
+            ) <> \"\\n\"
+        end
+
+      IO.write(output)
+    " > "$output_file"
+
+  cat "$output_file"
+
+  if [[ -n "$FINGERPRINT_OUTPUT" ]]; then
+    install -D -m 0644 "$output_file" "$FINGERPRINT_OUTPUT"
+    log "wrote fingerprint output to $FINGERPRINT_OUTPUT"
+  fi
+}
+
+unpack_and_preflight() {
+  unpack_artifact
 
   local root
   root="$(release_root)"
@@ -968,7 +1054,22 @@ finish() {
   local status=$?
 
   if [[ "$status" -ne 0 ]]; then
-    warn "install failed with status $status"
+    if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
+      warn "fingerprint bootstrap failed with status $status"
+    else
+      warn "install failed with status $status"
+    fi
+
+    if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
+      if [[ -n "$WORK_DIR" ]]; then
+        warn "kept work dir for debugging: $WORK_DIR"
+      fi
+      if [[ -n "$STAGE_DIR" ]]; then
+        warn "kept staged release dir for debugging: $STAGE_DIR"
+      fi
+      exit "$status"
+    fi
+
     local rollback_status="not_needed"
     if [[ "$SWITCH_STARTED" == "1" ]]; then
       if rollback_install; then
@@ -988,6 +1089,11 @@ finish() {
       warn "kept backup dir: $BACKUP_DIR"
     fi
     exit "$status"
+  fi
+
+  if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
+    rm -rf "$WORK_DIR" "$STAGE_DIR" "$BACKUP_DIR"
+    exit 0
   fi
 
   if [[ "$MANIFEST_UPDATED" != "1" ]]; then
@@ -1022,6 +1128,13 @@ main() {
   prepare_workspace
   verify_checksum
   check_archive_contents
+
+  if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
+    unpack_artifact
+    fingerprint_only
+    return 0
+  fi
+
   unpack_and_preflight
   ensure_user_group
   backup_current_install

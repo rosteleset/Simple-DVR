@@ -301,6 +301,31 @@ ssh "$SERVER" '
 `sesame-dvr-install-backup-*`. Для ручного rollback окна можно добавить
 `--keep-backup`; иначе backup удаляется после успешного smoke.
 
+Если `license.json` для нового сервера ещё не выпущен, тот же script можно
+запустить в bootstrap mode. Он использует доставленный release artifact только
+как runtime helper, не требует исходников/Mix/Cargo, не проверяет license и
+ничего не устанавливает:
+
+```bash
+ssh "$SERVER" '
+  /usr/local/sbin/install-protected-artifact.sh \
+    --fingerprint-only \
+    --artifact-dir /var/dvr/tmp/<artifact-dir> \
+    --fingerprint-output /var/dvr/tmp/sesame-dvr-fingerprint.json
+'
+```
+
+Для `mix sesame_dvr.license sign` нужен raw fingerprint:
+
+```bash
+ssh "$SERVER" '
+  /usr/local/sbin/install-protected-artifact.sh \
+    --fingerprint-only \
+    --fingerprint-format raw \
+    --artifact-dir /var/dvr/tmp/<artifact-dir>
+'
+```
+
 ### Временный protected deploy с локальной no-ERTS сборкой
 
 Этот путь использовать только как временный workaround, когда нужно собрать
@@ -486,13 +511,15 @@ tar -tzf "$ARTIFACT" |
   echo "bad artifact"
 ```
 
-5. Перед переключением на RBT распаковать artifact во временный каталог и
-   выполнить eval с license/NIF/version. Private key на RBT не копировать.
-   Если fingerprint не совпал, снять новый через текущий release:
+5. Перед переключением на RBT выполнить install script preflight с
+   license/NIF/version. Private key на RBT не копировать. Если fingerprint не
+   совпал или license ещё не выпущен, снять новый через bootstrap mode:
 
 ```bash
-/var/dvr/tmp/<test-release>/sesame_dvr/bin/sesame_dvr eval \
-  'IO.puts(Jason.encode!(SesameDvr.HostFingerprint.snapshot(), pretty: true))'
+/usr/local/sbin/install-protected-artifact.sh \
+  --fingerprint-only \
+  --fingerprint-format raw \
+  --artifact-dir /var/dvr/tmp/<artifact-dir>
 ```
 
 Новый `license.json` подписывать только локально:
