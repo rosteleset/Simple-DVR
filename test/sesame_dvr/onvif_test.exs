@@ -573,6 +573,49 @@ defmodule SesameDvr.OnvifTest do
             }} = Events.create_subscription(device)
   end
 
+  test "rewrites ONVIF events XAddr host to configured device endpoint" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://10.63.253.115:8080/onvif/events"
+      assert request.body =~ "CreatePullPointSubscription"
+
+      {:ok,
+       """
+       <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+         <s:Body>
+           <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+             <tev:SubscriptionReference>
+               <wsa:Address>http://192.168.2.50/onvif/subscription/1</wsa:Address>
+             </tev:SubscriptionReference>
+           </tev:CreatePullPointSubscriptionResponse>
+         </s:Body>
+       </s:Envelope>
+       """}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev_rewrite_events",
+      host: "10.63.253.115",
+      port: 8080,
+      path: "/onvif/device_service",
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://192.168.2.50:80/onvif/events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert Events.event_xaddr(device) == "http://10.63.253.115:8080/onvif/events"
+
+    assert {:ok, %{url: "http://10.63.253.115:8080/onvif/subscription/1"}} =
+             Events.create_subscription(device)
+  end
+
   test "reads ONVIF camera time offset from GetSystemDateAndTime" do
     old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
 
@@ -622,6 +665,52 @@ defmodule SesameDvr.OnvifTest do
       DateTime.from_iso8601("2026-05-04T00:33:20Z") |> elem(1) |> DateTime.to_unix(:millisecond)
 
     assert {:ok, %{event_time_offset_ms: 10_800_000}} =
+             Events.device_time_offset_ms(device, server_now_ms: server_now_ms)
+  end
+
+  test "rewrites ONVIF device XAddr host when reading camera time" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://10.63.253.115:8080/onvif/device"
+      assert request.body =~ "GetSystemDateAndTime"
+
+      {:ok,
+       """
+       <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+         <s:Body>
+           <tds:GetSystemDateAndTimeResponse xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+             <tds:SystemDateAndTime>
+               <tt:UTCDateTime xmlns:tt="http://www.onvif.org/ver10/schema">
+                 <tt:Time><tt:Hour>0</tt:Hour><tt:Minute>33</tt:Minute><tt:Second>20</tt:Second></tt:Time>
+                 <tt:Date><tt:Year>2026</tt:Year><tt:Month>5</tt:Month><tt:Day>4</tt:Day></tt:Date>
+               </tt:UTCDateTime>
+             </tds:SystemDateAndTime>
+           </tds:GetSystemDateAndTimeResponse>
+         </s:Body>
+       </s:Envelope>
+       """}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev_rewrite_time",
+      host: "10.63.253.115",
+      port: 8080,
+      path: "/onvif/device_service",
+      capabilities: %{
+        "device" => %{
+          "available" => true,
+          "xaddr" => "http://192.168.2.50:80/onvif/device"
+        }
+      }
+    }
+
+    server_now_ms =
+      DateTime.from_iso8601("2026-05-04T00:33:20Z") |> elem(1) |> DateTime.to_unix(:millisecond)
+
+    assert {:ok, %{event_time_offset_ms: 0}} =
              Events.device_time_offset_ms(device, server_now_ms: server_now_ms)
   end
 

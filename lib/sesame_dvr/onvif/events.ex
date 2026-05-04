@@ -9,7 +9,9 @@ defmodule SesameDvr.Onvif.Events do
   @motion_topic_dialect "http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet"
 
   def event_xaddr(%OnvifDevice{} = device) do
-    get_in(device.capabilities || %{}, ["events", "xaddr"])
+    device
+    |> advertised_event_xaddr()
+    |> xaddr_for_configured_endpoint(device)
   end
 
   def supports_pull_point?(%OnvifDevice{} = device) do
@@ -209,8 +211,8 @@ defmodule SesameDvr.Onvif.Events do
 
   defp device_url(%OnvifDevice{} = device) do
     cond do
-      is_binary(get_in(device.capabilities || %{}, ["device", "xaddr"])) ->
-        {:ok, get_in(device.capabilities || %{}, ["device", "xaddr"])}
+      is_binary(device_xaddr(device)) ->
+        {:ok, device_xaddr(device)}
 
       is_binary(device.host) and String.trim(device.host) != "" ->
         {:ok,
@@ -580,12 +582,96 @@ defmodule SesameDvr.Onvif.Events do
     |> List.last()
   end
 
-  defp subscription_url(address, events_url) do
-    cond do
-      is_binary(address) and String.starts_with?(address, "http") -> address
-      true -> events_url
+  defp advertised_event_xaddr(%OnvifDevice{} = device) do
+    get_in(device.capabilities || %{}, ["events", "xaddr"])
+  end
+
+  defp device_xaddr(%OnvifDevice{} = device) do
+    device.capabilities
+    |> get_in(["device", "xaddr"])
+    |> xaddr_for_configured_endpoint(device)
+  end
+
+  defp xaddr_for_configured_endpoint(nil, _device), do: nil
+
+  defp xaddr_for_configured_endpoint(xaddr, %OnvifDevice{} = device) when is_binary(xaddr) do
+    original = String.trim(xaddr)
+
+    with %URI{scheme: scheme, host: xaddr_host} = uri
+         when is_binary(scheme) and is_binary(xaddr_host) <-
+           URI.parse(original),
+         true <- scheme in ["http", "https"],
+         device_host when is_binary(device_host) <- configured_host(device),
+         false <- same_host?(xaddr_host, device_host) do
+      uri
+      |> Map.put(:host, device_host)
+      |> Map.put(:port, device.port || uri.port || default_port(scheme))
+      |> URI.to_string()
+    else
+      _other -> original
     end
   end
+
+  defp xaddr_for_configured_endpoint(_xaddr, _device), do: nil
+
+  defp configured_host(%OnvifDevice{host: host}) when is_binary(host) do
+    host = String.trim(host)
+    if host == "", do: nil, else: unbracket_host(host)
+  end
+
+  defp configured_host(_device), do: nil
+
+  defp subscription_url(address, events_url) when is_binary(address) and is_binary(events_url) do
+    address = String.trim(address)
+
+    with true <- String.starts_with?(address, ["http://", "https://"]),
+         %URI{host: event_host} = event_uri when is_binary(event_host) <- URI.parse(events_url),
+         %URI{host: address_host} = address_uri when is_binary(address_host) <- URI.parse(address) do
+      if same_origin?(address_uri, event_uri) do
+        address
+      else
+        address_uri
+        |> Map.put(:scheme, event_uri.scheme || address_uri.scheme)
+        |> Map.put(:host, event_uri.host)
+        |> Map.put(:port, event_uri.port)
+        |> URI.to_string()
+      end
+    else
+      _other -> events_url
+    end
+  end
+
+  defp subscription_url(_address, events_url), do: events_url
+
+  defp same_origin?(left, right) do
+    same_host?(left.host, right.host) and uri_port(left) == uri_port(right) and
+      left.scheme == right.scheme
+  end
+
+  defp same_host?(left, right) when is_binary(left) and is_binary(right) do
+    normalize_host(left) == normalize_host(right)
+  end
+
+  defp same_host?(_left, _right), do: false
+
+  defp normalize_host(host) do
+    host
+    |> unbracket_host()
+    |> String.downcase()
+  end
+
+  defp unbracket_host(host) do
+    host
+    |> String.trim()
+    |> String.trim_leading("[")
+    |> String.trim_trailing("]")
+  end
+
+  defp uri_port(%URI{port: port}) when is_integer(port), do: port
+  defp uri_port(%URI{scheme: scheme}), do: default_port(scheme)
+
+  defp default_port("https"), do: 443
+  defp default_port(_scheme), do: 80
 
   defp tag_block(nil, _tag), do: nil
 
