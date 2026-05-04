@@ -1,6 +1,7 @@
 # TODO: installer, license server и protected NIF-core
 
 Дата создания: 2026-05-03.
+Дата актуализации: 2026-05-04.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -23,22 +24,61 @@ fallback вместо protected NIF path.
   build toolchain и private license keys.
 - Официальный installer не умеет собирать release на целевом сервере.
 - Offline `license.json` остается базой: signed payload, host fingerprint,
-  `expiresAt`, features и limits.
-- Online license server добавляет короткоживущий signed `lease.json`.
-- Protected NIF functions сами проверяют native license state, anchor state и
-  capabilities.
-- Общий protected artifact не пересобирается под каждый сервер; персонально под
-  instance собирается маленький `license_anchor.so`.
-- `license_anchor.so` не является только challenge-response проверкой. Он
-  содержит обязательную часть runtime-логики для критических NIF paths.
+  `notBefore` и `expiresAt`. Поля `customerId`, `features`, `limits` и `keyId`
+  нужно добавить следующей ревизией схемы.
+- Online license server должен добавить короткоживущий signed `lease.json`.
+- Protected NIF functions должны сами проверять native license state, anchor
+  state и capabilities.
+- Общий protected artifact в целевой схеме не пересобирается под каждый сервер;
+  персонально под instance собирается маленький `license_anchor.so`.
+- `license_anchor.so` должен быть не только challenge-response проверкой. Он
+  должен содержать обязательную часть runtime-логики для критических NIF paths.
 - На начальном этапе, до готовности общего protected artifact + per-instance
   anchor pipeline, допустима временная схема: мы собираем у себя весь protected
   server под fingerprint заказчика и деплоим ему уже собранные пакеты/модули,
   которые проверяют валидность license. Сервер клиента всё равно не получает
   исходники и не собирает проект локально.
-- Начинаем с выноса `SegmentIndex` core в NIF ради производительности, затем
-  добавляем functional anchor boundary и используем тот же native license guard
-  для protected runtime-функций.
+- Работу нужно вести двумя независимыми треками:
+  - packaging/license трек: source-less protected artifact, license status,
+    installer и update flow;
+  - native трек: SegmentIndex/NIF оптимизация, затем functional anchor boundary
+    и native license guard для protected runtime-функций.
+
+## Текущий статус
+
+Реализовано в текущем коде:
+
+- приложение, release, Mix tasks и env уже переименованы в `SesameDvr`,
+  `sesame_dvr`, `sesame-dvr` и `SESAME_DVR_*`;
+- есть базовая host-bound offline license:
+  - compiled public key `priv/license/sesame-dvr-license-public.pem`;
+  - default path `/var/lib/sesame-dvr/license.json`;
+  - `SESAME_DVR_LICENSE_REQUIRED`;
+  - `SESAME_DVR_LICENSE_PATH`;
+  - проверка подписи, fingerprint, `notBefore`, `expiresAt` при startup;
+- есть Mix task `mix sesame_dvr.license`:
+  - `fingerprint`;
+  - `public-key`;
+  - `sign`;
+  - `verify`;
+- есть `scripts/write-version-info.sh`, который пишет commit/branch/date в
+  `priv/server-version.json`;
+- текущий `rbt` deploy остается unprotected/source-based: `rsync` исходников,
+  `mix deps.get`, `mix compile`, `cargo build`/`scripts/build-ffmpeg-ingest-nif.sh`
+  на целевом сервере. Это допустимо только для внутреннего стенда и не является
+  production protected installer.
+
+Не реализовано:
+
+- protected artifact registry/download bucket;
+- checksum/signature verification для artifacts;
+- source-less customer installer;
+- license server, activation, online lease, revocation;
+- `SesameDvr.LicenseGuard` как runtime GenServer со status API/UI;
+- native Rust `license_guard`;
+- per-instance `license_anchor.so`;
+- protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS playlist;
+- `.deb`, `sesame-dvr-update`, `sesame-dvr repair`.
 
 ## Threat model и границы защиты
 
@@ -55,12 +95,23 @@ fallback вместо protected NIF path.
 
 ## Phase 0: baseline и packaging-дисциплина
 
-- [ ] Зафиксировать naming:
+- [x] Зафиксировать naming:
+  - runtime app/release: `sesame_dvr`;
+  - public product/service name: `Sesame DVR`;
+  - install path: `/opt/sesame-dvr`;
+  - state path: `/var/lib/sesame-dvr`;
+  - systemd units: `sesame-dvr`, `sesame-dvr-onvif`;
+  - env prefix: `SESAME_DVR_*`;
   - `protected` build — license required, no source delivery, no unprotected
     fallbacks для защищённых функций;
   - `unprotected` build — только внутренние стенды, отдельный artifact channel.
-- [ ] Добавить build metadata в artifact:
-  - branch, commit, build time;
+- [x] Добавить базовую build metadata:
+  - branch;
+  - commit;
+  - commit date;
+  - generatedAt;
+  - dirty flag.
+- [ ] Расширить build metadata в artifact:
   - protected/unprotected flag;
   - license public key id;
   - NIF ABI/version;
@@ -86,10 +137,13 @@ fallback вместо protected NIF path.
 Временная схема для первых production/customer install до полноценной
 инфраструктуры общего artifact + per-instance `license_anchor.so`.
 
-- [ ] Получить от заказчика host fingerprint:
-  - через временный fingerprint helper;
-  - через одноразовый diagnostic command;
-  - или через bootstrap installer в режиме `fingerprint-only`.
+- [x] Получить host fingerprint через текущий код:
+  - `mix sesame_dvr.license fingerprint`;
+  - release eval с `SesameDvr.HostFingerprint.snapshot()`.
+- [ ] Добавить source-less способ получить host fingerprint:
+  - временный fingerprint helper;
+  - одноразовый diagnostic command;
+  - bootstrap installer в режиме `fingerprint-only`.
 - [ ] На нашей trusted build-машине собрать protected server под этот
   fingerprint:
   - production public license key;
@@ -209,18 +263,20 @@ curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
   - target OS/arch;
   - checksum;
   - signature.
-- [ ] License payload fields:
+- [x] License payload v1 fields:
   - `schema`;
   - `licenseId`;
-  - `customerId`;
   - `serverName`;
   - `fingerprints`;
-  - `features`;
-  - `limits`;
   - `issuedAt`;
   - `notBefore`;
-  - `expiresAt`;
-  - `keyId`.
+  - `expiresAt`.
+- [ ] License payload v2 fields:
+  - `customerId`;
+  - `features`;
+  - `limits`;
+  - `keyId`;
+  - artifact/channel constraints.
 - [ ] Lease payload fields:
   - `schema`;
   - `licenseId`;
@@ -254,6 +310,12 @@ curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
 
 ## Phase 3: LicenseGuard в Elixir runtime
 
+- [x] Базовая startup-проверка offline license:
+  - читает `license.json`;
+  - проверяет подпись;
+  - проверяет expiry/notBefore;
+  - проверяет host fingerprint;
+  - падает при invalid license, если файл есть или license required.
 - [ ] Добавить `SesameDvr.LicenseGuard` GenServer.
 - [ ] Responsibilities:
   - читать `license.json` и `license-lease.json`;
@@ -624,22 +686,39 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 
 ## Suggested implementation order
 
-- [ ] 1. Создать fixtures и benchmark harness для `SegmentIndex`.
-- [ ] 2. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
-- [ ] 3. Подключить native backend под feature flag и сравнить с Elixir output.
-- [ ] 4. Провести production A/B SegmentIndex native vs Elixir.
-- [ ] 5. Подготовить bootstrap protected full-build package под fingerprint
+- [x] 1. Зафиксировать rename/naming `SesameDvr` / `sesame-dvr` /
+  `SESAME_DVR_*`.
+- [x] 2. Реализовать базовую offline host-bound license и Mix task
+  `sesame_dvr.license`.
+- [ ] 3. Расширить license payload до v2: `customerId`, `features`, `limits`,
+  `keyId`, artifact/channel constraints.
+- [ ] 4. Добавить license status API/UI без online lease: status, fingerprint,
+  licenseId, expiresAt, error reason.
+- [ ] 5. Расширить build metadata: protected flag, public key id, NIF ABI,
+  target OS/arch.
+- [ ] 6. Сделать source-less protected artifact packer:
+  - release;
+  - `ffmpeg_ingest_nif.so`;
+  - public key;
+  - no `.git`, `lib/**/*.ex`, `test/`, `native/src`;
+  - manifest/checksum.
+- [ ] 7. Добавить signature/checksum verification для artifacts.
+- [ ] 8. Сделать bootstrap protected full-build package под fingerprint
   заказчика, чтобы первые install не требовали локальной сборки и исходников.
-- [ ] 6. Разделить SegmentIndex native core на common NIF + functional anchor
-  boundary, пока с dev/test anchor.
-- [ ] 7. Реализовать license server draft и signed lease format.
-- [ ] 8. Реализовать anchor build service/API и installer download flow.
-- [ ] 9. Реализовать Elixir `LicenseGuard`.
-- [ ] 10. Реализовать Rust `license_guard`, anchor loader и native capability
+- [ ] 9. Сделать installer, который ставит precompiled artifact и не запускает
+  `mix`/`cargo` на сервере клиента.
+- [ ] 10. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
+- [ ] 11. Реализовать license server draft и signed lease format.
+- [ ] 12. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
-- [ ] 11. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
-  `HLS playlist core`.
-- [ ] 12. Собрать protected precompiled artifact pipeline.
-- [ ] 13. Сделать installer и update flow.
-- [ ] 14. Убрать protected CLI/source-build bypass paths из официального
+- [ ] 13. Реализовать anchor build service/API и installer download flow.
+- [ ] 14. Создать fixtures и benchmark harness для `SegmentIndex`.
+- [ ] 15. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
+- [ ] 16. Подключить native backend под feature flag и сравнить с Elixir output.
+- [ ] 17. Провести production A/B SegmentIndex native vs Elixir.
+- [ ] 18. Разделить SegmentIndex native core на common NIF + functional anchor
+  boundary, пока с dev/test anchor.
+- [ ] 19. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
+  `HLS playlist core` native capability checks.
+- [ ] 20. Убрать protected CLI/source-build bypass paths из официального
   production channel.
