@@ -9,7 +9,7 @@ A lightweight DVR service built with Elixir + FFmpeg for:
 - native WebRTC/WHEP playback for H.264 and browser-supported HEVC live streams
   with optional G.711 audio passthrough.
 
-Repository: `https://github.com/rosteleset/Sesame-DVR.git`
+Repository: `https://gitap.ru/SesameWare/SesameDVR.git`
 
 ## What the service does
 

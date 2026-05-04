@@ -9,7 +9,7 @@
 - native WebRTC/WHEP-воспроизведения H.264 и поддерживаемых браузером HEVC
   live-потоков с optional G.711 audio passthrough.
 
-Репозиторий: `https://github.com/rosteleset/Sesame-DVR.git`
+Репозиторий: `https://gitap.ru/SesameWare/SesameDVR.git`
 
 ## Что делает сервис
 
