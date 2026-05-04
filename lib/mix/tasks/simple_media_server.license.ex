@@ -1,6 +1,6 @@
 defmodule Mix.Tasks.SimpleMediaServer.License do
   @moduledoc """
-  Generates host fingerprints and signs or verifies SimpleDVR host licenses.
+  Generates host fingerprints and signs or verifies Sesame DVR host licenses.
   """
 
   use Mix.Task
@@ -8,7 +8,7 @@ defmodule Mix.Tasks.SimpleMediaServer.License do
   alias SimpleMediaServer.HostFingerprint
   alias SimpleMediaServer.License
 
-  @shortdoc "Manage SimpleDVR host-bound licenses"
+  @shortdoc "Manage Sesame DVR host-bound licenses"
 
   @usage """
   Usage:
@@ -25,7 +25,7 @@ defmodule Mix.Tasks.SimpleMediaServer.License do
     --expires-at ISO     Optional ISO-8601 expiration time
     --not-before ISO     Optional ISO-8601 activation time
     --out PATH           Write generated license JSON to PATH
-    --path PATH          License path for verify; defaults to SIMPLE_DVR_LICENSE_PATH or /var/lib/simple-dvr/license.json
+    --path PATH          License path for verify; defaults to SESAME_DVR_LICENSE_PATH or /var/lib/sesame-dvr/license.json
   """
 
   @switches [
@@ -85,7 +85,7 @@ defmodule Mix.Tasks.SimpleMediaServer.License do
       %{
         "schema" => "simple-dvr-license-v1",
         "licenseId" => Keyword.get(opts, :license_id) || default_license_id(),
-        "serverName" => Keyword.get(opts, :server_name) || "SimpleDVR server",
+        "serverName" => Keyword.get(opts, :server_name) || "Sesame DVR server",
         "fingerprints" => fingerprints,
         "issuedAt" => now_iso()
       }

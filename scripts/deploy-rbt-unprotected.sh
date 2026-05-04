@@ -2,7 +2,7 @@
 set -euo pipefail
 
 RBT_HOST="${RBT_HOST:-openclaw@rbt.sesameware.com}"
-REMOTE_DIR="${REMOTE_DIR:-/opt/simple-dvr}"
+REMOTE_DIR="${REMOTE_DIR:-/opt/sesame-dvr}"
 REMOTE_CONFIG_PATH="${REMOTE_CONFIG_PATH:-$REMOTE_DIR/config.json}"
 SERVICE="${SERVICE:-simple-media-server}"
 PORT="${PORT:-3000}"
@@ -134,10 +134,11 @@ override="$(mktemp)"
 {
   printf '%s\n' "[Service]"
   printf 'Environment=PORT=%s\n' "$PORT"
+  printf 'Environment=SESAME_DVR_CONFIG_PATH=%s\n' "$REMOTE_CONFIG_PATH"
   printf 'Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=%s\n' "$REMOTE_CONFIG_PATH"
   printf '%s\n' 'Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"'
-  printf 'Environment=SIMPLE_DVR_LICENSE_REQUIRED=false\n'
-  printf 'Environment=SIMPLE_DVR_LICENSE_PATH=%s\n' "$LICENSE_PATH"
+  printf 'Environment=SESAME_DVR_LICENSE_REQUIRED=false\n'
+  printf 'Environment=SESAME_DVR_LICENSE_PATH=%s\n' "$LICENSE_PATH"
 } > "$override"
 
 sudo -n install -m 0644 "$override" "/etc/systemd/system/${SERVICE}.service.d/zz-unprotected-rbt.conf"

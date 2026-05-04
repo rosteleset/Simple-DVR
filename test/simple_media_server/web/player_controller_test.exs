@@ -29,7 +29,7 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
 
     assert conn.status == 200
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
-    assert conn.resp_body =~ "Simple DVR Player"
+    assert conn.resp_body =~ "Sesame DVR Player"
     assert conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
     assert conn.resp_body =~ ~s(id="player-video")
     assert conn.resp_body =~ ~s(id="preview-canvas")
@@ -143,7 +143,7 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
              EventStore.append(
                "dev1",
                %{
-                 topic: "simple-dvr:onvif/collector/connection",
+                 topic: "sesame-dvr:onvif/collector/connection",
                  operation: "collector_connection_lost",
                  eventTime: "2026-05-01T18:00:30Z"
                },
@@ -154,7 +154,7 @@ defmodule SimpleMediaServer.Web.PlayerControllerTest do
              EventStore.append(
                "dev1",
                %{
-                 topic: "simple-dvr:onvif/collector/connection",
+                 topic: "sesame-dvr:onvif/collector/connection",
                  operation: "collector_connection_restored",
                  eventTime: "2026-05-01T18:00:40Z"
                },

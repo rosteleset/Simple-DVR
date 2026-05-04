@@ -31,7 +31,7 @@ const SESSION_TTL_MS: u64 = 15 * 60 * 1000;
 static WEBRTC_RUNTIME: Lazy<Result<Runtime, String>> = Lazy::new(|| {
     Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name("simple-dvr-webrtc")
+        .thread_name("sesame-dvr-webrtc")
         .enable_all()
         .build()
         .map_err(|e| format!("webrtc_runtime_start_failed:{e}"))

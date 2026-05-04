@@ -31,6 +31,11 @@ fallback вместо protected NIF path.
   instance собирается маленький `license_anchor.so`.
 - `license_anchor.so` не является только challenge-response проверкой. Он
   содержит обязательную часть runtime-логики для критических NIF paths.
+- На начальном этапе, до готовности общего protected artifact + per-instance
+  anchor pipeline, допустима временная схема: мы собираем у себя весь protected
+  server под fingerprint заказчика и деплоим ему уже собранные пакеты/модули,
+  которые проверяют валидность license. Сервер клиента всё равно не получает
+  исходники и не собирает проект локально.
 - Начинаем с выноса `SegmentIndex` core в NIF ради производительности, затем
   добавляем functional anchor boundary и используем тот же native license guard
   для protected runtime-функций.
@@ -68,20 +73,70 @@ fallback вместо protected NIF path.
   - release logs/crash dumps не должны раскрывать private internals больше
     необходимого для поддержки.
 - [ ] Ввести отдельный artifact registry или static download bucket:
-  - `simple-dvr_<version>_<arch>_protected.tar.zst`;
-  - `simple-dvr_<version>_<arch>_protected.deb`;
+  - `sesame-dvr_<version>_<arch>_protected.tar.zst`;
+  - `sesame-dvr_<version>_<arch>_protected.deb`;
   - checksum file;
   - detached signature.
 - [ ] Подписывать artifacts release-signing key, отдельным от license-signing
   key.
 - [ ] Installer обязан проверять checksum и signature до установки.
 
+## Phase 0.5: bootstrap protected build под fingerprint заказчика
+
+Временная схема для первых production/customer install до полноценной
+инфраструктуры общего artifact + per-instance `license_anchor.so`.
+
+- [ ] Получить от заказчика host fingerprint:
+  - через временный fingerprint helper;
+  - через одноразовый diagnostic command;
+  - или через bootstrap installer в режиме `fingerprint-only`.
+- [ ] На нашей trusted build-машине собрать protected server под этот
+  fingerprint:
+  - production public license key;
+  - customer/server fingerprint;
+  - license id/customer id;
+  - build id/version/channel;
+  - protected flag;
+  - license/lease verification code.
+- [ ] Сформировать customer-specific package:
+  - precompiled release;
+  - `ffmpeg_ingest_nif.so` и другие native modules;
+  - встроенные/сопутствующие license checks;
+  - signed `license.json`;
+  - optional initial `license-lease.json`;
+  - installer metadata.
+- [ ] Пакет не должен содержать:
+  - `.git`;
+  - `lib/**/*.ex`;
+  - `test/`;
+  - `native/src`;
+  - Rust/Elixir build scripts, если они не нужны runtime;
+  - private keys.
+- [ ] Деплой заказчику:
+  - installer скачивает или получает уже собранный customer-specific package;
+  - проверяет checksum/signature;
+  - устанавливает package без сборки;
+  - сохраняет `config.json` отдельно от package;
+  - запускает health checks.
+- [ ] Обновления в bootstrap-схеме:
+  - при изменении protected code пересобирать весь protected package под тот же
+    fingerprint;
+  - деплоить новый signed package целиком;
+  - rollback откатывает весь package целиком;
+  - переход на общий artifact + per-instance anchor оформить как отдельную
+    migration.
+- [ ] Acceptance criteria:
+  - customer server не имеет исходников и toolchain для сборки проекта;
+  - package не переносится на сервер с другим fingerprint;
+  - license expiry/revocation проверяется runtime-кодом;
+  - installer не умеет переключить этот package в unprotected mode.
+
 ## Phase 1: installer без сборки на сервере клиента
 
 - [ ] Сделать bootstrap installer:
 
 ```bash
-curl -fsSL https://install.example.com/simple-dvr.sh | sudo bash -s -- \
+curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
   --license SDVR-XXXX-XXXX \
   --dvr-root /var/dvr \
   --tmp-dir /var/dvr/tmp
@@ -91,16 +146,16 @@ curl -fsSL https://install.example.com/simple-dvr.sh | sudo bash -s -- \
   - определить OS/arch;
   - поставить только runtime-зависимости (`ffmpeg`, `openssl`, `ca-certificates`,
     system libs для NIF);
-  - создать user/group `simple-dvr`;
-  - создать `/opt/simple-dvr`, `/var/lib/simple-dvr`, `/var/dvr/tmp`;
+  - создать user/group `sesame-dvr`;
+  - создать `/opt/sesame-dvr`, `/var/lib/sesame-dvr`, `/var/dvr/tmp`;
   - скачать precompiled protected artifact;
   - проверить artifact signature;
   - распаковать/установить artifact без исходников;
   - поставить systemd units;
   - собрать host fingerprint через release eval/helper;
   - активировать license key на license server;
-  - сохранить `/var/lib/simple-dvr/license.json`;
-  - сохранить `/var/lib/simple-dvr/license-lease.json`;
+  - сохранить `/var/lib/sesame-dvr/license.json`;
+  - сохранить `/var/lib/sesame-dvr/license-lease.json`;
   - скачать и проверить персональный `license_anchor.so`;
   - включить service;
   - проверить health endpoint, загрузку `ffmpeg_ingest_nif.so` и anchor.
@@ -129,7 +184,7 @@ curl -fsSL https://install.example.com/simple-dvr.sh | sudo bash -s -- \
   - license key;
   - fingerprint snapshot;
   - build id;
-  - SimpleDVR version;
+  - Sesame DVR version;
   - hostname;
   - optional customer/server label.
 - [ ] Activation response:
@@ -288,9 +343,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - `anchor_metadata()`;
   - `anchor_init(build_id, fingerprint, license, lease)`;
   - `anchor_capabilities()`;
-  - `segment_index_normalize_entry(...)`;
-  - `segment_index_finalize_ranges(...)`;
-  - `hls_playlist_finalize(...)`;
+  - `segment_index_normalize_entries_batch(...)`;
+  - `segment_index_finalize_ranges_batch(...)`;
+  - `hls_playlist_finalize_batch(...)`;
   - `ingest_timestamp_plan(...)`;
   - `codec_sample_plan(...)`.
 - [ ] Handshake:
@@ -301,15 +356,31 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] Functional dependency rules:
   - результат anchor должен реально использоваться в critical path;
   - нельзя свести anchor к bool, который легко заменить stub'ом;
+  - anchor вызывается на границах plan/batch, а не на каждый packet/frame;
+  - общий NIF должен кэшировать plan/result и использовать его в hot loop без
+    повторного перехода в anchor;
   - fallback на Elixir implementation разрешён только dev/unprotected builds.
 - [ ] Performance guard:
   - не делать тяжелую crypto-проверку на каждый packet;
-  - per-packet anchor calls допускаются только для очень дешевых deterministic
-    transforms;
+  - не делать `dlopen`/symbol lookup/lock allocation в hot path;
+  - не дергать anchor из per-packet/per-frame ingest loop;
+  - не дергать anchor из per-sample WebRTC broadcast loop;
+  - per-segment anchor calls допустимы только после benchmark и только для
+    дешевого byte parser / pack operation;
+  - предпочтительны batched APIs: один вызов на batch segment paths, range set,
+    playlist или stream/session plan;
   - для hot ingest лучше получать session plan и использовать его локально.
+- [ ] Hot path budget:
+  - `derive_runtime_plan_key`: per stream/session/export start, low risk;
+  - `hls_playlist_finalize_batch`: per playlist response, low/medium risk;
+  - `segment_index_normalize_entries_batch`: per segment batch, medium risk;
+  - `segment_index_finalize_ranges_batch`: per range request/hour batch, medium
+    risk;
+  - RTP timestamp unwrap или codec adaptation per packet/sample не переносить в
+    anchor на первом этапе.
 - [ ] Installer сохраняет anchor:
-  - `/var/lib/simple-dvr/license_anchor.so` или другой protected state path;
-  - owner `simple-dvr`, mode `0640`/`0750`;
+  - `/var/lib/sesame-dvr/license_anchor.so` или другой protected state path;
+  - owner `sesame-dvr`, mode `0640`/`0750`;
   - проверка signature/checksum до установки.
 - [ ] Update flow:
   - при обновлении common artifact проверять ABI compatibility с anchor;
@@ -357,6 +428,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - compact entry pack/unpack salt/version;
   - duration inference edge rules;
   - final range boundary normalization.
+- [ ] SegmentIndex anchor вызовы делать batch-oriented:
+  - не вызывать anchor отдельно на каждый entry при массовом архивном запросе;
+  - batch normalize для `pending_segment_paths`;
+  - batch finalize для `entries_in_range`/`ranges`;
+  - измерить overhead batch boundary отдельно от основного native core.
 - [ ] Ввести Rust compact entry representation:
   - start unix;
   - duration;
@@ -392,7 +468,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - gaps/ranges equal;
   - deletion/replacement scenarios.
 - [ ] Сделать production A/B flag:
-  - `SIMPLE_DVR_SEGMENT_INDEX_BACKEND=elixir|native`;
+  - `SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir|native`;
   - для protected target default `native`;
   - убрать/закрыть fallback после стабилизации.
 - [ ] Acceptance criteria:
@@ -409,12 +485,16 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - ingest session plan частично получается из anchor;
   - candidates для anchor-owned logic: timestamp normalization plan,
     codec/sample adaptation policy, HEVC parameter-set repair policy;
+  - anchor не вызывается из per-packet `av_read_frame`/write loop; hot loop
+    использует заранее вычисленный plan;
   - protected build не fallback'ится на CLI `ffmpeg` при license error;
   - errors должны быть понятными: `license_required`, `license_expired`,
     `license_lease_expired`, `feature_disabled`, `max_streams_exceeded`.
 - [ ] `WebRTC WHEP`:
   - `nif_webrtc_whep_offer` требует capability `webrtc_whep`;
   - codec sample adaptation для WebRTC должен зависеть от anchor plan;
+  - anchor plan создаётся при session/track setup или keyframe boundary, а не
+    на каждый broadcast sample;
   - session creation refused без valid native license state;
   - close/list sessions можно оставить доступными для cleanup/status.
 - [ ] `MP4 export`:
@@ -424,6 +504,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - live/archive playlist generation использует native core;
   - native core требует capability `hls_playlist`;
   - playlist finalization/gap/discontinuity normalization использует anchor;
+  - anchor вызывается batch на весь playlist/range, а не отдельно на каждую
+    строку playlist;
   - protected build не должен иметь простой Elixir-only path, который можно
     включить config flag'ом.
 - [ ] `JPEG preview`:
@@ -433,18 +515,72 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 ## Phase 7: installer/update integration
 
 - [ ] `.deb` package:
-  - `simple-dvr-protected`;
+  - `sesame-dvr-protected`;
   - systemd units;
   - tmpfiles.d;
   - default env;
   - postinst health checks.
-- [ ] `simple-dvr-update` command:
+- [ ] `sesame-dvr-update` command:
   - проверить license status;
   - скачать signed artifact;
   - verify signature;
+  - определить, нужен ли новый `license_anchor.so`;
+  - скачать/собрать/проверить новый anchor при необходимости;
   - atomic switch current release symlink;
+  - atomic switch current anchor symlink;
   - restart service;
   - rollback on failed health check.
+- [ ] Update plan resolution:
+  - прочитать current main build id/version/channel;
+  - определить package mode: `customer-specific-full-build` или
+    `common-artifact-plus-anchor`;
+  - прочитать current anchor ABI/version/build id;
+  - получить target main build metadata;
+  - сравнить `requiredAnchorAbi`, `minAnchorVersion`, compatible anchor range;
+  - проверить текущий lease и при необходимости renew перед запросом anchor;
+  - запросить у license server новый anchor, если текущий несовместим.
+- [ ] Anchor update classes:
+  - bootstrap customer-specific full build: обновлять весь signed package под
+    fingerprint заказчика, без отдельного anchor lifecycle;
+  - patch внутри anchor без ABI change: можно заменить только anchor;
+  - backward-compatible ABI: новый main artifact может работать со старым
+    anchor, но использует новые функции при наличии;
+  - breaking ABI: обновлять только pair `main artifact + per-instance anchor`.
+- [ ] Atomic layout:
+
+```text
+/opt/sesame-dvr/releases/<build-id>/
+/opt/sesame-dvr/current -> /opt/sesame-dvr/releases/<build-id>/
+/var/lib/sesame-dvr/anchors/<anchor-id>.so
+/var/lib/sesame-dvr/current_anchor.so -> /var/lib/sesame-dvr/anchors/<anchor-id>.so
+```
+
+- [ ] Transactional update flow:
+  - stage target main artifact в новый release dir;
+  - stage target anchor в anchors dir;
+  - проверить подписи/checksum обоих artifacts;
+  - выполнить offline compatibility check main<->anchor;
+  - переключить оба symlink;
+  - рестартовать service;
+  - выполнить health checks;
+  - commit: оставить новые symlink;
+  - rollback: вернуть старый main symlink и старый anchor symlink.
+- [ ] License server для обновлений:
+  - по `activationId + buildId + arch + anchorAbi` выдаёт совместимый anchor;
+  - хранит историю выданных anchor builds;
+  - умеет повторно выдать тот же anchor для repair;
+  - не выдаёт anchor для revoked/expired/suspended license;
+  - возвращает понятную ошибку, если artifact требует новый license plan.
+- [ ] `sesame-dvr repair`:
+  - переустанавливает current main artifact;
+  - повторно скачивает current compatible anchor;
+  - сохраняет `config.json`, `license.json`, `license-lease.json`;
+  - не трогает архив.
+- [ ] Rollback constraints:
+  - old main artifact должен получить old compatible anchor;
+  - lease/license не откатываются, кроме explicit support procedure;
+  - если rollback main требует старый anchor ABI, update tool запрашивает
+    соответствующий anchor у license server или использует staged previous.
 - [ ] Support multiple servers:
   - installer config profile: `video-server`, `rbt`, future customer nodes;
   - per-server paths: `/var/dvr/tmp`, state dir, dvr root;
@@ -475,9 +611,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - move activation to new host;
   - rotate signing key.
 - [ ] Support diagnostics:
-  - `simple-dvr license status`;
-  - `simple-dvr license renew`;
-  - `simple-dvr license fingerprint`;
+  - `sesame-dvr license status`;
+  - `sesame-dvr license renew`;
+  - `sesame-dvr license fingerprint`;
   - safe support bundle without private keys.
 - [ ] Update existing docs:
   - `README.ru.md`;
@@ -492,16 +628,18 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] 2. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
 - [ ] 3. Подключить native backend под feature flag и сравнить с Elixir output.
 - [ ] 4. Провести production A/B SegmentIndex native vs Elixir.
-- [ ] 5. Разделить SegmentIndex native core на common NIF + functional anchor
+- [ ] 5. Подготовить bootstrap protected full-build package под fingerprint
+  заказчика, чтобы первые install не требовали локальной сборки и исходников.
+- [ ] 6. Разделить SegmentIndex native core на common NIF + functional anchor
   boundary, пока с dev/test anchor.
-- [ ] 6. Реализовать license server draft и signed lease format.
-- [ ] 7. Реализовать anchor build service/API и installer download flow.
-- [ ] 8. Реализовать Elixir `LicenseGuard`.
-- [ ] 9. Реализовать Rust `license_guard`, anchor loader и native capability
+- [ ] 7. Реализовать license server draft и signed lease format.
+- [ ] 8. Реализовать anchor build service/API и installer download flow.
+- [ ] 9. Реализовать Elixir `LicenseGuard`.
+- [ ] 10. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
-- [ ] 10. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
+- [ ] 11. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core`.
-- [ ] 11. Собрать protected precompiled artifact pipeline.
-- [ ] 12. Сделать installer и update flow.
-- [ ] 13. Убрать protected CLI/source-build bypass paths из официального
+- [ ] 12. Собрать protected precompiled artifact pipeline.
+- [ ] 13. Сделать installer и update flow.
+- [ ] 14. Убрать protected CLI/source-build bypass paths из официального
   production channel.

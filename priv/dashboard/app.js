@@ -1,4 +1,7 @@
 (() => {
+  const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
+  const LEGACY_MANAGEMENT_TOKEN_KEY = "simple-dvr-token";
+
   const state = {
     previous: null,
     history: null,
@@ -89,7 +92,7 @@
   }
 
   function token() {
-    return sessionStorage.getItem("simple-dvr-token") || "";
+    return sessionStorage.getItem(MANAGEMENT_TOKEN_KEY) || sessionStorage.getItem(LEGACY_MANAGEMENT_TOKEN_KEY) || "";
   }
 
   function applyQueryToken() {
@@ -106,7 +109,8 @@
     }
 
     if (queryToken) {
-      sessionStorage.setItem("simple-dvr-token", queryToken);
+      sessionStorage.setItem(MANAGEMENT_TOKEN_KEY, queryToken);
+      sessionStorage.removeItem(LEGACY_MANAGEMENT_TOKEN_KEY);
     }
     if (changed && window.history && window.history.replaceState) {
       window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
@@ -366,7 +370,7 @@
   function historyMemoryLayers() {
     return [
       {
-        label: "Simple DVR",
+        label: "Sesame DVR",
         color: "#5b84ff",
         fillColor: "rgba(91, 132, 255, 0.46)",
         value: historyDvrMemoryPercent,
@@ -580,7 +584,7 @@
     const ingestNative = historyIngestNativeMemoryBytes(row);
     const ingestProcess = historyIngestProcessMemoryBytes(row);
     const parts = [
-      ["Simple DVR", historyDvrMemoryBytes(row)],
+      ["Sesame DVR", historyDvrMemoryBytes(row)],
       [
         "Ingest",
         historyIngestMemoryBytes(row),

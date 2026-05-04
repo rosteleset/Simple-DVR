@@ -16,6 +16,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   @max_pull_interval_ms 600_000
   @pull_message_limit 50
   @retry_delay_ms 10_000
+  @camera_time_refresh_ms 60 * 60_000
   @status_table :simple_media_server_onvif_event_subscriber_status
   @compact_memory_threshold_bytes 1_000_000
 
@@ -122,7 +123,9 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       motion_state: %{},
       connectivity: :unknown,
       pull_interval_ms: pull_interval_ms(device),
-      filtered: nil
+      filtered: nil,
+      camera_time_offset_ms: nil,
+      camera_time_checked_at_ms: nil
     }
 
     put_status(state)
@@ -150,6 +153,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
         connected_at = received_at()
         state = maybe_record_connection_restored(state, connected_at, "subscribe")
+        state = maybe_refresh_camera_time_offset(state, true)
 
         next_state = %{
           state
@@ -198,6 +202,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       {:ok, %{events: events, notification_count: notification_count}} ->
         received_at = received_at()
         state = maybe_record_connection_restored(state, received_at, "pull")
+        state = maybe_refresh_camera_time_offset(state)
 
         {stored_events, motion_state, dropped} =
           filter_motion_transitions(events, state.motion_state)
@@ -205,7 +210,9 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
         Enum.each(stored_events, fn event ->
           EventStore.append(
             state.device.id,
-            Map.put_new(event, :receivedAt, received_at),
+            event
+            |> Map.put_new(:receivedAt, received_at)
+            |> maybe_put_camera_time_offset(state.camera_time_offset_ms),
             event_retention_days(state.device)
           )
         end)
@@ -305,7 +312,8 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
       connectionState: Atom.to_string(state.connectivity),
       pullIntervalMs: state.pull_interval_ms,
       filtered: state.filtered,
-      eventsXaddr: Events.event_xaddr(state.device)
+      eventsXaddr: Events.event_xaddr(state.device),
+      cameraTimeOffsetMs: state.camera_time_offset_ms
     }
   end
 
@@ -408,7 +416,7 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
 
   defp connection_event(device, operation, timestamp, data) do
     %{
-      topic: "simple-dvr:onvif/collector/connection",
+      topic: "sesame-dvr:onvif/collector/connection",
       operation: operation,
       eventTime: timestamp,
       receivedAt: timestamp,
@@ -493,6 +501,37 @@ defmodule SimpleMediaServer.Onvif.EventSubscriber do
   defp pull_timeout?({:exit, :timeout}), do: true
   defp pull_timeout?({:exit, {:timeout, _reason}}), do: true
   defp pull_timeout?(_reason), do: false
+
+  defp maybe_refresh_camera_time_offset(state, force \\ false) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    due? =
+      force or is_nil(state.camera_time_checked_at_ms) or
+        now_ms - state.camera_time_checked_at_ms >= @camera_time_refresh_ms
+
+    if due? do
+      checked_at_ms = now_ms
+
+      case Events.device_time_offset_ms(state.device) do
+        {:ok, %{event_time_offset_ms: offset_ms}} when is_integer(offset_ms) ->
+          %{
+            state
+            | camera_time_offset_ms: offset_ms,
+              camera_time_checked_at_ms: checked_at_ms
+          }
+
+        _other ->
+          %{state | camera_time_checked_at_ms: checked_at_ms}
+      end
+    else
+      state
+    end
+  end
+
+  defp maybe_put_camera_time_offset(event, offset_ms) when is_integer(offset_ms),
+    do: Map.put_new(event, :cameraTimeOffsetMs, offset_ms)
+
+  defp maybe_put_camera_time_offset(event, _offset_ms), do: event
 
   defp motion_state_value(event) do
     case event_value(event, :motion) do

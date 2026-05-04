@@ -12,7 +12,7 @@ defmodule SimpleMediaServer.Application do
 
     role = SimpleMediaServer.runtime_role()
 
-    Logger.info("Starting SimpleDVR role=#{role}")
+    Logger.info("Starting Sesame DVR role=#{role}")
 
     base_children = [
       {SimpleMediaServer.Config.Store, []},

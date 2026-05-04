@@ -373,6 +373,46 @@ defmodule SimpleMediaServer.OnvifTest do
              EventStore.list(device_id, %{"limit" => "10"})
   end
 
+  test "normalizes unzoned ONVIF eventTime through camera time offset instead of receivedAt" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_events_offset_#{System.unique_integer([:positive])}"
+      )
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+
+    assert :ok =
+             EventStore.append(
+               "dev_offset",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-04T03:33:20",
+                 receivedAt: "2026-05-04T00:40:00Z",
+                 cameraTimeOffsetMs: 10_800_000,
+                 motion: false
+               },
+               7
+             )
+
+    assert %{total: 1, events: [stored], timelineEvents: [timeline_event]} =
+             EventStore.list("dev_offset", %{
+               "from" => "1777854700000",
+               "to" => "1777854900000",
+               "timeline" => "true"
+             })
+
+    assert stored["unixMs"] == 1_777_854_800_000
+    assert timeline_event["unixMs"] == 1_777_854_800_000
+  end
+
   test "keeps only ONVIF motion state transitions" do
     events = [
       %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},
@@ -447,6 +487,58 @@ defmodule SimpleMediaServer.OnvifTest do
               filtered: true,
               termination_time: "2026-05-01T19:00:00Z"
             }} = Events.create_subscription(device)
+  end
+
+  test "reads ONVIF camera time offset from GetSystemDateAndTime" do
+    old_client = Application.get_env(:simple_media_server, :onvif_events_client)
+
+    Application.put_env(:simple_media_server, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://camera.local/onvif/device_service"
+      assert request.body =~ "GetSystemDateAndTime"
+
+      {:ok,
+       """
+       <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+         <s:Body>
+           <tds:GetSystemDateAndTimeResponse xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+             <tds:SystemDateAndTime>
+               <tt:UTCDateTime xmlns:tt="http://www.onvif.org/ver10/schema">
+                 <tt:Time><tt:Hour>0</tt:Hour><tt:Minute>33</tt:Minute><tt:Second>20</tt:Second></tt:Time>
+                 <tt:Date><tt:Year>2026</tt:Year><tt:Month>5</tt:Month><tt:Day>4</tt:Day></tt:Date>
+               </tt:UTCDateTime>
+               <tt:LocalDateTime xmlns:tt="http://www.onvif.org/ver10/schema">
+                 <tt:Time><tt:Hour>3</tt:Hour><tt:Minute>33</tt:Minute><tt:Second>20</tt:Second></tt:Time>
+                 <tt:Date><tt:Year>2026</tt:Year><tt:Month>5</tt:Month><tt:Day>4</tt:Day></tt:Date>
+               </tt:LocalDateTime>
+             </tds:SystemDateAndTime>
+           </tds:GetSystemDateAndTimeResponse>
+         </s:Body>
+       </s:Envelope>
+       """}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev_time",
+      host: "camera.local",
+      port: 80,
+      path: "/onvif/device_service",
+      username: "admin",
+      password: "secret",
+      capabilities: %{
+        "device" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/device_service"
+        }
+      }
+    }
+
+    server_now_ms =
+      DateTime.from_iso8601("2026-05-04T00:33:20Z") |> elem(1) |> DateTime.to_unix(:millisecond)
+
+    assert {:ok, %{event_time_offset_ms: 10_800_000}} =
+             Events.device_time_offset_ms(device, server_now_ms: server_now_ms)
   end
 
   test "falls back to unfiltered ONVIF subscription when filtered request returns HTTP 500" do

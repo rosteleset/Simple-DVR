@@ -7,7 +7,7 @@ DVR_ROOT="${DVR_ROOT:-/var/dvr}"
 PORT="${PORT:-3000}"
 WAIT_SECONDS="${WAIT_SECONDS:-45}"
 CAMERAS="${CAMERAS:-}"
-CONFIG_PATH="${CONFIG_PATH:-/opt/simple-dvr/config.json}"
+CONFIG_PATH="${CONFIG_PATH:-/opt/sesame-dvr/config.json}"
 TMP_DIR="${TMP_DIR:-/tmp}"
 MANAGEMENT_TOKEN="${MANAGEMENT_TOKEN:-}"
 

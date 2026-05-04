@@ -8,7 +8,8 @@ defmodule SimpleMediaServer.Version do
   end
 
   def version_info_path do
-    env_path("SIMPLE_DVR_VERSION_INFO_PATH") ||
+    env_path("SESAME_DVR_VERSION_INFO_PATH") ||
+      env_path("SIMPLE_DVR_VERSION_INFO_PATH") ||
       env_path("SIMPLE_MEDIA_SERVER_VERSION_INFO_PATH") ||
       Application.get_env(:simple_media_server, :version_info_path) ||
       priv_version_info_path()

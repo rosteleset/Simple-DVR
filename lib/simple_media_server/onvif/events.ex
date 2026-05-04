@@ -17,6 +17,18 @@ defmodule SimpleMediaServer.Onvif.Events do
     truthy?(features["WSPullPointSupport"]) or map_size(features) == 0
   end
 
+  def device_time_offset_ms(%OnvifDevice{} = device, opts \\ []) do
+    with {:ok, device_url} <- device_url(device),
+         body <- get_system_date_and_time_envelope(device.username, device.password),
+         {:ok, response_body} <-
+           soap_post(device_url, body, Keyword.get(opts, :timeout_ms, @default_timeout_ms)) do
+      parse_device_time_offset_response(
+        response_body,
+        Keyword.get(opts, :server_now_ms, DateTime.utc_now() |> DateTime.to_unix(:millisecond))
+      )
+    end
+  end
+
   def create_subscription(%OnvifDevice{} = device, opts \\ []) do
     with {:ok, events_url} <- events_url(device) do
       case create_subscription_request(device, events_url, true, opts) do
@@ -195,6 +207,20 @@ defmodule SimpleMediaServer.Onvif.Events do
     end
   end
 
+  defp device_url(%OnvifDevice{} = device) do
+    cond do
+      is_binary(get_in(device.capabilities || %{}, ["device", "xaddr"])) ->
+        {:ok, get_in(device.capabilities || %{}, ["device", "xaddr"])}
+
+      is_binary(device.host) and String.trim(device.host) != "" ->
+        {:ok,
+         "http://#{device.host}:#{device.port || 80}#{device.path || "/onvif/device_service"}"}
+
+      true ->
+        {:error, :device_xaddr_missing}
+    end
+  end
+
   defp soap_post(url, body, timeout_ms) do
     client = Application.get_env(:simple_media_server, :onvif_events_client)
 
@@ -252,12 +278,145 @@ defmodule SimpleMediaServer.Onvif.Events do
     """
   end
 
+  defp get_system_date_and_time_envelope(username, password) do
+    security = wsse_security_header(username, password)
+
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <s:Envelope
+      xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+      xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+      <s:Header>#{security}</s:Header>
+      <s:Body>
+        <tds:GetSystemDateAndTime/>
+      </s:Body>
+    </s:Envelope>
+    """
+  end
+
   defp motion_filter do
     """
     <tev:Filter>
       <wsnt:TopicExpression Dialect="#{@motion_topic_dialect}">#{@motion_topic}</wsnt:TopicExpression>
     </tev:Filter>
     """
+  end
+
+  defp parse_device_time_offset_response(body, server_now_ms) when is_binary(body) do
+    cond do
+      body =~ "GetSystemDateAndTimeResponse" ->
+        system_time = tag_block(body, "SystemDateAndTime")
+        utc_ms = system_date_time_ms(system_time, "UTCDateTime")
+        local_ms = naive_date_time_ms(system_time, "LocalDateTime")
+
+        offset_ms =
+          cond do
+            is_integer(local_ms) ->
+              local_ms - server_now_ms
+
+            is_integer(utc_ms) ->
+              utc_ms - server_now_ms
+
+            true ->
+              nil
+          end
+
+        if is_integer(offset_ms) do
+          {:ok,
+           %{
+             event_time_offset_ms: offset_ms,
+             camera_utc_ms: utc_ms,
+             camera_local_ms: local_ms
+           }}
+        else
+          {:error, :device_time_unavailable}
+        end
+
+      auth_fault?(body) ->
+        {:error, {:auth_failed, fault_text(body)}}
+
+      fault_text(body) ->
+        {:error, {:soap_fault, fault_text(body)}}
+
+      true ->
+        {:error, :unexpected_response}
+    end
+  end
+
+  defp system_date_time_ms(nil, _tag), do: nil
+
+  defp system_date_time_ms(body, tag) do
+    body
+    |> tag_block(tag)
+    |> date_time_parts()
+    |> case do
+      {year, month, day, hour, minute, second}
+      when is_integer(year) and is_integer(month) and is_integer(day) and is_integer(hour) and
+             is_integer(minute) and is_integer(second) ->
+        with {:ok, date} <- Date.new(year, month, day),
+             {:ok, time} <- Time.new(hour, minute, second),
+             {:ok, datetime} <- DateTime.new(date, time, "Etc/UTC") do
+          DateTime.to_unix(datetime, :millisecond)
+        else
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp naive_date_time_ms(nil, _tag), do: nil
+
+  defp naive_date_time_ms(body, tag) do
+    body
+    |> tag_block(tag)
+    |> date_time_parts()
+    |> case do
+      {year, month, day, hour, minute, second}
+      when is_integer(year) and is_integer(month) and is_integer(day) and is_integer(hour) and
+             is_integer(minute) and is_integer(second) ->
+        with {:ok, date} <- Date.new(year, month, day),
+             {:ok, time} <- Time.new(hour, minute, second),
+             {:ok, naive} <- NaiveDateTime.new(date, time) do
+          naive
+          |> DateTime.from_naive!("Etc/UTC")
+          |> DateTime.to_unix(:millisecond)
+        else
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp date_time_parts(nil), do: nil
+
+  defp date_time_parts(body) do
+    with year when is_integer(year) <- int_tag(body, "Year"),
+         month when is_integer(month) <- int_tag(body, "Month"),
+         day when is_integer(day) <- int_tag(body, "Day"),
+         hour when is_integer(hour) <- int_tag(body, "Hour"),
+         minute when is_integer(minute) <- int_tag(body, "Minute"),
+         second when is_integer(second) <- int_tag(body, "Second") do
+      {year, month, day, hour, minute, second}
+    else
+      _other -> nil
+    end
+  end
+
+  defp int_tag(body, tag) do
+    case tag_text(body, tag) do
+      value when is_binary(value) ->
+        case Integer.parse(value) do
+          {integer, ""} -> integer
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
   end
 
   defp pull_messages_envelope(username, password, url, reference_parameters, timeout, limit) do

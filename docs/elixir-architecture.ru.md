@@ -9,7 +9,7 @@ English version: [elixir-architecture.md](./elixir-architecture.md)
 
 ## Обзор рантайма
 
-SimpleDVR — это Elixir supervision tree вокруг ingest камер, индекса DVR,
+Sesame DVR — это Elixir supervision tree вокруг ingest камер, индекса DVR,
 синтеза HLS-плейлистов, native WebRTC/WHEP, генерации preview, retention
 cleanup и admin API. Файловая система под `dvrRoot` остаётся
 источником истины; базы данных нет.
@@ -197,7 +197,7 @@ string во внутренний playlist URL.
 (`application/sdp`), применяет тот же `PlaybackAuth`, что и HLS playlists, и
 вызывает `Native.FFmpegIngest.webrtc_whep_offer/4`. В Rust NIF создаётся
 WebRTC peer connection на базе `webrtc-rs`; ICE, DTLS, SRTP, RTP и RTCP
-обрабатывает готовая библиотека, а SimpleDVR прокидывает H.264/HEVC video
+обрабатывает готовая библиотека, а Sesame DVR прокидывает H.264/HEVC video
 samples и optional G.711 audio packets из существующего libavformat ingest
 loop. HEVC выбирается только когда stream metadata сообщает HEVC/H.265 и
 browser offer содержит `H265/90000` или `HEVC/90000`.
@@ -260,7 +260,7 @@ compact samples в state dir и держит 7 суток истории для 
 - `Ingest CPU` — сумма per-stream CPU из `IngestProfiler`, нормированная на
   число logical cores; raw `totalCpuPercent` в профиле остаётся в шкале
   "один core = 100%";
-- `Simple DVR` — сумма измеримых CPU слоёв внутри сервиса: `Ingest` плюс
+- `Sesame DVR` — сумма измеримых CPU слоёв внутри сервиса: `Ingest` плюс
   `BEAM other`;
 - `BEAM other` — OS CPU процесса `beam.smp` за вычетом измеренного ingest CPU
   внутри native ingest threads; сюда попадают HTTP/API, `SegmentWatcher`,
@@ -268,11 +268,11 @@ compact samples в state dir и держит 7 суток истории для 
   работа;
 - `nginx` — отдельный OS CPU слой по nginx processes из `/proc/*/stat`;
 - `Остальной CPU` — разница между total host CPU и измеренными слоями
-  `Simple DVR`/`nginx`;
+  `Sesame DVR`/`nginx`;
 - `RX/TX` — bytes delta между соседними samples, переведённая в bit/s;
 - RAM, BEAM runtime/RSS и disks — point-in-time gauges, а не средние
   значения. `BEAM runtime` берётся из `:erlang.memory(:total)`, а
-  `BEAM RSS / native` — из summed RSS процессов `beam.smp` Simple DVR. Разница
+  `BEAM RSS / native` — из summed RSS процессов `beam.smp` Sesame DVR. Разница
   между ними обычно показывает native-память внутри BEAM process, включая
   `ffmpeg_nif`/libav и thread stacks.
 

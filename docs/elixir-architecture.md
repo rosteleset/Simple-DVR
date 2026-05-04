@@ -9,7 +9,7 @@ part of the default build or runtime.
 
 ## Runtime Overview
 
-SimpleDVR is an Elixir supervision tree around camera ingest, DVR indexing,
+Sesame DVR is an Elixir supervision tree around camera ingest, DVR indexing,
 HLS playlist synthesis, native WebRTC/WHEP, preview generation, retention
 cleanup, and the admin API. The filesystem under `dvrRoot`
 remains the source of truth; there is no database.
@@ -193,7 +193,7 @@ forward the original query string to the internal playlist URL.
 (`application/sdp`), applies the same `PlaybackAuth` used by HLS playlists, and
 calls `Native.FFmpegIngest.webrtc_whep_offer/4`. The Rust NIF creates a WebRTC
 peer connection through `webrtc-rs`; ICE, DTLS, SRTP, RTP, and RTCP are handled
-by the library, while SimpleDVR forwards H.264/HEVC video samples and optional
+by the library, while Sesame DVR forwards H.264/HEVC video samples and optional
 G.711 audio packets from the existing libavformat ingest loop. HEVC is selected
 only when stream metadata reports HEVC/H.265 and the browser offer advertises
 `H265/90000` or `HEVC/90000`.
@@ -261,18 +261,18 @@ have these meanings:
 - `Ingest CPU` is the summed per-stream CPU from `IngestProfiler`, normalized
   by logical core count; the raw `totalCpuPercent` in the profile keeps the
   "one core = 100%" scale.
-- `Simple DVR` is the sum of measurable in-service CPU layers: `Ingest`,
+- `Sesame DVR` is the sum of measurable in-service CPU layers: `Ingest`,
   `ONVIF`, and `BEAM other`. On split-runtime deployments this includes both
-  `simple-dvr.service` and `simple-dvr-onvif.service`.
-- `ONVIF` is the OS CPU attributed to `simple-dvr-onvif.service`, found through
+  `sesame-dvr.service` and `sesame-dvr-onvif.service`.
+- `ONVIF` is the OS CPU attributed to `sesame-dvr-onvif.service`, found through
   `/proc/<pid>/cgroup`.
-- `BEAM other` is Simple DVR `beam.smp` OS CPU minus measured ingest CPU and
+- `BEAM other` is Sesame DVR `beam.smp` OS CPU minus measured ingest CPU and
   ONVIF CPU. It includes HTTP/API, `SegmentWatcher`, `SegmentIndex`, retention,
   stores, schedulers, and other Elixir/OTP work. The Dashboard finds split
   runtime BEAM processes through `/proc/<pid>/cgroup`.
 - `nginx` is a separate OS CPU layer from nginx processes in `/proc/*/stat`.
 - `Host other` is the difference between total host CPU and the measured
-  `Simple DVR`/`nginx` layers.
+  `Sesame DVR`/`nginx` layers.
 - `RX/TX` are byte-counter deltas between neighboring samples, converted to
   bits/sec.
 - RAM, BEAM runtime/RSS, and disk usage are point-in-time gauges, not averages.
@@ -280,7 +280,7 @@ have these meanings:
   an estimated native `ffmpeg_nif` part inside the main DVR `beam.smp`
   (`dvr beam RSS/PSS - erlang:memory(:total)` while `ffmpeg_nif` streams are
   running). The history chart plots `BEAM runtime` from `:erlang.memory(:total)`
-  separately from summed `BEAM RSS / native` for all Simple DVR `beam.smp`
+  separately from summed `BEAM RSS / native` for all Sesame DVR `beam.smp`
   processes.
 
 `ffmpeg`/`ffprobe` preview/probe/archive helpers are fallback or short-lived

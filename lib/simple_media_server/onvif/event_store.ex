@@ -96,9 +96,15 @@ defmodule SimpleMediaServer.Onvif.EventStore do
     received_at = explicit_received_at || DateTime.utc_now() |> DateTime.to_iso8601()
     event_time_value = string_value(event, :eventTime)
     event_time = event_time_value || received_at
+    camera_time_offset_ms = int_value(event, :cameraTimeOffsetMs)
 
     effective_unix_ms =
-      event_unix_ms(event_time, explicit_received_at, string_value(event, :unixMs))
+      event_unix_ms(
+        event_time,
+        explicit_received_at,
+        string_value(event, :unixMs),
+        camera_time_offset_ms
+      )
 
     store_received_at? = not is_nil(explicit_received_at) or is_nil(event_time_value)
 
@@ -342,20 +348,38 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   defp unix_ms_param(value), do: unix_ms(value)
 
   defp event_unix_ms(event) do
-    event_unix_ms(event["eventTime"], event["receivedAt"], event["unixMs"])
+    event_unix_ms(
+      event["eventTime"],
+      event["receivedAt"],
+      event["unixMs"],
+      int_value(event, :cameraTimeOffsetMs)
+    )
   end
 
-  defp event_unix_ms(event_time, received_at, stored_unix_ms) do
+  defp event_unix_ms(event_time, received_at, stored_unix_ms, camera_time_offset_ms) do
     event_ms = unix_ms_or_nil(event_time)
+    event_local_ms = naive_iso_ms_or_nil(event_time)
     received_ms = unix_ms_or_nil(received_at)
     stored_ms = unix_ms_or_nil(stored_unix_ms)
 
     cond do
-      skewed_event_time?(event_ms, received_ms) -> received_ms
-      not is_nil(event_ms) -> event_ms
-      not is_nil(stored_ms) -> stored_ms
-      not is_nil(received_ms) -> received_ms
-      true -> now_ms()
+      is_integer(camera_time_offset_ms) and is_integer(event_local_ms) ->
+        event_local_ms - camera_time_offset_ms
+
+      skewed_event_time?(event_ms, received_ms) ->
+        received_ms
+
+      not is_nil(event_ms) ->
+        event_ms
+
+      not is_nil(stored_ms) ->
+        stored_ms
+
+      not is_nil(received_ms) ->
+        received_ms
+
+      true ->
+        now_ms()
     end
   end
 
@@ -396,6 +420,39 @@ defmodule SimpleMediaServer.Onvif.EventStore do
   end
 
   defp unix_ms_or_nil(_value), do: nil
+
+  defp naive_iso_ms_or_nil(value) when is_binary(value) do
+    case NaiveDateTime.from_iso8601(String.trim(value)) do
+      {:ok, naive} ->
+        naive
+        |> DateTime.from_naive!("Etc/UTC")
+        |> DateTime.to_unix(:millisecond)
+
+      _other ->
+        nil
+    end
+  end
+
+  defp naive_iso_ms_or_nil(_value), do: nil
+
+  defp int_value(map, key) do
+    case string_value(map, key) do
+      value when is_integer(value) ->
+        value
+
+      value when is_float(value) ->
+        trunc(value)
+
+      value when is_binary(value) ->
+        case Integer.parse(String.trim(value)) do
+          {integer, ""} -> integer
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
 
   defp skewed_event_time?(event_ms, received_ms)
        when is_integer(event_ms) and is_integer(received_ms) do

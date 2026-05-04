@@ -13,7 +13,12 @@ defmodule SimpleMediaServer.SystemMetrics do
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
-  @simple_dvr_units MapSet.new(["simple-dvr.service", "simple-dvr-onvif.service"])
+  @simple_dvr_units MapSet.new([
+                      "sesame-dvr.service",
+                      "sesame-dvr-onvif.service",
+                      "simple-dvr.service",
+                      "simple-dvr-onvif.service"
+                    ])
 
   def snapshot(opts \\ []) do
     opts = snapshot_opts(opts)
@@ -848,7 +853,9 @@ defmodule SimpleMediaServer.SystemMetrics do
   end
 
   defp service_unit_from_cgroup(content) when is_binary(content) do
-    Regex.run(~r/(simple-dvr(?:-onvif)?\.service)/, content, capture: :all_but_first)
+    Regex.run(~r/((?:sesame-dvr|simple-dvr)(?:-onvif)?\.service)/, content,
+      capture: :all_but_first
+    )
     |> case do
       [unit] -> unit
       _other -> nil
@@ -860,8 +867,8 @@ defmodule SimpleMediaServer.SystemMetrics do
 
     cond do
       pid == current_pid -> SimpleMediaServer.runtime_role() |> Atom.to_string()
-      unit == "simple-dvr.service" -> "dvr"
-      unit == "simple-dvr-onvif.service" -> "onvif"
+      unit in ["sesame-dvr.service", "simple-dvr.service"] -> "dvr"
+      unit in ["sesame-dvr-onvif.service", "simple-dvr-onvif.service"] -> "onvif"
       true -> nil
     end
   rescue

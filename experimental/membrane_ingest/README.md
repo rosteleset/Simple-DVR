@@ -4,7 +4,7 @@ This directory keeps the removed Membrane ingest producer, its vendored patches,
 the H26x parser NIF prototype, and the related tests as reference material.
 
 It is not part of the default Mix build, is not exposed by the admin UI/API
-configuration, and is not used by the current SimpleDVR runtime. The supported
+configuration, and is not used by the current Sesame DVR runtime. The supported
 runtime ingest producers are only:
 
 - `ffmpeg_nif`

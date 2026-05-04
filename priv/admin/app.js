@@ -1,7 +1,13 @@
 (() => {
   const ADMIN_REFRESH_MS = 10000;
-  const STREAM_PAGE_SIZE_KEY = "simple-dvr-stream-page-size";
-  const ONVIF_CAPABILITIES_EXPANDED_KEY = "simple-dvr-onvif-capabilities-expanded";
+  const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
+  const LEGACY_MANAGEMENT_TOKEN_KEY = "simple-dvr-token";
+  const WHEP_BASE_KEY = "sesame-dvr-whep-base";
+  const LEGACY_WHEP_BASE_KEY = "simple-dvr-whep-base";
+  const STREAM_PAGE_SIZE_KEY = "sesame-dvr-stream-page-size";
+  const LEGACY_STREAM_PAGE_SIZE_KEY = "simple-dvr-stream-page-size";
+  const ONVIF_CAPABILITIES_EXPANDED_KEY = "sesame-dvr-onvif-capabilities-expanded";
+  const LEGACY_ONVIF_CAPABILITIES_EXPANDED_KEY = "simple-dvr-onvif-capabilities-expanded";
   const STATUS_ICON_BASE = "/admin/status-icons";
   const STATUS_ICON_NAMES = new Set([
     "add",
@@ -130,7 +136,11 @@
     onvifEventCollectorSelection: new Set(),
     onvifEventCollectorsPage: 1,
     onvifEventCollectorsPageSize: 50,
-    onvifCapabilitiesExpanded: loadBooleanSetting(ONVIF_CAPABILITIES_EXPANDED_KEY, true),
+    onvifCapabilitiesExpanded: loadBooleanSetting(
+      ONVIF_CAPABILITIES_EXPANDED_KEY,
+      true,
+      LEGACY_ONVIF_CAPABILITIES_EXPANDED_KEY
+    ),
     onvifCapabilitiesChecking: false,
     onvifEvents: [],
     onvifEventsPage: 1,
@@ -405,7 +415,7 @@
       [els.reloadEmbedPlayer, "Обновить Embed"],
       [els.refreshRanges, "Обновить интервалы архива"],
       [els.refreshLogs, "Обновить лог потока"],
-      [els.refreshEvents, "Обновить SimpleDVR лог"],
+      [els.refreshEvents, "Обновить Sesame DVR лог"],
       [els.refreshFfprobe, "Обновить ffprobe"],
       [els.refreshNow, "Обновить мониторинг"],
       [els.refreshSessions, "Обновить клиентские сессии"],
@@ -419,16 +429,17 @@
   }
 
   function token() {
-    return sessionStorage.getItem("simple-dvr-token") || "";
+    return sessionStorage.getItem(MANAGEMENT_TOKEN_KEY) || sessionStorage.getItem(LEGACY_MANAGEMENT_TOKEN_KEY) || "";
   }
 
   function clearManagementToken() {
-    sessionStorage.removeItem("simple-dvr-token");
+    sessionStorage.removeItem(MANAGEMENT_TOKEN_KEY);
+    sessionStorage.removeItem(LEGACY_MANAGEMENT_TOKEN_KEY);
     if (els.tokenInput) els.tokenInput.value = "";
   }
 
   function whepBase() {
-    return sessionStorage.getItem("simple-dvr-whep-base") || "";
+    return sessionStorage.getItem(WHEP_BASE_KEY) || sessionStorage.getItem(LEGACY_WHEP_BASE_KEY) || "";
   }
 
   function applyQueryToken() {
@@ -445,7 +456,8 @@
     }
 
     if (queryToken) {
-      sessionStorage.setItem("simple-dvr-token", queryToken);
+      sessionStorage.setItem(MANAGEMENT_TOKEN_KEY, queryToken);
+      sessionStorage.removeItem(LEGACY_MANAGEMENT_TOKEN_KEY);
     }
     if (changed && window.history && window.history.replaceState) {
       window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
@@ -683,16 +695,17 @@
   }
 
   function loadStreamPageSize() {
-    const parsed = Number(window.localStorage.getItem(STREAM_PAGE_SIZE_KEY));
+    const parsed = Number(storageValue(window.localStorage, STREAM_PAGE_SIZE_KEY, LEGACY_STREAM_PAGE_SIZE_KEY));
     return STREAM_PAGE_SIZE_OPTIONS.includes(parsed) ? parsed : DEFAULT_STREAM_PAGE_SIZE;
   }
 
   function saveStreamPageSize(value) {
     window.localStorage.setItem(STREAM_PAGE_SIZE_KEY, String(value));
+    window.localStorage.removeItem(LEGACY_STREAM_PAGE_SIZE_KEY);
   }
 
-  function loadBooleanSetting(key, fallback) {
-    const value = window.localStorage.getItem(key);
+  function loadBooleanSetting(key, fallback, legacyKey = null) {
+    const value = storageValue(window.localStorage, key, legacyKey);
     if (value === "true") return true;
     if (value === "false") return false;
     return fallback;
@@ -700,6 +713,13 @@
 
   function saveBooleanSetting(key, value) {
     window.localStorage.setItem(key, String(Boolean(value)));
+    if (key === ONVIF_CAPABILITIES_EXPANDED_KEY) {
+      window.localStorage.removeItem(LEGACY_ONVIF_CAPABILITIES_EXPANDED_KEY);
+    }
+  }
+
+  function storageValue(storage, key, legacyKey = null) {
+    return storage.getItem(key) || (legacyKey ? storage.getItem(legacyKey) : null);
   }
 
   async function loadStreams(keepSelection = true, options = {}) {
@@ -1303,8 +1323,8 @@
         status: "good",
         filter: hevcCodec(videoCodec) ? "webrtc:hevc" : "webrtc:ready",
         title: hevcCodec(videoCodec)
-          ? `Собственный WHEP endpoint SimpleDVR, HEVC/H.265${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
-          : `Собственный WHEP endpoint SimpleDVR${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
+          ? `Собственный WHEP endpoint Sesame DVR, HEVC/H.265${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
+          : `Собственный WHEP endpoint Sesame DVR${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
       };
     }
     return {
@@ -2451,7 +2471,7 @@
 
   function whepError(status) {
     if (status === 404) {
-      return "WHEP HTTP 404: SimpleDVR WHEP endpoint недоступен для выбранного потока";
+      return "WHEP HTTP 404: Sesame DVR WHEP endpoint недоступен для выбранного потока";
     }
     return `WHEP HTTP ${status}`;
   }
@@ -2721,7 +2741,7 @@
         items: [
           apiItem("Список потоков", "GET", "/api/streams"),
           apiItem("Клиентские сессии", "GET", "/api/sessions"),
-          apiItem("Глобальный лог SimpleDVR", "GET", "/api/logs"),
+          apiItem("Глобальный лог Sesame DVR", "GET", "/api/logs"),
           apiItem("Глобальные настройки", "GET", "/api/config"),
           apiItem("Системная диагностика", "GET", "/api/system/status"),
           apiItem("ONVIF устройства", "GET", "/api/onvif/devices"),
@@ -2959,7 +2979,7 @@
     els.eventLogs.innerHTML = "";
 
     if (state.eventLogs.length === 0) {
-      renderEventLogEmpty("Событий SimpleDVR пока нет");
+      renderEventLogEmpty("Событий Sesame DVR пока нет");
       return;
     }
 
@@ -3507,6 +3527,12 @@
 
     if (els.onvifCamerasSection) els.onvifCamerasSection.hidden = false;
     if (els.onvifLayout) els.onvifLayout.classList.toggle("is-detail", detail);
+    if (els.onvifLayout) {
+      els.onvifLayout.classList.toggle(
+        "is-events-detail",
+        detail && state.onvifDetailTab === "events"
+      );
+    }
     if (els.onvifListPanel) els.onvifListPanel.hidden = detail;
     if (els.onvifDeviceWorkspace) els.onvifDeviceWorkspace.hidden = !detail;
 
@@ -5912,7 +5938,8 @@
     }
     els.tokenForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      sessionStorage.setItem("simple-dvr-token", els.tokenInput.value.trim());
+      sessionStorage.setItem(MANAGEMENT_TOKEN_KEY, els.tokenInput.value.trim());
+      sessionStorage.removeItem(LEGACY_MANAGEMENT_TOKEN_KEY);
       await guarded(loadAdminSession);
       await guarded(loadServerConfig);
       await guarded(() => loadStreams(false));
@@ -5928,15 +5955,18 @@
       const value = els.whepBaseInput.value.trim();
       if (value) {
         new URL(value);
-        sessionStorage.setItem("simple-dvr-whep-base", value);
+        sessionStorage.setItem(WHEP_BASE_KEY, value);
+        sessionStorage.removeItem(LEGACY_WHEP_BASE_KEY);
       } else {
-        sessionStorage.removeItem("simple-dvr-whep-base");
+        sessionStorage.removeItem(WHEP_BASE_KEY);
+        sessionStorage.removeItem(LEGACY_WHEP_BASE_KEY);
       }
       toast("WHEP base URL сохранён");
       renderApiLinksIfOpen(selectedStream());
     }));
     els.clearWhepBase.addEventListener("click", () => {
-      sessionStorage.removeItem("simple-dvr-whep-base");
+      sessionStorage.removeItem(WHEP_BASE_KEY);
+      sessionStorage.removeItem(LEGACY_WHEP_BASE_KEY);
       els.whepBaseInput.value = "";
       toast("WHEP base URL сброшен");
       renderApiLinksIfOpen(selectedStream());

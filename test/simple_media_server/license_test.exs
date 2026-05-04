@@ -72,8 +72,8 @@ defmodule SimpleMediaServer.LicenseTest do
   end
 
   test "startup check is no-op without required license or license file" do
-    old_required = System.get_env("SIMPLE_DVR_LICENSE_REQUIRED")
-    old_path = System.get_env("SIMPLE_DVR_LICENSE_PATH")
+    old_required = System.get_env("SESAME_DVR_LICENSE_REQUIRED")
+    old_path = System.get_env("SESAME_DVR_LICENSE_PATH")
 
     path =
       Path.join(
@@ -81,12 +81,12 @@ defmodule SimpleMediaServer.LicenseTest do
         "sms_missing_license_#{System.unique_integer([:positive])}.json"
       )
 
-    System.delete_env("SIMPLE_DVR_LICENSE_REQUIRED")
-    System.put_env("SIMPLE_DVR_LICENSE_PATH", path)
+    System.put_env("SESAME_DVR_LICENSE_REQUIRED", "false")
+    System.put_env("SESAME_DVR_LICENSE_PATH", path)
 
     on_exit(fn ->
-      restore_env("SIMPLE_DVR_LICENSE_REQUIRED", old_required)
-      restore_env("SIMPLE_DVR_LICENSE_PATH", old_path)
+      restore_env("SESAME_DVR_LICENSE_REQUIRED", old_required)
+      restore_env("SESAME_DVR_LICENSE_PATH", old_path)
     end)
 
     assert :ok = License.check_startup!()

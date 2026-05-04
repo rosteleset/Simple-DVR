@@ -4,9 +4,9 @@ defmodule SimpleMediaServer.Web.AdminPassword do
   @algorithm :sha256
   @derived_key_length 32
   @iterations 120_000
-  @cookie_name "simple_dvr_admin_session"
+  @cookie_name "sesame_svr_admin_session"
   @cookie_max_age 30 * 24 * 60 * 60
-  @session_marker "simple-dvr-admin"
+  @session_marker "sesame-dvr-admin"
 
   def cookie_name, do: @cookie_name
   def cookie_max_age, do: @cookie_max_age

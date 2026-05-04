@@ -1,4 +1,4 @@
-# TODO: оптимизация CPU SimpleDVR
+# TODO: оптимизация CPU Sesame DVR
 
 Дата актуализации: 2026-05-02.
 
@@ -17,7 +17,7 @@ production runtime. Исторические заметки по удаленн�
   `dvrRoot/segments/<camera>/...`;
 - новые CPU-задачи нужно вести вокруг `ffmpeg_nif`, `FFmpegRunner`,
   `SegmentIndex`, native WebRTC и preview/retention schedulers.
-- ветка `elexir-webrtc` переведена на native SimpleDVR WHEP:
+- ветка `elexir-webrtc` переведена на native Sesame DVR WHEP:
   ICE/DTLS/SRTP/RTP/RTCP делает готовая Rust `webrtc-rs` библиотека, а
   `ffmpeg_nif` передаёт viewer'ам H.264 или HEVC samples из уже существующего
   ingest packet loop. SRS/RTMP publish и связанные runtime-модули удалены из
@@ -109,7 +109,7 @@ production runtime. Исторические заметки по удаленн�
 
 Проверено 2026-05-03 на `video-server.freedom1.ru`, commit `b91eba725924`:
 
-- отдельный `simple-dvr-onvif.service` обслуживал `522` desired collectors,
+- отдельный `sesame-dvr-onvif.service` обслуживал `522` desired collectors,
   примерно `480` running; ONVIF RSS был около `0.26 GB`;
 - 5-секундный BEAM reductions sample показал главный ONVIF hot path не в
   PullMessages/httpc, а в `Onvif.EventStore`: один процесс делал около `104M`
@@ -122,8 +122,8 @@ production runtime. Исторические заметки по удаленн�
 Актуальные follow-up:
 
 - выделить ONVIF collector runtime в отдельный OS service без отдельного
-  репозитория: тот же release запускается с `SIMPLE_DVR_ROLE=dvr` для DVR/web
-  и с `SIMPLE_DVR_ROLE=onvif` для PullPoint collectors. Первый шаг реализует
+  репозитория: тот же release запускается с `SESAME_DVR_ROLE=dvr` для DVR/web
+  и с `SESAME_DVR_ROLE=onvif` для PullPoint collectors. Первый шаг реализует
   раздельные `beam.smp` процессы и independent restart ONVIF без остановки
   потоков; следующий production A/B должен проверить CPU/RSS через
   `systemctl status`, `systemd-cgtop`, `/proc/<pid>/stat` и сравнить UI/API

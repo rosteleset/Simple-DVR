@@ -1,6 +1,6 @@
 defmodule Mix.Tasks.SimpleMediaServer.Streams do
   @moduledoc """
-  Manages Simple DVR streams through the running HTTP API.
+  Manages Sesame DVR streams through the running HTTP API.
 
   Examples:
 
@@ -26,7 +26,7 @@ defmodule Mix.Tasks.SimpleMediaServer.Streams do
 
   alias SimpleMediaServer.Config.RetentionDuration
 
-  @shortdoc "Manage Simple DVR streams through the HTTP API"
+  @shortdoc "Manage Sesame DVR streams through the HTTP API"
 
   @usage """
   Usage:

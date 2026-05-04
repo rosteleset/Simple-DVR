@@ -306,7 +306,7 @@ body.admin-auth-locked {
   border-right: 1px solid var(--line);
   background: var(--surface);
   padding: 16px;
-  overflow: auto;
+  overflow: visible;
 }
 
 .section-head {
@@ -704,7 +704,7 @@ button.stream-stat:hover,
 .workspace {
   min-width: 0;
   padding: 18px;
-  overflow: auto;
+  overflow: visible;
 }
 
 .status-band {
@@ -1110,8 +1110,8 @@ video {
   align-content: start;
   gap: 6px;
   min-height: 320px;
-  max-height: 58vh;
-  overflow: auto;
+  max-height: none;
+  overflow: visible;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: #111;
@@ -1254,9 +1254,9 @@ video {
 }
 
 .ffprobe-pre {
-  max-height: 42vh;
+  max-height: none;
   margin: 0;
-  overflow: auto;
+  overflow: visible;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: #111;
@@ -2300,8 +2300,8 @@ video {
 .onvif-events-list {
   display: grid;
   gap: 6px;
-  max-height: 560px;
-  overflow: auto;
+  max-height: none;
+  overflow: visible;
 }
 
 .onvif-event-item {
@@ -2389,8 +2389,8 @@ video {
 }
 
 .session-table-wrap {
-  max-height: 48vh;
-  overflow: auto;
+  max-height: none;
+  overflow: visible;
   border: 1px solid var(--line);
   border-radius: 7px;
 }
@@ -2859,11 +2859,11 @@ label {
 }
 
 .sidebar {
-  position: sticky;
-  top: calc(var(--topbar-h) + 20px);
-  max-height: calc(100vh - var(--topbar-h) - 44px);
+  position: static;
+  top: auto;
+  max-height: none;
   padding: 18px;
-  overflow: auto;
+  overflow: visible;
 }
 
 .workspace {
@@ -3512,6 +3512,12 @@ button.stream-tag:hover {
   top: auto;
 }
 
+.onvif-layout.is-events-detail .onvif-device-workspace {
+  max-height: none;
+  overflow: visible;
+  overscroll-behavior: auto;
+}
+
 .onvif-layout.is-detail .onvif-device-workspace {
   max-height: none;
   overflow: visible;
@@ -3728,8 +3734,8 @@ input[type="radio"] {
   .workspace {
     position: sticky;
     top: calc(var(--topbar-h) + 20px);
-    max-height: calc(100vh - var(--topbar-h) - 44px);
-    overflow: auto;
+    max-height: none;
+    overflow: visible;
   }
 }
 

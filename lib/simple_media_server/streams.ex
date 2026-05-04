@@ -262,7 +262,13 @@ defmodule SimpleMediaServer.Streams do
     )
   end
 
-  defp stream_status(%Camera{} = camera, config, ffprobe_summaries, runtime_statuses, onvif_statuses) do
+  defp stream_status(
+         %Camera{} = camera,
+         config,
+         ffprobe_summaries,
+         runtime_statuses,
+         onvif_statuses
+       ) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
 

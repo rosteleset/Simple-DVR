@@ -30,10 +30,10 @@ defmodule SimpleMediaServer.Onvif.Boot do
     failed = length(results) - started
 
     Logger.info(
-      "SimpleDVR ONVIF boot completed: #{started} event collectors started, #{failed} failed"
+      "Sesame DVR ONVIF boot completed: #{started} event collectors started, #{failed} failed"
     )
 
-    EventLogStore.append(:info, "SimpleDVR ONVIF boot completed", %{
+    EventLogStore.append(:info, "Sesame DVR ONVIF boot completed", %{
       source: "onvif",
       event: "onvif_boot_completed",
       onvifEventCollectors: started,

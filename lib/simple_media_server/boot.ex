@@ -43,7 +43,7 @@ defmodule SimpleMediaServer.Boot do
 
     EventLogStore.append(
       :info,
-      "SimpleDVR boot completed for #{length(config.cameras)} cameras (#{enabled_count} enabled)",
+      "Sesame DVR boot completed for #{length(config.cameras)} cameras (#{enabled_count} enabled)",
       %{
         source: "boot",
         event: "boot_completed",

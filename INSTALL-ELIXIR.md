@@ -2,7 +2,7 @@
 
 ## Overview
 
-Simple DVR is an Elixir service that keeps:
+Sesame DVR is an Elixir service that keeps:
 
 - `ffmpeg_nif` as the default ingest engine without one external `ffmpeg` OS process per compatible stream, with regular ffmpeg CLI as fallback/override
 - `config.json` based configuration
@@ -32,7 +32,7 @@ Default path:
 Override it with:
 
 ```bash
-export SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json
+export SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/sesame-dvr/config.json
 ```
 
 Default API port:
@@ -146,11 +146,11 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 `start` and `stop` are runtime-only operations. They do not update `config.json`: `start` can temporarily run a disabled stream, and `stop` can temporarily stop an enabled stream. `enable` and `disable` are persistent operations: they change `enabled` in config, clear any temporary runtime override, and synchronize runtime with the new desired state.
 
-SimpleDVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global SimpleDVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (300 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
+Sesame DVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global Sesame DVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (300 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
 
-SimpleDVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process. It does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding, so those cameras select the regular ffmpeg CLI producer. If the `.so` is not built or cannot be loaded, `ffmpeg_nif` also delegates startup to regular ffmpeg. Set `ingestProducer: "ffmpeg"` or `"ffmpeg_cli"` globally or per camera to force the CLI ffmpeg producer. Public HLS segment URLs use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
+Sesame DVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process. It does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding, so those cameras select the regular ffmpeg CLI producer. If the `.so` is not built or cannot be loaded, `ffmpeg_nif` also delegates startup to regular ffmpeg. Set `ingestProducer: "ffmpeg"` or `"ffmpeg_cli"` globally or per camera to force the CLI ffmpeg producer. Public HLS segment URLs use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
 
-SimpleDVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by archive path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan. Segment indexes also check current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
+Sesame DVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by archive path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan. Segment indexes also check current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
 
 The previous Membrane ingest producer is preserved only as experimental reference code under `experimental/membrane_ingest/`. It is outside the default Mix build, not available in the admin UI or config API, and not used by the current project runtime. Supported `ingestProducer` values are `ffmpeg_nif` and `ffmpeg`/`ffmpeg_cli`.
 
@@ -247,13 +247,13 @@ The panel also reads monitoring and playback endpoints:
 - stream search and pagination are handled in the browser from the same loaded stream list
 - `POST /api/streams/bulk` for selected-stream bulk runtime start/stop, persistent enable/disable, and delete operations; the admin panel polls `GET /api/streams/bulk/:id` for task progress
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr-style lines from the selected stream's ingest producer
-- `GET /api/logs` for the bounded in-memory global SimpleDVR event log: stream management, ingest lifecycle, retention cleanup, archive indexing, preview generation, and archive export events
+- `GET /api/logs` for the bounded in-memory global Sesame DVR event log: stream management, ingest lifecycle, retention cleanup, archive indexing, preview generation, and archive export events
 - `GET /api/streams/:name/ffprobe` for the cached `ffprobe` information matching the current stream source/input args; `POST /api/streams/:name/ffprobe` runs ffprobe on demand
 - `GET /api/streams/:name/ffmpeg-args/recommendation` returns recommended `ffmpegArgs`, HLS audio compatibility, and a warning from cached codec info and editable JSON rules; default audio rules do not rewrite camera audio settings, while HLS/fMP4 ingest skips incompatible audio without transcoding
 - `GET/PATCH /api/config` for global settings such as `authBackendUrl`
 - `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*` for saved ONVIF inventory, manual editing, RTSP URL based scans, and the ONVIF `Камеры` UI section with row selection and stream navigation
 - `GET /api/onvif/events/subscriptions` and `POST /api/onvif/events/subscriptions/bulk` for the ONVIF `События` UI section, persistent PullPoint event collectors, event-log row selection, and bulk start/stop through `eventsEnabled`
-- `GET /api/sessions` for client sessions: native WebRTC sessions are read from the NIF, and HLS clients are approximated from recent playlist/segment requests seen by Simple-DVR
+- `GET /api/sessions` for client sessions: native WebRTC sessions are read from the NIF, and HLS clients are approximated from recent playlist/segment requests seen by Sesame DVR
 - `GET /:camera/recording_status.json` for archive timeline ranges
 - `GET /:camera/live.m3u8` for live HLS playback
 - `POST /:camera/whep/` for native live WebRTC playback
@@ -277,7 +277,7 @@ Security notes:
 WebRTC note:
 
 - WHEP is served by the Elixir application at `POST /:camera/whep/`; nginx may reverse-proxy this endpoint in production.
-- If operators open the panel through a different origin, set `WHEP base URL` in the panel to the public SimpleDVR origin.
+- If operators open the panel through a different origin, set `WHEP base URL` in the panel to the public Sesame DVR origin.
 - WebRTC playback requires an active `ffmpeg_nif` producer and H.264/AVC or HEVC/H.265 video.
 - HEVC WebRTC is used only when the browser offer advertises `H265/90000` or `HEVC/90000`; unsupported browsers should use HLS or an H.264 source/transcode fallback.
 - G.711 audio is passthrough-only: `pcm_alaw` and `pcm_mulaw` can be published as WebRTC `PCMA/8000` and `PCMU/8000` when the browser offer includes those codecs.
@@ -337,7 +337,7 @@ Run the release:
 
 ```bash
 PORT=3000 \
-SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json \
+SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/sesame-dvr/config.json \
 _build/prod/rel/simple_media_server/bin/simple_media_server start
 ```
 
@@ -347,9 +347,9 @@ The service can be bound to a specific server with a signed `license.json`. This
 
 Storage locations:
 
-- main `SimpleDVR` repository: `priv/license/simple-dvr-license-public.pem`
+- main `Sesame DVR` repository: `priv/license/simple-dvr-license-public.pem`
 - private Gitap repository `SesameWare/SimpleDVR-License-Keys`: `private/production/simple-dvr-license-private.pem`, `public/production/simple-dvr-license-public.pem`, `clients/<server>/fingerprint.txt`, `clients/<server>/license.json`, and optionally `clients/<server>/public/`
-- production server: only the installed `license.json`, for example `/var/lib/simple-dvr/license.json` or another path from `SIMPLE_DVR_LICENSE_PATH`
+- production server: only the installed `license.json`, for example `/var/lib/sesame-dvr/license.json` or another path from `SESAME_DVR_LICENSE_PATH`
 
 Generate a production signing key once and write the private key only to the private key repository:
 
@@ -366,7 +366,7 @@ cp ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem pri
 MIX_ENV=prod mix release
 ```
 
-For one-off builds you can also override the public key at compile time with `SIMPLE_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/simple-dvr-license-public.pem`.
+For one-off builds you can also override the public key at compile time with `SESAME_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/simple-dvr-license-public.pem`.
 
 Get the target server fingerprint. With source code available you can use the Mix task:
 
@@ -377,7 +377,7 @@ mix simple_media_server.license fingerprint
 On a source-less release host, use release eval instead:
 
 ```bash
-/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
+/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
   'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
 ```
 
@@ -401,16 +401,16 @@ Optional license fields:
 Install and enable the license:
 
 ```bash
-sudo install -m 0640 -o simple-dvr -g simple-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/simple-dvr/license.json
-sudo systemctl edit simple-dvr
+sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
+sudo systemctl edit sesame-dvr
 ```
 
 Systemd override:
 
 ```ini
 [Service]
-Environment=SIMPLE_DVR_LICENSE_REQUIRED=true
-Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
+Environment=SESAME_DVR_LICENSE_REQUIRED=true
+Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 ```
 
 You can verify a license before restarting:
@@ -431,7 +431,7 @@ scripts/deploy-rbt-unprotected.sh
 
 The script:
 
-- syncs the current checkout to `openclaw@rbt.sesameware.com:/opt/simple-dvr`;
+- syncs the current checkout to `openclaw@rbt.sesameware.com:/opt/sesame-dvr`;
 - does not copy or overwrite `config.json` or `license.json`;
 - builds the `MIX_ENV=prod` release on `rbt`;
 - installs the `zz-unprotected-rbt.conf` systemd override;
@@ -442,16 +442,16 @@ The override explicitly disables mandatory licensing and points the license path
 ```ini
 [Service]
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
-Environment=SIMPLE_DVR_LICENSE_PATH=/opt/simple-dvr/unprotected-license-disabled.json
+Environment=SESAME_DVR_LICENSE_REQUIRED=false
+Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled.json
 ```
 
 If the host, install path, config path, service name, or port differs:
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com \
-REMOTE_DIR=/opt/simple-dvr \
-REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json \
+REMOTE_DIR=/opt/sesame-dvr \
+REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json \
 SERVICE=simple-media-server \
 PORT=3000 \
 BUILD_TMP_DIR=/var/dvr/tmp \
@@ -476,21 +476,21 @@ producer journal events. It does not print camera source URLs.
 
 ```ini
 [Unit]
-Description=Simple Media Server (Elixir)
+Description=Sesame DVR
 After=network.target
 
 [Service]
 Type=simple
 User=www-data
 Group=www-data
-WorkingDirectory=/opt/simple-dvr
-StateDirectory=simple-dvr
+WorkingDirectory=/opt/sesame-dvr
+StateDirectory=sesame-dvr
 StateDirectoryMode=0750
 Environment=PORT=3000
-Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/simple-dvr/config.json
+Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/sesame-dvr/config.json
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-ExecStart=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server start
-ExecStop=/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server stop
+ExecStart=/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server start
+ExecStop=/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server stop
 Restart=always
 RestartSec=3
 
@@ -500,7 +500,7 @@ WantedBy=multi-user.target
 
 The quoted `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
 
-`StateDirectory=simple-dvr` creates `/var/lib/simple-dvr` owned by the service user (`www-data` in this example). The SimpleDVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and `ffmpeg-args-rules.json` there, and protected installs often keep `license.json` there too. If the directory is missing or root-owned without write access for the service user, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed` and `:eacces`. If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/simple-dvr`, or point `SIMPLE_MEDIA_SERVER_STATE_DIR` at a writable path.
+`StateDirectory=sesame-dvr` creates `/var/lib/sesame-dvr` owned by the service user (`www-data` in this example). The Sesame DVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and `ffmpeg-args-rules.json` there, and protected installs often keep `license.json` there too. If the directory is missing or root-owned without write access for the service user, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed` and `:eacces`. If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/sesame-dvr`, or point `SIMPLE_MEDIA_SERVER_STATE_DIR` at a writable path.
 
 ## nginx
 
@@ -523,7 +523,7 @@ Versions before the split storage layout wrote everything under `/var/dvr/<camer
 - `/var/dvr/previews/<camera>/...` for `*_preview.mp4`;
 - public segment URLs remain `/dvr/<camera>/...`.
 
-If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while SimpleDVR is stopped so ffmpeg cannot write into the old tree during the move.
+If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while Sesame DVR is stopped so ffmpeg cannot write into the old tree during the move.
 
 Commands for the default `dvrRoot=/var/dvr`. Set `SERVICE` to the systemd unit that actually runs the Elixir service; the rbt staging host uses `simple-media-server`.
 
@@ -576,7 +576,7 @@ location /dvr/ {
 }
 ```
 
-Apply the config and restart SimpleDVR:
+Apply the config and restart Sesame DVR:
 
 ```bash
 sudo nginx -t
@@ -590,7 +590,7 @@ Post-migration checks:
 find /var/dvr/segments -mindepth 1 -maxdepth 1 -type d | head
 find /var/dvr/previews -type f -name '*_preview.mp4' | head
 find /var/dvr/segments -type f -name '*_preview.mp4' | head
-systemctl status simple-dvr --no-pager
+systemctl status sesame-dvr --no-pager
 ```
 
 The final `find` in `segments` should normally print nothing: preview files should no longer live next to segment files.

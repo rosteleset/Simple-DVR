@@ -1,4 +1,4 @@
-# SimpleDVR License Keys
+# Sesame DVR License Keys
 
 This directory stores only the public license verification key.
 

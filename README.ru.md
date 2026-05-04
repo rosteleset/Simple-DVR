@@ -1,4 +1,4 @@
-# Simple DVR
+# Sesame DVR
 
 Легковесный DVR-сервис на Elixir + FFmpeg для:
 
@@ -114,7 +114,7 @@ Management API endpoints под `/api/...` CORS headers не отдают.
 Миграция с `elexir-membrane` на native WebRTC ветку описана отдельно:
 [docs/migration-elexir-membrane-to-elexir-webrtc.ru.md](./docs/migration-elexir-membrane-to-elexir-webrtc.ru.md).
 
-Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/SRS publish больше не используется; старые ключи конфига вроде `rtmpPushUrl` игнорируются при чтении.
+Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP/SRS publish больше не используется; старые ключи конфига вроде `rtmpPushUrl` игнорируются при чтении.
 
 ## Конфигурация
 
@@ -140,7 +140,7 @@ Native WHEP endpoint отдаёт само приложение SimpleDVR. RTMP/
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`
-- `disableAudio`: принудительное отключение звука. Если `false`, SimpleDVR сам решает по каждому output: HLS пишет только совместимое copy-аудио, WebRTC публикует только поддержанные passthrough codecs.
+- `disableAudio`: принудительное отключение звука. Если `false`, Sesame DVR сам решает по каждому output: HLS пишет только совместимое copy-аудио, WebRTC публикует только поддержанные passthrough codecs.
 - `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
 - `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
 - `authMode`: режим playback-авторизации для HLS playlists и Simple-DVR WHEP endpoint: `none`, `static` или `authBackend`
@@ -176,10 +176,10 @@ scripts/build-ffmpeg-ingest-nif.sh
 - добавлять, изменять, временно запускать/останавливать runtime, постоянно включать/выключать и удалять потоки через management API
 - задавать глобальный `Auth backend URL` и per-stream режим/token playback-авторизации
 - показывать ограниченный in-memory stdout/stderr-style log ingest producer для выбранного потока
-- показывать ограниченный in-memory глобальный лог SimpleDVR по управлению потоками, lifecycle ingest, retention cleanup, индексации архива, preview и export
+- показывать ограниченный in-memory глобальный лог Sesame DVR по управлению потоками, lifecycle ingest, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
 - показывать ручные `ffmpegInputArgs`/`ffmpegArgs` только для потоков, явно переключённых на CLI producer `ffmpeg`
-- показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел SimpleDVR
+- показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел Sesame DVR
 - сканировать ONVIF устройства из RTSP URL потоков и работать с ними в едином списке ONVIF камер; строки показывают runtime PullPoint сборщика, если у камеры включена запись событий
 - открывать отдельный detail экран ONVIF камеры с вкладками `Журнал событий движения`, `Редактировать устройство` и `ONVIF возможности`; связанные потоки можно открыть во вкладке `Потоки`, а выбранный поток может открыть соответствующий ONVIF detail экран
 - управлять PullPoint сборщиками событий из единого ONVIF списка: массовые операции запускают/останавливают выбранные сборщики и сохраняют `eventsEnabled`, чтобы подписка переживала restart сервиса
@@ -189,7 +189,7 @@ scripts/build-ffmpeg-ingest-nif.sh
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
-- воспроизводить live WebRTC через native SimpleDVR WHEP endpoint для H.264 потоков и HEVC потоков, когда браузер поддерживает HEVC WebRTC; для `pcm_alaw`/`pcm_mulaw` доступен audio passthrough как `PCMA/8000` или `PCMU/8000`
+- воспроизводить live WebRTC через native Sesame DVR WHEP endpoint для H.264 потоков и HEVC потоков, когда браузер поддерживает HEVC WebRTC; для `pcm_alaw`/`pcm_mulaw` доступен audio passthrough как `PCMA/8000` или `PCMU/8000`
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования
@@ -200,11 +200,11 @@ scripts/build-ffmpeg-ingest-nif.sh
 
 Панель может подхватить токен из `/admin?token=<token>` или `/dashboard?token=<token>`; `management_token` и `managementToken` тоже поддерживаются. Браузер сохранит его в `sessionStorage` и уберёт токен из адресной строки. Query-string токены всё равно могут попасть в access logs до этой очистки, поэтому такие ссылки считаются чувствительными.
 
-Если панель открыта через Elixir-порт `3000`, native WHEP доступен на том же origin. `WHEP base URL` нужен только когда панель должна явно обращаться к другому SimpleDVR/nginx origin.
+Если панель открыта через Elixir-порт `3000`, native WHEP доступен на том же origin. `WHEP base URL` нужен только когда панель должна явно обращаться к другому Sesame DVR/nginx origin.
 
 Тег `WebRTC ready`/`WebRTC HEVC` в списке потоков означает, что последняя metadata потока сообщает H.264/AVC или HEVC/H.265 video codec и браузер может попробовать native WHEP playback. Для HEVC сервер выбирает H.265 только если browser offer содержит `H265/90000` или `HEVC/90000`; для `pcm_alaw`/`pcm_mulaw` добавляется optional G.711 audio passthrough, если browser offer содержит `PCMA/8000` или `PCMU/8000`. Иначе остаётся fallback на HLS. Это не доказывает, что ICE/DTLS подключился или что браузер декодировал frames; при диагностике WebRTC playback разделяйте создание WHEP-сессии, ICE connection state и реальное воспроизведение в video element.
 
-SimpleDVR больше не запускает ffprobe автоматически. Запущенные через `ffmpeg_nif` потоки заполняют ffprobe-compatible cache из metadata libavformat после открытия input, и cache переиспользуется, пока у потока не изменились `source` и `ffmpegInputArgs`. Web-панель или `POST /api/streams/:name/ffprobe` по-прежнему запускают настоящий ffprobe по требованию для ручной диагностики и подбора аргументов до запуска камеры. Глобальная настройка `ffprobeMaxConcurrency` ограничивает эти ручные ffprobe-задачи. Если ручной ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary`, пока её не заменит runtime metadata libavformat или следующий ручной ffprobe.
+Sesame DVR больше не запускает ffprobe автоматически. Запущенные через `ffmpeg_nif` потоки заполняют ffprobe-compatible cache из metadata libavformat после открытия input, и cache переиспользуется, пока у потока не изменились `source` и `ffmpegInputArgs`. Web-панель или `POST /api/streams/:name/ffprobe` по-прежнему запускают настоящий ffprobe по требованию для ручной диагностики и подбора аргументов до запуска камеры. Глобальная настройка `ffprobeMaxConcurrency` ограничивает эти ручные ffprobe-задачи. Если ручной ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary`, пока её не заменит runtime metadata libavformat или следующий ручной ffprobe.
 
 Playback-авторизация применяется к HLS playlist endpoints и Simple-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Simple-DVR не отслеживает, передаются как `NonAvailable`.
 
@@ -281,15 +281,15 @@ mix simple_media_server.streams stop cam1 cam2
 
 ## Привязка к серверу
 
-SimpleDVR поддерживает опциональную host-bound лицензию. По умолчанию проверка выключена, поэтому локальная разработка и тестовые инсталляции не требуют лицензии. Если включить `SIMPLE_DVR_LICENSE_REQUIRED=true`, приложение при старте проверит подписанный JSON-файл лицензии и завершит запуск, если подпись неверна, лицензия просрочена или fingerprint текущего сервера не входит в список разрешённых.
+Sesame DVR поддерживает опциональную host-bound лицензию. По умолчанию проверка выключена, поэтому локальная разработка и тестовые инсталляции не требуют лицензии. Если включить `SESAME_DVR_LICENSE_REQUIRED=true`, приложение при старте проверит подписанный JSON-файл лицензии и завершит запуск, если подпись неверна, лицензия просрочена или fingerprint текущего сервера не входит в список разрешённых.
 
 Модель такая: приватный RSA-ключ хранится вне сервера и вне основного репозитория, публичный ключ лежит в `priv/license/simple-dvr-license-public.pem` и компилируется в release, а `license.json` содержит разрешённый host fingerprint и подпись payload. Это защищает от простого копирования release/config на другой сервер. Это не абсолютная DRM-защита от администратора с root-доступом, который может заменить бинарник или окружение.
 
 Где что хранить:
 
-- основной репозиторий `SimpleDVR`: только публичный verification key в `priv/license/simple-dvr-license-public.pem`; приватные ключи и выданные license-файлы сюда не добавлять
+- основной репозиторий `Sesame DVR`: только публичный verification key в `priv/license/simple-dvr-license-public.pem`; приватные ключи и выданные license-файлы сюда не добавлять
 - приватный Gitap-репозиторий `SesameWare/SimpleDVR-License-Keys`: production private key, production public key, fingerprints серверов и выданные `license.json`
-- сервер с SimpleDVR: только свой `license.json` и systemd-переменные `SIMPLE_DVR_LICENSE_REQUIRED=true` / `SIMPLE_DVR_LICENSE_PATH=...`; private key на сервер не копировать
+- сервер с Sesame DVR: только свой `license.json` и systemd-переменные `SESAME_DVR_LICENSE_REQUIRED=true` / `SESAME_DVR_LICENSE_PATH=...`; private key на сервер не копировать
 
 Рекомендуемая структура приватного key-repo:
 
@@ -317,7 +317,7 @@ scripts/write-version-info.sh
 MIX_ENV=prod mix release
 
 # На целевом сервере получить fingerprint можно без исходников через release eval.
-/opt/simple-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
+/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
   'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
 
 # На машине выпуска лицензий подписать license.json.
@@ -328,19 +328,19 @@ mix simple_media_server.license sign \
   --out ../SimpleDVR-License-Keys/clients/video-server-1/license.json
 
 # На сервере положить лицензию и включить обязательную проверку.
-sudo install -m 0640 -o simple-dvr -g simple-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/simple-dvr/license.json
-sudo systemctl edit simple-dvr
+sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
+sudo systemctl edit sesame-dvr
 ```
 
 В override systemd добавьте:
 
 ```ini
 [Service]
-Environment=SIMPLE_DVR_LICENSE_REQUIRED=true
-Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
+Environment=SESAME_DVR_LICENSE_REQUIRED=true
+Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 ```
 
-Если `license.json` лежит по указанному пути даже без `SIMPLE_DVR_LICENSE_REQUIRED=true`, SimpleDVR всё равно проверит его и не стартует с повреждённой или неподходящей лицензией.
+Если `license.json` лежит по указанному пути даже без `SESAME_DVR_LICENSE_REQUIRED=true`, Sesame DVR всё равно проверит его и не стартует с повреждённой или неподходящей лицензией.
 
 ## Тестовый unprotected deploy на rbt
 
@@ -350,20 +350,20 @@ Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
 scripts/deploy-rbt-unprotected.sh
 ```
 
-Скрипт синхронизирует текущий checkout на `openclaw@rbt.sesameware.com:/opt/simple-dvr`, собирает `MIX_ENV=prod` release на самом сервере и ставит systemd override с:
+Скрипт синхронизирует текущий checkout на `openclaw@rbt.sesameware.com:/opt/sesame-dvr`, собирает `MIX_ENV=prod` release на самом сервере и ставит systemd override с:
 
 ```ini
 [Service]
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=SIMPLE_DVR_LICENSE_REQUIRED=false
-Environment=SIMPLE_DVR_LICENSE_PATH=/opt/simple-dvr/unprotected-license-disabled.json
+Environment=SESAME_DVR_LICENSE_REQUIRED=false
+Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled.json
 ```
 
 `config.json` и `license.json` намеренно не копируются и не перезаписываются. Если на стенде другие пути или имя unit, задайте переменные:
 
 ```bash
-RBT_HOST=openclaw@rbt.sesameware.com REMOTE_DIR=/opt/simple-dvr SERVICE=simple-media-server \
-REMOTE_CONFIG_PATH=/opt/simple-dvr/config.json scripts/deploy-rbt-unprotected.sh
+RBT_HOST=openclaw@rbt.sesameware.com REMOTE_DIR=/opt/sesame-dvr SERVICE=simple-media-server \
+REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json scripts/deploy-rbt-unprotected.sh
 ```
 
 Для хостов с пустым `/tmp` можно принудительно указать tmpdir для сборки:
@@ -393,7 +393,7 @@ RBT_HOST=openclaw@rbt.sesameware.com SERVICE=simple-media-server scripts/rbt-smo
 - `WorkingDirectory` указывает на реальную директорию проекта.
 - `ExecStart` указывает на release executable в `_build/prod/rel/simple_media_server/bin/simple_media_server`.
 - Production unit обязательно должен задавать `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. Это отключает BEAM scheduler busy-wait; на хостах с сотнями потоков включенный busy-wait может давать заметную загрузку CPU даже у пустого `beam.smp`.
-- Production unit должен давать service user writable state-dir: предпочтительно `StateDirectory=simple-dvr` и `StateDirectoryMode=0750`, либо вручную созданный `/var/lib/simple-dvr` с владельцем service user. По умолчанию там лежат `ffprobe-cache.json`, `ffmpeg-args-rules.json` и часто `license.json`; без прав записи сохранение FFmpeg args rules в admin UI/API падает с `ffmpeg_args_rules_persist_failed`.
+- Production unit должен давать service user writable state-dir: предпочтительно `StateDirectory=sesame-dvr` и `StateDirectoryMode=0750`, либо вручную созданный `/var/lib/sesame-dvr` с владельцем service user. По умолчанию там лежат `ffprobe-cache.json`, `ffmpeg-args-rules.json` и часто `license.json`; без прав записи сохранение FFmpeg args rules в admin UI/API падает с `ffmpeg_args_rules_persist_failed`.
 - Перед production build/deploy запускайте `scripts/write-version-info.sh`. Он пишет `priv/server-version.json`, который попадает в release и отображается в admin UI через `/api/system/version`.
 - Практический server-specific deploy runbook: [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).
 

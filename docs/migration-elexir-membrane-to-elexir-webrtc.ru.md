@@ -1,10 +1,10 @@
 # Миграция с `elexir-membrane` на `elexir-webrtc`
 
-Документ описывает production-миграцию SimpleDVR с protected ветки
+Документ описывает production-миграцию Sesame DVR с protected ветки
 `elexir-membrane` на ветку `elexir-webrtc`.
 
 Главное отличие `elexir-webrtc`: live WebRTC больше не зависит от SRS и RTMP
-push. SimpleDVR сам отдаёт WHEP endpoint `POST /:camera/whep/`, а
+push. Sesame DVR сам отдаёт WHEP endpoint `POST /:camera/whep/`, а
 `ffmpeg_nif` передаёт H.264 или HEVC samples из существующего ingest loop в
 WebRTC viewer'ов через Rust `webrtc-rs`.
 
@@ -28,7 +28,7 @@ WebRTC viewer'ов через Rust `webrtc-rs`.
 На сервере зафиксируйте текущее состояние:
 
 ```bash
-SERVICE=simple-dvr
+SERVICE=sesame-dvr
 
 systemctl is-active "$SERVICE"
 systemctl status "$SERVICE" --no-pager -n 20
@@ -45,8 +45,8 @@ curl -fsS http://127.0.0.1:3000/api/system/version || true
 
 ```bash
 systemctl show "$SERVICE" -p User -p Group -p WorkingDirectory -p MainPID
-ls -la /var/lib/simple-dvr
-ls -la /opt/simple-dvr
+ls -la /var/lib/sesame-dvr
+ls -la /opt/sesame-dvr
 ```
 
 Для серверов с маленьким `/tmp` сразу используйте `/var/dvr/tmp`:
@@ -61,22 +61,22 @@ export TMPDIR=/var/dvr/tmp
 Backup держите вне `/`, например в `/var/dvr/tmp`:
 
 ```bash
-SERVICE=simple-dvr
-BACKUP_ROOT=/var/dvr/tmp/simple-dvr-migration-$(date +%Y%m%d-%H%M%S)
+SERVICE=sesame-dvr
+BACKUP_ROOT=/var/dvr/tmp/sesame-dvr-migration-$(date +%Y%m%d-%H%M%S)
 sudo install -d "$BACKUP_ROOT"
 
 sudo systemctl cat "$SERVICE" > "$BACKUP_ROOT/${SERVICE}.systemd.txt"
 sudo cp -a /etc/systemd/system/${SERVICE}.service "$BACKUP_ROOT/" 2>/dev/null || true
 sudo cp -a /etc/systemd/system/${SERVICE}.service.d "$BACKUP_ROOT/" 2>/dev/null || true
 
-sudo cp -a /var/lib/simple-dvr/config.json "$BACKUP_ROOT/config.json" 2>/dev/null || true
-sudo cp -a /var/lib/simple-dvr/ffmpeg-args-rules.json "$BACKUP_ROOT/ffmpeg-args-rules.json" 2>/dev/null || true
-sudo cp -a /var/lib/simple-dvr/license.json "$BACKUP_ROOT/license.json" 2>/dev/null || true
+sudo cp -a /var/lib/sesame-dvr/config.json "$BACKUP_ROOT/config.json" 2>/dev/null || true
+sudo cp -a /var/lib/sesame-dvr/ffmpeg-args-rules.json "$BACKUP_ROOT/ffmpeg-args-rules.json" 2>/dev/null || true
+sudo cp -a /var/lib/sesame-dvr/license.json "$BACKUP_ROOT/license.json" 2>/dev/null || true
 
 sudo rsync -a --delete \
   --exclude '_build/' \
   --exclude 'deps/' \
-  /opt/simple-dvr/ "$BACKUP_ROOT/opt-simple-dvr/"
+  /opt/sesame-dvr/ "$BACKUP_ROOT/opt-sesame-dvr/"
 ```
 
 Архив `/var/dvr/segments` обычно не бэкапится перед этой миграцией: ветка
@@ -110,7 +110,7 @@ scripts/write-version-info.sh
 Если сервер сам является Git checkout:
 
 ```bash
-cd /opt/simple-dvr
+cd /opt/sesame-dvr
 git fetch origin
 git switch elexir-webrtc
 git pull --ff-only origin elexir-webrtc
@@ -126,7 +126,7 @@ rsync -a --delete \
   --exclude '_build/' \
   --exclude 'deps/' \
   --exclude 'config.json' \
-  ./ root@<server>:/opt/simple-dvr/
+  ./ root@<server>:/opt/sesame-dvr/
 ```
 
 `config.json` исключается намеренно: production config живёт на сервере и не
@@ -137,18 +137,18 @@ rsync -a --delete \
 Для protected production сохраните текущий `license.json` и systemd override с:
 
 ```ini
-Environment=SIMPLE_DVR_LICENSE_REQUIRED=true
-Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
+Environment=SESAME_DVR_LICENSE_REQUIRED=true
+Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 ```
 
 Сборка:
 
 ```bash
-cd /opt/simple-dvr
+cd /opt/sesame-dvr
 
 export MIX_ENV=prod
 export TMPDIR=/var/dvr/tmp
-export RELEASE_TMP=/var/lib/simple-dvr/tmp
+export RELEASE_TMP=/var/lib/sesame-dvr/tmp
 export CARGO_HOME=/var/dvr/tmp/cargo
 export RUSTUP_HOME=/var/dvr/tmp/rustup
 export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
@@ -175,21 +175,21 @@ Environment=SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 Проверьте, что service user может писать в state dir:
 
 ```bash
-sudo install -d -o simple-dvr -g simple-dvr -m 0750 /var/lib/simple-dvr
-sudo install -d -o simple-dvr -g simple-dvr -m 0750 /var/lib/simple-dvr/tmp
+sudo install -d -o sesame-dvr -g sesame-dvr -m 0750 /var/lib/sesame-dvr
+sudo install -d -o sesame-dvr -g sesame-dvr -m 0750 /var/lib/sesame-dvr/tmp
 ```
 
 И в archive root:
 
 ```bash
-sudo install -d -o simple-dvr -g simple-dvr -m 0750 /var/dvr/segments /var/dvr/previews
+sudo install -d -o sesame-dvr -g sesame-dvr -m 0750 /var/dvr/segments /var/dvr/previews
 ```
 
 Затем перезапустите:
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl restart simple-dvr
+sudo systemctl restart sesame-dvr
 ```
 
 ## nginx
@@ -197,7 +197,7 @@ sudo systemctl restart simple-dvr
 Нужны две вещи:
 
 - `/dvr/` отдаёт `dvrRoot/segments`;
-- `/:camera/whep/` и `/:camera/whep/:session_id` проксируются в SimpleDVR.
+- `/:camera/whep/` и `/:camera/whep/:session_id` проксируются в Sesame DVR.
 
 Пример WHEP location:
 
@@ -242,12 +242,12 @@ sudo systemctl reload nginx
 сохранить как backup и удалить:
 
 ```bash
-RULES=/var/lib/simple-dvr/ffmpeg-args-rules.json
+RULES=/var/lib/sesame-dvr/ffmpeg-args-rules.json
 if [ -f "$RULES" ]; then
   sudo cp -a "$RULES" "/var/dvr/tmp/ffmpeg-args-rules.backup.$(date +%Y%m%d-%H%M%S).json"
 fi
 sudo rm -f "$RULES"
-sudo systemctl restart simple-dvr
+sudo systemctl restart sesame-dvr
 ```
 
 ## SRS и RTMP push
@@ -287,14 +287,14 @@ ss -ltnup | grep -E ':(1935|1985|8000)\b' || true
 Сервис и версия:
 
 ```bash
-source /var/lib/simple-dvr/simple-dvr.env 2>/dev/null || true
+source /var/lib/sesame-dvr/sesame-dvr.env 2>/dev/null || true
 TOKEN_HEADER=()
 if [ -n "${SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN:-}" ]; then
   TOKEN_HEADER=(-H "X-Management-Token: ${SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN}")
 fi
 
-systemctl is-active simple-dvr
-systemctl status simple-dvr --no-pager -n 20
+systemctl is-active sesame-dvr
+systemctl status sesame-dvr --no-pager -n 20
 
 curl -fsS "${TOKEN_HEADER[@]}" http://127.0.0.1:3000/api/system/version | jq .version
 ```
@@ -321,11 +321,11 @@ curl -fsS "${TOKEN_HEADER[@]}" http://127.0.0.1:3000/api/sessions | jq .
 release:
 
 ```bash
-SERVICE=simple-dvr
-BACKUP_ROOT=/var/dvr/tmp/simple-dvr-migration-YYYYmmdd-HHMMSS
+SERVICE=sesame-dvr
+BACKUP_ROOT=/var/dvr/tmp/sesame-dvr-migration-YYYYmmdd-HHMMSS
 
 sudo systemctl stop "$SERVICE"
-sudo rsync -a --delete "$BACKUP_ROOT/opt-simple-dvr/" /opt/simple-dvr/
+sudo rsync -a --delete "$BACKUP_ROOT/opt-sesame-dvr/" /opt/sesame-dvr/
 sudo systemctl daemon-reload
 sudo systemctl start "$SERVICE"
 ```
@@ -333,19 +333,19 @@ sudo systemctl start "$SERVICE"
 Если сервер является Git checkout:
 
 ```bash
-cd /opt/simple-dvr
+cd /opt/sesame-dvr
 git fetch origin
 git switch elexir-membrane
 git pull --ff-only origin elexir-membrane
 scripts/write-version-info.sh
 MIX_ENV=prod TMPDIR=/var/dvr/tmp mix release --overwrite
-sudo systemctl restart simple-dvr
+sudo systemctl restart sesame-dvr
 ```
 
 Если rollback требует SRS:
 
 ```bash
-BACKUP_ROOT=/var/dvr/tmp/simple-dvr-migration-YYYYmmdd-HHMMSS
+BACKUP_ROOT=/var/dvr/tmp/sesame-dvr-migration-YYYYmmdd-HHMMSS
 sudo tar -C /opt -xzf "$BACKUP_ROOT/srs.tgz"
 sudo cp -a "$BACKUP_ROOT/srs.service" /etc/systemd/system/srs.service 2>/dev/null || true
 sudo systemctl daemon-reload
@@ -358,7 +358,7 @@ sudo systemctl enable --now srs
 ## Критерии успешной миграции
 
 - `/api/system/version` показывает branch `elexir-webrtc` и ожидаемый commit.
-- `simple-dvr` стабильно `active`.
+- `sesame-dvr` стабильно `active`.
 - В nginx нет активных SRS upstream/location.
 - SRS service остановлен или удалён.
 - Архивные HLS и MP4 export работают на выбранных диапазонах.

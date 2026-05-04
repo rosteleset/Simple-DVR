@@ -86,7 +86,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert conn.resp_body =~ "Stream logs"
     assert conn.resp_body =~ "copy-logs"
     assert conn.resp_body =~ "clear-logs"
-    assert conn.resp_body =~ "SimpleDVR лог"
+    assert conn.resp_body =~ "Sesame DVR лог"
     assert conn.resp_body =~ "event-logs"
     assert conn.resp_body =~ ~s(data-event-source-filter="dvr")
     assert conn.resp_body =~ ~s(data-event-source-filter="onvif")
@@ -213,7 +213,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert timeline_js_conn.resp_body =~ "data-timeline-window"
     assert timeline_js_conn.resp_body =~ "interval-timeline-selection"
     assert js_conn.resp_body =~ "api/streams"
-    assert js_conn.resp_body =~ "simple-dvr-whep-base"
+    assert js_conn.resp_body =~ "sesame-dvr-whep-base"
     assert js_conn.resp_body =~ "applyQueryToken"
     assert js_conn.resp_body =~ "archiveSelectionStream"
     assert js_conn.resp_body =~ "filteredStreams"
@@ -286,7 +286,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "droppedRepeats"
     assert js_conn.resp_body =~ "/api/onvif/devices/capabilities/check"
     assert js_conn.resp_body =~ "renderOnvifPagination"
-    assert js_conn.resp_body =~ "Глобальный лог SimpleDVR"
+    assert js_conn.resp_body =~ "Глобальный лог Sesame DVR"
     assert js_conn.resp_body =~ "/api/config"
     assert js_conn.resp_body =~ "/api/system/version"
     assert js_conn.resp_body =~ "loadServerConfig"
@@ -458,7 +458,7 @@ defmodule SimpleMediaServer.Web.AdminControllerTest do
     assert js_conn.status == 200
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
     assert js_conn.resp_body =~ "/api/system/status"
-    assert js_conn.resp_body =~ "simple-dvr-token"
+    assert js_conn.resp_body =~ "sesame-dvr-token"
     assert js_conn.resp_body =~ "renderCpu"
     assert js_conn.resp_body =~ "renderBeam"
     assert js_conn.resp_body =~ "usagePercent"

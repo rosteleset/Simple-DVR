@@ -118,7 +118,7 @@ defmodule SimpleMediaServer.SystemMetricsHistoryTest do
     assert sample.dvrDiskPercent == 25.0
   end
 
-  test "uses aggregated Simple DVR BEAM CPU time when snapshot includes split services" do
+  test "uses aggregated Sesame DVR BEAM CPU time when snapshot includes split services" do
     previous = %{
       unixMs: 1_000,
       cpuTotal: 100,

@@ -6,7 +6,8 @@ defmodule SimpleMediaServer.License do
   alias SimpleMediaServer.CanonicalJSON
   alias SimpleMediaServer.HostFingerprint
 
-  @default_license_path "/var/lib/simple-dvr/license.json"
+  @default_license_path "/var/lib/sesame-dvr/license.json"
+  @legacy_license_path "/var/lib/simple-dvr/license.json"
   @default_public_key_path Path.expand(
                              "../../priv/license/simple-dvr-license-public.pem",
                              __DIR__
@@ -14,8 +15,10 @@ defmodule SimpleMediaServer.License do
   @external_resource @default_public_key_path
   default_public_key_pem = File.read!(@default_public_key_path)
 
-  @compiled_public_key_pem System.get_env("SIMPLE_DVR_LICENSE_PUBLIC_KEY_PEM") ||
-                             (case System.get_env("SIMPLE_DVR_LICENSE_PUBLIC_KEY_PATH") do
+  @compiled_public_key_pem System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PEM") ||
+                             System.get_env("SIMPLE_DVR_LICENSE_PUBLIC_KEY_PEM") ||
+                             (case System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PATH") ||
+                                     System.get_env("SIMPLE_DVR_LICENSE_PUBLIC_KEY_PATH") do
                                 nil -> default_public_key_pem
                                 "" -> default_public_key_pem
                                 path -> File.read!(path)
@@ -29,17 +32,17 @@ defmodule SimpleMediaServer.License do
         case verify_file(path) do
           {:ok, %{payload: payload, fingerprint: fingerprint}} ->
             Logger.info(
-              "SimpleDVR license verified: #{license_label(payload)}; fingerprint=#{fingerprint}"
+              "Sesame DVR license verified: #{license_label(payload)}; fingerprint=#{fingerprint}"
             )
 
             :ok
 
           {:error, reason} ->
-            raise "SimpleDVR license check failed for #{path}: #{format_error(reason)}"
+            raise "Sesame DVR license check failed for #{path}: #{format_error(reason)}"
         end
 
       required?() ->
-        raise "SimpleDVR license is required, but #{path} does not exist"
+        raise "Sesame DVR license is required, but #{path} does not exist"
 
       true ->
         :ok
@@ -47,15 +50,25 @@ defmodule SimpleMediaServer.License do
   end
 
   def required? do
-    case env_bool("SIMPLE_DVR_LICENSE_REQUIRED") do
+    case env_bool_any(["SESAME_DVR_LICENSE_REQUIRED", "SIMPLE_DVR_LICENSE_REQUIRED"]) do
       nil -> Application.get_env(:simple_media_server, :license_required, false)
       value -> value
     end
   end
 
   def license_path do
-    env_value("SIMPLE_DVR_LICENSE_PATH") ||
-      Application.get_env(:simple_media_server, :license_path, @default_license_path)
+    env_value("SESAME_DVR_LICENSE_PATH") ||
+      env_value("SIMPLE_DVR_LICENSE_PATH") ||
+      Application.get_env(:simple_media_server, :license_path) ||
+      default_license_path()
+  end
+
+  defp default_license_path do
+    cond do
+      File.exists?(@default_license_path) -> @default_license_path
+      File.exists?(@legacy_license_path) -> @legacy_license_path
+      true -> @default_license_path
+    end
   end
 
   def compiled_public_key_pem, do: @compiled_public_key_pem
@@ -275,6 +288,15 @@ defmodule SimpleMediaServer.License do
           _other -> nil
         end
     end
+  end
+
+  defp env_bool_any(names) do
+    Enum.reduce_while(names, nil, fn name, _acc ->
+      case env_bool(name) do
+        nil -> {:cont, nil}
+        value -> {:halt, value}
+      end
+    end)
   end
 
   defp env_value(name) do

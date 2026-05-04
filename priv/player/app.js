@@ -111,7 +111,7 @@
 
   function init() {
     readQuery();
-    document.title = `${state.cameraName} - Simple DVR`;
+    document.title = `${state.cameraName} - Sesame DVR`;
     els.cameraTitle.textContent = state.cameraName;
     els.app.classList.toggle("no-dvr", !state.dvrEnabled);
     wireEvents();

@@ -5,7 +5,7 @@ defmodule SimpleMediaServer.VersionTest do
 
   test "reads generated server version file" do
     path = Path.join(System.tmp_dir!(), "sms_version_#{System.unique_integer([:positive])}.json")
-    old_path = System.get_env("SIMPLE_DVR_VERSION_INFO_PATH")
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
 
     File.write!(
       path,
@@ -19,10 +19,10 @@ defmodule SimpleMediaServer.VersionTest do
       })
     )
 
-    System.put_env("SIMPLE_DVR_VERSION_INFO_PATH", path)
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
 
     on_exit(fn ->
-      restore_env("SIMPLE_DVR_VERSION_INFO_PATH", old_path)
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
       File.rm(path)
     end)
 

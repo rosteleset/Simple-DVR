@@ -176,8 +176,8 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     assert message =~ "ffprobe timed out"
   end
 
-  test "returns SimpleDVR global logs", %{camera: camera} do
-    message = "sample SimpleDVR event #{System.unique_integer([:positive])}"
+  test "returns Sesame DVR global logs", %{camera: camera} do
+    message = "sample Sesame DVR event #{System.unique_integer([:positive])}"
     EventLogStore.append(:info, message, %{source: "test", camera: camera.name})
 
     conn = conn(:get, "/api/logs?limit=50") |> Router.call([])
@@ -191,21 +191,23 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
            end)
   end
 
-  test "returns ONVIF runtime logs in SimpleDVR global logs", %{camera: camera} do
+  test "returns ONVIF runtime logs in Sesame DVR global logs", %{camera: camera} do
     local_message = "local DVR event #{System.unique_integer([:positive])}"
     remote_message = "remote ONVIF event #{System.unique_integer([:positive])}"
+    local_timestamp = DateTime.utc_now() |> DateTime.to_iso8601()
+    remote_timestamp = DateTime.utc_now() |> DateTime.add(1, :second) |> DateTime.to_iso8601()
 
     EventLogStore.append(:info, local_message, %{
       source: "test",
       camera: camera.name,
-      timestamp: "2026-05-02T10:00:00Z"
+      timestamp: local_timestamp
     })
 
     remote_body =
       Jason.encode!(%{
         logs: [
           %{
-            timestamp: "2026-05-02T10:00:01Z",
+            timestamp: remote_timestamp,
             level: "info",
             source: "onvif",
             message: remote_message,
@@ -890,15 +892,19 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
   defp restore_app_env(key, value), do: Application.put_env(:simple_media_server, key, value)
 
   defp with_runtime_proxy(url, fun) do
+    old_role_env_new = System.get_env("SESAME_DVR_ROLE")
     old_role_env = System.get_env("SIMPLE_DVR_ROLE")
     old_role_env_alt = System.get_env("SIMPLE_MEDIA_SERVER_ROLE")
+    old_runtime_url_env_new = System.get_env("SESAME_DVR_ONVIF_RUNTIME_URL")
     old_runtime_url_env = System.get_env("SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL")
     old_runtime_url_env_alt = System.get_env("SIMPLE_DVR_ONVIF_RUNTIME_URL")
     old_role = Application.get_env(:simple_media_server, :runtime_role)
     old_url = Application.get_env(:simple_media_server, :onvif_runtime_url)
 
+    System.delete_env("SESAME_DVR_ROLE")
     System.delete_env("SIMPLE_DVR_ROLE")
     System.delete_env("SIMPLE_MEDIA_SERVER_ROLE")
+    System.delete_env("SESAME_DVR_ONVIF_RUNTIME_URL")
     System.delete_env("SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL")
     System.delete_env("SIMPLE_DVR_ONVIF_RUNTIME_URL")
     Application.put_env(:simple_media_server, :runtime_role, "dvr")
@@ -907,8 +913,10 @@ defmodule SimpleMediaServer.Web.StreamControllerTest do
     try do
       fun.()
     after
+      restore_env("SESAME_DVR_ROLE", old_role_env_new)
       restore_env("SIMPLE_DVR_ROLE", old_role_env)
       restore_env("SIMPLE_MEDIA_SERVER_ROLE", old_role_env_alt)
+      restore_env("SESAME_DVR_ONVIF_RUNTIME_URL", old_runtime_url_env_new)
       restore_env("SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL", old_runtime_url_env)
       restore_env("SIMPLE_DVR_ONVIF_RUNTIME_URL", old_runtime_url_env_alt)
       restore_app_env(:runtime_role, old_role)
