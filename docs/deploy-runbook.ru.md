@@ -274,18 +274,22 @@ builder host и передать artifact/путь через `--nif-artifact`; 
 
 ### Установка protected artifact через installer script
 
-После доставки artifact directory на целевой сервер предпочитать серверный
-install/update script вместо ручной распаковки:
+Для доставки artifact directory и запуска server-side installer использовать
+локальный wrapper. Он передаёт файлы через tar-over-ssh, не требует `rsync` или
+SFTP и не собирает проект на сервере клиента:
 
 ```bash
-scp -r "$ART_DIR" "$SERVER:/var/dvr/tmp/"
-scp scripts/install-protected-artifact.sh "$SERVER:/usr/local/sbin/"
+scripts/deploy-protected-artifact.sh \
+  --server "$SERVER" \
+  --artifact-dir "$ART_DIR" \
+  --preflight-only \
+  --with-onvif-service
 
-ssh "$SERVER" '
-  /usr/local/sbin/install-protected-artifact.sh \
-    --artifact-dir /var/dvr/tmp/<artifact-dir> \
-    --with-onvif-service
-'
+scripts/deploy-protected-artifact.sh \
+  --server "$SERVER" \
+  --artifact-dir "$ART_DIR" \
+  --install \
+  --with-onvif-service
 ```
 
 Для single-service hosts вместо `--with-onvif-service` ничего добавлять не
@@ -307,24 +311,24 @@ ssh "$SERVER" '
 ничего не устанавливает:
 
 ```bash
-ssh "$SERVER" '
-  /usr/local/sbin/install-protected-artifact.sh \
-    --fingerprint-only \
-    --artifact-dir /var/dvr/tmp/<artifact-dir> \
-    --fingerprint-output /var/dvr/tmp/sesame-dvr-fingerprint.json
-'
+scripts/deploy-protected-artifact.sh \
+  --server "$SERVER" \
+  --artifact-dir "$ART_DIR" \
+  --fingerprint-only
 ```
 
 Для `mix sesame_dvr.license sign` нужен raw fingerprint:
 
 ```bash
-ssh "$SERVER" '
-  /usr/local/sbin/install-protected-artifact.sh \
-    --fingerprint-only \
-    --fingerprint-format raw \
-    --artifact-dir /var/dvr/tmp/<artifact-dir>
-'
+scripts/deploy-protected-artifact.sh \
+  --server "$SERVER" \
+  --artifact-dir "$ART_DIR" \
+  --fingerprint-only
 ```
+
+Если artifact уже доставлен на сервер, можно вызвать server-side primitive
+напрямую: `/usr/local/sbin/install-protected-artifact.sh --preflight-only
+--artifact-dir /var/dvr/tmp/<artifact-dir>`.
 
 ### Временный protected deploy с локальной no-ERTS сборкой
 

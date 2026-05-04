@@ -128,16 +128,20 @@ fallback вместо protected NIF path.
   выводит `SesameDvr.HostFingerprint.snapshot()` в JSON или raw format и ничего
   не устанавливает. Для нового сервера это даёт fingerprint без Git/source,
   Mix и Cargo.
+- есть local remote wrapper `scripts/deploy-protected-artifact.sh`: он
+  доставляет server-side installer и artifact directory через tar-over-ssh и
+  запускает удалённый `--fingerprint-only`, `--preflight-only` или full
+  `--install` action.
 
 Ближайший практический долг:
 
-- packer и первый install/update script уже закрывают repeatable build +
-  repeatable preflight + repeatable server-side switch + fingerprint bootstrap.
-  Следующий полезный шаг — full customer installer/download wrapper:
-  - доставляет или скачивает artifact;
-  - умеет `fingerprint-only`;
-  - после выпуска `license.json` вызывает server-side install/update primitive;
-  - не ставит Git/source, Mix или Cargo на сервер клиента;
+- packer, server-side install/update script и local remote wrapper уже закрывают
+  repeatable build + delivery + preflight + server-side switch + fingerprint
+  bootstrap. Следующий полезный шаг — строгий `artifact.json` contract:
+  - отделить installer input от audit `manifest.json`;
+  - явно описать build id/channel/protected flag/target platform;
+  - перечислить обязательные files/checksums/NIF ABI;
+  - дать installer'у стабильный machine-readable contract;
 - artifact signing оставить как optional hardening перед public/self-service
   installer или external artifact registry.
 
@@ -146,7 +150,7 @@ fallback вместо protected NIF path.
 - protected artifact registry/download bucket;
 - CI job/remote builder для protected artifact packer;
 - отдельный Linux `x86-64` NIF builder job;
-- full customer installer/download wrapper вокруг готового artifact;
+- full customer self-service download wrapper вокруг готового artifact;
 - optional signature verification для artifacts;
 - full source-less customer installer;
 - license server, activation, online lease, revocation;
@@ -301,7 +305,13 @@ fallback вместо protected NIF path.
   - запускает service и smoke-check;
   - записывает результат в manifest;
   - убирает временные directories.
-- [ ] Обобщить это в full customer installer/download wrapper:
+- [x] Добавить local remote wrapper вокруг server-side installer:
+  - доставляет artifact directory через tar-over-ssh;
+  - доставляет `install-protected-artifact.sh`;
+  - требует явного action: `--fingerprint-only`, `--preflight-only` или
+    `--install`;
+  - не запускает сборку на целевом сервере.
+- [ ] Обобщить это в full customer self-service download wrapper:
   - installer скачивает или получает уже собранный customer-specific package;
   - проверяет checksum/signature;
   - вызывает server-side install/update primitive без сборки;
@@ -847,34 +857,44 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - запустить service и smoke-check;
   - записать результат в manifest;
   - убрать временные directories.
-- [ ] 6. Harden packer до production-grade:
+- [x] 6. Добавить local remote wrapper для доставки и запуска installer:
+  - tar-over-ssh upload artifact и server-side installer;
+  - explicit action `--fingerprint-only`, `--preflight-only` или `--install`;
+  - без сборки на целевом сервере.
+- [ ] 7. Добавить строгий `artifact.json` contract:
+  - build id/channel/protected flag;
+  - target OS/arch/OTP/includeErts;
+  - обязательные files/checksums;
+  - NIF ABI/version;
+  - install contract version.
+- [ ] 8. Harden packer до production-grade:
   - машинно-читаемый `artifact.json`;
   - explicit build id/channel/protected flags;
   - public license key id/version check;
   - guard против опасного NIF reuse;
   - CI/private builder job или private builder image digest.
-- [ ] 7. Расширить runtime build metadata: protected flag, public key id,
+- [ ] 9. Расширить runtime build metadata: protected flag, public key id,
   NIF ABI, target OS/arch.
-- [x] 8. Добавить bootstrap installer mode `fingerprint-only`.
-- [ ] 9. Добавить signature/checksum verification для artifacts.
-- [ ] 10. Добавить license status API/UI без online lease: status, fingerprint,
+- [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
+- [ ] 11. Добавить optional signature/checksum verification для artifacts.
+- [ ] 12. Добавить license status API/UI без online lease: status, fingerprint,
   licenseId, expiresAt, error reason.
-- [ ] 11. Расширить license payload до v2: `customerId`, `features`, `limits`,
+- [ ] 13. Расширить license payload до v2: `customerId`, `features`, `limits`,
   `keyId`, artifact/channel constraints.
-- [ ] 12. Сделать installer, который ставит precompiled artifact и не запускает
+- [ ] 14. Сделать installer, который ставит precompiled artifact и не запускает
   `mix`/`cargo` на сервере клиента.
-- [ ] 13. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
-- [ ] 14. Реализовать license server draft и signed lease format.
-- [ ] 15. Реализовать Rust `license_guard`, anchor loader и native capability
+- [ ] 15. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
+- [ ] 16. Реализовать license server draft и signed lease format.
+- [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
-- [ ] 16. Реализовать anchor build service/API и installer download flow.
-- [ ] 17. Создать fixtures и benchmark harness для `SegmentIndex`.
-- [ ] 18. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
-- [ ] 19. Подключить native backend под feature flag и сравнить с Elixir output.
-- [ ] 20. Провести production A/B SegmentIndex native vs Elixir.
-- [ ] 21. Разделить SegmentIndex native core на common NIF + functional anchor
+- [ ] 18. Реализовать anchor build service/API и installer download flow.
+- [ ] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
+- [ ] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
+- [ ] 21. Подключить native backend под feature flag и сравнить с Elixir output.
+- [ ] 22. Провести production A/B SegmentIndex native vs Elixir.
+- [ ] 23. Разделить SegmentIndex native core на common NIF + functional anchor
   boundary, пока с dev/test anchor.
-- [ ] 22. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
+- [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.
-- [ ] 23. Убрать protected CLI/source-build bypass paths из официального
+- [ ] 25. Убрать protected CLI/source-build bypass paths из официального
   production channel.
