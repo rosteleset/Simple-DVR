@@ -276,11 +276,31 @@ if ! file "$SRC_DIR/priv/native/sesame_dvr_native.so" | grep -q 'ELF 64-bit.*x86
   exit 1
 fi
 
+NIF_SHA="$(sha256_file "$SRC_DIR/priv/native/sesame_dvr_native.so")"
+LICENSE_PUBLIC_KEY_SHA="$(sha256_file "$SRC_DIR/priv/license/sesame-dvr-license-public.pem")"
+LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${LICENSE_PUBLIC_KEY_SHA:0:16}}"
+LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
+
 SESAME_DVR_VERSION_COMMIT_SHA="$COMMIT_SHA" \
 SESAME_DVR_VERSION_COMMIT="$COMMIT_SHORT" \
 SESAME_DVR_VERSION_COMMIT_DATE="$COMMIT_DATE" \
 SESAME_DVR_VERSION_BRANCH="$SOURCE_BRANCH" \
 SESAME_DVR_VERSION_GENERATED_AT="$BUILT_AT" \
+SESAME_DVR_VERSION_BUILD_ID="$BUILD_ID" \
+SESAME_DVR_VERSION_CHANNEL="$CHANNEL" \
+SESAME_DVR_VERSION_PROTECTED=true \
+SESAME_DVR_VERSION_TARGET_OS=linux \
+SESAME_DVR_VERSION_TARGET_ARCH=amd64 \
+SESAME_DVR_VERSION_TARGET_DISTRIBUTION="Ubuntu 24.04.4 LTS" \
+SESAME_DVR_VERSION_TARGET_OTP="25.3.2.8+dfsg-1ubuntu4.6" \
+SESAME_DVR_VERSION_TARGET_ERTS="13.2.2.5" \
+SESAME_DVR_VERSION_TARGET_INCLUDE_ERTS=false \
+SESAME_DVR_VERSION_NIF_NAME=sesame_dvr_native.so \
+SESAME_DVR_VERSION_NIF_SHA256="$NIF_SHA" \
+SESAME_DVR_VERSION_NIF_TARGET=linux-amd64 \
+SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
+SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
+SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_SHA256="$LICENSE_PUBLIC_KEY_SHA" \
   "$SRC_DIR/scripts/write-version-info.sh" "$SRC_DIR/priv/server-version.json"
 
 if [[ "$REBUILD_IMAGE" -eq 1 ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -333,7 +353,6 @@ fi
 
 ARTIFACT_SHA="$(sha256_file "$ARTIFACT_PATH")"
 ARTIFACT_BYTES="$(wc -c < "$ARTIFACT_PATH" | tr -d ' ')"
-NIF_SHA="$(sha256_file "$SRC_DIR/priv/native/sesame_dvr_native.so")"
 PREVIOUS_MANIFEST="$(dirname "$NIF_ARTIFACT")/manifest.json"
 
 printf '%s  %s\n' "$ARTIFACT_SHA" "$ARTIFACT_NAME" > "$ARTIFACT_DIR/sha256.txt"
@@ -358,6 +377,9 @@ CLIENT="$CLIENT" \
 LICENSE_PATH="$LICENSE_PATH" \
 NIF_ARTIFACT="$NIF_ARTIFACT" \
 NIF_SHA="$NIF_SHA" \
+LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
+LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
+LICENSE_PUBLIC_KEY_SHA="$LICENSE_PUBLIC_KEY_SHA" \
 PREVIOUS_MANIFEST="$PREVIOUS_MANIFEST" \
 IMAGE="$IMAGE" \
 PLATFORM="$PLATFORM" \
@@ -403,6 +425,11 @@ manifest = {
         "nifBuiltOn": f"reused-from-{Path(os.environ['NIF_ARTIFACT']).name}",
     },
     "protected": True,
+    "licensePublicKey": {
+        "id": os.environ["LICENSE_PUBLIC_KEY_ID"],
+        "version": os.environ["LICENSE_PUBLIC_KEY_VERSION"],
+        "sha256": os.environ["LICENSE_PUBLIC_KEY_SHA"],
+    },
     "license": license_payload,
     "install": install,
     "builtAt": os.environ["BUILT_AT"],
@@ -486,6 +513,11 @@ artifact_contract = {
         ]
     },
     "license": {
+        "publicKey": {
+            "id": os.environ["LICENSE_PUBLIC_KEY_ID"],
+            "version": os.environ["LICENSE_PUBLIC_KEY_VERSION"],
+            "sha256": os.environ["LICENSE_PUBLIC_KEY_SHA"],
+        },
         "licenseId": license_payload.get("licenseId"),
         "serverName": license_payload.get("serverName"),
         "fingerprints": license_payload.get("fingerprints", []),

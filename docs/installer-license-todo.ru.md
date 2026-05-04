@@ -84,6 +84,9 @@ fallback вместо protected NIF path.
     channel/build id, optional NIF artifact;
   - source tree создается через clean `git archive`, а не из dirty checkout;
   - пишет `priv/server-version.json`;
+  - runtime version metadata включает `buildId`, `channel`, `protected`, target
+    OS/arch/OTP/ERTS, `sesame_dvr_native.so` SHA256/target и compiled license
+    public key id/version/SHA256;
   - собирает no-ERTS release в Docker;
   - использует Docker volumes для кэшей Hex/Rebar/deps/_build;
   - проверяет Linux `x86-64` NIF;
@@ -152,7 +155,6 @@ fallback вместо protected NIF path.
   bootstrap. `artifact.json` уже отделяет installer input от audit
   `manifest.json` и дает stable contract для package validation. Следующий
   полезный долг:
-  - расширить runtime build metadata в `priv/server-version.json`;
   - добавить public license key id/version check;
   - добавить dry-run mode для packer;
   - добавить license status API/UI без online lease;
@@ -214,12 +216,15 @@ fallback вместо protected NIF path.
   - artifact SHA256/size;
   - `sesame_dvr_native.so` SHA256;
   - smoke-result после deploy.
-- [ ] Расширить runtime build metadata в `priv/server-version.json`:
+- [x] Расширить runtime build metadata в `priv/server-version.json`:
   - protected/unprotected flag;
   - license public key id;
-  - NIF ABI/version;
-  - anchor ABI/version constraints;
+  - native NIF SHA/target;
   - target OS/arch.
+- [ ] Добавить runtime metadata для будущего anchor:
+  - anchor ABI/version constraints;
+  - required anchor id/version range;
+  - explicit NIF ABI/version constraints;
 - [x] P0 до registry/installer: сделать локальный protected artifact packer:
   - вход: clean commit, target host, license repo path, target OTP/ERTS,
     includeErts flag, путь к Linux `sesame_dvr_native.so` или предыдущий
@@ -884,13 +889,16 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - обязательные files/checksums;
   - NIF ABI/version;
   - install contract version.
-- [ ] 8. Harden packer до production-grade:
+- [x] 8. Расширить runtime build metadata:
+  - `buildId`, `channel`, `protected`;
+  - target OS/arch/OTP/ERTS;
+  - native NIF SHA/target;
+  - license public key id/version/SHA256.
+- [ ] 9. Harden packer до production-grade:
   - protected/unprotected mode flags, если нужен общий packer для обоих
     channels;
-  - public license key id/version check;
+  - public license key id/version policy check;
   - CI/private builder job или private builder image digest.
-- [ ] 9. Расширить runtime build metadata: protected flag, public key id,
-  NIF ABI, target OS/arch.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
 - [ ] 11. Добавить optional signature/checksum verification для artifacts.
 - [ ] 12. Добавить license status API/UI без online lease: status, fingerprint,

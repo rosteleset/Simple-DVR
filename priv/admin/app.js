@@ -573,9 +573,17 @@
   }
 
   function versionTitle(version) {
+    const target = version.target || {};
+    const runtime = version.runtime || {};
     const rows = [
       ["App", version.appVersion],
       ["Commit", version.commitSha || version.commit],
+      ["Build ID", version.buildId],
+      ["Channel", version.channel],
+      ["Protected", typeof version.protected === "boolean" ? String(version.protected) : ""],
+      ["Target", [target.os, target.arch, target.otp].filter(Boolean).join(" ")],
+      ["Native NIF", [runtime.nifName, runtime.nifTarget, runtime.nifSha256].filter(Boolean).join(" ")],
+      ["License key", version.licensePublicKeyId || version.licensePublicKeySha256],
       ["Commit date", version.commitDate],
       ["Branch", version.branch],
       ["Generated", version.generatedAt],

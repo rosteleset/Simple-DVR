@@ -37,6 +37,14 @@ defmodule SesameDvr.Version do
         commitDate: git(["show", "-s", "--format=%cI", "HEAD"]),
         branch: git(["rev-parse", "--abbrev-ref", "HEAD"]),
         dirty: git_dirty?(),
+        buildId: nil,
+        channel: nil,
+        protected: nil,
+        target: nil,
+        runtime: nil,
+        licensePublicKeyId: nil,
+        licensePublicKeyVersion: nil,
+        licensePublicKeySha256: nil,
         generatedAt: nil,
         source: "git"
       }
@@ -53,6 +61,14 @@ defmodule SesameDvr.Version do
       commitDate: nil,
       branch: nil,
       dirty: nil,
+      buildId: nil,
+      channel: nil,
+      protected: nil,
+      target: nil,
+      runtime: nil,
+      licensePublicKeyId: nil,
+      licensePublicKeyVersion: nil,
+      licensePublicKeySha256: nil,
       generatedAt: nil,
       source: "fallback"
     }
@@ -66,6 +82,14 @@ defmodule SesameDvr.Version do
       commitDate: string_value(info, "commitDate"),
       branch: string_value(info, "branch"),
       dirty: boolean_value(info, "dirty"),
+      buildId: string_value(info, "buildId"),
+      channel: string_value(info, "channel"),
+      protected: boolean_value(info, "protected"),
+      target: target_value(info),
+      runtime: runtime_value(info),
+      licensePublicKeyId: string_value(info, "licensePublicKeyId"),
+      licensePublicKeyVersion: string_value(info, "licensePublicKeyVersion"),
+      licensePublicKeySha256: string_value(info, "licensePublicKeySha256"),
       generatedAt: string_value(info, "generatedAt"),
       source: source
     }
@@ -144,6 +168,45 @@ defmodule SesameDvr.Version do
       value when is_boolean(value) -> value
       _other -> nil
     end
+  end
+
+  defp target_value(info) do
+    case map_value(info, "target") do
+      %{} = target ->
+        normalized = %{
+          os: string_value(target, "os"),
+          arch: string_value(target, "arch"),
+          distribution: string_value(target, "distribution"),
+          otp: string_value(target, "otp"),
+          erts: string_value(target, "erts"),
+          includeErts: boolean_value(target, "includeErts")
+        }
+
+        empty_map_to_nil(normalized)
+
+      _other ->
+        nil
+    end
+  end
+
+  defp runtime_value(info) do
+    case map_value(info, "runtime") do
+      %{} = runtime ->
+        normalized = %{
+          nifName: string_value(runtime, "nifName"),
+          nifSha256: string_value(runtime, "nifSha256"),
+          nifTarget: string_value(runtime, "nifTarget")
+        }
+
+        empty_map_to_nil(normalized)
+
+      _other ->
+        nil
+    end
+  end
+
+  defp empty_map_to_nil(map) do
+    if Enum.all?(map, fn {_key, value} -> is_nil(value) end), do: nil, else: map
   end
 
   defp map_value(info, key) do

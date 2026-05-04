@@ -254,9 +254,10 @@ scripts/build-protected-artifact.sh \
 ```
 
 Скрипт собирает artifact из clean `git archive` выбранного commit, пишет
-`priv/server-version.json`, переиспользует готовый Linux `x86-64` NIF из
-последнего artifact клиента, собирает no-ERTS release в постоянном builder
-image, проверяет boot paths/NIF/source leaks/macOS metadata и сохраняет
+`priv/server-version.json` с commit/build/channel/protected/target/NIF/license
+public key metadata, переиспользует готовый Linux `x86-64` NIF из последнего
+artifact клиента, собирает no-ERTS release в постоянном builder image,
+проверяет boot paths/NIF/source leaks/macOS metadata и сохраняет
 `tar.gz`, `artifact.json`, `license.json`, `fingerprint.txt`, `manifest.json`,
 `sha256.txt` и `README.md` в:
 

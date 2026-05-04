@@ -94,6 +94,25 @@ defmodule SesameDvr.Web.SystemControllerTest do
         "commitDate" => "2026-04-30T10:11:12Z",
         "branch" => "elexir-membrane",
         "dirty" => true,
+        "buildId" => "abc123def456-20260430101200Z",
+        "channel" => "bootstrap-customer-specific",
+        "protected" => true,
+        "target" => %{
+          "os" => "linux",
+          "arch" => "amd64",
+          "distribution" => "Ubuntu 24.04.4 LTS",
+          "otp" => "25.3.2.8+dfsg-1ubuntu4.6",
+          "erts" => "13.2.2.5",
+          "includeErts" => false
+        },
+        "runtime" => %{
+          "nifName" => "sesame_dvr_native.so",
+          "nifSha256" => "def456sha",
+          "nifTarget" => "linux-amd64"
+        },
+        "licensePublicKeyId" => "sha256:abcdef1234567890",
+        "licensePublicKeyVersion" => "production",
+        "licensePublicKeySha256" => "abcdef1234567890abcdef1234567890",
         "generatedAt" => "2026-04-30T10:12:00Z"
       })
     )
@@ -116,6 +135,25 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "commitDate" => "2026-04-30T10:11:12Z",
                "branch" => "elexir-membrane",
                "dirty" => true,
+               "buildId" => "abc123def456-20260430101200Z",
+               "channel" => "bootstrap-customer-specific",
+               "protected" => true,
+               "target" => %{
+                 "os" => "linux",
+                 "arch" => "amd64",
+                 "distribution" => "Ubuntu 24.04.4 LTS",
+                 "otp" => "25.3.2.8+dfsg-1ubuntu4.6",
+                 "erts" => "13.2.2.5",
+                 "includeErts" => false
+               },
+               "runtime" => %{
+                 "nifName" => "sesame_dvr_native.so",
+                 "nifSha256" => "def456sha",
+                 "nifTarget" => "linux-amd64"
+               },
+               "licensePublicKeyId" => "sha256:abcdef1234567890",
+               "licensePublicKeyVersion" => "production",
+               "licensePublicKeySha256" => "abcdef1234567890abcdef1234567890",
                "generatedAt" => "2026-04-30T10:12:00Z",
                "source" => "file"
              }

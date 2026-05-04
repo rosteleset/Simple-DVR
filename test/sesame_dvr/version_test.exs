@@ -15,6 +15,25 @@ defmodule SesameDvr.VersionTest do
         "commitDate" => "2026-04-30T12:34:56Z",
         "branch" => "elexir-membrane",
         "dirty" => false,
+        "buildId" => "abcdef123456-20260430123500Z",
+        "channel" => "bootstrap-customer-specific",
+        "protected" => true,
+        "target" => %{
+          "os" => "linux",
+          "arch" => "amd64",
+          "distribution" => "Ubuntu 24.04.4 LTS",
+          "otp" => "25.3.2.8+dfsg-1ubuntu4.6",
+          "erts" => "13.2.2.5",
+          "includeErts" => false
+        },
+        "runtime" => %{
+          "nifName" => "sesame_dvr_native.so",
+          "nifSha256" => "abc123sha",
+          "nifTarget" => "linux-amd64"
+        },
+        "licensePublicKeyId" => "sha256:1234567890abcdef",
+        "licensePublicKeyVersion" => "production",
+        "licensePublicKeySha256" => "1234567890abcdef1234567890abcdef",
         "generatedAt" => "2026-04-30T12:35:00Z"
       })
     )
@@ -32,6 +51,25 @@ defmodule SesameDvr.VersionTest do
              commitDate: "2026-04-30T12:34:56Z",
              branch: "elexir-membrane",
              dirty: false,
+             buildId: "abcdef123456-20260430123500Z",
+             channel: "bootstrap-customer-specific",
+             protected: true,
+             target: %{
+               os: "linux",
+               arch: "amd64",
+               distribution: "Ubuntu 24.04.4 LTS",
+               otp: "25.3.2.8+dfsg-1ubuntu4.6",
+               erts: "13.2.2.5",
+               includeErts: false
+             },
+             runtime: %{
+               nifName: "sesame_dvr_native.so",
+               nifSha256: "abc123sha",
+               nifTarget: "linux-amd64"
+             },
+             licensePublicKeyId: "sha256:1234567890abcdef",
+             licensePublicKeyVersion: "production",
+             licensePublicKeySha256: "1234567890abcdef1234567890abcdef",
              generatedAt: "2026-04-30T12:35:00Z",
              source: "file"
            } = Version.info()
