@@ -1,0 +1,1039 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+INSTALLER_VERSION="1"
+
+ARTIFACT_DIR=""
+ARTIFACT_PATH=""
+LICENSE_PATH=""
+MANIFEST_PATH=""
+SHA256_PATH=""
+
+INSTALL_DIR="/opt/sesame-dvr"
+STATE_DIR="/var/lib/sesame-dvr"
+CONFIG_PATH=""
+ENV_FILE=""
+TMP_DIR="/var/dvr/tmp"
+DVR_ROOT="/var/dvr"
+SERVICE_USER="sesame-dvr"
+SERVICE_GROUP="sesame-dvr"
+PRIMARY_SERVICE="sesame-dvr"
+ONVIF_SERVICE="sesame-dvr-onvif"
+ONVIF_MODE="auto"
+WRITE_UNITS="auto"
+PORT="3000"
+ONVIF_PORT="3001"
+WAIT_SECONDS="12"
+MANAGEMENT_TOKEN=""
+
+SKIP_CHECKSUM=0
+SKIP_SMOKE=0
+SKIP_START=0
+ALLOW_FFMPEG_CLI=0
+KEEP_BACKUP=0
+
+TS="$(date -u +%Y%m%dT%H%M%SZ)"
+WORK_DIR=""
+STAGE_DIR=""
+BACKUP_DIR=""
+NEW_INSTALL_DIR=""
+OLD_INSTALL_DIR=""
+WORK_ARTIFACT=""
+WORK_LICENSE=""
+WORK_MANIFEST=""
+SMOKE_LOG=""
+SWITCH_STARTED=0
+MANIFEST_UPDATED=0
+SERVICES=()
+
+usage() {
+  cat <<USAGE
+Usage:
+  $SCRIPT_NAME --artifact-dir <dir> [options]
+  $SCRIPT_NAME --artifact <tar.gz> --license <license.json> [options]
+
+Options:
+  --artifact-dir <dir>       Directory with artifact tar.gz, license.json, sha256.txt.
+  --artifact <tar.gz>        Artifact tarball. sha256.txt/manifest.json are read from the same dir unless passed.
+  --license <path>           License file. Required with --artifact if not next to tarball.
+  --manifest <path>          Manifest file. Default: manifest.json next to artifact.
+  --sha256 <path>            sha256.txt file. Default: sha256.txt next to artifact.
+  --skip-checksum            Allow install without sha256.txt verification.
+
+  --install-dir <path>       Default: /opt/sesame-dvr.
+  --state-dir <path>         Default: /var/lib/sesame-dvr.
+  --config-path <path>       Default: <state-dir>/config.json.
+  --env-file <path>          Default: <state-dir>/sesame-dvr.env.
+  --tmp-dir <path>           Default: /var/dvr/tmp.
+  --dvr-root <path>          Default: /var/dvr.
+  --user <name>              Service user. Default: sesame-dvr.
+  --group <name>             Service group. Default: sesame-dvr.
+
+  --service <name>           Primary systemd service. Default: sesame-dvr.
+  --with-onvif-service       Install/start the ONVIF service too.
+  --no-onvif-service         Ignore ONVIF service.
+  --onvif-service <name>     Default: sesame-dvr-onvif.
+  --write-units              Create missing systemd units.
+  --no-write-units           Do not create missing systemd units.
+  --port <port>              Primary HTTP port. Default: 3000.
+  --onvif-port <port>        Local ONVIF runtime port. Default: 3001.
+
+  --management-token <token> Token for smoke API calls.
+  --wait-seconds <seconds>   Wait after service restart before smoke. Default: 12.
+  --skip-start               Install files but do not start services.
+  --skip-smoke               Skip HTTP/process smoke checks.
+  --allow-ffmpeg-cli         Do not fail smoke if ffmpeg CLI ingest processes are found.
+  --keep-backup              Keep current install backup after successful smoke.
+  -h, --help                 Show this help.
+USAGE
+}
+
+log() {
+  printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"
+}
+
+warn() {
+  printf '[%s] warning: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
+}
+
+die() {
+  printf '%s: %s\n' "$SCRIPT_NAME" "$*" >&2
+  exit 1
+}
+
+require_arg() {
+  local name="$1"
+  local value="${2:-}"
+  if [[ -z "$value" ]]; then
+    die "$name requires a value"
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --artifact-dir)
+      require_arg "$1" "${2:-}"
+      ARTIFACT_DIR="$2"
+      shift 2
+      ;;
+    --artifact)
+      require_arg "$1" "${2:-}"
+      ARTIFACT_PATH="$2"
+      shift 2
+      ;;
+    --license)
+      require_arg "$1" "${2:-}"
+      LICENSE_PATH="$2"
+      shift 2
+      ;;
+    --manifest)
+      require_arg "$1" "${2:-}"
+      MANIFEST_PATH="$2"
+      shift 2
+      ;;
+    --sha256)
+      require_arg "$1" "${2:-}"
+      SHA256_PATH="$2"
+      shift 2
+      ;;
+    --skip-checksum)
+      SKIP_CHECKSUM=1
+      shift
+      ;;
+    --install-dir)
+      require_arg "$1" "${2:-}"
+      INSTALL_DIR="$2"
+      shift 2
+      ;;
+    --state-dir)
+      require_arg "$1" "${2:-}"
+      STATE_DIR="$2"
+      shift 2
+      ;;
+    --config-path)
+      require_arg "$1" "${2:-}"
+      CONFIG_PATH="$2"
+      shift 2
+      ;;
+    --env-file)
+      require_arg "$1" "${2:-}"
+      ENV_FILE="$2"
+      shift 2
+      ;;
+    --tmp-dir)
+      require_arg "$1" "${2:-}"
+      TMP_DIR="$2"
+      shift 2
+      ;;
+    --dvr-root)
+      require_arg "$1" "${2:-}"
+      DVR_ROOT="$2"
+      shift 2
+      ;;
+    --user)
+      require_arg "$1" "${2:-}"
+      SERVICE_USER="$2"
+      shift 2
+      ;;
+    --group)
+      require_arg "$1" "${2:-}"
+      SERVICE_GROUP="$2"
+      shift 2
+      ;;
+    --service)
+      require_arg "$1" "${2:-}"
+      PRIMARY_SERVICE="$2"
+      shift 2
+      ;;
+    --with-onvif-service)
+      ONVIF_MODE="yes"
+      shift
+      ;;
+    --no-onvif-service)
+      ONVIF_MODE="no"
+      shift
+      ;;
+    --onvif-service)
+      require_arg "$1" "${2:-}"
+      ONVIF_SERVICE="$2"
+      shift 2
+      ;;
+    --write-units)
+      WRITE_UNITS="yes"
+      shift
+      ;;
+    --no-write-units)
+      WRITE_UNITS="no"
+      shift
+      ;;
+    --port)
+      require_arg "$1" "${2:-}"
+      PORT="$2"
+      shift 2
+      ;;
+    --onvif-port)
+      require_arg "$1" "${2:-}"
+      ONVIF_PORT="$2"
+      shift 2
+      ;;
+    --management-token)
+      require_arg "$1" "${2:-}"
+      MANAGEMENT_TOKEN="$2"
+      shift 2
+      ;;
+    --wait-seconds)
+      require_arg "$1" "${2:-}"
+      WAIT_SECONDS="$2"
+      shift 2
+      ;;
+    --skip-start)
+      SKIP_START=1
+      shift
+      ;;
+    --skip-smoke)
+      SKIP_SMOKE=1
+      shift
+      ;;
+    --allow-ffmpeg-cli)
+      ALLOW_FFMPEG_CLI=1
+      shift
+      ;;
+    --keep-backup)
+      KEEP_BACKUP=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      die "unknown argument: $1"
+      ;;
+  esac
+done
+
+abs_existing_file() {
+  local path="$1"
+  [[ -f "$path" ]] || die "file does not exist: $path"
+  local dir
+  dir="$(cd "$(dirname "$path")" && pwd)"
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+abs_existing_dir() {
+  local path="$1"
+  [[ -d "$path" ]] || die "directory does not exist: $path"
+  (cd "$path" && pwd)
+}
+
+maybe_abs_path() {
+  local path="$1"
+  if [[ "$path" = /* ]]; then
+    printf '%s\n' "$path"
+  else
+    printf '%s/%s\n' "$(pwd)" "$path"
+  fi
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+systemd_available() {
+  command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]
+}
+
+service_exists() {
+  local service="$1"
+  systemctl cat "$service" >/dev/null 2>&1
+}
+
+find_artifact_in_dir() {
+  local dir="$1"
+  local sha_file="$dir/sha256.txt"
+  local from_sha=""
+
+  if [[ -f "$sha_file" ]]; then
+    from_sha="$(awk 'NF >= 2 { print $2; exit }' "$sha_file")"
+    if [[ -n "$from_sha" && -f "$dir/$from_sha" ]]; then
+      printf '%s/%s\n' "$dir" "$from_sha"
+      return 0
+    fi
+  fi
+
+  mapfile -t matches < <(
+    find "$dir" -maxdepth 1 -type f \( -name 'sesame-dvr-*.tar.gz' -o -name '*.tar.gz' -o -name '*.tgz' \) |
+      sort
+  )
+
+  if [[ "${#matches[@]}" -eq 0 ]]; then
+    die "no .tar.gz artifact found in $dir"
+  fi
+  if [[ "${#matches[@]}" -gt 1 ]]; then
+    printf '%s\n' "${matches[@]}" >&2
+    die "multiple artifacts found in $dir; pass --artifact explicitly"
+  fi
+
+  printf '%s\n' "${matches[0]}"
+}
+
+resolve_inputs() {
+  if [[ -n "$ARTIFACT_DIR" && -n "$ARTIFACT_PATH" ]]; then
+    die "use either --artifact-dir or --artifact, not both"
+  fi
+  if [[ -z "$ARTIFACT_DIR" && -z "$ARTIFACT_PATH" ]]; then
+    usage >&2
+    die "--artifact-dir or --artifact is required"
+  fi
+
+  if [[ -z "$CONFIG_PATH" ]]; then
+    CONFIG_PATH="$STATE_DIR/config.json"
+  fi
+  if [[ -z "$ENV_FILE" ]]; then
+    ENV_FILE="$STATE_DIR/sesame-dvr.env"
+  fi
+
+  if [[ -n "$ARTIFACT_DIR" ]]; then
+    ARTIFACT_DIR="$(abs_existing_dir "$ARTIFACT_DIR")"
+    ARTIFACT_PATH="$(find_artifact_in_dir "$ARTIFACT_DIR")"
+    if [[ -z "$LICENSE_PATH" && -f "$ARTIFACT_DIR/license.json" ]]; then
+      LICENSE_PATH="$ARTIFACT_DIR/license.json"
+    fi
+    if [[ -z "$MANIFEST_PATH" && -f "$ARTIFACT_DIR/manifest.json" ]]; then
+      MANIFEST_PATH="$ARTIFACT_DIR/manifest.json"
+    fi
+    if [[ -z "$SHA256_PATH" && -f "$ARTIFACT_DIR/sha256.txt" ]]; then
+      SHA256_PATH="$ARTIFACT_DIR/sha256.txt"
+    fi
+  else
+    ARTIFACT_PATH="$(abs_existing_file "$ARTIFACT_PATH")"
+    local artifact_dirname
+    artifact_dirname="$(dirname "$ARTIFACT_PATH")"
+    if [[ -z "$LICENSE_PATH" && -f "$artifact_dirname/license.json" ]]; then
+      LICENSE_PATH="$artifact_dirname/license.json"
+    fi
+    if [[ -z "$MANIFEST_PATH" && -f "$artifact_dirname/manifest.json" ]]; then
+      MANIFEST_PATH="$artifact_dirname/manifest.json"
+    fi
+    if [[ -z "$SHA256_PATH" && -f "$artifact_dirname/sha256.txt" ]]; then
+      SHA256_PATH="$artifact_dirname/sha256.txt"
+    fi
+  fi
+
+  ARTIFACT_PATH="$(abs_existing_file "$ARTIFACT_PATH")"
+  [[ -n "$LICENSE_PATH" ]] || die "license.json is required"
+  LICENSE_PATH="$(abs_existing_file "$LICENSE_PATH")"
+  if [[ -n "$MANIFEST_PATH" ]]; then
+    MANIFEST_PATH="$(abs_existing_file "$MANIFEST_PATH")"
+  fi
+  if [[ -n "$SHA256_PATH" ]]; then
+    SHA256_PATH="$(abs_existing_file "$SHA256_PATH")"
+  elif [[ "$SKIP_CHECKSUM" != "1" ]]; then
+    die "sha256.txt is required unless --skip-checksum is passed"
+  fi
+
+  INSTALL_DIR="$(maybe_abs_path "$INSTALL_DIR")"
+  STATE_DIR="$(maybe_abs_path "$STATE_DIR")"
+  CONFIG_PATH="$(maybe_abs_path "$CONFIG_PATH")"
+  ENV_FILE="$(maybe_abs_path "$ENV_FILE")"
+  TMP_DIR="$(maybe_abs_path "$TMP_DIR")"
+  DVR_ROOT="$(maybe_abs_path "$DVR_ROOT")"
+}
+
+select_services() {
+  SERVICES=("$PRIMARY_SERVICE")
+
+  case "$ONVIF_MODE" in
+    yes)
+      SERVICES+=("$ONVIF_SERVICE")
+      ;;
+    auto)
+      if systemd_available && service_exists "$ONVIF_SERVICE"; then
+        SERVICES+=("$ONVIF_SERVICE")
+      fi
+      ;;
+    no)
+      ;;
+    *)
+      die "invalid ONVIF_MODE: $ONVIF_MODE"
+      ;;
+  esac
+}
+
+prepare_workspace() {
+  install -d -m 0755 "$TMP_DIR"
+  WORK_DIR="$TMP_DIR/sesame-dvr-artifact-$TS"
+  STAGE_DIR="$TMP_DIR/sesame-dvr-release-test-$TS"
+  BACKUP_DIR="$TMP_DIR/sesame-dvr-install-backup-$TS"
+  SMOKE_LOG="$WORK_DIR/smoke.log"
+
+  install -d -m 0755 "$WORK_DIR" "$STAGE_DIR" "$BACKUP_DIR"
+  cp "$ARTIFACT_PATH" "$WORK_DIR/"
+  cp "$LICENSE_PATH" "$WORK_DIR/license.json"
+  if [[ -n "$SHA256_PATH" ]]; then
+    cp "$SHA256_PATH" "$WORK_DIR/sha256.txt"
+  fi
+  if [[ -n "$MANIFEST_PATH" ]]; then
+    cp "$MANIFEST_PATH" "$WORK_DIR/manifest.json"
+  else
+    printf '{}\n' > "$WORK_DIR/manifest.json"
+  fi
+
+  WORK_ARTIFACT="$WORK_DIR/$(basename "$ARTIFACT_PATH")"
+  WORK_LICENSE="$WORK_DIR/license.json"
+  WORK_MANIFEST="$WORK_DIR/manifest.json"
+  : > "$SMOKE_LOG"
+}
+
+verify_checksum() {
+  if [[ "$SKIP_CHECKSUM" == "1" ]]; then
+    warn "checksum verification skipped"
+    return 0
+  fi
+
+  log "checking artifact checksum"
+  (cd "$WORK_DIR" && sha256sum -c sha256.txt)
+}
+
+check_archive_contents() {
+  log "checking artifact contents"
+  if tar -tzf "$WORK_ARTIFACT" |
+    grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >/dev/null; then
+    tar -tzf "$WORK_ARTIFACT" |
+      grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >&2
+    die "artifact contains source/build files"
+  fi
+
+  if tar -tzf "$WORK_ARTIFACT" | grep -E '(^__MACOSX/|(^|/)\._)' >/dev/null; then
+    die "artifact contains macOS metadata files"
+  fi
+}
+
+release_root() {
+  if [[ -x "$STAGE_DIR/sesame_dvr/bin/sesame_dvr" ]]; then
+    printf '%s\n' "$STAGE_DIR/sesame_dvr"
+    return 0
+  fi
+
+  mapfile -t roots < <(find "$STAGE_DIR" -mindepth 1 -maxdepth 4 -type f -path '*/bin/sesame_dvr' -perm -111 -print | sort)
+  if [[ "${#roots[@]}" -eq 1 ]]; then
+    dirname "$(dirname "${roots[0]}")"
+    return 0
+  fi
+
+  die "could not find release root with bin/sesame_dvr in $STAGE_DIR"
+}
+
+unpack_and_preflight() {
+  log "unpacking artifact for preflight"
+  tar -xzf "$WORK_ARTIFACT" -C "$STAGE_DIR"
+
+  local root
+  root="$(release_root)"
+
+  mapfile -t nifs < <(find "$root" -path '*/priv/native/sesame_dvr_native.so' -type f -print | sort)
+  if [[ "${#nifs[@]}" -eq 0 ]]; then
+    die "sesame_dvr_native.so is missing from release"
+  fi
+
+  if ! file "${nifs[0]}" | grep -q 'ELF 64-bit.*x86-64'; then
+    file "${nifs[0]}" >&2 || true
+    die "sesame_dvr_native.so is not a linux x86-64 NIF"
+  fi
+
+  log "running release preflight eval"
+  SESAME_DVR_LICENSE_REQUIRED=true \
+  SESAME_DVR_LICENSE_PATH="$WORK_LICENSE" \
+  SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
+  SESAME_DVR_STATE_DIR="$STATE_DIR" \
+  TMPDIR="$TMP_DIR" \
+  RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-preflight-$TS" \
+  ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
+    "$root/bin/sesame_dvr" eval '
+      license_path = System.fetch_env!("SESAME_DVR_LICENSE_PATH")
+      license = SesameDvr.License.verify_file(license_path)
+      nif = SesameDvr.Native.FFmpegIngest.version()
+      version = SesameDvr.Version.info()
+
+      IO.inspect(%{license: license, nif: nif, version: version}, label: "sesame_dvr_preflight")
+
+      case license do
+        {:ok, _} -> :ok
+        {:error, reason} -> raise "license verification failed: #{inspect(reason)}"
+      end
+
+      unless is_binary(nif) and byte_size(nif) > 0 do
+        raise "NIF version is empty: #{inspect(nif)}"
+      end
+    '
+}
+
+ensure_user_group() {
+  if ! getent group "$SERVICE_GROUP" >/dev/null; then
+    groupadd --system "$SERVICE_GROUP"
+  fi
+
+  if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    useradd --system \
+      --gid "$SERVICE_GROUP" \
+      --home-dir "$STATE_DIR" \
+      --shell /usr/sbin/nologin \
+      "$SERVICE_USER"
+  fi
+}
+
+backup_current_install() {
+  log "creating backup at $BACKUP_DIR"
+  if [[ -e "$INSTALL_DIR" ]]; then
+    cp -a "$INSTALL_DIR" "$BACKUP_DIR/opt-sesame-dvr"
+  fi
+
+  install -d -m 0755 "$BACKUP_DIR/state"
+  for name in license.json config.json sesame-dvr.env installed-artifact-manifest.json; do
+    if [[ -e "$STATE_DIR/$name" ]]; then
+      cp -a "$STATE_DIR/$name" "$BACKUP_DIR/state/$name"
+    fi
+  done
+}
+
+stop_services() {
+  if [[ "$SKIP_START" == "1" ]]; then
+    return 0
+  fi
+
+  systemd_available || die "systemd is not available; pass --skip-start to install files only"
+
+  local service
+  for ((idx=${#SERVICES[@]}-1; idx>=0; idx--)); do
+    service="${SERVICES[$idx]}"
+    if service_exists "$service"; then
+      log "stopping $service"
+      systemctl stop "$service" 2>/dev/null || true
+    fi
+  done
+}
+
+install_release_files() {
+  local root
+  root="$(release_root)"
+
+  local parent basename
+  parent="$(dirname "$INSTALL_DIR")"
+  basename="$(basename "$INSTALL_DIR")"
+  NEW_INSTALL_DIR="$parent/.${basename}.new-$TS"
+  OLD_INSTALL_DIR="$parent/.${basename}.old-$TS"
+
+  install -d -m 0755 "$parent"
+  rm -rf "$NEW_INSTALL_DIR" "$OLD_INSTALL_DIR"
+  install -d -o root -g root -m 0755 "$NEW_INSTALL_DIR"
+  cp -a "$root/." "$NEW_INSTALL_DIR/"
+
+  SWITCH_STARTED=1
+  if [[ -e "$INSTALL_DIR" ]]; then
+    mv "$INSTALL_DIR" "$OLD_INSTALL_DIR"
+  fi
+  mv "$NEW_INSTALL_DIR" "$INSTALL_DIR"
+}
+
+install_state_files() {
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$STATE_DIR"
+  install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE" "$STATE_DIR/license.json"
+
+  if [[ -e "$CONFIG_PATH" ]]; then
+    chown "$SERVICE_USER:$SERVICE_GROUP" "$CONFIG_PATH" 2>/dev/null || true
+  fi
+}
+
+write_unit_file() {
+  local path="$1"
+  local role="$2"
+  local description="$3"
+  local runtime_url=""
+  local onvif_port_line=""
+  local port_line="Environment=PORT=$PORT"
+
+  if [[ "$role" == "dvr" ]]; then
+    runtime_url="Environment=SESAME_DVR_ONVIF_RUNTIME_URL=http://127.0.0.1:$ONVIF_PORT"
+  fi
+  if [[ "$role" == "onvif" ]]; then
+    port_line="# PORT is unused by the ONVIF-only runtime"
+    onvif_port_line="Environment=SESAME_DVR_ONVIF_PORT=$ONVIF_PORT"
+  fi
+
+  cat > "$path" <<UNIT
+[Unit]
+Description=$description
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$SERVICE_USER
+Group=$SERVICE_GROUP
+WorkingDirectory=$INSTALL_DIR
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+$port_line
+Environment=TMPDIR=$TMP_DIR
+Environment=RELEASE_TMP=$TMP_DIR/sesame-dvr-release-tmp
+Environment=SESAME_DVR_ROLE=$role
+$runtime_url
+$onvif_port_line
+Environment=SESAME_DVR_CONFIG_PATH=$CONFIG_PATH
+Environment=SESAME_DVR_STATE_DIR=$STATE_DIR
+Environment=SESAME_DVR_LICENSE_REQUIRED=true
+Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+EnvironmentFile=-$ENV_FILE
+ExecStart=$INSTALL_DIR/bin/sesame_dvr start
+ExecStop=$INSTALL_DIR/bin/sesame_dvr stop
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+maybe_write_systemd_units() {
+  if [[ "$SKIP_START" == "1" || "$WRITE_UNITS" == "no" ]]; then
+    return 0
+  fi
+
+  systemd_available || die "systemd is not available; pass --skip-start to install files only"
+
+  local wrote=0
+  local primary_role="all"
+  if [[ "${#SERVICES[@]}" -gt 1 ]]; then
+    primary_role="dvr"
+  fi
+
+  if ! service_exists "$PRIMARY_SERVICE"; then
+    if [[ "$WRITE_UNITS" == "yes" || "$WRITE_UNITS" == "auto" ]]; then
+      log "writing /etc/systemd/system/$PRIMARY_SERVICE.service"
+      write_unit_file "/etc/systemd/system/$PRIMARY_SERVICE.service" "$primary_role" "Sesame DVR"
+      wrote=1
+    else
+      die "missing systemd unit: $PRIMARY_SERVICE"
+    fi
+  fi
+
+  if [[ "${#SERVICES[@]}" -gt 1 ]] && ! service_exists "$ONVIF_SERVICE"; then
+    if [[ "$WRITE_UNITS" == "yes" || "$WRITE_UNITS" == "auto" ]]; then
+      log "writing /etc/systemd/system/$ONVIF_SERVICE.service"
+      write_unit_file "/etc/systemd/system/$ONVIF_SERVICE.service" "onvif" "Sesame DVR ONVIF runtime"
+      wrote=1
+    else
+      die "missing systemd unit: $ONVIF_SERVICE"
+    fi
+  fi
+
+  if [[ "$wrote" == "1" ]]; then
+    systemctl daemon-reload
+  fi
+}
+
+start_services() {
+  if [[ "$SKIP_START" == "1" ]]; then
+    log "service start skipped"
+    return 0
+  fi
+
+  log "starting services: ${SERVICES[*]}"
+  systemctl enable "${SERVICES[@]}" >/dev/null 2>&1 || true
+  systemctl restart "${SERVICES[@]}"
+}
+
+read_token_from_env_file() {
+  local file="$1"
+  [[ -f "$file" ]] || return 0
+  (
+    set -a
+    # shellcheck source=/dev/null
+    . "$file" >/dev/null 2>&1 || exit 0
+    printf '%s' "${SESAME_DVR_MANAGEMENT_TOKEN:-}"
+  )
+}
+
+smoke_inner() {
+  set +e
+  local failures=0
+  local api_base="http://127.0.0.1:$PORT"
+  local token="$MANAGEMENT_TOKEN"
+  local env_token=""
+  local version_body="$WORK_DIR/system-version.json"
+  local streams_body="$WORK_DIR/streams.json"
+  local history_body="$WORK_DIR/system-history.json"
+  local subscriptions_body="$WORK_DIR/onvif-subscriptions.json"
+  local curl_headers=()
+
+  if [[ -z "$token" ]]; then
+    env_token="$(read_token_from_env_file "$ENV_FILE")"
+    token="$env_token"
+  fi
+  if [[ -n "$token" ]]; then
+    curl_headers=(-H "X-Management-Token: $token")
+  fi
+
+  echo "smoke_started_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "api_base=$api_base"
+  echo "services=${SERVICES[*]}"
+
+  local service
+  for service in "${SERVICES[@]}"; do
+    local state
+    state="$(systemctl is-active "$service" 2>/dev/null || true)"
+    echo "service[$service]=$state"
+    if [[ "$state" != "active" ]]; then
+      failures=$((failures + 1))
+    fi
+  done
+
+  mapfile -t installed_nifs < <(find "$INSTALL_DIR" -path '*/priv/native/sesame_dvr_native.so' -type f -print 2>/dev/null | sort)
+  if [[ "${#installed_nifs[@]}" -eq 0 ]]; then
+    echo "nif=missing"
+    failures=$((failures + 1))
+  else
+    file "${installed_nifs[0]}"
+    if ! file "${installed_nifs[0]}" | grep -q 'ELF 64-bit.*x86-64'; then
+      failures=$((failures + 1))
+    fi
+  fi
+
+  if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/system/version" > "$version_body"; then
+    echo "system_version=ok"
+    cat "$version_body"
+    echo
+  else
+    echo "system_version=failed"
+    failures=$((failures + 1))
+  fi
+
+  if [[ -s "$version_body" && -s "$WORK_MANIFEST" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$WORK_MANIFEST" "$version_body" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text())
+version_body = json.loads(Path(sys.argv[2]).read_text())
+expected = manifest.get("sourceCommit")
+actual = (version_body.get("version") or {}).get("commitSha")
+if expected and actual and expected != actual:
+    print(f"version_commit=mismatch expected={expected} actual={actual}")
+    sys.exit(1)
+print(f"version_commit={actual or 'unknown'}")
+PY
+    if [[ "$?" -ne 0 ]]; then
+      failures=$((failures + 1))
+    fi
+  fi
+
+  if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/streams" > "$streams_body"; then
+    echo "streams=ok"
+  else
+    echo "streams=failed"
+    failures=$((failures + 1))
+  fi
+
+  if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/system/history?range=1h" > "$history_body"; then
+    echo "system_history=ok"
+  else
+    echo "system_history=warning_failed"
+  fi
+
+  if [[ "${#SERVICES[@]}" -gt 1 ]]; then
+    if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/onvif/events/subscriptions" > "$subscriptions_body"; then
+      echo "onvif_subscriptions=ok"
+    else
+      echo "onvif_subscriptions=warning_failed"
+    fi
+  fi
+
+  local ffmpeg_cli_count
+  ffmpeg_cli_count="$(
+    ps -eo comm=,args= |
+      awk -v root="$DVR_ROOT/segments/" '$1 == "ffmpeg" && index($0, root) > 0 { n++ } END { print n + 0 }'
+  )"
+  echo "ingest_ffmpeg_cli_processes=$ffmpeg_cli_count"
+  if [[ "$ALLOW_FFMPEG_CLI" != "1" && "$ffmpeg_cli_count" -gt 0 ]]; then
+    failures=$((failures + 1))
+  fi
+
+  echo "smoke_failures=$failures"
+  [[ "$failures" -eq 0 ]]
+}
+
+run_smoke() {
+  if [[ "$SKIP_START" == "1" || "$SKIP_SMOKE" == "1" ]]; then
+    log "smoke skipped"
+    printf 'smoke_skipped=true\n' >> "$SMOKE_LOG"
+    return 0
+  fi
+
+  need_cmd curl
+  log "waiting $WAIT_SECONDS seconds before smoke"
+  sleep "$WAIT_SECONDS"
+
+  set +e
+  smoke_inner > >(tee -a "$SMOKE_LOG") 2>&1
+  local status=$?
+  set -e
+  return "$status"
+}
+
+copy_manifest_to_state() {
+  if [[ -f "$WORK_MANIFEST" && -d "$STATE_DIR" ]]; then
+    install -m 0644 "$WORK_MANIFEST" "$STATE_DIR/installed-artifact-manifest.json"
+  fi
+}
+
+copy_manifest_to_source() {
+  if [[ -n "$MANIFEST_PATH" && -f "$WORK_MANIFEST" ]]; then
+    cp "$WORK_MANIFEST" "$MANIFEST_PATH"
+  fi
+}
+
+update_manifest() {
+  local status="$1"
+  local rollback_status="${2:-not_needed}"
+
+  if [[ -z "$WORK_MANIFEST" || ! -f "$WORK_MANIFEST" ]]; then
+    return 0
+  fi
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 is missing; manifest update skipped"
+    return 0
+  fi
+
+  INSTALL_STATUS="$status" \
+  ROLLBACK_STATUS="$rollback_status" \
+  INSTALLED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+  INSTALLER_VERSION="$INSTALLER_VERSION" \
+  INSTALL_DIR="$INSTALL_DIR" \
+  STATE_DIR="$STATE_DIR" \
+  CONFIG_PATH="$CONFIG_PATH" \
+  TMP_DIR="$TMP_DIR" \
+  BACKUP_DIR="$BACKUP_DIR" \
+  KEEP_BACKUP="$KEEP_BACKUP" \
+  SERVICE_LIST="${SERVICES[*]}" \
+  ARTIFACT_PATH="$ARTIFACT_PATH" \
+  WORK_ARTIFACT="$WORK_ARTIFACT" \
+  SMOKE_LOG="$SMOKE_LOG" \
+  python3 - "$WORK_MANIFEST" <<'PY'
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+
+manifest_path = Path(sys.argv[1])
+try:
+    manifest = json.loads(manifest_path.read_text())
+except Exception:
+    manifest = {}
+
+smoke_path = Path(os.environ["SMOKE_LOG"])
+if smoke_path.exists():
+    smoke_lines = smoke_path.read_text(errors="replace").splitlines()
+else:
+    smoke_lines = []
+
+services = [service for service in os.environ["SERVICE_LIST"].split(" ") if service]
+
+install = dict(manifest.get("install") or {})
+install.update(
+    {
+        "status": os.environ["INSTALL_STATUS"],
+        "rollbackStatus": os.environ["ROLLBACK_STATUS"],
+        "installedAt": os.environ["INSTALLED_AT"],
+        "installedBy": socket.gethostname(),
+        "installDir": os.environ["INSTALL_DIR"],
+        "stateDir": os.environ["STATE_DIR"],
+        "configPath": os.environ["CONFIG_PATH"],
+        "tmpDir": os.environ["TMP_DIR"],
+        "services": services,
+        "sourceArtifactPath": os.environ["ARTIFACT_PATH"],
+        "stagedArtifactPath": os.environ["WORK_ARTIFACT"],
+        "backupDir": os.environ["BACKUP_DIR"] if os.environ["KEEP_BACKUP"] == "1" else None,
+        "installer": {
+            "script": "scripts/install-protected-artifact.sh",
+            "version": int(os.environ["INSTALLER_VERSION"]),
+        },
+        "smokeResult": {
+            "status": os.environ["INSTALL_STATUS"],
+            "logTail": smoke_lines[-200:],
+        },
+    }
+)
+
+manifest["install"] = install
+manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+PY
+
+  MANIFEST_UPDATED=1
+  copy_manifest_to_state || true
+  copy_manifest_to_source || true
+}
+
+rollback_install() {
+  log "rolling back install"
+  set +e
+
+  if systemd_available; then
+    local service
+    for ((idx=${#SERVICES[@]}-1; idx>=0; idx--)); do
+      service="${SERVICES[$idx]}"
+      systemctl stop "$service" 2>/dev/null || true
+    done
+  fi
+
+  rm -rf "$NEW_INSTALL_DIR"
+  if [[ -e "$OLD_INSTALL_DIR" ]]; then
+    rm -rf "$INSTALL_DIR"
+    mv "$OLD_INSTALL_DIR" "$INSTALL_DIR"
+  elif [[ -e "$BACKUP_DIR/opt-sesame-dvr" ]]; then
+    rm -rf "$INSTALL_DIR"
+    cp -a "$BACKUP_DIR/opt-sesame-dvr" "$INSTALL_DIR"
+  fi
+
+  if [[ -e "$BACKUP_DIR/state/license.json" ]]; then
+    install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$BACKUP_DIR/state/license.json" "$STATE_DIR/license.json"
+  fi
+
+  if [[ "$SKIP_START" != "1" && systemd_available ]]; then
+    systemctl restart "${SERVICES[@]}" 2>/dev/null || true
+  fi
+
+  set -e
+}
+
+cleanup_temp_dirs() {
+  local path
+  for path in \
+    "$TMP_DIR"/sesame-dvr-artifact-* \
+    "$TMP_DIR"/sesame-dvr-release-test-* \
+    "$TMP_DIR"/sesame-dvr-install-backup-*; do
+    [[ -e "$path" ]] || continue
+    if [[ "$KEEP_BACKUP" == "1" && "$path" == "$BACKUP_DIR" ]]; then
+      continue
+    fi
+    rm -rf "$path"
+  done
+}
+
+finish() {
+  local status=$?
+
+  if [[ "$status" -ne 0 ]]; then
+    warn "install failed with status $status"
+    local rollback_status="not_needed"
+    if [[ "$SWITCH_STARTED" == "1" ]]; then
+      if rollback_install; then
+        rollback_status="success"
+      else
+        rollback_status="failed"
+      fi
+    fi
+    update_manifest "failed" "$rollback_status" || true
+    if [[ -n "$WORK_DIR" ]]; then
+      warn "kept work dir for debugging: $WORK_DIR"
+    fi
+    if [[ -n "$STAGE_DIR" ]]; then
+      warn "kept staged release dir for debugging: $STAGE_DIR"
+    fi
+    if [[ -n "$BACKUP_DIR" ]]; then
+      warn "kept backup dir: $BACKUP_DIR"
+    fi
+    exit "$status"
+  fi
+
+  if [[ "$MANIFEST_UPDATED" != "1" ]]; then
+    update_manifest "success" "not_needed" || true
+  fi
+
+  rm -rf "$NEW_INSTALL_DIR" "$OLD_INSTALL_DIR"
+  if [[ "$KEEP_BACKUP" != "1" ]]; then
+    rm -rf "$BACKUP_DIR"
+  fi
+  cleanup_temp_dirs
+  exit 0
+}
+trap finish EXIT
+
+main() {
+  if [[ "$(id -u)" != "0" ]]; then
+    die "must run as root"
+  fi
+
+  need_cmd awk
+  need_cmd file
+  need_cmd find
+  need_cmd grep
+  need_cmd install
+  need_cmd ps
+  need_cmd sha256sum
+  need_cmd tar
+
+  resolve_inputs
+  select_services
+  prepare_workspace
+  verify_checksum
+  check_archive_contents
+  unpack_and_preflight
+  ensure_user_group
+  backup_current_install
+  stop_services
+  install_release_files
+  install_state_files
+  maybe_write_systemd_units
+  start_services
+  run_smoke
+  update_manifest "success" "not_needed"
+
+  log "installed Sesame DVR artifact successfully"
+}
+
+main "$@"

@@ -272,6 +272,35 @@ sesame-dvr-builder-build
 builder host и передать artifact/путь через `--nif-artifact`; не переиспользовать
 старый NIF вслепую.
 
+### Установка protected artifact через installer script
+
+После доставки artifact directory на целевой сервер предпочитать серверный
+install/update script вместо ручной распаковки:
+
+```bash
+scp -r "$ART_DIR" "$SERVER:/var/dvr/tmp/"
+scp scripts/install-protected-artifact.sh "$SERVER:/usr/local/sbin/"
+
+ssh "$SERVER" '
+  /usr/local/sbin/install-protected-artifact.sh \
+    --artifact-dir /var/dvr/tmp/<artifact-dir> \
+    --with-onvif-service
+'
+```
+
+Для single-service hosts вместо `--with-onvif-service` ничего добавлять не
+нужно. Если management API защищен token'ом и token не лежит в
+`/var/lib/sesame-dvr/sesame-dvr.env`, передать его через secret-channel и
+`--management-token`.
+
+Скрипт выполняет checksum verification, preflight `license/NIF/version` eval во
+временной директории, backup текущего release/license, переключение
+`/opt/sesame-dvr`, restart services, smoke-check, запись результата в
+`manifest.json`/`/var/lib/sesame-dvr/installed-artifact-manifest.json` и cleanup
+`sesame-dvr-artifact-*`, `sesame-dvr-release-test-*`,
+`sesame-dvr-install-backup-*`. Для ручного rollback окна можно добавить
+`--keep-backup`; иначе backup удаляется после успешного smoke.
+
 ### Временный protected deploy с локальной no-ERTS сборкой
 
 Этот путь использовать только как временный workaround, когда нужно собрать

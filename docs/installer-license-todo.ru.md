@@ -116,31 +116,29 @@ fallback вместо protected NIF path.
 - `scripts/deploy-rbt-unprotected.sh` оставлен только как явно согласованный
   throwaway-path для внутреннего стенда. Обычный deploy RBT и customer/protected
   servers должен идти через artifact-only схему.
+- есть первый server-side install/update script:
+  `scripts/install-protected-artifact.sh`. Он принимает artifact directory или
+  tarball, проверяет `sha256.txt`, выполняет preflight eval license/NIF/version,
+  делает backup release/license, переключает `/opt/sesame-dvr`, стартует
+  systemd services, выполняет smoke-check, записывает install/smoke result в
+  `manifest.json` и чистит временные deploy/test/backup directories после
+  успешного smoke.
 
 Ближайший практический долг:
 
-- packer уже убрал основную ручную сборочную хрупкость. Следующий полезный
-  шаг — сделать install/update-скрипт поверх готового artifact:
-  - принимает artifact directory или tarball;
-  - проверяет `sha256.txt`;
-  - выполняет preflight eval license/NIF/version во временной директории;
-  - делает backup текущего `/opt/sesame-dvr` и license;
-  - переключает release;
-  - запускает service;
-  - выполняет smoke-check;
-  - записывает smoke в `manifest.json`;
-  - чистит временные `sesame-dvr-artifact-*`, `sesame-dvr-release-test-*`,
-    `sesame-dvr-install-backup-*`;
-- после install/update-скрипта следующий шаг — artifact signing и
-  fingerprint-only helper. Это даст базу для bootstrap installer без Git/source
-  на сервере клиента.
+- packer и первый install/update script уже закрывают repeatable build +
+  repeatable server-side switch. Следующий полезный шаг — artifact signing:
+  отдельный release-signing key, detached signature для `sha256.txt` или
+  будущего `artifact.json`, проверка подписи installer'ом до распаковки;
+- затем нужен source-less fingerprint helper/diagnostic command. Это даст базу
+  для bootstrap installer без Git/source на сервере клиента.
 
 Не реализовано:
 
 - protected artifact registry/download bucket;
 - CI job/remote builder для protected artifact packer;
 - отдельный Linux `x86-64` NIF builder job;
-- install/update CLI вокруг готового artifact;
+- full customer installer/download wrapper вокруг готового artifact;
 - signature verification для artifacts;
 - source-less customer installer;
 - license server, activation, online lease, revocation;
@@ -284,10 +282,19 @@ fallback вместо protected NIF path.
   - private keys.
 - [x] Вручную выполнить artifact-only deploy на первые protected hosts без
   исходников и локальной сборки проекта.
-- [ ] Обобщить деплой заказчику в install/update script:
+- [x] Добавить server-side install/update script для готового artifact:
+  - принимает artifact directory или tarball;
+  - проверяет checksum;
+  - выполняет preflight license/NIF/version;
+  - делает backup;
+  - атомарно переключает release directory;
+  - запускает service и smoke-check;
+  - записывает результат в manifest;
+  - убирает временные directories.
+- [ ] Обобщить это в full customer installer/download wrapper:
   - installer скачивает или получает уже собранный customer-specific package;
   - проверяет checksum/signature;
-  - устанавливает package без сборки;
+  - вызывает server-side install/update primitive без сборки;
   - сохраняет `config.json` отдельно от package;
   - запускает health checks.
 - [ ] Обновления в bootstrap-схеме:
@@ -820,7 +827,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - xattrs stripped/disabled.
 - [x] 4. Сделать bootstrap protected full-build package под fingerprint первых
   заказчиков, чтобы первые install не требовали локальной сборки и исходников.
-- [ ] 5. Сделать install/update CLI поверх готового artifact:
+- [x] 5. Сделать server-side install/update CLI поверх готового artifact:
   - принять artifact directory или tarball;
   - проверить checksum;
   - выполнить preflight license/NIF/version;
