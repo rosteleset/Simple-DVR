@@ -132,8 +132,13 @@ if [[ -e "$ARTIFACT_DIR" ]]; then
 fi
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-artifact.XXXXXX")"
+BUILD_COMPLETE=0
 cleanup() {
   rm -rf "$TMP_ROOT"
+
+  if [[ "$BUILD_COMPLETE" != "1" ]]; then
+    rm -rf "$ARTIFACT_DIR"
+  fi
 }
 trap cleanup EXIT
 
@@ -149,7 +154,10 @@ if [[ -f "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem" ]]; the
     "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem"
 fi
 
-mapfile -t nif_members < <(tar -tzf "$NIF_ARTIFACT" | grep -E '/priv/native/[^/]+\.so$' || true)
+nif_members=()
+while IFS= read -r member; do
+  nif_members+=("$member")
+done < <(tar -tzf "$NIF_ARTIFACT" | grep -E '/priv/native/[^/]+\.so$' || true)
 
 if [[ "${#nif_members[@]}" -eq 0 ]]; then
   echo "No native .so files found in $NIF_ARTIFACT" >&2
@@ -325,6 +333,7 @@ NIF: reused from {os.environ['NIF_ARTIFACT']}
 (artifact_dir / "README.md").write_text(readme)
 PY
 
+BUILD_COMPLETE=1
 echo "Built protected artifact:"
 echo "  $ARTIFACT_PATH"
 echo "  sha256=$ARTIFACT_SHA"
