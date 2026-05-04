@@ -13,6 +13,7 @@ defmodule SesameDvr do
   @default_segment_index_recent_mtime_grace_ms 2_000
   @default_segment_index_snapshot_flush_segments 100
   @default_segment_index_snapshot_compression_level 6
+  @default_segment_index_native true
   @default_management_allow_remote false
   @default_state_dir "/var/lib/sesame-dvr"
   @default_onvif_runtime_port 3001
@@ -254,6 +255,20 @@ defmodule SesameDvr do
     level
     |> max(0)
     |> min(9)
+  end
+
+  def segment_index_native? do
+    case env_bool("SESAME_DVR_SEGMENT_INDEX_NATIVE") do
+      nil ->
+        Application.get_env(
+          :sesame_dvr,
+          :segment_index_native,
+          @default_segment_index_native
+        )
+
+      value ->
+        value
+    end
   end
 
   def management_allow_remote? do

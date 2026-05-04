@@ -56,6 +56,33 @@ defmodule SesameDvr.Native.FFmpegIngest do
     error -> {:error, error}
   end
 
+  def segment_index_scan_hour(camera_path, hour_key, hour_path)
+      when is_binary(camera_path) and is_binary(hour_key) and is_binary(hour_path) do
+    nif_segment_index_scan_hour(camera_path, hour_key, hour_path)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_entry_from_path(camera_path, full_path)
+      when is_binary(camera_path) and is_binary(full_path) do
+    nif_segment_index_entry_from_path(camera_path, full_path)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_ranges_from_entries(entries, segment_duration)
+      when is_list(entries) and is_number(segment_duration) do
+    nif_segment_index_ranges_from_entries(entries, segment_duration * 1.0)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def webrtc_whep_offer(camera_name, offer_sdp) do
     webrtc_whep_offer(camera_name, offer_sdp, "h264", "none")
   end
@@ -149,6 +176,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_stats(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_export_mp4(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_export_jpeg(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_scan_hour(_camera_path, _hour_key, _hour_path),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_entry_from_path(_camera_path, _full_path),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_ranges_from_entries(_entries, _segment_duration),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_webrtc_whep_offer(_camera_name, _offer_sdp, _video_codec, _audio_codec),
     do: :erlang.nif_error(:nif_not_loaded)

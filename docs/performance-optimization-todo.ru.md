@@ -137,12 +137,18 @@ production runtime. Исторические заметки по удаленн�
   не обязательно сразу PostgreSQL/ClickHouse: сначала проверить day-sharded JSONL
   (`onvif-events/<device>/<YYYY-MM-DD>.jsonl`) или SQLite/PostgreSQL индекс по
   `(device_id, unix_ms)` для `list/timeline`.
-- следующий BEAM-кандидат после lazy sync и dirty `hour_metadata` в
-  `SegmentIndex`: посмотреть, можно ли снизить оставшиеся `~2M
-  reductions/sec` за счет меньшего числа сообщений/timers в `SegmentWatcher`
-  или более дешевой структуры `pending_segment_paths`. Direct apply без очереди
-  проверен и ухудшил профиль; configurable apply coalescing delay тоже проверен
-  и не подтвердился.
+- `SegmentIndex` native fast path добавлен в `ffmpeg_ingest_nif`:
+  `scan_hour_entries`, `segment_entry_from_path` и `RangeBuilder.from_entries`
+  могут выполняться через dirty NIF с fallback на Elixir
+  (`SESAME_DVR_SEGMENT_INDEX_NATIVE=0` отключает). Следующий шаг — production
+  A/B после deploy: сравнить `GET /api/system/beam_profile?duration_ms=10000`,
+  `GET /api/system/reconciliation_profile?duration_ms=10000`, `beam.smp` CPU и
+  archive correctness на live window.
+- следующий BEAM-кандидат после native scan/ranges: посмотреть, можно ли
+  снизить оставшиеся reductions за счет меньшего числа сообщений/timers в
+  `SegmentWatcher` или более дешевой структуры `pending_segment_paths`. Direct
+  apply без очереди проверен и ухудшил профиль; configurable apply coalescing
+  delay тоже проверен и не подтвердился.
 
 План H.265/HEVC WebRTC:
 

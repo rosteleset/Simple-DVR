@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.OnvifRuntimeRouter do
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.LogController
   alias SesameDvr.Web.OnvifController
+  alias SesameDvr.Web.SystemController
 
   plug(Plug.Head)
   plug(SesameDvr.Web.ManagementAuth)
@@ -20,6 +21,10 @@ defmodule SesameDvr.Web.OnvifRuntimeRouter do
 
   get "/api/logs" do
     LogController.index(conn)
+  end
+
+  get "/api/system/beam_profile" do
+    SystemController.beam_profile(conn)
   end
 
   get "/api/onvif/devices/:id/events/status" do

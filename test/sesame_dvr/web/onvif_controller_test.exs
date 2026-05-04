@@ -586,6 +586,26 @@ defmodule SesameDvr.Web.OnvifControllerTest do
            } = Jason.decode!(conn.resp_body)
   end
 
+  test "runtime router serves BEAM reductions profile" do
+    conn =
+      conn(:get, "/api/system/beam_profile?duration_ms=100&limit=5")
+      |> OnvifRuntimeRouter.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "beamProfile" => %{
+               "collectedAt" => collected_at,
+               "totalReductionsDelta" => total_reductions,
+               "byComponentModule" => component_rows
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert is_binary(collected_at)
+    assert is_integer(total_reductions)
+    assert is_list(component_rows)
+  end
+
   test "bulk event collectors validates action and selection" do
     invalid_action_conn =
       conn(

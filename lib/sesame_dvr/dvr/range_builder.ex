@@ -4,6 +4,13 @@ defmodule SesameDvr.DVR.RangeBuilder do
   def from_entries([], _segment_duration), do: nil
 
   def from_entries(entries, segment_duration) do
+    case SesameDvr.Native.SegmentIndex.ranges_from_entries(entries, segment_duration) do
+      {:ok, ranges} -> ranges
+      :error -> from_entries_elixir(entries, segment_duration)
+    end
+  end
+
+  defp from_entries_elixir(entries, segment_duration) do
     entries = with_inferred_durations(entries, segment_duration)
 
     {ranges, current_start, current_end} =

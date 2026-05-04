@@ -235,9 +235,10 @@ protected artifact на локальной машине, а полноценно
 - локально можно собрать `include_erts: false` release в native Docker arm64,
   но такой release обязан запускаться серверным `/usr/local/bin/elixir`/ERTS;
 - `ffmpeg_ingest_nif.so` должен быть Linux `x86-64`. Не копировать macOS/arm64
-  NIF. Если Rust/NIF код менялся, нужен настоящий Linux `x86_64` builder или
-  сборка NIF на сервере. Переиспользовать серверный `.so` допустимо только
-  когда ABI/NIF hotpath не менялись и это явно проверено diff'ом;
+  NIF. Если Rust/NIF код менялся, Linux `.so` собирается в локальном Docker
+  builder и попадает в release/artifact до доставки на сервер клиента. На
+  клиентском сервере NIF не собирать. Переиспользовать старый `.so` допустимо
+  только когда ABI/NIF hotpath не менялись и это явно проверено diff'ом;
 - перед заменой release обязательно проверить artifact в `/var/dvr/tmp` через
   `bin/sesame_dvr eval`: license, version и
   `SesameDvr.Native.FFmpegIngest.version()`.

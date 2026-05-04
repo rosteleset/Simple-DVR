@@ -587,6 +587,30 @@ Endpoint возвращает `summary`, `byStage`, `byCamera` и `byCameraStage
 возвращается `beamPercent`: доля reconciliation reductions от всех BEAM
 reductions за выбранный интервал.
 
+## Native fast path
+
+Для самой дорогой части reconciliation включен optional native fast path в
+`ffmpeg_ingest_nif`.
+
+Управляется переменной:
+
+```bash
+SESAME_DVR_SEGMENT_INDEX_NATIVE=1   # default
+SESAME_DVR_SEGMENT_INDEX_NATIVE=0   # принудительный fallback на Elixir
+```
+
+Native path сейчас покрывает:
+
+- batch scan одного hour directory: `File.ls`/sort/parse/normalize entries
+  выполняются в dirty IO NIF;
+- parsing `segment_entry_from_path` для event-driven append;
+- построение archive ranges из entries в dirty CPU NIF.
+
+OTP orchestration остается в Elixir: `GenServer`, pending queue,
+reconciliation scheduling, snapshot save/load, event logging и fallback. Если
+NIF недоступен или возвращает ошибку, `SegmentIndex` автоматически использует
+прежнюю Elixir-реализацию.
+
 ## Важные performance-инварианты
 
 Эти ограничения лучше сохранять при дальнейших правках:

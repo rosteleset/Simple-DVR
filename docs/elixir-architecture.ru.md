@@ -302,6 +302,11 @@ sample. Detailed profiler может группировать reductions по pr
 function, camera и audio mode, но он может будить hibernated processes,
 поэтому на production его нужно запускать осознанно.
 
+В split-runtime deploy основной DVR service отдает этот endpoint на `:3000`, а
+ONVIF runtime отдает тот же `/api/system/beam_profile` на internal port `:3001`.
+Это позволяет отдельно снимать reductions profile для `sesame-dvr` и
+`sesame-dvr-onvif`.
+
 Production systemd units должны задавать:
 
 ```ini

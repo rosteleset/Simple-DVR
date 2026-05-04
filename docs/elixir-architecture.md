@@ -307,6 +307,11 @@ sample. The detailed profiler can group reductions by process, current
 function, camera, and audio mode, but it can wake hibernated processes and
 should be used deliberately on production hosts.
 
+On split-runtime deployments the main DVR service exposes this endpoint on
+`:3000`, while the ONVIF runtime exposes the same `/api/system/beam_profile`
+on the internal `:3001` port. This allows separate reductions profiles for
+`sesame-dvr` and `sesame-dvr-onvif`.
+
 Production systemd units must set:
 
 ```ini

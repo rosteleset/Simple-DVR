@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod segment_index;
 mod webrtc_live;
 
 const HLS_LIST_SIZE: &str = "120";

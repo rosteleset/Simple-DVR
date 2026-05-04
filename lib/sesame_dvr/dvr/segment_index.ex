@@ -17,6 +17,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
   alias SesameDvr.Names
+  alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.Profiling
   alias SesameDvr.ReconciliationProfiler
 
@@ -1484,7 +1485,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       "dvr.segment_index.apply_segment_path",
       %{camera: state.camera.name, path: full_path},
       fn ->
-        case StorageLayout.segment_entry_from_path(state.camera_path, full_path) do
+        case segment_entry_from_path(state.camera_path, full_path) do
           {:ok, entry} ->
             if valid_segment_entry?(entry, state.camera_path) do
               entry =
@@ -2312,26 +2313,44 @@ defmodule SesameDvr.DVR.SegmentIndex do
       "dvr.segment_index.scan_hour_entries",
       %{camera: camera_name, hour: hour_key, path: hour_path},
       fn ->
-        hour_path
-        |> safe_ls()
-        |> Enum.reduce([], fn filename, acc ->
-          full_path = Path.join(hour_path, filename)
+        case NativeSegmentIndex.scan_hour_entries(camera_path, hour_key, hour_path) do
+          {:ok, entries} ->
+            entries
 
-          case StorageLayout.segment_entry_from_path(camera_path, full_path) do
-            {:ok, entry} ->
-              if valid_segment_entry?(entry, camera_path) do
-                [compact_entry(entry) | acc]
-              else
-                acc
-              end
-
-            :ignore ->
-              acc
-          end
-        end)
-        |> canonical_entries()
+          :error ->
+            scan_hour_entries_elixir(camera_path, hour_path)
+        end
       end
     )
+  end
+
+  defp scan_hour_entries_elixir(camera_path, hour_path) do
+    hour_path
+    |> safe_ls()
+    |> Enum.reduce([], fn filename, acc ->
+      full_path = Path.join(hour_path, filename)
+
+      case StorageLayout.segment_entry_from_path(camera_path, full_path) do
+        {:ok, entry} ->
+          if valid_segment_entry?(entry, camera_path) do
+            [compact_entry(entry) | acc]
+          else
+            acc
+          end
+
+        :ignore ->
+          acc
+      end
+    end)
+    |> canonical_entries()
+  end
+
+  defp segment_entry_from_path(camera_path, full_path) do
+    case NativeSegmentIndex.entry_from_path(camera_path, full_path) do
+      {:ok, entry} -> {:ok, entry}
+      :ignore -> :ignore
+      :error -> StorageLayout.segment_entry_from_path(camera_path, full_path)
+    end
   end
 
   defp recent_hour_keys do
