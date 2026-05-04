@@ -55,6 +55,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "MOTION_PLAYBACK_PADDING_SECONDS = 5"
     assert js_conn.resp_body =~ "toggleArchivePlaybackMode"
     assert js_conn.resp_body =~ "enforceMotionPlayback"
+    assert js_conn.resp_body =~ "clipMotionPlaybackWindowToRanges"
     assert js_conn.resp_body =~ "restorePlaybackStatus"
     assert js_conn.resp_body =~ "applySelectedPlaybackRate"
     assert js_conn.resp_body =~ "M13 3 6 13h5l-1 8 8-11h-5l1-7z"

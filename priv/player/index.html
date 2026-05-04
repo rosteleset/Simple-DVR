@@ -21,6 +21,20 @@
         <button class="center-play is-visible" id="center-play" type="button" aria-label="Play">
           <span></span>
         </button>
+        <div class="video-overlay-actions" aria-label="Действия видео">
+          <button class="icon-button overlay-button" id="mute-overlay-toggle" type="button" aria-label="Mute" title="Mute">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm11.5-1.5a5.5 5.5 0 0 1 0 9v-2.2a3.5 3.5 0 0 0 0-4.6V7.5Z" /></svg>
+          </button>
+          <button
+            class="icon-button overlay-button"
+            id="fullscreen-overlay-button"
+            type="button"
+            aria-label="Fullscreen"
+            title="Fullscreen"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h6V3H3v8h2V5zm8-2v2h6v6h2V3h-8zM5 13H3v8h8v-2H5v-6zm14 6h-6v2h8v-8h-2v6z" /></svg>
+          </button>
+        </div>
       </section>
 
       <section class="controls" id="controls">
@@ -62,20 +76,20 @@
         </div>
 
         <div class="control-row">
-          <button class="icon-button" id="play-toggle" type="button" aria-label="Play/Pause" title="Play/Pause">
+          <button class="icon-button control-play" id="play-toggle" type="button" aria-label="Play/Pause" title="Play/Pause">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
           </button>
-          <button class="text-button is-live" id="live-button" type="button">LIVE</button>
-          <button class="icon-button" id="seek-back" type="button" aria-label="Назад 30 секунд" title="Назад 30 секунд">
+          <button class="text-button is-live control-live" id="live-button" type="button">LIVE</button>
+          <button class="icon-button control-seek" id="seek-back" type="button" aria-label="Назад 30 секунд" title="Назад 30 секунд">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8Z" /></svg>
           </button>
-          <button class="icon-button" id="seek-forward" type="button" aria-label="Вперёд 30 секунд" title="Вперёд 30 секунд">
+          <button class="icon-button control-seek" id="seek-forward" type="button" aria-label="Вперёд 30 секунд" title="Вперёд 30 секунд">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V1l5 5-5 5V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8Z" /></svg>
           </button>
-          <time class="clock" id="clock">--:--:--</time>
-          <input class="jump-input" id="jump-input" type="datetime-local" step="1" aria-label="Перейти ко времени" />
-          <button class="text-button jump-button" id="jump-button" type="button">Перейти</button>
-          <select class="speed-select" id="speed-select" aria-label="Скорость">
+          <time class="clock control-clock" id="clock">--:--:--</time>
+          <input class="jump-input control-jump" id="jump-input" type="datetime-local" step="1" aria-label="Перейти ко времени" />
+          <button class="text-button jump-button control-jump" id="jump-button" type="button">Перейти</button>
+          <select class="speed-select control-speed" id="speed-select" aria-label="Скорость">
             <option value="0.5">0.5x</option>
             <option value="1" selected>1x</option>
             <option value="2">2x</option>
@@ -84,7 +98,7 @@
             <option value="16">16x</option>
           </select>
           <button
-            class="icon-button motion-playback-toggle"
+            class="icon-button motion-playback-toggle control-motion"
             id="motion-playback-toggle"
             type="button"
             aria-label="Архив: все"
@@ -94,17 +108,17 @@
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v2H4V7zm0 4h16v2H4v-2zm0 4h16v2H4v-2z" /></svg>
           </button>
-          <div class="timeline-zoom" id="timeline-zoom" role="group" aria-label="Масштаб таймлайна">
+          <div class="timeline-zoom control-zoom" id="timeline-zoom" role="group" aria-label="Масштаб таймлайна">
             <button class="icon-button" type="button" data-zoom="out" aria-label="Уменьшить масштаб" title="Уменьшить масштаб">-</button>
             <button class="icon-button" type="button" data-zoom="in" aria-label="Увеличить масштаб" title="Увеличить масштаб">+</button>
           </div>
-          <button class="icon-button" id="mute-toggle" type="button" aria-label="Mute" title="Mute">
+          <button class="icon-button control-mute" id="mute-toggle" type="button" aria-label="Mute" title="Mute">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm11.5-1.5a5.5 5.5 0 0 1 0 9v-2.2a3.5 3.5 0 0 0 0-4.6V7.5Z" /></svg>
           </button>
-          <button class="icon-button" id="download-button" type="button" aria-label="MP4" title="MP4">
+          <button class="icon-button control-download" id="download-button" type="button" aria-label="MP4" title="MP4">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" /></svg>
           </button>
-          <button class="icon-button" id="fullscreen-button" type="button" aria-label="Fullscreen" title="Fullscreen">
+          <button class="icon-button control-fullscreen" id="fullscreen-button" type="button" aria-label="Fullscreen" title="Fullscreen">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h6V3H3v8h2V5zm8-2v2h6v6h2V3h-8zM5 13H3v8h8v-2H5v-6zm14 6h-6v2h8v-8h-2v6z" /></svg>
           </button>
         </div>

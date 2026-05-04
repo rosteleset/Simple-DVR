@@ -105,8 +105,10 @@
     speedSelect: document.getElementById("speed-select"),
     motionPlaybackToggle: document.getElementById("motion-playback-toggle"),
     muteToggle: document.getElementById("mute-toggle"),
+    muteOverlayToggle: document.getElementById("mute-overlay-toggle"),
     downloadButton: document.getElementById("download-button"),
-    fullscreenButton: document.getElementById("fullscreen-button")
+    fullscreenButton: document.getElementById("fullscreen-button"),
+    fullscreenOverlayButton: document.getElementById("fullscreen-overlay-button")
   };
 
   function init() {
@@ -169,12 +171,13 @@
     els.seekForward.addEventListener("click", () => guarded(() => seekRelative(SEEK_STEP_SECONDS)));
     els.speedSelect.addEventListener("change", applySelectedPlaybackRate);
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
-    els.muteToggle.addEventListener("click", () => {
-      els.video.muted = !els.video.muted;
-      updateMuteButton();
+    [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
+      button?.addEventListener("click", toggleMute);
     });
     els.downloadButton.addEventListener("click", () => guarded(openMp4Archive));
-    els.fullscreenButton.addEventListener("click", () => guarded(toggleFullscreen));
+    [els.fullscreenButton, els.fullscreenOverlayButton].forEach((button) => {
+      button?.addEventListener("click", () => guarded(toggleFullscreen));
+    });
     els.jumpButton.addEventListener("click", () => guarded(jumpToInputTime));
     els.jumpInput.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
@@ -210,6 +213,7 @@
     els.video.addEventListener("pause", updatePlayButton);
     els.video.addEventListener("ended", updatePlayButton);
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
+    els.video.addEventListener("volumechange", updateMuteButton);
     els.video.addEventListener("error", () => setStatus("media error", "error"));
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
@@ -604,9 +608,10 @@
     const max = Math.floor(lastRangeEnd());
     const start = Math.max(min, Math.floor(interval.from - MOTION_PLAYBACK_PADDING_SECONDS));
     const end = Math.min(max, Math.ceil(interval.to + MOTION_PLAYBACK_PADDING_SECONDS));
-    if (end <= start) return;
-    state.exportStart = start;
-    state.exportEnd = end;
+    const windows = clipMotionPlaybackWindowToRanges(start, end);
+    if (windows.length === 0) return;
+    state.exportStart = windows[0].start;
+    state.exportEnd = windows[windows.length - 1].end;
     renderTimeline();
   }
 
@@ -617,10 +622,12 @@
 
     return intervals
       .filter((interval) => interval.state === "motion")
-      .map((interval) => ({
-        start: Math.max(min, Math.floor(interval.from - MOTION_PLAYBACK_PADDING_SECONDS)),
-        end: Math.min(max, Math.ceil(interval.to + MOTION_PLAYBACK_PADDING_SECONDS))
-      }))
+      .flatMap((interval) =>
+        clipMotionPlaybackWindowToRanges(
+          Math.max(min, Math.floor(interval.from - MOTION_PLAYBACK_PADDING_SECONDS)),
+          Math.min(max, Math.ceil(interval.to + MOTION_PLAYBACK_PADDING_SECONDS))
+        )
+      )
       .filter((window) => Number.isFinite(window.start) && Number.isFinite(window.end) && window.end > window.start)
       .sort((left, right) => left.start - right.start || left.end - right.end)
       .reduce((acc, window) => {
@@ -632,6 +639,21 @@
         }
         return acc;
       }, []);
+  }
+
+  function clipMotionPlaybackWindowToRanges(start, end) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+
+    return state.ranges
+      .map((range) => {
+        const rangeStart = range.from;
+        const rangeEnd = range.from + range.duration;
+        return {
+          start: Math.max(start, rangeStart),
+          end: Math.min(end, rangeEnd)
+        };
+      })
+      .filter((window) => window.end > window.start);
   }
 
   async function ensureMotionPlaybackWindows(searchFrom) {
@@ -1785,10 +1807,24 @@
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z" /></svg>';
   }
 
+  function toggleMute() {
+    els.video.muted = !els.video.muted;
+    updateMuteButton();
+  }
+
   function updateMuteButton() {
-    els.muteToggle.innerHTML = els.video.muted
+    const muted = els.video.muted;
+    const icon = muted
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm11.59 3 2.7-2.7 1.41 1.4-2.7 2.71 2.7 2.7-1.41 1.42-2.7-2.71-2.71 2.71-1.41-1.42 2.7-2.7-2.7-2.71 1.41-1.4 2.71 2.7Z" /></svg>'
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm11.5-1.5a5.5 5.5 0 0 1 0 9v-2.2a3.5 3.5 0 0 0 0-4.6V7.5Z" /></svg>';
+    const label = muted ? "Включить звук" : "Отключить звук";
+
+    [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
+      if (!button) return;
+      button.innerHTML = icon;
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    });
   }
 
   async function toggleArchivePlaybackMode() {
@@ -1821,8 +1857,11 @@
 
   function updateFullscreenButton() {
     const active = fullscreenActive();
-    els.fullscreenButton.classList.toggle("is-active", active);
-    els.fullscreenButton.setAttribute("aria-pressed", active ? "true" : "false");
+    [els.fullscreenButton, els.fullscreenOverlayButton].forEach((button) => {
+      if (!button) return;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
   }
 
   function handleFullscreenChange() {

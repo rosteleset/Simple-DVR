@@ -369,6 +369,9 @@ defmodule SesameDvr.Onvif.EventStore do
       not is_nil(event_ms) ->
         event_ms
 
+      unzoned_event_time_matches_received?(event_local_ms, received_ms) ->
+        event_local_ms
+
       is_integer(camera_time_offset_ms) and is_integer(event_local_ms) ->
         event_local_ms - camera_time_offset_ms
 
@@ -469,6 +472,13 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   defp skewed_event_time?(_event_ms, _received_ms), do: false
+
+  defp unzoned_event_time_matches_received?(event_local_ms, received_ms)
+       when is_integer(event_local_ms) and is_integer(received_ms) do
+    abs(event_local_ms - received_ms) <= @event_time_skew_ms
+  end
+
+  defp unzoned_event_time_matches_received?(_event_local_ms, _received_ms), do: false
 
   defp now_ms, do: DateTime.utc_now() |> DateTime.to_unix(:millisecond)
 
