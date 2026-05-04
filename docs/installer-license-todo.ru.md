@@ -119,10 +119,10 @@ fallback вместо protected NIF path.
 - есть первый server-side install/update script:
   `scripts/install-protected-artifact.sh`. Он принимает artifact directory или
   tarball, проверяет `sha256.txt`, выполняет preflight eval license/NIF/version,
-  делает backup release/license, переключает `/opt/sesame-dvr`, стартует
-  systemd services, выполняет smoke-check, записывает install/smoke result в
-  `manifest.json` и чистит временные deploy/test/backup directories после
-  успешного smoke;
+  поддерживает `--preflight-only` без backup/systemd/switch, делает backup
+  release/license, переключает `/opt/sesame-dvr`, стартует systemd services,
+  выполняет smoke-check, записывает install/smoke result в `manifest.json` и
+  чистит временные deploy/test/backup directories после успешного smoke;
 - тот же script поддерживает bootstrap mode `--fingerprint-only`: он
   распаковывает artifact во временную директорию, запускает release eval,
   выводит `SesameDvr.HostFingerprint.snapshot()` в JSON или raw format и ничего
@@ -132,8 +132,8 @@ fallback вместо protected NIF path.
 Ближайший практический долг:
 
 - packer и первый install/update script уже закрывают repeatable build +
-  repeatable server-side switch + fingerprint bootstrap. Следующий полезный шаг
-  — full customer installer/download wrapper:
+  repeatable preflight + repeatable server-side switch + fingerprint bootstrap.
+  Следующий полезный шаг — full customer installer/download wrapper:
   - доставляет или скачивает artifact;
   - умеет `fingerprint-only`;
   - после выпуска `license.json` вызывает server-side install/update primitive;
@@ -295,6 +295,7 @@ fallback вместо protected NIF path.
   - принимает artifact directory или tarball;
   - проверяет checksum;
   - выполняет preflight license/NIF/version;
+  - поддерживает `--preflight-only` без остановки сервисов и замены release;
   - делает backup;
   - атомарно переключает release directory;
   - запускает service и smoke-check;
@@ -840,6 +841,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - принять artifact directory или tarball;
   - проверить checksum;
   - выполнить preflight license/NIF/version;
+  - поддержать `--preflight-only`;
   - сделать backup;
   - атомарно переключить release;
   - запустить service и smoke-check;

@@ -12,6 +12,7 @@ SHA256_PATH=""
 FINGERPRINT_ONLY=0
 FINGERPRINT_OUTPUT=""
 FINGERPRINT_FORMAT="json"
+PREFLIGHT_ONLY=0
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
@@ -55,6 +56,7 @@ usage() {
 Usage:
   $SCRIPT_NAME --artifact-dir <dir> [options]
   $SCRIPT_NAME --artifact <tar.gz> --license <license.json> [options]
+  $SCRIPT_NAME --preflight-only --artifact-dir <dir> [options]
   $SCRIPT_NAME --fingerprint-only --artifact-dir <dir> [options]
 
 Options:
@@ -68,6 +70,7 @@ Options:
   --fingerprint-only         Bootstrap mode: print host fingerprint from the artifact release and exit.
   --fingerprint-output PATH  Write fingerprint output to PATH.
   --fingerprint-format FMT   json or raw. Default: json.
+  --preflight-only           Verify checksum, unpack, run license/NIF/version eval, and exit.
 
   --install-dir <path>       Default: /opt/sesame-dvr.
   --state-dir <path>         Default: /var/lib/sesame-dvr.
@@ -162,6 +165,10 @@ while [[ $# -gt 0 ]]; do
       require_arg "$1" "${2:-}"
       FINGERPRINT_FORMAT="$2"
       shift 2
+      ;;
+    --preflight-only)
+      PREFLIGHT_ONLY=1
+      shift
       ;;
     --install-dir)
       require_arg "$1" "${2:-}"
@@ -413,6 +420,10 @@ resolve_inputs() {
     json|raw) ;;
     *) die "--fingerprint-format must be json or raw" ;;
   esac
+
+  if [[ "$FINGERPRINT_ONLY" == "1" && "$PREFLIGHT_ONLY" == "1" ]]; then
+    die "--fingerprint-only and --preflight-only cannot be used together"
+  fi
 }
 
 select_services() {
@@ -1041,7 +1052,9 @@ cleanup_temp_dirs() {
   for path in \
     "$TMP_DIR"/sesame-dvr-artifact-* \
     "$TMP_DIR"/sesame-dvr-release-test-* \
-    "$TMP_DIR"/sesame-dvr-install-backup-*; do
+    "$TMP_DIR"/sesame-dvr-install-backup-* \
+    "$TMP_DIR"/sesame-dvr-release-tmp-preflight-* \
+    "$TMP_DIR"/sesame-dvr-release-tmp-fingerprint-*; do
     [[ -e "$path" ]] || continue
     if [[ "$KEEP_BACKUP" == "1" && "$path" == "$BACKUP_DIR" ]]; then
       continue
@@ -1050,17 +1063,28 @@ cleanup_temp_dirs() {
   done
 }
 
+cleanup_current_temp_dirs() {
+  rm -rf \
+    "$WORK_DIR" \
+    "$STAGE_DIR" \
+    "$BACKUP_DIR" \
+    "$TMP_DIR/sesame-dvr-release-tmp-preflight-$TS" \
+    "$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS"
+}
+
 finish() {
   local status=$?
 
   if [[ "$status" -ne 0 ]]; then
     if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
       warn "fingerprint bootstrap failed with status $status"
+    elif [[ "$PREFLIGHT_ONLY" == "1" ]]; then
+      warn "preflight failed with status $status"
     else
       warn "install failed with status $status"
     fi
 
-    if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
+    if [[ "$FINGERPRINT_ONLY" == "1" || "$PREFLIGHT_ONLY" == "1" ]]; then
       if [[ -n "$WORK_DIR" ]]; then
         warn "kept work dir for debugging: $WORK_DIR"
       fi
@@ -1091,8 +1115,8 @@ finish() {
     exit "$status"
   fi
 
-  if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
-    rm -rf "$WORK_DIR" "$STAGE_DIR" "$BACKUP_DIR"
+  if [[ "$FINGERPRINT_ONLY" == "1" || "$PREFLIGHT_ONLY" == "1" ]]; then
+    cleanup_current_temp_dirs
     exit 0
   fi
 
@@ -1136,6 +1160,12 @@ main() {
   fi
 
   unpack_and_preflight
+
+  if [[ "$PREFLIGHT_ONLY" == "1" ]]; then
+    log "preflight completed successfully"
+    return 0
+  fi
+
   ensure_user_group
   backup_current_install
   stop_services
