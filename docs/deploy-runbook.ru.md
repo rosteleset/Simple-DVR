@@ -577,9 +577,16 @@ RBT_HOST=openclaw@rbt.sesameware.com \
 SERVICE=sesame-dvr \
 CONFIG_PATH=/var/lib/sesame-dvr/config.json \
 TMP_DIR=/var/dvr/tmp \
+PUBLIC_BASE_URL=https://rbt.sesameware.com:8443 \
 MANAGEMENT_TOKEN=<management-token-from-secret-channel> \
 scripts/rbt-smoke-check.sh
 ```
+
+`scripts/rbt-smoke-check.sh` проверяет и внутренний Elixir endpoint
+`127.0.0.1:3000`, и публичный nginx media path: live playlist, первый
+`/dvr/.../init-*.mp4` и первый `.m4s`. В выводе по каждой камере должно быть
+`public_media=ok`; это ловит ошибку, когда nginx alias есть, но права на
+`/var/dvr/segments` дают внешний `403`.
 
 После deploy дополнительно проверить server-specific invariants:
 
