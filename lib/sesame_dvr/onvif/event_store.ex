@@ -363,14 +363,14 @@ defmodule SesameDvr.Onvif.EventStore do
     stored_ms = unix_ms_or_nil(stored_unix_ms)
 
     cond do
-      is_integer(camera_time_offset_ms) and is_integer(event_local_ms) ->
-        event_local_ms - camera_time_offset_ms
-
       skewed_event_time?(event_ms, received_ms) ->
         received_ms
 
       not is_nil(event_ms) ->
         event_ms
+
+      is_integer(camera_time_offset_ms) and is_integer(event_local_ms) ->
+        event_local_ms - camera_time_offset_ms
 
       not is_nil(stored_ms) ->
         stored_ms
@@ -422,18 +422,27 @@ defmodule SesameDvr.Onvif.EventStore do
   defp unix_ms_or_nil(_value), do: nil
 
   defp naive_iso_ms_or_nil(value) when is_binary(value) do
-    case NaiveDateTime.from_iso8601(String.trim(value)) do
-      {:ok, naive} ->
-        naive
-        |> DateTime.from_naive!("Etc/UTC")
-        |> DateTime.to_unix(:millisecond)
+    value = String.trim(value)
 
-      _other ->
-        nil
+    if zoned_iso8601?(value) do
+      nil
+    else
+      case NaiveDateTime.from_iso8601(value) do
+        {:ok, naive} ->
+          naive
+          |> DateTime.from_naive!("Etc/UTC")
+          |> DateTime.to_unix(:millisecond)
+
+        _other ->
+          nil
+      end
     end
   end
 
   defp naive_iso_ms_or_nil(_value), do: nil
+
+  defp zoned_iso8601?(value) when is_binary(value),
+    do: value =~ ~r/(?:z|[+-]\d{2}:?\d{2})$/i
 
   defp int_value(map, key) do
     case string_value(map, key) do

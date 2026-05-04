@@ -413,6 +413,48 @@ defmodule SesameDvr.OnvifTest do
     assert timeline_event["unixMs"] == 1_777_854_800_000
   end
 
+  test "does not apply camera time offset to explicitly UTC ONVIF eventTime" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_events_zoned_offset_#{System.unique_integer([:positive])}"
+      )
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+
+    expected_unix_ms = DateTime.to_unix(~U[2026-05-04 10:12:47Z], :millisecond)
+
+    assert :ok =
+             EventStore.append(
+               "dev_zoned_offset",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-04T10:12:47Z",
+                 receivedAt: "2026-05-04T10:12:48Z",
+                 cameraTimeOffsetMs: 10_800_000,
+                 motion: false
+               },
+               7
+             )
+
+    assert %{total: 1, events: [stored], timelineEvents: [timeline_event]} =
+             EventStore.list("dev_zoned_offset", %{
+               "from" => DateTime.to_unix(~U[2026-05-04 10:12:40Z], :millisecond),
+               "to" => DateTime.to_unix(~U[2026-05-04 10:13:00Z], :millisecond),
+               "timeline" => "true"
+             })
+
+    assert stored["unixMs"] == expected_unix_ms
+    assert timeline_event["unixMs"] == expected_unix_ms
+  end
+
   test "keeps only ONVIF motion state transitions" do
     events = [
       %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},

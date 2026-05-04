@@ -1787,8 +1787,8 @@
 
   function updateMuteButton() {
     els.muteToggle.innerHTML = els.video.muted
-      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 7.8v8.4L13 14H9V10h4l3-2.2zM4 9v6h3l5 4V5L7 9H4z" /></svg>'
-      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4zm11.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" /></svg>';
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm11.59 3 2.7-2.7 1.41 1.4-2.7 2.71 2.7 2.7-1.41 1.42-2.7-2.71-2.71 2.71-1.41-1.42 2.7-2.7-2.7-2.71 1.41-1.4 2.71 2.7Z" /></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm11.5-1.5a5.5 5.5 0 0 1 0 9v-2.2a3.5 3.5 0 0 0 0-4.6V7.5Z" /></svg>';
   }
 
   async function toggleArchivePlaybackMode() {
