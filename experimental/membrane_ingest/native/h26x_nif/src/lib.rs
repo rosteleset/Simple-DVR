@@ -1233,4 +1233,4 @@ fn h264_parser_flush_native<'a>(
     Ok((atoms::ok(), encode_h264_access_units(env, access_units)).encode(env))
 }
 
-rustler::init!("Elixir.SimpleMediaServer.Native.H26x");
+rustler::init!("Elixir.SesameDvr.Native.H26x");

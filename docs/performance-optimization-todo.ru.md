@@ -27,7 +27,7 @@ production runtime. Исторические заметки по удаленн�
 
 - `ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none` уже включен и остается
   обязательным production-tuning для отключения BEAM scheduler busy-wait;
-- `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000` применен через
+- `SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000` применен через
   systemd override вместо default `10000`;
 - после restart все `791` enabled streams снова `running`, `restarting=0`;
 - BEAM profile снизился примерно с `9.5-9.8M reductions/sec` до
@@ -174,7 +174,7 @@ production runtime. Исторические заметки по удаленн�
   локально; полный `mix test` прошел.
 - [x] `P1`: снизить CPU/RSS spikes snapshot persistence: добавить настройку
   compression level. Реализован
-  `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0..9`, default
+  `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0..9`, default
   `6`; полный `mix test` прошел. Более крупные варианты
   time-based flush/jitter, per-hour snapshot или append journal остаются
   отдельной архитектурной задачей.
@@ -199,7 +199,7 @@ production runtime. Исторические заметки по удаленн�
 - `P0`, уже применено: держать `ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none`
   во всех production units. Это снижает idle CPU от BEAM scheduler busy-wait.
 - `P0`, уже применено на `video-server.freedom1.ru`: поднять
-  `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS` с `10000` до `60000`.
+  `SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS` с `10000` до `60000`.
   Если event-driven watcher стабилен, это снижает фоновую BEAM-нагрузку
   `SegmentIndex` без изменения ingest path.
 - `P1`, реализовано и проверено на production: сделать

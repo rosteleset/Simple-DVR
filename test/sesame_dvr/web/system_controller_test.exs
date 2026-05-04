@@ -1,0 +1,361 @@
+defmodule SesameDvr.Web.SystemControllerTest do
+  use ExUnit.Case, async: false
+
+  import Plug.Conn
+  import Plug.Test
+
+  alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Web.Router
+
+  setup do
+    old_management_token = Application.get_env(:sesame_dvr, :management_token)
+
+    old_management_allow_remote =
+      Application.get_env(:sesame_dvr, :management_allow_remote)
+
+    old_management_token_env = System.get_env("SESAME_DVR_MANAGEMENT_TOKEN")
+
+    old_management_allow_remote_env =
+      System.get_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
+
+    System.delete_env("SESAME_DVR_MANAGEMENT_TOKEN")
+    System.delete_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
+    Application.delete_env(:sesame_dvr, :management_token)
+    Application.delete_env(:sesame_dvr, :management_allow_remote)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
+      restore_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
+      restore_app_env(:management_token, old_management_token)
+      restore_app_env(:management_allow_remote, old_management_allow_remote)
+    end)
+  end
+
+  test "serves system status snapshot" do
+    conn = conn(:get, "/api/system/status") |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "content-type") == ["application/json; charset=utf-8"]
+
+    body = Jason.decode!(conn.resp_body)
+    assert is_binary(body["collectedAt"])
+    assert is_map(body["host"])
+    assert is_map(body["hardware"])
+    assert is_map(body["hardware"]["system"])
+    assert is_map(body["hardware"]["cpu"])
+    assert is_list(body["hardware"]["gpus"])
+    assert is_list(body["hardware"]["blockDevices"])
+    assert is_integer(body["cpu"]["logicalCores"])
+    assert is_list(body["cpu"]["cores"])
+    assert is_map(body["memory"])
+    assert is_map(body["memory"]["erlangMemory"])
+    assert Map.has_key?(body["memory"], "serviceBeamRssBytes")
+    assert Map.has_key?(body["memory"], "serviceTotalRssBytes")
+    assert Map.has_key?(body["memory"], "serviceMemoryBytes")
+    assert Map.has_key?(body["memory"], "dvrMemoryBytes")
+    assert Map.has_key?(body["memory"], "ingestMemoryBytes")
+    assert Map.has_key?(body["memory"], "ingestNativeMemoryBytes")
+    assert Map.has_key?(body["memory"], "ingestProcessMemoryBytes")
+    assert Map.has_key?(body["memory"], "onvifMemoryBytes")
+    assert Map.has_key?(body["memory"], "nginxMemoryBytes")
+    assert Map.has_key?(body["memory"], "dvrRssBytes")
+    assert Map.has_key?(body["memory"], "ingestRssBytes")
+    assert Map.has_key?(body["memory"], "ingestNativeRssBytes")
+    assert Map.has_key?(body["memory"], "ingestProcessRssBytes")
+    assert Map.has_key?(body["memory"], "onvifRssBytes")
+    assert Map.has_key?(body["memory"], "nginxRssBytes")
+    assert is_map(body["processes"]["summary"])
+    assert is_map(body["processes"]["sesameDvr"])
+    assert is_list(body["processes"]["topCpu"])
+    assert is_map(body["processes"]["beam"]["summary"])
+    assert is_list(body["processes"]["beam"]["topMemory"])
+    assert is_list(body["processes"]["beam"]["byInitialCall"])
+    assert is_list(body["processes"]["beam"]["countsByModule"])
+    refute Map.has_key?(body["processes"]["beam"], "topStateSize")
+    refute Map.has_key?(body["processes"], "samples")
+    assert is_list(body["network"]["interfaces"])
+    assert is_list(body["disks"])
+  end
+
+  test "serves server version info" do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "commit" => "abc123def456",
+        "commitSha" => "abc123def4567890",
+        "commitDate" => "2026-04-30T10:11:12Z",
+        "branch" => "elexir-membrane",
+        "dirty" => true,
+        "generatedAt" => "2026-04-30T10:12:00Z"
+      })
+    )
+
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end)
+
+    conn = conn(:get, "/api/system/version") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "version" => %{
+               "commit" => "abc123def456",
+               "commitSha" => "abc123def4567890",
+               "commitDate" => "2026-04-30T10:11:12Z",
+               "branch" => "elexir-membrane",
+               "dirty" => true,
+               "generatedAt" => "2026-04-30T10:12:00Z",
+               "source" => "file"
+             }
+           } = Jason.decode!(conn.resp_body)
+  end
+
+  test "serves system metrics history for dashboard charts" do
+    conn = conn(:get, "/api/system/history?range=6h") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["range"]["id"] == "6h"
+    assert body["range"]["seconds"] == 21_600
+    assert body["ranges"] == ["1h", "6h", "24h", "7d"]
+    assert is_integer(body["intervalMs"])
+    assert is_integer(body["retentionSeconds"])
+    assert is_list(body["samples"])
+
+    case body["latest"] do
+      nil ->
+        :ok
+
+      latest ->
+        assert is_binary(latest["collectedAt"])
+        assert Map.has_key?(latest, "cpuPercent")
+        assert Map.has_key?(latest, "beamCpuPercent")
+        assert Map.has_key?(latest, "onvifCpuPercent")
+        assert Map.has_key?(latest, "beamRuntimeBytes")
+        assert Map.has_key?(latest, "serviceBeamRssBytes")
+        assert Map.has_key?(latest, "serviceTotalRssBytes")
+        assert Map.has_key?(latest, "dvrMemoryBytes")
+        assert Map.has_key?(latest, "ingestMemoryBytes")
+        assert Map.has_key?(latest, "ingestNativeMemoryBytes")
+        assert Map.has_key?(latest, "ingestProcessMemoryBytes")
+        assert Map.has_key?(latest, "onvifMemoryBytes")
+        assert Map.has_key?(latest, "nginxMemoryBytes")
+        assert Map.has_key?(latest, "hostOtherMemoryBytes")
+        assert Map.has_key?(latest, "ingestCpuPercent")
+        assert Map.has_key?(latest, "ingestNativeThreadCpuPercent")
+        assert Map.has_key?(latest, "ingestProcessCpuPercent")
+        assert Map.has_key?(latest, "beamOtherCpuPercent")
+        assert Map.has_key?(latest, "nginxCpuPercent")
+        assert Map.has_key?(latest, "serviceCpuPercent")
+        assert Map.has_key?(latest, "serviceOtherCpuPercent")
+        assert Map.has_key?(latest, "hostOtherCpuPercent")
+        assert Map.has_key?(latest, "memoryPercent")
+        assert Map.has_key?(latest, "rxBitsPerSecond")
+        assert Map.has_key?(latest, "txBitsPerSecond")
+        assert Map.has_key?(latest, "disks")
+    end
+  end
+
+  test "system status includes backend CPU deltas for stable dashboard rendering" do
+    conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+    Process.sleep(50)
+
+    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+
+    if is_map(body["cpu"]["aggregate"]) do
+      assert Map.has_key?(body["cpu"]["aggregate"], "usagePercent")
+    end
+
+    assert is_list(body["processes"]["topCpu"])
+
+    case body["processes"]["topCpu"] do
+      [process | _rest] -> assert Map.has_key?(process, "cpuPercent")
+      [] -> :ok
+    end
+  end
+
+  test "serves debug system status fields on demand" do
+    conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert is_list(body["processes"]["beam"]["topStateSize"])
+    assert is_list(body["processes"]["samples"])
+  end
+
+  test "system status uses management auth" do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/status") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/status")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "serves BEAM reductions profile" do
+    conn = conn(:get, "/api/system/beam_profile?duration_ms=100&limit=5") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("beamProfile")
+
+    assert is_binary(profile["collectedAt"])
+    assert is_integer(profile["intervalMs"])
+    assert is_integer(profile["totalReductionsDelta"])
+    assert is_list(profile["topProcesses"])
+    assert is_list(profile["byInitialCall"])
+    assert is_list(profile["byCamera"])
+    assert is_list(profile["byComponentModule"])
+    assert is_list(profile["byStage"])
+    assert is_list(profile["byVideoCodec"])
+    assert is_list(profile["byResolution"])
+    assert is_list(profile["byVideoFps"])
+    assert is_list(profile["byAudioMode"])
+    assert is_list(profile["byMediaProfile"])
+  end
+
+  test "serves lightweight BEAM reductions profile" do
+    conn = conn(:get, "/api/system/beam_profile?duration_ms=100&light=true") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("beamProfile")
+
+    assert is_integer(profile["totalReductionsDelta"])
+    assert is_list(profile["byInitialCall"])
+  end
+
+  test "serves ingest CPU profile" do
+    conn = conn(:get, "/api/system/ingest_profile?limit=5") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("ingestProfile")
+
+    assert is_binary(profile["collectedAt"])
+    assert is_map(profile["summary"])
+    assert is_integer(profile["summary"]["runningStreams"])
+    assert is_list(profile["streams"])
+  end
+
+  test "serves reconciliation profile" do
+    ReconciliationProfiler.reset()
+
+    ReconciliationProfiler.span(:work_scan, %{camera: "reconcile-test"}, fn ->
+      Enum.reduce(1..100, 0, &+/2)
+    end)
+
+    conn = conn(:get, "/api/system/reconciliation_profile?limit=5") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("reconciliationProfile")
+
+    assert is_binary(profile["collectedAt"])
+    assert profile["measurement"]["cpuProxy"] == "beam_reductions"
+    assert profile["summary"]["events"] >= 1
+    assert is_integer(profile["summary"]["reductions"])
+    assert is_list(profile["byStage"])
+    assert is_list(profile["byCamera"])
+    assert is_list(profile["byCameraStage"])
+  end
+
+  test "BEAM reductions profile uses management auth" do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/beam_profile?duration_ms=100") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/beam_profile?duration_ms=100")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "system history uses management auth" do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/history") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/history")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "ingest profile uses management auth" do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/ingest_profile") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/ingest_profile")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "reconciliation profile uses management auth" do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    without_token = conn(:get, "/api/system/reconciliation_profile") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/reconciliation_profile")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "rejects forwarded non-local system status requests" do
+    conn =
+      conn(:get, "/api/system/status")
+      |> Plug.Conn.put_req_header("x-forwarded-for", "203.0.113.10")
+      |> Router.call([])
+
+    assert conn.status == 403
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+end

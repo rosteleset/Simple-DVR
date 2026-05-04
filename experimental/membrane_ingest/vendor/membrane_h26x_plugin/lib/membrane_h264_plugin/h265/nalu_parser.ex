@@ -13,7 +13,7 @@ defmodule Membrane.H265.NALuParser do
   alias Membrane.H26x.ExpGolombConverter
   alias Membrane.H26x.NALuParser.SchemeParser
 
-  @compile {:no_warn_undefined, SimpleMediaServer.Native.H26x}
+  @compile {:no_warn_undefined, SesameDvr.Native.H26x}
 
   @impl true
   def get_nalu_header_and_body(<<nalu_header::binary-size(2), nalu_body::binary>>),
@@ -137,7 +137,7 @@ defmodule Membrane.H265.NALuParser do
   end
 
   defp parse_slice_tail(local_state, nalu_body, rest, prefix_bit_offset, nal_unit_type) do
-    if SimpleMediaServer.Native.H26x.enabled?() do
+    if SesameDvr.Native.H26x.enabled?() do
       parse_slice_tail_native!(local_state, nalu_body, prefix_bit_offset, nal_unit_type)
     else
       {local_state, rest} = parse_dependent_slice_fields(local_state, rest)
@@ -147,7 +147,7 @@ defmodule Membrane.H265.NALuParser do
   end
 
   defp parse_slice_tail_native!(local_state, nalu_body, prefix_bit_offset, nal_unit_type) do
-    case SimpleMediaServer.Native.H26x.h265_slice_tail_raw(
+    case SesameDvr.Native.H26x.h265_slice_tail_raw(
            nalu_body,
            prefix_bit_offset,
            nal_unit_type,

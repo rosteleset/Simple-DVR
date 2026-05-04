@@ -29,7 +29,7 @@ def env_values(path):
 
 
 def main_pid():
-    service = os.environ.get("SESAME_DVR_SOAK_SERVICE") or os.environ.get("SIMPLE_DVR_SOAK_SERVICE") or "sesame-dvr"
+    service = os.environ.get("SESAME_DVR_SOAK_SERVICE") or os.environ.get("SESAME_DVR_SOAK_SERVICE") or "sesame-dvr"
     out = subprocess.run(
         ["systemctl", "show", "-p", "MainPID", "--value", service],
         text=True,
@@ -171,7 +171,7 @@ def status_snapshot(port, token):
 
 
 def journal_count(start_since, pattern):
-    service = os.environ.get("SESAME_DVR_SOAK_SERVICE") or os.environ.get("SIMPLE_DVR_SOAK_SERVICE") or "sesame-dvr"
+    service = os.environ.get("SESAME_DVR_SOAK_SERVICE") or os.environ.get("SESAME_DVR_SOAK_SERVICE") or "sesame-dvr"
     cmd = [
         "journalctl",
         "-u",
@@ -197,12 +197,12 @@ def journal_count(start_since, pattern):
 def run(log_path, samples, interval_seconds, start_since):
     env_path = (
         os.environ.get("SESAME_DVR_ENV_PATH")
-        or os.environ.get("SIMPLE_DVR_ENV_PATH")
+        or os.environ.get("SESAME_DVR_ENV_PATH")
         or "/var/lib/sesame-dvr/sesame-dvr.env"
     )
     env = env_values(env_path)
     port = env.get("PORT", "3000")
-    token = env.get("SESAME_DVR_MANAGEMENT_TOKEN") or env.get("SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN", "")
+    token = env.get("SESAME_DVR_MANAGEMENT_TOKEN") or env.get("SESAME_DVR_MANAGEMENT_TOKEN", "")
 
     header = [
         "ts",
@@ -275,11 +275,11 @@ def run(log_path, samples, interval_seconds, start_since):
 if __name__ == "__main__":
     run(
         sys.argv[1],
-        int(os.environ.get("SESAME_DVR_SOAK_SAMPLES") or os.environ.get("SIMPLE_DVR_SOAK_SAMPLES", "360")),
+        int(os.environ.get("SESAME_DVR_SOAK_SAMPLES") or os.environ.get("SESAME_DVR_SOAK_SAMPLES", "360")),
         int(
             os.environ.get("SESAME_DVR_SOAK_INTERVAL_SECONDS")
-            or os.environ.get("SIMPLE_DVR_SOAK_INTERVAL_SECONDS", "60")
+            or os.environ.get("SESAME_DVR_SOAK_INTERVAL_SECONDS", "60")
         ),
         os.environ.get("SESAME_DVR_SOAK_SINCE")
-        or os.environ.get("SIMPLE_DVR_SOAK_SINCE", "2026-04-30 10:17:17"),
+        or os.environ.get("SESAME_DVR_SOAK_SINCE", "2026-04-30 10:17:17"),
     )

@@ -1,0 +1,2621 @@
+defmodule SesameDvr.DVR.SegmentIndex do
+  @moduledoc false
+
+  use GenServer
+
+  @segment_apply_batch_size 100
+  @hibernate_after_ms 5_000
+
+  alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
+  alias SesameDvr.DVR.LocalPlaylist
+  alias SesameDvr.DVR.MP4SegmentInfo
+  alias SesameDvr.DVR.RangeBuilder
+  alias SesameDvr.DVR.SegmentIndexSnapshot
+  alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.EventLogStore
+  alias SesameDvr.Names
+  alias SesameDvr.Profiling
+  alias SesameDvr.ReconciliationProfiler
+
+  def start_link(%Camera{} = camera) do
+    GenServer.start_link(__MODULE__, camera,
+      name: Names.segment_index(camera.name),
+      hibernate_after: @hibernate_after_ms
+    )
+  end
+
+  def live_entries(camera_name, window)
+      when is_binary(camera_name) and is_integer(window) and window >= 0 do
+    GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+  end
+
+  def entries_in_range(camera_name, from_unix, to_unix)
+      when is_binary(camera_name) and is_integer(from_unix) and from_unix >= 0 and
+             is_integer(to_unix) and to_unix >= 0 do
+    GenServer.call(Names.segment_index(camera_name), {:entries_in_range, from_unix, to_unix})
+  end
+
+  def latest_entry(camera_name) when is_binary(camera_name) do
+    GenServer.call(Names.segment_index(camera_name), :latest_entry)
+  end
+
+  def ranges(camera_name) when is_binary(camera_name) do
+    GenServer.call(Names.segment_index(camera_name), :ranges)
+  end
+
+  def segment_created(camera_name, full_path, metadata \\ %{})
+      when is_binary(camera_name) and is_binary(full_path) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] ->
+        GenServer.cast(pid, {:segment_created, full_path, segment_metadata(metadata)})
+
+      [] ->
+        :ok
+    end
+  end
+
+  def archive_changed(camera_name, reason \\ :external) when is_binary(camera_name) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] -> GenServer.cast(pid, {:archive_changed, reason})
+      [] -> :ok
+    end
+  end
+
+  def runtime_stopped(camera_name) when is_binary(camera_name) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] -> GenServer.cast(pid, :runtime_stopped)
+      [] -> :ok
+    end
+  end
+
+  def watcher_available(camera_name) when is_binary(camera_name) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] -> GenServer.cast(pid, :watcher_available)
+      [] -> :ok
+    end
+  end
+
+  def watcher_unavailable(camera_name, reason) when is_binary(camera_name) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] -> GenServer.cast(pid, {:watcher_unavailable, reason})
+      [] -> :ok
+    end
+  end
+
+  defp lookup_segment_index(camera_name) do
+    Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name})
+  rescue
+    ArgumentError -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp segment_metadata(metadata) when is_map(metadata) do
+    metadata
+    |> Map.take([:duration])
+    |> normalize_segment_metadata()
+  end
+
+  defp segment_metadata(metadata) when is_list(metadata) do
+    metadata
+    |> Enum.into(%{})
+    |> segment_metadata()
+  rescue
+    _error -> %{}
+  end
+
+  defp segment_metadata(_metadata), do: %{}
+
+  defp normalize_segment_metadata(%{duration: duration})
+       when is_number(duration) and duration > 0 do
+    %{duration: duration * 1.0}
+  end
+
+  defp normalize_segment_metadata(_metadata), do: %{}
+
+  defp runtime_active?(%Camera{} = camera) do
+    RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+  rescue
+    _reason -> camera.enabled
+  catch
+    :exit, _reason -> camera.enabled
+  end
+
+  defp recent_reconciliation_enabled?(%Config{}, %Camera{}), do: true
+
+  @impl true
+  def init(%Camera{} = camera) do
+    Process.flag(:fullsweep_after, 10)
+
+    config = Store.get()
+    segments_root = Config.segments_root(config)
+    camera_path = Path.join(segments_root, camera.name)
+    event_driven = SesameDvr.segment_index_event_driven?()
+
+    watcher_available =
+      event_driven and SesameDvr.DVR.SegmentWatcher.ready_for?(segments_root)
+
+    state =
+      %{
+        camera: camera,
+        camera_path: camera_path,
+        dvr_root: segments_root,
+        segment_duration: config.segment_duration,
+        refresh_interval_ms: SesameDvr.segment_index_refresh_ms(),
+        full_refresh_interval_ms: SesameDvr.segment_index_full_refresh_ms(),
+        reconcile_check_interval_ms: SesameDvr.segment_index_reconcile_check_ms(),
+        recent_mtime_grace_ms: SesameDvr.segment_index_recent_mtime_grace_ms(),
+        event_driven: event_driven,
+        watcher_available: watcher_available,
+        polling_enabled: not event_driven,
+        runtime_active: runtime_active?(camera),
+        recent_reconciliation_enabled: recent_reconciliation_enabled?(config, camera),
+        historical_entries: [],
+        historical_ranges: nil,
+        recent_hour_entries: %{},
+        recent_hour_entries_dirty: false,
+        recent_hour_keys: [],
+        entries_array: :array.new(),
+        pending_segment_paths: %{},
+        segment_apply_scheduled: false,
+        hour_metadata: %{},
+        hour_metadata_dirty_keys: MapSet.new(),
+        reconciliation_in_progress: false,
+        reconcile_queue: [],
+        reconcile_current: nil,
+        reconcile_reason: nil,
+        unsaved_segment_count: 0,
+        snapshot_loaded: false,
+        total_count: 0,
+        latest_entry: nil,
+        ranges: nil,
+        last_full_refresh_ms: 0,
+        refresh_in_progress: false,
+        archive_change_pending: false,
+        archive_change_reasons: []
+      }
+      |> load_snapshot()
+
+    if state.runtime_active do
+      send(self(), :refresh)
+      schedule_reconcile_check(state)
+    end
+
+    {:ok, state, :hibernate}
+  end
+
+  @impl true
+  def handle_call({:live_entries, window}, _from, state) do
+    reply =
+      Profiling.span(
+        "dvr.segment_index.live_entries",
+        %{camera: state.camera.name, total_count: state.total_count, window: window},
+        fn ->
+          entries =
+            state.entries_array
+            |> take_last_entries(state.total_count, window)
+            |> hydrate_entries(state)
+
+          %{entries: entries, total_count: state.total_count}
+        end
+      )
+
+    {:reply, reply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_call({:entries_in_range, from_unix, to_unix}, _from, state) do
+    reply =
+      Profiling.span(
+        "dvr.segment_index.entries_in_range",
+        %{
+          camera: state.camera.name,
+          from_unix: from_unix,
+          to_unix: to_unix,
+          total_count: state.total_count
+        },
+        fn ->
+          state.entries_array
+          |> entries_in_range(state.total_count, from_unix, to_unix)
+          |> hydrate_entries(state)
+        end
+      )
+
+    {:reply, reply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_call(:latest_entry, _from, state) do
+    {:reply, hydrate_entry(state.latest_entry, state), state, :hibernate}
+  end
+
+  @impl true
+  def handle_call(:ranges, _from, state) do
+    {:reply, state.ranges, state, :hibernate}
+  end
+
+  @impl true
+  def handle_cast(:watcher_available, state) do
+    if state.event_driven do
+      {:noreply, %{state | watcher_available: true, polling_enabled: false}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_cast({:watcher_unavailable, _reason}, state) do
+    if state.event_driven do
+      next_state = %{state | watcher_available: false, polling_enabled: true}
+      schedule_next_refresh(next_state)
+      schedule_reconcile_check(next_state)
+      {:noreply, next_state}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_cast(:runtime_stopped, state) do
+    {:noreply, %{state | runtime_active: false}, :hibernate}
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path}, %{refresh_in_progress: true} = state) do
+    handle_cast({:segment_created, full_path, %{}}, %{state | refresh_in_progress: true})
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path, metadata}, %{refresh_in_progress: true} = state) do
+    {:noreply, put_pending_segment_path(state, full_path, metadata)}
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path}, %{reconciliation_in_progress: true} = state) do
+    handle_cast(
+      {:segment_created, full_path, %{}},
+      %{state | reconciliation_in_progress: true}
+    )
+  end
+
+  @impl true
+  def handle_cast(
+        {:segment_created, full_path, metadata},
+        %{reconciliation_in_progress: true} = state
+      ) do
+    {:noreply, put_pending_segment_path(state, full_path, metadata)}
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path}, state) do
+    handle_cast({:segment_created, full_path, %{}}, state)
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path, metadata}, state) do
+    {:noreply, enqueue_segment_path(state, full_path, metadata)}
+  end
+
+  @impl true
+  def handle_cast(:archive_changed, state) do
+    handle_cast({:archive_changed, :external}, state)
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, reason}, %{runtime_active: false} = state)
+      when reason == :watcher_started or is_binary(reason) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, reason}, %{refresh_in_progress: true} = state) do
+    log_archive_changed(state, "queued during refresh", reason)
+
+    {:noreply,
+     state
+     |> apply_archive_change_reason(reason)
+     |> queue_archive_change(reason)}
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, reason}, %{reconciliation_in_progress: true} = state) do
+    log_archive_changed(state, "queued during reconciliation", reason)
+
+    {:noreply,
+     state
+     |> apply_archive_change_reason(reason)
+     |> queue_archive_change(reason)}
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, reason}, state) do
+    log_archive_changed(state, "starting reconciliation", reason)
+
+    {:noreply,
+     state
+     |> apply_archive_change_reason(reason)
+     |> clear_archive_change()
+     |> start_reconciliation("archive changed: #{archive_change_reason(reason)}")}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{runtime_active: false} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{refresh_in_progress: true} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{reconciliation_in_progress: true} = state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{polling_enabled: false} = state) do
+    {:noreply, start_reconciliation(state, "scheduled event-driven refresh")}
+  end
+
+  @impl true
+  def handle_info(:refresh, state) do
+    parent = self()
+    refresh_context = refresh_context(state)
+
+    Task.start(fn ->
+      now_ms = System.monotonic_time(:millisecond)
+
+      refresh =
+        if full_refresh_due?(refresh_context, now_ms) do
+          Profiling.span(
+            "dvr.segment_index.full_refresh",
+            %{camera: refresh_context.camera_name},
+            fn -> perform_full_refresh(refresh_context, now_ms) end
+          )
+        else
+          Profiling.span(
+            "dvr.segment_index.incremental_refresh",
+            %{camera: refresh_context.camera_name},
+            fn -> perform_incremental_refresh(refresh_context, now_ms) end
+          )
+        end
+
+      send(parent, {:refresh_complete, refresh})
+    end)
+
+    {:noreply, %{state | refresh_in_progress: true}, :hibernate}
+  end
+
+  @impl true
+  def handle_info({:refresh_complete, refresh}, state) do
+    refresh_type =
+      case refresh do
+        {:full, _data} -> :full
+        {:incremental, _data} -> :incremental
+      end
+
+    next_state =
+      case refresh do
+        {:full, data} -> apply_full_refresh(state, data)
+        {:incremental, data} -> apply_incremental_refresh(state, data)
+      end
+
+    next_state =
+      next_state
+      |> apply_pending_segment_paths()
+      |> Map.put(:refresh_in_progress, false)
+      |> maybe_log_refresh_complete(state, refresh_type)
+
+    if next_state.archive_change_pending do
+      {:noreply,
+       next_state
+       |> clear_archive_change()
+       |> start_reconciliation(pending_archive_change_reason(next_state)), :hibernate}
+    else
+      schedule_next_refresh(next_state)
+      {:noreply, next_state, :hibernate}
+    end
+  end
+
+  @impl true
+  def handle_info(:apply_pending_segment_paths, %{refresh_in_progress: true} = state) do
+    {:noreply, %{state | segment_apply_scheduled: false}}
+  end
+
+  @impl true
+  def handle_info(:apply_pending_segment_paths, %{reconciliation_in_progress: true} = state) do
+    {:noreply, %{state | segment_apply_scheduled: false}}
+  end
+
+  @impl true
+  def handle_info(:apply_pending_segment_paths, state) do
+    state =
+      state
+      |> Map.put(:segment_apply_scheduled, false)
+      |> apply_pending_segment_path_batch()
+
+    state =
+      if map_size(state.pending_segment_paths) > 0 do
+        schedule_segment_apply(state)
+      else
+        state
+      end
+
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_info(:reconcile_tick, %{reconcile_current: nil, reconcile_queue: []} = state) do
+    base_state =
+      state
+      |> Map.merge(%{
+        reconciliation_in_progress: false,
+        last_full_refresh_ms: System.monotonic_time(:millisecond)
+      })
+
+    if base_state.archive_change_pending do
+      {:noreply,
+       base_state
+       |> clear_archive_change()
+       |> start_reconciliation(pending_archive_change_reason(base_state)), :hibernate}
+    else
+      reason_suffix = reconcile_reason_suffix(state.reconcile_reason)
+
+      EventLogStore.append(
+        :info,
+        "Segment index reconciliation completed: #{state.camera.name}#{reason_suffix}",
+        %{
+          source: "segment_index",
+          event: "segment_index_reconcile_completed",
+          camera: state.camera.name,
+          segments: base_state.total_count,
+          reason: state.reconcile_reason
+        }
+      )
+
+      next_state =
+        base_state
+        |> Map.put(:reconcile_reason, nil)
+        |> persist_snapshot_async()
+
+      schedule_next_refresh(next_state)
+      {:noreply, next_state, :hibernate}
+    end
+  end
+
+  @impl true
+  def handle_info(
+        :reconcile_tick,
+        %{reconcile_current: nil, reconcile_queue: [work | rest]} = state
+      ) do
+    parent = self()
+    camera_name = state.camera.name
+    camera_path = state.camera_path
+
+    Task.start(fn ->
+      Process.flag(:priority, :low)
+
+      metadata = reconcile_work_metadata(camera_name, work)
+
+      result =
+        ReconciliationProfiler.span(reconcile_work_stage(work), metadata, fn ->
+          Profiling.span(
+            "dvr.segment_index.reconcile_hour",
+            metadata,
+            fn -> perform_serial_reconcile_work(camera_name, camera_path, work) end
+          )
+        end)
+
+      send(parent, {:reconcile_work_complete, work, result})
+    end)
+
+    {:noreply, %{state | reconcile_current: work, reconcile_queue: rest}}
+  end
+
+  @impl true
+  def handle_info(:reconcile_tick, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:reconciliation_queue_complete, reason, queue},
+        %{reconciliation_in_progress: true, reconcile_current: :queue, reconcile_reason: reason} =
+          state
+      ) do
+    next_state =
+      state
+      |> Map.put(:reconcile_current, nil)
+      |> start_reconciliation_with_queue(queue, reason)
+
+    {:noreply, next_state, :hibernate}
+  end
+
+  @impl true
+  def handle_info({:reconciliation_queue_complete, _reason, _queue}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{runtime_active: false} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{recent_reconciliation_enabled: false} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{event_driven: true, watcher_available: true} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{refresh_in_progress: true} = state) do
+    schedule_reconcile_check(state)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, %{reconciliation_in_progress: true} = state) do
+    schedule_reconcile_check(state)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:reconcile_check, state) do
+    next_state =
+      case recent_reconciliation_reason(state) do
+        nil ->
+          state
+
+        reason ->
+          maybe_start_recent_reconciliation(state, reason)
+      end
+
+    schedule_reconcile_check(next_state)
+    {:noreply, next_state}
+  end
+
+  @impl true
+  def handle_info({:reconcile_work_complete, work, result}, %{reconcile_current: work} = state) do
+    next_state =
+      state
+      |> apply_reconcile_result_profiled(work, result)
+      |> apply_pending_segment_paths()
+      |> Map.put(:reconcile_current, nil)
+
+    Process.send_after(
+      self(),
+      :reconcile_tick,
+      SesameDvr.segment_index_reconcile_pause_ms()
+    )
+
+    {:noreply, next_state, :hibernate}
+  end
+
+  @impl true
+  def handle_info({:reconcile_work_complete, _work, _result}, state) do
+    {:noreply, state}
+  end
+
+  defp load_snapshot(state) do
+    result =
+      Profiling.span(
+        "dvr.segment_index.snapshot_load",
+        %{camera: state.camera.name, path: state.camera_path},
+        fn ->
+          SegmentIndexSnapshot.load(
+            state.camera_path,
+            state.camera.name,
+            state.dvr_root,
+            state.segment_duration
+          )
+        end
+      )
+
+    case result do
+      {:ok, %{entries: entries, hour_metadata: hour_metadata}} ->
+        entries = filter_valid_entries(state.camera_path, entries)
+
+        EventLogStore.append(:info, "Segment index snapshot loaded: #{state.camera.name}", %{
+          source: "segment_index",
+          event: "segment_index_snapshot_loaded",
+          camera: state.camera.name,
+          segments: length(entries)
+        })
+
+        rebuild_from_entries(
+          %{
+            state
+            | hour_metadata: normalize_hour_metadata(hour_metadata),
+              snapshot_loaded: true,
+              last_full_refresh_ms: System.monotonic_time(:millisecond)
+          },
+          entries
+        )
+
+      :error ->
+        state
+    end
+  end
+
+  defp start_reconciliation(state, reason) do
+    state = rotate_recent_hours(state)
+    parent = self()
+    camera_name = state.camera.name
+    camera_path = state.camera_path
+    hour_metadata = state.hour_metadata
+
+    Task.start(fn ->
+      Process.flag(:priority, :low)
+      metadata = %{camera: camera_name, path: camera_path}
+
+      queue =
+        ReconciliationProfiler.span(:queue, metadata, fn ->
+          Profiling.span(
+            "dvr.segment_index.reconciliation_queue",
+            metadata,
+            fn -> perform_serial_reconciliation_queue(camera_name, camera_path, hour_metadata) end
+          )
+        end)
+
+      send(parent, {:reconciliation_queue_complete, reason, queue})
+    end)
+
+    %{
+      state
+      | reconciliation_in_progress: true,
+        reconcile_queue: [],
+        reconcile_current: :queue,
+        reconcile_reason: reason
+    }
+  end
+
+  defp perform_serial_reconciliation_queue(camera_name, camera_path, hour_metadata) do
+    :global.trans(
+      {__MODULE__, :reconcile_work},
+      fn ->
+        Profiling.span(
+          "dvr.segment_index.reconciliation_queue_serial",
+          %{camera: camera_name, path: camera_path},
+          fn -> reconciliation_queue(camera_path, hour_metadata) end
+        )
+      end,
+      [node()],
+      :infinity
+    )
+  end
+
+  defp start_reconciliation_for_hour(state, hour_key, reason) do
+    start_reconciliation_for_hours(state, [hour_key], reason)
+  end
+
+  defp start_reconciliation_for_hours(state, hour_keys, reason) do
+    state = rotate_recent_hours(state)
+
+    queue =
+      hour_keys
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.map(&reconcile_work_for_hour(state.camera_path, &1))
+
+    start_reconciliation_with_queue(state, queue, reason)
+  end
+
+  defp reconcile_work_for_hour(camera_path, hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+      {:ok, hour_dir} -> {:scan, hour_dir}
+      :error -> {:missing, hour_key}
+    end
+  end
+
+  defp start_reconciliation_with_queue(state, queue, reason) do
+    case queue do
+      [] ->
+        base_state =
+          state
+          |> Map.merge(%{
+            reconciliation_in_progress: false,
+            reconcile_queue: [],
+            reconcile_current: nil,
+            last_full_refresh_ms: System.monotonic_time(:millisecond),
+            reconcile_reason: nil
+          })
+
+        if base_state.archive_change_pending do
+          base_state
+          |> clear_archive_change()
+          |> start_reconciliation(pending_archive_change_reason(base_state))
+        else
+          next_state = persist_snapshot_if_needed(base_state)
+          schedule_next_refresh(next_state)
+          next_state
+        end
+
+      _work ->
+        work_summary = reconciliation_work_summary(queue)
+
+        EventLogStore.append(
+          :info,
+          "Segment index reconciliation started: #{state.camera.name}; reason=#{reason}; work=#{work_summary}",
+          %{
+            source: "segment_index",
+            event: "segment_index_reconcile_started",
+            camera: state.camera.name,
+            workItems: length(queue),
+            reason: reason,
+            work: work_summary,
+            scanHours: scan_work_hours(queue),
+            missingHours: missing_work_hours(queue)
+          }
+        )
+
+        send(self(), :reconcile_tick)
+
+        %{
+          state
+          | reconciliation_in_progress: true,
+            reconcile_queue: queue,
+            reconcile_current: nil,
+            reconcile_reason: reason
+        }
+    end
+  end
+
+  defp maybe_log_refresh_complete(next_state, previous_state, :full) do
+    if next_state.total_count > 0 and next_state.total_count != previous_state.total_count do
+      EventLogStore.append(
+        :info,
+        "Segment index full refresh completed: #{next_state.camera.name}",
+        %{
+          source: "segment_index",
+          event: "segment_index_full_refresh_completed",
+          camera: next_state.camera.name,
+          segments: next_state.total_count
+        }
+      )
+    end
+
+    next_state
+  end
+
+  defp maybe_log_refresh_complete(next_state, _previous_state, _refresh_type), do: next_state
+
+  defp log_archive_changed(state, state_text, reason) do
+    reason_text = archive_change_reason(reason)
+
+    EventLogStore.append(
+      :info,
+      "Archive changed for #{state.camera.name}; reason=#{reason_text}; #{state_text}",
+      %{
+        source: "segment_index",
+        event: "archive_changed",
+        camera: state.camera.name,
+        state: state_text,
+        reason: reason_text
+      }
+    )
+  end
+
+  defp queue_archive_change(state, reason) do
+    reason_text = archive_change_reason(reason)
+
+    reasons =
+      [reason_text | state.archive_change_reasons]
+      |> Enum.uniq()
+      |> Enum.take(20)
+
+    %{state | archive_change_pending: true, archive_change_reasons: reasons}
+  end
+
+  defp clear_archive_change(state) do
+    %{state | archive_change_pending: false, archive_change_reasons: []}
+  end
+
+  defp apply_archive_change_reason(state, :runtime_start) do
+    %{state | runtime_active: true}
+  end
+
+  defp apply_archive_change_reason(state, _reason), do: state
+
+  defp pending_archive_change_reason(state) do
+    case state.archive_change_reasons do
+      [] -> "queued archive change"
+      reasons -> "queued archive change: #{reasons |> Enum.reverse() |> Enum.join(", ")}"
+    end
+  end
+
+  defp archive_change_reason(:watcher_started), do: "watcher started; initial archive rescan"
+  defp archive_change_reason(:runtime_start), do: "runtime start; ensure archive state"
+  defp archive_change_reason(:retention_deleted), do: "retention cleanup deleted archive data"
+
+  defp archive_change_reason(:external), do: "external archive change notification"
+  defp archive_change_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp archive_change_reason(reason) when is_binary(reason), do: reason
+  defp archive_change_reason(reason), do: inspect(reason)
+
+  defp reconciliation_queue(camera_path, hour_metadata) do
+    hour_dirs = StorageLayout.list_hour_dirs(camera_path)
+    current_hour_metadata = Map.new(hour_dirs, &{&1.hour_key, &1.metadata})
+
+    scan_work =
+      hour_dirs
+      |> Enum.filter(fn %{hour_key: hour_key, metadata: metadata} ->
+        Map.get(hour_metadata, hour_key) != metadata
+      end)
+      |> Enum.map(&{:scan, &1})
+
+    missing_work =
+      hour_metadata
+      |> Map.keys()
+      |> Enum.reject(&Map.has_key?(current_hour_metadata, &1))
+      |> Enum.sort()
+      |> Enum.map(&{:missing, &1})
+
+    scan_work ++ missing_work
+  end
+
+  defp recent_reconciliation_reason(state) do
+    recent_keys = recent_hour_keys()
+    recent_metadata = recent_hour_metadata(state.camera_path, recent_keys)
+    previous_metadata = Map.take(state.hour_metadata, recent_keys)
+
+    if previous_metadata == recent_metadata do
+      nil
+    else
+      reconciliation_metadata_reason(previous_metadata, recent_metadata)
+    end
+  end
+
+  defp maybe_start_recent_reconciliation(state, reason) do
+    if recent_metadata_grace_active?(state, reason) do
+      state
+    else
+      log_recent_reconciliation_needed(state, reason)
+
+      start_reconciliation_for_hours(
+        state,
+        recent_reconciliation_hours(reason),
+        "recent metadata changed: #{reason.summary}"
+      )
+    end
+  end
+
+  defp recent_reconciliation_hours(%{
+         added_hours: added_hours,
+         changed_hours: changed_hours,
+         removed_hours: removed_hours
+       }) do
+    added_hours ++ changed_hours ++ removed_hours
+  end
+
+  defp reconciliation_metadata_reason(previous_metadata, current_metadata) do
+    previous_keys = previous_metadata |> Map.keys() |> MapSet.new()
+    current_keys = current_metadata |> Map.keys() |> MapSet.new()
+
+    added_hours =
+      current_keys
+      |> MapSet.difference(previous_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    removed_hours =
+      previous_keys
+      |> MapSet.difference(current_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    changed_hours =
+      previous_keys
+      |> MapSet.intersection(current_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+      |> Enum.filter(fn hour_key ->
+        Map.fetch!(previous_metadata, hour_key) != Map.fetch!(current_metadata, hour_key)
+      end)
+
+    %{
+      summary:
+        metadata_diff_summary(
+          previous_metadata,
+          current_metadata,
+          added_hours,
+          removed_hours,
+          changed_hours
+        ),
+      added_hours: added_hours,
+      removed_hours: removed_hours,
+      changed_hours: changed_hours,
+      current_metadata: current_metadata
+    }
+  end
+
+  defp recent_metadata_grace_active?(
+         %{recent_mtime_grace_ms: grace_ms},
+         %{
+           added_hours: added_hours,
+           removed_hours: [],
+           changed_hours: [_first_changed | _rest_changed] = changed_hours,
+           current_metadata: current_metadata
+         }
+       )
+       when is_integer(grace_ms) and grace_ms > 0 do
+    now_ms = System.os_time(:millisecond)
+    affected_hours = Enum.uniq(added_hours ++ changed_hours)
+
+    Enum.all?(affected_hours, fn hour_key ->
+      current_metadata
+      |> Map.get(hour_key)
+      |> metadata_mtime_fresh?(now_ms, grace_ms)
+    end)
+  end
+
+  defp recent_metadata_grace_active?(_state, _reason), do: false
+
+  defp log_recent_reconciliation_needed(state, reason) do
+    {level, event, message} =
+      if recent_hour_added_only?(reason) do
+        {
+          :info,
+          "segment_index_recent_hour_added",
+          "Segment index recent hour appeared; reconciling: #{state.camera.name}; reason=#{reason.summary}"
+        }
+      else
+        {
+          :warning,
+          "segment_index_recent_reconcile_needed",
+          "Segment index recent metadata changed without watcher event; reconciling: #{state.camera.name}; reason=#{reason.summary}"
+        }
+      end
+
+    EventLogStore.append(
+      level,
+      message,
+      %{
+        source: "segment_index",
+        event: event,
+        camera: state.camera.name,
+        reason: reason.summary,
+        addedHours: reason.added_hours,
+        removedHours: reason.removed_hours,
+        changedHours: reason.changed_hours
+      }
+    )
+  end
+
+  defp recent_hour_added_only?(%{
+         added_hours: [_first | _rest],
+         removed_hours: [],
+         changed_hours: []
+       }) do
+    true
+  end
+
+  defp recent_hour_added_only?(_reason), do: false
+
+  defp metadata_diff_summary(
+         previous_metadata,
+         current_metadata,
+         added_hours,
+         removed_hours,
+         changed_hours
+       ) do
+    [
+      diff_part("added", added_hours),
+      diff_part("removed", removed_hours),
+      changed_diff_part(previous_metadata, current_metadata, changed_hours)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("; ")
+  end
+
+  defp diff_part(_label, []), do: ""
+
+  defp diff_part(label, hours) do
+    "#{label} #{limited_join(hours)}"
+  end
+
+  defp changed_diff_part(_previous_metadata, _current_metadata, []), do: ""
+
+  defp changed_diff_part(previous_metadata, current_metadata, changed_hours) do
+    details =
+      changed_hours
+      |> Enum.map(fn hour_key ->
+        previous = Map.fetch!(previous_metadata, hour_key)
+        current = Map.fetch!(current_metadata, hour_key)
+        "#{hour_key} (#{metadata_change_summary(previous, current)})"
+      end)
+
+    "changed #{limited_join(details)}"
+  end
+
+  defp metadata_change_summary(previous, current) do
+    [
+      metadata_size_change(previous, current),
+      metadata_mtime_change(previous, current)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join(", ")
+  end
+
+  defp metadata_size_change(%{size: size}, %{size: size}), do: ""
+
+  defp metadata_size_change(previous, current) do
+    "size #{Map.get(previous, :size, "-")} -> #{Map.get(current, :size, "-")}"
+  end
+
+  defp metadata_mtime_change(%{mtime: mtime}, %{mtime: mtime}), do: ""
+
+  defp metadata_mtime_change(previous, current) do
+    "mtime #{format_mtime(Map.get(previous, :mtime))} -> #{format_mtime(Map.get(current, :mtime))}"
+  end
+
+  defp metadata_mtime_fresh?(%{mtime: mtime}, now_ms, grace_ms) do
+    case mtime_to_unix_ms(mtime) do
+      mtime_ms when is_integer(mtime_ms) -> now_ms - mtime_ms <= grace_ms
+      nil -> false
+    end
+  end
+
+  defp metadata_mtime_fresh?(_metadata, _now_ms, _grace_ms), do: false
+
+  defp mtime_to_unix_ms({{year, month, day}, {hour, minute, second}}) do
+    with {:ok, naive} <- NaiveDateTime.new(year, month, day, hour, minute, second),
+         {:ok, datetime} <- DateTime.from_naive(naive, "Etc/UTC") do
+      DateTime.to_unix(datetime, :millisecond)
+    else
+      _other -> nil
+    end
+  end
+
+  defp mtime_to_unix_ms(_value), do: nil
+
+  defp format_mtime({{year, month, day}, {hour, minute, second}}) do
+    "#{pad_int(year, 4)}-#{pad_int(month)}-#{pad_int(day)} #{pad_int(hour)}:#{pad_int(minute)}:#{pad_int(second)}"
+  end
+
+  defp format_mtime(value), do: inspect(value)
+
+  defp pad_int(value, size \\ 2) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(size, "0")
+  end
+
+  defp limited_join(items, limit \\ 4) do
+    shown = Enum.take(items, limit)
+    suffix = if length(items) > limit, do: ", +#{length(items) - limit} more", else: ""
+    Enum.join(shown, ", ") <> suffix
+  end
+
+  defp reconcile_work_metadata(camera_name, {:scan, %{hour_key: hour_key, path: path}}) do
+    %{camera: camera_name, mode: "scan", hour: hour_key, path: path}
+  end
+
+  defp reconcile_work_metadata(camera_name, {:missing, hour_key}) do
+    %{camera: camera_name, mode: "missing", hour: hour_key}
+  end
+
+  defp reconcile_work_stage({:scan, _hour_dir}), do: :work_scan
+  defp reconcile_work_stage({:missing, _hour_key}), do: :work_missing
+
+  defp reconcile_apply_stage({:scan, _hour_dir}), do: :apply_scan
+  defp reconcile_apply_stage({:missing, _hour_key}), do: :apply_missing
+
+  defp reconciliation_work_summary(queue) do
+    scan_hours = scan_work_hours(queue)
+    missing_hours = missing_work_hours(queue)
+
+    [
+      work_part("scan", scan_hours),
+      work_part("missing", missing_hours)
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("; ")
+  end
+
+  defp work_part(_label, []), do: ""
+
+  defp work_part(label, hours) do
+    "#{label} #{length(hours)} hour(s): #{limited_join(hours)}"
+  end
+
+  defp scan_work_hours(queue) do
+    queue
+    |> Enum.flat_map(fn
+      {:scan, %{hour_key: hour_key}} -> [hour_key]
+      _other -> []
+    end)
+    |> Enum.sort()
+  end
+
+  defp missing_work_hours(queue) do
+    queue
+    |> Enum.flat_map(fn
+      {:missing, hour_key} -> [hour_key]
+      _other -> []
+    end)
+    |> Enum.sort()
+  end
+
+  defp reconcile_reason_suffix(nil), do: ""
+  defp reconcile_reason_suffix(""), do: ""
+  defp reconcile_reason_suffix(reason), do: "; reason=#{reason}"
+
+  defp perform_serial_reconcile_work(camera_name, camera_path, work) do
+    :global.trans(
+      {__MODULE__, :reconcile_work},
+      fn -> perform_reconcile_work(camera_name, camera_path, work) end,
+      [node()],
+      :infinity
+    )
+  end
+
+  defp perform_reconcile_work(camera_name, camera_path, {:scan, hour_dir}) do
+    entries = scan_hour_entries(camera_name, camera_path, hour_dir.hour_key, hour_dir.path)
+
+    {:ok, hour_dir.hour_key, entries, hour_dir.metadata}
+  end
+
+  defp perform_reconcile_work(_camera_name, _camera_path, {:missing, hour_key}) do
+    {:missing, hour_key}
+  end
+
+  defp apply_reconcile_result_profiled(state, work, result) do
+    ReconciliationProfiler.span(
+      reconcile_apply_stage(work),
+      reconcile_work_metadata(state.camera.name, work),
+      fn -> apply_reconcile_result(state, work, result) end
+    )
+  end
+
+  defp apply_reconcile_result(state, _work, {:ok, hour_key, entries, metadata}) do
+    state
+    |> replace_hour_entries(hour_key, entries)
+    |> Map.update!(:hour_metadata, &Map.put(&1, hour_key, metadata))
+    |> Map.update!(:hour_metadata_dirty_keys, &MapSet.delete(&1, hour_key))
+  end
+
+  defp apply_reconcile_result(state, _work, {:missing, hour_key}) do
+    state
+    |> replace_hour_entries(hour_key, [])
+    |> Map.update!(:hour_metadata, &Map.delete(&1, hour_key))
+    |> Map.update!(:hour_metadata_dirty_keys, &MapSet.delete(&1, hour_key))
+  end
+
+  defp apply_reconcile_result(state, _work, _unexpected), do: state
+
+  defp refresh_context(state) do
+    %{
+      camera_name: state.camera.name,
+      camera_path: state.camera_path,
+      segment_duration: state.segment_duration,
+      full_refresh_interval_ms: state.full_refresh_interval_ms,
+      last_full_refresh_ms: state.last_full_refresh_ms
+    }
+  end
+
+  defp full_refresh_due?(%{last_full_refresh_ms: 0}, _now_ms), do: true
+
+  defp full_refresh_due?(state, now_ms) do
+    now_ms - state.last_full_refresh_ms >= state.full_refresh_interval_ms
+  end
+
+  defp perform_full_refresh(context, now_ms) do
+    recent_hour_keys = recent_hour_keys()
+
+    hour_entries =
+      scan_all_hour_entries(context.camera_name, context.camera_path)
+
+    {recent_hour_entries, historical_hour_entries} =
+      Profiling.span(
+        "dvr.segment_index.split_hour_entries",
+        %{camera: context.camera_name, recent_hour_count: length(recent_hour_keys)},
+        fn -> split_hour_entries(hour_entries, recent_hour_keys) end
+      )
+
+    historical_entries =
+      Profiling.span(
+        "dvr.segment_index.flatten_historical_entries",
+        %{camera: context.camera_name},
+        fn ->
+          flatten_hour_entries(historical_hour_entries)
+        end
+      )
+
+    historical_ranges =
+      Profiling.span(
+        "dvr.segment_index.build_historical_ranges",
+        fn ->
+          %{
+            camera: context.camera_name,
+            historical_entries_count: length(historical_entries)
+          }
+        end,
+        fn -> RangeBuilder.from_entries(historical_entries, context.segment_duration) end
+      )
+
+    {:full,
+     %{
+       historical_entries: historical_entries,
+       historical_ranges: historical_ranges,
+       recent_hour_entries: recent_hour_entries,
+       recent_hour_keys: recent_hour_keys,
+       last_full_refresh_ms: now_ms
+     }}
+  end
+
+  defp perform_incremental_refresh(context, now_ms) do
+    recent_hour_keys = recent_hour_keys()
+
+    recent_hour_entries =
+      scan_recent_hour_entries(context.camera_name, context.camera_path, recent_hour_keys)
+
+    {:incremental,
+     %{
+       recent_hour_entries: recent_hour_entries,
+       recent_hour_keys: recent_hour_keys,
+       refreshed_at_ms: now_ms
+     }}
+  end
+
+  defp apply_full_refresh(state, data) do
+    combined =
+      Profiling.span(
+        "dvr.segment_index.apply_full_refresh",
+        fn ->
+          %{
+            camera: state.camera.name,
+            historical_entries_count: length(data.historical_entries),
+            recent_hour_count: map_size(data.recent_hour_entries)
+          }
+        end,
+        fn ->
+          combine_entries_and_ranges(
+            data.historical_entries,
+            data.historical_ranges,
+            data.recent_hour_entries,
+            state.segment_duration
+          )
+        end
+      )
+
+    %{
+      state
+      | historical_ranges: data.historical_ranges,
+        historical_entries: data.historical_entries,
+        recent_hour_entries: data.recent_hour_entries,
+        recent_hour_entries_dirty: false,
+        recent_hour_keys: data.recent_hour_keys,
+        hour_metadata: current_hour_metadata(state.camera_path),
+        hour_metadata_dirty_keys: MapSet.new(),
+        entries_array: combined.entries_array,
+        total_count: combined.total_count,
+        latest_entry: combined.latest_entry,
+        ranges: combined.ranges,
+        last_full_refresh_ms: data.last_full_refresh_ms
+    }
+    |> persist_snapshot_async()
+  end
+
+  defp apply_incremental_refresh(state, data) do
+    state = sync_recent_hour_entries(state)
+
+    dropped_hour_entries =
+      Profiling.span(
+        "dvr.segment_index.flatten_dropped_hour_entries",
+        %{camera: state.camera.name},
+        fn ->
+          state.recent_hour_entries
+          |> Map.take(state.recent_hour_keys -- data.recent_hour_keys)
+          |> flatten_hour_entries()
+        end
+      )
+
+    historical_entries = merge_sorted_entries(state.historical_entries, dropped_hour_entries)
+
+    historical_ranges =
+      Profiling.span(
+        "dvr.segment_index.merge_historical_ranges",
+        fn ->
+          %{
+            camera: state.camera.name,
+            dropped_entries_count: length(dropped_hour_entries)
+          }
+        end,
+        fn ->
+          merge_ranges(state.historical_ranges, dropped_hour_entries, state.segment_duration)
+        end
+      )
+
+    combined =
+      Profiling.span(
+        "dvr.segment_index.apply_incremental_refresh",
+        fn ->
+          %{
+            camera: state.camera.name,
+            historical_entries_count: length(historical_entries),
+            recent_hour_count: map_size(data.recent_hour_entries)
+          }
+        end,
+        fn ->
+          combine_entries_and_ranges(
+            historical_entries,
+            historical_ranges,
+            data.recent_hour_entries,
+            state.segment_duration
+          )
+        end
+      )
+
+    %{
+      state
+      | historical_ranges: historical_ranges,
+        historical_entries: historical_entries,
+        recent_hour_entries: data.recent_hour_entries,
+        recent_hour_entries_dirty: false,
+        recent_hour_keys: data.recent_hour_keys,
+        entries_array: combined.entries_array,
+        total_count: combined.total_count,
+        latest_entry: combined.latest_entry,
+        ranges: combined.ranges
+    }
+  end
+
+  defp rebuild_from_entries(state, entries) do
+    recent_hour_keys = recent_hour_keys()
+    hour_entries = group_entries_by_hour(entries)
+
+    {recent_hour_entries, historical_hour_entries} =
+      split_hour_entries(hour_entries, recent_hour_keys)
+
+    historical_entries = flatten_hour_entries(historical_hour_entries)
+    historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
+
+    combined =
+      combine_entries_and_ranges(
+        historical_entries,
+        historical_ranges,
+        recent_hour_entries,
+        state.segment_duration
+      )
+
+    %{
+      state
+      | historical_ranges: historical_ranges,
+        historical_entries: historical_entries,
+        recent_hour_entries: recent_hour_entries,
+        recent_hour_entries_dirty: false,
+        recent_hour_keys: recent_hour_keys,
+        entries_array: combined.entries_array,
+        total_count: combined.total_count,
+        latest_entry: combined.latest_entry,
+        ranges: combined.ranges
+    }
+  end
+
+  defp replace_hour_entries(state, hour_key, entries) do
+    state = sync_recent_hour_entries(state)
+    entries = canonical_entries(entries)
+
+    if hour_key in state.recent_hour_keys do
+      recent_hour_entries = put_hour_entries(state.recent_hour_entries, {hour_key, entries})
+
+      rebuild_recent_entries(
+        state,
+        state.historical_entries,
+        state.historical_ranges,
+        recent_hour_entries
+      )
+    else
+      historical_entries =
+        state.historical_entries
+        |> Enum.reject(&(entry_hour_key(&1) == hour_key))
+        |> merge_sorted_entries(entries)
+
+      historical_ranges = RangeBuilder.from_entries(historical_entries, state.segment_duration)
+
+      rebuild_recent_entries(
+        state,
+        historical_entries,
+        historical_ranges,
+        state.recent_hour_entries
+      )
+    end
+  end
+
+  defp apply_pending_segment_paths(%{pending_segment_paths: pending_segment_paths} = state) do
+    pending_segment_paths
+    |> Enum.sort_by(fn {full_path, _metadata} -> full_path end)
+    |> Enum.reduce(
+      %{state | pending_segment_paths: %{}, segment_apply_scheduled: false},
+      fn {full_path, metadata}, acc ->
+        apply_segment_path(acc, full_path, metadata)
+      end
+    )
+  end
+
+  defp apply_pending_segment_path_batch(%{pending_segment_paths: pending_segment_paths} = state) do
+    {batch, remaining} =
+      pending_segment_paths
+      |> Enum.sort_by(fn {full_path, _metadata} -> full_path end)
+      |> Enum.split(@segment_apply_batch_size)
+
+    Enum.reduce(batch, %{state | pending_segment_paths: Map.new(remaining)}, fn {full_path,
+                                                                                 metadata},
+                                                                                acc ->
+      apply_segment_path(acc, full_path, metadata)
+    end)
+  end
+
+  defp enqueue_segment_path(state, full_path, metadata) do
+    state
+    |> put_pending_segment_path(full_path, metadata)
+    |> schedule_segment_apply()
+  end
+
+  defp put_pending_segment_path(state, full_path, metadata) do
+    metadata = segment_metadata(metadata)
+
+    Map.update!(state, :pending_segment_paths, fn pending ->
+      Map.update(pending, full_path, metadata, &merge_segment_metadata(&1, metadata))
+    end)
+  end
+
+  defp merge_segment_metadata(existing, metadata) do
+    Map.merge(segment_metadata(existing), segment_metadata(metadata))
+  end
+
+  defp schedule_segment_apply(%{segment_apply_scheduled: true} = state), do: state
+
+  defp schedule_segment_apply(state) do
+    Process.send_after(self(), :apply_pending_segment_paths, 0)
+    %{state | segment_apply_scheduled: true}
+  end
+
+  defp apply_segment_path(state, full_path, metadata) do
+    Profiling.span(
+      "dvr.segment_index.apply_segment_path",
+      %{camera: state.camera.name, path: full_path},
+      fn ->
+        case StorageLayout.segment_entry_from_path(state.camera_path, full_path) do
+          {:ok, entry} ->
+            if valid_segment_entry?(entry, state.camera_path) do
+              entry =
+                entry
+                |> apply_segment_metadata(state, full_path, metadata)
+                |> compact_entry()
+
+              add_segment_entry(state, entry)
+            else
+              state
+            end
+
+          :ignore ->
+            state
+        end
+      end
+    )
+  end
+
+  defp apply_segment_metadata(entry, state, full_path, metadata) do
+    case segment_metadata(metadata) do
+      %{duration: duration} ->
+        Map.put(entry, :duration, duration)
+
+      _metadata ->
+        maybe_put_local_playlist_duration(entry, state, full_path)
+    end
+  end
+
+  defp maybe_put_local_playlist_duration(%{layout: :hls_fmp4_m4s} = entry, state, full_path) do
+    playlist_path = Path.join(state.camera_path, "index.m3u8")
+
+    case LocalPlaylist.segment_duration(playlist_path, full_path) do
+      {:ok, duration} -> Map.put(entry, :duration, duration)
+      :error -> entry
+    end
+  end
+
+  defp maybe_put_local_playlist_duration(entry, _state, _full_path), do: entry
+
+  defp add_segment_entry(state, entry) do
+    state = rotate_recent_hours(state)
+    hour_key = entry_hour_key(entry)
+
+    case fast_append_segment_entry(state, hour_key, entry) do
+      {:ok, next_state} ->
+        finalize_segment_entry(next_state, entry)
+
+      :fallback ->
+        cond do
+          preferred_existing_entry?(state, entry) ->
+            state
+
+          replaced_state = replace_same_unix_entry(state, entry) ->
+            replaced_state
+
+          true ->
+            put_segment_entry(state, hour_key, entry)
+        end
+    end
+  end
+
+  defp rotate_recent_hours(state) do
+    recent_hour_keys = recent_hour_keys()
+
+    if recent_hour_keys == state.recent_hour_keys do
+      state
+    else
+      state = sync_recent_hour_entries(state)
+
+      dropped_hour_entries =
+        state.recent_hour_entries
+        |> Map.take(state.recent_hour_keys -- recent_hour_keys)
+        |> flatten_hour_entries()
+
+      historical_entries = merge_sorted_entries(state.historical_entries, dropped_hour_entries)
+
+      historical_ranges =
+        merge_ranges(state.historical_ranges, dropped_hour_entries, state.segment_duration)
+
+      recent_hour_entries = Map.take(state.recent_hour_entries, recent_hour_keys)
+
+      combined =
+        combine_entries_and_ranges(
+          historical_entries,
+          historical_ranges,
+          recent_hour_entries,
+          state.segment_duration
+        )
+
+      %{
+        state
+        | historical_ranges: historical_ranges,
+          historical_entries: historical_entries,
+          recent_hour_entries: recent_hour_entries,
+          recent_hour_entries_dirty: false,
+          recent_hour_keys: recent_hour_keys,
+          entries_array: combined.entries_array,
+          total_count: combined.total_count,
+          latest_entry: combined.latest_entry,
+          ranges: combined.ranges
+      }
+    end
+  end
+
+  defp put_segment_entry(state, hour_key, entry) do
+    if hour_key in state.recent_hour_keys do
+      state
+      |> put_recent_segment_entry(hour_key, entry)
+      |> finalize_segment_entry(entry)
+    else
+      put_historical_segment_entry(state, hour_key)
+    end
+  end
+
+  defp finalize_segment_entry(state, entry) do
+    state
+    |> update_hour_metadata_for_entry(entry)
+    |> maybe_persist_snapshot()
+  end
+
+  defp fast_append_segment_entry(state, hour_key, entry) do
+    cond do
+      hour_key not in state.recent_hour_keys ->
+        :fallback
+
+      state.total_count == 0 ->
+        entry = entry_with_default_duration(entry, state.segment_duration)
+
+        {:ok,
+         %{
+           state
+           | recent_hour_entries_dirty: true,
+             entries_array: state.entries_array |> array_resize(1) |> array_set(0, entry),
+             total_count: 1,
+             latest_entry: entry,
+             ranges: RangeBuilder.from_entries([entry], state.segment_duration)
+         }}
+
+      is_nil(state.latest_entry) ->
+        :fallback
+
+      not recent_hour_entry?(state, state.latest_entry) ->
+        :fallback
+
+      StorageLayout.entry_sort_key(state.latest_entry) >= StorageLayout.entry_sort_key(entry) ->
+        :fallback
+
+      not latest_entry_in_last_range?(state.ranges, state.latest_entry) ->
+        :fallback
+
+      true ->
+        previous_entry =
+          previous_entry_for_monotonic_append(state.latest_entry, entry, state.segment_duration)
+
+        entry = entry_with_default_duration(entry, state.segment_duration)
+
+        entries_array =
+          state.entries_array
+          |> array_resize(state.total_count + 1)
+          |> array_set(state.total_count - 1, previous_entry)
+          |> array_set(state.total_count, entry)
+
+        {:ok,
+         %{
+           state
+           | recent_hour_entries_dirty: true,
+             entries_array: entries_array,
+             total_count: state.total_count + 1,
+             latest_entry: entry,
+             ranges:
+               update_ranges_for_monotonic_append(
+                 state.ranges,
+                 previous_entry,
+                 entry,
+                 state.segment_duration
+               )
+         }}
+    end
+  end
+
+  defp put_recent_segment_entry(state, hour_key, entry) do
+    state = sync_recent_hour_entries(state)
+    old_hour_entries = Map.get(state.recent_hour_entries, hour_key, [])
+
+    new_hour_entries =
+      old_hour_entries
+      |> insert_sorted_entry(entry)
+      |> RangeBuilder.with_inferred_durations(state.segment_duration)
+
+    recent_hour_entries =
+      put_hour_entries(state.recent_hour_entries, {hour_key, new_hour_entries})
+
+    case replace_recent_hour_entries_in_array(state, old_hour_entries, new_hour_entries) do
+      {:ok, entries_array, total_count} ->
+        rebuild_recent_views(state, recent_hour_entries, entries_array, total_count)
+
+      :fallback ->
+        rebuild_recent_entries(
+          state,
+          state.historical_entries,
+          state.historical_ranges,
+          recent_hour_entries
+        )
+    end
+  end
+
+  defp put_historical_segment_entry(state, hour_key) do
+    start_reconciliation_for_hour(state, hour_key, "historical segment event: #{hour_key}")
+  end
+
+  defp rebuild_recent_views(state, recent_hour_entries, entries_array, total_count) do
+    recent_entries = flatten_hour_entries(recent_hour_entries)
+
+    %{
+      state
+      | recent_hour_entries: recent_hour_entries,
+        recent_hour_entries_dirty: false,
+        entries_array: entries_array,
+        total_count: total_count,
+        latest_entry: latest_entry(state.historical_entries, recent_entries),
+        ranges: merge_ranges(state.historical_ranges, recent_entries, state.segment_duration)
+    }
+  end
+
+  defp replace_recent_hour_entries_in_array(state, old_entries, new_entries) do
+    old_count = length(old_entries)
+    new_count = length(new_entries)
+
+    with {:ok, start_index} <- recent_hour_slice_start(state, old_entries, new_entries),
+         true <- entries_array_slice_matches?(state.entries_array, start_index, old_entries) do
+      entries_array =
+        replace_entries_array_slice(
+          state.entries_array,
+          state.total_count,
+          start_index,
+          old_count,
+          new_entries
+        )
+
+      {:ok, entries_array, state.total_count + new_count - old_count}
+    else
+      _other -> :fallback
+    end
+  end
+
+  defp recent_hour_slice_start(state, [], [first_entry | _rest]) do
+    {:ok, lower_bound(state.entries_array, state.total_count, first_entry.unix)}
+  end
+
+  defp recent_hour_slice_start(state, [first_old | _rest], _new_entries) do
+    {:ok, lower_bound(state.entries_array, state.total_count, first_old.unix)}
+  end
+
+  defp recent_hour_slice_start(_state, [], []), do: :error
+
+  defp entries_array_slice_matches?(_entries_array, _start_index, []), do: true
+
+  defp entries_array_slice_matches?(entries_array, start_index, old_entries) do
+    old_entries
+    |> Enum.with_index(start_index)
+    |> Enum.all?(fn {old_entry, index} ->
+      entries_array_entry_matches?(entries_array, index, old_entry)
+    end)
+  end
+
+  defp entries_array_entry_matches?(entries_array, index, old_entry) do
+    same_entry_identity?(array_get(entries_array, index), old_entry)
+  rescue
+    _exception -> false
+  catch
+    _kind, _reason -> false
+  end
+
+  defp replace_entries_array_slice(
+         entries_array,
+         total_count,
+         start_index,
+         old_count,
+         new_entries
+       ) do
+    new_count = length(new_entries)
+    delta = new_count - old_count
+
+    entries_array =
+      cond do
+        delta > 0 ->
+          entries_array
+          |> array_resize(total_count + delta)
+          |> shift_entries_right(start_index + old_count, total_count - 1, delta)
+
+        delta < 0 ->
+          entries_array
+          |> shift_entries_left(start_index + old_count, total_count - 1, -delta)
+          |> array_resize(total_count + delta)
+
+        true ->
+          entries_array
+      end
+
+    set_entries(entries_array, start_index, new_entries)
+  end
+
+  defp shift_entries_right(entries_array, first_index, last_index, _delta)
+       when first_index > last_index do
+    entries_array
+  end
+
+  defp shift_entries_right(entries_array, first_index, last_index, delta) do
+    Enum.reduce(last_index..first_index, entries_array, fn index, acc ->
+      array_set(acc, index + delta, array_get(acc, index))
+    end)
+  end
+
+  defp shift_entries_left(entries_array, first_index, last_index, _delta)
+       when first_index > last_index do
+    entries_array
+  end
+
+  defp shift_entries_left(entries_array, first_index, last_index, delta) do
+    Enum.reduce(first_index..last_index, entries_array, fn index, acc ->
+      array_set(acc, index - delta, array_get(acc, index))
+    end)
+  end
+
+  defp set_entries(entries_array, start_index, entries) do
+    entries
+    |> Enum.with_index(start_index)
+    |> Enum.reduce(entries_array, fn {entry, index}, acc ->
+      array_set(acc, index, entry)
+    end)
+  end
+
+  defp same_entry_identity?(left, right) do
+    entry_identity(left) == entry_identity(right)
+  end
+
+  defp entry_identity(entry) do
+    Map.take(entry, [:layout, :relative, :unix, :unix_ms])
+  end
+
+  defp rebuild_recent_entries(state, historical_entries, historical_ranges, recent_hour_entries) do
+    combined =
+      combine_entries_and_ranges(
+        historical_entries,
+        historical_ranges,
+        recent_hour_entries,
+        state.segment_duration
+      )
+
+    %{
+      state
+      | historical_ranges: historical_ranges,
+        historical_entries: historical_entries,
+        recent_hour_entries: recent_hour_entries,
+        recent_hour_entries_dirty: false,
+        entries_array: combined.entries_array,
+        total_count: combined.total_count,
+        latest_entry: combined.latest_entry,
+        ranges: combined.ranges
+    }
+  end
+
+  defp sync_recent_hour_entries(%{recent_hour_entries_dirty: true} = state) do
+    recent_hour_entries =
+      state.entries_array
+      |> collect_recent_entries_from_array(state.total_count, MapSet.new(state.recent_hour_keys))
+      |> group_entries_by_hour()
+
+    %{state | recent_hour_entries: recent_hour_entries, recent_hour_entries_dirty: false}
+  end
+
+  defp sync_recent_hour_entries(state), do: state
+
+  defp collect_recent_entries_from_array(_entries_array, 0, _recent_hour_keys), do: []
+
+  defp collect_recent_entries_from_array(entries_array, total_count, recent_hour_keys) do
+    collect_recent_entries_from_array(entries_array, total_count - 1, recent_hour_keys, [])
+  end
+
+  defp collect_recent_entries_from_array(_entries_array, index, _recent_hour_keys, acc)
+       when index < 0 do
+    acc
+  end
+
+  defp collect_recent_entries_from_array(entries_array, index, recent_hour_keys, acc) do
+    entry = array_get(entries_array, index)
+    hour_key = entry_hour_key(entry)
+
+    if MapSet.member?(recent_hour_keys, hour_key) do
+      collect_recent_entries_from_array(entries_array, index - 1, recent_hour_keys, [entry | acc])
+    else
+      acc
+    end
+  end
+
+  defp recent_hour_entry?(state, entry) do
+    entry_hour_key(entry) in state.recent_hour_keys
+  end
+
+  defp normal_append_delta?(previous_entry, entry, segment_duration) do
+    delta = entry.unix - previous_entry.unix
+    delta > 0 and delta <= segment_duration * 1.5
+  end
+
+  defp entry_with_inferred_duration(previous_entry, entry) do
+    if exact_duration?(previous_entry) do
+      previous_entry
+    else
+      Map.put(previous_entry, :duration, entry.unix - previous_entry.unix)
+    end
+  end
+
+  defp previous_entry_for_monotonic_append(previous_entry, entry, segment_duration) do
+    if normal_append_delta?(previous_entry, entry, segment_duration) do
+      entry_with_inferred_duration(previous_entry, entry)
+    else
+      entry_with_default_duration(previous_entry, segment_duration)
+    end
+  end
+
+  defp entry_with_default_duration(entry, segment_duration) do
+    Map.put_new(entry, :duration, max(segment_duration, 1))
+  end
+
+  defp exact_duration?(%{duration: duration}) when is_float(duration) and duration > 0, do: true
+  defp exact_duration?(_entry), do: false
+
+  defp latest_entry_in_last_range?(nil, _entry), do: false
+  defp latest_entry_in_last_range?([], _entry), do: false
+
+  defp latest_entry_in_last_range?(ranges, entry) do
+    last_range = List.last(ranges)
+    range_end = last_range.from + last_range.duration
+    entry.unix >= last_range.from and entry.unix <= range_end
+  end
+
+  defp update_ranges_for_monotonic_append(nil, previous_entry, entry, segment_duration) do
+    RangeBuilder.from_entries([previous_entry, entry], segment_duration)
+  end
+
+  defp update_ranges_for_monotonic_append([], previous_entry, entry, segment_duration) do
+    RangeBuilder.from_entries([previous_entry, entry], segment_duration)
+  end
+
+  defp update_ranges_for_monotonic_append(ranges, previous_entry, entry, segment_duration) do
+    if continuous_append?(previous_entry, entry, segment_duration) do
+      extend_last_range_for_append(ranges, previous_entry, entry)
+    else
+      ranges ++ [%{from: entry.unix, duration: entry.duration}]
+    end
+  end
+
+  defp continuous_append?(previous_entry, entry, segment_duration) do
+    previous_end = previous_entry.unix + previous_entry.duration
+    allowed_gap = max(max(entry.duration, segment_duration) * 0.5, 2)
+
+    entry.unix - previous_end <= allowed_gap
+  end
+
+  defp extend_last_range_for_append(ranges, previous_entry, entry) do
+    {leading_ranges, [last_range]} = Enum.split(ranges, length(ranges) - 1)
+    previous_end = previous_entry.unix + previous_entry.duration
+    entry_end = entry.unix + entry.duration
+
+    next_last_range = %{
+      last_range
+      | duration: max(last_range.duration, max(previous_end, entry_end) - last_range.from)
+    }
+
+    leading_ranges ++ [next_last_range]
+  end
+
+  defp entry_hour_key(%{hour_key: hour_key}) when is_binary(hour_key), do: hour_key
+
+  defp entry_hour_key(%{relative: relative}) do
+    StorageLayout.hour_key_from_relative(relative)
+  end
+
+  defp update_hour_metadata_for_entry(state, entry) do
+    case entry_hour_key(entry) do
+      nil ->
+        state
+
+      hour_key ->
+        Map.update!(state, :hour_metadata_dirty_keys, &MapSet.put(&1, hour_key))
+    end
+  end
+
+  defp maybe_persist_snapshot(state) do
+    unsaved_segment_count = state.unsaved_segment_count + 1
+
+    if unsaved_segment_count >= snapshot_flush_segments() do
+      state
+      |> Map.put(:unsaved_segment_count, unsaved_segment_count)
+      |> sync_dirty_hour_metadata()
+      |> persist_snapshot_async()
+    else
+      %{state | unsaved_segment_count: unsaved_segment_count}
+    end
+  end
+
+  defp sync_dirty_hour_metadata(%{hour_metadata_dirty_keys: dirty_keys} = state) do
+    if MapSet.size(dirty_keys) == 0 do
+      state
+    else
+      hour_metadata =
+        Enum.reduce(dirty_keys, state.hour_metadata, fn hour_key, acc ->
+          case hour_metadata_for_key(state.camera_path, hour_key) do
+            {:ok, metadata} -> Map.put(acc, hour_key, metadata)
+            :error -> Map.delete(acc, hour_key)
+          end
+        end)
+
+      %{state | hour_metadata: hour_metadata, hour_metadata_dirty_keys: MapSet.new()}
+    end
+  end
+
+  defp persist_snapshot_async(state) do
+    camera_path = state.camera_path
+    camera_name = state.camera.name
+    dvr_root = state.dvr_root
+    segment_duration = state.segment_duration
+    entries_array = state.entries_array
+    total_count = state.total_count
+    hour_metadata = state.hour_metadata
+    compression_level = SesameDvr.segment_index_snapshot_compression_level()
+
+    Task.start(fn ->
+      Process.flag(:priority, :low)
+      entries = entries_array_to_list(entries_array)
+
+      Profiling.span(
+        "dvr.segment_index.snapshot_save",
+        %{
+          camera: camera_name,
+          path: SegmentIndexSnapshot.path(camera_path),
+          entries: total_count,
+          compression_level: compression_level
+        },
+        fn ->
+          SegmentIndexSnapshot.save(
+            camera_path,
+            camera_name,
+            dvr_root,
+            segment_duration,
+            entries,
+            hour_metadata,
+            compression_level: compression_level
+          )
+        end
+      )
+    end)
+
+    %{state | unsaved_segment_count: 0, snapshot_loaded: true}
+  end
+
+  defp persist_snapshot_if_needed(%{snapshot_loaded: true, unsaved_segment_count: 0} = state) do
+    state
+  end
+
+  defp persist_snapshot_if_needed(state) do
+    persist_snapshot_async(state)
+  end
+
+  defp snapshot_flush_segments do
+    max(SesameDvr.segment_index_snapshot_flush_segments(), 1)
+  end
+
+  defp combine_entries_and_ranges(
+         historical_entries,
+         historical_ranges,
+         recent_hour_entries,
+         segment_duration
+       ) do
+    recent_entries = flatten_hour_entries(recent_hour_entries)
+    entries = merge_canonical_entries(historical_entries, recent_entries)
+
+    %{
+      entries_array: :array.from_list(entries),
+      total_count: length(entries),
+      latest_entry: latest_entry(historical_entries, recent_entries),
+      ranges: merge_ranges(historical_ranges, recent_entries, segment_duration)
+    }
+  end
+
+  defp latest_entry(_historical_entries, recent_entries) when recent_entries != [] do
+    List.last(recent_entries)
+  end
+
+  defp latest_entry(historical_entries, _recent_entries), do: List.last(historical_entries)
+
+  defp merge_ranges(nil, entries, segment_duration),
+    do: RangeBuilder.from_entries(entries, segment_duration)
+
+  defp merge_ranges(ranges, [], _segment_duration), do: ranges
+
+  defp merge_ranges(ranges, entries, segment_duration) do
+    recent_ranges = RangeBuilder.from_entries(entries, segment_duration)
+    RangeBuilder.merge(ranges, recent_ranges, segment_duration)
+  end
+
+  defp merge_sorted_entries(entries, []), do: entries
+
+  defp merge_sorted_entries([], new_entries), do: canonical_entries(new_entries)
+
+  defp merge_sorted_entries(entries, new_entries) do
+    merge_canonical_entries(entries, canonical_entries(new_entries))
+  end
+
+  defp merge_canonical_entries([], entries), do: entries
+  defp merge_canonical_entries(entries, []), do: entries
+
+  defp merge_canonical_entries(left_entries, right_entries) do
+    left_entries
+    |> do_merge_canonical_entries(right_entries, [])
+    |> Enum.reverse()
+  end
+
+  defp do_merge_canonical_entries([], right_entries, acc) do
+    finish_merge_entries(right_entries, acc)
+  end
+
+  defp do_merge_canonical_entries(left_entries, [], acc) do
+    finish_merge_entries(left_entries, acc)
+  end
+
+  defp do_merge_canonical_entries(
+         [left | left_tail] = left_entries,
+         [right | right_tail] = right_entries,
+         acc
+       ) do
+    cond do
+      same_entry_unix?(left, right) ->
+        do_merge_canonical_entries(
+          left_tail,
+          right_tail,
+          prepend_merged_entry(preferred_entry(left, right), acc)
+        )
+
+      StorageLayout.entry_sort_key(left) <= StorageLayout.entry_sort_key(right) ->
+        do_merge_canonical_entries(
+          left_tail,
+          right_entries,
+          prepend_merged_entry(left, acc)
+        )
+
+      true ->
+        do_merge_canonical_entries(
+          left_entries,
+          right_tail,
+          prepend_merged_entry(right, acc)
+        )
+    end
+  end
+
+  defp finish_merge_entries([], acc), do: acc
+
+  defp finish_merge_entries([entry | rest], acc) do
+    finish_merge_entries(rest, prepend_merged_entry(entry, acc))
+  end
+
+  defp prepend_merged_entry(%{unix: unix} = entry, [%{unix: unix} = existing | rest])
+       when is_integer(unix) do
+    [preferred_entry(existing, entry) | rest]
+  end
+
+  defp prepend_merged_entry(entry, acc), do: [entry | acc]
+
+  defp same_entry_unix?(%{unix: unix}, %{unix: unix}) when is_integer(unix), do: true
+  defp same_entry_unix?(_left, _right), do: false
+
+  defp insert_sorted_entry([], entry), do: [entry]
+
+  defp insert_sorted_entry(entries, entry) do
+    if StorageLayout.entry_sort_key(List.last(entries)) < StorageLayout.entry_sort_key(entry) do
+      entries ++ [entry]
+    else
+      do_insert_sorted_entry(entries, entry, [])
+    end
+  end
+
+  defp do_insert_sorted_entry([], entry, acc), do: Enum.reverse([entry | acc])
+
+  defp do_insert_sorted_entry([head | tail], entry, acc) do
+    if StorageLayout.entry_sort_key(entry) < StorageLayout.entry_sort_key(head) do
+      Enum.reverse(acc, [entry, head | tail])
+    else
+      do_insert_sorted_entry(tail, entry, [head | acc])
+    end
+  end
+
+  defp scan_all_hour_entries(camera_name, camera_path) do
+    Profiling.span(
+      "dvr.segment_index.scan_all_hour_entries",
+      %{camera: camera_name, path: camera_path},
+      fn ->
+        camera_path
+        |> StorageLayout.list_hour_dirs()
+        |> Enum.reduce(%{}, fn hour_dir, acc ->
+          put_hour_entries(acc, scan_hour_dir(camera_name, camera_path, hour_dir))
+        end)
+      end
+    )
+  end
+
+  defp scan_recent_hour_entries(camera_name, camera_path, recent_hour_keys) do
+    Profiling.span(
+      "dvr.segment_index.scan_recent_hour_entries",
+      fn ->
+        %{
+          camera: camera_name,
+          path: camera_path,
+          recent_hour_count: length(recent_hour_keys)
+        }
+      end,
+      fn ->
+        recent_hour_keys
+        |> Enum.reduce(%{}, fn hour_key, acc ->
+          put_hour_entries(acc, scan_hour_dir(camera_name, camera_path, hour_key))
+        end)
+      end
+    )
+  end
+
+  defp split_hour_entries(hour_entries, selected_keys) do
+    selected = MapSet.new(selected_keys)
+
+    Enum.reduce(hour_entries, {%{}, %{}}, fn {hour_key, entries}, {selected_acc, rest_acc} ->
+      if MapSet.member?(selected, hour_key) do
+        {Map.put(selected_acc, hour_key, entries), rest_acc}
+      else
+        {selected_acc, Map.put(rest_acc, hour_key, entries)}
+      end
+    end)
+  end
+
+  defp group_entries_by_hour(entries) do
+    entries
+    |> Enum.reduce(%{}, fn entry, acc ->
+      case entry_hour_key(entry) do
+        nil ->
+          acc
+
+        hour_key ->
+          entry = Map.put(entry, :hour_key, hour_key)
+
+          Map.update(
+            acc,
+            hour_key,
+            [entry],
+            &[entry | &1]
+          )
+      end
+    end)
+    |> Map.new(fn {hour_key, hour_entries} ->
+      {hour_key, canonical_entries(hour_entries)}
+    end)
+  end
+
+  defp flatten_hour_entries(hour_entries) do
+    hour_entries
+    |> Map.values()
+    |> List.flatten()
+    |> canonical_entries()
+  end
+
+  defp put_hour_entries(acc, {hour_key, []}), do: Map.delete(acc, hour_key)
+  defp put_hour_entries(acc, {hour_key, entries}), do: Map.put(acc, hour_key, entries)
+
+  defp current_hour_metadata(camera_path) do
+    camera_path
+    |> StorageLayout.list_hour_dirs()
+    |> Map.new(&{&1.hour_key, &1.metadata})
+  end
+
+  defp recent_hour_metadata(camera_path, recent_hour_keys) do
+    recent_hour_keys
+    |> Enum.reduce(%{}, fn hour_key, acc ->
+      case hour_metadata_for_key(camera_path, hour_key) do
+        {:ok, metadata} -> Map.put(acc, hour_key, metadata)
+        :error -> acc
+      end
+    end)
+  end
+
+  defp hour_metadata_for_key(camera_path, hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+      {:ok, %{metadata: metadata}} -> {:ok, metadata}
+      :error -> :error
+    end
+  end
+
+  defp normalize_hour_metadata(hour_metadata) do
+    Enum.reduce(hour_metadata, %{}, fn
+      {hour_key, %{mtime: mtime, size: size} = metadata}, acc
+      when is_binary(hour_key) and is_tuple(mtime) and is_integer(size) ->
+        Map.put(acc, hour_key, metadata)
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp scan_hour_dir(camera_name, camera_path, %{hour_key: hour_key, path: hour_path}) do
+    entries =
+      if File.dir?(hour_path) do
+        scan_hour_entries(camera_name, camera_path, hour_key, hour_path)
+      else
+        []
+      end
+
+    {hour_key, entries}
+  end
+
+  defp scan_hour_dir(camera_name, camera_path, hour_key) when is_binary(hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+      {:ok, hour_dir} -> scan_hour_dir(camera_name, camera_path, hour_dir)
+      :error -> {hour_key, []}
+    end
+  end
+
+  defp scan_hour_entries(camera_name, camera_path, hour_key, hour_path) do
+    Profiling.span(
+      "dvr.segment_index.scan_hour_entries",
+      %{camera: camera_name, hour: hour_key, path: hour_path},
+      fn ->
+        hour_path
+        |> safe_ls()
+        |> Enum.reduce([], fn filename, acc ->
+          full_path = Path.join(hour_path, filename)
+
+          case StorageLayout.segment_entry_from_path(camera_path, full_path) do
+            {:ok, entry} ->
+              if valid_segment_entry?(entry, camera_path) do
+                [compact_entry(entry) | acc]
+              else
+                acc
+              end
+
+            :ignore ->
+              acc
+          end
+        end)
+        |> canonical_entries()
+      end
+    )
+  end
+
+  defp recent_hour_keys do
+    StorageLayout.recent_hour_keys()
+  end
+
+  defp safe_ls(path) do
+    case File.ls(path) do
+      {:ok, entries} -> Enum.sort(entries)
+      {:error, _reason} -> []
+    end
+  end
+
+  defp compact_entry(entry) when is_map(entry) do
+    Map.drop(entry, [:full_path])
+  end
+
+  defp filter_valid_entries(camera_path, entries) do
+    Enum.filter(entries, &valid_segment_entry?(&1, camera_path))
+  end
+
+  defp valid_segment_entry?(%{layout: :archive_fmp4} = entry, camera_path) do
+    entry
+    |> full_path_for_entry(camera_path)
+    |> case do
+      path when is_binary(path) -> match?({:ok, _info}, MP4SegmentInfo.for_file(path))
+      _other -> false
+    end
+  end
+
+  defp valid_segment_entry?(_entry, _camera_path), do: true
+
+  defp full_path_for_entry(%{full_path: full_path}, _camera_path) when is_binary(full_path) do
+    full_path
+  end
+
+  defp full_path_for_entry(%{relative: relative}, camera_path)
+       when is_binary(relative) and is_binary(camera_path) do
+    Path.join(camera_path, relative)
+  end
+
+  defp full_path_for_entry(_entry, _camera_path), do: nil
+
+  defp hydrate_entries(entries, state) do
+    Enum.map(entries, &hydrate_entry(&1, state))
+  end
+
+  defp hydrate_entry(nil, _state), do: nil
+
+  defp hydrate_entry(%{full_path: _full_path} = entry, _state), do: entry
+
+  defp hydrate_entry(%{relative: relative} = entry, %{camera_path: camera_path})
+       when is_binary(relative) do
+    Map.put(entry, :full_path, Path.join(camera_path, relative))
+  end
+
+  defp hydrate_entry(entry, _state), do: entry
+
+  defp entries_array_to_list(entries_array) do
+    :array.to_list(entries_array)
+  end
+
+  defp take_last_entries(_entries_array, _total_count, 0), do: []
+  defp take_last_entries(_entries_array, 0, _window), do: []
+
+  defp take_last_entries(entries_array, total_count, window) do
+    start_index = max(total_count - window, 0)
+    array_slice(entries_array, start_index, total_count - start_index)
+  end
+
+  defp entries_in_range(_entries_array, 0, _from_unix, _to_unix), do: []
+
+  defp entries_in_range(entries_array, total_count, from_unix, to_unix) do
+    start_index = lower_bound(entries_array, total_count, from_unix)
+    end_index = upper_bound(entries_array, total_count, to_unix)
+    array_slice(entries_array, start_index, end_index - start_index)
+  end
+
+  defp array_slice(_entries_array, _start_index, count) when count <= 0, do: []
+
+  defp array_slice(entries_array, start_index, count) do
+    do_array_slice(entries_array, start_index, start_index + count - 1, [])
+  end
+
+  defp do_array_slice(_entries_array, index, last_index, acc) when index > last_index do
+    Enum.reverse(acc)
+  end
+
+  defp do_array_slice(entries_array, index, last_index, acc) do
+    do_array_slice(entries_array, index + 1, last_index, [:array.get(index, entries_array) | acc])
+  end
+
+  defp lower_bound(entries_array, total_count, target_unix) do
+    do_lower_bound(entries_array, 0, total_count, target_unix)
+  end
+
+  defp do_lower_bound(_entries_array, left, right, _target_unix) when left >= right, do: left
+
+  defp do_lower_bound(entries_array, left, right, target_unix) do
+    mid = div(left + right, 2)
+
+    if entries_array |> array_get(mid) |> Map.fetch!(:unix) < target_unix do
+      do_lower_bound(entries_array, mid + 1, right, target_unix)
+    else
+      do_lower_bound(entries_array, left, mid, target_unix)
+    end
+  end
+
+  defp upper_bound(entries_array, total_count, target_unix) do
+    do_upper_bound(entries_array, 0, total_count, target_unix)
+  end
+
+  defp do_upper_bound(_entries_array, left, right, _target_unix) when left >= right, do: left
+
+  defp do_upper_bound(entries_array, left, right, target_unix) do
+    mid = div(left + right, 2)
+
+    if entries_array |> array_get(mid) |> Map.fetch!(:unix) <= target_unix do
+      do_upper_bound(entries_array, mid + 1, right, target_unix)
+    else
+      do_upper_bound(entries_array, left, mid, target_unix)
+    end
+  end
+
+  defp schedule_next_refresh(%{runtime_active: false}) do
+    :ok
+  end
+
+  defp schedule_next_refresh(%{polling_enabled: true} = state) do
+    schedule_refresh(state.refresh_interval_ms)
+  end
+
+  defp schedule_next_refresh(state) do
+    schedule_refresh(state.full_refresh_interval_ms)
+  end
+
+  defp schedule_refresh(interval_ms) do
+    Process.send_after(self(), :refresh, interval_ms)
+  end
+
+  defp schedule_reconcile_check(%{
+         runtime_active: true,
+         recent_reconciliation_enabled: true,
+         event_driven: true,
+         watcher_available: true
+       }) do
+    :ok
+  end
+
+  defp schedule_reconcile_check(
+         %{runtime_active: true, recent_reconciliation_enabled: true} = state
+       ) do
+    Process.send_after(self(), :reconcile_check, state.reconcile_check_interval_ms)
+  end
+
+  defp schedule_reconcile_check(_state) do
+    :ok
+  end
+
+  defp preferred_existing_entry?(state, %{unix: unix} = entry) when is_integer(unix) do
+    case entry_for_unix(state, unix) do
+      nil -> false
+      existing -> preferred_entry(existing, entry) == existing
+    end
+  end
+
+  defp preferred_existing_entry?(_state, _entry), do: false
+
+  defp replace_same_unix_entry(state, %{unix: unix} = entry) when is_integer(unix) do
+    case entry_for_unix_with_index(state, unix) do
+      nil ->
+        false
+
+      {index, existing} ->
+        if historical_replacement?(state, existing, entry) do
+          replacement = carry_replacement_metadata(existing, entry)
+
+          state
+          |> replace_historical_entry(index, existing, replacement)
+          |> update_hour_metadata_for_entry(replacement)
+          |> maybe_persist_snapshot()
+        else
+          state.entries_array
+          |> entries_array_to_list()
+          |> Enum.reject(&(&1.unix == unix))
+          |> insert_sorted_entry(entry)
+          |> then(&rebuild_from_entries(state, &1))
+          |> update_hour_metadata_for_entry(entry)
+          |> maybe_persist_snapshot()
+        end
+    end
+  end
+
+  defp replace_same_unix_entry(_state, _entry), do: false
+
+  defp entry_for_unix(%{entries_array: entries_array, total_count: total_count}, unix) do
+    index = lower_bound(entries_array, total_count, unix)
+
+    if index < total_count do
+      entry = array_get(entries_array, index)
+      if entry.unix == unix, do: entry, else: nil
+    else
+      nil
+    end
+  end
+
+  defp entry_for_unix_with_index(
+         %{entries_array: entries_array, total_count: total_count},
+         unix
+       ) do
+    index = lower_bound(entries_array, total_count, unix)
+
+    if index < total_count do
+      entry = array_get(entries_array, index)
+      if entry.unix == unix, do: {index, entry}, else: nil
+    else
+      nil
+    end
+  end
+
+  defp historical_replacement?(state, existing, replacement) do
+    existing_hour_key = entry_hour_key(existing)
+    replacement_hour_key = entry_hour_key(replacement)
+
+    existing_hour_key not in state.recent_hour_keys and
+      replacement_hour_key not in state.recent_hour_keys
+  end
+
+  defp carry_replacement_metadata(existing, replacement) do
+    case existing do
+      %{duration: duration} -> Map.put(replacement, :duration, duration)
+      _other -> replacement
+    end
+  end
+
+  defp replace_historical_entry(state, index, existing, replacement) do
+    historical_entries =
+      Enum.map(state.historical_entries, fn
+        %{unix: unix} when unix == existing.unix -> replacement
+        entry -> entry
+      end)
+
+    latest_entry =
+      case state.latest_entry do
+        %{unix: unix} when unix == existing.unix -> replacement
+        latest -> latest
+      end
+
+    %{
+      state
+      | historical_entries: historical_entries,
+        entries_array: :array.set(index, replacement, state.entries_array),
+        latest_entry: latest_entry
+    }
+  end
+
+  defp canonical_entries(entries) do
+    entries
+    |> Enum.reduce(%{}, fn
+      %{unix: unix} = entry, acc when is_integer(unix) ->
+        entry = compact_entry(entry)
+        Map.update(acc, unix, entry, &preferred_entry(&1, entry))
+
+      _entry, acc ->
+        acc
+    end)
+    |> Map.values()
+    |> Enum.sort_by(&StorageLayout.entry_sort_key/1)
+  end
+
+  defp preferred_entry(left, right) do
+    if entry_priority(right) > entry_priority(left), do: right, else: left
+  end
+
+  defp entry_priority(%{layout: :archive_fmp4}), do: 2
+
+  defp entry_priority(%{relative: relative}) when is_binary(relative) do
+    if String.ends_with?(String.downcase(relative), ".fmp4"), do: 2, else: 1
+  end
+
+  defp entry_priority(_entry), do: 1
+
+  defp array_resize(entries_array, size), do: :array.resize(size, entries_array)
+  defp array_set(entries_array, index, value), do: :array.set(index, value, entries_array)
+
+  defp array_get(entries_array, index), do: :array.get(index, entries_array)
+end

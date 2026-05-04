@@ -4,7 +4,7 @@ set -euo pipefail
 RBT_HOST="${RBT_HOST:-openclaw@rbt.sesameware.com}"
 REMOTE_DIR="${REMOTE_DIR:-/opt/sesame-dvr}"
 REMOTE_CONFIG_PATH="${REMOTE_CONFIG_PATH:-$REMOTE_DIR/config.json}"
-SERVICE="${SERVICE:-simple-media-server}"
+SERVICE="${SERVICE:-sesame-dvr}"
 PORT="${PORT:-3000}"
 LICENSE_PATH="${LICENSE_PATH:-$REMOTE_DIR/unprotected-license-disabled.json}"
 BUILD_TMP_DIR="${BUILD_TMP_DIR:-/var/dvr/tmp}"
@@ -105,7 +105,7 @@ if [ ! -f priv/native/ffmpeg_ingest_nif.so ]; then
         break
       fi
     done < <(find "$REMOTE_DIR/_build/prod/rel" \
-      -path "*/lib/simple_media_server-*/priv/native/ffmpeg_ingest_nif.so" \
+      -path "*/lib/sesame_dvr-*/priv/native/ffmpeg_ingest_nif.so" \
       -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | cut -d' ' -f2- || true)
   fi
 
@@ -135,7 +135,6 @@ override="$(mktemp)"
   printf '%s\n' "[Service]"
   printf 'Environment=PORT=%s\n' "$PORT"
   printf 'Environment=SESAME_DVR_CONFIG_PATH=%s\n' "$REMOTE_CONFIG_PATH"
-  printf 'Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=%s\n' "$REMOTE_CONFIG_PATH"
   printf '%s\n' 'Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"'
   printf 'Environment=SESAME_DVR_LICENSE_REQUIRED=false\n'
   printf 'Environment=SESAME_DVR_LICENSE_PATH=%s\n' "$LICENSE_PATH"

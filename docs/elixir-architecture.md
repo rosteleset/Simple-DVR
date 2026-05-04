@@ -22,7 +22,7 @@ unavailable, startup delegates to the regular ffmpeg CLI producer. Manual
 `ffmpeg_nif` selection or startup: the NIF opens the source through libavformat,
 discovers video/audio codecs internally, and chooses compatible muxing itself.
 `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` force the CLI producer. The module name
-`SimpleMediaServer.Camera.FFmpegRunner` is historical: it now owns the lifecycle
+`SesameDvr.Camera.FFmpegRunner` is historical: it now owns the lifecycle
 of the selected ingest producer, not necessarily an `ffmpeg` OS process.
 
 ## Supervision Topology
@@ -30,7 +30,7 @@ of the selected ingest producer, not necessarily an `ffmpeg` OS process.
 Top-level runtime children:
 
 ```text
-SimpleMediaServer.Supervisor
+SesameDvr.Supervisor
 ├─ Config.Store
 ├─ EventLogStore
 ├─ Camera.RuntimeState
@@ -38,7 +38,7 @@ SimpleMediaServer.Supervisor
 ├─ Camera.FFprobeStore / FFprobeRetry
 ├─ Streams.BulkJobStore
 ├─ Web.HLSSessionStore
-├─ Registry (SimpleMediaServer.Registry)
+├─ Registry (SesameDvr.Registry)
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
@@ -150,7 +150,7 @@ guard against missed filesystem events. `SegmentWatcher` intentionally debounces
 completed-segment notifications before calling `SegmentIndex.segment_created/2`,
 so immediately after a segment write the hour-directory metadata can change
 before the event reaches the index. The normal race is covered by
-`SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`, which defaults to
+`SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`, which defaults to
 `2000`: if the changed recent hour directories have a very fresh `mtime`, the
 index waits for the next check instead of logging
 `segment_index_recent_reconcile_needed` and starting targeted reconciliation.
@@ -215,7 +215,7 @@ Current experimental limitations:
 
 ## Runtime Management
 
-`SimpleMediaServer.Streams` is the domain API behind the admin UI, HTTP
+`SesameDvr.Streams` is the domain API behind the admin UI, HTTP
 management endpoints, and Mix CLI. Runtime-only `start`/`stop` operations are
 stored in `Camera.RuntimeState`; persistent `enable`/`disable` updates
 `config.json` through `Config.Store` and `Config.Writer`.

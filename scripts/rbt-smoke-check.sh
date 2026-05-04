@@ -2,7 +2,7 @@
 set -euo pipefail
 
 RBT_HOST="${RBT_HOST:-openclaw@rbt.sesameware.com}"
-SERVICE="${SERVICE:-simple-media-server}"
+SERVICE="${SERVICE:-sesame-dvr}"
 DVR_ROOT="${DVR_ROOT:-/var/dvr}"
 PORT="${PORT:-3000}"
 WAIT_SECONDS="${WAIT_SECONDS:-45}"

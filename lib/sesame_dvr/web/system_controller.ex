@@ -1,0 +1,104 @@
+defmodule SesameDvr.Web.SystemController do
+  @moduledoc false
+
+  alias SesameDvr.BeamProfiler
+  alias SesameDvr.IngestProfiler
+  alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.SystemMetricsHistory
+  alias SesameDvr.SystemMetrics
+  alias SesameDvr.Version
+  alias SesameDvr.Web.ControllerHelpers
+
+  import Plug.Conn
+
+  def show(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(
+      conn,
+      200,
+      SystemMetrics.snapshot(snapshot_opts(conn.query_params))
+    )
+  end
+
+  def version(conn) do
+    ControllerHelpers.send_json(conn, 200, %{version: Version.info()})
+  end
+
+  def history(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(
+      conn,
+      200,
+      SystemMetricsHistory.history(conn.query_params["range"])
+    )
+  end
+
+  def beam_profile(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      beamProfile:
+        BeamProfiler.profile(
+          duration_ms: parse_int(conn.query_params["duration_ms"]),
+          limit: parse_int(conn.query_params["limit"]),
+          include_metadata: not truthy?(conn.query_params["light"])
+        )
+    })
+  end
+
+  def ingest_profile(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      ingestProfile: IngestProfiler.profile(limit: parse_int(conn.query_params["limit"]))
+    })
+  end
+
+  def reconciliation_profile(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      reconciliationProfile:
+        ReconciliationProfiler.profile(
+          duration_ms: parse_int(conn.query_params["duration_ms"]),
+          limit: parse_int(conn.query_params["limit"])
+        )
+    })
+  end
+
+  defp parse_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} -> int
+      _other -> nil
+    end
+  end
+
+  defp parse_int(_value), do: nil
+
+  defp snapshot_opts(params) do
+    debug? = truthy?(params["debug"])
+
+    [
+      cache_ttl_ms: parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) || 5_000,
+      include_process_samples:
+        debug? or truthy?(params["samples"]) or truthy?(params["includeSamples"]),
+      include_beam_state_size:
+        debug? or truthy?(params["state_size"]) or truthy?(params["stateSize"]) or
+          truthy?(params["topStateSize"])
+    ]
+  end
+
+  defp truthy?(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.downcase()
+    |> case do
+      value when value in ["1", "true", "yes", "on"] -> true
+      _other -> false
+    end
+  end
+
+  defp truthy?(_value), do: false
+end

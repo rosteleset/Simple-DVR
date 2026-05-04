@@ -1,0 +1,179 @@
+defmodule SesameDvr.DVR.PlaylistBuilder do
+  @moduledoc false
+
+  alias SesameDvr.Profiling
+
+  def build(camera, segments, mode, segment_duration, media_sequence \\ 0) do
+    init_uri = "/dvr/#{camera}/init.mp4"
+
+    entries =
+      Enum.map(segments, fn segment ->
+        %{segment_uri: "/dvr/#{camera}/#{segment}", init_uri: init_uri}
+      end)
+
+    build_entries(entries, mode, segment_duration, media_sequence)
+  end
+
+  def build_entries(entries, mode, segment_duration, media_sequence \\ 0) do
+    Profiling.span(
+      "dvr.playlist_builder.build_entries",
+      fn ->
+        %{
+          entries_count: length(entries),
+          media_sequence: media_sequence,
+          mode: mode
+        }
+      end,
+      fn ->
+        IO.iodata_to_binary([
+          "#EXTM3U\n",
+          "#EXT-X-VERSION:7\n",
+          "#EXT-X-TARGETDURATION:",
+          target_duration(entries, segment_duration),
+          "\n",
+          mode_line(mode, media_sequence),
+          build_entry_lines(entries, segment_duration),
+          endlist_line(mode)
+        ])
+      end
+    )
+  end
+
+  defp mode_line(:live, media_sequence),
+    do: ["#EXT-X-MEDIA-SEQUENCE:", Integer.to_string(media_sequence), "\n"]
+
+  defp mode_line(_mode, _media_sequence), do: "#EXT-X-PLAYLIST-TYPE:VOD\n"
+
+  defp endlist_line(:live), do: []
+  defp endlist_line(_mode), do: "#EXT-X-ENDLIST"
+
+  defp build_entry_lines([], _segment_duration), do: []
+
+  defp build_entry_lines(entries, segment_duration) do
+    Profiling.span(
+      "dvr.playlist_builder.build_entry_lines",
+      fn -> %{entries_count: length(entries)} end,
+      fn ->
+        {chunks, _previous_map, _previous_discontinuity_key} =
+          Enum.reduce(entries, {[], :first, :first}, fn entry,
+                                                        {acc, previous_map,
+                                                         previous_discontinuity_key} ->
+            map = map_spec(entry)
+            discontinuity_key = discontinuity_key(entry, map)
+
+            acc =
+              acc
+              |> prepend_discontinuity_chunks(
+                previous_discontinuity_key,
+                discontinuity_key,
+                entry
+              )
+              |> prepend_map_chunks(previous_map, map)
+              |> prepend_entry_chunks(
+                entry.segment_uri,
+                entry_duration(entry, segment_duration),
+                Map.get(entry, :segment_byterange)
+              )
+
+            {acc, map, discontinuity_key}
+          end)
+
+        Enum.reverse(chunks)
+      end
+    )
+  end
+
+  defp prepend_discontinuity_chunks(acc, :first, _current_key, _entry), do: acc
+
+  defp prepend_discontinuity_chunks(acc, previous_key, current_key, entry) do
+    if Map.get(entry, :discontinuity) == true or previous_key != current_key do
+      [["#EXT-X-DISCONTINUITY\n"] | acc]
+    else
+      acc
+    end
+  end
+
+  defp prepend_map_chunks(acc, :first, nil), do: acc
+  defp prepend_map_chunks(acc, :first, map), do: [[map_line(map), "\n"] | acc]
+  defp prepend_map_chunks(acc, map, map), do: acc
+  defp prepend_map_chunks(acc, _previous_map, nil), do: acc
+  defp prepend_map_chunks(acc, _previous_map, map), do: [[map_line(map), "\n"] | acc]
+
+  defp prepend_entry_chunks(acc, segment_uri, duration, nil) do
+    [
+      [segment_uri, "\n"],
+      ["#EXTINF:", extinf_duration(duration), ",\n"]
+      | acc
+    ]
+  end
+
+  defp prepend_entry_chunks(acc, segment_uri, duration, byterange) do
+    [
+      [segment_uri, "\n"],
+      [byterange_line(byterange), "\n"],
+      ["#EXTINF:", extinf_duration(duration), ",\n"]
+      | acc
+    ]
+  end
+
+  defp map_spec(%{init_uri: nil}), do: nil
+
+  defp map_spec(%{init_uri: init_uri, init_byterange: range}),
+    do: %{uri: init_uri, byterange: range}
+
+  defp map_spec(%{init_uri: init_uri}) when is_binary(init_uri),
+    do: %{uri: init_uri, byterange: nil}
+
+  defp map_spec(_entry), do: nil
+
+  defp discontinuity_key(%{init_discontinuity_key: key}, _map), do: key
+  defp discontinuity_key(_entry, map), do: map
+
+  defp map_line(%{uri: uri, byterange: nil}), do: ~s(#EXT-X-MAP:URI="#{uri}")
+
+  defp map_line(%{uri: uri, byterange: byterange}) do
+    ~s(#EXT-X-MAP:URI="#{uri}",BYTERANGE="#{byterange_value(byterange)}")
+  end
+
+  defp byterange_line(byterange), do: "#EXT-X-BYTERANGE:#{byterange_value(byterange)}"
+
+  defp byterange_value(%{length: length, offset: offset}) do
+    "#{length}@#{offset}"
+  end
+
+  defp byterange_value(%{length: length}) do
+    Integer.to_string(length)
+  end
+
+  defp byterange_value({length, offset}), do: "#{length}@#{offset}"
+  defp byterange_value(length) when is_integer(length), do: Integer.to_string(length)
+
+  defp target_duration(entries, fallback_duration) do
+    entries
+    |> Enum.map(&entry_duration(&1, fallback_duration))
+    |> Enum.max(fn -> fallback_duration end)
+    |> ceil_number()
+    |> max(1)
+    |> Integer.to_string()
+  end
+
+  defp extinf_duration(value) do
+    value
+    |> Kernel./(1)
+    |> :erlang.float_to_binary(decimals: 3)
+  end
+
+  defp entry_duration(%{duration: duration}, _fallback_duration)
+       when is_number(duration) and duration > 0 do
+    duration
+  end
+
+  defp entry_duration(_entry, fallback_duration)
+       when is_number(fallback_duration) and fallback_duration > 0,
+       do: fallback_duration
+
+  defp entry_duration(_entry, _fallback_duration), do: 1
+
+  defp ceil_number(value) when is_integer(value), do: value
+  defp ceil_number(value) when is_float(value), do: ceil(value)
+end

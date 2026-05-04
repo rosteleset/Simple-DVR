@@ -1,0 +1,472 @@
+defmodule SesameDvr.Web.Router do
+  @moduledoc false
+
+  use Plug.Router
+
+  import Plug.Conn
+
+  alias SesameDvr.Config
+  alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Web.AdminController
+  alias SesameDvr.Web.AdminAuthController
+  alias SesameDvr.Web.ArchiveController
+  alias SesameDvr.Web.ConfigController
+  alias SesameDvr.Web.ControllerHelpers
+  alias SesameDvr.Web.DashboardController
+  alias SesameDvr.Web.HLSSessionStore
+  alias SesameDvr.Web.LiveController
+  alias SesameDvr.Web.LogController
+  alias SesameDvr.Web.OnvifController
+  alias SesameDvr.Web.PreviewController
+  alias SesameDvr.Web.PlayerController
+  alias SesameDvr.Web.SessionController
+  alias SesameDvr.Web.StatusController
+  alias SesameDvr.Web.StreamController
+  alias SesameDvr.Web.SystemController
+  alias SesameDvr.Web.WhepController
+
+  @live_aliases MapSet.new([
+                  "live.m3u8",
+                  "index.m3u8",
+                  "video.m3u8",
+                  "live.fmp4.m3u8",
+                  "index.fmp4.m3u8",
+                  "video.fmp4.m3u8"
+                ])
+  @immutable_cache_control "public, max-age=31536000, immutable"
+  @cors_allowed_methods "GET, HEAD, OPTIONS"
+  @cors_allowed_headers "accept, content-type, origin, range"
+  @cors_exposed_headers "accept-ranges, cache-control, content-length, content-range, content-type"
+
+  plug(:maybe_log_request)
+  plug(:put_playback_cors_headers)
+  plug(:maybe_send_playback_cors_preflight)
+  plug(Plug.Head)
+  plug(SesameDvr.Web.ManagementAuth)
+  plug(:match)
+  plug(:dispatch)
+
+  get "/admin" do
+    AdminController.index(conn)
+  end
+
+  get "/admin/status-icons/:variant/:asset" do
+    AdminController.status_icon(conn, variant, asset)
+  end
+
+  get "/admin/:asset" do
+    AdminController.asset(conn, asset)
+  end
+
+  get "/dashboard" do
+    DashboardController.index(conn)
+  end
+
+  get "/dashboard/:asset" do
+    DashboardController.asset(conn, asset)
+  end
+
+  get "/player/:asset" do
+    PlayerController.asset(conn, asset)
+  end
+
+  get "/api/system/status" do
+    SystemController.show(conn)
+  end
+
+  get "/api/admin/session" do
+    AdminAuthController.session(conn)
+  end
+
+  post "/api/admin/login" do
+    AdminAuthController.login(conn)
+  end
+
+  post "/api/admin/logout" do
+    AdminAuthController.logout(conn)
+  end
+
+  get "/api/system/version" do
+    SystemController.version(conn)
+  end
+
+  get "/api/system/history" do
+    SystemController.history(conn)
+  end
+
+  get "/api/system/beam_profile" do
+    SystemController.beam_profile(conn)
+  end
+
+  get "/api/system/ingest_profile" do
+    SystemController.ingest_profile(conn)
+  end
+
+  get "/api/system/reconciliation_profile" do
+    SystemController.reconciliation_profile(conn)
+  end
+
+  get "/api/config" do
+    ConfigController.show(conn)
+  end
+
+  patch "/api/config" do
+    ConfigController.update(conn)
+  end
+
+  get "/api/sessions" do
+    SessionController.index(conn)
+  end
+
+  get "/api/logs" do
+    LogController.index(conn)
+  end
+
+  get "/api/onvif/devices" do
+    OnvifController.index(conn)
+  end
+
+  post "/api/onvif/devices/scan" do
+    OnvifController.scan(conn)
+  end
+
+  post "/api/onvif/devices/capabilities/check" do
+    OnvifController.check_capabilities(conn)
+  end
+
+  get "/api/onvif/events/subscriptions" do
+    OnvifController.event_collectors(conn)
+  end
+
+  post "/api/onvif/events/subscriptions/bulk" do
+    OnvifController.bulk_event_collectors(conn)
+  end
+
+  post "/api/onvif/devices" do
+    OnvifController.create(conn)
+  end
+
+  put "/api/onvif/devices/:id" do
+    OnvifController.update(conn, id)
+  end
+
+  patch "/api/onvif/devices/:id" do
+    OnvifController.update(conn, id)
+  end
+
+  delete "/api/onvif/devices/:id" do
+    OnvifController.delete(conn, id)
+  end
+
+  get "/api/onvif/devices/:id/events" do
+    OnvifController.events(conn, id)
+  end
+
+  get "/api/onvif/devices/:id/events/status" do
+    OnvifController.event_status(conn, id)
+  end
+
+  delete "/api/onvif/devices/:id/events" do
+    OnvifController.clear_events(conn, id)
+  end
+
+  post "/api/onvif/devices/:id/events/subscribe" do
+    OnvifController.subscribe_events(conn, id)
+  end
+
+  post "/api/onvif/devices/:id/events/unsubscribe" do
+    OnvifController.unsubscribe_events(conn, id)
+  end
+
+  post "/api/onvif/devices/:id/check" do
+    OnvifController.check(conn, id)
+  end
+
+  get "/api/streams" do
+    StreamController.index(conn)
+  end
+
+  get "/api/streams/:name/logs" do
+    StreamController.logs(conn, name)
+  end
+
+  get "/api/streams/:name/ffprobe" do
+    StreamController.ffprobe(conn, name)
+  end
+
+  post "/api/streams/:name/ffprobe" do
+    StreamController.refresh_ffprobe(conn, name)
+  end
+
+  post "/api/streams/bulk" do
+    StreamController.bulk(conn)
+  end
+
+  get "/api/streams/bulk/:id" do
+    StreamController.bulk_status(conn, id)
+  end
+
+  get "/api/streams/:name" do
+    StreamController.show(conn, name)
+  end
+
+  post "/api/streams" do
+    StreamController.create(conn)
+  end
+
+  put "/api/streams/:name" do
+    StreamController.update(conn, name)
+  end
+
+  patch "/api/streams/:name" do
+    StreamController.update(conn, name)
+  end
+
+  delete "/api/streams/:name" do
+    StreamController.delete(conn, name)
+  end
+
+  post "/api/streams/:name/start" do
+    StreamController.start(conn, name)
+  end
+
+  post "/api/streams/:name/stop" do
+    StreamController.stop(conn, name)
+  end
+
+  post "/api/streams/:name/restart" do
+    StreamController.restart(conn, name)
+  end
+
+  post "/api/streams/:name/enable" do
+    StreamController.enable(conn, name)
+  end
+
+  post "/api/streams/:name/disable" do
+    StreamController.disable(conn, name)
+  end
+
+  get "/dvr/*path_parts" do
+    dvr_root = SesameDvr.Config.Store.get() |> Config.segments_root()
+    requested = Path.join(path_parts)
+    full_path = Path.expand(Path.join(dvr_root, requested))
+    expanded_root = Path.expand(dvr_root)
+
+    cond do
+      not inside_root?(full_path, expanded_root) ->
+        send_resp(conn, 404, "Not found")
+
+      ingest_request?(path_parts) ->
+        send_resp(conn, 404, "Not found")
+
+      not File.exists?(full_path) ->
+        send_resp(conn, 404, "Not found")
+
+      File.regular?(full_path) ->
+        track_dvr_request(conn, path_parts)
+        {:ok, %{size: size}} = File.stat(full_path)
+
+        conn
+        |> put_dvr_content_type(full_path)
+        |> put_resp_header("cache-control", dvr_cache_control(full_path))
+        |> put_resp_header("accept-ranges", "bytes")
+        |> ControllerHelpers.send_ranged_file(full_path, size)
+
+      true ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
+  get "/:camera/dvr.m3u8" do
+    conn = fetch_query_params(conn)
+    ArchiveController.playlist_from_query(conn, camera, conn.params)
+  end
+
+  get "/:camera/embed.html" do
+    PlayerController.index(conn, camera)
+  end
+
+  post "/:camera/whep/" do
+    WhepController.play(conn, camera)
+  end
+
+  delete "/:camera/whep/:session_id" do
+    WhepController.delete(conn, camera, session_id)
+  end
+
+  get "/:camera/recording_status.json" do
+    StatusController.show(conn, camera)
+  end
+
+  get "/:camera/motion_events.json" do
+    StatusController.motion_events(conn, camera)
+  end
+
+  get "/:camera/preview.mp4" do
+    PreviewController.latest(conn, camera)
+  end
+
+  get "/:camera/preview.jpg" do
+    PreviewController.latest_jpeg(conn, camera)
+  end
+
+  get "/:camera/:year/:month/:day/:hour/:minute/:resource" do
+    PreviewController.show(conn, camera, year, month, day, hour, minute, resource)
+  end
+
+  get "/:camera/:resource" do
+    cond do
+      MapSet.member?(@live_aliases, resource) ->
+        LiveController.show(conn, camera, resource)
+
+      String.match?(resource, ~r/^\d+-preview\.jpg$/) ->
+        PreviewController.timestamp_jpeg(conn, camera, resource)
+
+      String.starts_with?(resource, "index-") ->
+        ArchiveController.playlist_from_resource(conn, camera, resource)
+
+      String.starts_with?(resource, "archive-") ->
+        ArchiveController.export_mp4(conn, camera, resource)
+
+      true ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
+  match _ do
+    send_resp(conn, 404, "Not found")
+  end
+
+  defp inside_root?(full_path, expanded_root) do
+    full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
+  end
+
+  defp ingest_request?([first_part | _rest]), do: first_part == "_ingest"
+  defp ingest_request?(_path_parts), do: false
+
+  defp maybe_log_request(conn, _opts) do
+    if hot_media_request?(conn) do
+      conn
+    else
+      Plug.Logger.call(conn, Plug.Logger.init([]))
+    end
+  end
+
+  defp put_playback_cors_headers(conn, _opts) do
+    if playback_cors_request?(conn) do
+      conn
+      |> put_resp_header("access-control-allow-origin", "*")
+      |> put_resp_header("access-control-allow-methods", @cors_allowed_methods)
+      |> put_resp_header("access-control-allow-headers", @cors_allowed_headers)
+      |> put_resp_header("access-control-expose-headers", @cors_exposed_headers)
+      |> put_resp_header("access-control-max-age", "3600")
+    else
+      conn
+    end
+  end
+
+  defp maybe_send_playback_cors_preflight(%Plug.Conn{method: "OPTIONS"} = conn, _opts) do
+    if playback_cors_request?(conn) do
+      conn
+      |> send_resp(204, "")
+      |> halt()
+    else
+      conn
+    end
+  end
+
+  defp maybe_send_playback_cors_preflight(conn, _opts), do: conn
+
+  defp playback_cors_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "embed.html"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.mp4"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "recording_status.json"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_events.json"]}), do: true
+
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, resource]}) do
+    MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-") or
+      String.starts_with?(resource, "archive-") or
+      String.match?(resource, ~r/^\d+-preview\.jpg$/)
+  end
+
+  defp playback_cors_request?(%Plug.Conn{
+         path_info: [_camera, _year, _month, _day, _hour, _minute, resource]
+       }),
+       do:
+         String.ends_with?(resource, "-preview.jpg") or
+           String.ends_with?(resource, "-preview.mp4")
+
+  defp playback_cors_request?(_conn), do: false
+
+  defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
+
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, resource]}) do
+    MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-") or
+      String.match?(resource, ~r/^\d+-preview\.jpg$/)
+  end
+
+  defp hot_media_request?(%Plug.Conn{
+         path_info: [_camera, _year, _month, _day, _hour, _minute, resource]
+       }),
+       do:
+         String.ends_with?(resource, "-preview.jpg") or
+           String.ends_with?(resource, "-preview.mp4")
+
+  defp hot_media_request?(_conn), do: false
+
+  defp dvr_cache_control(full_path) do
+    basename = Path.basename(full_path)
+
+    cond do
+      StorageLayout.immutable_media_file?(basename) ->
+        @immutable_cache_control
+
+      String.match?(basename, ~r/^init-\d+\.mp4$/) ->
+        @immutable_cache_control
+
+      true ->
+        "no-cache"
+    end
+  end
+
+  defp put_dvr_content_type(conn, full_path) do
+    basename = Path.basename(full_path)
+
+    cond do
+      String.ends_with?(basename, ".m4s") ->
+        put_resp_content_type(conn, "video/iso.segment", nil)
+
+      String.ends_with?(basename, ".fmp4") ->
+        put_resp_content_type(conn, "video/mp4", nil)
+
+      String.ends_with?(basename, ".mp4") ->
+        put_resp_content_type(conn, "video/mp4", nil)
+
+      true ->
+        conn
+    end
+  end
+
+  defp track_dvr_request(conn, [camera | relative_parts]) do
+    HLSSessionStore.track(conn, camera, dvr_request_type(relative_parts))
+  end
+
+  defp track_dvr_request(_conn, _path_parts), do: :ok
+
+  defp dvr_request_type(relative_parts) do
+    basename =
+      relative_parts
+      |> List.last()
+      |> to_string()
+
+    cond do
+      String.match?(basename, ~r/^init(?:-\d+)?\.mp4$/) -> "hls-init"
+      StorageLayout.segment_file?(basename) -> "hls-segment"
+      true -> "hls-asset"
+    end
+  end
+end

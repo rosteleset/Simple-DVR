@@ -1,0 +1,729 @@
+defmodule SesameDvr.Web.RouterTest do
+  use ExUnit.Case, async: false
+
+  import Plug.Conn
+  import Plug.Test
+
+  alias SesameDvr.Camera.FFprobeStore
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
+  alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Web.HLSSessionStore
+  alias SesameDvr.Web.Router
+
+  setup do
+    dvr_root = Path.join(System.tmp_dir!(), "sms_router_#{System.unique_integer([:positive])}")
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", retention_days: 1}
+
+    config = %Config{
+      dvr_root: dvr_root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera]
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+    FFprobeStore.clear(camera.name)
+    put_recent_ffprobe_error(camera)
+    HLSSessionStore.clear()
+
+    segments_root = Config.segments_root(config)
+    previews_root = Config.previews_root(config)
+
+    segment_dir = Path.join([segments_root, camera.name, "2024-02-28", "10"])
+    File.mkdir_p!(segment_dir)
+    File.write!(Path.join([segments_root, camera.name, "init.mp4"]), "init")
+    File.write!(Path.join(segment_dir, "20240228_100000.m4s"), "segment-a")
+    File.write!(Path.join(segment_dir, "20240228_100004.m4s"), "segment-b")
+
+    {:ok, preview_parts} = Timestamps.preview_local_from_utc_parts(2024, 2, 28, 10, 0, 0)
+
+    preview_dir =
+      Path.join([previews_root, camera.name, preview_parts.day_dir, preview_parts.hour_dir])
+
+    File.mkdir_p!(preview_dir)
+    File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4"), "preview")
+    File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.jpg"), "jpeg")
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_entries(camera.name, 2)
+
+    on_exit(fn ->
+      HLSSessionStore.clear()
+      FFprobeStore.clear(camera.name)
+      if Process.alive?(pid), do: GenServer.stop(pid)
+      File.rm_rf!(dvr_root)
+    end)
+
+    {:ok,
+     camera: camera,
+     camera_name: camera.name,
+     dvr_root: dvr_root,
+     segments_root: segments_root,
+     previews_root: previews_root}
+  end
+
+  test "serves live playlist", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert get_resp_header(conn, "content-type") == [
+             "application/vnd.apple.mpegurl; charset=utf-8"
+           ]
+
+    assert conn.resp_body =~ "#EXTM3U"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+  end
+
+  test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",
+       %{
+         camera: camera,
+         camera_name: camera_name
+       } do
+    put_current_ffprobe(camera)
+
+    conn =
+      conn(:get, "/#{camera_name}/index.fmp4.m3u8?token=secret-token")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXT-X-STREAM-INF:"
+    assert conn.resp_body =~ "AVERAGE-BANDWIDTH=2346000"
+    assert conn.resp_body =~ "BANDWIDTH=3128000"
+    assert conn.resp_body =~ "RESOLUTION=1920x1080"
+    assert conn.resp_body =~ "FRAME-RATE=25.000"
+    assert conn.resp_body =~ ~s(CODECS="hvc1.1.6.L123.B0,mp4a.40.2")
+    assert conn.resp_body =~ "/#{camera_name}/index.fmp4.m3u8?media=1&token=secret-token"
+    refute conn.resp_body =~ "#EXT-X-MAP"
+
+    media_conn =
+      conn(:get, "/#{camera_name}/index.fmp4.m3u8?media=1&token=secret-token")
+      |> Router.call([])
+
+    assert media_conn.status == 200
+    refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
+    assert media_conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+
+    alias_conn =
+      conn(:get, "/#{camera_name}/live.m3u8?media=0&token=secret-token")
+      |> Router.call([])
+
+    assert alias_conn.status == 200
+    assert alias_conn.resp_body =~ "#EXT-X-STREAM-INF:"
+    assert alias_conn.resp_body =~ "/#{camera_name}/live.m3u8?media=1&token=secret-token"
+    refute alias_conn.resp_body =~ "media=0"
+  end
+
+  test "adds CORS headers to playback media responses", %{camera_name: camera_name} do
+    conn =
+      conn(:get, "/#{camera_name}/index.fmp4.m3u8")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
+    assert get_resp_header(conn, "access-control-allow-methods") == ["GET, HEAD, OPTIONS"]
+
+    assert get_resp_header(conn, "access-control-expose-headers") == [
+             "accept-ranges, cache-control, content-length, content-range, content-type"
+           ]
+
+    refute conn.resp_body =~ "#EXT-X-STREAM-INF"
+
+    segment_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> Router.call([])
+
+    assert segment_conn.status == 200
+    assert get_resp_header(segment_conn, "access-control-allow-origin") == ["*"]
+  end
+
+  test "answers playback CORS preflight without opening management API", %{
+    camera_name: camera_name
+  } do
+    preflight_conn =
+      conn(:options, "/#{camera_name}/index.fmp4.m3u8")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> put_req_header("access-control-request-method", "GET")
+      |> Router.call([])
+
+    assert preflight_conn.status == 204
+    assert get_resp_header(preflight_conn, "access-control-allow-origin") == ["*"]
+
+    assert get_resp_header(preflight_conn, "access-control-allow-headers") == [
+             "accept, content-type, origin, range"
+           ]
+
+    api_conn =
+      conn(:options, "/api/streams")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> Router.call([])
+
+    refute get_resp_header(api_conn, "access-control-allow-origin") == ["*"]
+  end
+
+  test "checks static auth on HLS playlist without adding token to segment urls", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    denied_conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+    assert denied_conn.status == 403
+
+    allowed_conn = conn(:get, "/#{camera_name}/live.m3u8?token=secret-token") |> Router.call([])
+    assert allowed_conn.status == 200
+    assert allowed_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    refute allowed_conn.resp_body =~ "token=secret-token"
+
+    segment_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> Router.call([])
+
+    assert segment_conn.status == 200
+    assert segment_conn.resp_body == "segment-a"
+
+    range_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> put_req_header("range", "bytes=0-2")
+      |> Router.call([])
+
+    assert range_conn.status == 206
+    assert range_conn.resp_body == "seg"
+    assert get_resp_header(range_conn, "accept-ranges") == ["bytes"]
+    assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
+  end
+
+  test "checks static auth on native WHEP", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    denied_conn =
+      conn(:post, "/#{camera_name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert denied_conn.status == 403
+
+    allowed_conn =
+      conn(:post, "/#{camera_name}/whep/?token=secret-token", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert allowed_conn.status in [400, 503]
+    refute allowed_conn.resp_body =~ "SRS"
+  end
+
+  test "checks static auth on archive MP4 export and forwards query to internal playlist", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    args_file = install_fake_ffmpeg()
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    denied_conn =
+      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4")
+      |> Router.call([])
+
+    assert denied_conn.status == 403
+    refute File.exists?(args_file)
+
+    allowed_conn =
+      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4?token=secret-token")
+      |> Router.call([])
+
+    assert allowed_conn.status == 200
+    assert allowed_conn.resp_body == "fake-mp4"
+
+    assert File.read!(args_file) =~
+             "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?token=secret-token"
+  end
+
+  test "does not serve ffmpeg ingest staging files", %{segments_root: segments_root} do
+    staging_path = Path.join([segments_root, "_ingest", "cam1", "2024-02-28", "10"])
+    File.mkdir_p!(staging_path)
+    File.write!(Path.join(staging_path, "20240228_100000.m4s"), "transient")
+
+    conn =
+      conn(:get, "/dvr/_ingest/cam1/2024-02-28/10/20240228_100000.m4s")
+      |> Router.call([])
+
+    assert conn.status == 404
+  end
+
+  test "returns observed HLS client sessions", %{camera_name: camera_name} do
+    conn(:get, "/#{camera_name}/live.m3u8")
+    |> put_req_header("user-agent", "hls-test-client")
+    |> Router.call([])
+
+    conn = conn(:get, "/api/sessions") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "hls" => %{
+               "activeTtlSeconds" => active_ttl_seconds,
+               "sessions" => [
+                 %{
+                   "protocol" => "hls",
+                   "ip" => "127.0.0.1",
+                   "stream" => ^camera_name,
+                   "userAgent" => "hls-test-client",
+                   "types" => ["live-playlist"],
+                   "requests" => 1
+                 }
+               ]
+             },
+             "webrtc" => %{"sessions" => []}
+           } = Jason.decode!(conn.resp_body)
+
+    assert active_ttl_seconds > 0
+  end
+
+  test "serves live playlist with init map discontinuity", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    File.write!(Path.join([segments_root, camera_name, "init-legacy.mp4"]), "legacy-init")
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    File.write!(
+      Path.join([segments_root, camera_name, "init_map.json"]),
+      Jason.encode!([
+        %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
+      ])
+    )
+
+    conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init-legacy.mp4")
+    assert conn.resp_body =~ "#EXT-X-DISCONTINUITY"
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+  end
+
+  test "serves head for live playlist", %{camera_name: camera_name} do
+    conn = conn(:head, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert get_resp_header(conn, "content-type") == [
+             "application/vnd.apple.mpegurl; charset=utf-8"
+           ]
+  end
+
+  test "returns recording ranges json", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert [%{"stream" => ^camera_name, "ranges" => [%{"from" => _, "duration" => _}]}] =
+             Jason.decode!(conn.resp_body)
+  end
+
+  test "serves preview file", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "preview"
+    assert get_resp_header(conn, "content-type") == ["video/mp4"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
+  end
+
+  test "serves latest preview alias", %{camera_name: camera_name, previews_root: previews_root} do
+    latest_preview_dir = Path.join([previews_root, camera_name, "2024-02-28", "10"])
+    File.mkdir_p!(latest_preview_dir)
+    File.write!(Path.join(latest_preview_dir, "20240228_1000_preview.mp4"), "preview")
+
+    conn = conn(:get, "/#{camera_name}/preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "preview"
+  end
+
+  test "serves latest jpeg preview", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "jpeg"
+    assert get_resp_header(conn, "content-type") == ["image/jpeg"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
+  end
+
+  test "serves latest jpeg preview for camera names ending in digits", %{
+    previews_root: previews_root
+  } do
+    camera_name = "cam-318"
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | cameras: [%Camera{name: camera_name, source: "rtsp://example.invalid"} | config.cameras]
+      }
+    end)
+
+    preview_dir = Path.join([previews_root, camera_name, "2024-02-28", "10"])
+    File.mkdir_p!(preview_dir)
+    File.write!(Path.join(preview_dir, "20240228_1000_preview.jpg"), "digits-jpeg")
+
+    conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "digits-jpeg"
+  end
+
+  test "serves timestamp jpeg preview", %{camera_name: camera_name} do
+    first_unix = DateTime.to_unix(~U[2024-02-28 10:00:00Z])
+
+    conn = conn(:get, "/#{camera_name}/#{first_unix}-preview.jpg") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "jpeg"
+    assert get_resp_header(conn, "content-type") == ["image/jpeg"]
+  end
+
+  test "serves nearest timestamp jpeg preview when exact minute is missing", %{
+    camera_name: camera_name
+  } do
+    requested_unix = DateTime.to_unix(~U[2024-02-28 10:30:00Z])
+
+    conn = conn(:get, "/#{camera_name}/#{requested_unix}-preview.jpg") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "jpeg"
+    assert get_resp_header(conn, "content-type") == ["image/jpeg"]
+  end
+
+  test "checks static auth on jpeg preview endpoints", %{camera_name: camera_name} do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    denied_conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
+    assert denied_conn.status == 403
+
+    allowed_conn = conn(:get, "/#{camera_name}/preview.jpg?token=secret-token") |> Router.call([])
+    assert allowed_conn.status == 200
+    assert allowed_conn.resp_body == "jpeg"
+
+    first_unix = DateTime.to_unix(~U[2024-02-28 10:00:00Z])
+
+    denied_timestamp_conn =
+      conn(:get, "/#{camera_name}/#{first_unix}-preview.jpg")
+      |> Router.call([])
+
+    assert denied_timestamp_conn.status == 403
+
+    allowed_timestamp_conn =
+      conn(:get, "/#{camera_name}/#{first_unix}-preview.jpg?token=secret-token")
+      |> Router.call([])
+
+    assert allowed_timestamp_conn.status == 200
+    assert allowed_timestamp_conn.resp_body == "jpeg"
+  end
+
+  test "serves archive playlist with init map discontinuity", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    File.write!(Path.join([segments_root, camera_name, "init-legacy.mp4"]), "legacy-init")
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    File.write!(
+      Path.join([segments_root, camera_name, "init_map.json"]),
+      Jason.encode!([
+        %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
+      ])
+    )
+
+    conn = conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init-legacy.mp4")
+    assert conn.resp_body =~ "#EXT-X-DISCONTINUITY"
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+  end
+
+  test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",
+       %{
+         camera: camera,
+         camera_name: camera_name
+       } do
+    put_current_ffprobe(camera)
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    conn =
+      conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?token=secret-token")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXT-X-STREAM-INF:"
+    assert conn.resp_body =~ ~s(CODECS="hvc1.1.6.L123.B0,mp4a.40.2")
+
+    assert conn.resp_body =~
+             "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?media=1&token=secret-token"
+
+    media_conn =
+      conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?media=1&token=secret-token")
+      |> Router.call([])
+
+    assert media_conn.status == 200
+    refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
+    assert media_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+
+    query_conn =
+      conn(
+        :get,
+        "/#{camera_name}/dvr.m3u8?start=2024-02-28T10:00:00&end=2024-02-28T10:00:04&token=secret-token"
+      )
+      |> Router.call([])
+
+    assert query_conn.status == 200
+    assert query_conn.resp_body =~ "#EXT-X-STREAM-INF:"
+
+    assert query_conn.resp_body =~
+             "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00&end=2024-02-28T10:00:04&token=secret-token"
+  end
+
+  test "serves archive playlist with byte ranges for self-initializing fmp4", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    {:ok, first_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 8)
+    {:ok, second_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 12)
+
+    first = write_fmp4(segments_root, camera_name, first_relative, 100)
+    second = write_fmp4(segments_root, camera_name, second_relative, 200)
+
+    SegmentIndex.archive_changed(camera_name, :test)
+    wait_for_entries(camera_name, 4)
+
+    conn = conn(:get, "/#{camera_name}/index-#{first_unix + 8}-8.fmp4.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE="#{first.init_length}@0")
+
+    assert conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}",BYTERANGE="#{second.init_length}@0")
+
+    assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
+    assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
+  end
+
+  test "serves ranged preview response", %{camera_name: camera_name} do
+    conn =
+      conn(:get, "/#{camera_name}/preview.mp4")
+      |> put_req_header("range", "bytes=0-2")
+      |> Router.call([])
+
+    assert conn.status == 206
+    assert conn.resp_body == "pre"
+    assert get_resp_header(conn, "content-type") == ["video/mp4"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
+    assert get_resp_header(conn, "content-range") == ["bytes 0-2/7"]
+    assert get_resp_header(conn, "content-length") == ["3"]
+  end
+
+  test "falls back to nearby preview in the same hour", %{camera_name: camera_name} do
+    conn = conn(:get, "/#{camera_name}/2024/02/28/10/07/00-preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "preview"
+  end
+
+  test "serves immutable cache headers for immutable dvr assets", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    versioned_init = "init-1709114400.mp4"
+    File.write!(Path.join([segments_root, camera_name, versioned_init]), "init")
+
+    segment_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> Router.call([])
+
+    assert get_resp_header(segment_conn, "cache-control") == [
+             "public, max-age=31536000, immutable"
+           ]
+
+    versioned_init_conn = conn(:get, "/dvr/#{camera_name}/#{versioned_init}") |> Router.call([])
+
+    assert get_resp_header(versioned_init_conn, "cache-control") == [
+             "public, max-age=31536000, immutable"
+           ]
+  end
+
+  test "keeps mutable current init uncached", %{camera_name: camera_name} do
+    conn = conn(:get, "/dvr/#{camera_name}/init.mp4") |> Router.call([])
+
+    assert get_resp_header(conn, "cache-control") == ["no-cache"]
+  end
+
+  defp wait_for_entries(camera_name, min_count, attempts \\ 50)
+
+  defp wait_for_entries(_camera_name, _min_count, 0), do: :ok
+
+  defp wait_for_entries(camera_name, min_count, attempts) do
+    snapshot = SegmentIndex.live_entries(camera_name, 0)
+
+    if snapshot.total_count >= min_count do
+      :ok
+    else
+      Process.sleep(20)
+      wait_for_entries(camera_name, min_count, attempts - 1)
+    end
+  end
+
+  defp put_current_ffprobe(%Camera{} = camera) do
+    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+      status: "ok",
+      streams: [
+        %{
+          "codec_type" => "video",
+          "codec_name" => "hevc",
+          "profile" => "Main",
+          "level" => "123",
+          "width" => "1920",
+          "height" => "1080",
+          "avg_frame_rate" => "25/1",
+          "bit_rate" => "3000000"
+        },
+        %{"codec_type" => "audio", "codec_name" => "aac", "bit_rate" => "128000"}
+      ],
+      format: %{"bit_rate" => "3128000"}
+    })
+  end
+
+  defp put_recent_ffprobe_error(%Camera{} = camera) do
+    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+      status: "error",
+      source: camera.source,
+      error: "test ffprobe cache miss throttle"
+    })
+  end
+
+  defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do
+    path = Path.join([segments_root, camera_name, relative])
+    File.mkdir_p!(Path.dirname(path))
+
+    ftyp = box("ftyp", "isom")
+    moov = box("moov", "metadata")
+    styp = box("styp", "msdh")
+    moof = box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>)))
+    mdat = box("mdat", "media")
+
+    File.write!(path, [ftyp, moov, styp, moof, mdat])
+
+    %{
+      init_length: byte_size(ftyp) + byte_size(moov),
+      media_length: byte_size(styp) + byte_size(moof) + byte_size(mdat)
+    }
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
+  end
+
+  defp install_fake_ffmpeg do
+    old_path = System.get_env("PATH") || ""
+    old_args_file = System.get_env("FFMPEG_ARGS_FILE")
+    dir = Path.join(System.tmp_dir!(), "sms_fake_ffmpeg_#{System.unique_integer([:positive])}")
+    args_file = Path.join(dir, "args.txt")
+    ffmpeg = Path.join(dir, "ffmpeg")
+
+    File.mkdir_p!(dir)
+
+    File.write!(ffmpeg, """
+    #!/bin/sh
+    printf '%s\\n' "$@" > "$FFMPEG_ARGS_FILE"
+    out=""
+    for arg in "$@"; do
+      out="$arg"
+    done
+    printf 'fake-mp4' > "$out"
+    exit 0
+    """)
+
+    File.chmod!(ffmpeg, 0o755)
+    System.put_env("FFMPEG_ARGS_FILE", args_file)
+    System.put_env("PATH", dir <> ":" <> old_path)
+
+    on_exit(fn ->
+      System.put_env("PATH", old_path)
+
+      if old_args_file do
+        System.put_env("FFMPEG_ARGS_FILE", old_args_file)
+      else
+        System.delete_env("FFMPEG_ARGS_FILE")
+      end
+
+      File.rm_rf!(dir)
+    end)
+
+    args_file
+  end
+end

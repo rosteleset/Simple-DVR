@@ -38,7 +38,7 @@ curl -fsS http://127.0.0.1:3000/api/system/version || true
 ```
 
 Если management API защищён токеном, используйте header
-`X-Management-Token: $SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`. Не записывайте
+`X-Management-Token: $SESAME_DVR_MANAGEMENT_TOKEN`. Не записывайте
 реальный токен в shell history, документацию или логи.
 
 Проверьте, где лежат runtime state и license:
@@ -169,7 +169,7 @@ mix release --overwrite
 [Service]
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 Environment=TMPDIR=/var/dvr/tmp
-Environment=SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
+Environment=SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 ```
 
 Проверьте, что service user может писать в state dir:
@@ -289,8 +289,8 @@ ss -ltnup | grep -E ':(1935|1985|8000)\b' || true
 ```bash
 source /var/lib/sesame-dvr/sesame-dvr.env 2>/dev/null || true
 TOKEN_HEADER=()
-if [ -n "${SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN:-}" ]; then
-  TOKEN_HEADER=(-H "X-Management-Token: ${SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN}")
+if [ -n "${SESAME_DVR_MANAGEMENT_TOKEN:-}" ]; then
+  TOKEN_HEADER=(-H "X-Management-Token: ${SESAME_DVR_MANAGEMENT_TOKEN}")
 fi
 
 systemctl is-active sesame-dvr

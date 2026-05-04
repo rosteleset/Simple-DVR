@@ -9,7 +9,7 @@ A lightweight DVR service built with Elixir + FFmpeg for:
 - native WebRTC/WHEP playback for H.264 and browser-supported HEVC live streams
   with optional G.711 audio passthrough.
 
-Repository: `https://github.com/rosteleset/Simple-DVR.git`
+Repository: `https://github.com/rosteleset/Sesame-DVR.git`
 
 ## What the service does
 
@@ -31,7 +31,6 @@ Repository: `https://github.com/rosteleset/Simple-DVR.git`
 2. Copy the config template:
 
 ```bash
-mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
 cp config.example.json config.json
 ```
 
@@ -145,8 +144,8 @@ Key parameters:
 
 Additional DVR index runtime tuning is configured through environment variables:
 
-- `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
-- `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: `.segment_index.term` compression level, `0..9`, defaults to `6`. For CPU A/B, set it to `0` or `1` when snapshot size matters less than snapshot save CPU.
+- `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
+- `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: `.segment_index.term` compression level, `0..9`, defaults to `6`. For CPU A/B, set it to `0` or `1` when snapshot size matters less than snapshot save CPU.
 
 `ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path, native H.264 plus browser-supported HEVC WebRTC/WHEP forwarding, and G.711 PCMA/PCMU WebRTC audio passthrough. It opens the input with libavformat, discovers video/audio codecs internally, chooses HLS-compatible audio copy only when possible, and sets codec-specific muxing details such as HEVC `hvc1` itself. Manual `ffmpegInputArgs` and `ffmpegArgs` are CLI-only advanced fields; the admin UI shows them only when the selected stream producer is explicitly `ffmpeg`. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer. Build the local NIF with:
 
@@ -213,7 +212,7 @@ The panel can:
 
 The old `/dashboard` URL redirects to `/admin#dashboard` for compatibility.
 
-The static `/admin` page is served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`.
+The static `/admin` page is served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true`.
 
 The panel can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
@@ -239,8 +238,8 @@ Runtime stream management synchronizes the camera supervisor without restarting 
 Security defaults:
 
 - management API is local-only by default: direct loopback requests are accepted, proxied requests with non-local `X-Forwarded-For`/`X-Real-IP` are rejected
-- set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` to require `Authorization: Bearer <token>` or `X-Management-Token: <token>`
-- remote management requires both `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` and a valid token
+- set `SESAME_DVR_MANAGEMENT_TOKEN` to require `Authorization: Bearer <token>` or `X-Management-Token: <token>`
+- remote management requires both `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` and a valid token
 
 HTTP API examples:
 
@@ -275,20 +274,20 @@ curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
 CLI examples:
 
 ```bash
-mix simple_media_server.streams list
-mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
-mix simple_media_server.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --disable-audio --retention-days 180m
-mix simple_media_server.streams stop cam3
-mix simple_media_server.streams start cam3
-mix simple_media_server.streams disable cam3
-mix simple_media_server.streams enable cam3
-mix simple_media_server.streams delete cam3
-mix simple_media_server.streams bulk start cam1 cam2
-mix simple_media_server.streams bulk-status bulk-1
-mix simple_media_server.streams stop cam1 cam2
+mix sesame_dvr.streams list
+mix sesame_dvr.streams add --name cam3 --source rtsp://login:password@camera-host/stream --retention-days 7
+mix sesame_dvr.streams modify cam3 --source rtsp://login:password@camera-host/new-stream --disable-audio --retention-days 180m
+mix sesame_dvr.streams stop cam3
+mix sesame_dvr.streams start cam3
+mix sesame_dvr.streams disable cam3
+mix sesame_dvr.streams enable cam3
+mix sesame_dvr.streams delete cam3
+mix sesame_dvr.streams bulk start cam1 cam2
+mix sesame_dvr.streams bulk-status bulk-1
+mix sesame_dvr.streams stop cam1 cam2
 ```
 
-When a token is configured, pass it as `--token <token>` or export `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
+When a token is configured, pass it as `--token <token>` or export `SESAME_DVR_MANAGEMENT_TOKEN`.
 
 For complex `ffmpegArgs` or `ffmpegInputArgs`, prefer `--file camera.json` or `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'` so shell option parsing does not consume ffmpeg flags.
 
@@ -296,19 +295,19 @@ For complex `ffmpegArgs` or `ffmpegInputArgs`, prefer `--file camera.json` or `-
 
 Sesame DVR supports an optional host-bound license check. It is disabled by default, so local development and test installs do not need a license. When `SESAME_DVR_LICENSE_REQUIRED=true` is set, the application verifies a signed JSON license at startup and refuses to start if the signature is invalid, the license is expired, or the current host fingerprint is not allowed.
 
-The model is: keep the RSA private key off the server and outside the main repository, store the public key in `priv/license/simple-dvr-license-public.pem`, compile that public key into the release, and ship a `license.json` that contains the allowed host fingerprint plus a signed payload. This protects against copying the same release/config to another host. It is not absolute DRM against an administrator with root access who can replace binaries or environment.
+The model is: keep the RSA private key off the server and outside the main repository, store the public key in `priv/license/sesame-dvr-license-public.pem`, compile that public key into the release, and ship a `license.json` that contains the allowed host fingerprint plus a signed payload. This protects against copying the same release/config to another host. It is not absolute DRM against an administrator with root access who can replace binaries or environment.
 
 Where to store each artifact:
 
-- main `Sesame DVR` repository: only the public verification key in `priv/license/simple-dvr-license-public.pem`; do not add private keys or issued license files here
-- private Gitap repository `SesameWare/SimpleDVR-License-Keys`: production private key, production public key, server fingerprints, and issued `license.json` files
+- main `Sesame DVR` repository: only the public verification key in `priv/license/sesame-dvr-license-public.pem`; do not add private keys or issued license files here
+- private Gitap repository `SesameWare/SesameDVR-License-Keys`: production private key, production public key, server fingerprints, and issued `license.json` files
 - Sesame DVR server: only its own `license.json` and systemd variables `SESAME_DVR_LICENSE_REQUIRED=true` / `SESAME_DVR_LICENSE_PATH=...`; do not copy the private key to the server
 
 Recommended private key-repo layout:
 
 ```text
-private/production/simple-dvr-license-private.pem
-public/production/simple-dvr-license-public.pem
+private/production/sesame-dvr-license-private.pem
+public/production/sesame-dvr-license-public.pem
 clients/<server-name>/fingerprint.txt
 clients/<server-name>/license.json
 clients/<server-name>/public/
@@ -320,28 +319,28 @@ Short workflow:
 
 ```bash
 # Once on the license issuing machine. Write the private key only to the private key repository.
-mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
-openssl genrsa -out ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem 3072
-openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem -pubout -out ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem
+mkdir -p ../SesameDVR-License-Keys/private/production ../SesameDVR-License-Keys/public/production
+openssl genrsa -out ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem 3072
+openssl rsa -in ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem -pubout -out ../SesameDVR-License-Keys/public/production/sesame-dvr-license-public.pem
 
-# If the key is rotated, replace priv/license/simple-dvr-license-public.pem.
+# If the key is rotated, replace priv/license/sesame-dvr-license-public.pem.
 # The normal production build embeds this public key in BEAM code.
 scripts/write-version-info.sh
 MIX_ENV=prod mix release
 
 # On the target server, fingerprint can be read without source code through release eval.
-/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
-  'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
+/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr eval \
+  'IO.puts(Jason.encode!(SesameDvr.HostFingerprint.snapshot(), pretty: true))'
 
 # On the license issuing machine, sign license.json.
-mix simple_media_server.license sign \
+mix sesame_dvr.license sign \
   --fingerprint <fingerprint> \
-  --private-key ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem \
+  --private-key ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem \
   --server-name video-server-1 \
-  --out ../SimpleDVR-License-Keys/clients/video-server-1/license.json
+  --out ../SesameDVR-License-Keys/clients/video-server-1/license.json
 
 # On the server, install the license and enable mandatory verification.
-sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
+sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SesameDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
 sudo systemctl edit sesame-dvr
 ```
 
@@ -375,7 +374,7 @@ Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled
 It intentionally does not copy or overwrite `config.json` or `license.json`. Override paths or the service name with environment variables:
 
 ```bash
-RBT_HOST=openclaw@rbt.sesameware.com REMOTE_DIR=/opt/sesame-dvr SERVICE=simple-media-server \
+RBT_HOST=openclaw@rbt.sesameware.com REMOTE_DIR=/opt/sesame-dvr SERVICE=sesame-dvr \
 REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json scripts/deploy-rbt-unprotected.sh
 ```
 
@@ -390,7 +389,7 @@ selection, recent archive growth, live playlist output, preview output, and
 recent error-like journal lines without printing source URLs:
 
 ```bash
-RBT_HOST=openclaw@rbt.sesameware.com SERVICE=simple-media-server scripts/rbt-smoke-check.sh
+RBT_HOST=openclaw@rbt.sesameware.com SERVICE=sesame-dvr scripts/rbt-smoke-check.sh
 ```
 
 Use this mode only for internal testing of deployment and ingest changes.
@@ -404,7 +403,7 @@ The old Membrane ingest producer code is kept under `experimental/membrane_inges
 If you run this as a service, verify:
 
 - `WorkingDirectory` points to the real project directory.
-- `ExecStart` points to the release executable under `_build/prod/rel/simple_media_server/bin/simple_media_server`.
+- `ExecStart` points to the release executable under `_build/prod/rel/sesame_dvr/bin/sesame_dvr`.
 - Production units must set `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
 - Production units must provide a writable state directory for the service user: preferably `StateDirectory=sesame-dvr` with `StateDirectoryMode=0750`, or a manually created `/var/lib/sesame-dvr` owned by the service user. By default this directory contains `ffprobe-cache.json`, system metrics history, and often `license.json`; old installs can also have a legacy `ffmpeg-args-rules.json`, but current runtime no longer reads or edits FFmpeg args rules.
 - Run `scripts/write-version-info.sh` before production build/deploy. It writes `priv/server-version.json`, which is included in the release and shown in the admin UI through `/api/system/version`.

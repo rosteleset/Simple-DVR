@@ -891,7 +891,7 @@
     if (typeof callback === "function") callback(value);
   }
 
-  window.SimpleDvrTimeline = {
+  window.SesameDvrTimeline = {
     renderIntervalTimeline,
     normalizeIntervals,
     mergeIntervals,

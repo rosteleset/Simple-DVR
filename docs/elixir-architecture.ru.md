@@ -23,7 +23,7 @@ cleanup и admin API. Файловая система под `dvrRoot` оста�
 libavformat, определяет video/audio codecs и выбирает совместимый muxing.
 `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` принудительно включает CLI producer.
 Имя модуля
-`SimpleMediaServer.Camera.FFmpegRunner` историческое: сейчас он управляет
+`SesameDvr.Camera.FFmpegRunner` историческое: сейчас он управляет
 жизненным циклом выбранного ingest producer, а не обязательно OS-процессом
 `ffmpeg`.
 
@@ -32,7 +32,7 @@ libavformat, определяет video/audio codecs и выбирает сов�
 Верхнеуровневые runtime children:
 
 ```text
-SimpleMediaServer.Supervisor
+SesameDvr.Supervisor
 ├─ Config.Store
 ├─ EventLogStore
 ├─ Camera.RuntimeState
@@ -40,7 +40,7 @@ SimpleMediaServer.Supervisor
 ├─ Camera.FFprobeStore / FFprobeRetry
 ├─ Streams.BulkJobStore
 ├─ Web.HLSSessionStore
-├─ Registry (SimpleMediaServer.Registry)
+├─ Registry (SesameDvr.Registry)
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
@@ -156,7 +156,7 @@ Segment index по-прежнему раз в 10 секунд проверяет
 `SegmentWatcher` намеренно дебаунсит событие завершенного сегмента перед
 `SegmentIndex.segment_created/2`, поэтому сразу после записи файла metadata
 hour-директории может измениться раньше, чем event дойдёт до индекса. Для этой
-штатной гонки действует `SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`
+штатной гонки действует `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`
 по умолчанию `2000`: если изменённые recent hour-директории имеют совсем свежий
 `mtime`, индекс ждёт следующую проверку вместо warning `segment_index_recent_reconcile_needed`
 и targeted reconciliation. Grace применяется только к изменённым recent hours;
@@ -219,7 +219,7 @@ bounded per-session queue; если viewer не успевает читать, �
 
 ## Runtime-управление
 
-`SimpleMediaServer.Streams` — domain API за admin UI, HTTP management endpoints и
+`SesameDvr.Streams` — domain API за admin UI, HTTP management endpoints и
 Mix CLI. Runtime-only операции `start`/`stop` хранятся в `Camera.RuntimeState`;
 persistent `enable`/`disable` обновляют `config.json` через `Config.Store` и
 `Config.Writer`.

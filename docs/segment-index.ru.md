@@ -1,9 +1,9 @@
 # SegmentIndex: текущая логика работы
 
 Этот документ описывает фактическую логику
-`SimpleMediaServer.DVR.SegmentIndex` после последних оптимизаций CPU.
+`SesameDvr.DVR.SegmentIndex` после последних оптимизаций CPU.
 Основной код находится в
-`lib/simple_media_server/dvr/segment_index.ex`.
+`lib/sesame_dvr/dvr/segment_index.ex`.
 
 ## Назначение
 
@@ -106,9 +106,9 @@
 
 1. Ставит `Process.flag(:fullsweep_after, 10)`.
 2. Читает текущий config, `segments_root`, `camera_path`, интервалы refresh и
-   reconcile из `SimpleMediaServer`.
+   reconcile из `SesameDvr`.
 3. Определяет режим event-driven через
-   `SimpleMediaServer.segment_index_event_driven?/0`.
+   `SesameDvr.segment_index_event_driven?/0`.
 4. Определяет `runtime_active` через `Camera.RuntimeState`, с fallback на
    `camera.enabled`.
 5. Пытается загрузить snapshot из
@@ -347,9 +347,9 @@ dvrRoot/segments/<camera>/.segment_index.term
 ```
 
 Формат: Erlang term binary с version `1`. Уровень сжатия задается через
-`SimpleMediaServer.segment_index_snapshot_compression_level()`; default `6`.
+`SesameDvr.segment_index_snapshot_compression_level()`; default `6`.
 Для production CPU A/B можно поставить
-`SIMPLE_MEDIA_SERVER_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0` или `1`, если
+`SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0` или `1`, если
 размер `.segment_index.term` менее важен, чем CPU snapshot save.
 
 В snapshot сохраняются:
@@ -366,7 +366,7 @@ Entries сохраняются без `full_path`, только с `relative`, `
 `camera_path`.
 
 `maybe_persist_snapshot/1` увеличивает `unsaved_segment_count`. Когда счетчик
-достигает `SimpleMediaServer.segment_index_snapshot_flush_segments()`, индекс:
+достигает `SesameDvr.segment_index_snapshot_flush_segments()`, индекс:
 
 1. Синхронизирует dirty hour metadata.
 2. Запускает low-priority `Task`.
@@ -449,7 +449,7 @@ Filesystem work обернут в
 
 После каждого work item применяются pending segment paths, накопленные во
 время reconciliation, затем планируется следующий `:reconcile_tick` с паузой
-`SimpleMediaServer.segment_index_reconcile_pause_ms()`.
+`SesameDvr.segment_index_reconcile_pause_ms()`.
 
 Когда queue пустая, индекс:
 
@@ -484,7 +484,7 @@ Filesystem work обернут в
 такого случая не строится.
 
 Для штатной гонки с watcher есть grace:
-`SimpleMediaServer.segment_index_recent_mtime_grace_ms()`. Если recent hour
+`SesameDvr.segment_index_recent_mtime_grace_ms()`. Если recent hour
 имеет очень свежий `mtime`, индекс ждет следующей проверки вместо немедленного
 warning и reconciliation. Это снижает ложные срабатывания сразу после записи
 сегмента.
@@ -550,7 +550,7 @@ segment сам содержит init boxes и надежнее для archive pl
 
 ## Профилирование и логи
 
-Ключевые операции обернуты в `SimpleMediaServer.Profiling.span/3`:
+Ключевые операции обернуты в `SesameDvr.Profiling.span/3`:
 
 - `dvr.segment_index.live_entries`;
 - `dvr.segment_index.entries_in_range`;
@@ -573,7 +573,7 @@ segment сам содержит init boxes и надежнее для archive pl
 - recent metadata changed without watcher event.
 
 Дополнительно reconciliation path пишет легкие cumulative counters в
-`SimpleMediaServer.ReconciliationProfiler`. Их можно смотреть через:
+`SesameDvr.ReconciliationProfiler`. Их можно смотреть через:
 
 ```text
 GET /api/system/reconciliation_profile
@@ -608,7 +608,7 @@ reductions за выбранный интервал.
 ## Тестовое покрытие
 
 Основные тесты лежат в
-`test/simple_media_server/dvr/segment_index_test.exs`. Они проверяют:
+`test/sesame_dvr/dvr/segment_index_test.exs`. Они проверяют:
 
 - добавление сегмента из filesystem event без full rescan;
 - duplicate events;
@@ -629,7 +629,7 @@ reductions за выбранный интервал.
 При изменениях в `SegmentIndex` минимум нужно запускать:
 
 ```bash
-mix test test/simple_media_server/dvr/segment_index_test.exs
+mix test test/sesame_dvr/dvr/segment_index_test.exs
 ```
 
 Для изменений в playlist/archive path дополнительно нужны router/archive tests,

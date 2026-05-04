@@ -1,0 +1,164 @@
+defmodule SesameDvr.SystemMetricsHistoryTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.SystemMetricsHistory
+
+  test "builds compact sample with CPU, RAM, network rates and disks" do
+    previous = %{
+      unixMs: 1_000,
+      cpuTotal: 100,
+      cpuBusy: 25,
+      beamCpuTimeJiffies: 10,
+      nginxCpuTimeJiffies: 5,
+      rxBytes: 1_000,
+      txBytes: 2_000
+    }
+
+    snapshot = %{
+      collectedAt: "1970-01-01T00:00:03Z",
+      beamCpuTimeJiffies: 40,
+      nginxCpuTimeJiffies: 10,
+      cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 75}},
+      ingestProfile: %{
+        logicalCores: 4,
+        summary: %{
+          totalCpuPercent: 80.0,
+          nativeThreadCpuPercent: 60.0,
+          processCpuPercent: 20.0,
+          runningStreams: 10,
+          sampledCpuStreams: 8,
+          nativeThreadStreams: 7,
+          processStreams: 1,
+          unknownCpuStreams: 2
+        }
+      },
+      memory: %{
+        usedBytes: 250,
+        totalBytes: 1_000,
+        beamTotalBytes: 128,
+        serviceBeamRssBytes: 256,
+        serviceTotalRssBytes: 512,
+        dvrMemoryBytes: 190,
+        ingestMemoryBytes: 35,
+        ingestNativeMemoryBytes: 30,
+        ingestProcessMemoryBytes: 5,
+        onvifMemoryBytes: 25,
+        nginxMemoryBytes: 5,
+        dvrRssBytes: 200,
+        ingestRssBytes: 40,
+        onvifRssBytes: 30,
+        nginxRssBytes: 10
+      },
+      processes: %{summary: %{total: 12, threads: 34}},
+      network: %{
+        interfaces: [
+          %{name: "lo", rxBytes: 10_000, txBytes: 10_000},
+          %{name: "eth0", rxBytes: 2_000, txBytes: 3_000}
+        ]
+      },
+      disks: [
+        %{path: "/", usedBytes: 10, totalBytes: 100},
+        %{path: "/var/dvr", usedBytes: 25, totalBytes: 100}
+      ]
+    }
+
+    sample = SystemMetricsHistory.sample_from_snapshot(snapshot, previous)
+
+    assert sample.cpuPercent == 50.0
+    assert sample.beamCpuPercent == 30.0
+    assert sample.beamCpuCorePercent == 120.0
+    assert sample.beamCpuTimeJiffies == 40
+    assert sample.ingestCpuPercent == 20.0
+    assert sample.ingestCpuCorePercent == 80.0
+    assert sample.ingestNativeThreadCpuPercent == 15.0
+    assert sample.ingestNativeThreadCpuCorePercent == 60.0
+    assert sample.ingestProcessCpuPercent == 5.0
+    assert sample.ingestProcessCpuCorePercent == 20.0
+    assert sample.nginxCpuPercent == 5.0
+    assert sample.nginxCpuCorePercent == 20.0
+    assert sample.nginxCpuTimeJiffies == 10
+    assert sample.onvifCpuPercent == nil
+    assert sample.onvifCpuCorePercent == nil
+    assert sample.onvifCpuTimeJiffies == nil
+    assert sample.serviceCpuPercent == 35.0
+    assert sample.beamOtherCpuPercent == 15.0
+    assert sample.serviceOtherCpuPercent == 15.0
+    assert sample.hostOtherCpuPercent == 10.0
+    assert sample.ingestRunningStreams == 10
+    assert sample.ingestSampledCpuStreams == 8
+    assert sample.ingestNativeThreadStreams == 7
+    assert sample.ingestProcessStreams == 1
+    assert sample.ingestUnknownCpuStreams == 2
+    assert sample.memoryPercent == 25.0
+    assert sample.beamRuntimeBytes == 128
+    assert sample.beamMemoryBytes == 256
+    assert sample.serviceBeamRssBytes == 256
+    assert sample.serviceTotalRssBytes == 512
+    assert sample.dvrMemoryBytes == 190
+    assert sample.ingestMemoryBytes == 35
+    assert sample.ingestNativeMemoryBytes == 30
+    assert sample.ingestProcessMemoryBytes == 5
+    assert sample.onvifMemoryBytes == 25
+    assert sample.nginxMemoryBytes == 5
+    assert sample.hostOtherMemoryBytes == 0
+    assert sample.rxBytes == 2_000
+    assert sample.txBytes == 3_000
+    assert sample.rxBitsPerSecond == 4_000.0
+    assert sample.txBitsPerSecond == 4_000.0
+    assert sample.processCount == 12
+    assert sample.threadCount == 34
+
+    assert [
+             %{path: "/", usedPercent: 10.0},
+             %{path: "/var/dvr", usedPercent: 25.0}
+           ] = sample.disks
+
+    assert sample.rootDiskPercent == 10.0
+    assert sample.dvrDiskPath == "/var/dvr"
+    assert sample.dvrDiskPercent == 25.0
+  end
+
+  test "uses aggregated Sesame DVR BEAM CPU time when snapshot includes split services" do
+    previous = %{
+      unixMs: 1_000,
+      cpuTotal: 100,
+      cpuBusy: 25,
+      beamCpuTimeJiffies: 10,
+      onvifCpuTimeJiffies: 2
+    }
+
+    snapshot = %{
+      collectedAt: "1970-01-01T00:00:03Z",
+      cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 75}},
+      memory: %{usedBytes: 250, totalBytes: 1_000, beamTotalBytes: 128},
+      processes: %{
+        sesameDvr: %{
+          beamCpuTimeJiffies: 50,
+          byRole: %{
+            dvr: %{
+              totalMemoryBytes: 180,
+              totalRssBytes: 200,
+              ingestMemoryBytes: 20,
+              ingestRssBytes: 40
+            },
+            onvif: %{cpuTimeJiffies: 12, totalMemoryBytes: 70, totalRssBytes: 90}
+          }
+        },
+        summary: %{total: 12, threads: 34}
+      },
+      network: %{interfaces: []},
+      disks: []
+    }
+
+    sample = SystemMetricsHistory.sample_from_snapshot(snapshot, previous)
+
+    assert sample.beamCpuTimeJiffies == 50
+    assert sample.beamCpuCorePercent == 160.0
+    assert sample.beamCpuPercent == 40.0
+    assert sample.onvifCpuTimeJiffies == 12
+    assert sample.onvifCpuCorePercent == 40.0
+    assert sample.onvifCpuPercent == 10.0
+    assert sample.beamOtherCpuPercent == 30.0
+    assert sample.serviceCpuPercent == 40.0
+  end
+end

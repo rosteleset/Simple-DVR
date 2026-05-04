@@ -254,7 +254,7 @@ curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
 
 ## Phase 3: LicenseGuard в Elixir runtime
 
-- [ ] Добавить `SimpleMediaServer.LicenseGuard` GenServer.
+- [ ] Добавить `SesameDvr.LicenseGuard` GenServer.
 - [ ] Responsibilities:
   - читать `license.json` и `license-lease.json`;
   - проверять offline license подпись/expiry/fingerprint;

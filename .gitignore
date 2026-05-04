@@ -6,9 +6,9 @@ deps
 doc
 erl_crash.dump
 *.ez
-simple_media_server-*.tar
-simple-dvr-license-private.pem
-simple-dvr-license.json
+sesame_dvr-*.tar
+sesame-dvr-license-private.pem
+sesame-dvr-license.json
 **/.segment_index.term
 **/.segment_index.term.tmp
 native/*/target*/

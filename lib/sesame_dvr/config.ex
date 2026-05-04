@@ -1,0 +1,113 @@
+defmodule SesameDvr.Config do
+  @moduledoc false
+
+  alias __MODULE__.Camera
+  alias __MODULE__.OnvifDevice
+
+  defstruct dvr_root: "/var/dvr",
+            ffmpeg_restart_delay_ms: 5_000,
+            camera_stop_timeout_ms: 3_000,
+            admin_ui_password_hash: nil,
+            preview_enabled: true,
+            preview_duration: 0.2,
+            preview_jpeg_enabled: false,
+            preview_check_interval: 15_000,
+            preview_max_concurrency: 1,
+            preview_min_interval_ms: 60_000,
+            ffprobe_max_concurrency: 3,
+            onvif_event_pull_interval_ms: 10_000,
+            segment_duration: 4,
+            live_window: 6,
+            ingest_producer: "ffmpeg_nif",
+            cleanup_interval_minutes: 5,
+            archive_stale_restart_enabled: true,
+            archive_stale_restart_after_seconds: 300,
+            auth_backend_url: nil,
+            cameras: [],
+            onvif_devices: []
+
+  defmodule Camera do
+    @moduledoc false
+
+    defstruct name: nil,
+              source: nil,
+              enabled: true,
+              retention_days: nil,
+              disable_audio: false,
+              ffmpeg_input_args: [],
+              ffmpeg_args: [],
+              ingest_producer: nil,
+              auth_mode: "none",
+              auth_token: nil
+  end
+
+  defmodule OnvifDevice do
+    @moduledoc false
+
+    defstruct id: nil,
+              name: nil,
+              host: nil,
+              port: 80,
+              path: "/onvif/device_service",
+              username: nil,
+              password: nil,
+              enabled: true,
+              manufacturer: nil,
+              model: nil,
+              firmware_version: nil,
+              serial_number: nil,
+              hardware_id: nil,
+              last_status: nil,
+              last_error: nil,
+              last_checked_at: nil,
+              capabilities: nil,
+              capabilities_status: nil,
+              capabilities_error: nil,
+              capabilities_checked_at: nil,
+              events_enabled: false,
+              events_retention_days: nil,
+              events_pull_interval_ms: nil,
+              source_streams: []
+  end
+
+  def fetch_camera(%__MODULE__{cameras: cameras}, name) when is_binary(name) do
+    case Enum.find(cameras, &(&1.name == name)) do
+      nil -> :error
+      camera -> {:ok, camera}
+    end
+  end
+
+  def camera_names(%__MODULE__{cameras: cameras}) do
+    Enum.map(cameras, & &1.name)
+  end
+
+  def onvif_device_key(%OnvifDevice{} = device) do
+    [
+      device.host |> to_string() |> String.trim() |> String.downcase(),
+      device.port,
+      device.username |> to_string() |> String.trim(),
+      device.path |> to_string() |> String.trim()
+    ]
+    |> Enum.join("|")
+  end
+
+  def segments_root(%__MODULE__{dvr_root: dvr_root}), do: segments_root(dvr_root)
+
+  def segments_root(dvr_root) when is_binary(dvr_root) do
+    Path.join(dvr_root, "segments")
+  end
+
+  def previews_root(%__MODULE__{dvr_root: dvr_root}), do: previews_root(dvr_root)
+
+  def previews_root(dvr_root) when is_binary(dvr_root) do
+    Path.join(dvr_root, "previews")
+  end
+
+  def segment_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
+    Path.join(segments_root(config), camera_name)
+  end
+
+  def preview_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
+    Path.join(previews_root(config), camera_name)
+  end
+end

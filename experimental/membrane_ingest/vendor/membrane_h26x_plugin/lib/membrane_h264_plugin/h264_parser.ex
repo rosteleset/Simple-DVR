@@ -53,7 +53,7 @@ defmodule Membrane.H264.Parser do
   alias Membrane.H26x.NALuSplitter
   alias Membrane.H264.{AUSplitter, AUTimestampGenerator, DecoderConfigurationRecord, NALuParser}
 
-  @compile {:no_warn_undefined, SimpleMediaServer.Native.H26x}
+  @compile {:no_warn_undefined, SesameDvr.Native.H26x}
 
   @nalu_length_size 4
   @metadata_key :h264
@@ -230,7 +230,7 @@ defmodule Membrane.H264.Parser do
 
   defp maybe_configure_native_h264_parser(state) do
     if native_h264_parser_compatible?(state) do
-      case SimpleMediaServer.Native.H26x.h264_parser_new() do
+      case SesameDvr.Native.H26x.h264_parser_new() do
         :error ->
           disable_native_h264_parser(state)
 
@@ -245,7 +245,7 @@ defmodule Membrane.H264.Parser do
   end
 
   defp native_h264_parser_compatible?(state) do
-    SimpleMediaServer.Native.H26x.h264_native_parser_enabled?() and
+    SesameDvr.Native.H26x.h264_native_parser_enabled?() and
       state.mode == :nalu_aligned and
       state.input_stream_structure == :annexb and
       state.output_alignment == :au
@@ -260,7 +260,7 @@ defmodule Membrane.H264.Parser do
       state.initial_parameter_sets
       |> flatten_parameter_sets()
       |> Enum.each(fn payload ->
-        SimpleMediaServer.Native.H26x.h264_parser_parse_nalu(parser, payload, nil, nil)
+        SesameDvr.Native.H26x.h264_parser_parse_nalu(parser, payload, nil, nil)
       end)
     end
 
@@ -306,7 +306,7 @@ defmodule Membrane.H264.Parser do
   defp parse_native_h264_nalus(nalus_payloads, {pts, dts}, parser) do
     nalus_payloads
     |> Enum.reduce_while({:ok, []}, fn payload, {:ok, acc} ->
-      case SimpleMediaServer.Native.H26x.h264_parser_parse_nalu(parser, payload, pts, dts) do
+      case SesameDvr.Native.H26x.h264_parser_parse_nalu(parser, payload, pts, dts) do
         {:ok, access_units} -> {:cont, {:ok, [access_units | acc]}}
         :error -> {:halt, :error}
       end
@@ -318,7 +318,7 @@ defmodule Membrane.H264.Parser do
   end
 
   defp handle_native_h264_end_of_stream(ctx, state) do
-    case SimpleMediaServer.Native.H26x.h264_parser_flush(state.native_h264_parser) do
+    case SesameDvr.Native.H26x.h264_parser_flush(state.native_h264_parser) do
       {:ok, access_units} ->
         {actions, state} = Membrane.H26x.Parser.prepare_actions_for_aus(access_units, ctx, state)
         actions = if Membrane.H26x.Parser.stream_format_sent?(actions, ctx), do: actions, else: []

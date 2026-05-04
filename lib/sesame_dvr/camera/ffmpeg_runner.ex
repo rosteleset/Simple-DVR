@@ -1,0 +1,735 @@
+defmodule SesameDvr.Camera.FFmpegRunner do
+  @moduledoc false
+
+  use GenServer
+
+  require Logger
+
+  alias SesameDvr.Camera.FFmpegLogStore
+  alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
+  alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.FFmpegProducer
+  alias SesameDvr.Ingest.Producer
+  alias SesameDvr.Names
+
+  @signal_poll_ms 100
+  @health_check_ms 10_000
+  @max_partial_log_bytes 4_000
+  @hibernate_after_ms 5_000
+  @max_last_args 80
+  @max_arg_bytes 512
+  @restart_backoff_max_ms 5 * 60_000
+  @restart_success_reset_seconds 120
+  @compact_memory_threshold_bytes 1_000_000
+  @metadata_persist_retry_ms 60_000
+
+  def start_link(%Camera{} = camera) do
+    GenServer.start_link(__MODULE__, camera,
+      name: Names.ffmpeg_runner(camera.name),
+      hibernate_after: @hibernate_after_ms
+    )
+  end
+
+  def status(camera_name) when is_binary(camera_name) do
+    try do
+      case Registry.lookup(SesameDvr.Registry, {:ffmpeg_runner, camera_name}) do
+        [{pid, _value}] -> {:ok, GenServer.call(pid, :status, 500)}
+        [] -> {:error, :not_found}
+      end
+    catch
+      :exit, reason -> {:error, reason}
+    end
+  end
+
+  def restart(camera_name, reason) when is_binary(camera_name) do
+    case Registry.lookup(SesameDvr.Registry, {:ffmpeg_runner, camera_name}) do
+      [{pid, _value}] -> GenServer.cast(pid, {:restart, reason})
+      [] -> {:error, :not_found}
+    end
+  end
+
+  @impl true
+  def init(%Camera{} = camera) do
+    Process.flag(:trap_exit, true)
+    Process.flag(:fullsweep_after, 10)
+
+    config = Store.get()
+    recording_enabled = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+
+    if recording_enabled do
+      send(self(), :start_ffmpeg)
+    end
+
+    schedule_health_check()
+
+    state = %{
+      camera: camera,
+      recording_enabled: recording_enabled,
+      producer_module: Producer.module(config, camera),
+      producer_handle: nil,
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: nil,
+      restart_timer: nil,
+      restart_failures: 0,
+      restart_delay_ms: config.ffmpeg_restart_delay_ms,
+      camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+      last_args: [],
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    publish_runtime_status(state)
+    {:ok, state, :hibernate}
+  end
+
+  @impl true
+  def handle_call(:status, _from, state) do
+    status = runtime_status(state)
+    publish_runtime_status(state, status)
+    reply_status(status, state)
+  end
+
+  @impl true
+  def handle_info(:start_ffmpeg, state) do
+    state = refresh_runtime_state(state)
+    config = Store.get()
+
+    if not state.recording_enabled do
+      noreply(%{state | restart_timer: nil})
+    else
+      do_start_ffmpeg(config, state)
+    end
+  end
+
+  @impl true
+  def handle_info(:health_check, state) do
+    state =
+      state
+      |> refresh_runtime_state()
+      |> recover_missing_ffmpeg()
+      |> maybe_persist_runtime_metadata()
+
+    schedule_health_check()
+    noreply(state)
+  end
+
+  @impl true
+  def handle_info({port, {:data, data}}, %{port: port} = state) do
+    {:noreply, capture_ffmpeg_output(data, state)}
+  end
+
+  @impl true
+  def handle_info({_port, {:data, _data}}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
+    noreply(restart_after_exit(state, "exit status #{status}"))
+  end
+
+  @impl true
+  def handle_info({_port, {:exit_status, _status}}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({:EXIT, port, reason}, %{port: port} = state) do
+    noreply(restart_after_exit(state, "port exit #{inspect(reason)}"))
+  end
+
+  @impl true
+  def handle_info({:EXIT, _port, _reason}, state) do
+    {:noreply, state}
+  end
+
+  defp do_start_ffmpeg(config, state) do
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+    producer_module = Producer.module(config, state.camera)
+    start_unix = System.system_time(:second)
+
+    case producer_module.start(config, state.camera, start_unix) do
+      {:ok, producer_handle} ->
+        %{port: port, os_pid: os_pid, args: args, started_at_unix: started_at_unix} =
+          producer_module.runtime_info(producer_handle)
+
+        last_args = compact_args(args)
+
+        Logger.info("Starting #{producer_module.name()} for #{state.camera.name}")
+        Logger.info("Args: #{Enum.join(last_args, " ")}")
+        log_event(state.camera.name, :info, "Starting #{producer_module.name()}")
+        log_event(state.camera.name, :info, "Args: #{Enum.join(last_args, " ")}")
+
+        next_state =
+          Map.merge(state, %{
+            producer_module: producer_module,
+            producer_handle: compact_producer_handle(producer_handle, last_args),
+            port: port,
+            os_pid: os_pid,
+            ffmpeg_started_at_unix: started_at_unix,
+            restart_timer: nil,
+            restart_delay_ms: config.ffmpeg_restart_delay_ms,
+            camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+            last_args: last_args,
+            log_partial: "",
+            metadata_persisted: false,
+            metadata_persist_attempt_ms: nil
+          })
+
+        noreply(next_state, :hibernate)
+
+      {:error, :executable_not_found} ->
+        Logger.error("#{producer_module.name()} executable not found for #{state.camera.name}")
+        log_event(state.camera.name, :error, "#{producer_module.name()} executable not found")
+
+        next_state =
+          schedule_restart(
+            Map.merge(state, %{
+              producer_module: producer_module,
+              restart_delay_ms: config.ffmpeg_restart_delay_ms,
+              camera_stop_timeout_ms: config.camera_stop_timeout_ms
+            })
+          )
+
+        noreply(next_state, :hibernate)
+
+      {:error, reason} ->
+        Logger.error(
+          "failed to start #{producer_module.name()} producer for #{state.camera.name}: #{inspect(reason)}"
+        )
+
+        log_event(
+          state.camera.name,
+          :error,
+          "failed to start #{producer_module.name()} producer: #{inspect(reason)}"
+        )
+
+        next_state =
+          schedule_restart(
+            Map.merge(state, %{
+              producer_module: producer_module,
+              restart_delay_ms: config.ffmpeg_restart_delay_ms,
+              camera_stop_timeout_ms: config.camera_stop_timeout_ms
+            })
+          )
+
+        noreply(next_state, :hibernate)
+    end
+  end
+
+  @impl true
+  def handle_cast({:restart, reason}, state) do
+    state = refresh_runtime_state(state)
+
+    if state.recording_enabled do
+      Logger.warning("#{state.camera.name} ingest producer restart requested: #{reason}")
+      log_event(state.camera.name, :warning, "ingest producer restart requested: #{reason}")
+
+      if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+      stop_ffmpeg(state)
+      send(self(), :start_ffmpeg)
+
+      next_state = %{
+        state
+        | port: nil,
+          os_pid: nil,
+          producer_handle: nil,
+          ffmpeg_started_at_unix: nil,
+          restart_timer: nil,
+          metadata_persisted: false,
+          metadata_persist_attempt_ms: nil
+      }
+
+      noreply(next_state, :hibernate)
+    else
+      Logger.info("#{state.camera.name} ingest producer restart ignored: recording disabled")
+      log_event(state.camera.name, :info, "ingest producer restart ignored: recording disabled")
+      noreply(state)
+    end
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    stop_ffmpeg(state)
+    RuntimeState.clear_status(state.camera.name)
+    :ok
+  end
+
+  defp schedule_restart(state) do
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+    restart_failures = restart_failures(state) + 1
+    restart_delay_ms = restart_backoff_ms(state, restart_failures)
+    timer = Process.send_after(self(), :start_ffmpeg, restart_delay_ms)
+
+    if restart_delay_ms > restart_delay_ms(state) do
+      log_event(
+        state.camera.name,
+        :warning,
+        "ingest producer restart backoff: #{restart_delay_ms}ms after #{restart_failures} failures"
+      )
+    end
+
+    state
+    |> Map.put(:restart_timer, timer)
+    |> Map.put(:restart_failures, restart_failures)
+  end
+
+  defp schedule_health_check do
+    Process.send_after(self(), :health_check, @health_check_ms)
+  end
+
+  defp recover_missing_ffmpeg(%{recording_enabled: false} = state) do
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+    if producer_alive?(state) do
+      log_event(state.camera.name, :info, "ingest producer health check stopped disabled runtime")
+      stop_ffmpeg(state)
+
+      Map.merge(state, %{
+        port: nil,
+        os_pid: nil,
+        producer_handle: nil,
+        ffmpeg_started_at_unix: nil,
+        restart_timer: nil,
+        restart_failures: 0,
+        log_partial: "",
+        metadata_persisted: false,
+        metadata_persist_attempt_ms: nil
+      })
+    else
+      Map.merge(state, %{
+        port: nil,
+        os_pid: nil,
+        producer_handle: nil,
+        ffmpeg_started_at_unix: nil,
+        restart_timer: nil,
+        restart_failures: 0,
+        metadata_persisted: false,
+        metadata_persist_attempt_ms: nil
+      })
+    end
+  end
+
+  defp recover_missing_ffmpeg(state) do
+    cond do
+      producer_alive?(state) ->
+        maybe_reset_restart_backoff(state)
+
+      state.restart_timer ->
+        %{state | port: nil, os_pid: nil, producer_handle: nil, ffmpeg_started_at_unix: nil}
+
+      true ->
+        reason = producer_failure_reason(state)
+
+        message =
+          case reason do
+            reason when is_binary(reason) and reason != "" ->
+              "ingest producer exited (#{reason}), restarting"
+
+            _other ->
+              "ingest producer health check found no process and no scheduled restart"
+          end
+
+        log_event(state.camera.name, :warning, message)
+
+        state
+        |> Map.put(:port, nil)
+        |> Map.put(:os_pid, nil)
+        |> Map.put(:producer_handle, nil)
+        |> Map.put(:ffmpeg_started_at_unix, nil)
+        |> Map.put(:log_partial, "")
+        |> Map.put(:metadata_persisted, false)
+        |> Map.put(:metadata_persist_attempt_ms, nil)
+        |> schedule_restart()
+    end
+  end
+
+  defp restart_after_exit(state, reason) do
+    Logger.warning("#{state.camera.name} ingest producer exited (#{reason}), restarting...")
+    log_event(state.camera.name, :warning, "ingest producer exited (#{reason}), restarting")
+
+    state =
+      state
+      |> Map.put(:port, nil)
+      |> Map.put(:os_pid, nil)
+      |> Map.put(:producer_handle, nil)
+      |> Map.put(:ffmpeg_started_at_unix, nil)
+      |> Map.put(:log_partial, "")
+      |> Map.put(:metadata_persisted, false)
+      |> Map.put(:metadata_persist_attempt_ms, nil)
+
+    if state.recording_enabled do
+      schedule_restart(state)
+    else
+      state
+    end
+  end
+
+  defp stop_ffmpeg(%{camera: camera} = state) do
+    case producer_handle(state) do
+      nil ->
+        :ok
+
+      handle ->
+        module = producer_module(state)
+        Logger.info("Stopping #{module.name()} for #{camera.name}")
+        log_event(camera.name, :info, "Stopping #{module.name()}")
+        module.stop(handle, camera_stop_timeout_ms(state), @signal_poll_ms)
+    end
+  end
+
+  defp stop_ffmpeg(_state), do: :ok
+
+  defp producer_alive?(state) do
+    state
+    |> producer_module()
+    |> then(fn module -> module.alive?(producer_handle(state)) end)
+  end
+
+  defp producer_failure_reason(state) do
+    module = producer_module(state)
+
+    if function_exported?(module, :failure_reason, 1) do
+      module.failure_reason(producer_handle(state))
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp producer_runtime_info(state, opts) do
+    module = producer_module(state)
+    handle = producer_handle(state)
+
+    if function_exported?(module, :runtime_info, 2) do
+      module.runtime_info(handle, opts)
+    else
+      module.runtime_info(handle)
+    end
+  rescue
+    _error -> empty_runtime_info()
+  catch
+    :exit, _reason -> empty_runtime_info()
+  end
+
+  defp empty_runtime_info do
+    %{
+      native_thread_id: nil,
+      native_thread_name: nil,
+      metadata_persist_result: :skipped,
+      ingest_stats: %{}
+    }
+  end
+
+  defp producer_module(%{producer_module: producer_module}) when is_atom(producer_module) do
+    producer_module
+  end
+
+  defp producer_module(_state), do: FFmpegProducer
+
+  defp producer_module_for_state(_config, _camera, %{producer_handle: producer_handle} = state)
+       when is_map(producer_handle) do
+    producer_module(state)
+  end
+
+  defp producer_module_for_state(config, camera, _state) do
+    Producer.module(config, camera)
+  end
+
+  defp producer_handle(%{producer_handle: producer_handle}) when is_map(producer_handle) do
+    producer_handle
+  end
+
+  defp producer_handle(%{port: port} = state) when not is_nil(port) do
+    %{
+      port: port,
+      os_pid: Map.get(state, :os_pid),
+      args: Map.get(state, :last_args, []),
+      started_at_unix: Map.get(state, :ffmpeg_started_at_unix)
+    }
+  end
+
+  defp producer_handle(_state), do: nil
+
+  defp ffmpeg_uptime_seconds(true, started_at_unix) when is_integer(started_at_unix) do
+    max(System.system_time(:second) - started_at_unix, 0)
+  end
+
+  defp ffmpeg_uptime_seconds(_running, _started_at_unix), do: nil
+
+  defp runtime_status(state) do
+    running = producer_alive?(state)
+    started_at_unix = if running, do: Map.get(state, :ffmpeg_started_at_unix)
+    module = producer_module(state)
+
+    runtime_info =
+      if running, do: producer_runtime_info(state, persist_metadata: false), else: %{}
+
+    %{
+      enabled: Map.get(state, :recording_enabled, false),
+      running: running,
+      restarting: not is_nil(state.restart_timer),
+      restart_failures: restart_failures(state),
+      os_pid: Map.get(state, :os_pid),
+      ffmpeg_started_at_unix: started_at_unix,
+      ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix),
+      last_args: Map.get(state, :last_args, []),
+      ingest_producer: module.name(),
+      native_thread_id: Map.get(runtime_info, :native_thread_id),
+      native_thread_name: Map.get(runtime_info, :native_thread_name),
+      ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
+      runner_pid: self()
+    }
+  end
+
+  defp maybe_persist_runtime_metadata(%{metadata_persisted: true} = state), do: state
+
+  defp maybe_persist_runtime_metadata(state) do
+    cond do
+      not producer_alive?(state) ->
+        state
+
+      not metadata_persist_due?(state) ->
+        state
+
+      true ->
+        runtime_info = producer_runtime_info(state, persist_metadata: true)
+        result = Map.get(runtime_info, :metadata_persist_result)
+
+        %{
+          state
+          | metadata_persisted: result in [:stored, :current],
+            metadata_persist_attempt_ms: System.monotonic_time(:millisecond)
+        }
+    end
+  end
+
+  defp metadata_persist_due?(state) do
+    case Map.get(state, :metadata_persist_attempt_ms) do
+      nil -> true
+      attempt_ms -> System.monotonic_time(:millisecond) - attempt_ms >= @metadata_persist_retry_ms
+    end
+  end
+
+  defp publish_runtime_status(%{camera: %Camera{name: camera_name}} = state) do
+    RuntimeState.put_status(camera_name, runtime_status(state))
+  end
+
+  defp publish_runtime_status(_state), do: :ok
+
+  defp publish_runtime_status(%{camera: %Camera{name: camera_name}}, status)
+       when is_map(status) do
+    RuntimeState.put_status(camera_name, status)
+  end
+
+  defp publish_runtime_status(_state, _status), do: :ok
+
+  defp noreply(state) do
+    publish_runtime_status(state)
+
+    if large_process_heap?() do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp noreply(state, timeout) do
+    publish_runtime_status(state)
+    {:noreply, state, timeout}
+  end
+
+  defp reply_status(status, state) do
+    if large_process_heap?() do
+      {:reply, status, state, :hibernate}
+    else
+      {:reply, status, state}
+    end
+  end
+
+  defp large_process_heap? do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when bytes >= @compact_memory_threshold_bytes -> true
+      _other -> false
+    end
+  end
+
+  defp refresh_runtime_state(state) do
+    config = Store.get()
+
+    case Store.fetch_camera(state.camera.name) do
+      {:ok, camera} ->
+        Map.merge(state, %{
+          camera: camera,
+          producer_module: producer_module_for_state(config, camera, state),
+          recording_enabled: RuntimeState.runtime_enabled?(camera.name, camera.enabled),
+          restart_delay_ms: config.ffmpeg_restart_delay_ms,
+          camera_stop_timeout_ms: config.camera_stop_timeout_ms
+        })
+
+      :error ->
+        %{
+          state
+          | recording_enabled: false,
+            restart_delay_ms: config.ffmpeg_restart_delay_ms,
+            camera_stop_timeout_ms: config.camera_stop_timeout_ms
+        }
+    end
+  end
+
+  defp capture_ffmpeg_output(data, state) do
+    text = state.log_partial <> safe_text(data)
+    {lines, partial} = split_log_lines(text)
+
+    entries =
+      lines
+      |> Enum.map(&sanitize_log_line/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map(fn line -> %{level: classify_log_line(line), message: line} end)
+
+    FFmpegLogStore.append_many(state.camera.name, entries, %{
+      source: producer_module(state).log_source(),
+      osPid: state.os_pid
+    })
+
+    %{state | log_partial: truncate_partial(partial)}
+  end
+
+  defp safe_text(data) when is_binary(data) do
+    if String.valid?(data) do
+      data
+    else
+      data |> :binary.bin_to_list() |> List.to_string()
+    end
+  end
+
+  defp split_log_lines(text) do
+    parts = String.split(text, ~r/\r\n|\n|\r/, trim: false)
+
+    if String.ends_with?(text, "\n") or String.ends_with?(text, "\r") do
+      {parts, ""}
+    else
+      {Enum.drop(parts, -1), List.last(parts) || ""}
+    end
+  end
+
+  defp sanitize_log_line(line) do
+    line
+    |> String.replace(~r/\e\[[0-9;]*[A-Za-z]/, "")
+    |> String.trim()
+  end
+
+  defp classify_log_line(line) do
+    downcased = String.downcase(line)
+
+    cond do
+      String.contains?(downcased, ["error", "failed", "invalid", "not found"]) -> :error
+      String.contains?(downcased, ["warning", "deprecated"]) -> :warning
+      true -> :info
+    end
+  end
+
+  defp truncate_partial(partial) when byte_size(partial) <= @max_partial_log_bytes, do: partial
+
+  defp truncate_partial(partial) do
+    binary_part(partial, byte_size(partial) - @max_partial_log_bytes, @max_partial_log_bytes)
+  rescue
+    ArgumentError -> String.slice(partial, -@max_partial_log_bytes, @max_partial_log_bytes)
+  end
+
+  defp restart_delay_ms(%{restart_delay_ms: delay_ms}) when is_integer(delay_ms) do
+    max(delay_ms, 0)
+  end
+
+  defp restart_delay_ms(%{config: %{ffmpeg_restart_delay_ms: delay_ms}})
+       when is_integer(delay_ms) do
+    max(delay_ms, 0)
+  end
+
+  defp restart_delay_ms(_state), do: 5_000
+
+  defp restart_failures(%{restart_failures: failures}) when is_integer(failures) and failures > 0,
+    do: failures
+
+  defp restart_failures(_state), do: 0
+
+  defp restart_backoff_ms(state, restart_failures) do
+    base_delay_ms = max(restart_delay_ms(state), 1)
+    exponent = restart_failures |> max(1) |> Kernel.-(1) |> min(10)
+    factor = Integer.pow(2, exponent)
+
+    min(base_delay_ms * factor, @restart_backoff_max_ms)
+  end
+
+  defp maybe_reset_restart_backoff(state) do
+    if restart_failures(state) > 0 and stable_uptime?(state) do
+      Map.put(state, :restart_failures, 0)
+    else
+      state
+    end
+  end
+
+  defp stable_uptime?(state) do
+    case runtime_status(state).ffmpeg_uptime_seconds do
+      seconds when is_integer(seconds) and seconds >= @restart_success_reset_seconds -> true
+      _other -> false
+    end
+  end
+
+  defp camera_stop_timeout_ms(%{camera_stop_timeout_ms: timeout_ms})
+       when is_integer(timeout_ms) do
+    max(timeout_ms, 0)
+  end
+
+  defp camera_stop_timeout_ms(%{config: %{camera_stop_timeout_ms: timeout_ms}})
+       when is_integer(timeout_ms) do
+    max(timeout_ms, 0)
+  end
+
+  defp camera_stop_timeout_ms(_state), do: 3_000
+
+  defp compact_args(args) when is_list(args) do
+    args
+    |> Enum.take(@max_last_args)
+    |> Enum.map(&compact_arg/1)
+  end
+
+  defp compact_args(_args), do: []
+
+  defp compact_arg(arg) when is_binary(arg) and byte_size(arg) > @max_arg_bytes do
+    binary_part(arg, 0, @max_arg_bytes) <> "..."
+  rescue
+    ArgumentError -> String.slice(arg, 0, @max_arg_bytes) <> "..."
+  end
+
+  defp compact_arg(arg) when is_binary(arg), do: arg
+  defp compact_arg(arg), do: inspect(arg)
+
+  defp compact_producer_handle(handle, last_args) when is_map(handle) do
+    handle
+    |> Map.drop([:executable, :args])
+    |> Map.put(:args, last_args)
+  end
+
+  defp compact_producer_handle(handle, _last_args), do: handle
+
+  defp log_event(camera_name, level, message) do
+    FFmpegLogStore.append(camera_name, level, message, %{source: "runner"})
+
+    unless String.starts_with?(message, "Args:") do
+      EventLogStore.append(level, "#{camera_name}: #{message}", %{
+        source: "ingest_runner",
+        event: "ingest_producer",
+        camera: camera_name
+      })
+    end
+  end
+end

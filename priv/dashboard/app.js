@@ -1,6 +1,5 @@
 (() => {
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
-  const LEGACY_MANAGEMENT_TOKEN_KEY = "simple-dvr-token";
 
   const state = {
     previous: null,
@@ -92,7 +91,7 @@
   }
 
   function token() {
-    return sessionStorage.getItem(MANAGEMENT_TOKEN_KEY) || sessionStorage.getItem(LEGACY_MANAGEMENT_TOKEN_KEY) || "";
+    return sessionStorage.getItem(MANAGEMENT_TOKEN_KEY) || "";
   }
 
   function applyQueryToken() {
@@ -110,7 +109,6 @@
 
     if (queryToken) {
       sessionStorage.setItem(MANAGEMENT_TOKEN_KEY, queryToken);
-      sessionStorage.removeItem(LEGACY_MANAGEMENT_TOKEN_KEY);
     }
     if (changed && window.history && window.history.replaceState) {
       window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);

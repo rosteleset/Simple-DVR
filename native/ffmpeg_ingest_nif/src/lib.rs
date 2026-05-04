@@ -2756,4 +2756,4 @@ mod tests {
     }
 }
 
-rustler::init!("Elixir.SimpleMediaServer.Native.FFmpegIngest", load = load);
+rustler::init!("Elixir.SesameDvr.Native.FFmpegIngest", load = load);

@@ -10,7 +10,7 @@ Sesame DVR — Elixir-сервис, который использует:
 - HTTP endpoint для live, archive, preview, export и status
 - `nginx` как опциональный production reverse proxy и file alias
 
-Основная точка входа находится в `mix`-проекте `simple_media_server`.
+Основная точка входа находится в `mix`-проекте `sesame_dvr`.
 
 ## Требования
 
@@ -182,11 +182,11 @@ Playback-авторизация:
 Опциональные настройки безопасности:
 
 ```bash
-export SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN='change-this-token'
-export SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=false
+export SESAME_DVR_MANAGEMENT_TOKEN='change-this-token'
+export SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=false
 ```
 
-Если задан `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, каждый management-запрос должен содержать `Authorization: Bearer <token>` или `X-Management-Token: <token>`. Remote-клиенты принимаются только при `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и валидном токене.
+Если задан `SESAME_DVR_MANAGEMENT_TOKEN`, каждый management-запрос должен содержать `Authorization: Bearer <token>` или `X-Management-Token: <token>`. Remote-клиенты принимаются только при `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` и валидном токене.
 
 Примеры:
 
@@ -229,20 +229,20 @@ curl -X POST http://127.0.0.1:3000/api/onvif/events/subscriptions/bulk \
 CLI из исходного дерева вызывает тот же HTTP API:
 
 ```bash
-mix simple_media_server.streams list
-mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream
-mix simple_media_server.streams modify cam3 --retention-days 180m
-mix simple_media_server.streams stop cam3
-mix simple_media_server.streams start cam3
-mix simple_media_server.streams disable cam3
-mix simple_media_server.streams enable cam3
-mix simple_media_server.streams delete cam3
-mix simple_media_server.streams bulk start cam1 cam2
-mix simple_media_server.streams bulk-status bulk-1
-mix simple_media_server.streams stop cam1 cam2
+mix sesame_dvr.streams list
+mix sesame_dvr.streams add --name cam3 --source rtsp://login:password@camera-host/stream
+mix sesame_dvr.streams modify cam3 --retention-days 180m
+mix sesame_dvr.streams stop cam3
+mix sesame_dvr.streams start cam3
+mix sesame_dvr.streams disable cam3
+mix sesame_dvr.streams enable cam3
+mix sesame_dvr.streams delete cam3
+mix sesame_dvr.streams bulk start cam1 cam2
+mix sesame_dvr.streams bulk-status bulk-1
+mix sesame_dvr.streams stop cam1 cam2
 ```
 
-CLI использует `SIMPLE_MEDIA_SERVER_API_URL`, либо `http://127.0.0.1:$PORT`, либо `http://127.0.0.1:3000`. Для явного адреса используйте `--base-url`. Токен передавайте через `--token` или `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
+CLI использует `SESAME_DVR_API_URL`, либо `http://127.0.0.1:$PORT`, либо `http://127.0.0.1:3000`. Для явного адреса используйте `--base-url`. Токен передавайте через `--token` или `SESAME_DVR_MANAGEMENT_TOKEN`.
 
 ## Web-панель администратора
 
@@ -253,7 +253,7 @@ http://127.0.0.1:3000/admin
 http://127.0.0.1:3000/dashboard
 ```
 
-Это статические UI, которые отдаёт Elixir-приложение. Изменение, runtime start/stop, config enable/disable, массовые операции, удаление потоков, чтение клиентских сессий и чтение состояния сервера защищены через `SimpleMediaServer.Web.ManagementAuth`.
+Это статические UI, которые отдаёт Elixir-приложение. Изменение, runtime start/stop, config enable/disable, массовые операции, удаление потоков, чтение клиентских сессий и чтение состояния сервера защищены через `SesameDvr.Web.ManagementAuth`.
 
 Панель также использует endpoints мониторинга и воспроизведения:
 
@@ -282,13 +282,13 @@ http://127.0.0.1:3000/dashboard
 
 Для текущего выбранного потока панель также показывает поддерживаемые playback/archive и management API URL и копирует их в формате `METHOD URL`.
 
-Страница `/dashboard` перенаправляет на `/admin#dashboard`. Dashboard имеет режимы `Графики` и `Текущее состояние`. Режим `Графики` читает `GET /api/system/history`, где Sesame DVR хранит компактную историю системных показателей за 7 суток в state dir; доступны масштабы неделя, сутки, 6 часов и час. По умолчанию сбор идёт раз в 60 секунд в `system-metrics-history.jsonl`; путь, период и retention можно переопределить через `SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_PATH`, `SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_INTERVAL_MS` и `SIMPLE_MEDIA_SERVER_SYSTEM_METRICS_HISTORY_RETENTION_MS`. Режим `Текущее состояние` опрашивает `GET /api/system/status` и `GET /api/system/ingest_profile`, показывает загрузку CPU/ядер, load average, RAM/swap, top процессов, per-stream ingest CPU/stage counters, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback. Dashboard принимает тот же query/session management token, что и `/admin`, но намеренно не показывает видимую форму ввода токена.
+Страница `/dashboard` перенаправляет на `/admin#dashboard`. Dashboard имеет режимы `Графики` и `Текущее состояние`. Режим `Графики` читает `GET /api/system/history`, где Sesame DVR хранит компактную историю системных показателей за 7 суток в state dir; доступны масштабы неделя, сутки, 6 часов и час. По умолчанию сбор идёт раз в 60 секунд в `system-metrics-history.jsonl`; путь, период и retention можно переопределить через `SESAME_DVR_SYSTEM_METRICS_HISTORY_PATH`, `SESAME_DVR_SYSTEM_METRICS_HISTORY_INTERVAL_MS` и `SESAME_DVR_SYSTEM_METRICS_HISTORY_RETENTION_MS`. Режим `Текущее состояние` опрашивает `GET /api/system/status` и `GET /api/system/ingest_profile`, показывает загрузку CPU/ядер, load average, RAM/swap, top процессов, per-stream ingest CPU/stage counters, сетевые counters/rates и использование дисков. На Linux данные читаются из `/proc`; на non-Linux host возвращается доступный fallback. Dashboard принимает тот же query/session management token, что и `/admin`, но намеренно не показывает видимую форму ввода токена.
 
 Заметки по безопасности:
 
 - Локальное использование через `http://127.0.0.1:3000/admin` или `/dashboard` работает в рамках стандартной local-only политики management API.
 - Для production remote-доступа предпочтителен SSH tunnel до локального порта сервиса.
-- Если remote-управление осознанно публикуется через nginx, задайте `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, включите `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
+- Если remote-управление осознанно публикуется через nginx, задайте `SESAME_DVR_MANAGEMENT_TOKEN`, включите `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
 - Не публикуйте `/api/streams*`, `/api/onvif*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` без токена.
 - Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>` или `/dashboard?token=<token>`. Панели также принимают `management_token` и `managementToken`, сохраняют токен в `sessionStorage` и убирают токен из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
 
@@ -311,7 +311,7 @@ scripts/write-version-info.sh
 MIX_ENV=prod mix compile
 scripts/build-ffmpeg-ingest-nif.sh
 MIX_ENV=prod mix release
-test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
 ```
 
 Если на хосте сборки `/tmp` малый или забит, используйте отдельный temp:
@@ -323,7 +323,7 @@ scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
 TMPDIR=/var/dvr/tmp scripts/build-ffmpeg-ingest-nif.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
-test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
 ```
 
 `ffmpeg_ingest_nif.so` должен быть собран до `mix release`: release забирает
@@ -331,7 +331,7 @@ test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/n
 попал в release, `ffmpeg_nif` откатится на обычный `/usr/bin/ffmpeg` для
 каждого потока, что резко увеличит память сервиса. Production deploy должен
 падать на отсутствии
-`_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`,
+`_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so`,
 а не продолжать установку fallback-сборки.
 
 Если `rustup` или `mktemp` падает с ошибкой создания `/tmp/tmp.XXXXXXXXXX`,
@@ -358,7 +358,7 @@ auto-commit получит другой SHA, чем сборка, которую
 ```bash
 PORT=3000 \
 SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json \
-_build/prod/rel/simple_media_server/bin/simple_media_server start
+_build/prod/rel/sesame_dvr/bin/sesame_dvr start
 ```
 
 ## Опциональная привязка к серверу
@@ -367,48 +367,48 @@ _build/prod/rel/simple_media_server/bin/simple_media_server start
 
 Места хранения:
 
-- основной репозиторий `Sesame DVR`: `priv/license/simple-dvr-license-public.pem`
-- приватный Gitap-репозиторий `SesameWare/SimpleDVR-License-Keys`: `private/production/simple-dvr-license-private.pem`, `public/production/simple-dvr-license-public.pem`, `clients/<server>/fingerprint.txt`, `clients/<server>/license.json` и при необходимости `clients/<server>/public/`
+- основной репозиторий `Sesame DVR`: `priv/license/sesame-dvr-license-public.pem`
+- приватный Gitap-репозиторий `SesameWare/SesameDVR-License-Keys`: `private/production/sesame-dvr-license-private.pem`, `public/production/sesame-dvr-license-public.pem`, `clients/<server>/fingerprint.txt`, `clients/<server>/license.json` и при необходимости `clients/<server>/public/`
 - production-сервер: только установленный `license.json`, например `/var/lib/sesame-dvr/license.json` или другой путь из `SESAME_DVR_LICENSE_PATH`
 
 Один раз создайте production-ключ для выпуска лицензий и запишите приватный ключ только в приватный key-repo:
 
 ```bash
-mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
-openssl genrsa -out ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem 3072
-openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem -pubout -out ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem
+mkdir -p ../SesameDVR-License-Keys/private/production ../SesameDVR-License-Keys/public/production
+openssl genrsa -out ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem 3072
+openssl rsa -in ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem -pubout -out ../SesameDVR-License-Keys/public/production/sesame-dvr-license-public.pem
 ```
 
-Публичный ключ по умолчанию лежит в `priv/license/simple-dvr-license-public.pem` и компилируется в release. Если ключ ротируется, замените этот public key перед сборкой:
+Публичный ключ по умолчанию лежит в `priv/license/sesame-dvr-license-public.pem` и компилируется в release. Если ключ ротируется, замените этот public key перед сборкой:
 
 ```bash
-cp ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem priv/license/simple-dvr-license-public.pem
+cp ../SesameDVR-License-Keys/public/production/sesame-dvr-license-public.pem priv/license/sesame-dvr-license-public.pem
 MIX_ENV=prod mix release
 ```
 
-Для разовой сборки также можно переопределить public key на этапе компиляции через `SESAME_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/simple-dvr-license-public.pem`.
+Для разовой сборки также можно переопределить public key на этапе компиляции через `SESAME_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/sesame-dvr-license-public.pem`.
 
 Получите fingerprint целевого сервера. Если исходники есть, можно использовать Mix task:
 
 ```bash
-mix simple_media_server.license fingerprint
+mix sesame_dvr.license fingerprint
 ```
 
 На сервере только с release без исходников используйте release eval:
 
 ```bash
-/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
-  'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
+/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr eval \
+  'IO.puts(Jason.encode!(SesameDvr.HostFingerprint.snapshot(), pretty: true))'
 ```
 
 Подпишите license на машине выпуска лицензий:
 
 ```bash
-mix simple_media_server.license sign \
+mix sesame_dvr.license sign \
   --fingerprint <fingerprint> \
-  --private-key ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem \
+  --private-key ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem \
   --server-name video-server-1 \
-  --out ../SimpleDVR-License-Keys/clients/video-server-1/license.json
+  --out ../SesameDVR-License-Keys/clients/video-server-1/license.json
 ```
 
 Дополнительные поля лицензии:
@@ -421,7 +421,7 @@ mix simple_media_server.license sign \
 Установите лицензию и включите обязательную проверку:
 
 ```bash
-sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
+sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SesameDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
 sudo systemctl edit sesame-dvr
 ```
 
@@ -436,7 +436,7 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 Проверить license перед рестартом можно так:
 
 ```bash
-mix simple_media_server.license verify --path license.json --fingerprint <fingerprint>
+mix sesame_dvr.license verify --path license.json --fingerprint <fingerprint>
 ```
 
 Эта проверка защищает от случайного или простого переиспользования одного release на другой машине. Она не является абсолютной DRM-защитой от пользователя с root-доступом, который может заменить release или поменять runtime-окружение.
@@ -451,7 +451,7 @@ scripts/deploy-rbt-unprotected.sh
 
 Практические server-specific детали для `rbt.sesameware.com` поддерживаются в
 [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md). Важные отличия этого
-стенда: unit называется `simple-media-server`, config лежит в
+стенда: unit называется `sesame-dvr`, config лежит в
 `/opt/sesame-dvr/config.json`, state-dir используется `/var/lib/sesame-dvr`,
 SRS удалён, а `/:camera/whep/` в nginx должен проксироваться в Sesame DVR
 `127.0.0.1:3000`.
@@ -462,7 +462,7 @@ SRS удалён, а `/:camera/whep/` в nginx должен проксирова
 - не копирует и не перезаписывает `config.json` или `license.json`;
 - собирает `MIX_ENV=prod` release на самом `rbt`;
 - ставит systemd override `zz-unprotected-rbt.conf`;
-- перезапускает unit `simple-media-server`.
+- перезапускает unit `sesame-dvr`.
 
 Override явно отключает обязательность лицензии и уводит путь лицензии в заведомо отдельный файл внутри install directory:
 
@@ -479,7 +479,7 @@ Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled
 RBT_HOST=openclaw@rbt.sesameware.com \
 REMOTE_DIR=/opt/sesame-dvr \
 REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json \
-SERVICE=simple-media-server \
+SERVICE=sesame-dvr \
 PORT=3000 \
 BUILD_TMP_DIR=/var/dvr/tmp \
 scripts/deploy-rbt-unprotected.sh
@@ -491,7 +491,7 @@ scripts/deploy-rbt-unprotected.sh
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com \
-SERVICE=simple-media-server \
+SERVICE=sesame-dvr \
 scripts/rbt-smoke-check.sh
 ```
 
@@ -516,8 +516,8 @@ StateDirectoryMode=0750
 Environment=PORT=3000
 Environment=SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-ExecStart=/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server start
-ExecStop=/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server stop
+ExecStart=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr start
+ExecStop=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr stop
 Restart=always
 RestartSec=3
 
@@ -574,10 +574,10 @@ runtime-операцию. Для диагностики CPU/RSS сравнива
 
 Если обновить код и nginx alias без миграции, старый архив в `/var/dvr/<camera>/...` не будет найден. Миграцию нужно делать при остановленном Sesame DVR, чтобы ffmpeg не писал файлы в старое дерево во время переноса.
 
-Команды для стандартного `dvrRoot=/var/dvr`. Задайте имя systemd unit, который реально запускает Elixir-сервис; на rbt staging это `simple-media-server`.
+Команды для стандартного `dvrRoot=/var/dvr`. Задайте имя systemd unit, который реально запускает Elixir-сервис; на rbt staging это `sesame-dvr`.
 
 ```bash
-SERVICE=simple-media-server
+SERVICE=sesame-dvr
 
 sudo systemctl stop "$SERVICE"
 

@@ -1,0 +1,183 @@
+defmodule SesameDvr.Camera.FFmpegLogStore do
+  @moduledoc false
+
+  use GenServer
+
+  @default_limit 300
+  @max_entries 500
+  @max_message_bytes 4_000
+  @max_stream_bytes 256_000
+  @hibernate_after_ms 5_000
+
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, %{seq: 0, streams: %{}},
+      name: __MODULE__,
+      hibernate_after: @hibernate_after_ms
+    )
+  end
+
+  def append(camera_name, level, message, meta \\ %{})
+      when is_binary(camera_name) and is_binary(message) do
+    GenServer.cast(__MODULE__, {:append, camera_name, entry(level, message, meta)})
+  end
+
+  def append_many(camera_name, entries, meta \\ %{})
+      when is_binary(camera_name) and is_list(entries) do
+    normalized =
+      entries
+      |> Enum.map(&normalize_entry(&1, meta))
+      |> Enum.reject(&is_nil/1)
+
+    if normalized != [] do
+      GenServer.cast(__MODULE__, {:append_many, camera_name, normalized})
+    end
+
+    :ok
+  end
+
+  def list(camera_name, limit \\ @default_limit) when is_binary(camera_name) do
+    GenServer.call(__MODULE__, {:list, camera_name, normalize_limit(limit)})
+  end
+
+  def clear(camera_name) when is_binary(camera_name) do
+    GenServer.cast(__MODULE__, {:clear, camera_name})
+  end
+
+  @impl true
+  def init(state) do
+    Process.flag(:fullsweep_after, 10)
+    {:ok, state, :hibernate}
+  end
+
+  @impl true
+  def handle_cast({:append, camera_name, entry}, state) do
+    {:noreply, append_entries(state, camera_name, [entry])}
+  end
+
+  @impl true
+  def handle_cast({:append_many, camera_name, entries}, state) do
+    {:noreply, append_entries(state, camera_name, entries)}
+  end
+
+  @impl true
+  def handle_cast({:clear, camera_name}, state) do
+    {:noreply, update_in(state.streams, &Map.delete(&1, camera_name)), :hibernate}
+  end
+
+  @impl true
+  def handle_call({:list, camera_name, limit}, _from, state) do
+    logs =
+      state.streams
+      |> Map.get(camera_name, [])
+      |> stream_entries()
+      |> Enum.take(limit)
+      |> Enum.reverse()
+
+    {:reply, logs, state}
+  end
+
+  defp append_entries(state, camera_name, entries) do
+    {stamped, next_seq} =
+      Enum.map_reduce(entries, state.seq, fn entry, seq ->
+        next = seq + 1
+
+        stamped_entry =
+          entry
+          |> Map.put(:seq, next)
+          |> Map.put(:timestamp, DateTime.utc_now() |> DateTime.to_iso8601())
+
+        {stamped_entry, next}
+      end)
+
+    streams =
+      Map.update(state.streams, camera_name, Enum.reverse(stamped), fn existing ->
+        Enum.reverse(stamped) ++ stream_entries(existing)
+      end)
+      |> Map.update!(camera_name, &trim_stream/1)
+
+    %{state | seq: next_seq, streams: streams}
+  end
+
+  defp stream_entries(%{entries: entries}) when is_list(entries), do: entries
+  defp stream_entries(entries) when is_list(entries), do: entries
+  defp stream_entries(_entries), do: []
+
+  defp trim_stream(entries) when is_list(entries) do
+    {trimmed, bytes} =
+      entries
+      |> Enum.take(@max_entries)
+      |> Enum.reduce_while({[], 0}, fn entry, {acc, total_bytes} ->
+        bytes = term_size_bytes(entry)
+
+        if acc == [] or total_bytes + bytes <= @max_stream_bytes do
+          {:cont, {[entry | acc], total_bytes + bytes}}
+        else
+          {:halt, {acc, total_bytes}}
+        end
+      end)
+
+    %{entries: Enum.reverse(trimmed), bytes: bytes}
+  end
+
+  defp trim_stream(%{entries: entries}), do: trim_stream(entries)
+  defp trim_stream(_entries), do: %{entries: [], bytes: 0}
+
+  defp normalize_entry(%{message: message} = raw, meta) when is_binary(message) do
+    level = Map.get(raw, :level) || Map.get(raw, "level") || :info
+
+    entry(level, message, Map.merge(meta, Map.drop(raw, [:level, :message, "level", "message"])))
+  end
+
+  defp normalize_entry({level, message}, meta) when is_binary(message) do
+    entry(level, message, meta)
+  end
+
+  defp normalize_entry(message, meta) when is_binary(message) do
+    entry(:info, message, meta)
+  end
+
+  defp normalize_entry(_entry, _meta), do: nil
+
+  defp entry(level, message, meta) do
+    meta
+    |> normalize_meta()
+    |> Map.merge(%{
+      level: normalize_level(level),
+      message: truncate_message(message)
+    })
+  end
+
+  defp normalize_meta(meta) when is_map(meta), do: meta
+  defp normalize_meta(_meta), do: %{}
+
+  defp normalize_level(level) when is_atom(level), do: Atom.to_string(level)
+  defp normalize_level(level) when is_binary(level), do: level
+  defp normalize_level(_level), do: "info"
+
+  defp normalize_limit(limit) when is_binary(limit) do
+    case Integer.parse(limit) do
+      {number, ""} -> normalize_limit(number)
+      _other -> @default_limit
+    end
+  end
+
+  defp normalize_limit(limit) when is_integer(limit) do
+    limit
+    |> max(1)
+    |> min(@max_entries)
+  end
+
+  defp normalize_limit(_limit), do: @default_limit
+
+  defp truncate_message(message) when byte_size(message) <= @max_message_bytes, do: message
+
+  defp truncate_message(message) do
+    String.slice(message, 0, @max_message_bytes) <> "..."
+  end
+
+  defp term_size_bytes(term) do
+    :erlang.external_size(term)
+  rescue
+    _error -> :erts_debug.flat_size(term) * :erlang.system_info(:wordsize)
+  end
+end

@@ -1,0 +1,137 @@
+defmodule SesameDvr.Application do
+  @moduledoc false
+
+  use Application
+
+  require Logger
+
+  @impl true
+  def start(_type, _args) do
+    SesameDvr.License.check_startup!()
+    configure_logger()
+
+    role = SesameDvr.runtime_role()
+
+    Logger.info("Starting Sesame DVR role=#{role}")
+
+    base_children = [
+      {SesameDvr.Config.Store, []},
+      {SesameDvr.EventLogStore, []},
+      {Registry, keys: :unique, name: SesameDvr.Registry}
+    ]
+
+    children =
+      base_children ++ role_children(role) ++ runtime_children(role)
+
+    opts = [strategy: :one_for_one, name: SesameDvr.Supervisor]
+    Supervisor.start_link(children, opts)
+  end
+
+  defp role_children(:onvif) do
+    onvif_children()
+  end
+
+  defp role_children(:dvr) do
+    [{SesameDvr.Onvif.EventStore, []} | dvr_children()]
+  end
+
+  defp role_children(:all) do
+    onvif_children() ++ dvr_children()
+  end
+
+  defp dvr_children do
+    [
+      {SesameDvr.Camera.RuntimeState, []},
+      {SesameDvr.Camera.FFmpegLogStore, []},
+      {SesameDvr.Camera.FFprobeStore, []},
+      {SesameDvr.SystemMetricsHistory, []},
+      {SesameDvr.Streams.BulkJobStore, []},
+      {SesameDvr.Web.HLSSessionStore, []},
+      {SesameDvr.Web.WebRTCSessionStore, []},
+      {SesameDvr.ReconciliationProfiler, []},
+      {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.SegmentIndexDynamicSupervisor},
+      {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.CameraDynamicSupervisor},
+      {Task.Supervisor, name: SesameDvr.BulkTaskSupervisor},
+      {Task.Supervisor, name: SesameDvr.ArchiveTaskSupervisor},
+      {Task.Supervisor, name: SesameDvr.PreviewTaskSupervisor},
+      {Task.Supervisor, name: SesameDvr.FFprobeTaskSupervisor}
+    ]
+  end
+
+  defp onvif_children do
+    [
+      {SesameDvr.Onvif.EventStore, []},
+      {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.OnvifEventDynamicSupervisor}
+    ]
+  end
+
+  defp runtime_children(role) do
+    if Application.get_env(:sesame_dvr, :start_runtime, true) do
+      runtime_children_for_role(role)
+    else
+      []
+    end
+  end
+
+  defp runtime_children_for_role(:onvif), do: onvif_runtime_children()
+
+  defp runtime_children_for_role(:dvr), do: dvr_runtime_children()
+
+  defp runtime_children_for_role(:all),
+    do: dvr_runtime_children() ++ [{SesameDvr.Onvif.Boot, []}]
+
+  defp dvr_runtime_children do
+    [
+      {SesameDvr.DVR.SegmentWatcher, []},
+      {SesameDvr.Boot, []},
+      {SesameDvr.Camera.RuntimeReconciler, []},
+      {SesameDvr.Retention.Scheduler, []},
+      {SesameDvr.Previews.Scheduler, []},
+      {Bandit, plug: {SesameDvr.Web.Router, []}, scheme: :http, port: SesameDvr.app_port()}
+    ]
+  end
+
+  defp onvif_runtime_children do
+    [
+      {SesameDvr.Onvif.Boot, []},
+      {Bandit,
+       plug: {SesameDvr.Web.OnvifRuntimeRouter, []},
+       scheme: :http,
+       ip: {127, 0, 0, 1},
+       port: SesameDvr.onvif_runtime_port()}
+    ]
+  end
+
+  defp configure_logger do
+    :logger.remove_primary_filter(:sesame_dvr_rtsp_connection_failure_reports)
+
+    :logger.add_primary_filter(
+      :sesame_dvr_rtsp_connection_failure_reports,
+      {&drop_rtsp_connection_failure_report/2, []}
+    )
+  end
+
+  defp drop_rtsp_connection_failure_report(%{level: :error, msg: msg}, _config) do
+    if logger_message_contains?(msg, "RTSP connection failed, reason:"), do: :stop, else: :ignore
+  end
+
+  defp drop_rtsp_connection_failure_report(_event, _config), do: :ignore
+
+  defp logger_message_contains?(msg, needle) do
+    msg
+    |> logger_message_to_binary()
+    |> String.contains?(needle)
+  rescue
+    _error -> false
+  end
+
+  defp logger_message_to_binary({:string, message}), do: IO.iodata_to_binary(message)
+
+  defp logger_message_to_binary({:format, format, args}),
+    do: IO.iodata_to_binary(:io_lib.format(format, args))
+
+  defp logger_message_to_binary({:report, report}), do: inspect(report)
+  defp logger_message_to_binary(message) when is_binary(message), do: message
+  defp logger_message_to_binary(message) when is_list(message), do: IO.iodata_to_binary(message)
+  defp logger_message_to_binary(message), do: inspect(message)
+end

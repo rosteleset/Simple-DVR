@@ -1,0 +1,143 @@
+defmodule SesameDvr.Web.ManagementAuth do
+  @moduledoc false
+
+  import Plug.Conn
+
+  alias SesameDvr.Web.AdminPassword
+  alias SesameDvr.Web.ControllerHelpers
+
+  def init(opts), do: opts
+
+  def authorized?(conn) do
+    remote_allowed_request?(conn) and
+      (admin_session_allowed?(conn) or token_allowed?(conn))
+  end
+
+  def remote_allowed_request?(conn), do: remote_allowed?(conn)
+
+  def call(%Plug.Conn{path_info: ["api", "admin", action]} = conn, _opts)
+      when action in ["session", "login", "logout"] do
+    if remote_allowed?(conn) do
+      conn
+    else
+      conn
+      |> ControllerHelpers.send_json(403, %{error: "management_api_local_only"})
+      |> halt()
+    end
+  end
+
+  def call(%Plug.Conn{path_info: ["api", api_group | _rest]} = conn, _opts)
+      when api_group in ["streams", "system", "sessions", "config", "logs", "onvif", "admin"] do
+    cond do
+      not remote_allowed?(conn) ->
+        conn
+        |> ControllerHelpers.send_json(403, %{error: "management_api_local_only"})
+        |> halt()
+
+      not authorized?(conn) ->
+        conn
+        |> ControllerHelpers.send_json(401, %{error: "management_api_unauthorized"})
+        |> halt()
+
+      true ->
+        conn
+    end
+  end
+
+  def call(conn, _opts), do: conn
+
+  defp remote_allowed?(conn) do
+    SesameDvr.management_allow_remote?() or local_request?(conn)
+  end
+
+  defp local_request?(conn) do
+    local_ip?(conn.remote_ip) and forwarded_ips_local?(conn)
+  end
+
+  defp forwarded_ips_local?(conn) do
+    conn
+    |> forwarded_ips()
+    |> Enum.all?(&local_ip?/1)
+  end
+
+  defp forwarded_ips(conn) do
+    x_forwarded_for =
+      conn
+      |> get_req_header("x-forwarded-for")
+      |> Enum.flat_map(fn value ->
+        value
+        |> String.split(",")
+        |> Enum.map(&String.trim/1)
+      end)
+
+    x_real_ip =
+      conn
+      |> get_req_header("x-real-ip")
+      |> Enum.map(&String.trim/1)
+
+    (x_forwarded_for ++ x_real_ip)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.flat_map(&parse_ip/1)
+  end
+
+  defp parse_ip(value) do
+    case :inet.parse_address(String.to_charlist(value)) do
+      {:ok, ip} -> [ip]
+      {:error, _reason} -> [:invalid]
+    end
+  end
+
+  defp local_ip?({127, _b, _c, _d}), do: true
+  defp local_ip?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
+  defp local_ip?(_ip), do: false
+
+  defp admin_session_allowed?(conn) do
+    password_hash = AdminPassword.password_hash()
+
+    if is_binary(password_hash) and password_hash != "" do
+      conn
+      |> fetch_cookies()
+      |> Map.get(:cookies, %{})
+      |> Map.get(AdminPassword.cookie_name())
+      |> AdminPassword.valid_session_token?(password_hash)
+    else
+      false
+    end
+  end
+
+  defp token_allowed?(conn) do
+    case SesameDvr.management_token() do
+      nil -> local_request?(conn)
+      "" -> local_request?(conn)
+      token -> provided_token_valid?(conn, token)
+    end
+  end
+
+  defp provided_token_valid?(conn, expected_token) do
+    conn
+    |> provided_tokens()
+    |> Enum.any?(&secure_equal?(&1, expected_token))
+  end
+
+  defp provided_tokens(conn) do
+    bearer_tokens =
+      conn
+      |> get_req_header("authorization")
+      |> Enum.flat_map(&bearer_token/1)
+
+    header_tokens = get_req_header(conn, "x-management-token")
+
+    bearer_tokens ++ header_tokens
+  end
+
+  defp bearer_token("Bearer " <> token), do: [String.trim(token)]
+  defp bearer_token("bearer " <> token), do: [String.trim(token)]
+  defp bearer_token(_header), do: []
+
+  defp secure_equal?(left, right)
+       when is_binary(left) and is_binary(right) and byte_size(left) == byte_size(right) do
+    Plug.Crypto.secure_compare(left, right)
+  end
+
+  defp secure_equal?(_left, _right), do: false
+end

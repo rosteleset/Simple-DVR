@@ -32,7 +32,7 @@ Default path:
 Override it with:
 
 ```bash
-export SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/sesame-dvr/config.json
+export SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json
 ```
 
 Default API port:
@@ -167,11 +167,11 @@ Playback authorization:
 Optional security settings:
 
 ```bash
-export SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN='change-this-token'
-export SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=false
+export SESAME_DVR_MANAGEMENT_TOKEN='change-this-token'
+export SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=false
 ```
 
-When `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` is set, every management request must include either `Authorization: Bearer <token>` or `X-Management-Token: <token>`. Remote clients are accepted only when `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true` and the token is valid.
+When `SESAME_DVR_MANAGEMENT_TOKEN` is set, every management request must include either `Authorization: Bearer <token>` or `X-Management-Token: <token>`. Remote clients are accepted only when `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` and the token is valid.
 
 Examples:
 
@@ -209,20 +209,20 @@ Bulk `action` accepts `start`, `stop`, `enable`, `disable`, and `delete`. `POST 
 The source-tree CLI wraps the same HTTP API:
 
 ```bash
-mix simple_media_server.streams list
-mix simple_media_server.streams add --name cam3 --source rtsp://login:password@camera-host/stream
-mix simple_media_server.streams modify cam3 --retention-days 180m
-mix simple_media_server.streams stop cam3
-mix simple_media_server.streams start cam3
-mix simple_media_server.streams disable cam3
-mix simple_media_server.streams enable cam3
-mix simple_media_server.streams delete cam3
-mix simple_media_server.streams bulk start cam1 cam2
-mix simple_media_server.streams bulk-status bulk-1
-mix simple_media_server.streams stop cam1 cam2
+mix sesame_dvr.streams list
+mix sesame_dvr.streams add --name cam3 --source rtsp://login:password@camera-host/stream
+mix sesame_dvr.streams modify cam3 --retention-days 180m
+mix sesame_dvr.streams stop cam3
+mix sesame_dvr.streams start cam3
+mix sesame_dvr.streams disable cam3
+mix sesame_dvr.streams enable cam3
+mix sesame_dvr.streams delete cam3
+mix sesame_dvr.streams bulk start cam1 cam2
+mix sesame_dvr.streams bulk-status bulk-1
+mix sesame_dvr.streams stop cam1 cam2
 ```
 
-The CLI uses `SIMPLE_MEDIA_SERVER_API_URL`, or `http://127.0.0.1:$PORT`, or `http://127.0.0.1:3000`. Use `--base-url` to override it. Pass a token through `--token` or `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`.
+The CLI uses `SESAME_DVR_API_URL`, or `http://127.0.0.1:$PORT`, or `http://127.0.0.1:3000`. Use `--base-url` to override it. Pass a token through `--token` or `SESAME_DVR_MANAGEMENT_TOKEN`.
 
 ## Web admin panel
 
@@ -233,7 +233,7 @@ http://127.0.0.1:3000/admin
 http://127.0.0.1:3000/dashboard
 ```
 
-They are static UIs served from the Elixir app. Stream edits, runtime start/stop, config enable/disable, bulk operations, deletion, client-session reads, and server-status reads are protected by `SimpleMediaServer.Web.ManagementAuth`.
+They are static UIs served from the Elixir app. Stream edits, runtime start/stop, config enable/disable, bulk operations, deletion, client-session reads, and server-status reads are protected by `SesameDvr.Web.ManagementAuth`.
 
 The panel also reads monitoring and playback endpoints:
 
@@ -270,7 +270,7 @@ Security notes:
 
 - Local use through `http://127.0.0.1:3000/admin` or `/dashboard` follows the default local-only management policy.
 - For production remote use, prefer an SSH tunnel to the local service port.
-- If you intentionally expose remote management through nginx, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN`, set `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
+- If you intentionally expose remote management through nginx, set `SESAME_DVR_MANAGEMENT_TOKEN`, set `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
 - Do not expose `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` tokenless.
 - To open a panel with a prefilled token, use `/admin?token=<token>` or `/dashboard?token=<token>`. The panels also accept `management_token` and `managementToken`, save the token to `sessionStorage`, and remove it from the address bar. Query-string tokens can still be logged by proxies before cleanup.
 
@@ -291,7 +291,7 @@ scripts/write-version-info.sh
 MIX_ENV=prod mix compile
 scripts/build-ffmpeg-ingest-nif.sh
 MIX_ENV=prod mix release
-test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
 ```
 
 If `/tmp` is constrained on build hosts, set a larger temp directory explicitly:
@@ -303,7 +303,7 @@ scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
 TMPDIR=/var/dvr/tmp scripts/build-ffmpeg-ingest-nif.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
-test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
 ```
 
 `ffmpeg_ingest_nif.so` must be built before `mix release`: the release copies
@@ -311,7 +311,7 @@ test -f _build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/n
 release, `ffmpeg_nif` falls back to one external `/usr/bin/ffmpeg` per stream,
 which can add tens of MiB per stream to the service cgroup. Production deploy
 must fail if
-`_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`
+`_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so`
 is missing instead of installing a fallback build.
 
 If `rustup` or `mktemp` fails while creating `/tmp/tmp.XXXXXXXXXX`, recreate the
@@ -337,8 +337,8 @@ Run the release:
 
 ```bash
 PORT=3000 \
-SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/sesame-dvr/config.json \
-_build/prod/rel/simple_media_server/bin/simple_media_server start
+SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json \
+_build/prod/rel/sesame_dvr/bin/sesame_dvr start
 ```
 
 ## Optional host-bound license
@@ -347,48 +347,48 @@ The service can be bound to a specific server with a signed `license.json`. This
 
 Storage locations:
 
-- main `Sesame DVR` repository: `priv/license/simple-dvr-license-public.pem`
-- private Gitap repository `SesameWare/SimpleDVR-License-Keys`: `private/production/simple-dvr-license-private.pem`, `public/production/simple-dvr-license-public.pem`, `clients/<server>/fingerprint.txt`, `clients/<server>/license.json`, and optionally `clients/<server>/public/`
+- main `Sesame DVR` repository: `priv/license/sesame-dvr-license-public.pem`
+- private Gitap repository `SesameWare/SesameDVR-License-Keys`: `private/production/sesame-dvr-license-private.pem`, `public/production/sesame-dvr-license-public.pem`, `clients/<server>/fingerprint.txt`, `clients/<server>/license.json`, and optionally `clients/<server>/public/`
 - production server: only the installed `license.json`, for example `/var/lib/sesame-dvr/license.json` or another path from `SESAME_DVR_LICENSE_PATH`
 
 Generate a production signing key once and write the private key only to the private key repository:
 
 ```bash
-mkdir -p ../SimpleDVR-License-Keys/private/production ../SimpleDVR-License-Keys/public/production
-openssl genrsa -out ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem 3072
-openssl rsa -in ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem -pubout -out ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem
+mkdir -p ../SesameDVR-License-Keys/private/production ../SesameDVR-License-Keys/public/production
+openssl genrsa -out ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem 3072
+openssl rsa -in ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem -pubout -out ../SesameDVR-License-Keys/public/production/sesame-dvr-license-public.pem
 ```
 
-The default public verification key is stored in `priv/license/simple-dvr-license-public.pem` and is compiled into the release. If you rotate the signing key, replace that public key file before building:
+The default public verification key is stored in `priv/license/sesame-dvr-license-public.pem` and is compiled into the release. If you rotate the signing key, replace that public key file before building:
 
 ```bash
-cp ../SimpleDVR-License-Keys/public/production/simple-dvr-license-public.pem priv/license/simple-dvr-license-public.pem
+cp ../SesameDVR-License-Keys/public/production/sesame-dvr-license-public.pem priv/license/sesame-dvr-license-public.pem
 MIX_ENV=prod mix release
 ```
 
-For one-off builds you can also override the public key at compile time with `SESAME_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/simple-dvr-license-public.pem`.
+For one-off builds you can also override the public key at compile time with `SESAME_DVR_LICENSE_PUBLIC_KEY_PATH=/secure/sesame-dvr-license-public.pem`.
 
 Get the target server fingerprint. With source code available you can use the Mix task:
 
 ```bash
-mix simple_media_server.license fingerprint
+mix sesame_dvr.license fingerprint
 ```
 
 On a source-less release host, use release eval instead:
 
 ```bash
-/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server eval \
-  'IO.puts(Jason.encode!(SimpleMediaServer.HostFingerprint.snapshot(), pretty: true))'
+/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr eval \
+  'IO.puts(Jason.encode!(SesameDvr.HostFingerprint.snapshot(), pretty: true))'
 ```
 
 Sign a license on the license issuing machine:
 
 ```bash
-mix simple_media_server.license sign \
+mix sesame_dvr.license sign \
   --fingerprint <fingerprint> \
-  --private-key ../SimpleDVR-License-Keys/private/production/simple-dvr-license-private.pem \
+  --private-key ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem \
   --server-name video-server-1 \
-  --out ../SimpleDVR-License-Keys/clients/video-server-1/license.json
+  --out ../SesameDVR-License-Keys/clients/video-server-1/license.json
 ```
 
 Optional license fields:
@@ -401,7 +401,7 @@ Optional license fields:
 Install and enable the license:
 
 ```bash
-sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SimpleDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
+sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SesameDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
 sudo systemctl edit sesame-dvr
 ```
 
@@ -416,7 +416,7 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 You can verify a license before restarting:
 
 ```bash
-mix simple_media_server.license verify --path license.json --fingerprint <fingerprint>
+mix sesame_dvr.license verify --path license.json --fingerprint <fingerprint>
 ```
 
 This check prevents accidental or casual reuse of the same release on another machine. It is not a cryptographic guarantee against someone who has root access and can replace the release or alter the runtime environment.
@@ -435,7 +435,7 @@ The script:
 - does not copy or overwrite `config.json` or `license.json`;
 - builds the `MIX_ENV=prod` release on `rbt`;
 - installs the `zz-unprotected-rbt.conf` systemd override;
-- restarts the `simple-media-server` unit.
+- restarts the `sesame-dvr` unit.
 
 The override explicitly disables mandatory licensing and points the license path at a separate non-existent file under the install directory:
 
@@ -452,7 +452,7 @@ If the host, install path, config path, service name, or port differs:
 RBT_HOST=openclaw@rbt.sesameware.com \
 REMOTE_DIR=/opt/sesame-dvr \
 REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json \
-SERVICE=simple-media-server \
+SERVICE=sesame-dvr \
 PORT=3000 \
 BUILD_TMP_DIR=/var/dvr/tmp \
 scripts/deploy-rbt-unprotected.sh
@@ -464,7 +464,7 @@ Run a post-deploy smoke check from the source tree:
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com \
-SERVICE=simple-media-server \
+SERVICE=sesame-dvr \
 scripts/rbt-smoke-check.sh
 ```
 
@@ -487,10 +487,10 @@ WorkingDirectory=/opt/sesame-dvr
 StateDirectory=sesame-dvr
 StateDirectoryMode=0750
 Environment=PORT=3000
-Environment=SIMPLE_MEDIA_SERVER_CONFIG_PATH=/opt/sesame-dvr/config.json
+Environment=SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-ExecStart=/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server start
-ExecStop=/opt/sesame-dvr/_build/prod/rel/simple_media_server/bin/simple_media_server stop
+ExecStart=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr start
+ExecStop=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr stop
 Restart=always
 RestartSec=3
 
@@ -500,7 +500,7 @@ WantedBy=multi-user.target
 
 The quoted `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
 
-`StateDirectory=sesame-dvr` creates `/var/lib/sesame-dvr` owned by the service user (`www-data` in this example). The Sesame DVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and `ffmpeg-args-rules.json` there, and protected installs often keep `license.json` there too. If the directory is missing or root-owned without write access for the service user, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed` and `:eacces`. If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/sesame-dvr`, or point `SIMPLE_MEDIA_SERVER_STATE_DIR` at a writable path.
+`StateDirectory=sesame-dvr` creates `/var/lib/sesame-dvr` owned by the service user (`www-data` in this example). The Sesame DVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and `ffmpeg-args-rules.json` there, and protected installs often keep `license.json` there too. If the directory is missing or root-owned without write access for the service user, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed` and `:eacces`. If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/sesame-dvr`, or point `SESAME_DVR_STATE_DIR` at a writable path.
 
 ## nginx
 
@@ -525,10 +525,10 @@ Versions before the split storage layout wrote everything under `/var/dvr/<camer
 
 If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while Sesame DVR is stopped so ffmpeg cannot write into the old tree during the move.
 
-Commands for the default `dvrRoot=/var/dvr`. Set `SERVICE` to the systemd unit that actually runs the Elixir service; the rbt staging host uses `simple-media-server`.
+Commands for the default `dvrRoot=/var/dvr`. Set `SERVICE` to the systemd unit that actually runs the Elixir service; the rbt staging host uses `sesame-dvr`.
 
 ```bash
-SERVICE=simple-media-server
+SERVICE=sesame-dvr
 
 sudo systemctl stop "$SERVICE"
 
@@ -597,9 +597,9 @@ The final `find` in `segments` should normally print nothing: preview files shou
 
 ## Config behavior
 
-- `SIMPLE_MEDIA_SERVER_CONFIG_PATH` changes the config file path
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, and `/api/system/*` with a bearer/header token
-- `SIMPLE_MEDIA_SERVER_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
+- `SESAME_DVR_CONFIG_PATH` changes the config file path
+- `SESAME_DVR_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, and `/api/system/*` with a bearer/header token
+- `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts
 - most global runtime settings are still read on application start

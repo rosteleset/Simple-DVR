@@ -2,8 +2,8 @@
 
 Optional Rust/Rustler helper for the hottest H264/H265 slice parsing paths.
 
-The Elixir code works without the native library. `SimpleMediaServer.Native.H26x`
-does not load `priv/native/h26x_nif.so` unless `SIMPLE_MEDIA_SERVER_H26X_NIF=1`
+The Elixir code works without the native library. `SesameDvr.Native.H26x`
+does not load `priv/native/h26x_nif.so` unless `SESAME_DVR_H26X_NIF=1`
 is set, and falls back to the existing Elixir parser if the library is absent or
 cannot be loaded. The Membrane parser integration is opt-in because small NIF
 calls can be as expensive as the Elixir fast-path.
@@ -11,9 +11,9 @@ calls can be as expensive as the Elixir fast-path.
 The Membrane parser path only uses the NIF when both conditions are true:
 
 - `priv/native/h26x_nif.so` is loadable by the current BEAM architecture.
-- `SIMPLE_MEDIA_SERVER_H26X_NIF=1` is set.
+- `SESAME_DVR_H26X_NIF=1` is set.
 
-Use `SIMPLE_MEDIA_SERVER_H26X_NIF_PATH=/absolute/path/to/h26x_nif.so` to test a
+Use `SESAME_DVR_H26X_NIF_PATH=/absolute/path/to/h26x_nif.so` to test a
 library outside `priv/native`.
 
 Build the platform-local library with:

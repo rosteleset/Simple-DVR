@@ -1,0 +1,982 @@
+defmodule SesameDvr.OnvifTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.OnvifDevice
+  alias SesameDvr.Config.Store
+  alias SesameDvr.Config.Writer
+  alias SesameDvr.EventLogStore
+  alias SesameDvr.Onvif
+  alias SesameDvr.Onvif.EventSubscriber
+  alias SesameDvr.Onvif.EventStore
+  alias SesameDvr.Onvif.Events
+
+  setup do
+    unique = System.unique_integer([:positive])
+    config_path = Path.join(System.tmp_dir!(), "sms_onvif_config_#{unique}.json")
+    old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
+
+    System.put_env("SESAME_DVR_CONFIG_PATH", config_path)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
+      File.rm(config_path)
+    end)
+
+    {:ok, config_path: config_path}
+  end
+
+  test "builds unique ONVIF candidates from RTSP URLs" do
+    cameras = [
+      %Camera{
+        name: "cam1",
+        source: "rtsp://admin:p%40ss@Camera-1.local:554/Streaming/Channels/101"
+      },
+      %Camera{
+        name: "cam2",
+        source: "rtsp://admin:p%40ss@camera-1.local/Streaming/Channels/102"
+      },
+      %Camera{name: "cam3", source: "https://example.invalid/video.ts"}
+    ]
+
+    assert [
+             %OnvifDevice{
+               name: "cam1",
+               host: "camera-1.local",
+               port: 80,
+               path: "/onvif/device_service",
+               username: "admin",
+               password: "p@ss",
+               source_streams: ["cam1", "cam2"]
+             }
+           ] = Onvif.candidates_from_cameras(cameras, ports: [80])
+  end
+
+  test "scan probes parsed candidates and persists only successful new devices", %{
+    config_path: config_path
+  } do
+    existing = %OnvifDevice{
+      id: "existing",
+      host: "existing.local",
+      port: 80,
+      path: "/onvif/device_service",
+      username: "admin",
+      password: "secret"
+    }
+
+    config = %Config{
+      cameras: [
+        %Camera{name: "existing", source: "rtsp://admin:secret@existing.local/live"},
+        %Camera{name: "ok", source: "rtsp://root:pass@ok.local/live"},
+        %Camera{name: "bad", source: "rtsp://root:pass@bad.local/live"}
+      ],
+      onvif_devices: [existing]
+    }
+
+    File.write!(config_path, Jason.encode!(Writer.to_map(config)))
+    :sys.replace_state(Store, fn _old_state -> config end)
+    EventLogStore.clear()
+
+    probe = fn
+      %OnvifDevice{host: "ok.local"} ->
+        {:ok, %{manufacturer: "Acme", model: "Cam"}}
+
+      %OnvifDevice{host: "bad.local"} ->
+        {:error, :timeout}
+    end
+
+    assert {:ok, result} = Onvif.scan_from_config(ports: [80], probe_fun: probe)
+    assert result.skippedExisting == 1
+    assert result.updatedExisting == 1
+    assert result.failed == 1
+    assert [%{"host" => "ok.local", "manufacturer" => "Acme", "model" => "Cam"}] = result.added
+
+    assert [updated_existing, added] = Store.onvif_devices()
+    assert updated_existing.id == existing.id
+    assert updated_existing.name == "existing"
+    assert updated_existing.source_streams == ["existing"]
+    assert added.host == "ok.local"
+    assert added.name == "ok"
+    assert added.source_streams == ["ok"]
+    assert added.last_status == "ok"
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert persisted["onvifDevices"] |> Enum.map(& &1["host"]) == ["existing.local", "ok.local"]
+
+    events = EventLogStore.list(20)
+
+    assert Enum.any?(
+             events,
+             &match?(%{event: "onvif_scan_started", candidates: 3, tested: 2}, &1)
+           )
+
+    assert Enum.any?(
+             events,
+             &match?(
+               %{event: "onvif_scan_completed", candidates: 3, tested: 2, added: 1, failed: 1},
+               &1
+             )
+           )
+  end
+
+  test "checks ONVIF capabilities and keeps previous cache on failure", %{
+    config_path: config_path
+  } do
+    cached = %{"media" => %{"available" => true, "xaddr" => "http://old/media"}}
+
+    ok = %OnvifDevice{
+      id: "ok",
+      host: "ok.local",
+      port: 80,
+      path: "/onvif/device_service"
+    }
+
+    bad = %OnvifDevice{
+      id: "bad",
+      host: "bad.local",
+      port: 80,
+      path: "/onvif/device_service",
+      capabilities: cached,
+      capabilities_status: "ok"
+    }
+
+    config = %Config{onvif_devices: [ok, bad]}
+    File.write!(config_path, Jason.encode!(Writer.to_map(config)))
+    :sys.replace_state(Store, fn _old_state -> config end)
+    EventLogStore.clear()
+
+    probe = fn
+      %OnvifDevice{host: "ok.local"} ->
+        {:ok,
+         %{
+           media: %{available: true, xaddr: "http://ok/media"},
+           ptz: %{available: true}
+         }}
+
+      %OnvifDevice{host: "bad.local"} ->
+        {:error, :timeout}
+    end
+
+    assert {:ok, result} =
+             Onvif.check_capabilities(["ok", "bad", "missing"], capabilities_probe_fun: probe)
+
+    assert result.selected == 3
+    assert result.tested == 2
+    assert result.ok == 1
+    assert result.failed == 1
+    assert result.missingIds == ["missing"]
+
+    assert [saved_ok, saved_bad] = Store.onvif_devices()
+    assert saved_ok.capabilities_status == "ok"
+    assert saved_ok.capabilities["media"]["xaddr"] == "http://ok/media"
+    assert saved_ok.capabilities["ptz"]["available"] == true
+    assert saved_bad.capabilities == cached
+    assert saved_bad.capabilities_status == "error"
+    assert saved_bad.capabilities_error =~ ":timeout"
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert [persisted_ok, persisted_bad] = persisted["onvifDevices"]
+    assert persisted_ok["capabilities"]["media"]["xaddr"] == "http://ok/media"
+    assert persisted_bad["capabilities"] == cached
+
+    events = EventLogStore.list(20)
+
+    assert Enum.any?(
+             events,
+             &match?(%{event: "onvif_capabilities_check_started", selected: 3, tested: 2}, &1)
+           )
+
+    assert Enum.any?(
+             events,
+             &match?(%{event: "onvif_capabilities_check_completed", ok: 1, failed: 1}, &1)
+           )
+  end
+
+  test "parses ONVIF PullPoint motion messages and stores them by device" do
+    body = """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body>
+        <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic>tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-01T18:00:00Z" PropertyOperation="Changed">
+                <tt:Source><tt:SimpleItem Name="VideoSourceConfigurationToken" Value="profile_1"/></tt:Source>
+                <tt:Data><tt:SimpleItem Name="IsMotion" Value="true"/></tt:Data>
+              </tt:Message>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic>tns1:Device/Trigger/DigitalInput</wsnt:Topic>
+            <wsnt:Message><tt:Message UtcTime="2026-05-01T18:00:01Z"/></wsnt:Message>
+          </wsnt:NotificationMessage>
+        </tev:PullMessagesResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+
+    assert {:ok, [event]} = Events.parse_pull_messages(body)
+    assert event.topic == "tns1:RuleEngine/CellMotionDetector/Motion"
+    assert event.motion == true
+    assert event.eventTime == "2026-05-01T18:00:00Z"
+    assert event.operation == "Changed"
+    assert event.data == %{"IsMotion" => true}
+
+    dir = Path.join(System.tmp_dir!(), "sms_onvif_events_#{System.unique_integer([:positive])}")
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    assert :ok = EventStore.append("dev1", event, 7)
+    assert %{total: 1, events: [stored]} = EventStore.list("dev1", %{"limit" => "10"})
+    assert stored["topic"] == "tns1:RuleEngine/CellMotionDetector/Motion"
+    assert stored["data"]["IsMotion"] == true
+  end
+
+  test "parses ONVIF PullPoint motion false messages as boolean state" do
+    body = """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body>
+        <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-02T07:38:58Z" PropertyOperation="Changed">
+                <tt:Source>
+                  <tt:SimpleItem Name="VideoSourceConfigurationToken" Value="000" />
+                  <tt:SimpleItem Name="VideoAnalyticsConfigurationToken" Value="000" />
+                  <tt:SimpleItem Name="Rule" Value="MyMotionDetectorRule" />
+                </tt:Source>
+                <tt:Data>
+                  <tt:SimpleItem Name="IsMotion" Value="false" />
+                </tt:Data>
+              </tt:Message>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+        </tev:PullMessagesResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+
+    assert {:ok, [event]} = Events.parse_pull_messages(body)
+    assert event.topic == "tns1:RuleEngine/CellMotionDetector/Motion"
+    assert event.motion == false
+    assert event.eventTime == "2026-05-02T07:38:58Z"
+    assert event.operation == "Changed"
+    assert event.data == %{"IsMotion" => false}
+  end
+
+  test "extracts SOAP fault text with dash-prefixed namespaces" do
+    body = """
+    <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:ter="http://www.onvif.org/ver10/error">
+      <SOAP-ENV:Body>
+        <SOAP-ENV:Fault>
+          <SOAP-ENV:Code>
+            <SOAP-ENV:Value>SOAP-ENV:Receiver</SOAP-ENV:Value>
+            <SOAP-ENV:Subcode>
+              <SOAP-ENV:Value>ter:SubscribeCreationFailedFault</SOAP-ENV:Value>
+            </SOAP-ENV:Subcode>
+          </SOAP-ENV:Code>
+          <SOAP-ENV:Reason>
+            <SOAP-ENV:Text xml:lang="en">No idle pullpoint.</SOAP-ENV:Text>
+          </SOAP-ENV:Reason>
+        </SOAP-ENV:Fault>
+      </SOAP-ENV:Body>
+    </SOAP-ENV:Envelope>
+    """
+
+    assert {:error, {:soap_fault, "No idle pullpoint."}} = Events.parse_pull_messages(body)
+  end
+
+  test "stores receivedAt as effective event time when camera eventTime is stale" do
+    dir =
+      Path.join(System.tmp_dir!(), "sms_onvif_events_skew_#{System.unique_integer([:positive])}")
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-02T12:40:17Z",
+                 receivedAt: "2026-05-02T13:39:10Z",
+                 motion: true
+               },
+               7
+             )
+
+    assert %{total: 1, events: [stored], timelineEvents: [timeline_event]} =
+             EventStore.list("dev1", %{
+               "from" => "1777729000000",
+               "to" => "1777729200000",
+               "timeline" => "true"
+             })
+
+    assert stored["unixMs"] == 1_777_729_150_000
+    assert timeline_event["unixMs"] == 1_777_729_150_000
+  end
+
+  test "throttles ONVIF event retention trimming outside append hot path" do
+    dir =
+      Path.join(System.tmp_dir!(), "sms_onvif_events_trim_#{System.unique_integer([:positive])}")
+
+    old_state = :sys.get_state(EventStore)
+    device_id = "dev_trim"
+    path = Path.join(dir, "#{device_id}.jsonl")
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+
+    assert :ok =
+             EventStore.append(
+               device_id,
+               %{topic: "motion", eventTime: "2020-01-01T00:00:00Z", motion: false},
+               7
+             )
+
+    assert %{total: 1} = EventStore.list(device_id, %{"limit" => "10"})
+
+    :sys.replace_state(EventStore, fn state ->
+      Map.put(state, :trim_next_at, %{path => System.monotonic_time(:millisecond) - 1})
+    end)
+
+    assert :ok =
+             EventStore.append(
+               device_id,
+               %{
+                 topic: "motion",
+                 eventTime: DateTime.utc_now() |> DateTime.to_iso8601(),
+                 motion: true
+               },
+               7
+             )
+
+    assert %{total: 1, events: [%{"motion" => true}]} =
+             EventStore.list(device_id, %{"limit" => "10"})
+  end
+
+  test "normalizes unzoned ONVIF eventTime through camera time offset instead of receivedAt" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_events_offset_#{System.unique_integer([:positive])}"
+      )
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+
+    assert :ok =
+             EventStore.append(
+               "dev_offset",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 eventTime: "2026-05-04T03:33:20",
+                 receivedAt: "2026-05-04T00:40:00Z",
+                 cameraTimeOffsetMs: 10_800_000,
+                 motion: false
+               },
+               7
+             )
+
+    assert %{total: 1, events: [stored], timelineEvents: [timeline_event]} =
+             EventStore.list("dev_offset", %{
+               "from" => "1777854700000",
+               "to" => "1777854900000",
+               "timeline" => "true"
+             })
+
+    assert stored["unixMs"] == 1_777_854_800_000
+    assert timeline_event["unixMs"] == 1_777_854_800_000
+  end
+
+  test "keeps only ONVIF motion state transitions" do
+    events = [
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: true},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: false},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: false},
+      %{topic: "tns1:RuleEngine/CellMotionDetector/Motion", source: %{token: "1"}, motion: nil}
+    ]
+
+    assert {stored, motion_state, 3} = EventSubscriber.filter_motion_transitions(events)
+    assert Enum.map(stored, & &1.motion) == [true, false]
+    assert Enum.at(stored, 0).motionTransition == %{from: nil, to: true}
+    assert Enum.at(stored, 1).motionTransition == %{from: true, to: false}
+
+    assert {[], _motion_state, 1} =
+             EventSubscriber.filter_motion_transitions(
+               [
+                 %{
+                   topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                   source: %{token: "1"},
+                   motion: false
+                 }
+               ],
+               motion_state
+             )
+  end
+
+  test "creates ONVIF PullPoint motion subscription through events XAddr" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://camera.local/onvif/Events"
+      assert request.body =~ "CreatePullPointSubscription"
+      assert request.body =~ "CellMotionDetector/Motion"
+
+      {:ok,
+       """
+       <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+         <s:Body>
+           <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+             <tev:SubscriptionReference>
+               <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+               <wsa:ReferenceParameters><tev:SubscriptionId>1</tev:SubscriptionId></wsa:ReferenceParameters>
+             </tev:SubscriptionReference>
+             <wsnt:CurrentTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-05-01T18:00:00Z</wsnt:CurrentTime>
+             <wsnt:TerminationTime xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2">2026-05-01T19:00:00Z</wsnt:TerminationTime>
+           </tev:CreatePullPointSubscriptionResponse>
+         </s:Body>
+       </s:Envelope>
+       """}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev1",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok,
+            %{
+              url: "http://camera.local/onvif/subscription/1",
+              filtered: true,
+              termination_time: "2026-05-01T19:00:00Z"
+            }} = Events.create_subscription(device)
+  end
+
+  test "reads ONVIF camera time offset from GetSystemDateAndTime" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://camera.local/onvif/device_service"
+      assert request.body =~ "GetSystemDateAndTime"
+
+      {:ok,
+       """
+       <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+         <s:Body>
+           <tds:GetSystemDateAndTimeResponse xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+             <tds:SystemDateAndTime>
+               <tt:UTCDateTime xmlns:tt="http://www.onvif.org/ver10/schema">
+                 <tt:Time><tt:Hour>0</tt:Hour><tt:Minute>33</tt:Minute><tt:Second>20</tt:Second></tt:Time>
+                 <tt:Date><tt:Year>2026</tt:Year><tt:Month>5</tt:Month><tt:Day>4</tt:Day></tt:Date>
+               </tt:UTCDateTime>
+               <tt:LocalDateTime xmlns:tt="http://www.onvif.org/ver10/schema">
+                 <tt:Time><tt:Hour>3</tt:Hour><tt:Minute>33</tt:Minute><tt:Second>20</tt:Second></tt:Time>
+                 <tt:Date><tt:Year>2026</tt:Year><tt:Month>5</tt:Month><tt:Day>4</tt:Day></tt:Date>
+               </tt:LocalDateTime>
+             </tds:SystemDateAndTime>
+           </tds:GetSystemDateAndTimeResponse>
+         </s:Body>
+       </s:Envelope>
+       """}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev_time",
+      host: "camera.local",
+      port: 80,
+      path: "/onvif/device_service",
+      username: "admin",
+      password: "secret",
+      capabilities: %{
+        "device" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/device_service"
+        }
+      }
+    }
+
+    server_now_ms =
+      DateTime.from_iso8601("2026-05-04T00:33:20Z") |> elem(1) |> DateTime.to_unix(:millisecond)
+
+    assert {:ok, %{event_time_offset_ms: 10_800_000}} =
+             Events.device_time_offset_ms(device, server_now_ms: server_now_ms)
+  end
+
+  test "falls back to unfiltered ONVIF subscription when filtered request returns HTTP 500" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+    parent = self()
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://camera.local/onvif/Events"
+      assert request.body =~ "CreatePullPointSubscription"
+
+      if request.body =~ "CellMotionDetector/Motion" do
+        send(parent, :filtered_subscription_attempt)
+        {:error, {:http_status, 500, nil}}
+      else
+        send(parent, :unfiltered_subscription_attempt)
+
+        {:ok,
+         """
+         <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+           <s:Body>
+             <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+               <tev:SubscriptionReference>
+                 <wsa:Address>http://camera.local/onvif/subscription/2</wsa:Address>
+               </tev:SubscriptionReference>
+             </tev:CreatePullPointSubscriptionResponse>
+           </s:Body>
+         </s:Envelope>
+         """}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev1",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, %{url: "http://camera.local/onvif/subscription/2", filtered: false}} =
+             Events.create_subscription(device)
+
+    assert_received :filtered_subscription_attempt
+    assert_received :unfiltered_subscription_attempt
+  end
+
+  test "PullMessages HTTP timeout is longer than the ONVIF long-poll window" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      assert request.body =~ "PullMessages"
+      assert request.body =~ "<tev:Timeout>PT5S</tev:Timeout>"
+      assert request.body =~ "<tev:MessageLimit>50</tev:MessageLimit>"
+      assert request.timeout_ms > 5_000
+      {:ok, "<s:Body><tev:PullMessagesResponse/></s:Body>"}
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{id: "dev1", host: "camera.local", port: 8899}
+    subscription = %{url: "http://camera.local/onvif/subscription/1"}
+
+    assert {:ok, []} = Events.pull_messages(device, subscription)
+  end
+
+  test "event subscriber schedules the next pull only after the current pull completes" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+    parent = self()
+    pull_counter = :atomics.new(1, [])
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+          send(parent, {:pull_started, count})
+
+          receive do
+            {:release_pull, ^count} -> {:ok, "<s:Body><tev:PullMessagesResponse/></s:Body>"}
+          after
+            1_000 -> {:error, :test_pull_timeout}
+          end
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "poll_guard_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 500,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:pull_started, 1}, 500
+    refute_receive {:pull_started, 2}, 650
+
+    send(pid, {:release_pull, 1})
+    assert_receive {:pull_started, 2}, 800
+
+    send(pid, {:release_pull, 2})
+    GenServer.stop(pid)
+  end
+
+  test "event subscriber drains full PullMessages batches without waiting the poll interval" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+    parent = self()
+    pull_counter = :atomics.new(1, [])
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+          assert request.body =~ "<tev:MessageLimit>50</tev:MessageLimit>"
+          send(parent, {:pull_started, count})
+
+          response =
+            if count == 1,
+              do: pull_response_with_notifications(50),
+              else: pull_response_with_notifications(0)
+
+          {:ok, response}
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "pull_drain_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 30_000,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:pull_started, 1}, 500
+    assert_receive {:pull_started, 2}, 500
+    refute_receive {:pull_started, 3}, 300
+
+    GenServer.stop(pid)
+  end
+
+  test "event subscriber logs subscription failures with ONVIF device context" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+    parent = self()
+    EventLogStore.clear()
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      if request.body =~ "CreatePullPointSubscription" do
+        send(parent, :subscription_attempted)
+        {:error, {:http_status, 400, "bad topic"}}
+      else
+        {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "log_context_#{System.unique_integer([:positive])}",
+      name: "front gate",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      source_streams: ["front-stream"],
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive :subscription_attempted, 500
+    Process.sleep(25)
+
+    assert log =
+             EventLogStore.list(20)
+             |> Enum.find(&(&1.event == "onvif_events_subscription_failed"))
+
+    assert log.message =~ "front gate"
+    assert log.message =~ "http://camera.local/onvif/Events"
+    assert log.onvifDeviceId == device.id
+    assert log.deviceName == "front gate"
+    assert log.sourceStreams == ["front-stream"]
+
+    GenServer.stop(pid)
+  end
+
+  test "event subscriber stores collector connection loss and restoration events" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+    old_store_state = :sys.get_state(EventStore)
+    dir = Path.join(System.tmp_dir!(), "sms_onvif_events_#{System.unique_integer([:positive])}")
+    parent = self()
+    subscription_counter = :atomics.new(1, [])
+    pull_counter = :atomics.new(1, [])
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          count = :atomics.add_get(subscription_counter, 1, 1)
+          send(parent, {:subscription_created, count})
+
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/#{count}</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+
+          if count == 1 do
+            send(parent, {:pull_failed, count})
+            {:error, :econnrefused}
+          else
+            send(parent, {:pull_ok, count})
+            {:ok, "<s:Body><tev:PullMessagesResponse/></s:Body>"}
+          end
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn ->
+      restore_app_env(:onvif_events_client, old_client)
+      :sys.replace_state(EventStore, fn _state -> old_store_state end)
+      File.rm_rf(dir)
+    end)
+
+    device = %OnvifDevice{
+      id: "connection_events_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 500,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:subscription_created, 1}, 500
+    assert_receive {:pull_failed, 1}, 500
+
+    assert %{state: "error", connectionState: "offline"} = GenServer.call(pid, :status)
+    assert %{total: 1, events: [lost]} = EventStore.list(device.id, %{"limit" => "10"})
+    assert lost["operation"] == "collector_connection_lost"
+    assert lost["data"]["status"] == "offline"
+    assert lost["data"]["request"] == "pull"
+    assert lost["data"]["reason"] =~ ":econnrefused"
+
+    send(pid, :connect)
+    assert_receive {:subscription_created, 2}, 500
+
+    assert %{state: "running", connectionState: "online"} = GenServer.call(pid, :status)
+    assert %{total: 2, events: events} = EventStore.list(device.id, %{"limit" => "10"})
+
+    operations = Enum.map(events, & &1["operation"])
+    assert "collector_connection_lost" in operations
+    assert "collector_connection_restored" in operations
+
+    restored = Enum.find(events, &(&1["operation"] == "collector_connection_restored"))
+    assert restored["data"]["status"] == "online"
+    assert restored["data"]["request"] == "subscribe"
+
+    GenServer.stop(pid)
+  end
+
+  test "event subscriber keeps running when PullMessages times out" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+    parent = self()
+    pull_counter = :atomics.new(1, [])
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      cond do
+        request.body =~ "CreatePullPointSubscription" ->
+          {:ok,
+           """
+           <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+             <s:Body>
+               <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+                 <tev:SubscriptionReference>
+                   <wsa:Address>http://camera.local/onvif/subscription/1</wsa:Address>
+                 </tev:SubscriptionReference>
+               </tev:CreatePullPointSubscriptionResponse>
+             </s:Body>
+           </s:Envelope>
+           """}
+
+        request.body =~ "PullMessages" ->
+          count = :atomics.add_get(pull_counter, 1, 1)
+          send(parent, {:pull_timed_out, count})
+          {:error, :timeout}
+
+        request.body =~ "Unsubscribe" ->
+          {:ok, "<s:Body><wsnt:UnsubscribeResponse/></s:Body>"}
+
+        true ->
+          {:error, {:unexpected_request, request.body}}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "pull_timeout_#{System.unique_integer([:positive])}",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      events_pull_interval_ms: 500,
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, pid} = EventSubscriber.start_link(device)
+    assert_receive {:pull_timed_out, 1}, 500
+
+    assert %{state: "running", running: true, lastError: nil, lastPullAt: last_pull_at} =
+             GenServer.call(pid, :status)
+
+    assert is_binary(last_pull_at)
+    assert_receive {:pull_timed_out, 2}, 800
+
+    GenServer.stop(pid)
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp pull_response_with_notifications(count) do
+    notifications =
+      if count > 0 do
+        for index <- 1..count, into: "" do
+          """
+          <wsnt:NotificationMessage>
+            <wsnt:Topic>tns1:RuleEngine/OtherEvent/#{index}</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-01T18:00:00Z" PropertyOperation="Changed"/>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+          """
+        end
+      else
+        ""
+      end
+
+    "<s:Body><tev:PullMessagesResponse>#{notifications}</tev:PullMessagesResponse></s:Body>"
+  end
+end
