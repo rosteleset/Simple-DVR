@@ -602,21 +602,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ffmpeg_ingest_nif"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "ffmpeg-next",
- "interceptor",
- "libc",
- "once_cell",
- "rustler",
- "tokio",
- "webrtc",
- "webrtc-media",
-]
-
-[[package]]
 name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1843,6 +1828,21 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sesame_dvr_native"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "ffmpeg-next",
+ "interceptor",
+ "libc",
+ "once_cell",
+ "rustler",
+ "tokio",
+ "webrtc",
+ "webrtc-media",
 ]
 
 [[package]]

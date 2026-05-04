@@ -154,7 +154,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 `ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path, native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
 
 ```bash
-scripts/build-ffmpeg-ingest-nif.sh
+scripts/build-sesame-dvr-native.sh
 ```
 
 ## Web-панель администратора
@@ -341,45 +341,23 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 
 Если `license.json` лежит по указанному пути даже без `SESAME_DVR_LICENSE_REQUIRED=true`, Sesame DVR всё равно проверит его и не стартует с повреждённой или неподходящей лицензией.
 
-## Тестовый unprotected deploy на rbt
+## Deploy на rbt
 
-Для внутреннего стенда `rbt` можно ускорить проверку изменений без выпуска host-bound лицензии:
+`rbt.sesameware.com` сейчас разворачивается как protected artifact-only install:
+release лежит в `/opt/sesame-dvr`, config/license/state в
+`/var/lib/sesame-dvr`, private key на сервер не копируется, исходники и build
+cache на сервер не ставятся. Подробный runbook со спецификой exact OTP/no-ERTS
+и Linux x86-64 NIF находится в
+[docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).
 
-```bash
-scripts/deploy-rbt-unprotected.sh
-```
-
-Скрипт синхронизирует текущий checkout на `openclaw@rbt.sesameware.com:/opt/sesame-dvr`, собирает `MIX_ENV=prod` release на самом сервере и ставит systemd override с:
-
-```ini
-[Service]
-Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=SESAME_DVR_LICENSE_REQUIRED=false
-Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled.json
-```
-
-`config.json` и `license.json` намеренно не копируются и не перезаписываются. Если на стенде другие пути или имя unit, задайте переменные:
-
-```bash
-RBT_HOST=openclaw@rbt.sesameware.com REMOTE_DIR=/opt/sesame-dvr SERVICE=sesame-dvr \
-REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json scripts/deploy-rbt-unprotected.sh
-```
-
-Для хостов с пустым `/tmp` можно принудительно указать tmpdir для сборки:
-
-```bash
-BUILD_TMP_DIR=/var/dvr/tmp RBT_HOST=openclaw@rbt.sesameware.com ... scripts/deploy-rbt-unprotected.sh
-```
-
-После deploy можно запустить smoke-check: он проверит состояние сервиса,
-effective producer по камерам, свежий рост архива, live playlist, preview и
-последние error-like строки journal без вывода source URL:
+После deploy можно запустить smoke-check:
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com SERVICE=sesame-dvr scripts/rbt-smoke-check.sh
 ```
 
-Этот режим предназначен только для внутреннего тестирования deploy и ingest-изменений.
+`scripts/deploy-rbt-unprotected.sh` оставлен только как явно согласованный
+временный throwaway-путь для внутренней диагностики.
 
 ## Экспериментальный Membrane backend
 

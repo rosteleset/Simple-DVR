@@ -134,25 +134,43 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   defp load_nif do
-    with nif_path <- nif_path(),
-         :ok <- :erlang.load_nif(nif_path, 0) do
-      :ok
-    else
-      _other -> :ok
-    end
+    Enum.find_value(nif_paths(), fn path ->
+      case load_nif_path(path) do
+        :ok -> :ok
+        :error -> nil
+      end
+    end) || :ok
   rescue
     _error -> :ok
   end
 
-  defp nif_path do
+  defp load_nif_path(path) do
+    case :erlang.load_nif(path, 0) do
+      :ok -> :ok
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp nif_paths do
     case :code.priv_dir(:sesame_dvr) do
       priv when is_list(priv) ->
-        :filename.join(priv, ~c"native/ffmpeg_ingest_nif")
+        [
+          :filename.join(priv, ~c"native/sesame_dvr_native"),
+          :filename.join(priv, ~c"native/ffmpeg_ingest_nif")
+        ]
 
       _other ->
-        __DIR__
-        |> Path.expand("../../../priv/native/ffmpeg_ingest_nif")
-        |> String.to_charlist()
+        root = Path.expand("../../..", __DIR__)
+
+        [
+          Path.join(root, "priv/native/sesame_dvr_native"),
+          Path.join(root, "priv/native/ffmpeg_ingest_nif")
+        ]
+        |> Enum.map(&String.to_charlist/1)
     end
   end
 

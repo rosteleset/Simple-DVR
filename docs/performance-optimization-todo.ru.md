@@ -137,7 +137,7 @@ production runtime. Исторические заметки по удаленн�
   не обязательно сразу PostgreSQL/ClickHouse: сначала проверить day-sharded JSONL
   (`onvif-events/<device>/<YYYY-MM-DD>.jsonl`) или SQLite/PostgreSQL индекс по
   `(device_id, unix_ms)` для `list/timeline`.
-- `SegmentIndex` native fast path добавлен в `ffmpeg_ingest_nif`:
+- `SegmentIndex` native fast path добавлен в `sesame_dvr_native`:
   `scan_hour_entries`, `segment_entry_from_path` и `RangeBuilder.from_entries`
   могут выполняться через dirty NIF с fallback на Elixir
   (`SESAME_DVR_SEGMENT_INDEX_NATIVE=0` отключает). Production A/B на

@@ -1,10 +1,10 @@
 [package]
-name = "ffmpeg_ingest_nif"
+name = "sesame_dvr_native"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "ffmpeg_ingest_nif"
+name = "sesame_dvr_native"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 

@@ -38,10 +38,10 @@ ssh <server> '
 - `config.json` production/staging config;
 - `license.json` и private/public license material;
 - `_build/`, `deps/` можно не копировать;
-- локальные `native/ffmpeg_ingest_nif/target/` и `native/.../tmp/` нельзя
+- локальные `native/sesame_dvr_native/target/` и `native/.../tmp/` нельзя
   копировать: это гигабайты локального build cache и частая причина долгого
   deploy;
-- `priv/native/ffmpeg_ingest_nif.so` не копировать между архитектурами без
+- `priv/native/sesame_dvr_native.so` не копировать между архитектурами без
   проверки `file`, иначе можно получить несовместимый NIF.
 
 ## Матрица серверов
@@ -49,7 +49,7 @@ ssh <server> '
 | Сервер | Назначение | SSH | Unit | Install dir | Config/state | License | Temp/build dirs | Инструменты |
 |---|---|---|---|---|---|---|---|---|
 | `video-server.freedom1.ru` | production/protected | `root@video-server.freedom1.ru`, пароль только из secret-channel | `sesame-dvr` + `sesame-dvr-onvif` | `/opt/sesame-dvr` | `/var/lib/sesame-dvr/config.json`, `/var/lib/sesame-dvr/sesame-dvr.env` | protected, `/var/lib/sesame-dvr/license.json` | `/var/dvr/tmp`; сборка только на нашем builder host/CI | runtime: `/usr/local/bin/elixir` -> `/var/dvr/tmp/sesame-dvr-elixir`; на сервер не копировать исходники и build cache |
-| `rbt.sesameware.com` | internal staging/unprotected | `openclaw@rbt.sesameware.com` | `sesame-dvr` | `/opt/sesame-dvr` | config: `/opt/sesame-dvr/config.json`; state: `/var/lib/sesame-dvr` | unprotected override | `/var/dvr/tmp`; Cargo/Rust через `~openclaw/.cargo/bin` | через `scripts/deploy-rbt-unprotected.sh` |
+| `rbt.sesameware.com` | internal staging/protected | `openclaw@rbt.sesameware.com` | `sesame-dvr` | `/opt/sesame-dvr` | `/var/lib/sesame-dvr/config.json`, `/var/lib/sesame-dvr/license.json` | protected | `/var/dvr/tmp`; сборка только на нашем builder host/CI | artifact-only deploy; исходники и build cache на сервер не копировать |
 
 ## `video-server.freedom1.ru`
 
@@ -216,8 +216,22 @@ ssh "$SERVER" '
 
 Создать `sesame-dvr.service` и `sesame-dvr-onvif.service` с `ExecStart` на
 `/opt/sesame-dvr/bin/sesame_dvr`. После запуска smoke-check должен проверить
-license, version, NIF, API и отсутствие ingest CLI fallback. Только после этого
-удалять предыдущие временные unpack/test каталоги.
+license, version, NIF, API и отсутствие ingest CLI fallback.
+
+После успешного smoke-check обязательно убрать временные deploy-каталоги,
+которые больше не нужны для rollback:
+
+```bash
+ssh "$SERVER" '
+  rm -rf "$REMOTE_TMP" \
+    /var/dvr/tmp/sesame-dvr-release-test-* \
+    /var/dvr/tmp/sesame-dvr-artifact-*
+'
+```
+
+Backup-каталог `sesame-dvr-migration-*` держать только если он реально нужен
+для ближайшего rollback; на чистой первичной установке пустой backup тоже
+удалять. Саму директорию `/var/dvr/tmp` не удалять: её использует runtime.
 
 ### Временный protected deploy с локальной no-ERTS сборкой
 
@@ -234,7 +248,7 @@ protected artifact на локальной машине, а полноценно
   ненадёжна;
 - локально можно собрать `include_erts: false` release в native Docker arm64,
   но такой release обязан запускаться серверным `/usr/local/bin/elixir`/ERTS;
-- `ffmpeg_ingest_nif.so` должен быть Linux `x86-64`. Не копировать macOS/arm64
+- `sesame_dvr_native.so` должен быть Linux `x86-64`. Не копировать macOS/arm64
   NIF. Если Rust/NIF код менялся, Linux `.so` собирается в локальном Docker
   builder и попадает в release/artifact до доставки на сервер клиента. На
   клиентском сервере NIF не собирать. Переиспользовать старый `.so` допустимо
@@ -287,7 +301,7 @@ ssh "$SERVER" '
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/events/subscriptions" | jq "{total,running,desired}"
 
   find /opt/sesame-dvr/_build/prod/rel/sesame_dvr \
-    -path "*/priv/native/ffmpeg_ingest_nif.so" -type f -print -exec file {} \;
+    -path "*/priv/native/sesame_dvr_native.so" -type f -print -exec file {} \;
   ps -eo comm=,args= | awk '"'"'$1=="ffmpeg" && $0 ~ /\/var\/dvr\/segments\// {n++} END {print "ingest ffmpeg CLI processes:", n+0}'"'"'
 '
 ```
@@ -302,71 +316,163 @@ https://video-server.freedom1.ru/admin?token=<management-token>
 
 ## `rbt.sesameware.com`
 
-Текущее состояние стенда:
+Текущее состояние стенда на 2026-05-04:
 
 - ветка runtime: `elexir-webrtc`;
 - service unit: `sesame-dvr`;
-- install dir: `/opt/sesame-dvr`, это rsync-копия без `.git`;
-- config намеренно остаётся в `/opt/sesame-dvr/config.json` и не копируется
-  deploy script'ом;
-- state dir: `/var/lib/sesame-dvr`; там лежат runtime files вроде
-  `ffprobe-cache.json`, `system-metrics-history.jsonl`; предыдущие installs
-  могут содержать `ffmpeg-args-rules.json`, но текущий runtime его не читает;
-- protected license отключена drop-in'ом `zz-unprotected-rbt.conf`;
-- build temp: `/var/dvr/tmp`;
-- Rust/Cargo ставились через rustup в `~openclaw/.cargo/bin`; deploy script
-  добавляет этот путь в `PATH`, потому что apt Rust на Ubuntu 24.04 слишком
-  старый для текущего `rustler`;
+- install dir: `/opt/sesame-dvr`, это распакованный release artifact без
+  `.git`, `mix.exs`, `lib/`, `native/`, `test/`, `docs/`, `deps/` и `_build/`;
+- config, state и license лежат в `/var/lib/sesame-dvr`;
+- protected license включена в unit:
+
+```ini
+Environment=SESAME_DVR_LICENSE_REQUIRED=true
+Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
+```
+
+- release запускается no-ERTS wrapper'ом через серверный `/usr/bin/erl`.
+  На RBT установлен Ubuntu Erlang
+  `1:25.3.2.8+dfsg-1ubuntu4.6`: `erts-13.2.2.5`,
+  `kernel-8.5.4.2`, `stdlib-4.3.1.3`. No-ERTS artifact должен быть собран с
+  такими же boot paths, иначе старт падает с `load_failed` по core modules;
+- `sesame_dvr_native.so` должен быть Linux `x86-64`, собранный против Ubuntu
+  24.04 FFmpeg 6.x ABI. На сервере NIF не собирать;
+- build temp и release tmp: `/var/dvr/tmp`;
+- service user/group: `openclaw:openclaw`;
+- старые runtime names удалены из active install: не должно быть
+  `/opt/simple-dvr`, `/var/lib/simple-dvr`,
+  `/etc/systemd/system/simple-media-server.service*` и
+  `/etc/nginx/sites-enabled/simple-dvr.conf`;
 - SRS удалён с сервера. Порты `1935`, `1985`, `8000` не должны слушаться;
 - nginx `/[camera]/whep/` должен проксировать native WHEP в Sesame DVR
   `http://127.0.0.1:3000`, а не старый SRS API `127.0.0.1:1985`;
 - публичная панель открывается через nginx `https://rbt.sesameware.com:8443/admin`,
   management token передавать только из secret-channel.
 
-Для `rbt` использовать готовый скрипт:
+### Protected artifact build для RBT
+
+Для обычного deploy RBT больше не использовать `scripts/deploy-rbt-unprotected.sh`:
+он копирует исходники и собирает на сервере. Этот путь допустим только как
+явно согласованный временный throwaway-deploy.
+
+Рабочая схема protected deploy:
+
+1. В чистом checkout записать version metadata и убедиться, что public key
+   совпадает с production key repo:
 
 ```bash
-scripts/deploy-rbt-unprotected.sh
+scripts/write-version-info.sh
+cmp -s priv/license/sesame-dvr-license-public.pem \
+  ../SimpleDVR-License-Keys/public/production/sesame-dvr-license-public.pem
 ```
 
-Если пути отличаются:
+2. Собрать Linux `x86-64` NIF за пределами RBT. Builder должен быть Ubuntu
+   24.04 с `libavformat-dev`, `libavcodec-dev`, `libavutil-dev`,
+   `libswscale-dev`, `libavfilter-dev`, `libavdevice-dev`, `libclang-dev` и
+   актуальным Rust через rustup. Проверка результата:
 
 ```bash
-RBT_HOST=openclaw@rbt.sesameware.com \
-REMOTE_DIR=/opt/sesame-dvr \
-REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json \
-SERVICE=sesame-dvr \
-PORT=3000 \
-BUILD_TMP_DIR=/var/dvr/tmp \
-scripts/deploy-rbt-unprotected.sh
+file priv/native/sesame_dvr_native.so
+# ожидаемо: ELF 64-bit LSB shared object, x86-64
 ```
 
-Скрипт уже:
-
-- пишет `priv/server-version.json` локально;
-- делает `rsync --delete` с exclude для `.git`, `_build`, `deps`,
-  `config.json`, `license.json`, native target cache и snapshots;
-- собирает release на сервере;
-- ставит override `SESAME_DVR_LICENSE_REQUIRED=false`;
-- перезапускает `sesame-dvr`.
-
-Если деплоится незакоммиченный checkout, `/api/system/version` будет показывать
-`dirty=true`. Для clean version metadata сначала commit/push нужные изменения,
-затем запускайте deploy из чистого рабочего дерева.
-
-Перед первым deploy после изменения Rust NIF API удалите remote `.so`, чтобы
-он пересобрался, а не был переиспользован:
+3. Собрать no-ERTS release за пределами RBT, но с exact Ubuntu Erlang package
+   versions RBT. На Apple Silicon не компилировать Elixir deps через amd64
+   QEMU: он может падать ошибкой вида
+   `could not call Module.put_attribute/3 because the module MIME.Mixfile is already compiled`.
+   Надёжный workaround: нативный `linux/arm64` Ubuntu 24.04 container с теми же
+   apt Erlang пакетами и standalone Elixir 1.18.4 `elixir-otp-25.zip`; BEAM
+   файлы architecture-independent, а NIF уже положен как Linux `x86-64`.
+   Перед упаковкой проверить boot paths:
 
 ```bash
-ssh openclaw@rbt.sesameware.com \
-  'rm -f /opt/sesame-dvr/priv/native/ffmpeg_ingest_nif.so \
-         /opt/sesame-dvr/_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so'
+cat _build/prod/rel/sesame_dvr/releases/start_erl.data
+strings _build/prod/rel/sesame_dvr/releases/0.1.0/start.boot |
+  grep -E '\$ROOT/lib/(kernel|stdlib)-' | head -4
 ```
 
-Обычный deploy:
+Ожидаемо для RBT:
+
+```text
+13.2.2.5 0.1.0
+$ROOT/lib/kernel-8.5.4.2/ebin
+$ROOT/lib/stdlib-4.3.1.3/ebin
+```
+
+4. Упаковать только release root, license и manifest в private key repo:
 
 ```bash
-BUILD_TMP_DIR=/var/dvr/tmp scripts/deploy-rbt-unprotected.sh
+SesameDVR-License-Keys/clients/rbt.sesameware.com/artifacts/<ts>_<commit>_protected_noerts_ubuntu2404_otp25328_linux_amd64_nif/
+  sesame-dvr-noerts-ubuntu2404-otp25328-linux-amd64-nif-protected-<commit>.tar.gz
+  license.json
+  fingerprint.txt
+  manifest.json
+  sha256.txt
+```
+
+Artifact не должен содержать исходники:
+
+```bash
+tar -tzf "$ARTIFACT" |
+  grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.rs$|Cargo\.toml)' &&
+  echo "bad artifact"
+```
+
+5. Перед переключением на RBT распаковать artifact во временный каталог и
+   выполнить eval с license/NIF/version. Private key на RBT не копировать.
+   Если fingerprint не совпал, снять новый через текущий release:
+
+```bash
+/var/dvr/tmp/<test-release>/sesame_dvr/bin/sesame_dvr eval \
+  'IO.puts(Jason.encode!(SesameDvr.HostFingerprint.snapshot(), pretty: true))'
+```
+
+Новый `license.json` подписывать только локально:
+
+```bash
+mix sesame_dvr.license sign \
+  --fingerprint <rbt-fingerprint> \
+  --private-key ../SimpleDVR-License-Keys/private/production/sesame-dvr-license-private.pem \
+  --server-name rbt.sesameware.com \
+  --out ../SimpleDVR-License-Keys/clients/rbt.sesameware.com/license.json
+```
+
+### Установка artifact на RBT
+
+При переключении:
+
+- сделать backup в `/var/dvr/tmp/sesame-dvr-rbt-migration-<ts>`;
+- остановить `simple-media-server`, но удалять старые unit/path только после
+  успешного старта `sesame-dvr`;
+- перенести config в `/var/lib/sesame-dvr/config.json`;
+- перенести state из `/var/lib/simple-dvr` в `/var/lib/sesame-dvr`;
+- положить license в `/var/lib/sesame-dvr/license.json`;
+- распаковать release в `/opt/sesame-dvr`;
+- создать `/etc/systemd/system/sesame-dvr.service`;
+- переименовать nginx site file `simple-dvr.conf` в `sesame-dvr.conf`,
+  проверить `nginx -t` и reload;
+- убедиться, что nginx worker может читать публичный media root:
+  `sudo chmod 755 /var/dvr /var/dvr/segments`. Иначе playlist будет
+  открываться, но `/dvr/.../init-*.mp4` и `.m4s` через HTTPS вернут `403`, а
+  browser player покажет `The element has no supported sources`.
+
+Минимальные service env для RBT:
+
+```ini
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PORT=3000
+Environment=TMPDIR=/var/dvr/tmp
+Environment=RELEASE_TMP=/var/dvr/tmp/sesame-dvr-release-tmp
+Environment=SESAME_DVR_CONFIG_PATH=/var/lib/sesame-dvr/config.json
+Environment=SESAME_DVR_STATE_DIR=/var/lib/sesame-dvr
+Environment=SESAME_DVR_LICENSE_REQUIRED=true
+Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
+Environment=SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true
+Environment=SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
+Environment=SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
+Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+ExecStart=/opt/sesame-dvr/bin/sesame_dvr start
+ExecStop=/opt/sesame-dvr/bin/sesame_dvr stop
 ```
 
 Smoke-check:
@@ -374,6 +480,8 @@ Smoke-check:
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com \
 SERVICE=sesame-dvr \
+CONFIG_PATH=/var/lib/sesame-dvr/config.json \
+TMP_DIR=/var/dvr/tmp \
 MANAGEMENT_TOKEN=<management-token-from-secret-channel> \
 scripts/rbt-smoke-check.sh
 ```
@@ -383,17 +491,37 @@ scripts/rbt-smoke-check.sh
 ```bash
 ssh openclaw@rbt.sesameware.com '
   systemctl is-active sesame-dvr
-  systemctl is-active srs 2>/dev/null || true
+  test ! -e /opt/simple-dvr
+  test ! -e /var/lib/simple-dvr
+  test ! -e /etc/systemd/system/simple-media-server.service
+  test ! -e /etc/nginx/sites-enabled/simple-dvr.conf
   ss -ltnup | grep -E ":(1935|1985|8000)\b" || true
   sudo nginx -T 2>/dev/null | grep -nE "whep|1985|127\.0\.0\.1:3000" | sed -n "1,120p"
-  find /opt/sesame-dvr/_build/prod/rel/sesame_dvr \
-    -path "*/priv/native/ffmpeg_ingest_nif.so" -type f -print -exec file {} \;
+  test "$(stat -c "%a" /var/dvr)" = 755
+  test "$(stat -c "%a" /var/dvr/segments)" = 755
+  find /opt/sesame-dvr \
+    -path "*/priv/native/sesame_dvr_native.so" -type f -print -exec file {} \;
 '
 ```
 
-Ожидаемо: `sesame-dvr` active, `srs` отсутствует или inactive,
+Ожидаемо: `sesame-dvr` active, старые `simple-*` active paths отсутствуют,
 старые SRS-порты не слушаются, WHEP proxy идёт в `127.0.0.1:3000`, native NIF
-является Linux ELF для архитектуры сервера.
+является Linux `x86-64` ELF, `/var/dvr/segments` доступен nginx на traverse/read.
+
+Отдельно проверить внешний media path через публичный nginx:
+
+```bash
+base=https://rbt.sesameware.com:8443
+media=$(mktemp)
+curl -k -fsS "$base/cam1/live.m3u8?media=1" -o "$media"
+init_url=$(sed -n 's/^#EXT-X-MAP:URI="\([^"]*\)"/\1/p' "$media" | head -n 1)
+seg_url=$(grep -E '^/dvr/.+\.m4s$' "$media" | head -n 1)
+curl -k -fsSI "$base$init_url"
+curl -k -fsSI "$base$seg_url"
+rm -f "$media"
+```
+
+Оба запроса должны вернуть `200`, а не `403`.
 
 ## Если remote install является git checkout
 
@@ -416,7 +544,8 @@ ssh <server> '
 '
 ```
 
-Не применять этот путь к `video-server.freedom1.ru`, пока там нет `.git`.
+Не применять этот путь к `video-server.freedom1.ru` и `rbt.sesameware.com`,
+пока там нет `.git`; для protected installs предпочтителен artifact-only deploy.
 
 ## Частые ошибки и как их не повторять
 
@@ -424,7 +553,7 @@ ssh <server> '
   `sesame-dvr`/`sesame-dvr-onvif`, на `rbt` используется `sesame-dvr`.
 - Предположил, что remote `/opt/sesame-dvr` это git checkout. На
   `video-server.freedom1.ru` это не так.
-- Скопировал локальный `native/ffmpeg_ingest_nif/target/`: это гигабайты и
+- Скопировал локальный `native/sesame_dvr_native/target/`: это гигабайты и
   долгий `rsync`; всегда исключать.
 - Скопировал `config.json` или `license.json`: можно затереть production
   config/license. Всегда исключать.
@@ -439,7 +568,7 @@ ssh <server> '
   упереться в место.
 - Не создал `/tmp` с правами `1777`: rustup/mktemp могут падать даже при
   отдельном `TMPDIR`, если утилита внутри ожидает стандартный `/tmp`.
-- Собрал `ffmpeg_ingest_nif.so` после `mix release` или не проверил его наличие
+- Собрал `sesame_dvr_native.so` после `mix release` или не проверил его наличие
   внутри release: все потоки с `ffmpeg_nif` уйдут в CLI fallback и поднимут
   память сервиса примерно на десятки MiB на поток.
 - Не записал `priv/server-version.json` с правильным commit на rsync-сервере
@@ -448,6 +577,10 @@ ssh <server> '
   `401`, хотя сервис исправен.
 - Запустил protected service без актуального public key/license: сервис упадёт
   на startup license check.
+- Оставил на сервере временные deploy-каталоги после успешного smoke-check:
+  `sesame-dvr-artifact-*`, `sesame-dvr-release-test-*`, пустые
+  `sesame-dvr-install-backup-*`/`sesame-dvr-migration-*`. После установки или
+  обновления чистить их, оставляя только сам runtime temp root `/var/dvr/tmp`.
 
 ## Минимальный финальный отчёт после deploy
 
@@ -459,4 +592,6 @@ ssh <server> '
 - `systemctl is-active`;
 - `/api/system/version` commit;
 - какие smoke endpoints проверены;
+- что временные deploy/test каталоги очищены или какой backup сознательно
+  оставлен для rollback;
 - деплоились ли только backend/assets или менялись runtime config/license.

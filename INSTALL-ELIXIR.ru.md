@@ -309,9 +309,9 @@ http://127.0.0.1:3000/dashboard
 MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 MIX_ENV=prod mix compile
-scripts/build-ffmpeg-ingest-nif.sh
+scripts/build-sesame-dvr-native.sh
 MIX_ENV=prod mix release
-test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_native.so
 ```
 
 Если на хосте сборки `/tmp` малый или забит, используйте отдельный temp:
@@ -321,17 +321,17 @@ install -d -m 1777 /tmp
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
-TMPDIR=/var/dvr/tmp scripts/build-ffmpeg-ingest-nif.sh
+TMPDIR=/var/dvr/tmp scripts/build-sesame-dvr-native.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
-test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_native.so
 ```
 
-`ffmpeg_ingest_nif.so` должен быть собран до `mix release`: release забирает
-`priv/native/ffmpeg_ingest_nif.so` в момент сборки. Если NIF отсутствует или не
+`sesame_dvr_native.so` должен быть собран до `mix release`: release забирает
+`priv/native/sesame_dvr_native.so` в момент сборки. Если NIF отсутствует или не
 попал в release, `ffmpeg_nif` откатится на обычный `/usr/bin/ffmpeg` для
 каждого потока, что резко увеличит память сервиса. Production deploy должен
 падать на отсутствии
-`_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so`,
+`_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_native.so`,
 а не продолжать установку fallback-сборки.
 
 Если `rustup` или `mktemp` падает с ошибкой создания `/tmp/tmp.XXXXXXXXXX`,
@@ -343,7 +343,7 @@ install -d -m 1777 /tmp
 export TMPDIR=/var/dvr/tmp
 export CARGO_HOME=/var/dvr/tmp/cargo
 export RUSTUP_HOME=/var/dvr/tmp/rustup
-export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
+export CARGO_TARGET_DIR=/var/dvr/tmp/sesame_dvr_native-target
 ```
 
 `scripts/write-version-info.sh` записывает `priv/server-version.json` из
@@ -441,57 +441,24 @@ mix sesame_dvr.license verify --path license.json --fingerprint <fingerprint>
 
 Эта проверка защищает от случайного или простого переиспользования одного release на другой машине. Она не является абсолютной DRM-защитой от пользователя с root-доступом, который может заменить release или поменять runtime-окружение.
 
-## Тестовый unprotected deploy на rbt
+## Deploy на rbt
 
-Для быстрого внутреннего тестирования можно ставить на `rbt` unprotected-сборку без `license.json`:
+`rbt.sesameware.com` сейчас ставится как protected artifact-only install.
+Практические server-specific детали поддерживаются в
+[docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md): unit `sesame-dvr`,
+release в `/opt/sesame-dvr`, config/license/state в `/var/lib/sesame-dvr`,
+build только вне RBT, private key на сервер не копируется, SRS удалён, а
+`/:camera/whep/` в nginx проксируется в Sesame DVR `127.0.0.1:3000`.
 
-```bash
-scripts/deploy-rbt-unprotected.sh
-```
-
-Практические server-specific детали для `rbt.sesameware.com` поддерживаются в
-[docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md). Важные отличия этого
-стенда: unit называется `sesame-dvr`, config лежит в
-`/opt/sesame-dvr/config.json`, state-dir используется `/var/lib/sesame-dvr`,
-SRS удалён, а `/:camera/whep/` в nginx должен проксироваться в Sesame DVR
-`127.0.0.1:3000`.
-
-Скрипт:
-
-- синхронизирует текущий checkout на `openclaw@rbt.sesameware.com:/opt/sesame-dvr`;
-- не копирует и не перезаписывает `config.json` или `license.json`;
-- собирает `MIX_ENV=prod` release на самом `rbt`;
-- ставит systemd override `zz-unprotected-rbt.conf`;
-- перезапускает unit `sesame-dvr`.
-
-Override явно отключает обязательность лицензии и уводит путь лицензии в заведомо отдельный файл внутри install directory:
-
-```ini
-[Service]
-Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=SESAME_DVR_LICENSE_REQUIRED=false
-Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled.json
-```
-
-Если на стенде отличаются host, путь установки, config path, service name или порт:
-
-```bash
-RBT_HOST=openclaw@rbt.sesameware.com \
-REMOTE_DIR=/opt/sesame-dvr \
-REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json \
-SERVICE=sesame-dvr \
-PORT=3000 \
-BUILD_TMP_DIR=/var/dvr/tmp \
-scripts/deploy-rbt-unprotected.sh
-```
-
-Этот режим используйте только для внутреннего тестирования deploy и изменений ffmpeg ingest.
+`scripts/deploy-rbt-unprotected.sh` оставлен только как явно согласованный
+временный throwaway-путь для внутренней диагностики.
 
 После deploy можно запустить smoke-check из source tree:
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com \
 SERVICE=sesame-dvr \
+CONFIG_PATH=/var/lib/sesame-dvr/config.json \
 scripts/rbt-smoke-check.sh
 ```
 
@@ -562,6 +529,13 @@ runtime-операцию. Для диагностики CPU/RSS сравнива
 в nginx `location /dvr/`: playlists может проксировать Elixir, но init/media
 сегменты обычно отдаются nginx напрямую.
 
+nginx worker также должен иметь право пройти в публичный media root. Директории
+state/config остаются приватными, но `/var/dvr` и `/var/dvr/segments` должны
+быть executable для nginx, например через
+`sudo chmod 755 /var/dvr /var/dvr/segments`. Если этого нет, HLS playlists могут
+отдаваться с `200`, но `/dvr/.../init-*.mp4` и `.m4s` вернут `403`; browser
+player после этого показывает `The element has no supported sources`.
+
 То есть существующий `nginx_server.include` можно адаптировать минимально, просто поменяв upstream на Elixir-сервис.
 
 ## Миграция DVR layout
@@ -604,6 +578,10 @@ DVR_GROUP="$(systemctl show "$SERVICE" -p Group --value)"
 [ -n "$DVR_USER" ] || DVR_USER=www-data
 [ -n "$DVR_GROUP" ] || DVR_GROUP="$DVR_USER"
 sudo chown -R "$DVR_USER:$DVR_GROUP" /var/dvr
+
+# nginx должен иметь право пройти в media root, иначе playlist откроется,
+# но /dvr/.../init-*.mp4 и .m4s будут возвращать 403.
+sudo chmod 755 /var/dvr /var/dvr/segments
 ```
 
 После этого в nginx нужно заменить alias:

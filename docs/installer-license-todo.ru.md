@@ -63,15 +63,38 @@ fallback вместо protected NIF path.
   - `verify`;
 - есть `scripts/write-version-info.sh`, который пишет commit/branch/date в
   `priv/server-version.json`;
-- текущий `rbt` deploy остается unprotected/source-based: `rsync` исходников,
-  `mix deps.get`, `mix compile`, `cargo build`/`scripts/build-ffmpeg-ingest-nif.sh`
-  на целевом сервере. Это допустимо только для внутреннего стенда и не является
-  production protected installer.
+- для `video-server.freedom1.ru` и `rbt.sesameware.com` уже применяется
+  protected artifact-only deploy:
+  - release ставится в `/opt/sesame-dvr`;
+  - config/license/state остаются в `/var/lib/sesame-dvr`;
+  - исходники, `.git`, Mix/Cargo cache и private keys на сервер не копируются;
+  - artifacts сохраняются в приватном license repo в
+    `clients/<host>/artifacts/<timestamp>_<commit>_protected_*/`;
+  - рядом с artifact сохраняются `manifest.json`, `sha256.txt`, `license.json`
+    и краткий `README.md`;
+  - `manifest.json` уже фиксирует source commit/date, dirty flag, target
+    OS/arch/OTP/ERTS, includeErts, protected flag, license id/fingerprint,
+    install paths, services и smoke-result после deploy;
+- `scripts/deploy-rbt-unprotected.sh` оставлен только как явно согласованный
+  throwaway-path для внутреннего стенда. Обычный deploy RBT и customer/protected
+  servers должен идти через artifact-only схему.
+
+Ближайший практический долг:
+
+- ручная сборка protected artifact уже доказала схему, но остаётся слишком
+  хрупкой. Нужно вынести её в повторяемый packer/CI job, чтобы каждый release
+  собирался из чистого `git archive HEAD`, автоматически писал metadata,
+  проверял Linux `sesame_dvr_native.so`, исключал исходники, создавал
+  `manifest.json`/`sha256.txt` и складывал результат в license repo;
+- до появления полноценного installer это самый полезный следующий шаг: он
+  убирает ручные ошибки при deploy и становится базой для будущей проверки
+  подписи, bootstrap installer и update flow.
 
 Не реализовано:
 
 - protected artifact registry/download bucket;
-- checksum/signature verification для artifacts;
+- автоматический protected artifact packer/CI job;
+- signature verification для artifacts;
 - source-less customer installer;
 - license server, activation, online lease, revocation;
 - `SesameDvr.LicenseGuard` как runtime GenServer со status API/UI;
@@ -111,7 +134,16 @@ fallback вместо protected NIF path.
   - commit date;
   - generatedAt;
   - dirty flag.
-- [ ] Расширить build metadata в artifact:
+- [x] Сохранять artifact manifest для ручного protected artifact-only deploy:
+  - source repo/branch/commit/commit date/dirty flag;
+  - target OS/arch/OTP/ERTS/includeErts;
+  - protected flag;
+  - license id/fingerprint;
+  - install path/state path/services;
+  - artifact SHA256/size;
+  - `sesame_dvr_native.so` SHA256;
+  - smoke-result после deploy.
+- [ ] Расширить runtime build metadata в `priv/server-version.json`:
   - protected/unprotected flag;
   - license public key id;
   - NIF ABI/version;
@@ -131,6 +163,22 @@ fallback вместо protected NIF path.
 - [ ] Подписывать artifacts release-signing key, отдельным от license-signing
   key.
 - [ ] Installer обязан проверять checksum и signature до установки.
+- [ ] P0 до registry/installer: сделать локальный/CI packer protected artifact:
+  - вход: clean commit, target host, license repo path, target OTP/ERTS,
+    includeErts flag, путь к Linux `sesame_dvr_native.so`;
+  - сборка должна идти из `git archive HEAD`, а не из dirty checkout;
+  - `scripts/write-version-info.sh` должен запускаться внутри build tree;
+  - artifact должен проходить source-leak check:
+    `.git`, `mix.exs`, `lib/**/*.ex`, `test/`, `native/src`, `Cargo.toml`,
+    `.rs` не попадают в archive;
+  - упаковка должна отключать/снимать macOS/Docker xattrs
+    (`COPYFILE_DISABLE=1`, `tar --no-xattrs` где доступно), чтобы не ловить
+    `LIBARCHIVE.xattr.com.docker.grpcfuse.ownership` при распаковке на Linux;
+  - packer должен создавать `manifest.json`, `sha256.txt`, копировать
+    `license.json` и сохранять всё в
+    `../SimpleDVR-License-Keys/clients/<host>/artifacts/...`;
+  - packer не должен знать private license key и не должен подписывать
+    `license.json`; он только упаковывает уже выданную лицензию.
 
 ## Phase 0.5: bootstrap protected build под fingerprint заказчика
 
@@ -144,7 +192,9 @@ fallback вместо protected NIF path.
   - временный fingerprint helper;
   - одноразовый diagnostic command;
   - bootstrap installer в режиме `fingerprint-only`.
-- [ ] На нашей trusted build-машине собрать protected server под этот
+- [x] На нашей trusted build-машине вручную собрать protected server под
+  fingerprint `video-server.freedom1.ru` и `rbt.sesameware.com`.
+- [ ] Обобщить это в repeatable protected artifact packer/CI job под этот
   fingerprint:
   - production public license key;
   - customer/server fingerprint;
@@ -152,9 +202,15 @@ fallback вместо protected NIF path.
   - build id/version/channel;
   - protected flag;
   - license/lease verification code.
-- [ ] Сформировать customer-specific package:
+- [x] Вручную сформировать customer-specific package для текущих первых
+  protected hosts:
   - precompiled release;
-  - `ffmpeg_ingest_nif.so` и другие native modules;
+  - `sesame_dvr_native.so`;
+  - signed `license.json`;
+  - installer metadata в `manifest.json`.
+- [ ] Сформировать customer-specific package автоматически:
+  - precompiled release;
+  - `sesame_dvr_native.so` и другие native modules;
   - встроенные/сопутствующие license checks;
   - signed `license.json`;
   - optional initial `license-lease.json`;
@@ -166,7 +222,9 @@ fallback вместо protected NIF path.
   - `native/src`;
   - Rust/Elixir build scripts, если они не нужны runtime;
   - private keys.
-- [ ] Деплой заказчику:
+- [x] Вручную выполнить artifact-only deploy на первые protected hosts без
+  исходников и локальной сборки проекта.
+- [ ] Обобщить деплой заказчику:
   - installer скачивает или получает уже собранный customer-specific package;
   - проверяет checksum/signature;
   - устанавливает package без сборки;
@@ -212,7 +270,7 @@ curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
   - сохранить `/var/lib/sesame-dvr/license-lease.json`;
   - скачать и проверить персональный `license_anchor.so`;
   - включить service;
-  - проверить health endpoint, загрузку `ffmpeg_ingest_nif.so` и anchor.
+  - проверить health endpoint, загрузку `sesame_dvr_native.so` и anchor.
 - [ ] Installer не должен:
   - делать `git clone`;
   - запускать `mix deps.get`, `mix compile`, `cargo build`;
@@ -653,7 +711,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - license status;
   - NIF loaded;
   - anchor loaded;
-  - `ffmpeg_ingest_nif.so` ABI/version;
+  - `sesame_dvr_native.so` ABI/version;
   - `license_anchor.so` ABI/version/build id;
   - sample protected NIF capability check.
 
@@ -690,18 +748,20 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   `SESAME_DVR_*`.
 - [x] 2. Реализовать базовую offline host-bound license и Mix task
   `sesame_dvr.license`.
-- [ ] 3. Расширить license payload до v2: `customerId`, `features`, `limits`,
-  `keyId`, artifact/channel constraints.
-- [ ] 4. Добавить license status API/UI без online lease: status, fingerprint,
-  licenseId, expiresAt, error reason.
-- [ ] 5. Расширить build metadata: protected flag, public key id, NIF ABI,
-  target OS/arch.
-- [ ] 6. Сделать source-less protected artifact packer:
+- [ ] 3. Сделать repeatable source-less protected artifact packer:
+  - clean `git archive HEAD`;
   - release;
-  - `ffmpeg_ingest_nif.so`;
+  - `sesame_dvr_native.so`;
   - public key;
-  - no `.git`, `lib/**/*.ex`, `test/`, `native/src`;
-  - manifest/checksum.
+  - no `.git`, `mix.exs`, `lib/**/*.ex`, `test/`, `native/src`;
+  - manifest/checksum/license copy;
+  - xattrs stripped/disabled.
+- [ ] 4. Расширить runtime build metadata: protected flag, public key id,
+  NIF ABI, target OS/arch.
+- [ ] 5. Добавить license status API/UI без online lease: status, fingerprint,
+  licenseId, expiresAt, error reason.
+- [ ] 6. Расширить license payload до v2: `customerId`, `features`, `limits`,
+  `keyId`, artifact/channel constraints.
 - [ ] 7. Добавить signature/checksum verification для artifacts.
 - [ ] 8. Сделать bootstrap protected full-build package под fingerprint
   заказчика, чтобы первые install не требовали локальной сборки и исходников.

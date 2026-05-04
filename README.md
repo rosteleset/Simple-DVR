@@ -150,7 +150,7 @@ Additional DVR index runtime tuning is configured through environment variables:
 `ffmpeg_nif` is the default backend. It supports the simple HLS/fMP4 ingest path, native H.264 plus browser-supported HEVC WebRTC/WHEP forwarding, and G.711 PCMA/PCMU WebRTC audio passthrough. It opens the input with libavformat, discovers video/audio codecs internally, chooses HLS-compatible audio copy only when possible, and sets codec-specific muxing details such as HEVC `hvc1` itself. Manual `ffmpegInputArgs` and `ffmpegArgs` are CLI-only advanced fields; the admin UI shows them only when the selected stream producer is explicitly `ffmpeg`. If the native `.so` is not built or cannot be loaded, `FFmpegNifProducer` delegates startup to the regular `ffmpeg` producer. Build the local NIF with:
 
 ```bash
-scripts/build-ffmpeg-ingest-nif.sh
+scripts/build-sesame-dvr-native.sh
 ```
 
 ### Native WebRTC/WHEP
@@ -354,45 +354,23 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 
 If `license.json` exists at the configured path even without `SESAME_DVR_LICENSE_REQUIRED=true`, Sesame DVR still verifies it and refuses to start with a damaged or mismatched license.
 
-## Unprotected rbt test deploy
+## rbt deploy
 
-For the internal `rbt` test host, changes can be deployed without issuing a host-bound license:
+`rbt.sesameware.com` is currently deployed as a protected artifact-only install:
+the release lives in `/opt/sesame-dvr`, config/license/state live in
+`/var/lib/sesame-dvr`, the private key is never copied to the server, and source
+or build cache are not installed on the server. The exact OTP/no-ERTS and Linux
+x86-64 NIF details are maintained in
+[docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).
 
-```bash
-scripts/deploy-rbt-unprotected.sh
-```
-
-The script syncs the current checkout to `openclaw@rbt.sesameware.com:/opt/sesame-dvr`, builds the `MIX_ENV=prod` release on the server, and installs this systemd override:
-
-```ini
-[Service]
-Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=SESAME_DVR_LICENSE_REQUIRED=false
-Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled.json
-```
-
-It intentionally does not copy or overwrite `config.json` or `license.json`. Override paths or the service name with environment variables:
-
-```bash
-RBT_HOST=openclaw@rbt.sesameware.com REMOTE_DIR=/opt/sesame-dvr SERVICE=sesame-dvr \
-REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json scripts/deploy-rbt-unprotected.sh
-```
-
-Build step temp files are written using `TMPDIR`, which you can force to a safe large path for remote hosts with constrained `/tmp`:
-
-```bash
-BUILD_TMP_DIR=/var/dvr/tmp RBT_HOST=openclaw@rbt.sesameware.com ... scripts/deploy-rbt-unprotected.sh
-```
-
-After deploy, run the smoke check to verify service state, per-camera producer
-selection, recent archive growth, live playlist output, preview output, and
-recent error-like journal lines without printing source URLs:
+After deploy, run the smoke check:
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com SERVICE=sesame-dvr scripts/rbt-smoke-check.sh
 ```
 
-Use this mode only for internal testing of deployment and ingest changes.
+`scripts/deploy-rbt-unprotected.sh` remains only as an explicitly agreed
+throwaway path for internal diagnostics.
 
 ## Experimental Membrane backend
 

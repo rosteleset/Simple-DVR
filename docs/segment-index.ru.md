@@ -591,7 +591,7 @@ reductions за выбранный интервал.
 ## Native fast path
 
 Для самой дорогой части reconciliation включен optional native fast path в
-`ffmpeg_ingest_nif`.
+`sesame_dvr_native`.
 
 Управляется переменной:
 

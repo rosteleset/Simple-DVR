@@ -151,7 +151,7 @@ export TMPDIR=/var/dvr/tmp
 export RELEASE_TMP=/var/lib/sesame-dvr/tmp
 export CARGO_HOME=/var/dvr/tmp/cargo
 export RUSTUP_HOME=/var/dvr/tmp/rustup
-export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
+export CARGO_TARGET_DIR=/var/dvr/tmp/sesame_dvr_native-target
 
 mix deps.get --only prod
 mix compile

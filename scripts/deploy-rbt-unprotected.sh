@@ -19,7 +19,9 @@ rsync -az --delete \
   --exclude ".git/" \
   --exclude "_build/" \
   --exclude "deps/" \
+  --exclude "native/sesame_dvr_native/target*/" \
   --exclude "native/ffmpeg_ingest_nif/target*/" \
+  --exclude "priv/native/sesame_dvr_native.so" \
   --exclude "priv/native/ffmpeg_ingest_nif.so" \
   --exclude "cover/" \
   --exclude "doc/" \
@@ -87,16 +89,21 @@ compatible_native_nif() {
   esac
 }
 
+if [ -f priv/native/sesame_dvr_native.so ] && ! compatible_native_nif priv/native/sesame_dvr_native.so; then
+  echo "Removing incompatible priv/native/sesame_dvr_native.so: $(file -b priv/native/sesame_dvr_native.so || true)"
+  rm -f priv/native/sesame_dvr_native.so
+fi
+
 if [ -f priv/native/ffmpeg_ingest_nif.so ] && ! compatible_native_nif priv/native/ffmpeg_ingest_nif.so; then
-  echo "Removing incompatible priv/native/ffmpeg_ingest_nif.so: $(file -b priv/native/ffmpeg_ingest_nif.so || true)"
+  echo "Removing incompatible legacy priv/native/ffmpeg_ingest_nif.so: $(file -b priv/native/ffmpeg_ingest_nif.so || true)"
   rm -f priv/native/ffmpeg_ingest_nif.so
 fi
 
-if [ ! -f priv/native/ffmpeg_ingest_nif.so ] && command -v cargo >/dev/null 2>&1; then
-  TMP_DIR="$BUILD_TMP_DIR" scripts/build-ffmpeg-ingest-nif.sh
+if [ ! -f priv/native/sesame_dvr_native.so ] && command -v cargo >/dev/null 2>&1; then
+  TMP_DIR="$BUILD_TMP_DIR" scripts/build-sesame-dvr-native.sh
 fi
 
-if [ ! -f priv/native/ffmpeg_ingest_nif.so ]; then
+if [ ! -f priv/native/sesame_dvr_native.so ]; then
   nif_candidate=""
   if [ -d "$REMOTE_DIR/_build/prod/rel" ]; then
     while IFS= read -r candidate; do
@@ -105,21 +112,22 @@ if [ ! -f priv/native/ffmpeg_ingest_nif.so ]; then
         break
       fi
     done < <(find "$REMOTE_DIR/_build/prod/rel" \
-      -path "*/lib/sesame_dvr-*/priv/native/ffmpeg_ingest_nif.so" \
+      \( -path "*/lib/sesame_dvr-*/priv/native/sesame_dvr_native.so" \
+      -o -path "*/lib/sesame_dvr-*/priv/native/ffmpeg_ingest_nif.so" \) \
       -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | cut -d' ' -f2- || true)
   fi
 
   if [ -n "$nif_candidate" ] && [ -f "$nif_candidate" ]; then
     mkdir -p priv/native
-    cp "$nif_candidate" priv/native/ffmpeg_ingest_nif.so
-    echo "Reused existing Linux ffmpeg_ingest_nif.so from $nif_candidate"
+    cp "$nif_candidate" priv/native/sesame_dvr_native.so
+    echo "Reused existing Linux sesame_dvr_native.so from $nif_candidate"
   fi
 fi
 
-if [ -f priv/native/ffmpeg_ingest_nif.so ]; then
-  file priv/native/ffmpeg_ingest_nif.so || true
+if [ -f priv/native/sesame_dvr_native.so ]; then
+  file priv/native/sesame_dvr_native.so || true
 else
-  echo "WARNING: priv/native/ffmpeg_ingest_nif.so is missing; ffmpeg_nif will fall back to ffmpeg CLI." >&2
+  echo "WARNING: priv/native/sesame_dvr_native.so is missing; ffmpeg_nif will fall back to ffmpeg CLI." >&2
 fi
 
 mix deps.get --only prod </dev/null

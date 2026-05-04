@@ -289,9 +289,9 @@ WebRTC note:
 MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 MIX_ENV=prod mix compile
-scripts/build-ffmpeg-ingest-nif.sh
+scripts/build-sesame-dvr-native.sh
 MIX_ENV=prod mix release
-test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_native.so
 ```
 
 If `/tmp` is constrained on build hosts, set a larger temp directory explicitly:
@@ -301,17 +301,17 @@ install -d -m 1777 /tmp
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix deps.get --only prod
 scripts/write-version-info.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix compile
-TMPDIR=/var/dvr/tmp scripts/build-ffmpeg-ingest-nif.sh
+TMPDIR=/var/dvr/tmp scripts/build-sesame-dvr-native.sh
 TMPDIR=/var/dvr/tmp MIX_ENV=prod mix release
-test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so
+test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_native.so
 ```
 
-`ffmpeg_ingest_nif.so` must be built before `mix release`: the release copies
-`priv/native/ffmpeg_ingest_nif.so` at build time. If the NIF is missing from the
+`sesame_dvr_native.so` must be built before `mix release`: the release copies
+`priv/native/sesame_dvr_native.so` at build time. If the NIF is missing from the
 release, `ffmpeg_nif` falls back to one external `/usr/bin/ffmpeg` per stream,
 which can add tens of MiB per stream to the service cgroup. Production deploy
 must fail if
-`_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/ffmpeg_ingest_nif.so`
+`_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_native.so`
 is missing instead of installing a fallback build.
 
 If `rustup` or `mktemp` fails while creating `/tmp/tmp.XXXXXXXXXX`, recreate the
@@ -323,7 +323,7 @@ install -d -m 1777 /tmp
 export TMPDIR=/var/dvr/tmp
 export CARGO_HOME=/var/dvr/tmp/cargo
 export RUSTUP_HOME=/var/dvr/tmp/rustup
-export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
+export CARGO_TARGET_DIR=/var/dvr/tmp/sesame_dvr_native-target
 ```
 
 `scripts/write-version-info.sh` writes `priv/server-version.json` from the
@@ -421,50 +421,24 @@ mix sesame_dvr.license verify --path license.json --fingerprint <fingerprint>
 
 This check prevents accidental or casual reuse of the same release on another machine. It is not a cryptographic guarantee against someone who has root access and can replace the release or alter the runtime environment.
 
-## Unprotected rbt test deploy
+## rbt deploy
 
-For fast internal testing, deploy an unprotected build to `rbt` without issuing `license.json`:
+`rbt.sesameware.com` is currently deployed as a protected artifact-only install.
+Server-specific details are maintained in
+[docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md): unit `sesame-dvr`,
+release in `/opt/sesame-dvr`, config/license/state in `/var/lib/sesame-dvr`,
+build only outside RBT, private key never copied to the server, SRS removed, and
+`/:camera/whep/` proxied by nginx to Sesame DVR `127.0.0.1:3000`.
 
-```bash
-scripts/deploy-rbt-unprotected.sh
-```
-
-The script:
-
-- syncs the current checkout to `openclaw@rbt.sesameware.com:/opt/sesame-dvr`;
-- does not copy or overwrite `config.json` or `license.json`;
-- builds the `MIX_ENV=prod` release on `rbt`;
-- installs the `zz-unprotected-rbt.conf` systemd override;
-- restarts the `sesame-dvr` unit.
-
-The override explicitly disables mandatory licensing and points the license path at a separate non-existent file under the install directory:
-
-```ini
-[Service]
-Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=SESAME_DVR_LICENSE_REQUIRED=false
-Environment=SESAME_DVR_LICENSE_PATH=/opt/sesame-dvr/unprotected-license-disabled.json
-```
-
-If the host, install path, config path, service name, or port differs:
-
-```bash
-RBT_HOST=openclaw@rbt.sesameware.com \
-REMOTE_DIR=/opt/sesame-dvr \
-REMOTE_CONFIG_PATH=/opt/sesame-dvr/config.json \
-SERVICE=sesame-dvr \
-PORT=3000 \
-BUILD_TMP_DIR=/var/dvr/tmp \
-scripts/deploy-rbt-unprotected.sh
-```
-
-Use this mode only for internal testing, for example to validate deployment and ffmpeg ingest changes.
+`scripts/deploy-rbt-unprotected.sh` remains only as an explicitly agreed
+throwaway path for internal diagnostics.
 
 Run a post-deploy smoke check from the source tree:
 
 ```bash
 RBT_HOST=openclaw@rbt.sesameware.com \
 SERVICE=sesame-dvr \
+CONFIG_PATH=/var/lib/sesame-dvr/config.json \
 scripts/rbt-smoke-check.sh
 ```
 
@@ -515,6 +489,13 @@ If player pages are served from another origin, add CORS headers to this nginx
 `/dvr/` location too; playlists can be proxied by Elixir, but init and media
 segments are usually served directly by nginx.
 
+The nginx worker also needs traverse/read access to the public media root. Keep
+state/config directories private, but make sure `/var/dvr` and
+`/var/dvr/segments` are executable by nginx, for example with
+`sudo chmod 755 /var/dvr /var/dvr/segments`. If this is missing, HLS playlists
+can still return `200`, but `/dvr/.../init-*.mp4` and `.m4s` return `403`; the
+browser player then reports `The element has no supported sources`.
+
 ## DVR Layout Migration
 
 Versions before the split storage layout wrote everything under `/var/dvr/<camera>/...`: segments, init files, `init_map.json`, and preview MP4 files. The new layout uses:
@@ -555,6 +536,10 @@ DVR_GROUP="$(systemctl show "$SERVICE" -p Group --value)"
 [ -n "$DVR_USER" ] || DVR_USER=www-data
 [ -n "$DVR_GROUP" ] || DVR_GROUP="$DVR_USER"
 sudo chown -R "$DVR_USER:$DVR_GROUP" /var/dvr
+
+# nginx must be able to traverse the public media root. Otherwise the playlist
+# opens, but /dvr/.../init-*.mp4 and .m4s return 403.
+sudo chmod 755 /var/dvr /var/dvr/segments
 ```
 
 Then update the nginx alias:
