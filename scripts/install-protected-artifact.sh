@@ -7,6 +7,7 @@ INSTALLER_VERSION="1"
 ARTIFACT_DIR=""
 ARTIFACT_PATH=""
 LICENSE_PATH=""
+ARTIFACT_JSON_PATH=""
 MANIFEST_PATH=""
 SHA256_PATH=""
 FINGERPRINT_ONLY=0
@@ -45,7 +46,10 @@ NEW_INSTALL_DIR=""
 OLD_INSTALL_DIR=""
 WORK_ARTIFACT=""
 WORK_LICENSE=""
+WORK_ARTIFACT_JSON=""
 WORK_MANIFEST=""
+EXPECTED_SOURCE_COMMIT=""
+EXPECTED_NIF_SHA=""
 SMOKE_LOG=""
 SWITCH_STARTED=0
 MANIFEST_UPDATED=0
@@ -63,6 +67,7 @@ Options:
   --artifact-dir <dir>       Directory with artifact tar.gz, license.json, sha256.txt.
   --artifact <tar.gz>        Artifact tarball. sha256.txt/manifest.json are read from the same dir unless passed.
   --license <path>           License file. Required with --artifact if not next to tarball.
+  --artifact-json <path>     Artifact contract. Default: artifact.json next to artifact.
   --manifest <path>          Manifest file. Default: manifest.json next to artifact.
   --sha256 <path>            sha256.txt file. Default: sha256.txt next to artifact.
   --skip-checksum            Allow install without sha256.txt verification.
@@ -136,6 +141,11 @@ while [[ $# -gt 0 ]]; do
     --license)
       require_arg "$1" "${2:-}"
       LICENSE_PATH="$2"
+      shift 2
+      ;;
+    --artifact-json)
+      require_arg "$1" "${2:-}"
+      ARTIFACT_JSON_PATH="$2"
       shift 2
       ;;
     --manifest)
@@ -321,8 +331,50 @@ service_exists() {
 
 find_artifact_in_dir() {
   local dir="$1"
+  local contract_file="$dir/artifact.json"
   local sha_file="$dir/sha256.txt"
+  local from_contract=""
   local from_sha=""
+
+  if [[ -f "$contract_file" ]]; then
+    command -v python3 >/dev/null 2>&1 || die "python3 is required to read $contract_file"
+    if ! from_contract="$(python3 - "$contract_file" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+contract_path = Path(sys.argv[1])
+try:
+    contract = json.loads(contract_path.read_text())
+except Exception as exc:
+    print(f"invalid artifact.json: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+artifact = (contract.get("files") or {}).get("artifact") or {}
+path = artifact.get("path")
+if not path and isinstance(contract.get("artifact"), dict):
+    path = contract["artifact"].get("path")
+
+if not path:
+    print("artifact.json does not declare files.artifact.path", file=sys.stderr)
+    sys.exit(1)
+
+candidate = Path(path)
+if candidate.is_absolute() or ".." in candidate.parts or str(candidate) in {"", "."}:
+    print(f"unsafe artifact path in artifact.json: {path}", file=sys.stderr)
+    sys.exit(1)
+
+print(candidate.as_posix())
+PY
+    )"; then
+      die "could not read artifact path from $contract_file"
+    fi
+    if [[ ! -f "$dir/$from_contract" ]]; then
+      die "artifact.json points to missing artifact: $from_contract"
+    fi
+    printf '%s/%s\n' "$dir" "$from_contract"
+    return 0
+  fi
 
   if [[ -f "$sha_file" ]]; then
     from_sha="$(awk 'NF >= 2 { print $2; exit }' "$sha_file")"
@@ -370,6 +422,9 @@ resolve_inputs() {
     if [[ -z "$LICENSE_PATH" && -f "$ARTIFACT_DIR/license.json" ]]; then
       LICENSE_PATH="$ARTIFACT_DIR/license.json"
     fi
+    if [[ -z "$ARTIFACT_JSON_PATH" && -f "$ARTIFACT_DIR/artifact.json" ]]; then
+      ARTIFACT_JSON_PATH="$ARTIFACT_DIR/artifact.json"
+    fi
     if [[ -z "$MANIFEST_PATH" && -f "$ARTIFACT_DIR/manifest.json" ]]; then
       MANIFEST_PATH="$ARTIFACT_DIR/manifest.json"
     fi
@@ -382,6 +437,9 @@ resolve_inputs() {
     artifact_dirname="$(dirname "$ARTIFACT_PATH")"
     if [[ -z "$LICENSE_PATH" && -f "$artifact_dirname/license.json" ]]; then
       LICENSE_PATH="$artifact_dirname/license.json"
+    fi
+    if [[ -z "$ARTIFACT_JSON_PATH" && -f "$artifact_dirname/artifact.json" ]]; then
+      ARTIFACT_JSON_PATH="$artifact_dirname/artifact.json"
     fi
     if [[ -z "$MANIFEST_PATH" && -f "$artifact_dirname/manifest.json" ]]; then
       MANIFEST_PATH="$artifact_dirname/manifest.json"
@@ -396,6 +454,9 @@ resolve_inputs() {
     LICENSE_PATH="$(abs_existing_file "$LICENSE_PATH")"
   elif [[ "$FINGERPRINT_ONLY" != "1" ]]; then
     die "license.json is required"
+  fi
+  if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
+    ARTIFACT_JSON_PATH="$(abs_existing_file "$ARTIFACT_JSON_PATH")"
   fi
   if [[ -n "$MANIFEST_PATH" ]]; then
     MANIFEST_PATH="$(abs_existing_file "$MANIFEST_PATH")"
@@ -461,6 +522,9 @@ prepare_workspace() {
   if [[ -n "$SHA256_PATH" ]]; then
     cp "$SHA256_PATH" "$WORK_DIR/sha256.txt"
   fi
+  if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
+    cp "$ARTIFACT_JSON_PATH" "$WORK_DIR/artifact.json"
+  fi
   if [[ -n "$MANIFEST_PATH" ]]; then
     cp "$MANIFEST_PATH" "$WORK_DIR/manifest.json"
   else
@@ -471,8 +535,138 @@ prepare_workspace() {
   if [[ -n "$LICENSE_PATH" ]]; then
     WORK_LICENSE="$WORK_DIR/license.json"
   fi
+  if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
+    WORK_ARTIFACT_JSON="$WORK_DIR/artifact.json"
+  fi
   WORK_MANIFEST="$WORK_DIR/manifest.json"
   : > "$SMOKE_LOG"
+}
+
+load_artifact_contract() {
+  EXPECTED_SOURCE_COMMIT=""
+  EXPECTED_NIF_SHA=""
+
+  local output=""
+
+  if [[ -n "$WORK_ARTIFACT_JSON" && -f "$WORK_ARTIFACT_JSON" ]]; then
+    need_cmd python3
+    log "checking artifact contract"
+    if ! output="$(
+      WORK_ARTIFACT="$WORK_ARTIFACT" \
+      WORK_LICENSE="${WORK_LICENSE:-}" \
+      FINGERPRINT_ONLY="$FINGERPRINT_ONLY" \
+      python3 - "$WORK_ARTIFACT_JSON" <<'PY'
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+contract_path = Path(sys.argv[1])
+contract = json.loads(contract_path.read_text())
+artifact_path = Path(os.environ["WORK_ARTIFACT"])
+license_path = Path(os.environ["WORK_LICENSE"]) if os.environ.get("WORK_LICENSE") else None
+fingerprint_only = os.environ.get("FINGERPRINT_ONLY") == "1"
+
+def fail(message):
+    print(f"artifact contract error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+if contract.get("schema") != "sesame-dvr-artifact-v1":
+    fail(f"unsupported schema {contract.get('schema')!r}")
+if contract.get("contractVersion") != 1:
+    fail(f"unsupported contractVersion {contract.get('contractVersion')!r}")
+if contract.get("mode") != "protected" or contract.get("protected") is not True:
+    fail("contract is not a protected artifact")
+
+files = contract.get("files") or {}
+artifact = files.get("artifact") or {}
+declared_artifact = artifact.get("path")
+if not declared_artifact:
+    fail("files.artifact.path is missing")
+declared_artifact_path = Path(declared_artifact)
+if declared_artifact_path.is_absolute() or ".." in declared_artifact_path.parts:
+    fail(f"unsafe files.artifact.path {declared_artifact!r}")
+if declared_artifact_path.name != artifact_path.name:
+    fail(f"artifact filename mismatch expected={declared_artifact_path.name} actual={artifact_path.name}")
+
+expected_sha = artifact.get("sha256")
+if expected_sha:
+    actual_sha = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+    if actual_sha != expected_sha:
+        fail(f"artifact sha256 mismatch expected={expected_sha} actual={actual_sha}")
+
+expected_bytes = artifact.get("bytes")
+if expected_bytes is not None and int(expected_bytes) != artifact_path.stat().st_size:
+    fail(f"artifact size mismatch expected={expected_bytes} actual={artifact_path.stat().st_size}")
+
+target = contract.get("target") or {}
+target_os = target.get("os")
+target_arch = target.get("arch")
+if target_os and target_os != "linux":
+    fail(f"unsupported target os {target_os!r}")
+if target_arch and target_arch not in {"amd64", "x86_64"}:
+    fail(f"unsupported target arch {target_arch!r}")
+
+license_file = files.get("license") or {}
+if license_file.get("required", True) and not fingerprint_only:
+    if license_path is None or not license_path.exists():
+        fail("required license file is missing")
+
+source = contract.get("source") or {}
+source_commit = source.get("commit") or ""
+
+nif_sha = ""
+for nif in ((contract.get("runtime") or {}).get("requiredNifs") or []):
+    if nif.get("name") == "sesame_dvr_native.so":
+        nif_sha = nif.get("sha256") or ""
+        break
+
+print(f"source_commit={source_commit}")
+print(f"nif_sha={nif_sha}")
+PY
+    )"; then
+      die "artifact.json validation failed"
+    fi
+  elif [[ -s "$WORK_MANIFEST" ]] && command -v python3 >/dev/null 2>&1; then
+    if ! output="$(python3 - "$WORK_MANIFEST" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+try:
+    manifest = json.loads(Path(sys.argv[1]).read_text())
+except Exception:
+    manifest = {}
+
+print(f"source_commit={manifest.get('sourceCommit') or ''}")
+print(f"nif_sha={manifest.get('sesameDvrNativeSha256') or manifest.get('ffmpegIngestNifSha256') or ''}")
+PY
+    )"; then
+      output=""
+    fi
+  fi
+
+  if [[ -n "$output" ]]; then
+    local key value
+    while IFS='=' read -r key value; do
+      case "$key" in
+        source_commit)
+          EXPECTED_SOURCE_COMMIT="$value"
+          ;;
+        nif_sha)
+          EXPECTED_NIF_SHA="$value"
+          ;;
+      esac
+    done <<< "$output"
+  fi
+
+  if [[ -n "$EXPECTED_SOURCE_COMMIT" ]]; then
+    log "expected source commit: $EXPECTED_SOURCE_COMMIT"
+  fi
+  if [[ -n "$EXPECTED_NIF_SHA" ]]; then
+    log "expected native NIF sha256: $EXPECTED_NIF_SHA"
+  fi
 }
 
 verify_checksum() {
@@ -580,9 +774,18 @@ unpack_and_preflight() {
     die "sesame_dvr_native.so is not a linux x86-64 NIF"
   fi
 
+  if [[ -n "$EXPECTED_NIF_SHA" ]]; then
+    local actual_nif_sha
+    actual_nif_sha="$(sha256sum "${nifs[0]}" | awk '{print $1}')"
+    if [[ "$actual_nif_sha" != "$EXPECTED_NIF_SHA" ]]; then
+      die "sesame_dvr_native.so sha256 mismatch expected=$EXPECTED_NIF_SHA actual=$actual_nif_sha"
+    fi
+  fi
+
   log "running release preflight eval"
   SESAME_DVR_LICENSE_REQUIRED=true \
   SESAME_DVR_LICENSE_PATH="$WORK_LICENSE" \
+  SESAME_DVR_EXPECTED_SOURCE_COMMIT="$EXPECTED_SOURCE_COMMIT" \
   SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
   SESAME_DVR_STATE_DIR="$STATE_DIR" \
   TMPDIR="$TMP_DIR" \
@@ -593,6 +796,14 @@ unpack_and_preflight() {
       license = SesameDvr.License.verify_file(license_path)
       nif = SesameDvr.Native.FFmpegIngest.version()
       version = SesameDvr.Version.info()
+      expected_commit = System.get_env("SESAME_DVR_EXPECTED_SOURCE_COMMIT", "")
+      actual_commit =
+        version[:commitSha] ||
+          version["commitSha"] ||
+          version[:commit_sha] ||
+          version["commit_sha"] ||
+          version[:commit] ||
+          version["commit"]
 
       IO.inspect(%{license: license, nif: nif, version: version}, label: "sesame_dvr_preflight")
 
@@ -603,6 +814,10 @@ unpack_and_preflight() {
 
       unless is_binary(nif) and byte_size(nif) > 0 do
         raise "NIF version is empty: #{inspect(nif)}"
+      end
+
+      if expected_commit != "" and actual_commit != expected_commit do
+        raise "version commit mismatch: expected #{expected_commit}, got #{inspect(actual_commit)}"
       end
     '
 }
@@ -628,7 +843,7 @@ backup_current_install() {
   fi
 
   install -d -m 0755 "$BACKUP_DIR/state"
-  for name in license.json config.json sesame-dvr.env installed-artifact-manifest.json; do
+  for name in license.json config.json sesame-dvr.env installed-artifact-manifest.json installed-artifact-contract.json; do
     if [[ -e "$STATE_DIR/$name" ]]; then
       cp -a "$STATE_DIR/$name" "$BACKUP_DIR/state/$name"
     fi
@@ -848,14 +1063,15 @@ smoke_inner() {
   fi
 
   if [[ -s "$version_body" && -s "$WORK_MANIFEST" ]] && command -v python3 >/dev/null 2>&1; then
-    python3 - "$WORK_MANIFEST" "$version_body" <<'PY'
+    EXPECTED_SOURCE_COMMIT="$EXPECTED_SOURCE_COMMIT" python3 - "$WORK_MANIFEST" "$version_body" <<'PY'
 import json
+import os
 import sys
 from pathlib import Path
 
 manifest = json.loads(Path(sys.argv[1]).read_text())
 version_body = json.loads(Path(sys.argv[2]).read_text())
-expected = manifest.get("sourceCommit")
+expected = os.environ.get("EXPECTED_SOURCE_COMMIT") or manifest.get("sourceCommit")
 actual = (version_body.get("version") or {}).get("commitSha")
 if expected and actual and expected != actual:
     print(f"version_commit=mismatch expected={expected} actual={actual}")
@@ -926,6 +1142,12 @@ copy_manifest_to_state() {
   fi
 }
 
+copy_artifact_contract_to_state() {
+  if [[ -f "$WORK_ARTIFACT_JSON" && -d "$STATE_DIR" ]]; then
+    install -m 0644 "$WORK_ARTIFACT_JSON" "$STATE_DIR/installed-artifact-contract.json"
+  fi
+}
+
 copy_manifest_to_source() {
   if [[ -n "$MANIFEST_PATH" && -f "$WORK_MANIFEST" ]]; then
     cp "$WORK_MANIFEST" "$MANIFEST_PATH"
@@ -957,7 +1179,9 @@ update_manifest() {
   KEEP_BACKUP="$KEEP_BACKUP" \
   SERVICE_LIST="${SERVICES[*]}" \
   ARTIFACT_PATH="$ARTIFACT_PATH" \
+  ARTIFACT_JSON_PATH="$ARTIFACT_JSON_PATH" \
   WORK_ARTIFACT="$WORK_ARTIFACT" \
+  WORK_ARTIFACT_JSON="$WORK_ARTIFACT_JSON" \
   SMOKE_LOG="$SMOKE_LOG" \
   python3 - "$WORK_MANIFEST" <<'PY'
 import json
@@ -993,7 +1217,9 @@ install.update(
         "tmpDir": os.environ["TMP_DIR"],
         "services": services,
         "sourceArtifactPath": os.environ["ARTIFACT_PATH"],
+        "sourceArtifactJsonPath": os.environ["ARTIFACT_JSON_PATH"] or None,
         "stagedArtifactPath": os.environ["WORK_ARTIFACT"],
+        "stagedArtifactJsonPath": os.environ["WORK_ARTIFACT_JSON"] or None,
         "backupDir": os.environ["BACKUP_DIR"] if os.environ["KEEP_BACKUP"] == "1" else None,
         "installer": {
             "script": "scripts/install-protected-artifact.sh",
@@ -1012,6 +1238,7 @@ PY
 
   MANIFEST_UPDATED=1
   copy_manifest_to_state || true
+  copy_artifact_contract_to_state || true
   copy_manifest_to_source || true
 }
 
@@ -1038,6 +1265,9 @@ rollback_install() {
 
   if [[ -e "$BACKUP_DIR/state/license.json" ]]; then
     install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$BACKUP_DIR/state/license.json" "$STATE_DIR/license.json"
+  fi
+  if [[ -e "$BACKUP_DIR/state/installed-artifact-contract.json" ]]; then
+    install -m 0644 "$BACKUP_DIR/state/installed-artifact-contract.json" "$STATE_DIR/installed-artifact-contract.json"
   fi
 
   if [[ "$SKIP_START" != "1" && systemd_available ]]; then
@@ -1150,6 +1380,7 @@ main() {
   resolve_inputs
   select_services
   prepare_workspace
+  load_artifact_contract
   verify_checksum
   check_archive_contents
 

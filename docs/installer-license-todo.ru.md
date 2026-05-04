@@ -81,7 +81,7 @@ fallback вместо protected NIF path.
 - есть repeatable protected artifact packer
   `scripts/build-protected-artifact.sh`:
   - вход: client directory в license repo, commit/rev, builder image/platform,
-    optional NIF artifact;
+    channel/build id, optional NIF artifact;
   - source tree создается через clean `git archive`, а не из dirty checkout;
   - пишет `priv/server-version.json`;
   - собирает no-ERTS release в Docker;
@@ -89,7 +89,10 @@ fallback вместо protected NIF path.
   - проверяет Linux `x86-64` NIF;
   - проверяет boot paths для Ubuntu OTP 25.3.2.8;
   - проверяет отсутствие source leaks и macOS metadata;
-  - создает `manifest.json`, `sha256.txt`, `README.md`;
+  - отказывается автоматически переиспользовать Linux `x86-64` NIF, если между
+    artifact-источником NIF и текущим commit менялись `native/`,
+    `priv/native`, `lib/sesame_dvr/native`, `mix.exs` или `mix.lock`;
+  - создает `artifact.json`, `manifest.json`, `sha256.txt`, `README.md`;
   - копирует `license.json` и `fingerprint.txt`;
   - сохраняет результат в private license repo;
 - для `video-server.freedom1.ru`, `rbt.sesameware.com` и `onvif.mlzone.ru` уже
@@ -100,9 +103,14 @@ fallback вместо protected NIF path.
   - исходники, `.git`, Mix/Cargo cache и private keys на сервер не копируются;
   - artifacts сохраняются в приватном license repo в
     `clients/<host>/artifacts/<timestamp>_<commit>_protected_*/`;
-  - рядом с artifact сохраняются `manifest.json`, `sha256.txt`, `license.json`
-    и краткий `README.md`;
-  - `manifest.json` уже фиксирует source commit/date, dirty flag, target
+  - рядом с artifact сохраняются `artifact.json`, `manifest.json`,
+    `sha256.txt`, `license.json` и краткий `README.md`;
+  - `artifact.json` является machine-readable contract для installer:
+    build id/channel/protected flag, source commit, target OS/arch/OTP,
+    обязательные files/checksums, license metadata, SHA256 native NIF и install
+    contract version;
+  - `manifest.json` остается audit-файлом и фиксирует source commit/date,
+    dirty flag, target
     OS/arch/OTP/ERTS, includeErts, protected flag, license id/fingerprint,
     builder image/cache volumes, install paths, services и smoke-result после
     deploy;
@@ -118,10 +126,13 @@ fallback вместо protected NIF path.
   servers должен идти через artifact-only схему.
 - есть первый server-side install/update script:
   `scripts/install-protected-artifact.sh`. Он принимает artifact directory или
-  tarball, проверяет `sha256.txt`, выполняет preflight eval license/NIF/version,
-  поддерживает `--preflight-only` без backup/systemd/switch, делает backup
-  release/license, переключает `/opt/sesame-dvr`, стартует systemd services,
-  выполняет smoke-check, записывает install/smoke result в `manifest.json` и
+  tarball, читает `artifact.json` если он есть, проверяет `sha256.txt`,
+  artifact SHA/size, source commit и `sesame_dvr_native.so` SHA256, выполняет
+  preflight eval license/NIF/version, поддерживает `--preflight-only` без
+  backup/systemd/switch, делает backup release/license, переключает
+  `/opt/sesame-dvr`, стартует systemd services, выполняет smoke-check,
+  записывает install/smoke result в `manifest.json`, сохраняет installed
+  artifact contract в `/var/lib/sesame-dvr/installed-artifact-contract.json` и
   чистит временные deploy/test/backup directories после успешного smoke;
 - тот же script поддерживает bootstrap mode `--fingerprint-only`: он
   распаковывает artifact во временную директорию, запускает release eval,
@@ -137,11 +148,13 @@ fallback вместо protected NIF path.
 
 - packer, server-side install/update script и local remote wrapper уже закрывают
   repeatable build + delivery + preflight + server-side switch + fingerprint
-  bootstrap. Следующий полезный шаг — строгий `artifact.json` contract:
-  - отделить installer input от audit `manifest.json`;
-  - явно описать build id/channel/protected flag/target platform;
-  - перечислить обязательные files/checksums/NIF ABI;
-  - дать installer'у стабильный machine-readable contract;
+  bootstrap. `artifact.json` уже отделяет installer input от audit
+  `manifest.json` и дает stable contract для package validation. Следующий
+  полезный долг:
+  - расширить runtime build metadata в `priv/server-version.json`;
+  - добавить public license key id/version check;
+  - добавить dry-run mode для packer;
+  - добавить license status API/UI без online lease;
 - artifact signing оставить как optional hardening перед public/self-service
   installer или external artifact registry.
 
@@ -211,23 +224,23 @@ fallback вместо protected NIF path.
     includeErts flag, путь к Linux `sesame_dvr_native.so` или предыдущий
     artifact с NIF;
   - сборка идет из `git archive HEAD`, а не из dirty checkout;
+  - packer принимает explicit `--channel` и `--build-id`;
   - `scripts/write-version-info.sh` запускается внутри build tree;
   - artifact проходит source-leak check:
     `.git`, `mix.exs`, `lib/**/*.ex`, `test/`, `native/src`, `Cargo.toml`,
     `.rs` не попадают в archive;
   - упаковка идет Linux `tar` внутри Docker без macOS xattrs;
-  - packer создает `manifest.json`, `sha256.txt`, `README.md`, копирует
-    `license.json`/`fingerprint.txt` и сохраняет всё в
+  - packer создает `artifact.json`, `manifest.json`, `sha256.txt`,
+    `README.md`, копирует `license.json`/`fingerprint.txt` и сохраняет всё в
     `../SimpleDVR-License-Keys/clients/<host>/artifacts/...`;
   - packer не знает private license key и не подписывает `license.json`;
+  - packer блокирует автоматический NIF reuse при изменении native paths, если
+    явно не передан `--allow-stale-nif-reuse`;
   - manifest sanitizes source repo URL и не сохраняет credentials/userinfo.
 - [ ] Harden packer до CI/production-grade:
   - pin builder image digest или публиковать image в private registry;
-  - добавить `--channel`, `--build-id`, `--protected/--unprotected` explicit
-    flags;
-  - запретить NIF reuse автоматически, если native paths менялись с artifact,
-    откуда берется NIF;
-  - добавить машинно-читаемый `artifact.json` для installer;
+  - добавить `--protected/--unprotected` explicit flags, если этот script
+    перестанет быть strictly protected-only;
   - добавить dry-run mode;
   - добавить проверку public license key id/version;
   - добавить опциональный upload в registry/bucket.
@@ -275,7 +288,7 @@ fallback вместо protected NIF path.
   - precompiled release;
   - `sesame_dvr_native.so`;
   - signed `license.json`;
-  - installer metadata в `manifest.json`.
+  - installer metadata в `artifact.json` и audit metadata в `manifest.json`.
 - [x] Сформировать bootstrap customer-specific package автоматически для
   текущей схемы:
   - precompiled release;
@@ -297,13 +310,14 @@ fallback вместо protected NIF path.
   исходников и локальной сборки проекта.
 - [x] Добавить server-side install/update script для готового artifact:
   - принимает artifact directory или tarball;
+  - читает и валидирует `artifact.json`, если он есть;
   - проверяет checksum;
-  - выполняет preflight license/NIF/version;
+  - выполняет preflight license/NIF/version/source commit;
   - поддерживает `--preflight-only` без остановки сервисов и замены release;
   - делает backup;
   - атомарно переключает release directory;
   - запускает service и smoke-check;
-  - записывает результат в manifest;
+  - записывает результат в manifest и сохраняет installed artifact contract;
   - убирает временные directories.
 - [x] Добавить local remote wrapper вокруг server-side installer:
   - доставляет artifact directory через tar-over-ssh;
@@ -850,7 +864,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 5. Сделать server-side install/update CLI поверх готового artifact:
   - принять artifact directory или tarball;
   - проверить checksum;
-  - выполнить preflight license/NIF/version;
+  - выполнить preflight license/NIF/version/source commit;
   - поддержать `--preflight-only`;
   - сделать backup;
   - атомарно переключить release;
@@ -861,17 +875,16 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - tar-over-ssh upload artifact и server-side installer;
   - explicit action `--fingerprint-only`, `--preflight-only` или `--install`;
   - без сборки на целевом сервере.
-- [ ] 7. Добавить строгий `artifact.json` contract:
+- [x] 7. Добавить строгий `artifact.json` contract:
   - build id/channel/protected flag;
   - target OS/arch/OTP/includeErts;
   - обязательные files/checksums;
   - NIF ABI/version;
   - install contract version.
 - [ ] 8. Harden packer до production-grade:
-  - машинно-читаемый `artifact.json`;
-  - explicit build id/channel/protected flags;
+  - protected/unprotected mode flags, если нужен общий packer для обоих
+    channels;
   - public license key id/version check;
-  - guard против опасного NIF reuse;
   - CI/private builder job или private builder image digest.
 - [ ] 9. Расширить runtime build metadata: protected flag, public key id,
   NIF ABI, target OS/arch.

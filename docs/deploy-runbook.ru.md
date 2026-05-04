@@ -118,11 +118,17 @@ artifact, установленный клиенту, должен быть со�
 ```text
 SesameDVR-License-Keys/clients/<server>/artifacts/<installed-at>_<commit>_<kind>/
   sesame_dvr-...tar.gz
+  artifact.json
   license.json
   manifest.json
   sha256.txt
   README.md
 ```
+
+`artifact.json` является contract для installer: build id/channel/protected
+flag, target OS/arch/OTP, обязательные files/checksums, source commit,
+license metadata и SHA256 `sesame_dvr_native.so`. `manifest.json` остается audit
+файлом и дополнительно получает install/smoke result.
 
 Для `video-server.freedom1.ru` последняя установленная копия хранится здесь:
 
@@ -131,10 +137,8 @@ clients/video-server.freedom1.ru/artifacts/
   2026-05-04T08-22-35Z_cec9eefb40c0_protected_noerts_otp281_linux_amd64/
 ```
 
-`manifest.json` обязан фиксировать source repo/branch/commit, dirty flag,
-target OS/arch, artifact SHA256, license id/fingerprint, install path, service
-units и smoke-check результат. Это даёт rollback без повторной сборки и без
-попадания исходников на сервер клиента.
+Contract/audit metadata дают rollback без повторной сборки и без попадания
+исходников на сервер клиента.
 
 ### Установка artifact на video-server
 
@@ -149,7 +153,7 @@ LICENSE=$ART_DIR/license.json
 REMOTE_TMP=/var/dvr/tmp/sesame-dvr-artifact-$(date -u +%Y%m%dT%H%M%SZ)
 
 ssh "$SERVER" "install -d -m 0755 '$REMOTE_TMP'"
-scp "$ARTIFACT" "$LICENSE" "$ART_DIR/manifest.json" "$ART_DIR/sha256.txt" "$SERVER:$REMOTE_TMP/"
+scp "$ARTIFACT" "$LICENSE" "$ART_DIR/artifact.json" "$ART_DIR/manifest.json" "$ART_DIR/sha256.txt" "$SERVER:$REMOTE_TMP/"
 
 ssh "$SERVER" "
   cd '$REMOTE_TMP' && sha256sum -c sha256.txt
@@ -245,15 +249,16 @@ docker build --platform linux/arm64 \
 
 scripts/build-protected-artifact.sh \
   --client onvif.mlzone.ru \
-  --license-repo ../SimpleDVR-License-Keys
+  --license-repo ../SimpleDVR-License-Keys \
+  --channel bootstrap-customer-specific
 ```
 
 Скрипт собирает artifact из clean `git archive` выбранного commit, пишет
 `priv/server-version.json`, переиспользует готовый Linux `x86-64` NIF из
 последнего artifact клиента, собирает no-ERTS release в постоянном builder
 image, проверяет boot paths/NIF/source leaks/macOS metadata и сохраняет
-`tar.gz`, `license.json`, `fingerprint.txt`, `manifest.json`, `sha256.txt` и
-`README.md` в:
+`tar.gz`, `artifact.json`, `license.json`, `fingerprint.txt`, `manifest.json`,
+`sha256.txt` и `README.md` в:
 
 ```text
 SesameDVR-License-Keys/clients/<client>/artifacts/<ts>_<commit>_protected_noerts_ubuntu2404_otp25328_linux_amd64_nif/
@@ -270,7 +275,10 @@ sesame-dvr-builder-build
 
 Если native-код менялся, сначала собрать новый Linux `x86-64` NIF на подходящем
 builder host и передать artifact/путь через `--nif-artifact`; не переиспользовать
-старый NIF вслепую.
+старый NIF вслепую. Packer сам остановится, если source commit из artifact,
+откуда берется NIF, отличается от нового commit и в diff менялись `native/`,
+`priv/native`, `lib/sesame_dvr/native`, `mix.exs` или `mix.lock`. Обойти это
+можно только явным `--allow-stale-nif-reuse` после ручной проверки ABI.
 
 ### Установка protected artifact через installer script
 
@@ -297,10 +305,12 @@ scripts/deploy-protected-artifact.sh \
 `/var/lib/sesame-dvr/sesame-dvr.env`, передать его через secret-channel и
 `--management-token`.
 
-Скрипт выполняет checksum verification, preflight `license/NIF/version` eval во
-временной директории, backup текущего release/license, переключение
+Скрипт валидирует `artifact.json`, выполняет checksum verification, preflight
+`license/NIF/version/source commit` eval во временной директории, backup
+текущего release/license, переключение
 `/opt/sesame-dvr`, restart services, smoke-check, запись результата в
-`manifest.json`/`/var/lib/sesame-dvr/installed-artifact-manifest.json` и cleanup
+`manifest.json`/`/var/lib/sesame-dvr/installed-artifact-manifest.json`,
+сохранение `/var/lib/sesame-dvr/installed-artifact-contract.json` и cleanup
 `sesame-dvr-artifact-*`, `sesame-dvr-release-test-*`,
 `sesame-dvr-install-backup-*`. Для ручного rollback окна можно добавить
 `--keep-backup`; иначе backup удаляется после успешного smoke.
@@ -496,11 +506,13 @@ $ROOT/lib/kernel-8.5.4.2/ebin
 $ROOT/lib/stdlib-4.3.1.3/ebin
 ```
 
-4. Упаковать только release root, license и manifest в private key repo:
+4. Упаковать только release root, license, artifact contract и manifest в
+   private key repo:
 
 ```bash
 SesameDVR-License-Keys/clients/rbt.sesameware.com/artifacts/<ts>_<commit>_protected_noerts_ubuntu2404_otp25328_linux_amd64_nif/
   sesame-dvr-noerts-ubuntu2404-otp25328-linux-amd64-nif-protected-<commit>.tar.gz
+  artifact.json
   license.json
   fingerprint.txt
   manifest.json

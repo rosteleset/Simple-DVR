@@ -11,8 +11,11 @@ LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
 COMMIT="${COMMIT:-HEAD}"
 IMAGE="${IMAGE:-$DEFAULT_IMAGE}"
 PLATFORM="${PLATFORM:-$DEFAULT_PLATFORM}"
+CHANNEL="${CHANNEL:-bootstrap-customer-specific}"
+BUILD_ID="${BUILD_ID:-}"
 REBUILD_IMAGE=0
 NIF_ARTIFACT="${NIF_ARTIFACT:-}"
+ALLOW_STALE_NIF_REUSE=0
 
 usage() {
   cat <<USAGE
@@ -23,10 +26,13 @@ Options:
   --client <name>          Client directory under license repo, e.g. onvif.mlzone.ru.
   --license-repo <path>    Path to SesameDVR-License-Keys.
   --commit <rev>           Git commit/revision to package. Default: HEAD.
+  --channel <name>         Artifact channel. Default: $CHANNEL.
+  --build-id <id>          Artifact build id. Default: <commit>-<built-at>.
   --image <name:tag>       Builder image. Default: $DEFAULT_IMAGE.
   --platform <platform>    Docker platform for BEAM build. Default: $DEFAULT_PLATFORM.
   --rebuild-image          Rebuild the builder image before packaging.
   --nif-artifact <tar.gz>  Release artifact to reuse linux-amd64 NIF from.
+  --allow-stale-nif-reuse  Allow NIF reuse even if native paths changed.
 USAGE
 }
 
@@ -44,6 +50,14 @@ while [[ $# -gt 0 ]]; do
       COMMIT="${2:?}"
       shift 2
       ;;
+    --channel)
+      CHANNEL="${2:?}"
+      shift 2
+      ;;
+    --build-id)
+      BUILD_ID="${2:?}"
+      shift 2
+      ;;
     --image)
       IMAGE="${2:?}"
       shift 2
@@ -59,6 +73,10 @@ while [[ $# -gt 0 ]]; do
     --nif-artifact)
       NIF_ARTIFACT="${2:?}"
       shift 2
+      ;;
+    --allow-stale-nif-reuse)
+      ALLOW_STALE_NIF_REUSE=1
+      shift
       ;;
     -h|--help)
       usage
@@ -88,6 +106,10 @@ if [[ ! -f "$LICENSE_PATH" ]]; then
   echo "Missing license: $LICENSE_PATH" >&2
   exit 1
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Missing required command: python3" >&2
+  exit 1
+fi
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -111,6 +133,7 @@ if [[ -z "$NIF_ARTIFACT" || ! -f "$NIF_ARTIFACT" ]]; then
   echo "Missing reusable linux-amd64 NIF artifact. Pass --nif-artifact <tar.gz>." >&2
   exit 1
 fi
+NIF_ARTIFACT="$(cd "$(dirname "$NIF_ARTIFACT")" && pwd)/$(basename "$NIF_ARTIFACT")"
 
 COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse "$COMMIT^{commit}")"
 COMMIT_SHORT="$(git -C "$ROOT_DIR" rev-parse --short=12 "$COMMIT_SHA")"
@@ -121,15 +144,90 @@ SOURCE_REPO="$(printf '%s' "$SOURCE_REPO" | sed -E 's#(https?://)[^/@]+@#\1#')"
 SOURCE_BRANCH="$(git -C "$ROOT_DIR" branch --show-current || true)"
 BUILT_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 DIR_TS="$(date -u '+%Y-%m-%dT%H-%M-%SZ')"
+BUILT_AT_COMPACT="$(printf '%s' "$BUILT_AT" | tr -d ':-' | sed 's/T//')"
+if [[ -z "$BUILD_ID" ]]; then
+  BUILD_ID="$COMMIT_SHORT-$BUILT_AT_COMPACT"
+fi
+
+if [[ ! "$CHANNEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid channel: $CHANNEL" >&2
+  exit 2
+fi
+if [[ ! "$BUILD_ID" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "Invalid build id: $BUILD_ID" >&2
+  exit 2
+fi
 
 ARTIFACT_DIR="$ARTIFACTS_ROOT/${DIR_TS}_${COMMIT_SHORT}_${ARTIFACT_KIND}"
 ARTIFACT_NAME="sesame-dvr-noerts-ubuntu2404-otp25328-linux-amd64-nif-protected-${COMMIT_SHORT}.tar.gz"
 ARTIFACT_PATH="$ARTIFACT_DIR/$ARTIFACT_NAME"
 DOCKERFILE="$ROOT_DIR/docker/builder/ubuntu24-otp25-elixir1184/Dockerfile"
+PREVIOUS_MANIFEST="$(dirname "$NIF_ARTIFACT")/manifest.json"
+PREVIOUS_ARTIFACT_JSON="$(dirname "$NIF_ARTIFACT")/artifact.json"
 
 if [[ -e "$ARTIFACT_DIR" ]]; then
   echo "Artifact directory already exists: $ARTIFACT_DIR" >&2
   exit 1
+fi
+
+previous_nif_commit=""
+if [[ -f "$PREVIOUS_MANIFEST" || -f "$PREVIOUS_ARTIFACT_JSON" ]]; then
+  previous_nif_commit="$(
+    python3 - "$PREVIOUS_MANIFEST" "$PREVIOUS_ARTIFACT_JSON" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest_path = Path(sys.argv[1])
+contract_path = Path(sys.argv[2])
+
+if contract_path.exists():
+    try:
+        contract = json.loads(contract_path.read_text())
+        commit = (contract.get("source") or {}).get("commit")
+        if commit:
+            print(commit)
+            sys.exit(0)
+    except Exception:
+        pass
+
+if manifest_path.exists():
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        commit = manifest.get("sourceCommit")
+        if commit:
+            print(commit)
+            sys.exit(0)
+    except Exception:
+        pass
+PY
+  )"
+fi
+
+if [[ -z "$previous_nif_commit" ]]; then
+  if [[ "$ALLOW_STALE_NIF_REUSE" != "1" ]]; then
+    echo "Cannot verify NIF reuse: missing source commit metadata next to $NIF_ARTIFACT" >&2
+    echo "Pass --allow-stale-nif-reuse only after confirming native code compatibility." >&2
+    exit 1
+  fi
+elif [[ "$previous_nif_commit" != "$COMMIT_SHA" && "$ALLOW_STALE_NIF_REUSE" != "1" ]]; then
+  if ! git -C "$ROOT_DIR" cat-file -e "$previous_nif_commit^{commit}" 2>/dev/null; then
+    echo "Cannot verify NIF reuse: source commit not present locally: $previous_nif_commit" >&2
+    echo "Pass --allow-stale-nif-reuse only after confirming native code compatibility." >&2
+    exit 1
+  fi
+
+  changed_native_paths="$(
+    git -C "$ROOT_DIR" diff --name-only "$previous_nif_commit" "$COMMIT_SHA" -- \
+      native priv/native lib/sesame_dvr/native mix.exs mix.lock |
+      sed -n '1,50p'
+  )"
+  if [[ -n "$changed_native_paths" ]]; then
+    echo "Refusing to reuse linux-amd64 NIF from $previous_nif_commit; native paths changed:" >&2
+    printf '%s\n' "$changed_native_paths" >&2
+    echo "Build a fresh linux-amd64 NIF artifact or pass --allow-stale-nif-reuse explicitly." >&2
+    exit 1
+  fi
 fi
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-artifact.XXXXXX")"
@@ -253,6 +351,8 @@ SOURCE_BRANCH="$SOURCE_BRANCH" \
 COMMIT_SHA="$COMMIT_SHA" \
 COMMIT_SHORT="$COMMIT_SHORT" \
 COMMIT_DATE="$COMMIT_DATE" \
+BUILD_ID="$BUILD_ID" \
+CHANNEL="$CHANNEL" \
 BUILT_AT="$BUILT_AT" \
 CLIENT="$CLIENT" \
 LICENSE_PATH="$LICENSE_PATH" \
@@ -280,6 +380,9 @@ if previous_manifest.exists():
 
 manifest = {
     "artifact": os.environ["ARTIFACT_NAME"],
+    "artifactJson": "artifact.json",
+    "buildId": os.environ["BUILD_ID"],
+    "channel": os.environ["CHANNEL"],
     "artifactSha256": os.environ["ARTIFACT_SHA"],
     "artifactBytes": int(os.environ["ARTIFACT_BYTES"]),
     "sourceRepo": os.environ["SOURCE_REPO"],
@@ -315,8 +418,108 @@ manifest = {
         ],
     },
     "reusedNifArtifact": os.environ["NIF_ARTIFACT"],
+    "sesameDvrNativeSha256": os.environ["NIF_SHA"],
     "ffmpegIngestNifSha256": os.environ["NIF_SHA"],
 }
+
+artifact_contract = {
+    "schema": "sesame-dvr-artifact-v1",
+    "contractVersion": 1,
+    "product": "Sesame DVR",
+    "release": "sesame_dvr",
+    "mode": "protected",
+    "buildId": os.environ["BUILD_ID"],
+    "channel": os.environ["CHANNEL"],
+    "protected": True,
+    "builtAt": os.environ["BUILT_AT"],
+    "files": {
+        "artifact": {
+            "path": os.environ["ARTIFACT_NAME"],
+            "format": "tar.gz",
+            "root": "sesame_dvr",
+            "sha256": os.environ["ARTIFACT_SHA"],
+            "bytes": int(os.environ["ARTIFACT_BYTES"]),
+            "required": True,
+        },
+        "license": {
+            "path": "license.json",
+            "required": True,
+        },
+        "manifest": {
+            "path": "manifest.json",
+            "required": False,
+        },
+        "sha256": {
+            "path": "sha256.txt",
+            "required": True,
+        },
+        "fingerprint": {
+            "path": "fingerprint.txt",
+            "required": False,
+        },
+    },
+    "source": {
+        "repo": os.environ["SOURCE_REPO"],
+        "branch": os.environ["SOURCE_BRANCH"],
+        "commit": os.environ["COMMIT_SHA"],
+        "commitShort": os.environ["COMMIT_SHORT"],
+        "commitDate": os.environ["COMMIT_DATE"],
+        "dirty": False,
+    },
+    "target": {
+        "os": "linux",
+        "arch": "amd64",
+        "distribution": "Ubuntu 24.04.4 LTS",
+        "otp": "25.3.2.8+dfsg-1ubuntu4.6",
+        "erts": "13.2.2.5",
+        "kernel": "8.5.4.2",
+        "stdlib": "4.3.1.3",
+        "includeErts": False,
+    },
+    "runtime": {
+        "requiredNifs": [
+            {
+                "name": "sesame_dvr_native.so",
+                "sha256": os.environ["NIF_SHA"],
+                "target": "linux-amd64",
+            }
+        ]
+    },
+    "license": {
+        "licenseId": license_payload.get("licenseId"),
+        "serverName": license_payload.get("serverName"),
+        "fingerprints": license_payload.get("fingerprints", []),
+        "schema": license_payload.get("schema"),
+        "notBefore": license_payload.get("notBefore"),
+        "expiresAt": license_payload.get("expiresAt"),
+    },
+    "install": {
+        "contractVersion": 1,
+        "defaultInstallDir": "/opt/sesame-dvr",
+        "defaultStateDir": "/var/lib/sesame-dvr",
+        "defaultConfigPath": "/var/lib/sesame-dvr/config.json",
+        "defaultTmpDir": "/var/dvr/tmp",
+        "defaultServices": ["sesame-dvr"],
+        "optionalServices": ["sesame-dvr-onvif"],
+        "checks": [
+            "sha256",
+            "source-leak",
+            "macos-metadata",
+            "license",
+            "nif-version",
+            "version-commit",
+        ],
+    },
+    "builder": {
+        "image": os.environ["IMAGE"],
+        "platform": os.environ["PLATFORM"],
+        "source": "clean git archive",
+    },
+}
+
+(artifact_dir / "artifact.json").write_text(
+    json.dumps(artifact_contract, ensure_ascii=False, indent=2) + "\n"
+)
 
 (artifact_dir / "manifest.json").write_text(
     json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
@@ -325,9 +528,12 @@ manifest = {
 readme = f"""# SesameDVR artifact for {os.environ['CLIENT']}
 
 Source: {os.environ['COMMIT_SHA']} {os.environ['COMMIT_SHORT']}
+Build ID: {os.environ['BUILD_ID']}
+Channel: {os.environ['CHANNEL']}
 Artifact SHA256: {os.environ['ARTIFACT_SHA']}
 Protected: true
 Target: Ubuntu 24.04, no-ERTS, OTP 25.3.2.8, linux amd64 NIF
+Contract: artifact.json schema sesame-dvr-artifact-v1
 Builder: {os.environ['IMAGE']} ({os.environ['PLATFORM']})
 NIF: reused from {os.environ['NIF_ARTIFACT']}
 """
