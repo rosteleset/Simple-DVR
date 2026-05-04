@@ -88,7 +88,8 @@ fallback вместо protected NIF path.
     OS/arch/OTP/ERTS, `sesame_dvr_native.so` SHA256/target и compiled license
     public key id/version/SHA256;
   - собирает no-ERTS release в Docker;
-  - использует Docker volumes для кэшей Hex/Rebar/deps/_build;
+  - использует Docker volumes для кэшей Hex/Rebar/deps/_build и не дергает
+    `mix local.hex`/`mix local.rebar`, если cache volume уже заполнен;
   - проверяет Linux `x86-64` NIF;
   - проверяет boot paths для Ubuntu OTP 25.3.2.8;
   - проверяет отсутствие source leaks и macOS metadata;

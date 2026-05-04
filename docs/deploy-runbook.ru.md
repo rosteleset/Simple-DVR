@@ -274,6 +274,10 @@ sesame-dvr-builder-deps
 sesame-dvr-builder-build
 ```
 
+Packer использует `mix local.hex`/`mix local.rebar` только когда соответствующий
+Docker cache volume пустой. На повторных сборках он должен сразу переходить к
+`mix deps.get --only prod`.
+
 Если native-код менялся, сначала собрать новый Linux `x86-64` NIF на подходящем
 builder host и передать artifact/путь через `--nif-artifact`; не переиспользовать
 старый NIF вслепую. Packer сам остановится, если source commit из artifact,

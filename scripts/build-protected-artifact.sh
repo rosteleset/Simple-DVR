@@ -323,8 +323,12 @@ docker run --rm \
   bash -lc '
     set -euo pipefail
     cd /work/src
-    mix local.hex --force
-    mix local.rebar --force
+    if ! find /root/.mix/archives -maxdepth 1 -name "hex-*.ez" -print -quit 2>/dev/null | grep -q .; then
+      mix local.hex --force
+    fi
+    if ! find /root/.mix/elixir -path "*/rebar3" -type f -print -quit 2>/dev/null | grep -q .; then
+      mix local.rebar --force
+    fi
     mix deps.get --only prod
     mix compile --force
     rm -rf /work/release
