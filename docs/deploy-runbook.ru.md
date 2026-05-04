@@ -48,7 +48,7 @@ ssh <server> '
 
 | Сервер | Назначение | SSH | Unit | Install dir | Config/state | License | Temp/build dirs | Инструменты |
 |---|---|---|---|---|---|---|---|---|
-| `video-server.freedom1.ru` | production/protected | `root@video-server.freedom1.ru`, пароль только из secret-channel | `sesame-dvr` + `sesame-dvr-onvif` | `/opt/sesame-dvr` | `/var/lib/sesame-dvr/config.json`, `/var/lib/sesame-dvr/sesame-dvr.env` | protected, `/var/lib/sesame-dvr/license.json` | `/var/dvr/tmp`; сборка только на нашем builder host/CI | runtime: `/usr/local/bin/elixir`; на сервер не копировать исходники и build cache |
+| `video-server.freedom1.ru` | production/protected | `root@video-server.freedom1.ru`, пароль только из secret-channel | `sesame-dvr` + `sesame-dvr-onvif` | `/opt/sesame-dvr` | `/var/lib/sesame-dvr/config.json`, `/var/lib/sesame-dvr/sesame-dvr.env` | protected, `/var/lib/sesame-dvr/license.json` | `/var/dvr/tmp`; сборка только на нашем builder host/CI | runtime: `/usr/local/bin/elixir` -> `/var/dvr/tmp/sesame-dvr-elixir`; на сервер не копировать исходники и build cache |
 | `rbt.sesameware.com` | internal staging/unprotected | `openclaw@rbt.sesameware.com` | `sesame-dvr` | `/opt/sesame-dvr` | config: `/opt/sesame-dvr/config.json`; state: `/var/lib/sesame-dvr` | unprotected override | `/var/dvr/tmp`; Cargo/Rust через `~openclaw/.cargo/bin` | через `scripts/deploy-rbt-unprotected.sh` |
 
 ## `video-server.freedom1.ru`
@@ -64,11 +64,11 @@ ssh <server> '
   задано `SESAME_DVR_ROLE=onvif` и `SESAME_DVR_ONVIF_PORT=3001`.
   Это даёт отдельный `beam.smp` для PullPoint collectors и позволяет
   рестартовать ONVIF без остановки потоков;
-- protected license включена через drop-in:
+- protected license включена через env file:
 
-```ini
-Environment=SESAME_DVR_LICENSE_REQUIRED=true
-Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
+```bash
+SESAME_DVR_LICENSE_REQUIRED=true
+SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 ```
 
 - env file: `/var/lib/sesame-dvr/sesame-dvr.env`;
@@ -79,7 +79,13 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
   временные файлы, включая Mix lock/user-check files, направлять в
   `/var/dvr/tmp`;
 - release запускается через серверный `/usr/local/bin/elixir`; `/opt/elixir/bin`
-  на этом сервере отсутствует;
+  на этом сервере отсутствует. Symlink должен вести в
+  `/var/dvr/tmp/sesame-dvr-elixir`. Если runtime directory переименовывается,
+  проверить wrapper scripts внутри OTP: `erl`/`start` содержат absolute prefix и
+  требуют замены старого пути перед рестартом services;
+- `/var/dvr` и архивы должны принадлежать `sesame-dvr:sesame-dvr`. При
+  первичном переезде со старого имени лучше переименовать системные user/group,
+  сохранив UID/GID, а не делать рекурсивный `chown` по сотням гигабайт архива;
 - admin/browser token не коммитить. Для локальных smoke-check берите token из
   env file на сервере и передавайте header `X-Management-Token`.
 
@@ -122,7 +128,7 @@ SesameDVR-License-Keys/clients/<server>/artifacts/<installed-at>_<commit>_<kind>
 
 ```text
 clients/video-server.freedom1.ru/artifacts/
-  2026-05-04T05-21-20Z_88ef207_protected_noerts_otp281_linux_amd64/
+  2026-05-04T08-22-35Z_cec9eefb40c0_protected_noerts_otp281_linux_amd64/
 ```
 
 `manifest.json` обязан фиксировать source repo/branch/commit, dirty flag,
@@ -203,7 +209,6 @@ ssh "$SERVER" '
   tar -xzf "$REMOTE_TMP"/*.tar.gz -C /opt/sesame-dvr --strip-components=1
 
   install -d -o sesame-dvr -g sesame-dvr -m 0750 /var/lib/sesame-dvr
-  rsync -a /var/lib/sesame-dvr/ /var/lib/sesame-dvr/ 2>/dev/null || true
   install -m 0640 -o sesame-dvr -g sesame-dvr "$REMOTE_TMP/license.json" /var/lib/sesame-dvr/license.json
   chown -R sesame-dvr:sesame-dvr /var/lib/sesame-dvr
 '
