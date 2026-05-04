@@ -215,8 +215,8 @@ docker run --rm \
       grep -q "ELF 64-bit.*x86-64"
     cat /work/release/sesame_dvr/releases/start_erl.data > /work/artifacts/start_erl.data
     strings /work/release/sesame_dvr/releases/0.1.0/start.boot |
-      grep -E "\$ROOT/lib/(kernel|stdlib)-" |
-      head -8 > /work/artifacts/boot-paths.txt
+      awk "/\\\$ROOT\\/lib\\/(kernel|stdlib)-/ { print; if (++n >= 8) exit }" \
+      > /work/artifacts/boot-paths.txt
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH}" \
       -czf "/work/artifacts/${ARTIFACT_NAME}" -C /work/release sesame_dvr
   '
