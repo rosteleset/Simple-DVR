@@ -23,11 +23,13 @@ ssh <server> '
   hostname
   systemctl list-units --type=service --all --no-pager | grep -Ei "sesame|simple|dvr|media" || true
   systemctl cat <service>
-  cd /opt/sesame-dvr 2>/dev/null && { test -d .git && echo git=yes || echo git=no; }
+  for d in /opt/sesame-dvr /opt/simple-dvr; do
+    cd "$d" 2>/dev/null && { echo "install_dir=$d"; test -d .git && echo git=yes || echo git=no; }
+  done
   command -v elixir || true
   command -v mix || true
   command -v cargo || true
-  df -h / /var/dvr /var/dvr/tmp /var/lib/sesame-dvr 2>/dev/null || true
+  df -h / /var/dvr /var/dvr/tmp /var/lib/sesame-dvr /var/lib/simple-dvr 2>/dev/null || true
 '
 ```
 
@@ -46,32 +48,35 @@ ssh <server> '
 
 | Сервер | Назначение | SSH | Unit | Install dir | Config/state | License | Temp/build dirs | Инструменты |
 |---|---|---|---|---|---|---|---|---|
-| `video-server.freedom1.ru` | production/protected | `root@video-server.freedom1.ru`, пароль только из secret-channel | `sesame-dvr` | `/opt/sesame-dvr` | `/var/lib/sesame-dvr/config.json`, `/var/lib/sesame-dvr/sesame-dvr.env` | protected, `/var/lib/sesame-dvr/license.json` | `/var/dvr/tmp`, Cargo target `/var/dvr/tmp/ffmpeg_ingest_nif-target` | `/usr/local/bin/mix`, `/usr/local/bin/elixir`, `/usr/bin/cargo`, `/usr/bin/rustc`; не использовать `/opt/elixir/bin` |
+| `video-server.freedom1.ru` | production/protected | `root@video-server.freedom1.ru`, пароль только из secret-channel | сейчас `simple-dvr` + `simple-dvr-onvif`; целевой migration unit `sesame-dvr` + `sesame-dvr-onvif` | сейчас `/opt/simple-dvr`; целевой `/opt/sesame-dvr` | сейчас `/var/lib/simple-dvr/config.json`, `/var/lib/simple-dvr/simple-dvr.env`; целевой `/var/lib/sesame-dvr/...` | protected, сейчас `/var/lib/simple-dvr/license.json`; целевой `/var/lib/sesame-dvr/license.json` | `/var/dvr/tmp`, Cargo target `/var/dvr/tmp/ffmpeg_ingest_nif-target` | `/usr/local/bin/mix`, `/usr/local/bin/elixir`, `/usr/bin/cargo`, `/usr/bin/rustc`; не использовать `/opt/elixir/bin` |
 | `rbt.sesameware.com` | internal staging/unprotected | `openclaw@rbt.sesameware.com` | `simple-media-server` | `/opt/sesame-dvr` | config: `/opt/sesame-dvr/config.json`; state: `/var/lib/sesame-dvr` | unprotected override | `/var/dvr/tmp`; Cargo/Rust через `~openclaw/.cargo/bin` | через `scripts/deploy-rbt-unprotected.sh` |
 
 ## `video-server.freedom1.ru`
 
-Текущая специфика:
+Текущая специфика production на 2026-05-04:
 
-- это разложенная копия без `.git` в `/opt/sesame-dvr`;
-- `systemd` unit: `sesame-dvr`;
-- для раздельного ONVIF runtime используйте второй unit `sesame-dvr-onvif` с
-  тем же release. В основном unit задайте `SESAME_DVR_ROLE=dvr` и
-  `SESAME_DVR_ONVIF_RUNTIME_URL=http://127.0.0.1:3001`; в ONVIF unit
-  задайте `SESAME_DVR_ROLE=onvif` и `SESAME_DVR_ONVIF_PORT=3001`.
+- это разложенная копия без `.git` в `/opt/simple-dvr`;
+- `systemd` units: `simple-dvr` и `simple-dvr-onvif`;
+- config/env/license сейчас лежат в `/var/lib/simple-dvr`;
+- для раздельного ONVIF runtime используется второй unit `simple-dvr-onvif` с
+  тем же release. В основном unit задано `SIMPLE_DVR_ROLE=dvr` и
+  `SIMPLE_MEDIA_SERVER_ONVIF_RUNTIME_URL=http://127.0.0.1:3001`; в ONVIF unit
+  задано `SIMPLE_DVR_ROLE=onvif` и `SIMPLE_MEDIA_SERVER_ONVIF_PORT=3001`.
   Это даёт отдельный `beam.smp` для PullPoint collectors и позволяет
   рестартовать ONVIF без остановки потоков;
-- runtime пока сохраняет fallback на legacy env/path
-  (`SIMPLE_DVR_*`, `/opt/simple-dvr`, `/var/lib/simple-dvr`), но новые deploy
-  и systemd units должны использовать только `sesame-dvr`;
+- код уже поддерживает новое имя `Sesame DVR` и env `SESAME_DVR_*`, но сам
+  `video-server` ещё не мигрирован на новые unit/path. Не переименовывать units
+  и каталоги в рамках обычного deploy; делать это отдельным migration-шагом;
+- целевое новое имя после миграции: `sesame-dvr`/`sesame-dvr-onvif`,
+  `/opt/sesame-dvr`, `/var/lib/sesame-dvr`, `SESAME_DVR_*`;
 - protected license включена через drop-in:
 
 ```ini
-Environment=SESAME_DVR_LICENSE_REQUIRED=true
-Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
+Environment=SIMPLE_DVR_LICENSE_REQUIRED=true
+Environment=SIMPLE_DVR_LICENSE_PATH=/var/lib/simple-dvr/license.json
 ```
 
-- env file: `/var/lib/sesame-dvr/sesame-dvr.env`;
+- env file: `/var/lib/simple-dvr/simple-dvr.env`;
 - места в `/` мало, build/temp держать в `/var/dvr/tmp`;
 - `/tmp` на этом сервере может отсутствовать, быть слишком маленьким или
   выглядеть как существующий каталог, но падать на записи с `No such file or
@@ -95,7 +100,7 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 
 ```bash
 SERVER=root@video-server.freedom1.ru
-REMOTE_DIR=/opt/sesame-dvr
+REMOTE_DIR=/opt/simple-dvr
 
 rsync -az --delete \
   --no-owner \
@@ -118,10 +123,10 @@ ssh "$SERVER" "chown root:root '$REMOTE_DIR' && chmod 755 '$REMOTE_DIR'"
 ```
 
 Если deploy делается из временного `git archive`/`mktemp -d` каталога, этот
-шаг обязателен: `rsync -a` от root может перенести на `/opt/sesame-dvr` права
+шаг обязателен: `rsync -a` от root может перенести на install dir права
 временного каталога (`0700`, владелец локальный UID), после чего `systemd`
-получит `status=200/CHDIR`, потому что service user `sesame-dvr` не сможет
-зайти в `WorkingDirectory=/opt/sesame-dvr`.
+получит `status=200/CHDIR`, потому что service user не сможет зайти в
+`WorkingDirectory`.
 
 Версионный файл:
 
@@ -147,11 +152,11 @@ ssh "$SERVER" "
 
 ```bash
 ssh "$SERVER" '
-  cd /opt/sesame-dvr
+  cd /opt/simple-dvr
   export MIX_ENV=prod
-  export TMPDIR=/var/dvr/tmp/sesame-dvr-mix-tmp
+  export TMPDIR=/var/dvr/tmp/simple-dvr-mix-tmp
   export TMP_DIR="$TMPDIR"
-  export RELEASE_TMP=/var/lib/sesame-dvr/tmp
+  export RELEASE_TMP=/var/lib/simple-dvr/tmp
   export CARGO_HOME=/var/dvr/tmp/cargo
   export RUSTUP_HOME=/var/dvr/tmp/rustup
   export CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target
@@ -163,7 +168,7 @@ ssh "$SERVER" '
   fi
 
   mkdir -p "$TMPDIR" "$RELEASE_TMP" "$CARGO_HOME" "$RUSTUP_HOME" "$CARGO_TARGET_DIR"
-  touch "$TMPDIR/sesame-dvr-touch-test" && rm -f "$TMPDIR/sesame-dvr-touch-test"
+  touch "$TMPDIR/simple-dvr-touch-test" && rm -f "$TMPDIR/simple-dvr-touch-test"
   mix deps.get --only prod
   mix compile
   scripts/build-ffmpeg-ingest-nif.sh
@@ -182,7 +187,7 @@ ssh "$SERVER" '
 `ffmpeg_ingest_nif.so` должен быть собран до `mix release`, потому что release
 забирает содержимое `priv/` в момент сборки. Если `.so` отсутствует в release,
 `ffmpeg_nif` тихо уходит в fallback на отдельный `/usr/bin/ffmpeg` для каждого
-потока, и `sesame-dvr.service` начинает держать десятки гигабайт памяти в
+потока, и `simple-dvr.service` начинает держать десятки гигабайт памяти в
 дочерних `ffmpeg` процессах. Production deploy должен падать, а не продолжать
 установку, если файл
 `_build/prod/rel/simple_media_server/lib/simple_media_server-0.1.0/priv/native/ffmpeg_ingest_nif.so`
@@ -192,7 +197,7 @@ ssh "$SERVER" '
 `mix release` на `video-server.freedom1.ru`. На этом сервере уже было падение
 `mix deps.get` с `could not touch "/tmp/mix_user_check_...": no such file or
 directory`, хотя `/tmp` визуально существовал. Запускайте build/deploy с
-`TMPDIR=/var/dvr/tmp/sesame-dvr-mix-tmp` или аналогичным writable каталогом под
+`TMPDIR=/var/dvr/tmp/simple-dvr-mix-tmp` или аналогичным writable каталогом под
 `/var/dvr/tmp`.
 
 Для Rust NIF отдельно не оставлять `TMP_DIR=/tmp`: `build-ffmpeg-ingest-nif.sh`
@@ -226,20 +231,63 @@ install -d -m 1777 /tmp
 После этого повторить сборку NIF с `TMPDIR=/var/dvr/tmp` и
 `CARGO_TARGET_DIR=/var/dvr/tmp/ffmpeg_ingest_nif-target`.
 
+### Временный protected deploy с локальной no-ERTS сборкой
+
+Этот путь использовать только как временный workaround, когда нужно собрать
+protected artifact на локальной машине, а полноценного Linux `x86_64` builder
+ещё нет.
+
+Проверенные ограничения:
+
+- `video-server.freedom1.ru` работает на Linux `x86_64` и OTP/ERTS 28.1
+  (`erts-16.1`);
+- amd64 Docker/QEMU на Apple Silicon может ломать startup/compile Erlang/OTP
+  28, поэтому сборка полного self-contained release с ERTS на локальном Mac
+  ненадёжна;
+- локально можно собрать `include_erts: false` release в native Docker arm64,
+  но такой release обязан запускаться серверным `/usr/local/bin/elixir`/ERTS;
+- `ffmpeg_ingest_nif.so` должен быть Linux `x86-64`. Не копировать macOS/arm64
+  NIF. Если Rust/NIF код менялся, нужен настоящий Linux `x86_64` builder или
+  сборка NIF на сервере. Переиспользовать серверный `.so` допустимо только
+  когда ABI/NIF hotpath не менялись и это явно проверено diff'ом;
+- перед заменой release обязательно проверить artifact в `/var/dvr/tmp` через
+  `bin/simple_media_server eval`: license, version и
+  `SimpleMediaServer.Native.FFmpegIngest.version()`.
+
+Минимальный smoke перед переключением:
+
+```bash
+/var/dvr/tmp/<unpacked-release>/bin/simple_media_server eval '
+  path = SimpleMediaServer.License.license_path()
+  lic = SimpleMediaServer.License.verify_file(path)
+  nif = SimpleMediaServer.Native.FFmpegIngest.version()
+  IO.inspect(%{license: lic, nif: nif, version: SimpleMediaServer.Version.info()})
+'
+```
+
+Если eval не видит core Erlang modules, release собран с несовместимым ERTS или
+без корректного server PATH. Для no-ERTS deployment на `video-server` в unit
+нужен drop-in:
+
+```ini
+[Service]
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+```
+
 Restart и smoke-check:
 
 ```bash
 ssh "$SERVER" '
-  systemctl restart sesame-dvr
+  systemctl restart simple-dvr simple-dvr-onvif
   sleep 4
-  systemctl is-active sesame-dvr
+  systemctl is-active simple-dvr simple-dvr-onvif
 
   set -a
-  . /var/lib/sesame-dvr/sesame-dvr.env 2>/dev/null || true
+  . /var/lib/simple-dvr/simple-dvr.env 2>/dev/null || true
   set +a
 
   H=()
-  MANAGEMENT_TOKEN="${SESAME_DVR_MANAGEMENT_TOKEN:-${SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN:-}}"
+  MANAGEMENT_TOKEN="${SESAME_DVR_MANAGEMENT_TOKEN:-${SIMPLE_DVR_MANAGEMENT_TOKEN:-${SIMPLE_MEDIA_SERVER_MANAGEMENT_TOKEN:-}}}"
   if [ -n "$MANAGEMENT_TOKEN" ]; then
     H=(-H "X-Management-Token: $MANAGEMENT_TOKEN")
   fi
@@ -249,7 +297,7 @@ ssh "$SERVER" '
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=1" | jq "{total,page,pageSize}"
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/events/subscriptions" | jq "{total,running,desired}"
 
-  find /opt/sesame-dvr/_build/prod/rel/simple_media_server \
+  find /opt/simple-dvr/_build/prod/rel/simple_media_server \
     -path "*/priv/native/ffmpeg_ingest_nif.so" -type f -print -exec file {} \;
   ps -eo comm=,args= | awk '"'"'$1=="ffmpeg" && $0 ~ /\/var\/dvr\/segments\// {n++} END {print "ingest ffmpeg CLI processes:", n+0}'"'"'
 '
@@ -383,18 +431,20 @@ ssh <server> '
 
 ## Частые ошибки и как их не повторять
 
-- Не проверил service name: `sesame-dvr` и `simple-media-server` разные units.
-- Предположил, что remote `/opt/sesame-dvr` это git checkout. На
-  `video-server.freedom1.ru` это не так.
+- Не проверил service name: на `video-server.freedom1.ru` сейчас
+  `simple-dvr`/`simple-dvr-onvif`, на целевой новой схеме будут
+  `sesame-dvr`/`sesame-dvr-onvif`, на `rbt` используется `simple-media-server`.
+- Предположил, что remote `/opt/sesame-dvr` или `/opt/simple-dvr` это git
+  checkout. На `video-server.freedom1.ru` это не так.
 - Скопировал локальный `native/ffmpeg_ingest_nif/target/`: это гигабайты и
   долгий `rsync`; всегда исключать.
 - Скопировал `config.json` или `license.json`: можно затереть production
   config/license. Всегда исключать.
 - Сохранил владельца или `0700` права временного локального export-каталога на
-  `/opt/sesame-dvr`: сервис упадёт с `status=200/CHDIR`. Для rsync на
+  install dir: сервис упадёт с `status=200/CHDIR`. Для rsync на
   `video-server.freedom1.ru` использовать `--no-owner --no-group
   --chmod=Du=rwx,Dgo=rx` и после sync проверять `chown root:root
-  /opt/sesame-dvr && chmod 755 /opt/sesame-dvr`.
+  "$REMOTE_DIR" && chmod 755 "$REMOTE_DIR"`.
 - Использовал `/opt/elixir/bin` на сервере, где такого пути нет. Сначала
   `command -v mix` и `command -v elixir`.
 - Не задал `TMPDIR=/var/dvr/tmp` на сервере с маленьким `/`: сборка может
