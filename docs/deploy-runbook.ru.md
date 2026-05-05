@@ -379,6 +379,31 @@ scripts/deploy-protected-artifact.sh \
 напрямую: `/usr/local/sbin/install-protected-artifact.sh --preflight-only
 --artifact-dir /var/dvr/tmp/<artifact-dir>`.
 
+### Trial self-service bootstrap
+
+Для публичного 60-day trial на Ubuntu 24.04 x86-64 можно выдать только trial
+activation key и одну команду. Bootstrap installer сам считает host fingerprint,
+активирует signed `license.json` через license server, скачивает текущий
+protected artifact из static download directory и вызывает
+`install-protected-artifact.sh`:
+
+```bash
+curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+  | sudo bash -s -- --license-key SDVR-TRIAL-...
+```
+
+Публичные endpoints:
+
+```text
+https://isdn.sesameware.com/sesame-dvr-license/
+https://isdn.sesameware.com/sesame-dvr-artifacts/
+```
+
+Текущий artifact публикуется как `no-ERTS` Ubuntu 24.04 build, поэтому
+bootstrap при необходимости ставит runtime packages через `apt-get`
+(`erlang-nox`, `ffmpeg` и базовые утилиты). Для другого OS/arch нужен отдельный
+artifact channel или self-contained release.
+
 ### Legacy workaround: ручная no-ERTS сборка
 
 Этот путь больше не является штатным для `video-server.freedom1.ru`: вместо

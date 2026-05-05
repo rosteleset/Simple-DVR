@@ -386,12 +386,22 @@ fallback вместо protected NIF path.
     `--install`;
   - удаляет загруженный remote artifact directory после успешного action;
   - не запускает сборку на целевом сервере.
+- [x] Добавить public 60-day trial bootstrap wrapper для первого
+  self-service потока:
+  - `scripts/bootstrap-trial-install.sh`;
+  - считает fingerprint без исходников/Mix/Cargo;
+  - активирует signed trial `license.json` через
+    `https://isdn.sesameware.com/sesame-dvr-license/`;
+  - скачивает installer + artifact metadata/tarball из
+    `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
+  - вызывает server-side install/update primitive без сборки.
 - [ ] Обобщить это в full customer self-service download wrapper:
-  - installer скачивает или получает уже собранный customer-specific package;
-  - проверяет checksum/signature;
-  - вызывает server-side install/update primitive без сборки;
-  - сохраняет `config.json` отдельно от package;
-  - запускает health checks.
+  - выбирать artifact по OS/arch/channel/version, а не только текущий
+    `trial/linux-amd64/latest`;
+  - проверять optional signature;
+  - сохранять `config.json` отдельно от package;
+  - запускать health checks;
+  - поддержать non-Ubuntu/non-amd64 artifacts или include-ERTS release.
 - [ ] Обновления в bootstrap-схеме:
   - при изменении protected code пересобирать весь protected package под тот же
     fingerprint;
@@ -967,9 +977,13 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   `mix`/`cargo` на сервере клиента.
 - [x] 15. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
 - [ ] 16. Реализовать license server draft и signed lease format.
+  - draft trial activation server уже поднят на `isdn.sesameware.com`;
+  - signed lease renewal ещё не реализован.
 - [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
 - [ ] 18. Реализовать anchor build service/API и installer download flow.
+  - trial installer download flow для текущего static artifact уже есть;
+  - anchor build service/API ещё не реализован.
 - [ ] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
 - [ ] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
 - [ ] 21. Подключить native backend под feature flag и сравнить с Elixir output.
