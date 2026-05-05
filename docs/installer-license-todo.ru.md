@@ -35,6 +35,9 @@ fallback вместо protected NIF path.
   channel `trial`; license server привязывает trial license к host fingerprint
   на этапе установки. Общий artifact не пересобирается под каждый trial host.
 - Online license server должен добавить короткоживущий signed `lease.json`.
+  Базовая политика lease: `validUntil = issuedAt + 72h`; клиентский сервер
+  пытается renew не чаще одного раза в 6 часов, кроме явной ручной команды
+  support/admin.
 - Protected NIF functions должны сами проверять native license state, anchor
   state и capabilities.
 - Общий protected artifact в целевой схеме не пересобирается под каждый сервер;
@@ -571,12 +574,12 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - artifact channel/build id;
   - installer version.
 - [ ] Future activation response:
-  - signed short-lived `lease.json`;
+  - signed short-lived `lease.json` с TTL 72 часа;
   - signed/download URL для персонального `license_anchor.so` или job id его
     сборки;
   - `activationId`;
   - server time;
-  - renewal interval hint.
+  - renewal interval hint: не чаще одного раза в 6 часов.
 - [ ] Добавить anchor build endpoint:
   - `POST /v1/anchor/build`;
   - вход: activation id, fingerprint, artifact build id, target OS/arch;
@@ -652,7 +655,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - держать current license status в memory;
   - отдавать status для admin UI/API.
 - [ ] Future online responsibilities:
-  - renew lease по расписанию;
+  - renew lease по расписанию, но не чаще одного раза в 6 часов;
   - сохранять последний successful server time;
   - детектить rollback локального времени;
   - пушить status в native license state.
