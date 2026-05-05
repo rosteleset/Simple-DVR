@@ -373,13 +373,21 @@ upload_stage() {
     return 0
   fi
 
-  tar -C "$STAGE_DIR" -czf - . |
+  COPYFILE_DISABLE=1 tar --no-xattrs -C "$STAGE_DIR" -czf - . |
     ssh "$REMOTE" "set -euo pipefail
       install -d -m 0755 '$REMOTE_ROOT'
       tmp=\$(mktemp -d /tmp/sesame-dvr-artifacts.XXXXXX)
       tar -xzf - -C \"\$tmp\"
-      cp -a \"\$tmp\"/. '$REMOTE_ROOT'/
+      if [ -d \"\$tmp/trial\" ]; then
+        find \"\$tmp/trial\" -type d -name latest -print |
+          while IFS= read -r latest_dir; do
+            rel=\${latest_dir#\"\$tmp\"/}
+            rm -rf '$REMOTE_ROOT'/\"\$rel\"
+          done
+      fi
+      cp -R \"\$tmp\"/. '$REMOTE_ROOT'/
       rm -rf \"\$tmp\"
+      chown -R root:root '$REMOTE_ROOT'
       find '$REMOTE_ROOT' -type d -exec chmod 0755 {} +
       find '$REMOTE_ROOT' -type f -exec chmod 0644 {} +
       chmod 0755 '$REMOTE_ROOT/bootstrap-trial-install.sh' '$REMOTE_ROOT/install-protected-artifact.sh'
