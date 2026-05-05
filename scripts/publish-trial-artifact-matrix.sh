@@ -13,6 +13,7 @@ PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://isdn.sesameware.com/sesame-dvr-artif
 SKIP_BUILD=0
 SKIP_UPLOAD=0
 KEEP_STAGE=0
+REQUESTED_STAGE_DIR="${STAGE_DIR:-}"
 
 DEFAULT_PROFILES=(
   ubuntu22-amd64
@@ -43,6 +44,7 @@ Options:
   --public-base-url URL     Public URL for remote root. Default: $PUBLIC_BASE_URL
   --skip-build              Publish latest already-built matching artifacts.
   --skip-upload             Build and stage locally, but do not upload.
+  --stage-dir PATH          Use this local staging directory instead of mktemp.
   --keep-stage              Keep local staged public tree for inspection.
   -h, --help                Show this help.
 USAGE
@@ -95,6 +97,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_UPLOAD=1
       shift
       ;;
+    --stage-dir)
+      REQUESTED_STAGE_DIR="${2:?}"
+      shift 2
+      ;;
     --keep-stage)
       KEEP_STAGE=1
       shift
@@ -120,7 +126,13 @@ CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
 ARTIFACTS_ROOT="$CLIENT_DIR/artifacts"
 mkdir -p "$ARTIFACTS_ROOT"
 
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-trial-public.XXXXXX")"
+if [[ -n "$REQUESTED_STAGE_DIR" ]]; then
+  STAGE_DIR="$REQUESTED_STAGE_DIR"
+  rm -rf "$STAGE_DIR"
+  mkdir -p "$STAGE_DIR"
+else
+  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-trial-public.XXXXXX")"
+fi
 INDEX_ITEMS="$STAGE_DIR/.index-items.jsonl"
 BUILT_DIRS=()
 
