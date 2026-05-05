@@ -152,8 +152,16 @@ label {
 
 .settings-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(240px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  align-items: start;
+}
+
+.settings-grid > form {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  align-content: start;
 }
 
 .settings-password-grid {
@@ -166,6 +174,33 @@ label {
   color: var(--muted);
   font-size: 13px;
   margin-bottom: 8px;
+}
+
+.settings-grid .input-row {
+  min-width: 0;
+}
+
+.settings-grid .settings-token-row,
+.settings-grid .settings-url-row,
+.settings-grid .settings-generated-token-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-grid .settings-generated-token-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.settings-grid .settings-token-row > input,
+.settings-grid .settings-url-row > input,
+.settings-grid .settings-generated-token-row > input {
+  min-width: 0;
+}
+
+.settings-grid .settings-action-row {
+  justify-content: flex-start;
 }
 
 .admin-auth-overlay {
@@ -2546,6 +2581,12 @@ video {
     grid-template-columns: 1fr;
   }
 
+  .settings-grid .settings-token-row,
+  .settings-grid .settings-url-row,
+  .settings-grid .settings-generated-token-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .system-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4074,6 +4115,12 @@ input[type="radio"] {
   .global-settings-grid,
   .settings-checks,
   .system-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-grid .settings-token-row,
+  .settings-grid .settings-url-row,
+  .settings-grid .settings-generated-token-row {
     grid-template-columns: minmax(0, 1fr);
   }
 

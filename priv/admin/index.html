@@ -931,22 +931,22 @@
             <form class="token-form" id="token-form">
               <label for="token-input">Management token</label>
               <div class="settings-password-status" id="management-token-status"></div>
-              <div class="input-row">
+              <div class="input-row settings-token-row">
                 <input id="token-input" type="password" autocomplete="off" />
                 <button type="submit">Применить</button>
                 <button type="button" id="clear-token">Сброс</button>
               </div>
-              <div class="input-row">
+              <div class="input-row settings-action-row">
                 <button type="button" id="rotate-management-token">Сгенерировать новый</button>
               </div>
-              <div class="input-row" id="generated-management-token-row" hidden>
+              <div class="input-row settings-generated-token-row" id="generated-management-token-row" hidden>
                 <input id="generated-management-token" type="text" readonly />
                 <button type="button" id="copy-generated-management-token">Копировать</button>
               </div>
             </form>
             <form class="whep-form" id="whep-form">
               <label for="whep-base-input">WHEP base URL</label>
-              <div class="input-row">
+              <div class="input-row settings-url-row">
                 <input id="whep-base-input" type="url" placeholder="https://host:8443" />
                 <button type="submit">Применить</button>
                 <button type="button" id="clear-whep-base">Сброс</button>
@@ -959,7 +959,7 @@
                 <input id="admin-password-input" type="password" autocomplete="new-password" placeholder="Новый пароль" />
                 <input id="admin-password-confirm" type="password" autocomplete="new-password" placeholder="Повторите пароль" />
               </div>
-              <div class="input-row">
+              <div class="input-row settings-action-row">
                 <button type="submit">Сохранить пароль</button>
                 <button type="button" id="admin-logout" hidden>Выйти</button>
               </div>
