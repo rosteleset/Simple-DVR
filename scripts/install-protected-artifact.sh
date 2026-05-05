@@ -568,6 +568,13 @@ prepare_workspace() {
   : > "$SMOKE_LOG"
 }
 
+prepare_workspace_permissions() {
+  if [[ -n "$WORK_LICENSE" && -f "$WORK_LICENSE" ]]; then
+    chown "root:$SERVICE_GROUP" "$WORK_LICENSE" 2>/dev/null || true
+    chmod 0640 "$WORK_LICENSE"
+  fi
+}
+
 load_artifact_contract() {
   EXPECTED_SOURCE_COMMIT=""
   EXPECTED_NIF_SHA=""
@@ -1545,6 +1552,7 @@ main() {
   verify_checksum
   check_archive_contents
   ensure_user_group
+  prepare_workspace_permissions
 
   if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
     unpack_artifact
