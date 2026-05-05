@@ -34,10 +34,10 @@ fallback вместо protected NIF path.
 - Public trial MVP использует общий include-ERTS protected artifact matrix в
   channel `trial`; license server привязывает trial license к host fingerprint
   на этапе установки. Общий artifact не пересобирается под каждый trial host.
-- Online license server должен добавить короткоживущий signed `lease.json`.
-  Базовая политика lease: `validUntil = issuedAt + 72h`; клиентский сервер
-  пытается renew не чаще одного раза в 6 часов, кроме явной ручной команды
-  support/admin.
+- Online license server выдает короткоживущий signed `license-lease.json`.
+  Базовая политика lease: `validUntil = issuedAt + 72h`; default renewal
+  interval 6 часов, но клиент переключается на `renewalIntervalSeconds`,
+  который вернул server. Явная ручная команда support/admin обходит throttle.
 - Protected NIF functions должны сами проверять native license state, anchor
   state и capabilities.
 - Общий protected artifact в целевой схеме не пересобирается под каждый сервер;
@@ -564,8 +564,8 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - `licenseId`;
   - `expiresAt`;
   - `existing`, если этот key уже активирован на тот же fingerprint.
-- [ ] Спроектировать online lease/revocation API:
-  - `POST /v1/lease/renew`;
+- [x] Реализовать базовый online lease renewal API:
+  - `POST /v1/lease/renew` выдает signed lease и проверяет fingerprint/status;
   - `POST /v1/deactivate`;
   - revocation/admin endpoints.
 - [ ] Расширить activation request:
@@ -573,13 +573,14 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - Sesame DVR version;
   - artifact channel/build id;
   - installer version.
-- [ ] Future activation response:
-  - signed short-lived `lease.json` с TTL 72 часа;
-  - signed/download URL для персонального `license_anchor.so` или job id его
-    сборки;
+- [x] Current activation response:
+  - signed short-lived `license-lease.json` с TTL 72 часа;
   - `activationId`;
   - server time;
-  - renewal interval hint: не чаще одного раза в 6 часов.
+  - `renewalIntervalSeconds`, сейчас 21600, может меняться server-side.
+- [ ] Future activation/anchor response:
+  - signed/download URL для персонального `license_anchor.so` или job id его
+    сборки.
 - [ ] Добавить anchor build endpoint:
   - `POST /v1/anchor/build`;
   - вход: activation id, fingerprint, artifact build id, target OS/arch;
@@ -654,9 +655,10 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - проверять offline license подпись/expiry/fingerprint;
   - держать current license status в memory;
   - отдавать status для admin UI/API.
-- [ ] Future online responsibilities:
-  - renew lease по расписанию, но не чаще одного раза в 6 часов;
-  - сохранять последний successful server time;
+- [x] Online renewal responsibilities:
+  - renew lease по расписанию, используя server-provided
+    `renewalIntervalSeconds` после первого ответа;
+  - сохранять последний successful renewal/server time и next attempt;
   - детектить rollback локального времени;
   - пушить status в native license state.
 - [x] Local lease grace policy:
@@ -1080,7 +1082,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 16. Реализовать license server draft/trial activation.
   - draft trial activation server поднят на `isdn.sesameware.com`;
   - raw activation key хранится вне git, в config лежит hash.
-- [ ] 16a. Добавить signed lease renewal, revocation и activation lifecycle.
+- [x] 16a. Добавить signed lease renewal.
+- [ ] 16e. Добавить revocation/admin activation lifecycle поверх lease renewal.
 - [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.

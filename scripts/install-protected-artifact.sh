@@ -7,6 +7,8 @@ INSTALLER_VERSION="1"
 ARTIFACT_DIR=""
 ARTIFACT_PATH=""
 LICENSE_PATH=""
+LICENSE_LEASE_PATH=""
+LICENSE_RENEWAL_STATE_PATH=""
 ARTIFACT_JSON_PATH=""
 MANIFEST_PATH=""
 SHA256_PATH=""
@@ -34,6 +36,7 @@ PORT="3000"
 ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 MANAGEMENT_TOKEN=""
+LICENSE_SERVER_URL=""
 
 SKIP_CHECKSUM=0
 SKIP_SMOKE=0
@@ -49,6 +52,8 @@ NEW_INSTALL_DIR=""
 OLD_INSTALL_DIR=""
 WORK_ARTIFACT=""
 WORK_LICENSE=""
+WORK_LICENSE_LEASE=""
+WORK_LICENSE_RENEWAL_STATE=""
 WORK_ARTIFACT_JSON=""
 WORK_MANIFEST=""
 EXPECTED_SOURCE_COMMIT=""
@@ -72,6 +77,9 @@ Options:
   --artifact-dir <dir>       Directory with artifact tar.gz, license.json, sha256.txt.
   --artifact <tar.gz>        Artifact tarball. sha256.txt/manifest.json are read from the same dir unless passed.
   --license <path>           License file. Required with --artifact if not next to tarball.
+  --license-lease <path>     Optional signed online license lease file.
+  --license-renewal-state <path>
+                            Optional lease renewal state file.
   --artifact-json <path>     Artifact contract. Default: artifact.json next to artifact.
   --manifest <path>          Manifest file. Default: manifest.json next to artifact.
   --sha256 <path>            sha256.txt file. Default: sha256.txt next to artifact.
@@ -102,6 +110,7 @@ Options:
   --onvif-port <port>        Local ONVIF runtime port. Default: 3001.
 
   --management-token <token> Token for smoke API calls.
+  --license-server-url <url> License server base URL for online lease renewal.
   --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
   --skip-start               Install files but do not start services.
   --skip-smoke               Skip HTTP/process smoke checks.
@@ -147,6 +156,16 @@ while [[ $# -gt 0 ]]; do
     --license)
       require_arg "$1" "${2:-}"
       LICENSE_PATH="$2"
+      shift 2
+      ;;
+    --license-lease|--lease)
+      require_arg "$1" "${2:-}"
+      LICENSE_LEASE_PATH="$2"
+      shift 2
+      ;;
+    --license-renewal-state)
+      require_arg "$1" "${2:-}"
+      LICENSE_RENEWAL_STATE_PATH="$2"
       shift 2
       ;;
     --artifact-json)
@@ -273,6 +292,11 @@ while [[ $# -gt 0 ]]; do
       MANAGEMENT_TOKEN="$2"
       shift 2
       ;;
+    --license-server-url)
+      require_arg "$1" "${2:-}"
+      LICENSE_SERVER_URL="${2%/}"
+      shift 2
+      ;;
     --wait-seconds)
       require_arg "$1" "${2:-}"
       WAIT_SECONDS="$2"
@@ -326,6 +350,34 @@ maybe_abs_path() {
   else
     printf '%s/%s\n' "$(pwd)" "$path"
   fi
+}
+
+write_env_setting() {
+  local key="$1"
+  local value="$2"
+
+  need_cmd python3
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$(dirname "$ENV_FILE")"
+  python3 - "$ENV_FILE" "$key" "$value" <<'PY'
+import shlex
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+key = sys.argv[2]
+value = sys.argv[3]
+
+lines = []
+if path.exists():
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+prefix = key + "="
+lines = [line for line in lines if not line.lstrip().startswith(prefix)]
+if value:
+    lines.append(f"{key}={shlex.quote(value)}")
+
+path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+PY
 }
 
 need_cmd() {
@@ -479,6 +531,12 @@ resolve_inputs() {
     if [[ -z "$LICENSE_PATH" && -f "$ARTIFACT_DIR/license.json" ]]; then
       LICENSE_PATH="$ARTIFACT_DIR/license.json"
     fi
+    if [[ -z "$LICENSE_LEASE_PATH" && -f "$ARTIFACT_DIR/license-lease.json" ]]; then
+      LICENSE_LEASE_PATH="$ARTIFACT_DIR/license-lease.json"
+    fi
+    if [[ -z "$LICENSE_RENEWAL_STATE_PATH" && -f "$ARTIFACT_DIR/license-renewal.json" ]]; then
+      LICENSE_RENEWAL_STATE_PATH="$ARTIFACT_DIR/license-renewal.json"
+    fi
     if [[ -z "$ARTIFACT_JSON_PATH" && -f "$ARTIFACT_DIR/artifact.json" ]]; then
       ARTIFACT_JSON_PATH="$ARTIFACT_DIR/artifact.json"
     fi
@@ -494,6 +552,12 @@ resolve_inputs() {
     artifact_dirname="$(dirname "$ARTIFACT_PATH")"
     if [[ -z "$LICENSE_PATH" && -f "$artifact_dirname/license.json" ]]; then
       LICENSE_PATH="$artifact_dirname/license.json"
+    fi
+    if [[ -z "$LICENSE_LEASE_PATH" && -f "$artifact_dirname/license-lease.json" ]]; then
+      LICENSE_LEASE_PATH="$artifact_dirname/license-lease.json"
+    fi
+    if [[ -z "$LICENSE_RENEWAL_STATE_PATH" && -f "$artifact_dirname/license-renewal.json" ]]; then
+      LICENSE_RENEWAL_STATE_PATH="$artifact_dirname/license-renewal.json"
     fi
     if [[ -z "$ARTIFACT_JSON_PATH" && -f "$artifact_dirname/artifact.json" ]]; then
       ARTIFACT_JSON_PATH="$artifact_dirname/artifact.json"
@@ -513,6 +577,16 @@ resolve_inputs() {
     LICENSE_PATH="$(abs_existing_file "$STATE_DIR/license.json")"
   elif [[ "$FINGERPRINT_ONLY" != "1" ]]; then
     die "license.json is required"
+  fi
+  if [[ -n "$LICENSE_LEASE_PATH" ]]; then
+    LICENSE_LEASE_PATH="$(abs_existing_file "$LICENSE_LEASE_PATH")"
+  elif [[ "$REPAIR_MODE" == "1" && -f "$STATE_DIR/license-lease.json" ]]; then
+    LICENSE_LEASE_PATH="$(abs_existing_file "$STATE_DIR/license-lease.json")"
+  fi
+  if [[ -n "$LICENSE_RENEWAL_STATE_PATH" ]]; then
+    LICENSE_RENEWAL_STATE_PATH="$(abs_existing_file "$LICENSE_RENEWAL_STATE_PATH")"
+  elif [[ "$REPAIR_MODE" == "1" && -f "$STATE_DIR/license-renewal.json" ]]; then
+    LICENSE_RENEWAL_STATE_PATH="$(abs_existing_file "$STATE_DIR/license-renewal.json")"
   fi
   if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
     ARTIFACT_JSON_PATH="$(abs_existing_file "$ARTIFACT_JSON_PATH")"
@@ -578,6 +652,12 @@ prepare_workspace() {
   if [[ -n "$LICENSE_PATH" ]]; then
     cp "$LICENSE_PATH" "$WORK_DIR/license.json"
   fi
+  if [[ -n "$LICENSE_LEASE_PATH" ]]; then
+    cp "$LICENSE_LEASE_PATH" "$WORK_DIR/license-lease.json"
+  fi
+  if [[ -n "$LICENSE_RENEWAL_STATE_PATH" ]]; then
+    cp "$LICENSE_RENEWAL_STATE_PATH" "$WORK_DIR/license-renewal.json"
+  fi
   if [[ -n "$SHA256_PATH" ]]; then
     cp "$SHA256_PATH" "$WORK_DIR/sha256.txt"
   fi
@@ -594,6 +674,12 @@ prepare_workspace() {
   if [[ -n "$LICENSE_PATH" ]]; then
     WORK_LICENSE="$WORK_DIR/license.json"
   fi
+  if [[ -n "$LICENSE_LEASE_PATH" ]]; then
+    WORK_LICENSE_LEASE="$WORK_DIR/license-lease.json"
+  fi
+  if [[ -n "$LICENSE_RENEWAL_STATE_PATH" ]]; then
+    WORK_LICENSE_RENEWAL_STATE="$WORK_DIR/license-renewal.json"
+  fi
   if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
     WORK_ARTIFACT_JSON="$WORK_DIR/artifact.json"
   fi
@@ -605,6 +691,14 @@ prepare_workspace_permissions() {
   if [[ -n "$WORK_LICENSE" && -f "$WORK_LICENSE" ]]; then
     chown "root:$SERVICE_GROUP" "$WORK_LICENSE" 2>/dev/null || true
     chmod 0640 "$WORK_LICENSE"
+  fi
+  if [[ -n "$WORK_LICENSE_LEASE" && -f "$WORK_LICENSE_LEASE" ]]; then
+    chown "root:$SERVICE_GROUP" "$WORK_LICENSE_LEASE" 2>/dev/null || true
+    chmod 0640 "$WORK_LICENSE_LEASE"
+  fi
+  if [[ -n "$WORK_LICENSE_RENEWAL_STATE" && -f "$WORK_LICENSE_RENEWAL_STATE" ]]; then
+    chown "root:$SERVICE_GROUP" "$WORK_LICENSE_RENEWAL_STATE" 2>/dev/null || true
+    chmod 0640 "$WORK_LICENSE_RENEWAL_STATE"
   fi
 }
 
@@ -995,6 +1089,7 @@ backup_current_install() {
   install -d -m 0755 "$BACKUP_DIR/state"
   backup_state_file "$STATE_DIR/license.json" "license.json"
   backup_state_file "$STATE_DIR/license-lease.json" "license-lease.json"
+  backup_state_file "$STATE_DIR/license-renewal.json" "license-renewal.json"
   backup_state_file "$CONFIG_PATH" "config.json"
   backup_state_file "$ENV_FILE" "sesame-dvr.env"
   backup_state_file "$STATE_DIR/installed-artifact-manifest.json" "installed-artifact-manifest.json"
@@ -1044,8 +1139,25 @@ install_state_files() {
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$STATE_DIR"
   install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE" "$STATE_DIR/license.json"
 
+  if [[ -n "$WORK_LICENSE_LEASE" && -f "$WORK_LICENSE_LEASE" ]]; then
+    install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE_LEASE" "$STATE_DIR/license-lease.json"
+  fi
+
+  if [[ -n "$WORK_LICENSE_RENEWAL_STATE" && -f "$WORK_LICENSE_RENEWAL_STATE" ]]; then
+    install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE_RENEWAL_STATE" "$STATE_DIR/license-renewal.json"
+  fi
+
+  if [[ -n "$LICENSE_SERVER_URL" ]]; then
+    write_env_setting "SESAME_DVR_LICENSE_SERVER_URL" "$LICENSE_SERVER_URL"
+  fi
+
   if [[ -e "$CONFIG_PATH" ]]; then
     chown "$SERVICE_USER:$SERVICE_GROUP" "$CONFIG_PATH" 2>/dev/null || true
+  fi
+
+  if [[ -e "$ENV_FILE" ]]; then
+    chown "$SERVICE_USER:$SERVICE_GROUP" "$ENV_FILE" 2>/dev/null || true
+    chmod 0640 "$ENV_FILE"
   fi
 }
 
@@ -1501,6 +1613,7 @@ rollback_install() {
 
   restore_state_file "license.json" "$STATE_DIR/license.json"
   restore_state_file "license-lease.json" "$STATE_DIR/license-lease.json"
+  restore_state_file "license-renewal.json" "$STATE_DIR/license-renewal.json"
   restore_state_file "config.json" "$CONFIG_PATH"
   restore_state_file "sesame-dvr.env" "$ENV_FILE"
   restore_state_file "installed-artifact-manifest.json" "$STATE_DIR/installed-artifact-manifest.json"

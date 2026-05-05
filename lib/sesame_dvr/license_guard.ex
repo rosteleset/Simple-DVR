@@ -5,6 +5,7 @@ defmodule SesameDvr.LicenseGuard do
 
   alias SesameDvr.License
   alias SesameDvr.LicenseLease
+  alias SesameDvr.LicenseRenewal
   alias SesameDvr.Native.FFmpegIngest
 
   @default_refresh_interval_ms 60_000
@@ -30,6 +31,13 @@ defmodule SesameDvr.LicenseGuard do
     case resolve_server(server) do
       nil -> build_status([])
       pid -> GenServer.call(pid, :refresh)
+    end
+  end
+
+  def renew_lease(server \\ __MODULE__) do
+    case resolve_server(server) do
+      nil -> LicenseRenewal.renew_now()
+      pid -> GenServer.call(pid, :renew_lease)
     end
   end
 
@@ -83,6 +91,7 @@ defmodule SesameDvr.LicenseGuard do
     state = %{
       status_opts: Keyword.get(opts, :status_opts, []),
       lease_opts: Keyword.get(opts, :lease_opts, []),
+      renewal_opts: Keyword.get(opts, :renewal_opts, []),
       refresh_interval_ms: refresh_interval_ms(opts),
       status: nil,
       timer: nil
@@ -111,6 +120,27 @@ defmodule SesameDvr.LicenseGuard do
     {:reply, state.status, state}
   end
 
+  def handle_call(:renew_lease, _from, state) do
+    _ =
+      LicenseRenewal.renew_now(
+        state.status_opts,
+        inherited_lease_opts(
+          state.lease_opts,
+          state.status_opts,
+          License.status(state.status_opts)
+        ),
+        state.renewal_opts
+      )
+
+    state =
+      state
+      |> cancel_timer()
+      |> refresh_state()
+      |> schedule_refresh()
+
+    {:reply, state.status, state}
+  end
+
   @impl true
   def handle_info(:refresh, state) do
     state =
@@ -126,7 +156,16 @@ defmodule SesameDvr.LicenseGuard do
   defp resolve_server(server), do: server
 
   defp refresh_state(state) do
-    status = build_status(state.status_opts, state.lease_opts, state.refresh_interval_ms)
+    _ = LicenseRenewal.maybe_renew(state.status_opts, state.lease_opts, state.renewal_opts)
+
+    status =
+      build_status(
+        state.status_opts,
+        state.lease_opts,
+        state.refresh_interval_ms,
+        state.renewal_opts
+      )
+
     _ = FFmpegIngest.license_load(status)
 
     Map.put(state, :status, status)
@@ -135,11 +174,13 @@ defmodule SesameDvr.LicenseGuard do
   defp build_status(
          status_opts,
          lease_opts \\ [],
-         refresh_interval_ms \\ @default_refresh_interval_ms
+         refresh_interval_ms \\ @default_refresh_interval_ms,
+         renewal_opts \\ []
        ) do
     offline = License.status(status_opts)
     lease = LicenseLease.status(inherited_lease_opts(lease_opts, status_opts, offline))
     effective = effective_status(offline, lease)
+    renewal = LicenseRenewal.status(renewal_opts)
 
     offline
     |> Map.merge(%{
@@ -148,6 +189,7 @@ defmodule SesameDvr.LicenseGuard do
       error: top_level_error(effective),
       offline: offline,
       lease: lease,
+      renewal: renewal,
       effective: effective,
       nextRefreshAt: next_refresh_at(refresh_interval_ms)
     })

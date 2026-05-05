@@ -4,6 +4,7 @@ defmodule SesameDvr.LicenseGuardTest do
   alias SesameDvr.License
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LicenseLease
+  alias SesameDvr.LicenseRenewal
   alias SesameDvr.Native.FFmpegIngest
 
   @now ~U[2026-04-28 12:00:00Z]
@@ -287,6 +288,101 @@ defmodule SesameDvr.LicenseGuardTest do
     assert status.nextRefreshAt == nil
   end
 
+  test "renews lease online and stores server renewal interval" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+    lease_path = tmp_json_path("sms_license_renewed_lease")
+    state_path = tmp_json_path("sms_license_renewal_state")
+
+    http_client = fn url, request, _opts ->
+      assert url == "https://license.example.test/v1/lease/renew"
+      assert request["licenseId"] == "lic-test"
+      assert request["fingerprint"] == "host-fp"
+      assert request["buildChannel"] == "bootstrap-customer-specific"
+      assert request["buildId"] == "build-20260428"
+
+      lease =
+        valid_lease_document(private_key, %{
+          "issuedAt" => "2026-04-28T12:00:00Z",
+          "validUntil" => "2026-04-29T12:00:00Z"
+        })
+
+      {:ok,
+       %{
+         "ok" => true,
+         "lease" => lease,
+         "renewalIntervalSeconds" => 900
+       }}
+    end
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp",
+        lease_opts: lease_opts(lease_path),
+        renewal_opts: [
+          renew_url: "https://license.example.test/v1/lease/renew",
+          state_path: state_path,
+          http_client: http_client
+        ]
+      )
+
+    status = LicenseGuard.status(pid)
+
+    assert status.status == "valid"
+    assert status.lease.status == "valid"
+    assert status.lease.validUntil == "2026-04-29T12:00:00Z"
+    assert status.renewal.status == "ok"
+    assert status.renewal.renewalIntervalSeconds == 900
+
+    state = File.read!(state_path) |> Jason.decode!()
+    assert state["renewalIntervalSeconds"] == 900
+    assert state["nextAttemptAt"] == "2026-04-28T12:15:00Z"
+  end
+
+  test "honors renewal interval previously returned by server" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+
+    lease_path =
+      write_lease_document(
+        valid_lease_document(private_key, %{
+          "issuedAt" => "2026-04-28T12:00:00Z",
+          "validUntil" => "2026-04-30T12:00:00Z"
+        })
+      )
+
+    state_path =
+      write_renewal_state(%{
+        "status" => "ok",
+        "lastAttemptAt" => "2026-04-28T12:00:00Z",
+        "lastSuccessAt" => "2026-04-28T12:00:00Z",
+        "renewalIntervalSeconds" => 86_400
+      })
+
+    http_client = fn _url, _request, _opts ->
+      flunk("renewal should stay throttled until the server-provided interval passes")
+    end
+
+    assert LicenseRenewal.maybe_renew(
+             [
+               path: path,
+               required: true,
+               fingerprint: "host-fp",
+               now: ~U[2026-04-28 19:00:00Z],
+               public_key: public_key,
+               version_info: @version_info
+             ],
+             [
+               path: lease_path,
+               required: true,
+               now: ~U[2026-04-28 19:00:00Z],
+               version_info: @version_info
+             ],
+             renew_url: "https://license.example.test/v1/lease/renew",
+             state_path: state_path,
+             http_client: http_client
+           ) == {:ok, :throttled}
+  end
+
   defp start_guard(path, public_key, fingerprint, opts \\ []) do
     on_exit(fn ->
       if Process.whereis(LicenseGuard) do
@@ -346,13 +442,25 @@ defmodule SesameDvr.LicenseGuardTest do
   end
 
   defp write_lease_document(document) do
+    path = tmp_json_path("sms_license_lease")
+
+    File.write!(path, Jason.encode!(document))
+    path
+  end
+
+  defp write_renewal_state(state) do
+    path = tmp_json_path("sms_license_renewal_state")
+    File.write!(path, Jason.encode!(state))
+    path
+  end
+
+  defp tmp_json_path(prefix) do
     path =
       Path.join(
         System.tmp_dir!(),
-        "sms_license_lease_#{System.unique_integer([:positive])}.json"
+        "#{prefix}_#{System.unique_integer([:positive])}.json"
       )
 
-    File.write!(path, Jason.encode!(document))
     on_exit(fn -> File.rm(path) end)
     path
   end

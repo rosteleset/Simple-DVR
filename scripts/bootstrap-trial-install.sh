@@ -494,14 +494,22 @@ activate_license() {
   SERVER_NAME="$SERVER_NAME" \
   BOOTSTRAP_VERSION="$BOOTSTRAP_VERSION" \
   ARTIFACT_JSON_URL="$ARTIFACT_JSON_URL" \
+  ARTIFACT_DIR="$ARTIFACT_DIR" \
   python3 - "$ACTIVATION_REQUEST" <<'PY'
 import json
 import os
 import platform
 import socket
 import sys
+from pathlib import Path
 
 server_name = os.environ.get("SERVER_NAME") or socket.gethostname()
+contract_path = Path(os.environ["ARTIFACT_DIR"]) / "artifact.json"
+try:
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+except Exception:
+    contract = {}
+
 request = {
     "licenseKey": os.environ["LICENSE_KEY"],
     "fingerprint": os.environ["FINGERPRINT"],
@@ -517,6 +525,11 @@ request = {
         "artifactJsonUrl": os.environ["ARTIFACT_JSON_URL"],
     },
 }
+
+if contract.get("channel"):
+    request["buildChannel"] = contract["channel"]
+if contract.get("buildId"):
+    request["buildId"] = contract["buildId"]
 
 with open(sys.argv[1], "w", encoding="utf-8") as handle:
     json.dump(request, handle, ensure_ascii=False)
@@ -564,7 +577,8 @@ PY
       ;;
   esac
 
-  python3 - "$ACTIVATION_RESPONSE" "$ARTIFACT_DIR/license.json" <<'PY'
+  python3 - "$ACTIVATION_RESPONSE" "$ARTIFACT_DIR/license.json" "$ARTIFACT_DIR/license-lease.json" "$ARTIFACT_DIR/license-renewal.json" "$LICENSE_SERVER_URL" <<'PY'
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -578,6 +592,35 @@ if not isinstance(license_doc, dict):
     raise SystemExit("activation response does not contain license document")
 
 Path(sys.argv[2]).write_text(json.dumps(license_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+
+lease_doc = response.get("lease") or response.get("licenseLease")
+if isinstance(lease_doc, dict):
+    Path(sys.argv[3]).write_text(json.dumps(lease_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+
+    payload = lease_doc.get("payload") or {}
+    issued_at = response.get("serverTime") or payload.get("issuedAt")
+    interval = response.get("renewalIntervalSeconds")
+    state = {
+        "schema": "sesame-dvr-license-renewal-state-v1",
+        "status": "ok",
+        "url": sys.argv[5].rstrip("/") + "/v1/lease/renew",
+        "lastAttemptAt": issued_at,
+        "lastSuccessAt": issued_at,
+        "leaseValidUntil": payload.get("validUntil"),
+        "renewalIntervalSeconds": interval,
+    }
+
+    try:
+        issued_dt = dt.datetime.fromisoformat(str(issued_at).replace("Z", "+00:00"))
+        if isinstance(interval, int) and interval >= 60:
+            state["nextAttemptAt"] = (
+                issued_dt + dt.timedelta(seconds=interval)
+            ).astimezone(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    except Exception:
+        pass
+
+    Path(sys.argv[4]).write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+
 print(f"license_id={response.get('licenseId')}")
 print(f"expires_at={response.get('expiresAt')}")
 print(f"existing={response.get('existing')}")
@@ -589,6 +632,7 @@ run_installer() {
   "$DOWNLOADED_INSTALLER" \
     --artifact-dir "$ARTIFACT_DIR" \
     --tmp-dir "$TMP_DIR" \
+    --license-server-url "$LICENSE_SERVER_URL" \
     "${INSTALLER_ARGS[@]}"
 }
 
