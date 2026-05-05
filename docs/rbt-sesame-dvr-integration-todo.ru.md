@@ -157,6 +157,171 @@ SesameDVR, не правя tracked core-код RBT для самой бизне�
 - `server/api/cameras/custom/camera.php`
 - `server/api/cameras/custom/dvr.php`
 
+### Расширение `server/backends/cameras/custom/custom.php`
+
+`server/backends/cameras/custom/custom.php` должен быть не отдельным API, а
+lifecycle-hook поверх штатного cameras backend. Он наследуется от
+`backends\cameras\internal` и переопределяет штатные операции камеры, чтобы
+автоматически синхронизировать SesameDVR после успешного сохранения RBT.
+
+Скелет:
+
+```php
+namespace backends\cameras;
+
+require_once __DIR__ . "/../internal/internal.php";
+
+class custom extends internal {
+    public function addCamera(...) { ... }
+    public function modifyCamera(...) { ... }
+    public function deleteCamera($cameraId) { ... }
+
+    public function sesameSyncCamera($cameraId) { ... }
+    public function sesameStartStream($cameraId) { ... }
+    public function sesameStopStream($cameraId) { ... }
+    public function sesameDeleteStream($cameraId) { ... }
+    public function sesameGetStreamStatus($cameraId) { ... }
+}
+```
+
+#### `addCamera(...)`
+
+- принимает обычные параметры камеры;
+- вызывает `parent::addCamera(...)`, чтобы RBT сохранил камеру штатно;
+- после успешного сохранения читает созданную камеру;
+- если `ext.sesameDvr.autoManage=true`, запускает sync в SesameDVR;
+- если sync упал, камера остаётся сохранённой в RBT, а ошибка записывается в
+  `ext.sesameDvr.lastSyncError`.
+
+Смысловой псевдокод:
+
+```php
+public function addCamera(..., $ext, $tree = '') {
+    $cameraId = parent::addCamera(..., $ext, $tree);
+
+    if ($cameraId !== false) {
+        $this->sesameSyncCameraIfNeeded($cameraId, null);
+    }
+
+    return $cameraId;
+}
+```
+
+#### `modifyCamera(...)`
+
+Перед изменением нужно прочитать старое состояние, потому что sync зависит от
+изменившихся DVR-параметров и возможной смены имени потока.
+
+Смысловой псевдокод:
+
+```php
+$oldCamera = $this->getCamera($cameraId);
+$success = parent::modifyCamera(...);
+$newCamera = $this->getCamera($cameraId);
+
+if ($success) {
+    $this->sesameSyncCameraIfNeeded($cameraId, $oldCamera, $newCamera);
+}
+```
+
+Sync запускается только если `autoManage=true` и изменилось что-то
+DVR-релевантное:
+
+- `camera.stream` / RTSP URL;
+- `camera.dvrStream`;
+- `ext.sesameDvr.streamName`;
+- `ext.sesameDvr.retentionDays`;
+- `ext.sesameDvr.playbackToken`;
+- `ext.sesameDvr.autoManage`.
+
+Если изменился `streamName`:
+
+1. создать/обновить новый stream на SesameDVR;
+2. если старый stream был auto-managed этой камерой, удалить старый;
+3. если удаление старого stream упало, не откатывать RBT, а записать ошибку в
+   `lastSyncError`.
+
+#### `deleteCamera($cameraId)`
+
+До удаления нужно прочитать камеру, чтобы знать её `dvrStream`, `streamName` и
+`autoManage`.
+
+Смысловой псевдокод:
+
+```php
+$oldCamera = $this->getCamera($cameraId);
+$success = parent::deleteCamera($cameraId);
+
+if ($success && $this->shouldAutoManage($oldCamera)) {
+    $this->sesameDeleteStreamByCamera($oldCamera);
+}
+```
+
+Если удаление stream на SesameDVR упало, удаление камеры в RBT не откатывается.
+Ошибка логируется backend-side, потому что после удаления камеры уже некуда
+надёжно сохранить `lastSyncError`.
+
+#### Helper-методы в `custom.php`
+
+Минимальный набор:
+
+```php
+private function sesameExt($camera): array
+private function shouldAutoManage($camera): bool
+private function dvrRelevantChanged($old, $new): bool
+private function resolveSesameServer($dvrStream): ?array
+private function streamNameFromCamera($camera): ?string
+private function playbackTokenFromCamera($camera): ?string
+private function buildSesamePayload($camera): array
+private function sesameRequest($server, $method, $path, $payload = null)
+private function updateSesameSyncState($cameraId, $lastSyncAt, $lastSyncError)
+```
+
+`resolveSesameServer($dvrStream)` обязан брать `camera.dvrStream` и искать
+matching server в `config["backends"]["dvr"]["servers"]` по scheme/host/port.
+Selector в UI только помогает сформировать `dvrStream`; backend не должен
+доверять UI selector как source of truth.
+
+`buildSesamePayload($camera)` формирует payload из штатных и custom-полей:
+
+- `name` = `ext.sesameDvr.streamName`;
+- `source` = `camera.stream`;
+- `retentionDays` = `ext.sesameDvr.retentionDays`;
+- `authMode` = `static`;
+- `authToken` = `ext.sesameDvr.playbackToken`;
+- `enabled` = `true` по умолчанию для auto-managed потока.
+
+`sesameRequest(...)` отправляет management token только backend-to-backend:
+
+```http
+Authorization: Bearer <managementToken>
+```
+
+или `X-Management-Token`, если так удобнее для реализации.
+
+#### Роль `server/api/cameras/custom/dvr.php`
+
+`custom.php` ловит автоматические события сохранения/удаления камеры.
+Отдельный API `server/api/cameras/custom/dvr.php` нужен только для кнопок на
+DVR-вкладке:
+
+- `status`;
+- `sync` / `add` / `update`;
+- `start`;
+- `stop`;
+- `delete`.
+
+Этот API не должен дублировать бизнес-логику. Он загружает cameras backend и
+вызывает методы `custom.php`:
+
+```php
+$cameras = loadBackend("cameras");
+return $cameras->sesameStartStream($cameraId);
+```
+
+Так вся логика общения с SesameDVR живёт в одном месте — в cameras custom
+backend, а API/UI только вызывают её.
+
 Custom API должен выполнять операции управления потоками через SesameDVR
 management API:
 
