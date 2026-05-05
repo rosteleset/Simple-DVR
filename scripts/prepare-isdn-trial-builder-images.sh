@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+REMOTE="${REMOTE:-root@isdn.sesameware.com}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-builders}"
+RESET_CACHE=0
+INSTALL_BINFMT=auto
+SKIP_PULL=0
+SKIP_NATIVE_BUILD=0
+
+DEFAULT_PROFILES=(
+  ubuntu22-amd64
+  ubuntu24-amd64
+  debian12-amd64
+  debian13-amd64
+  ubuntu22-arm64
+  ubuntu24-arm64
+  debian12-arm64
+  debian13-arm64
+)
+PROFILES=()
+
+usage() {
+  cat <<USAGE
+Usage:
+  $0 [options]
+
+Options:
+  --remote USER@HOST        Docker builder host. Default: $REMOTE
+  --remote-work-dir PATH    Remote work dir. Default: $REMOTE_WORK_DIR
+  --profile NAME            Prepare one trial profile. Can be repeated.
+  --profiles "A B C"        Prepare the given space-separated profiles.
+  --reset-cache             Remove BEAM build/deps/cache volumes before warming.
+  --install-binfmt          Install arm64 binfmt on the remote host when needed.
+  --no-install-binfmt       Do not install binfmt; fail if arm64 cannot run.
+  --skip-pull               Do not pull BEAM images.
+  --skip-native-build       Do not build native builder images.
+  -h, --help                Show this help.
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --remote)
+      REMOTE="${2:?}"
+      shift 2
+      ;;
+    --remote-work-dir)
+      REMOTE_WORK_DIR="${2:?}"
+      shift 2
+      ;;
+    --profile)
+      PROFILES+=("${2:?}")
+      shift 2
+      ;;
+    --profiles)
+      # shellcheck disable=SC2206
+      PROFILES+=(${2:?})
+      shift 2
+      ;;
+    --reset-cache)
+      RESET_CACHE=1
+      shift
+      ;;
+    --install-binfmt)
+      INSTALL_BINFMT=yes
+      shift
+      ;;
+    --no-install-binfmt)
+      INSTALL_BINFMT=no
+      shift
+      ;;
+    --skip-pull)
+      SKIP_PULL=1
+      shift
+      ;;
+    --skip-native-build)
+      SKIP_NATIVE_BUILD=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "${#PROFILES[@]}" -eq 0 ]]; then
+  PROFILES=("${DEFAULT_PROFILES[@]}")
+fi
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "missing required command: $1" >&2
+    exit 1
+  }
+}
+
+need_cmd ssh
+need_cmd tar
+
+case "$REMOTE_WORK_DIR" in
+  /*) ;;
+  *)
+    echo "--remote-work-dir must be absolute" >&2
+    exit 2
+    ;;
+esac
+
+PROFILE_LIST="${PROFILES[*]}"
+
+echo "Preparing Docker builder context on $REMOTE:$REMOTE_WORK_DIR" >&2
+ssh "$REMOTE" "set -euo pipefail; rm -rf '$REMOTE_WORK_DIR/context'; install -d -m 0755 '$REMOTE_WORK_DIR/context'"
+tar -C "$ROOT_DIR" -czf - docker/builder |
+  ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
+
+ssh "$REMOTE" \
+  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' bash -s" <<'REMOTE_SCRIPT'
+set -euo pipefail
+
+CONTEXT="$REMOTE_WORK_DIR/context"
+
+log() {
+  printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
+}
+
+die() {
+  echo "prepare-isdn-trial-builder-images: $*" >&2
+  exit 1
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+need_cmd docker
+docker info >/dev/null
+
+host_arch="$(uname -m)"
+read -r -a profiles <<< "$PROFILE_LIST"
+
+profile_config() {
+  local profile="$1"
+  case "$profile" in
+    ubuntu22-amd64|ubuntu22-arm64)
+      arch="${profile##*-}"
+      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-jammy-20260410"
+      native_image="sesame-dvr-native-builder:ubuntu22-ffmpeg4-$arch"
+      native_dockerfile="docker/builder/native-ubuntu22-ffmpeg4/Dockerfile"
+      cache_prefix="sesame-dvr-builder-ubuntu22-$arch"
+      native_cache_prefix="sesame-dvr-native-ubuntu22-ffmpeg4-$arch"
+      ;;
+    ubuntu24-amd64|ubuntu24-arm64)
+      arch="${profile##*-}"
+      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-noble-20260410"
+      native_image="sesame-dvr-native-builder:ubuntu24-ffmpeg6-$arch"
+      native_dockerfile="docker/builder/native-ubuntu24-ffmpeg6/Dockerfile"
+      cache_prefix="sesame-dvr-builder-ubuntu24-$arch"
+      native_cache_prefix="sesame-dvr-native-ubuntu24-ffmpeg6-$arch"
+      ;;
+    debian12-amd64|debian12-arm64)
+      arch="${profile##*-}"
+      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-bookworm-20260421"
+      native_image="sesame-dvr-native-builder:debian12-ffmpeg5-$arch"
+      native_dockerfile="docker/builder/native-debian12-ffmpeg5/Dockerfile"
+      cache_prefix="sesame-dvr-builder-debian12-$arch"
+      native_cache_prefix="sesame-dvr-native-debian12-ffmpeg5-$arch"
+      ;;
+    debian13-amd64|debian13-arm64)
+      arch="${profile##*-}"
+      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-trixie-20260421"
+      native_image="sesame-dvr-native-builder:debian13-ffmpeg7-$arch"
+      native_dockerfile="docker/builder/native-debian13-ffmpeg7/Dockerfile"
+      cache_prefix="sesame-dvr-builder-debian13-$arch"
+      native_cache_prefix="sesame-dvr-native-debian13-ffmpeg7-$arch"
+      ;;
+    *)
+      die "unsupported profile: $profile"
+      ;;
+  esac
+
+  platform="linux/$arch"
+}
+
+ensure_arm64_binfmt() {
+  local needs_arm64=0
+  local profile
+  for profile in "${profiles[@]}"; do
+    case "$profile" in
+      *-arm64) needs_arm64=1 ;;
+    esac
+  done
+
+  [[ "$needs_arm64" == "1" ]] || return 0
+  [[ "$host_arch" != "aarch64" && "$host_arch" != "arm64" ]] || return 0
+
+  if docker run --rm --platform linux/arm64 alpine:3.20 uname -m >/dev/null 2>&1; then
+    log "arm64 binfmt is already available"
+    return 0
+  fi
+
+  case "$INSTALL_BINFMT" in
+    auto|yes)
+      log "installing arm64 binfmt through tonistiigi/binfmt"
+      docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null
+      docker run --rm --platform linux/arm64 alpine:3.20 uname -m >/dev/null
+      ;;
+    no)
+      die "arm64 Docker platform is not available; rerun with --install-binfmt"
+      ;;
+    *)
+      die "invalid INSTALL_BINFMT=$INSTALL_BINFMT"
+      ;;
+  esac
+}
+
+reset_beam_cache() {
+  local prefix="$1"
+  docker volume rm \
+    "$prefix-mix" \
+    "$prefix-hex" \
+    "$prefix-deps" \
+    "$prefix-build" >/dev/null 2>&1 || true
+}
+
+ensure_volumes() {
+  local prefix="$1"
+  docker volume create "$prefix-mix" >/dev/null
+  docker volume create "$prefix-hex" >/dev/null
+  docker volume create "$prefix-deps" >/dev/null
+  docker volume create "$prefix-build" >/dev/null
+}
+
+ensure_native_volumes() {
+  local prefix="$1"
+  docker volume create "$prefix-cargo-home" >/dev/null
+  docker volume create "$prefix-cargo-target" >/dev/null
+}
+
+warm_beam_image() {
+  local image="$1"
+  local platform="$2"
+  local prefix="$3"
+
+  log "warming BEAM image $image ($platform)"
+  docker run --rm \
+    --platform "$platform" \
+    -v "$prefix-mix:/root/.mix" \
+    -v "$prefix-hex:/root/.hex" \
+    "$image" \
+    bash -lc '
+      set -euo pipefail
+      export ERL_AFLAGS="${ERL_AFLAGS:-+S 1:1 +sbwt none +sbwtdcpu none +sbwtdio none}"
+      mix local.hex --force >/dev/null
+      mix local.rebar --force >/dev/null
+      elixir --version
+      erl -noshell -eval "io:format(\"otp=~s erts=~s~n\", [erlang:system_info(otp_release), erlang:system_info(version)]), halt()."
+    '
+}
+
+build_native_image() {
+  local image="$1"
+  local platform="$2"
+  local dockerfile="$3"
+  local cache_prefix="$4"
+
+  [[ "$SKIP_NATIVE_BUILD" != "1" ]] || return 0
+
+  log "building native image $image ($platform)"
+  ensure_native_volumes "$cache_prefix"
+  docker build --platform "$platform" -t "$image" -f "$CONTEXT/$dockerfile" "$CONTEXT"
+  docker run --rm --platform "$platform" "$image" bash -lc '
+    set -euo pipefail
+    command -v cargo >/dev/null
+    command -v pkg-config >/dev/null
+    pkg-config --libs libavformat >/dev/null
+    file --version >/dev/null
+  '
+}
+
+ensure_arm64_binfmt
+
+for profile in "${profiles[@]}"; do
+  profile_config "$profile"
+  log "preparing profile $profile"
+
+  if [[ "$RESET_CACHE" == "1" ]]; then
+    log "resetting BEAM cache volumes for $profile"
+    reset_beam_cache "$cache_prefix"
+  fi
+
+  ensure_volumes "$cache_prefix"
+
+  if [[ "$SKIP_PULL" != "1" ]]; then
+    log "pulling $beam_image ($platform)"
+    docker pull --platform "$platform" "$beam_image"
+  fi
+
+  warm_beam_image "$beam_image" "$platform" "$cache_prefix"
+  build_native_image "$native_image" "$platform" "$native_dockerfile" "$native_cache_prefix"
+done
+
+log "prepared ${#profiles[@]} trial builder profile(s)"
+REMOTE_SCRIPT
+
+echo "Prepared trial builder images on $REMOTE" >&2
