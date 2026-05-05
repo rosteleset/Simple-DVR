@@ -696,9 +696,9 @@ docker run --rm \
   bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
-    if ! command -v file >/dev/null 2>&1 || ! command -v strings >/dev/null 2>&1; then
+    if ! command -v file >/dev/null 2>&1 || ! command -v strings >/dev/null 2>&1 || [[ ! -f /etc/ssl/certs/ca-certificates.crt ]]; then
       apt-get update >/dev/null
-      apt-get install -y --no-install-recommends file binutils git make gcc libc6-dev >/dev/null
+      apt-get install -y --no-install-recommends ca-certificates file binutils git make gcc libc6-dev >/dev/null
     fi
     cd /work/src
     if ! find /root/.mix/archives -maxdepth 1 -name "hex-*.ez" -print -quit 2>/dev/null | grep -q .; then
