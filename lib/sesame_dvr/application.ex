@@ -16,6 +16,7 @@ defmodule SesameDvr.Application do
 
     base_children = [
       {SesameDvr.Config.Store, []},
+      {SesameDvr.LicenseGuard, []},
       {SesameDvr.EventLogStore, []},
       {Registry, keys: :unique, name: SesameDvr.Registry}
     ]

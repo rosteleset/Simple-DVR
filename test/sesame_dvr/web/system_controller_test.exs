@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   import Plug.Conn
   import Plug.Test
 
+  alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Web.Router
 
@@ -176,7 +177,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
     on_exit(fn ->
       restore_env("SESAME_DVR_LICENSE_REQUIRED", old_required)
       restore_env("SESAME_DVR_LICENSE_PATH", old_path)
+      LicenseGuard.refresh()
     end)
+
+    LicenseGuard.refresh()
 
     conn = conn(:get, "/api/system/license") |> Router.call([])
 
@@ -195,7 +199,14 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "error" => %{
                  "reason" => "missing_license",
                  "message" => "license file is missing"
-               }
+               },
+               "offline" => %{"status" => "missing"},
+               "effective" => %{
+                 "valid" => false,
+                 "reason" => "missing_license",
+                 "message" => "license file is missing"
+               },
+               "lease" => %{"status" => "not_configured"}
              }
            } = Jason.decode!(conn.resp_body)
 
