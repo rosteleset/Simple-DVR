@@ -249,18 +249,19 @@ fallback вместо protected NIF path.
     service user, а не root;
   - runtime algorithm учитывает только host identifier files, которые доступны
     всем на чтение, чтобы fingerprint не зависел от пользователя процесса.
+- operator flow для trial keys добавлен в license server:
+  - `add-trial-key` генерирует raw activation key, добавляет в config только
+    hash/policy и опционально пишет raw key в root-only `0600` файл;
+  - `list-activation-keys` показывает policies без raw keys и hashes;
+  - runbook описывает выдачу customer-specific 60-day trial key с
+    `maxActivations=1`;
+  - обновлённый script развернут на `isdn.sesameware.com`, service health OK.
 
 Ближайший практический долг:
 
 - Документный долг: поддерживать этот TODO как live roadmap после каждого
   installer/license milestone.
-- Следующий практический шаг: оформить operator flow для trial keys:
-  - generate key;
-  - hash key;
-  - добавить key policy в config;
-  - reload/restart license server;
-  - зафиксировать выдачу клиенту без попадания raw key в git.
-- После этого harden installer:
+- Следующий практический шаг: harden public installer:
   - production-grade health checks;
   - repair mode;
   - понятные ошибки OS/arch/license/artifact mismatch;
@@ -270,7 +271,6 @@ fallback вместо protected NIF path.
 
 - CI job/remote builder для protected artifact packer;
 - CI job/remote builder для Linux `x86-64` NIF builder;
-- operator CLI/runbook для выдачи и отзыва trial keys;
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
@@ -1079,7 +1079,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
-- [ ] 16d. Сделать operator flow/runbook для trial keys.
+- [x] 16d. Сделать operator flow/runbook для trial keys.
 - [ ] 16e. Harden public installer до production-grade health/repair/error flow.
 - [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
