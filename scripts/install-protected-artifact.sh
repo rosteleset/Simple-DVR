@@ -24,6 +24,8 @@ TMP_DIR="/var/dvr/tmp"
 DVR_ROOT="/var/dvr"
 SERVICE_USER="sesame-dvr"
 SERVICE_GROUP="sesame-dvr"
+SERVICE_USER_EXPLICIT=0
+SERVICE_GROUP_EXPLICIT=0
 PRIMARY_SERVICE="sesame-dvr"
 ONVIF_SERVICE="sesame-dvr-onvif"
 ONVIF_MODE="auto"
@@ -221,11 +223,13 @@ while [[ $# -gt 0 ]]; do
     --user)
       require_arg "$1" "${2:-}"
       SERVICE_USER="$2"
+      SERVICE_USER_EXPLICIT=1
       shift 2
       ;;
     --group)
       require_arg "$1" "${2:-}"
       SERVICE_GROUP="$2"
+      SERVICE_GROUP_EXPLICIT=1
       shift 2
       ;;
     --service)
@@ -351,6 +355,35 @@ systemd_available() {
 service_exists() {
   local service="$1"
   systemctl cat "$service" >/dev/null 2>&1
+}
+
+systemd_unit_property() {
+  local service="$1"
+  local property="$2"
+  systemctl show "$service" -p "$property" --value 2>/dev/null | head -n 1 || true
+}
+
+adopt_existing_service_identity() {
+  systemd_available || return 0
+  service_exists "$PRIMARY_SERVICE" || return 0
+
+  local existing_user existing_group inferred_group
+  existing_user="$(systemd_unit_property "$PRIMARY_SERVICE" "User")"
+  existing_group="$(systemd_unit_property "$PRIMARY_SERVICE" "Group")"
+
+  if [[ "$SERVICE_USER_EXPLICIT" != "1" && -n "$existing_user" ]]; then
+    SERVICE_USER="$existing_user"
+  fi
+
+  if [[ "$SERVICE_GROUP_EXPLICIT" != "1" ]]; then
+    if [[ -n "$existing_group" ]]; then
+      SERVICE_GROUP="$existing_group"
+    elif inferred_group="$(id -gn "$SERVICE_USER" 2>/dev/null)" && [[ -n "$inferred_group" ]]; then
+      SERVICE_GROUP="$inferred_group"
+    fi
+  fi
+
+  log "using service identity user=$SERVICE_USER group=$SERVICE_GROUP"
 }
 
 find_artifact_in_dir() {
@@ -1582,6 +1615,7 @@ main() {
 
   resolve_inputs
   select_services
+  adopt_existing_service_identity
   prepare_workspace
   load_artifact_contract
   verify_checksum
