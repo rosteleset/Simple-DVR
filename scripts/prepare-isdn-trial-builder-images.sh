@@ -118,7 +118,7 @@ PROFILE_LIST="${PROFILES[*]}"
 
 echo "Preparing Docker builder context on $REMOTE:$REMOTE_WORK_DIR" >&2
 ssh "$REMOTE" "set -euo pipefail; rm -rf '$REMOTE_WORK_DIR/context'; install -d -m 0755 '$REMOTE_WORK_DIR/context'"
-tar -C "$ROOT_DIR" -czf - docker/builder |
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT_DIR" -czf - docker/builder |
   ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
 
 ssh "$REMOTE" \
@@ -258,6 +258,11 @@ warm_beam_image() {
     bash -lc '
       set -euo pipefail
       export ERL_AFLAGS="${ERL_AFLAGS:-+S 1:1 +sbwt none +sbwtdcpu none +sbwtdio none}"
+      export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+      if ! command -v curl >/dev/null 2>&1 || [[ ! -f /etc/ssl/certs/ca-certificates.crt ]]; then
+        apt-get update >/dev/null
+        apt-get install -y --no-install-recommends ca-certificates curl >/dev/null
+      fi
       mix local.hex --force >/dev/null
       mix local.rebar --force >/dev/null
       elixir --version
