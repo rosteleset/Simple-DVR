@@ -173,7 +173,11 @@ label {
 .settings-password-status {
   color: var(--muted);
   font-size: 13px;
-  margin-bottom: 8px;
+  min-height: 18px;
+}
+
+.settings-placeholder-status {
+  visibility: hidden;
 }
 
 .settings-grid .input-row {
