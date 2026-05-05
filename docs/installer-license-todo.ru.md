@@ -2,8 +2,9 @@
 
 Дата создания: 2026-05-03.
 Дата актуализации: 2026-05-05, после license status API/UI, license v2
-artifact constraints, deploy `onvif.mlzone.ru` и protected deploy
-`video-server.freedom1.ru` через artifact-only installer.
+artifact constraints, runtime `LicenseGuard`, signed lease verifier, deploy
+`onvif.mlzone.ru` и protected deploy `video-server.freedom1.ru` через
+artifact-only installer.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -90,6 +91,16 @@ fallback вместо protected NIF path.
   - trusted license metadata только после валидной подписи;
   - error reason/message для expiry/fingerprint/artifact constraints;
   - блок `Лицензия` в admin settings;
+- есть `SesameDvr.LicenseGuard` как runtime GenServer:
+  - держит cached status и периодически перечитывает license state;
+  - проверяет offline `license.json`;
+  - читает signed `license-lease.json`, если lease включен;
+  - поддерживает lease status `valid`/`grace`/`invalid`/`missing`/
+    `not_configured`;
+  - применяет configurable grace period после `validUntil`;
+  - считает effective license status поверх offline license + lease;
+  - умеет `require_valid/1`, `require_feature/2` и `limit/3`;
+  - valid lease может runtime-override `features` и `limits`;
 - есть `scripts/write-version-info.sh`, который пишет commit/branch/date в
   `priv/server-version.json`;
 - `mix release` поддерживает no-ERTS artifact через
@@ -193,8 +204,8 @@ fallback вместо protected NIF path.
   полезный долг:
   - добавить dry-run mode для packer;
   - добавить public license key id/version policy check;
-  - начать `SesameDvr.LicenseGuard` как runtime status/cache слой поверх
-    offline license, заранее совместимый с online lease;
+  - подключить первые runtime gates к `SesameDvr.LicenseGuard`
+    (`ffmpeg_nif`, WHEP, HLS/export);
 - artifact signing оставить как optional hardening перед public/self-service
   installer или external artifact registry.
 
@@ -205,8 +216,7 @@ fallback вместо protected NIF path.
 - CI job/remote builder для Linux `x86-64` NIF builder;
 - full customer self-service download wrapper вокруг готового artifact;
 - optional signature verification для artifacts;
-- license server, activation, online lease, revocation;
-- `SesameDvr.LicenseGuard` как runtime GenServer со status API/UI;
+- license server, activation, online lease renewal, revocation;
 - native Rust `license_guard`;
 - per-instance `license_anchor.so`;
 - protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS playlist;
@@ -483,26 +493,27 @@ curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
   - `issuedAt`;
   - `notBefore`;
   - `expiresAt`.
-- [ ] License payload v2 fields:
+- [x] License payload v2 fields:
   - `customerId`;
   - `features`;
   - `limits`;
   - `keyId`;
   - artifact/channel constraints.
-- [ ] Lease payload fields:
+- [x] Lease payload fields implemented in runtime verifier:
   - `schema`;
   - `licenseId`;
-  - `activationId`;
   - `fingerprint`;
   - `features`;
   - `limits`;
   - `issuedAt`;
   - `validUntil`;
-  - `serverTime`;
   - `buildChannel`;
-  - `minVersion`;
-  - `revocationCounter`;
   - `keyId`.
+- [ ] Future lease server fields:
+  - `activationId`;
+  - `serverTime`;
+  - `minVersion`;
+  - `revocationCounter`.
 - [ ] License server DB:
   - raw license key не хранить, только slow hash;
   - license status: active, suspended, revoked, expired;
@@ -528,20 +539,23 @@ curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
   - проверяет expiry/notBefore;
   - проверяет host fingerprint;
   - падает при invalid license, если файл есть или license required.
-- [ ] Добавить `SesameDvr.LicenseGuard` GenServer.
-- [ ] Responsibilities:
+- [x] Добавить `SesameDvr.LicenseGuard` GenServer.
+- [x] Responsibilities:
   - читать `license.json` и `license-lease.json`;
   - проверять offline license подпись/expiry/fingerprint;
+  - держать current license status в memory;
+  - отдавать status для admin UI/API.
+- [ ] Future online responsibilities:
   - renew lease по расписанию;
   - сохранять последний successful server time;
   - детектить rollback локального времени;
-  - держать current license status в memory;
-  - пушить status в native license state;
-  - отдавать status для admin UI/API.
-- [ ] Grace policy:
-  - короткая network ошибка не останавливает DVR;
+  - пушить status в native license state.
+- [x] Local lease grace policy:
   - `lease.validUntil` + configurable grace, например 24-72 часа;
   - после grace: blocked state.
+- [ ] Online renewal grace policy:
+  - короткая network ошибка не останавливает DVR;
+  - после последнего successful lease renewal применяется тот же grace window.
 - [ ] Blocked state:
   - остановить ingest;
   - запретить WebRTC WHEP;
@@ -951,7 +965,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   `keyId`, artifact/channel constraints.
 - [x] 14. Сделать installer, который ставит precompiled artifact и не запускает
   `mix`/`cargo` на сервере клиента.
-- [ ] 15. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
+- [x] 15. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
 - [ ] 16. Реализовать license server draft и signed lease format.
 - [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.

@@ -4,6 +4,7 @@ defmodule SesameDvr.LicenseGuard do
   use GenServer
 
   alias SesameDvr.License
+  alias SesameDvr.LicenseLease
 
   @default_refresh_interval_ms 60_000
 
@@ -53,7 +54,7 @@ defmodule SesameDvr.LicenseGuard do
 
   def limit(name, default \\ nil, server \\ __MODULE__) do
     current = status(server)
-    limits = get_in(current, [:license, :limits]) || %{}
+    limits = license_limits(current) || %{}
     Map.get(limits, to_string(name), Map.get(limits, name, default))
   end
 
@@ -61,6 +62,7 @@ defmodule SesameDvr.LicenseGuard do
   def init(opts) do
     state = %{
       status_opts: Keyword.get(opts, :status_opts, []),
+      lease_opts: Keyword.get(opts, :lease_opts, []),
       refresh_interval_ms: refresh_interval_ms(opts),
       status: nil,
       timer: nil
@@ -107,17 +109,24 @@ defmodule SesameDvr.LicenseGuard do
     Map.put(
       state,
       :status,
-      build_status(state.status_opts, state.refresh_interval_ms)
+      build_status(state.status_opts, state.lease_opts, state.refresh_interval_ms)
     )
   end
 
-  defp build_status(status_opts, refresh_interval_ms \\ @default_refresh_interval_ms) do
+  defp build_status(
+         status_opts,
+         lease_opts \\ [],
+         refresh_interval_ms \\ @default_refresh_interval_ms
+       ) do
     offline = License.status(status_opts)
-    lease = lease_status()
+    lease = LicenseLease.status(inherited_lease_opts(lease_opts, status_opts, offline))
     effective = effective_status(offline, lease)
 
     offline
     |> Map.merge(%{
+      status: status_name(offline, lease, effective),
+      valid: effective.valid,
+      error: top_level_error(effective),
       offline: offline,
       lease: lease,
       effective: effective,
@@ -131,7 +140,7 @@ defmodule SesameDvr.LicenseGuard do
         %{valid: true, reason: nil, message: nil}
 
       offline.valid == true and lease.valid == true ->
-        %{valid: true, reason: nil, message: nil}
+        effective_valid_status(lease)
 
       offline.valid == true and is_map(lease.error) ->
         %{valid: false, reason: lease.error.reason, message: lease.error.message}
@@ -144,15 +153,32 @@ defmodule SesameDvr.LicenseGuard do
     end
   end
 
-  defp lease_status do
-    %{
-      status: "not_configured",
-      valid: nil,
-      checkedAt: nil,
-      expiresAt: nil,
-      error: nil
-    }
+  defp effective_valid_status(%{status: "grace"} = lease) do
+    message =
+      case lease.error do
+        %{message: message} when is_binary(message) -> message
+        _other -> "license lease grace period is active"
+      end
+
+    %{valid: true, reason: "lease_grace", message: message}
   end
+
+  defp effective_valid_status(_lease), do: %{valid: true, reason: nil, message: nil}
+
+  defp status_name(offline, _lease, %{valid: false}) do
+    cond do
+      offline.status in ["missing", "not_required"] -> offline.status
+      true -> "invalid"
+    end
+  end
+
+  defp status_name(offline, _lease, %{valid: true}), do: offline.status
+
+  defp top_level_error(%{valid: false, reason: reason, message: message}) do
+    %{reason: reason, message: message}
+  end
+
+  defp top_level_error(_effective), do: nil
 
   defp schedule_refresh(%{refresh_interval_ms: interval} = state)
        when is_integer(interval) and interval > 0 do
@@ -196,7 +222,47 @@ defmodule SesameDvr.LicenseGuard do
     {:error, reason || "license_invalid"}
   end
 
-  defp license_features(current), do: get_in(current, [:license, :features])
+  defp license_features(current) do
+    lease_value_or_offline(current, :features, get_in(current, [:license, :features]))
+  end
+
+  defp license_limits(current) do
+    lease_value_or_offline(current, :limits, get_in(current, [:license, :limits]))
+  end
+
+  defp inherited_lease_opts(lease_opts, status_opts, offline) do
+    license = offline.license || %{}
+
+    lease_opts
+    |> put_if_missing(:fingerprint, Map.get(offline, :fingerprint))
+    |> put_if_missing(:license_id, Map.get(license, :licenseId))
+    |> put_if_missing(:key_id, Map.get(license, :keyId))
+    |> put_if_missing(:now, Keyword.get(status_opts, :now))
+    |> put_if_missing(:version_info, Keyword.get(status_opts, :version_info))
+    |> put_if_missing(:public_key, Keyword.get(status_opts, :public_key))
+  end
+
+  defp put_if_missing(opts, _key, nil), do: opts
+
+  defp put_if_missing(opts, key, value) do
+    if Keyword.has_key?(opts, key), do: opts, else: Keyword.put(opts, key, value)
+  end
+
+  defp lease_value_or_offline(current, key, offline_value) do
+    if lease_active_for_capabilities?(current) do
+      case get_in(current, [:lease, :lease, key]) do
+        nil -> offline_value
+        value -> value
+      end
+    else
+      offline_value
+    end
+  end
+
+  defp lease_active_for_capabilities?(current) do
+    get_in(current, [:lease, :valid]) == true and
+      get_in(current, [:lease, :status]) in ["valid", "grace"]
+  end
 
   defp feature_allowed?(nil, _feature), do: :ok
   defp feature_allowed?([], _feature), do: :ok

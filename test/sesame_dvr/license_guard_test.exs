@@ -3,6 +3,7 @@ defmodule SesameDvr.LicenseGuardTest do
 
   alias SesameDvr.License
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.LicenseLease
 
   @now ~U[2026-04-28 12:00:00Z]
   @version_info %{
@@ -99,6 +100,117 @@ defmodule SesameDvr.LicenseGuardTest do
     assert LicenseGuard.limit(:missing, 9, pid) == 9
   end
 
+  test "reports valid signed lease" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+    lease_path = write_lease_document(valid_lease_document(private_key))
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp", lease_opts: lease_opts(lease_path))
+
+    status = LicenseGuard.status(pid)
+
+    assert status.status == "valid"
+    assert status.valid == true
+    assert status.effective == %{valid: true, reason: nil, message: nil}
+    assert status.lease.status == "valid"
+    assert status.lease.valid == true
+    assert status.lease.validUntil == "2026-04-28T13:00:00Z"
+    assert status.lease.lease.trusted == true
+    assert status.lease.lease.licenseIdMatched == true
+    assert status.lease.lease.keyIdMatched == true
+    assert status.lease.lease.buildChannelMatched == true
+  end
+
+  test "keeps effective license valid while expired lease is inside grace" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+
+    lease_path =
+      write_lease_document(
+        valid_lease_document(private_key, %{"validUntil" => "2026-04-28T11:30:00Z"})
+      )
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp",
+        lease_opts: lease_opts(lease_path, grace_period_seconds: 3_600)
+      )
+
+    status = LicenseGuard.status(pid)
+
+    assert status.status == "valid"
+    assert status.valid == true
+    assert status.effective.valid == true
+    assert status.effective.reason == "lease_grace"
+    assert status.lease.status == "grace"
+    assert status.lease.valid == true
+    assert status.lease.error.reason == "lease_grace"
+    assert LicenseGuard.require_valid(pid) == :ok
+  end
+
+  test "blocks effective license after lease grace expires" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+
+    lease_path =
+      write_lease_document(
+        valid_lease_document(private_key, %{"validUntil" => "2026-04-28T10:30:00Z"})
+      )
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp",
+        lease_opts: lease_opts(lease_path, grace_period_seconds: 3_600)
+      )
+
+    status = LicenseGuard.status(pid)
+
+    assert status.status == "invalid"
+    assert status.valid == false
+    assert status.offline.status == "valid"
+    assert status.lease.status == "invalid"
+    assert status.effective.reason == "lease_expired"
+    assert LicenseGuard.require_valid(pid) == {:error, "lease_expired"}
+  end
+
+  test "rejects lease with mismatched fingerprint" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+
+    lease_path =
+      write_lease_document(valid_lease_document(private_key, %{"fingerprint" => "other-fp"}))
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp", lease_opts: lease_opts(lease_path))
+
+    status = LicenseGuard.status(pid)
+
+    assert status.status == "invalid"
+    assert status.offline.status == "valid"
+    assert status.lease.status == "invalid"
+    assert status.lease.error.reason == "fingerprint_mismatch"
+    assert status.effective.reason == "fingerprint_mismatch"
+  end
+
+  test "uses valid lease features and limits as runtime override" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+
+    lease_path =
+      write_lease_document(
+        valid_lease_document(private_key, %{
+          "features" => ["protected"],
+          "limits" => %{"maxStreams" => 2}
+        })
+      )
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp", lease_opts: lease_opts(lease_path))
+
+    assert LicenseGuard.require_feature("protected", pid) == :ok
+    assert LicenseGuard.require_feature("webrtc", pid) == {:error, {:feature_disabled, "webrtc"}}
+    assert LicenseGuard.limit("maxStreams", nil, pid) == 2
+  end
+
   test "refreshes after license file changes" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))
@@ -152,6 +264,7 @@ defmodule SesameDvr.LicenseGuardTest do
         "serverName" => "test-server",
         "fingerprints" => ["host-fp"],
         "issuedAt" => "2026-04-28T00:00:00Z",
+        "keyId" => "production-test",
         "features" => ["protected", "webrtc"],
         "limits" => %{"maxStreams" => 4},
         "artifact" => %{
@@ -174,6 +287,45 @@ defmodule SesameDvr.LicenseGuardTest do
     File.write!(path, Jason.encode!(document))
     on_exit(fn -> File.rm(path) end)
     path
+  end
+
+  defp write_lease_document(document) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_license_lease_#{System.unique_integer([:positive])}.json"
+      )
+
+    File.write!(path, Jason.encode!(document))
+    on_exit(fn -> File.rm(path) end)
+    path
+  end
+
+  defp valid_lease_document(private_key, overrides \\ %{}) do
+    payload =
+      %{
+        "schema" => LicenseLease.schema(),
+        "licenseId" => "lic-test",
+        "fingerprint" => "host-fp",
+        "features" => ["protected", "webrtc"],
+        "limits" => %{"maxStreams" => 4},
+        "issuedAt" => "2026-04-28T11:00:00Z",
+        "validUntil" => "2026-04-28T13:00:00Z",
+        "buildChannel" => "bootstrap-customer-specific",
+        "keyId" => "production-test"
+      }
+      |> Map.merge(overrides)
+
+    License.build_document(payload, private_key)
+  end
+
+  defp lease_opts(path, opts \\ []) do
+    [
+      path: path,
+      required: true,
+      now: @now,
+      version_info: @version_info
+    ] ++ opts
   end
 
   defp rsa_key_pair do
