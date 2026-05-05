@@ -9,6 +9,8 @@ SesameDVR, не правя tracked core-код RBT для самой бизне�
 
 - RBT PR: https://github.com/rosteleset/SmartYard-Server/pull/101
 - merge commit: `1f3ccc6e2e5daa9ea9ab612f504fbc8a2923c4db`
+- RBT custom-компонент: https://gitap.ru/SesameWare/RBT-Sesame-intergation
+- live demo install: `rbt.sesameware.com:/opt/rbt`
 
 ## Принятые решения
 
@@ -148,14 +150,27 @@ SesameDVR, не правя tracked core-код RBT для самой бизне�
 
 ## Backend custom-слой RBT
 
-Предлагаемые файлы RBT custom-пакета:
+RBT custom-пакет вынесен в отдельный репозиторий:
+
+- https://gitap.ru/SesameWare/RBT-Sesame-intergation
+
+Текущие файлы custom-пакета:
 
 - `client/modules/addresses/custom/dvr.js`
 - `client/modules/addresses/custom/dvr.css`
 - `client/modules/addresses/custom/i18n/ru.json`
+- `client/modules/addresses/custom/i18n/en.json`
+- `client/modules/map/custom/fullscreen.js`
+- `client/modules/asterisk/custom/fullscreenGuard.js`
 - `server/backends/cameras/custom/custom.php`
-- `server/api/cameras/custom/camera.php`
+- `server/api/custom/dvr.php`
 - `server/api/cameras/custom/dvr.php`
+- `server/api/cameras/custom/cameras.php`
+
+`server/api/cameras/dvr.php` не нужен и не должен появляться в tracked RBT
+code: UI вызывает `/api/custom/dvr/:id`, public endpoint лежит в
+`server/api/custom/dvr.php`, а общий handler — в
+`server/api/cameras/custom/dvr.php`.
 
 ### Расширение `server/backends/cameras/custom/custom.php`
 
@@ -299,11 +314,15 @@ Authorization: Bearer <managementToken>
 
 или `X-Management-Token`, если так удобнее для реализации.
 
-#### Роль `server/api/cameras/custom/dvr.php`
+#### Роль `server/api/custom/dvr.php` и `server/api/cameras/custom/dvr.php`
 
 `custom.php` ловит автоматические события сохранения/удаления камеры.
-Отдельный API `server/api/cameras/custom/dvr.php` нужен только для кнопок на
-DVR-вкладке:
+Public API для кнопок DVR-вкладки — `server/api/custom/dvr.php`, маршрут
+`/api/custom/dvr/:cameraId`. Он наследует права от штатных `cameras/*` через
+`#same(...)` и делегирует в общий handler
+`server/api/cameras/custom/dvr.php`.
+
+`server/api/cameras/custom/dvr.php` нужен только для действий DVR-вкладки:
 
 - `status`;
 - `sync` / `add` / `update`;
@@ -311,7 +330,7 @@ DVR-вкладке:
 - `stop`;
 - `delete`.
 
-Этот API не должен дублировать бизнес-логику. Он загружает cameras backend и
+Handler не должен дублировать бизнес-логику. Он загружает cameras backend и
 вызывает методы `custom.php`:
 
 ```php
@@ -322,7 +341,7 @@ return $cameras->sesameStartStream($cameraId);
 Так вся логика общения с SesameDVR живёт в одном месте — в cameras custom
 backend, а API/UI только вызывают её.
 
-Custom API должен выполнять операции управления потоками через SesameDVR
+Custom backend выполняет операции управления потоками через SesameDVR
 management API:
 
 - `GET /api/streams/:name` — получить статус;
@@ -415,25 +434,77 @@ scheme/host/port и отличаются только path, штатный match
 - Если `dvrStream` содержит playback token, это user-facing token, но всё равно
   не нужно лишний раз печатать его в server logs.
 
+## Текущее состояние реализации
+
+На 2026-05-05 custom-слой уже реализован и задеплоен на live demo
+`rbt.sesameware.com:/opt/rbt` из standalone repo
+`SesameWare/RBT-Sesame-intergation`.
+
+Фактически реализовано:
+
+- frontend DVR tab через custom submodule `addresses.dvr`;
+- backend lifecycle hooks `addCamera/modifyCamera/deleteCamera` в
+  `server/backends/cameras/custom/custom.php`;
+- public endpoint `/api/custom/dvr/:id` без `server/api/cameras/dvr.php`;
+- sanitized `dvrServers` в ответе `GET /api/cameras/cameras` без
+  `managementToken`;
+- backend-to-backend management calls с `Authorization: Bearer <token>`;
+- `lastSyncAt` / `lastSyncError` в `camera.ext.sesameDvr`;
+- cache-bust через untracked `client/modules/custom/version`, без изменения
+  tracked RBT `client/version.cli`;
+- fullscreen workaround: RBT/Leaflet используют pseudo-fullscreen, а iframe
+  SesameDVR preview получает `allowfullscreen` / `allow="fullscreen"`.
+
 ## TODO
+
+### Готово
 
 - [x] Upstream RBT: добавить явный DVR `type: "sesame"` как
       Flussonic-compatible media server.
-- [ ] RBT custom: добавить вкладку DVR в форму камеры.
-- [ ] RBT custom: добавить selector SesameDVR server из `config.backends.dvr.servers`.
-- [ ] RBT custom: реализовать генерацию `streamName` из RTSP hostname.
-- [ ] RBT custom: реализовать генерацию/смену `playbackToken`.
-- [ ] RBT custom: формировать `camera.dvrStream` из выбранного DVR server,
+- [x] RBT custom вынесен в отдельный repo
+      `SesameWare/RBT-Sesame-intergation`.
+- [x] RBT custom: добавить вкладку DVR в форму камеры.
+- [x] RBT custom: добавить selector SesameDVR server из
+      `config.backends.dvr.servers`.
+- [x] RBT custom: реализовать генерацию `streamName` из RTSP hostname.
+- [x] RBT custom: реализовать генерацию/смену `playbackToken`.
+- [x] RBT custom: формировать `camera.dvrStream` из выбранного DVR server,
       `streamName` и `playbackToken`.
-- [ ] RBT custom backend: реализовать resolver DVR server по `camera.dvrStream`.
-- [ ] RBT custom backend: реализовать create/update/start/stop/delete/status
+- [x] RBT custom backend: реализовать resolver DVR server по
+      `camera.dvrStream`.
+- [x] RBT custom backend: реализовать create/update/start/stop/delete/status
       через SesameDVR management API.
-- [ ] RBT custom backend: реализовать auto-sync после сохранения камеры.
-- [ ] RBT custom backend: реализовать auto-delete stream при удалении камеры.
-- [ ] RBT custom backend: сохранять `lastSyncAt` / `lastSyncError`.
-- [ ] RBT custom UI: показать статус потока и iframe embed player.
-- [ ] RBT custom UI: не отдавать management token в браузер.
-- [ ] Проверить сценарий существующей камеры с уже заполненным RTSP URL.
-- [ ] Проверить сценарий нескольких SesameDVR серверов в RBT config.
-- [ ] Проверить смену `playbackToken` при `autoManage=true`.
-- [ ] Проверить смену `streamName` и удаление старого потока.
+- [x] RBT custom backend: реализовать auto-sync после сохранения камеры.
+- [x] RBT custom backend: реализовать auto-delete stream при удалении камеры.
+- [x] RBT custom backend: сохранять `lastSyncAt` / `lastSyncError`.
+- [x] RBT custom UI: показать статус потока и iframe embed player.
+- [x] RBT custom UI: не отдавать management token в браузер.
+- [x] RBT custom API: убрать зависимость от `server/api/cameras/dvr.php`,
+      использовать `/api/custom/dvr/:id`.
+- [x] RBT custom UI: добавить fullscreen workaround для RBT/Leaflet и
+      `allowfullscreen` для SesameDVR iframe preview.
+- [x] Live demo: компонент установлен на `rbt.sesameware.com:/opt/rbt`,
+      config подключен, `client/modules/custom/version` используется для
+      cache-bust без правки tracked `client/version.cli`.
+
+### Осталось сделать / проверить
+
+- [ ] Проверить полный happy path на существующей камере с уже заполненным RTSP
+      URL: открыть вкладку DVR, выбрать сервер, сохранить, убедиться что stream
+      появился в SesameDVR и playback/archive работают через RBT.
+- [ ] Проверить несколько SesameDVR серверов в RBT config: selector, построение
+      `dvrStream`, backend resolver по scheme/host/port.
+- [ ] Проверить смену `playbackToken` при `autoManage=true`: после сохранения
+      SesameDVR stream должен получить новый `authToken`, старый token должен
+      перестать открывать playback.
+- [ ] Проверить смену `streamName`: создать/обновить новый stream и удалить
+      старый auto-managed stream; проверить отображение `lastSyncError`, если
+      удаление старого stream упало.
+- [ ] Проверить ручные кнопки DVR-вкладки `sync/start/stop/delete/status` на
+      live SesameDVR и сопоставить их с фактической семантикой management API.
+- [ ] Проверить, что после hard reload / service-worker refresh в браузере нет
+      старых вызовов `cameras/dvr` и нет Permissions Policy violation от
+      fullscreen. Если RBT сам вложен во внешний iframe/webview, внешний iframe
+      тоже должен иметь `allow="fullscreen"`.
+- [ ] После smoke-тестов зафиксировать известные ограничения и процедуру
+      деплоя/отката в README custom-компонента.
