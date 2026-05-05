@@ -1,8 +1,8 @@
 # TODO: installer, license server и protected NIF-core
 
 Дата создания: 2026-05-03.
-Дата актуализации: 2026-05-04, после protected builder/packer и deploy
-`onvif.mlzone.ru`.
+Дата актуализации: 2026-05-05, после license status API/UI, license v2
+artifact constraints и deploy `onvif.mlzone.ru`.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -25,8 +25,9 @@ fallback вместо protected NIF path.
   build toolchain и private license keys.
 - Официальный installer не умеет собирать release на целевом сервере.
 - Offline `license.json` остается базой: signed payload, host fingerprint,
-  `notBefore` и `expiresAt`. Поля `customerId`, `features`, `limits` и `keyId`
-  нужно добавить следующей ревизией схемы.
+  `notBefore` и `expiresAt`. Схема `sesame-dvr-license-v2` добавляет
+  `customerId`, `features`, `limits`, `keyId` и optional artifact constraints:
+  channel/build id/source commit/protected flag/target OS/arch.
 - Online license server должен добавить короткоживущий signed `lease.json`.
 - Protected NIF functions должны сами проверять native license state, anchor
   state и capabilities.
@@ -65,11 +66,24 @@ fallback вместо protected NIF path.
   - `SESAME_DVR_LICENSE_REQUIRED`;
   - `SESAME_DVR_LICENSE_PATH`;
   - проверка подписи, fingerprint, `notBefore`, `expiresAt` при startup;
+  - для v2 также проверка artifact constraints против runtime
+    `priv/server-version.json`;
 - есть Mix task `mix sesame_dvr.license`:
   - `fingerprint`;
   - `public-key`;
   - `sign`;
   - `verify`;
+  - `sign` выпускает v2 payload с `customerId`, `features`, `limits`,
+    `keyId` и artifact constraints;
+  - `verify` проверяет artifact constraints по runtime metadata, либо может
+    пропустить их через explicit `--ignore-artifact-constraints`;
+- есть license status API/UI без online lease:
+  - `/api/system/license`;
+  - status `valid`/`invalid`/`missing`/`not_required`;
+  - текущий host fingerprint;
+  - trusted license metadata только после валидной подписи;
+  - error reason/message для expiry/fingerprint/artifact constraints;
+  - блок `Лицензия` в admin settings;
 - есть `scripts/write-version-info.sh`, который пишет commit/branch/date в
   `priv/server-version.json`;
 - `mix release` поддерживает no-ERTS artifact через
@@ -156,9 +170,10 @@ fallback вместо protected NIF path.
   bootstrap. `artifact.json` уже отделяет installer input от audit
   `manifest.json` и дает stable contract для package validation. Следующий
   полезный долг:
-  - добавить public license key id/version check;
   - добавить dry-run mode для packer;
-  - добавить license status API/UI без online lease;
+  - добавить public license key id/version policy check;
+  - начать `SesameDvr.LicenseGuard` как runtime status/cache слой поверх
+    offline license, заранее совместимый с online lease;
 - artifact signing оставить как optional hardening перед public/self-service
   installer или external artifact registry.
 
@@ -169,7 +184,6 @@ fallback вместо protected NIF path.
 - отдельный Linux `x86-64` NIF builder job;
 - full customer self-service download wrapper вокруг готового artifact;
 - optional signature verification для artifacts;
-- full source-less customer installer;
 - license server, activation, online lease, revocation;
 - `SesameDvr.LicenseGuard` как runtime GenServer со status API/UI;
 - native Rust `license_guard`;
@@ -902,11 +916,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - CI/private builder job или private builder image digest.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
 - [ ] 11. Добавить optional signature/checksum verification для artifacts.
-- [ ] 12. Добавить license status API/UI без online lease: status, fingerprint,
+- [x] 12. Добавить license status API/UI без online lease: status, fingerprint,
   licenseId, expiresAt, error reason.
-- [ ] 13. Расширить license payload до v2: `customerId`, `features`, `limits`,
+- [x] 13. Расширить license payload до v2: `customerId`, `features`, `limits`,
   `keyId`, artifact/channel constraints.
-- [ ] 14. Сделать installer, который ставит precompiled artifact и не запускает
+- [x] 14. Сделать installer, который ставит precompiled artifact и не запускает
   `mix`/`cargo` на сервере клиента.
 - [ ] 15. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
 - [ ] 16. Реализовать license server draft и signed lease format.

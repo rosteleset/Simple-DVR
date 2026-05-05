@@ -4,6 +4,13 @@ defmodule SesameDvr.LicenseTest do
   alias SesameDvr.License
 
   @now ~U[2026-04-28 12:00:00Z]
+  @version_info %{
+    buildId: "build-20260428",
+    channel: "bootstrap-customer-specific",
+    commitSha: "abcdef1234567890",
+    protected: true,
+    target: %{os: "linux", arch: "amd64"}
+  }
 
   test "verifies a signed matching license" do
     {private_key, public_key} = rsa_key_pair()
@@ -71,6 +78,51 @@ defmodule SesameDvr.LicenseTest do
     assert {:error, :expired} = License.verify_document(document, public_key, "host-fp", @now)
   end
 
+  test "verifies signed v2 license with artifact constraints" do
+    {private_key, public_key} = rsa_key_pair()
+
+    payload = %{
+      "schema" => "sesame-dvr-license-v2",
+      "licenseId" => "lic-test",
+      "customerId" => "customer-test",
+      "serverName" => "test-server",
+      "fingerprints" => ["host-fp"],
+      "issuedAt" => "2026-04-28T00:00:00Z",
+      "keyId" => "production-2026-05",
+      "features" => ["protected", "webrtc"],
+      "limits" => %{"maxStreams" => 4},
+      "artifact" => %{
+        "channels" => ["bootstrap-customer-specific"],
+        "buildIds" => ["build-20260428"],
+        "commitShas" => ["abcdef123456"],
+        "protected" => true,
+        "target" => %{"os" => "linux", "arch" => "amd64"}
+      }
+    }
+
+    document = License.build_document(payload, private_key)
+
+    assert {:ok, %{payload: ^payload, fingerprint: "host-fp"}} =
+             License.verify_document(document, public_key, "host-fp", @now, @version_info)
+  end
+
+  test "rejects v2 license when artifact channel is not allowed" do
+    {private_key, public_key} = rsa_key_pair()
+
+    document =
+      License.build_document(
+        %{
+          "schema" => "sesame-dvr-license-v2",
+          "fingerprints" => ["host-fp"],
+          "artifact" => %{"channels" => ["production"]}
+        },
+        private_key
+      )
+
+    assert {:error, {:artifact_constraint_mismatch, "channel"}} =
+             License.verify_document(document, public_key, "host-fp", @now, @version_info)
+  end
+
   test "reports valid license status" do
     {private_key, public_key} = rsa_key_pair()
 
@@ -110,6 +162,45 @@ defmodule SesameDvr.LicenseTest do
     assert status.license.fingerprintMatched == true
     assert status.license.features == ["protected"]
     assert status.license.limits == %{"streams" => 4}
+  end
+
+  test "reports trusted invalid license status for artifact mismatch" do
+    {private_key, public_key} = rsa_key_pair()
+
+    path =
+      write_license_document(
+        License.build_document(
+          %{
+            "schema" => "sesame-dvr-license-v2",
+            "licenseId" => "lic-test",
+            "serverName" => "test-server",
+            "fingerprints" => ["host-fp"],
+            "artifact" => %{
+              "channels" => ["production"],
+              "protected" => true,
+              "target" => %{"os" => "linux", "arch" => "amd64"}
+            }
+          },
+          private_key
+        )
+      )
+
+    status =
+      License.status(
+        path: path,
+        required: true,
+        fingerprint: "host-fp",
+        now: @now,
+        public_key: public_key,
+        version_info: @version_info
+      )
+
+    assert status.status == "invalid"
+    assert status.valid == false
+    assert status.error.reason == "artifact_constraint_mismatch"
+    assert status.license.trusted == true
+    assert status.license.artifactMatched == false
+    assert status.license.artifactConstraints.channels == ["production"]
   end
 
   test "reports missing required license status" do

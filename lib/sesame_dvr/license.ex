@@ -5,6 +5,7 @@ defmodule SesameDvr.License do
 
   alias SesameDvr.CanonicalJSON
   alias SesameDvr.HostFingerprint
+  alias SesameDvr.Version
 
   @default_license_path "/var/lib/sesame-dvr/license.json"
   @default_public_key_path Path.expand(
@@ -68,8 +69,9 @@ defmodule SesameDvr.License do
          {:ok, document} <- Jason.decode(raw),
          {:ok, public_key} <- public_key(),
          fingerprint <- Keyword.get_lazy(opts, :fingerprint, &HostFingerprint.fingerprint/0),
-         now <- Keyword.get_lazy(opts, :now, &DateTime.utc_now/0) do
-      verify_document(document, public_key, fingerprint, now)
+         now <- Keyword.get_lazy(opts, :now, &DateTime.utc_now/0),
+         version_info <- Keyword.get_lazy(opts, :version_info, &Version.info/0) do
+      verify_document(document, public_key, fingerprint, now, version_info)
     else
       {:error, reason} -> {:error, reason}
     end
@@ -80,6 +82,7 @@ defmodule SesameDvr.License do
     required? = Keyword.get_lazy(opts, :required, &required?/0)
     fingerprint = Keyword.get_lazy(opts, :fingerprint, &HostFingerprint.fingerprint/0)
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    version_info = Keyword.get_lazy(opts, :version_info, &Version.info/0)
 
     base = %{
       status: "unknown",
@@ -101,28 +104,36 @@ defmodule SesameDvr.License do
         %{base | status: "not_required", valid: true}
 
       true ->
-        status_from_file(base, path, fingerprint, now, opts)
+        status_from_file(base, path, fingerprint, now, version_info, opts)
     end
   end
 
-  def verify_document(document, public_key, fingerprint, now \\ DateTime.utc_now())
+  def verify_document(
+        document,
+        public_key,
+        fingerprint,
+        now \\ DateTime.utc_now(),
+        version_info \\ Version.info()
+      )
 
   def verify_document(
         %{"payload" => payload, "signature" => signature},
         public_key,
         fingerprint,
-        now
+        now,
+        version_info
       )
       when is_map(payload) and is_binary(signature) and is_binary(fingerprint) do
     with {:ok, signature} <- decode_signature(signature),
          :ok <- verify_signature(payload, signature, public_key),
          :ok <- verify_time_window(payload, now),
-         :ok <- verify_fingerprint(payload, fingerprint) do
+         :ok <- verify_fingerprint(payload, fingerprint),
+         :ok <- verify_artifact_constraints(payload, version_info) do
       {:ok, %{payload: payload, fingerprint: fingerprint}}
     end
   end
 
-  def verify_document(_document, _public_key, _fingerprint, _now) do
+  def verify_document(_document, _public_key, _fingerprint, _now, _version_info) do
     {:error, :invalid_license_document}
   end
 
@@ -177,9 +188,15 @@ defmodule SesameDvr.License do
   def format_error(:missing_fingerprint), do: "license has no fingerprints"
   def format_error(:missing_license), do: "license file is missing"
   def format_error(:invalid_license_document), do: "invalid license document"
+  def format_error({:missing_runtime_metadata, field}), do: "runtime metadata is missing #{field}"
+
+  def format_error({:artifact_constraint_mismatch, field}) do
+    "license does not allow this artifact #{field}"
+  end
+
   def format_error(reason), do: inspect(reason)
 
-  defp status_from_file(base, path, fingerprint, now, opts) do
+  defp status_from_file(base, path, fingerprint, now, version_info, opts) do
     with {:ok, raw} <- read_license_file(path),
          {:ok, document} <- decode_license_json(raw),
          {:ok, payload, encoded_signature} <- decode_license_document(document),
@@ -187,7 +204,7 @@ defmodule SesameDvr.License do
          {:ok, public_key} <- status_public_key(opts) do
       case verify_signature(payload, signature, public_key) do
         :ok ->
-          summarize_verified_status(base, payload, fingerprint, now)
+          summarize_verified_status(base, payload, fingerprint, now, version_info)
 
         {:error, reason} ->
           base
@@ -199,11 +216,12 @@ defmodule SesameDvr.License do
     end
   end
 
-  defp summarize_verified_status(base, payload, fingerprint, now) do
-    license = license_status_summary(payload, fingerprint)
+  defp summarize_verified_status(base, payload, fingerprint, now, version_info) do
+    license = license_status_summary(payload, fingerprint, version_info)
 
     with :ok <- verify_time_window(payload, now),
-         :ok <- verify_fingerprint(payload, fingerprint) do
+         :ok <- verify_fingerprint(payload, fingerprint),
+         :ok <- verify_artifact_constraints(payload, version_info) do
       %{base | status: "valid", valid: true, license: license}
     else
       {:error, reason} ->
@@ -242,8 +260,9 @@ defmodule SesameDvr.License do
     end
   end
 
-  defp license_status_summary(payload, fingerprint) do
+  defp license_status_summary(payload, fingerprint, version_info) do
     fingerprints = payload_fingerprints(payload)
+    artifact_constraints = artifact_constraints(payload)
 
     %{
       trusted: true,
@@ -257,6 +276,8 @@ defmodule SesameDvr.License do
       keyId: Map.get(payload, "keyId"),
       features: Map.get(payload, "features"),
       limits: Map.get(payload, "limits"),
+      artifactConstraints: empty_to_nil(artifact_constraints),
+      artifactMatched: artifact_matched(artifact_constraints, payload, version_info),
       fingerprintCount: length(fingerprints),
       fingerprintMatched: fingerprint in fingerprints
     }
@@ -364,6 +385,213 @@ defmodule SesameDvr.License do
       true -> {:error, :fingerprint_mismatch}
     end
   end
+
+  defp verify_artifact_constraints(_payload, :skip), do: :ok
+
+  defp verify_artifact_constraints(payload, version_info) do
+    constraints = artifact_constraints(payload)
+
+    if map_size(constraints) == 0 do
+      :ok
+    else
+      target = Map.get(constraints, :target) || %{}
+
+      with :ok <-
+             verify_allowed(
+               "channel",
+               version_value(version_info, :channel),
+               Map.get(constraints, :channels, [])
+             ),
+           :ok <-
+             verify_allowed(
+               "build id",
+               version_value(version_info, :buildId),
+               Map.get(constraints, :buildIds, [])
+             ),
+           :ok <-
+             verify_commit_allowed(
+               version_value(version_info, :commitSha),
+               Map.get(constraints, :commitShas, [])
+             ),
+           :ok <-
+             verify_boolean(
+               "protected flag",
+               version_value(version_info, :protected),
+               Map.get(constraints, :protected)
+             ),
+           :ok <-
+             verify_expected(
+               "target os",
+               nested_version_value(version_info, [:target, :os]),
+               Map.get(target, :os)
+             ),
+           :ok <-
+             verify_expected(
+               "target arch",
+               nested_version_value(version_info, [:target, :arch]),
+               Map.get(target, :arch)
+             ) do
+        :ok
+      end
+    end
+  end
+
+  defp artifact_matched(constraints, _payload, _version_info) when map_size(constraints) == 0,
+    do: nil
+
+  defp artifact_matched(_constraints, payload, version_info) do
+    verify_artifact_constraints(payload, version_info) == :ok
+  end
+
+  defp artifact_constraints(payload) do
+    case Map.get(payload, "artifact") do
+      %{} = artifact ->
+        target = normalized_target_constraints(Map.get(artifact, "target"))
+
+        %{
+          channels: string_list_value(artifact, "channels", "channel"),
+          buildIds: string_list_value(artifact, "buildIds", "buildId"),
+          commitShas: string_list_value(artifact, "commitShas", "commitSha"),
+          protected: boolean_value(artifact, "protected"),
+          target: target
+        }
+        |> reject_empty_values()
+
+      _other ->
+        %{}
+    end
+  end
+
+  defp normalized_target_constraints(%{} = target) do
+    %{
+      os: string_value(target, "os"),
+      arch: string_value(target, "arch")
+    }
+    |> reject_empty_values()
+  end
+
+  defp normalized_target_constraints(_target), do: %{}
+
+  defp verify_allowed(_field, _actual, []), do: :ok
+
+  defp verify_allowed(field, actual, allowed) do
+    cond do
+      is_nil(actual) -> {:error, {:missing_runtime_metadata, field}}
+      actual in allowed -> :ok
+      true -> {:error, {:artifact_constraint_mismatch, field}}
+    end
+  end
+
+  defp verify_commit_allowed(_actual, []), do: :ok
+
+  defp verify_commit_allowed(actual, allowed) do
+    cond do
+      is_nil(actual) ->
+        {:error, {:missing_runtime_metadata, "commit sha"}}
+
+      Enum.any?(allowed, &commit_matches?(actual, &1)) ->
+        :ok
+
+      true ->
+        {:error, {:artifact_constraint_mismatch, "commit sha"}}
+    end
+  end
+
+  defp commit_matches?(actual, allowed) do
+    actual == allowed or String.starts_with?(actual, allowed) or
+      String.starts_with?(allowed, actual)
+  end
+
+  defp verify_boolean(_field, _actual, nil), do: :ok
+
+  defp verify_boolean(field, actual, expected) do
+    cond do
+      not is_boolean(actual) -> {:error, {:missing_runtime_metadata, field}}
+      actual == expected -> :ok
+      true -> {:error, {:artifact_constraint_mismatch, field}}
+    end
+  end
+
+  defp verify_expected(_field, _actual, nil), do: :ok
+
+  defp verify_expected(field, actual, expected) do
+    cond do
+      is_nil(actual) -> {:error, {:missing_runtime_metadata, field}}
+      actual == expected -> :ok
+      true -> {:error, {:artifact_constraint_mismatch, field}}
+    end
+  end
+
+  defp version_value(:skip, _key), do: nil
+  defp version_value(nil, _key), do: nil
+
+  defp version_value(%{} = version_info, key) do
+    Map.get(version_info, key) || Map.get(version_info, Atom.to_string(key))
+  end
+
+  defp nested_version_value(version_info, keys) do
+    Enum.reduce_while(keys, version_info, fn key, acc ->
+      case version_value(acc, key) do
+        nil -> {:halt, nil}
+        value -> {:cont, value}
+      end
+    end)
+  end
+
+  defp string_list_value(map, plural_key, singular_key) do
+    cond do
+      is_list(Map.get(map, plural_key)) ->
+        map
+        |> Map.get(plural_key)
+        |> Enum.filter(&non_empty_string?/1)
+
+      non_empty_string?(Map.get(map, singular_key)) ->
+        [Map.get(map, singular_key)]
+
+      true ->
+        []
+    end
+  end
+
+  defp string_value(map, key) do
+    case Map.get(map, key) do
+      value when is_binary(value) ->
+        value
+        |> String.trim()
+        |> case do
+          "" -> nil
+          value -> value
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp boolean_value(map, key) do
+    case Map.get(map, key) do
+      value when is_boolean(value) -> value
+      _other -> nil
+    end
+  end
+
+  defp reject_empty_values(map) do
+    map
+    |> Enum.reject(fn
+      {_key, nil} -> true
+      {_key, ""} -> true
+      {_key, []} -> true
+      {_key, value} when is_map(value) -> map_size(value) == 0
+      _entry -> false
+    end)
+    |> Map.new()
+  end
+
+  defp empty_to_nil(value) when is_map(value) do
+    if map_size(value) == 0, do: nil, else: value
+  end
+
+  defp non_empty_string?(value), do: is_binary(value) and String.trim(value) != ""
 
   defp payload_fingerprints(payload) do
     cond do

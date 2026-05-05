@@ -622,10 +622,14 @@
 
     const rows = [
       ["ID", license.trusted ? license.licenseId : ""],
+      ["Customer", license.trusted ? license.customerId : ""],
       ["Server", license.trusted ? license.serverName : ""],
+      ["Key", license.trusted ? license.keyId : ""],
       ["Expires", license.trusted ? license.expiresAt : ""],
+      ["Features", license.trusted ? licenseFeatureLabel(license.features) : ""],
       ["Fingerprint", shortFingerprint(status.fingerprint)],
       ["Match", license.trusted ? licenseMatchLabel(license.fingerprintMatched) : ""],
+      ["Artifact", license.trusted ? licenseArtifactLabel(license.artifactMatched) : ""],
       ["Error", status.error && status.error.message ? status.error.message : ""]
     ].filter(([, value]) => value != null && value !== "");
 
@@ -662,6 +666,18 @@
   function licenseMatchLabel(value) {
     if (value === true) return "yes";
     if (value === false) return "no";
+    return "";
+  }
+
+  function licenseArtifactLabel(value) {
+    if (value === true) return "allowed";
+    if (value === false) return "blocked";
+    return "";
+  }
+
+  function licenseFeatureLabel(value) {
+    if (Array.isArray(value)) return value.join(", ");
+    if (value && typeof value === "object") return Object.keys(value).join(", ");
     return "";
   }
 
