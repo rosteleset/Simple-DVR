@@ -145,6 +145,7 @@ docker info >/dev/null
 
 host_arch="$(uname -m)"
 read -r -a profiles <<< "$PROFILE_LIST"
+BUILDX_BUILDER_NAME="${BUILDX_BUILDER_NAME:-sesame-dvr-isdn-builder}"
 
 profile_config() {
   local profile="$1"
@@ -221,6 +222,32 @@ ensure_arm64_binfmt() {
   esac
 }
 
+ensure_buildx() {
+  [[ "$SKIP_NATIVE_BUILD" != "1" ]] || return 0
+
+  if ! docker buildx version >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+      log "installing docker buildx"
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update >/dev/null
+      if ! apt-get install -y --no-install-recommends docker-buildx >/dev/null; then
+        apt-get install -y --no-install-recommends docker-buildx-plugin >/dev/null
+      fi
+    fi
+  fi
+
+  docker buildx version >/dev/null 2>&1 || die "docker buildx is unavailable; install docker-buildx on $(hostname)"
+
+  if docker buildx inspect "$BUILDX_BUILDER_NAME" >/dev/null 2>&1; then
+    docker buildx use "$BUILDX_BUILDER_NAME" >/dev/null
+  else
+    log "creating buildx builder $BUILDX_BUILDER_NAME"
+    docker buildx create --name "$BUILDX_BUILDER_NAME" --driver docker-container --use >/dev/null
+  fi
+
+  docker buildx inspect --bootstrap >/dev/null
+}
+
 reset_beam_cache() {
   local prefix="$1"
   docker volume rm \
@@ -280,7 +307,8 @@ build_native_image() {
 
   log "building native image $image ($platform)"
   ensure_native_volumes "$cache_prefix"
-  docker build --platform "$platform" -t "$image" -f "$CONTEXT/$dockerfile" "$CONTEXT"
+  docker buildx build --load --platform "$platform" -t "$image" -f "$CONTEXT/$dockerfile" "$CONTEXT"
+  validate_native_image_platform "$image" "$platform"
   docker run --rm --platform "$platform" "$image" bash -lc '
     set -euo pipefail
     command -v cargo >/dev/null
@@ -290,7 +318,26 @@ build_native_image() {
   '
 }
 
+validate_native_image_platform() {
+  local image="$1"
+  local platform="$2"
+  local actual
+  local machine
+
+  actual="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
+  [[ "$actual" == "$platform" ]] || die "$image was built for $actual, expected $platform"
+
+  machine="$(docker run --rm --platform "$platform" "$image" uname -m)"
+  case "$platform:$machine" in
+    linux/amd64:x86_64|linux/arm64:aarch64|linux/arm64:arm64) ;;
+    *)
+      die "$image runtime machine is $machine, expected $platform"
+      ;;
+  esac
+}
+
 ensure_arm64_binfmt
+ensure_buildx
 
 for profile in "${profiles[@]}"; do
   profile_config "$profile"
