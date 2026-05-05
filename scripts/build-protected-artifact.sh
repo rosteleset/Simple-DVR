@@ -218,7 +218,7 @@ case "$PROFILE" in
   ubuntu22-amd64|ubuntu22-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.19.5-erlang-27.3.2-ubuntu-jammy-20260410}"
+    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-jammy-20260410}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-ubuntu22-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
@@ -237,7 +237,7 @@ case "$PROFILE" in
   ubuntu24-amd64|ubuntu24-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.19.5-erlang-27.3.2-ubuntu-noble-20260410}"
+    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-noble-20260410}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-ubuntu24-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
@@ -256,7 +256,7 @@ case "$PROFILE" in
   debian12-amd64|debian12-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.19.5-erlang-27.3.2-debian-bookworm-20260421}"
+    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-bookworm-20260421}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-debian12-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
@@ -275,7 +275,7 @@ case "$PROFILE" in
   debian13-amd64|debian13-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.19.5-erlang-27.3.2-debian-trixie-20260421}"
+    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-trixie-20260421}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-debian13-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
