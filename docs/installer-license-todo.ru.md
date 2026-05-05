@@ -2,7 +2,8 @@
 
 Дата создания: 2026-05-03.
 Дата актуализации: 2026-05-05, после license status API/UI, license v2
-artifact constraints и deploy `onvif.mlzone.ru`.
+artifact constraints, deploy `onvif.mlzone.ru` и protected deploy
+`video-server.freedom1.ru` через artifact-only installer.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -45,14 +46,19 @@ fallback вместо protected NIF path.
     installer и update flow;
   - native трек: SegmentIndex/NIF оптимизация, затем functional anchor boundary
     и native license guard для protected runtime-функций.
-- Для текущего bootstrap-deploy принят repeatable artifact builder:
-  `sesame-dvr-builder:ubuntu24-otp25-elixir1184` +
+- Для текущего bootstrap-deploy принят repeatable artifact builder
   `scripts/build-protected-artifact.sh`. Он собирает release из clean
   `git archive`, не знает private license key и только упаковывает уже
   выданный `license.json`.
-- До отдельного Linux `x86-64` NIF builder допустимо переиспользовать
-  проверенный Linux amd64 NIF из предыдущего artifact, если native-код не
-  менялся. При изменении native-кода старый NIF переиспользовать нельзя.
+- Packer поддерживает target profiles:
+  - `ubuntu24-otp25`: Ubuntu 24/OTP 25 no-ERTS release, Linux amd64 NIF
+    переиспользуется из предыдущего compatible artifact;
+  - `video-server`/`otp281-ffmpeg58`: no-ERTS release под серверный
+    OTP/ERTS 28.1/16.1 и свежий Linux `x86-64` NIF, собранный в отдельном
+    Debian bullseye/FFmpeg `libavformat58` Docker builder.
+- При изменении native-кода старый NIF переиспользовать нельзя; для таких
+  сборок использовать `--build-nif` или профиль, где fresh NIF build включён
+  по умолчанию.
 
 ## Текущий статус
 
@@ -110,6 +116,9 @@ fallback вместо protected NIF path.
   - отказывается автоматически переиспользовать Linux `x86-64` NIF, если между
     artifact-источником NIF и текущим commit менялись `native/`,
     `priv/native`, `lib/sesame_dvr/native`, `mix.exs` или `mix.lock`;
+  - поддерживает target profile `video-server`, который собирает Linux
+    `x86-64` NIF в `sesame-dvr-native-builder:bullseye-ffmpeg58`, чтобы
+    runtime link совпадал с серверными `libavformat.so.58`/`libavcodec.so.58`;
   - создает `artifact.json`, `manifest.json`, `sha256.txt`, `README.md`;
   - копирует `license.json` и `fingerprint.txt`;
   - сохраняет результат в private license repo;
@@ -139,6 +148,18 @@ fallback вместо protected NIF path.
   - license repo commit: `3057c9c`;
   - post-deploy smoke: 4/4 streams running/writing, 4/4 ONVIF collectors
     running, source files absent, deploy temp cleaned;
+- `video-server.freedom1.ru` поставлен через artifact-only deploy:
+  - source commit: `1364be627c31e3a62f3e0c37f67af3c1aee7703d`;
+  - artifact directory:
+    `clients/video-server.freedom1.ru/artifacts/2026-05-05T04-20-03Z_1364be627c31_protected_noerts_otp281_linux_amd64/`;
+  - target: no-ERTS OTP/ERTS 28.1/16.1, Linux amd64 NIF built against
+    FFmpeg ABI `libavformat58`;
+  - post-deploy smoke: `sesame-dvr` и `sesame-dvr-onvif` active,
+    system version/streams/history/ONVIF subscriptions ok, license valid,
+    `sesame_dvr_native.so` loaded;
+  - artifact contract содержит `install.smoke.allowFfmpegCli=true`, чтобы
+    штатные CLI ffmpeg producer streams на этом сервере не вызывали ложный
+    rollback installer'а;
 - `scripts/deploy-rbt-unprotected.sh` оставлен только как явно согласованный
   throwaway-path для внутреннего стенда. Обычный deploy RBT и customer/protected
   servers должен идти через artifact-only схему.
@@ -181,7 +202,7 @@ fallback вместо protected NIF path.
 
 - protected artifact registry/download bucket;
 - CI job/remote builder для protected artifact packer;
-- отдельный Linux `x86-64` NIF builder job;
+- CI job/remote builder для Linux `x86-64` NIF builder;
 - full customer self-service download wrapper вокруг готового artifact;
 - optional signature verification для artifacts;
 - license server, activation, online lease, revocation;
@@ -263,8 +284,16 @@ fallback вместо protected NIF path.
   - добавить `--protected/--unprotected` explicit flags, если этот script
     перестанет быть strictly protected-only;
   - добавить dry-run mode;
-  - добавить проверку public license key id/version;
+  - public license key id/version policy check уже есть как explicit
+    `--require-license-public-key-id` и
+    `--require-license-public-key-version`; следующий шаг — зафиксировать
+    policy в CI/profile defaults;
   - добавить опциональный upload в registry/bucket.
+- [x] Добавить target profile для `video-server.freedom1.ru`:
+  - no-ERTS OTP/ERTS 28.1/16.1;
+  - отдельный Linux amd64 NIF builder под FFmpeg ABI `libavformat58`;
+  - artifact smoke policy `allowFfmpegCli`;
+  - deploy без ручной сборки на сервере клиента.
 - [ ] Проверить production release глубже на наличие debug chunks:
   - в artifact не должно быть `.git`, `lib/**/*.ex`, `test/`, `native/src`;
   - для BEAM-файлов проверить, нет ли лишнего debug info/abstract code там, где

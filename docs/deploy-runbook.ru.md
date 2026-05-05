@@ -53,7 +53,7 @@ ssh <server> '
 
 ## `video-server.freedom1.ru`
 
-Текущая специфика production на 2026-05-04:
+Текущая специфика production на 2026-05-05:
 
 - это разложенная копия без `.git` в `/opt/sesame-dvr`;
 - `systemd` units: `sesame-dvr` и `sesame-dvr-onvif`;
@@ -109,11 +109,13 @@ ssh root@video-server.freedom1.ru '
 '
 ```
 
-Собирать artifact нужно на нашем builder host/CI под target architecture. До
-появления полноценного Linux `x86_64` builder допустим только временный
-no-ERTS artifact, собранный локально и проверенный на серверном ERTS. Любой
-artifact, установленный клиенту, должен быть сохранён в приватном репозитории
-ключей:
+Собирать artifact нужно на нашем builder host/CI под target architecture.
+Для `video-server.freedom1.ru` использовать профиль packer
+`--target-profile video-server`: BEAM release собирается как no-ERTS под
+серверный OTP/ERTS 28.1/16.1, а Linux `x86-64` `sesame_dvr_native.so`
+собирается отдельным Docker builder на Debian bullseye с FFmpeg ABI
+`libavformat58`. Любой artifact, установленный клиенту, должен быть сохранён в
+приватном репозитории ключей:
 
 ```text
 SesameDVR-License-Keys/clients/<server>/artifacts/<installed-at>_<commit>_<kind>/
@@ -134,7 +136,7 @@ license metadata и SHA256 `sesame_dvr_native.so`. `manifest.json` остает�
 
 ```text
 clients/video-server.freedom1.ru/artifacts/
-  2026-05-04T08-22-35Z_cec9eefb40c0_protected_noerts_otp281_linux_amd64/
+  2026-05-05T04-20-03Z_1364be627c31_protected_noerts_otp281_linux_amd64/
 ```
 
 Contract/audit metadata дают rollback без повторной сборки и без попадания
@@ -240,7 +242,9 @@ Backup-каталог `sesame-dvr-migration-*` держать только ес�
 ### Постоянный protected artifact builder
 
 Для protected customer deploy использовать один repeatable packer, а не ручную
-подгонку Docker-контейнеров:
+подгонку Docker-контейнеров.
+
+Профиль для Ubuntu 24/OTP 25 customer hosts:
 
 ```bash
 docker build --platform linux/arm64 \
@@ -250,19 +254,37 @@ docker build --platform linux/arm64 \
 scripts/build-protected-artifact.sh \
   --client onvif.mlzone.ru \
   --license-repo ../SimpleDVR-License-Keys \
+  --target-profile ubuntu24-otp25 \
   --channel bootstrap-customer-specific
 ```
 
+Профиль для `video-server.freedom1.ru`:
+
+```bash
+scripts/build-protected-artifact.sh \
+  --client video-server.freedom1.ru \
+  --license-repo ../SimpleDVR-License-Keys \
+  --target-profile video-server \
+  --channel bootstrap-customer-specific
+```
+
+Профиль `video-server` сам собирает свежий Linux `x86-64`
+`sesame_dvr_native.so` в builder image
+`sesame-dvr-native-builder:bullseye-ffmpeg58` и пишет в `artifact.json`
+smoke-policy `install.smoke.allowFfmpegCli=true`, потому что на этом сервере
+допустимы отдельные потоки с явным CLI ffmpeg producer. Это предотвращает
+ложный rollback installer'а при успешном deploy.
+
 Скрипт собирает artifact из clean `git archive` выбранного commit, пишет
 `priv/server-version.json` с commit/build/channel/protected/target/NIF/license
-public key metadata, переиспользует готовый Linux `x86-64` NIF из последнего
-artifact клиента, собирает no-ERTS release в постоянном builder image,
-проверяет boot paths/NIF/source leaks/macOS metadata и сохраняет
+public key metadata, собирает или переиспользует готовый Linux `x86-64` NIF в
+зависимости от target profile, собирает no-ERTS release в постоянном builder
+image, проверяет boot paths/NIF/source leaks/macOS metadata и сохраняет
 `tar.gz`, `artifact.json`, `license.json`, `fingerprint.txt`, `manifest.json`,
 `sha256.txt` и `README.md` в:
 
 ```text
-SesameDVR-License-Keys/clients/<client>/artifacts/<ts>_<commit>_protected_noerts_ubuntu2404_otp25328_linux_amd64_nif/
+SesameDVR-License-Keys/clients/<client>/artifacts/<ts>_<commit>_<artifact-kind>/
 ```
 
 Кэши Hex/Rebar/deps/_build живут в Docker volumes:
@@ -272,15 +294,20 @@ sesame-dvr-builder-mix
 sesame-dvr-builder-hex
 sesame-dvr-builder-deps
 sesame-dvr-builder-build
+sesame-dvr-builder-otp281-mix
+sesame-dvr-builder-otp281-hex
+sesame-dvr-builder-otp281-deps
+sesame-dvr-builder-otp281-build
+sesame-dvr-native-bullseye-ffmpeg58-cargo-home
+sesame-dvr-native-bullseye-ffmpeg58-cargo-target
 ```
 
 Packer использует `mix local.hex`/`mix local.rebar` только когда соответствующий
 Docker cache volume пустой. На повторных сборках он должен сразу переходить к
 `mix deps.get --only prod`.
 
-Если native-код менялся, сначала собрать новый Linux `x86-64` NIF на подходящем
-builder host и передать artifact/путь через `--nif-artifact`; не переиспользовать
-старый NIF вслепую. Packer сам остановится, если source commit из artifact,
+Если native-код менялся, использовать profile/option `--build-nif`. Для
+профилей с `--reuse-nif` packer сам остановится, если source commit из artifact,
 откуда берется NIF, отличается от нового commit и в diff менялись `native/`,
 `priv/native`, `lib/sesame_dvr/native`, `mix.exs` или `mix.lock`. Обойти это
 можно только явным `--allow-stale-nif-reuse` после ручной проверки ABI.
@@ -309,6 +336,11 @@ scripts/deploy-protected-artifact.sh \
 нужно. Если management API защищен token'ом и token не лежит в
 `/var/lib/sesame-dvr/sesame-dvr.env`, передать его через secret-channel и
 `--management-token`.
+
+Если `artifact.json` содержит `install.smoke.allowFfmpegCli=true`, installer
+не считает существующие CLI ffmpeg ingest processes ошибкой smoke-check. Это
+нужно для `video-server.freedom1.ru`, где отдельные потоки могут быть
+переведены на CLI producer осознанно.
 
 Скрипт валидирует `artifact.json`, выполняет checksum verification, preflight
 `license/NIF/version/source commit` eval во временной директории, backup
@@ -347,11 +379,12 @@ scripts/deploy-protected-artifact.sh \
 напрямую: `/usr/local/sbin/install-protected-artifact.sh --preflight-only
 --artifact-dir /var/dvr/tmp/<artifact-dir>`.
 
-### Временный protected deploy с локальной no-ERTS сборкой
+### Legacy workaround: ручная no-ERTS сборка
 
-Этот путь использовать только как временный workaround, когда нужно собрать
-protected artifact на локальной машине, а полноценного Linux `x86_64` builder
-ещё нет.
+Этот путь больше не является штатным для `video-server.freedom1.ru`: вместо
+него использовать `scripts/build-protected-artifact.sh --target-profile
+video-server`. Ниже оставлены ограничения для расследования старых artifacts
+или emergency debug.
 
 Проверенные ограничения:
 

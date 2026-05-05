@@ -622,8 +622,16 @@ for nif in ((contract.get("runtime") or {}).get("requiredNifs") or []):
         nif_sha = nif.get("sha256") or ""
         break
 
+install = contract.get("install") or {}
+smoke = install.get("smoke") or {}
+smoke_allow_ffmpeg_cli = smoke.get("allowFfmpegCli")
+if smoke_allow_ffmpeg_cli is None:
+    smoke_allow_ffmpeg_cli = smoke.get("allowFfmpegCliProcesses")
+
 print(f"source_commit={source_commit}")
 print(f"nif_sha={nif_sha}")
+if smoke_allow_ffmpeg_cli is True:
+    print("smoke_allow_ffmpeg_cli=1")
 PY
     )"; then
       die "artifact.json validation failed"
@@ -656,6 +664,11 @@ PY
           ;;
         nif_sha)
           EXPECTED_NIF_SHA="$value"
+          ;;
+        smoke_allow_ffmpeg_cli)
+          if [[ "$value" == "1" ]]; then
+            ALLOW_FFMPEG_CLI=1
+          fi
           ;;
       esac
     done <<< "$output"

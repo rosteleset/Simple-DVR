@@ -2,20 +2,32 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEFAULT_IMAGE="sesame-dvr-builder:ubuntu24-otp25-elixir1184"
-DEFAULT_PLATFORM="linux/arm64"
-ARTIFACT_KIND="protected_noerts_ubuntu2404_otp25328_linux_amd64_nif"
 
 CLIENT="${CLIENT:-}"
 LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
 COMMIT="${COMMIT:-HEAD}"
-IMAGE="${IMAGE:-$DEFAULT_IMAGE}"
-PLATFORM="${PLATFORM:-$DEFAULT_PLATFORM}"
 CHANNEL="${CHANNEL:-bootstrap-customer-specific}"
 BUILD_ID="${BUILD_ID:-}"
+PROFILE="${PROFILE:-ubuntu24-otp25}"
+
+IMAGE="${IMAGE:-}"
+PLATFORM="${PLATFORM:-}"
+DOCKERFILE="${DOCKERFILE:-}"
 REBUILD_IMAGE=0
+CACHE_PREFIX="${CACHE_PREFIX:-}"
+
+NIF_MODE="${NIF_MODE:-}"
 NIF_ARTIFACT="${NIF_ARTIFACT:-}"
 ALLOW_STALE_NIF_REUSE=0
+NIF_IMAGE="${NIF_IMAGE:-}"
+NIF_PLATFORM="${NIF_PLATFORM:-}"
+NIF_DOCKERFILE="${NIF_DOCKERFILE:-}"
+REBUILD_NIF_IMAGE=0
+NIF_CACHE_PREFIX="${NIF_CACHE_PREFIX:-}"
+
+ALLOW_FFMPEG_CLI_SMOKE=0
+REQUIRE_LICENSE_PUBLIC_KEY_ID="${REQUIRE_LICENSE_PUBLIC_KEY_ID:-}"
+REQUIRE_LICENSE_PUBLIC_KEY_VERSION="${REQUIRE_LICENSE_PUBLIC_KEY_VERSION:-}"
 
 usage() {
   cat <<USAGE
@@ -23,16 +35,38 @@ Usage:
   $0 --client <server-name> [options]
 
 Options:
-  --client <name>          Client directory under license repo, e.g. onvif.mlzone.ru.
-  --license-repo <path>    Path to SesameDVR-License-Keys.
-  --commit <rev>           Git commit/revision to package. Default: HEAD.
-  --channel <name>         Artifact channel. Default: $CHANNEL.
-  --build-id <id>          Artifact build id. Default: <commit>-<built-at>.
-  --image <name:tag>       Builder image. Default: $DEFAULT_IMAGE.
-  --platform <platform>    Docker platform for BEAM build. Default: $DEFAULT_PLATFORM.
-  --rebuild-image          Rebuild the builder image before packaging.
-  --nif-artifact <tar.gz>  Release artifact to reuse linux-amd64 NIF from.
-  --allow-stale-nif-reuse  Allow NIF reuse even if native paths changed.
+  --client <name>                    Client directory under license repo.
+  --license-repo <path>              Path to SesameDVR-License-Keys.
+  --commit <rev>                     Git commit/revision to package. Default: HEAD.
+  --target-profile <name>            Target profile:
+                                      ubuntu24-otp25 (default),
+                                      otp281-ffmpeg58,
+                                      video-server.
+  --channel <name>                   Artifact channel. Default: $CHANNEL.
+  --build-id <id>                    Artifact build id. Default: <commit>-<built-at>.
+  --image <name:tag>                 BEAM builder image.
+  --platform <platform>              Docker platform for BEAM build.
+  --dockerfile <path>                Dockerfile for rebuilding BEAM builder image.
+  --rebuild-image                    Rebuild the BEAM builder image.
+  --cache-prefix <name>              Docker volume prefix for BEAM caches.
+
+NIF options:
+  --build-nif                        Build fresh Linux amd64 NIF in Docker.
+  --reuse-nif                        Reuse NIF from --nif-artifact/latest client artifact.
+  --nif-artifact <tar.gz>            Release artifact to reuse linux-amd64 NIF from.
+  --allow-stale-nif-reuse            Allow NIF reuse even if native paths changed.
+  --nif-image <name:tag>             Native builder image.
+  --nif-platform <platform>          Docker platform for native builder.
+  --nif-dockerfile <path>            Dockerfile for native builder.
+  --rebuild-nif-image                Rebuild the native builder image.
+  --nif-cache-prefix <name>          Docker volume prefix for Cargo caches.
+
+Policy options:
+  --allow-ffmpeg-cli-smoke           Mark artifact smoke policy as allowing
+                                      existing ffmpeg CLI ingest processes.
+  --require-license-public-key-id ID Require compiled public key id.
+  --require-license-public-key-version VERSION
+                                      Require compiled public key version.
 USAGE
 }
 
@@ -48,6 +82,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --commit)
       COMMIT="${2:?}"
+      shift 2
+      ;;
+    --target-profile|--profile)
+      PROFILE="${2:?}"
       shift 2
       ;;
     --channel)
@@ -66,8 +104,24 @@ while [[ $# -gt 0 ]]; do
       PLATFORM="${2:?}"
       shift 2
       ;;
+    --dockerfile)
+      DOCKERFILE="${2:?}"
+      shift 2
+      ;;
     --rebuild-image)
       REBUILD_IMAGE=1
+      shift
+      ;;
+    --cache-prefix)
+      CACHE_PREFIX="${2:?}"
+      shift 2
+      ;;
+    --build-nif)
+      NIF_MODE="build"
+      shift
+      ;;
+    --reuse-nif)
+      NIF_MODE="reuse"
       shift
       ;;
     --nif-artifact)
@@ -77,6 +131,38 @@ while [[ $# -gt 0 ]]; do
     --allow-stale-nif-reuse)
       ALLOW_STALE_NIF_REUSE=1
       shift
+      ;;
+    --nif-image)
+      NIF_IMAGE="${2:?}"
+      shift 2
+      ;;
+    --nif-platform)
+      NIF_PLATFORM="${2:?}"
+      shift 2
+      ;;
+    --nif-dockerfile)
+      NIF_DOCKERFILE="${2:?}"
+      shift 2
+      ;;
+    --rebuild-nif-image)
+      REBUILD_NIF_IMAGE=1
+      shift
+      ;;
+    --nif-cache-prefix)
+      NIF_CACHE_PREFIX="${2:?}"
+      shift 2
+      ;;
+    --allow-ffmpeg-cli-smoke)
+      ALLOW_FFMPEG_CLI_SMOKE=1
+      shift
+      ;;
+    --require-license-public-key-id)
+      REQUIRE_LICENSE_PUBLIC_KEY_ID="${2:?}"
+      shift 2
+      ;;
+    --require-license-public-key-version)
+      REQUIRE_LICENSE_PUBLIC_KEY_VERSION="${2:?}"
+      shift 2
       ;;
     -h|--help)
       usage
@@ -89,6 +175,48 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+case "$PROFILE" in
+  ubuntu24-otp25)
+    : "${IMAGE:=sesame-dvr-builder:ubuntu24-otp25-elixir1184}"
+    : "${PLATFORM:=linux/arm64}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/ubuntu24-otp25-elixir1184/Dockerfile}"
+    : "${CACHE_PREFIX:=sesame-dvr-builder}"
+    : "${NIF_MODE:=reuse}"
+    ARTIFACT_KIND="protected_noerts_ubuntu2404_otp25328_linux_amd64_nif"
+    ARTIFACT_NAME_PREFIX="sesame-dvr-noerts-ubuntu2404-otp25328-linux-amd64-nif-protected"
+    TARGET_DISTRIBUTION="Ubuntu 24.04.4 LTS"
+    TARGET_OTP="25.3.2.8+dfsg-1ubuntu4.6"
+    TARGET_ERTS="13.2.2.5"
+    TARGET_KERNEL="8.5.4.2"
+    TARGET_STDLIB="4.3.1.3"
+    ;;
+  otp281-ffmpeg58|video-server)
+    : "${IMAGE:=hexpm/elixir:1.19.5-erlang-28.1-ubuntu-jammy-20260410}"
+    : "${PLATFORM:=linux/arm64}"
+    : "${CACHE_PREFIX:=sesame-dvr-builder-otp281}"
+    : "${NIF_MODE:=build}"
+    : "${NIF_IMAGE:=sesame-dvr-native-builder:bullseye-ffmpeg58}"
+    : "${NIF_PLATFORM:=linux/amd64}"
+    : "${NIF_DOCKERFILE:=$ROOT_DIR/docker/builder/native-bullseye-ffmpeg58/Dockerfile}"
+    : "${NIF_CACHE_PREFIX:=sesame-dvr-native-bullseye-ffmpeg58}"
+    ARTIFACT_KIND="protected_noerts_otp281_linux_amd64"
+    ARTIFACT_NAME_PREFIX="sesame-dvr-noerts-otp281-linux-amd64-nif-protected"
+    TARGET_DISTRIBUTION="Ubuntu 22.04 runtime compatible"
+    TARGET_OTP="28.1"
+    TARGET_ERTS="16.1"
+    TARGET_KERNEL="10.4"
+    TARGET_STDLIB="7.1"
+    if [[ "$PROFILE" == "video-server" ]]; then
+      ALLOW_FFMPEG_CLI_SMOKE=1
+    fi
+    ;;
+  *)
+    echo "Unknown target profile: $PROFILE" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
 
 if [[ -z "$CLIENT" ]]; then
   echo "--client is required" >&2
@@ -125,16 +253,6 @@ latest_client_artifact() {
     tail -n 1
 }
 
-if [[ -z "$NIF_ARTIFACT" ]]; then
-  NIF_ARTIFACT="$(latest_client_artifact || true)"
-fi
-
-if [[ -z "$NIF_ARTIFACT" || ! -f "$NIF_ARTIFACT" ]]; then
-  echo "Missing reusable linux-amd64 NIF artifact. Pass --nif-artifact <tar.gz>." >&2
-  exit 1
-fi
-NIF_ARTIFACT="$(cd "$(dirname "$NIF_ARTIFACT")" && pwd)/$(basename "$NIF_ARTIFACT")"
-
 COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse "$COMMIT^{commit}")"
 COMMIT_SHORT="$(git -C "$ROOT_DIR" rev-parse --short=12 "$COMMIT_SHA")"
 COMMIT_DATE="$(git -C "$ROOT_DIR" show -s --format=%cI "$COMMIT_SHA")"
@@ -159,21 +277,26 @@ if [[ ! "$BUILD_ID" =~ ^[A-Za-z0-9._:-]+$ ]]; then
 fi
 
 ARTIFACT_DIR="$ARTIFACTS_ROOT/${DIR_TS}_${COMMIT_SHORT}_${ARTIFACT_KIND}"
-ARTIFACT_NAME="sesame-dvr-noerts-ubuntu2404-otp25328-linux-amd64-nif-protected-${COMMIT_SHORT}.tar.gz"
+ARTIFACT_NAME="${ARTIFACT_NAME_PREFIX}-${COMMIT_SHORT}.tar.gz"
 ARTIFACT_PATH="$ARTIFACT_DIR/$ARTIFACT_NAME"
-DOCKERFILE="$ROOT_DIR/docker/builder/ubuntu24-otp25-elixir1184/Dockerfile"
-PREVIOUS_MANIFEST="$(dirname "$NIF_ARTIFACT")/manifest.json"
-PREVIOUS_ARTIFACT_JSON="$(dirname "$NIF_ARTIFACT")/artifact.json"
 
 if [[ -e "$ARTIFACT_DIR" ]]; then
   echo "Artifact directory already exists: $ARTIFACT_DIR" >&2
   exit 1
 fi
 
-previous_nif_commit=""
-if [[ -f "$PREVIOUS_MANIFEST" || -f "$PREVIOUS_ARTIFACT_JSON" ]]; then
-  previous_nif_commit="$(
-    python3 - "$PREVIOUS_MANIFEST" "$PREVIOUS_ARTIFACT_JSON" <<'PY'
+validate_reusable_nif_artifact() {
+  local nif_artifact="$1"
+  local previous_manifest
+  local previous_artifact_json
+  local previous_nif_commit
+  previous_manifest="$(dirname "$nif_artifact")/manifest.json"
+  previous_artifact_json="$(dirname "$nif_artifact")/artifact.json"
+  previous_nif_commit=""
+
+  if [[ -f "$previous_manifest" || -f "$previous_artifact_json" ]]; then
+    previous_nif_commit="$(
+      python3 - "$previous_manifest" "$previous_artifact_json" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -201,34 +324,35 @@ if manifest_path.exists():
     except Exception:
         pass
 PY
-  )"
-fi
-
-if [[ -z "$previous_nif_commit" ]]; then
-  if [[ "$ALLOW_STALE_NIF_REUSE" != "1" ]]; then
-    echo "Cannot verify NIF reuse: missing source commit metadata next to $NIF_ARTIFACT" >&2
-    echo "Pass --allow-stale-nif-reuse only after confirming native code compatibility." >&2
-    exit 1
-  fi
-elif [[ "$previous_nif_commit" != "$COMMIT_SHA" && "$ALLOW_STALE_NIF_REUSE" != "1" ]]; then
-  if ! git -C "$ROOT_DIR" cat-file -e "$previous_nif_commit^{commit}" 2>/dev/null; then
-    echo "Cannot verify NIF reuse: source commit not present locally: $previous_nif_commit" >&2
-    echo "Pass --allow-stale-nif-reuse only after confirming native code compatibility." >&2
-    exit 1
+    )"
   fi
 
-  changed_native_paths="$(
-    git -C "$ROOT_DIR" diff --name-only "$previous_nif_commit" "$COMMIT_SHA" -- \
-      native priv/native lib/sesame_dvr/native mix.exs mix.lock |
-      sed -n '1,50p'
-  )"
-  if [[ -n "$changed_native_paths" ]]; then
-    echo "Refusing to reuse linux-amd64 NIF from $previous_nif_commit; native paths changed:" >&2
-    printf '%s\n' "$changed_native_paths" >&2
-    echo "Build a fresh linux-amd64 NIF artifact or pass --allow-stale-nif-reuse explicitly." >&2
-    exit 1
+  if [[ -z "$previous_nif_commit" ]]; then
+    if [[ "$ALLOW_STALE_NIF_REUSE" != "1" ]]; then
+      echo "Cannot verify NIF reuse: missing source commit metadata next to $nif_artifact" >&2
+      echo "Pass --allow-stale-nif-reuse only after confirming native code compatibility." >&2
+      exit 1
+    fi
+  elif [[ "$previous_nif_commit" != "$COMMIT_SHA" && "$ALLOW_STALE_NIF_REUSE" != "1" ]]; then
+    if ! git -C "$ROOT_DIR" cat-file -e "$previous_nif_commit^{commit}" 2>/dev/null; then
+      echo "Cannot verify NIF reuse: source commit not present locally: $previous_nif_commit" >&2
+      echo "Pass --allow-stale-nif-reuse only after confirming native code compatibility." >&2
+      exit 1
+    fi
+
+    changed_native_paths="$(
+      git -C "$ROOT_DIR" diff --name-only "$previous_nif_commit" "$COMMIT_SHA" -- \
+        native priv/native lib/sesame_dvr/native mix.exs mix.lock |
+        sed -n '1,50p'
+    )"
+    if [[ -n "$changed_native_paths" ]]; then
+      echo "Refusing to reuse linux-amd64 NIF from $previous_nif_commit; native paths changed:" >&2
+      printf '%s\n' "$changed_native_paths" >&2
+      echo "Build a fresh linux-amd64 NIF artifact or pass --allow-stale-nif-reuse explicitly." >&2
+      exit 1
+    fi
   fi
-fi
+}
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-artifact.XXXXXX")"
 BUILD_COMPLETE=0
@@ -253,22 +377,89 @@ if [[ -f "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem" ]]; the
     "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem"
 fi
 
-nif_members=()
-while IFS= read -r member; do
-  nif_members+=("$member")
-done < <(tar -tzf "$NIF_ARTIFACT" | grep -E '/priv/native/[^/]+\.so$' || true)
+LICENSE_PUBLIC_KEY_SHA="$(sha256_file "$SRC_DIR/priv/license/sesame-dvr-license-public.pem")"
+LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${LICENSE_PUBLIC_KEY_SHA:0:16}}"
+LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
 
-if [[ "${#nif_members[@]}" -eq 0 ]]; then
-  echo "No native .so files found in $NIF_ARTIFACT" >&2
+if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_ID" && "$LICENSE_PUBLIC_KEY_ID" != "$REQUIRE_LICENSE_PUBLIC_KEY_ID" ]]; then
+  echo "License public key id mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_ID, got $LICENSE_PUBLIC_KEY_ID" >&2
+  exit 1
+fi
+if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" && "$LICENSE_PUBLIC_KEY_VERSION" != "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" ]]; then
+  echo "License public key version mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_VERSION, got $LICENSE_PUBLIC_KEY_VERSION" >&2
   exit 1
 fi
 
-for member in "${nif_members[@]}"; do
-  tar -xzf "$NIF_ARTIFACT" -C "$NIF_TMP" "$member"
-done
+NIF_BUILT_ON=""
+REUSED_NIF_ARTIFACT=""
 
-mkdir -p "$SRC_DIR/priv/native"
-find "$NIF_TMP" -type f -name '*.so' -exec cp -f {} "$SRC_DIR/priv/native/" \;
+case "$NIF_MODE" in
+  reuse)
+    if [[ -z "$NIF_ARTIFACT" ]]; then
+      NIF_ARTIFACT="$(latest_client_artifact || true)"
+    fi
+    if [[ -z "$NIF_ARTIFACT" || ! -f "$NIF_ARTIFACT" ]]; then
+      echo "Missing reusable linux-amd64 NIF artifact. Pass --nif-artifact <tar.gz> or --build-nif." >&2
+      exit 1
+    fi
+    NIF_ARTIFACT="$(cd "$(dirname "$NIF_ARTIFACT")" && pwd)/$(basename "$NIF_ARTIFACT")"
+    validate_reusable_nif_artifact "$NIF_ARTIFACT"
+
+    nif_members=()
+    while IFS= read -r member; do
+      nif_members+=("$member")
+    done < <(tar -tzf "$NIF_ARTIFACT" | grep -E '/priv/native/[^/]+\.so$' || true)
+
+    if [[ "${#nif_members[@]}" -eq 0 ]]; then
+      echo "No native .so files found in $NIF_ARTIFACT" >&2
+      exit 1
+    fi
+
+    for member in "${nif_members[@]}"; do
+      tar -xzf "$NIF_ARTIFACT" -C "$NIF_TMP" "$member"
+    done
+
+    mkdir -p "$SRC_DIR/priv/native"
+    find "$NIF_TMP" -type f -name '*.so' -exec cp -f {} "$SRC_DIR/priv/native/" \;
+    REUSED_NIF_ARTIFACT="$NIF_ARTIFACT"
+    NIF_BUILT_ON="reused-from-$(basename "$NIF_ARTIFACT")"
+    ;;
+  build)
+    : "${NIF_IMAGE:?NIF_IMAGE is required for --build-nif}"
+    : "${NIF_PLATFORM:=linux/amd64}"
+    : "${NIF_DOCKERFILE:?NIF_DOCKERFILE is required for --build-nif}"
+    : "${NIF_CACHE_PREFIX:=sesame-dvr-native}"
+
+    if [[ "$REBUILD_NIF_IMAGE" -eq 1 ]] || ! docker image inspect "$NIF_IMAGE" >/dev/null 2>&1; then
+      docker build --platform "$NIF_PLATFORM" -t "$NIF_IMAGE" -f "$NIF_DOCKERFILE" "$ROOT_DIR"
+    fi
+
+    docker run --rm \
+      --platform "$NIF_PLATFORM" \
+      -e CARGO_HOME=/work/cargo-home \
+      -e CARGO_TARGET_DIR=/work/cargo-target \
+      -e TMP_DIR=/work/tmp \
+      -e TMPDIR=/work/tmp \
+      -v "$SRC_DIR:/work/src" \
+      -v "${NIF_CACHE_PREFIX}-cargo-home:/work/cargo-home" \
+      -v "${NIF_CACHE_PREFIX}-cargo-target:/work/cargo-target" \
+      "$NIF_IMAGE" \
+      bash -lc '
+        set -euo pipefail
+        export PATH=/usr/local/cargo/bin:$PATH
+        mkdir -p /work/tmp /work/cargo-home /work/cargo-target
+        cd /work/src
+        scripts/build-sesame-dvr-native.sh
+        ldd priv/native/sesame_dvr_native.so |
+          grep -E "libav(format|codec|util|filter|device|swscale)"
+      '
+    NIF_BUILT_ON="$NIF_IMAGE ($NIF_PLATFORM)"
+    ;;
+  *)
+    echo "Invalid NIF mode: $NIF_MODE" >&2
+    exit 2
+    ;;
+esac
 
 if ! file "$SRC_DIR/priv/native/sesame_dvr_native.so" | grep -q 'ELF 64-bit.*x86-64'; then
   echo "sesame_dvr_native.so is not a linux x86-64 NIF" >&2
@@ -277,9 +468,6 @@ if ! file "$SRC_DIR/priv/native/sesame_dvr_native.so" | grep -q 'ELF 64-bit.*x86
 fi
 
 NIF_SHA="$(sha256_file "$SRC_DIR/priv/native/sesame_dvr_native.so")"
-LICENSE_PUBLIC_KEY_SHA="$(sha256_file "$SRC_DIR/priv/license/sesame-dvr-license-public.pem")"
-LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${LICENSE_PUBLIC_KEY_SHA:0:16}}"
-LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
 
 SESAME_DVR_VERSION_COMMIT_SHA="$COMMIT_SHA" \
 SESAME_DVR_VERSION_COMMIT="$COMMIT_SHORT" \
@@ -291,9 +479,9 @@ SESAME_DVR_VERSION_CHANNEL="$CHANNEL" \
 SESAME_DVR_VERSION_PROTECTED=true \
 SESAME_DVR_VERSION_TARGET_OS=linux \
 SESAME_DVR_VERSION_TARGET_ARCH=amd64 \
-SESAME_DVR_VERSION_TARGET_DISTRIBUTION="Ubuntu 24.04.4 LTS" \
-SESAME_DVR_VERSION_TARGET_OTP="25.3.2.8+dfsg-1ubuntu4.6" \
-SESAME_DVR_VERSION_TARGET_ERTS="13.2.2.5" \
+SESAME_DVR_VERSION_TARGET_DISTRIBUTION="$TARGET_DISTRIBUTION" \
+SESAME_DVR_VERSION_TARGET_OTP="$TARGET_OTP" \
+SESAME_DVR_VERSION_TARGET_ERTS="$TARGET_ERTS" \
 SESAME_DVR_VERSION_TARGET_INCLUDE_ERTS=false \
 SESAME_DVR_VERSION_NIF_NAME=sesame_dvr_native.so \
 SESAME_DVR_VERSION_NIF_SHA256="$NIF_SHA" \
@@ -303,7 +491,13 @@ SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
 SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_SHA256="$LICENSE_PUBLIC_KEY_SHA" \
   "$SRC_DIR/scripts/write-version-info.sh" "$SRC_DIR/priv/server-version.json"
 
-if [[ "$REBUILD_IMAGE" -eq 1 ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+if [[ "$REBUILD_IMAGE" -eq 1 ]]; then
+  if [[ -z "$DOCKERFILE" ]]; then
+    echo "Cannot rebuild image without --dockerfile for profile $PROFILE" >&2
+    exit 1
+  fi
+  docker build --platform "$PLATFORM" -t "$IMAGE" -f "$DOCKERFILE" "$ROOT_DIR"
+elif [[ -n "$DOCKERFILE" ]] && ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker build --platform "$PLATFORM" -t "$IMAGE" -f "$DOCKERFILE" "$ROOT_DIR"
 fi
 
@@ -313,15 +507,21 @@ docker run --rm \
   -e SESAME_DVR_RELEASE_INCLUDE_ERTS=false \
   -e SOURCE_DATE_EPOCH="$COMMIT_EPOCH" \
   -e ARTIFACT_NAME="$ARTIFACT_NAME" \
+  -e TARGET_ERTS="$TARGET_ERTS" \
   -v "$SRC_DIR:/work/src" \
   -v "$ARTIFACT_DIR:/work/artifacts" \
-  -v sesame-dvr-builder-mix:/root/.mix \
-  -v sesame-dvr-builder-hex:/root/.hex \
-  -v sesame-dvr-builder-deps:/work/src/deps \
-  -v sesame-dvr-builder-build:/work/src/_build \
+  -v "${CACHE_PREFIX}-mix:/root/.mix" \
+  -v "${CACHE_PREFIX}-hex:/root/.hex" \
+  -v "${CACHE_PREFIX}-deps:/work/src/deps" \
+  -v "${CACHE_PREFIX}-build:/work/src/_build" \
   "$IMAGE" \
   bash -lc '
     set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+    if ! command -v file >/dev/null 2>&1 || ! command -v strings >/dev/null 2>&1; then
+      apt-get update >/dev/null
+      apt-get install -y --no-install-recommends file binutils git make gcc libc6-dev >/dev/null
+    fi
     cd /work/src
     if ! find /root/.mix/archives -maxdepth 1 -name "hex-*.ez" -print -quit 2>/dev/null | grep -q .; then
       mix local.hex --force
@@ -336,17 +536,18 @@ docker run --rm \
     test ! -d /work/release/sesame_dvr/erts-*
     file /work/release/sesame_dvr/lib/sesame_dvr-*/priv/native/sesame_dvr_native.so |
       grep -q "ELF 64-bit.*x86-64"
-    cat /work/release/sesame_dvr/releases/start_erl.data > /work/artifacts/start_erl.data
+    cat /work/release/sesame_dvr/releases/start_erl.data | tee /work/artifacts/start_erl.data
+    grep -q "^${TARGET_ERTS} " /work/artifacts/start_erl.data
     strings /work/release/sesame_dvr/releases/0.1.0/start.boot |
-      awk "/\\\$ROOT\\/lib\\/(kernel|stdlib)-/ { print; if (++n >= 8) exit }" \
-      > /work/artifacts/boot-paths.txt
+      grep -E '\''\$ROOT/lib/(kernel|stdlib)-'\'' |
+      head -n 8 > /work/artifacts/boot-paths.txt || true
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH}" \
       -czf "/work/artifacts/${ARTIFACT_NAME}" -C /work/release sesame_dvr
   '
 
-if tar -tzf "$ARTIFACT_PATH" | grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.rs$|Cargo\.(toml|lock)$)' >/dev/null; then
+if tar -tzf "$ARTIFACT_PATH" | grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >/dev/null; then
   echo "Artifact contains source/build files" >&2
-  tar -tzf "$ARTIFACT_PATH" | grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.rs$|Cargo\.(toml|lock)$)' >&2
+  tar -tzf "$ARTIFACT_PATH" | grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >&2
   exit 1
 fi
 
@@ -357,7 +558,6 @@ fi
 
 ARTIFACT_SHA="$(sha256_file "$ARTIFACT_PATH")"
 ARTIFACT_BYTES="$(wc -c < "$ARTIFACT_PATH" | tr -d ' ')"
-PREVIOUS_MANIFEST="$(dirname "$NIF_ARTIFACT")/manifest.json"
 
 printf '%s  %s\n' "$ARTIFACT_SHA" "$ARTIFACT_NAME" > "$ARTIFACT_DIR/sha256.txt"
 cp "$LICENSE_PATH" "$ARTIFACT_DIR/license.json"
@@ -379,14 +579,26 @@ CHANNEL="$CHANNEL" \
 BUILT_AT="$BUILT_AT" \
 CLIENT="$CLIENT" \
 LICENSE_PATH="$LICENSE_PATH" \
-NIF_ARTIFACT="$NIF_ARTIFACT" \
 NIF_SHA="$NIF_SHA" \
 LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
 LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
 LICENSE_PUBLIC_KEY_SHA="$LICENSE_PUBLIC_KEY_SHA" \
-PREVIOUS_MANIFEST="$PREVIOUS_MANIFEST" \
+PROFILE="$PROFILE" \
 IMAGE="$IMAGE" \
 PLATFORM="$PLATFORM" \
+CACHE_PREFIX="$CACHE_PREFIX" \
+NIF_MODE="$NIF_MODE" \
+NIF_IMAGE="$NIF_IMAGE" \
+NIF_PLATFORM="$NIF_PLATFORM" \
+NIF_CACHE_PREFIX="$NIF_CACHE_PREFIX" \
+NIF_BUILT_ON="$NIF_BUILT_ON" \
+REUSED_NIF_ARTIFACT="$REUSED_NIF_ARTIFACT" \
+ALLOW_FFMPEG_CLI_SMOKE="$ALLOW_FFMPEG_CLI_SMOKE" \
+TARGET_DISTRIBUTION="$TARGET_DISTRIBUTION" \
+TARGET_OTP="$TARGET_OTP" \
+TARGET_ERTS="$TARGET_ERTS" \
+TARGET_KERNEL="$TARGET_KERNEL" \
+TARGET_STDLIB="$TARGET_STDLIB" \
 python3 - <<'PY'
 import json
 import os
@@ -395,14 +607,53 @@ from pathlib import Path
 artifact_dir = Path(os.environ["ARTIFACT_DIR"])
 license_doc = json.loads(Path(os.environ["LICENSE_PATH"]).read_text())
 license_payload = license_doc.get("payload", {})
+allow_ffmpeg_cli_smoke = os.environ["ALLOW_FFMPEG_CLI_SMOKE"] == "1"
 
-install = {}
-previous_manifest = Path(os.environ["PREVIOUS_MANIFEST"])
-if previous_manifest.exists():
-    try:
-        install = json.loads(previous_manifest.read_text()).get("install", {})
-    except Exception:
-        install = {}
+target = {
+    "os": "linux",
+    "arch": "amd64",
+    "distribution": os.environ["TARGET_DISTRIBUTION"],
+    "otp": os.environ["TARGET_OTP"],
+    "erts": os.environ["TARGET_ERTS"],
+    "kernel": os.environ["TARGET_KERNEL"],
+    "stdlib": os.environ["TARGET_STDLIB"],
+    "includeErts": False,
+}
+
+builder = {
+    "profile": os.environ["PROFILE"],
+    "image": os.environ["IMAGE"],
+    "platform": os.environ["PLATFORM"],
+    "source": "clean git archive",
+    "cacheVolumes": [
+        f"{os.environ['CACHE_PREFIX']}-mix",
+        f"{os.environ['CACHE_PREFIX']}-hex",
+        f"{os.environ['CACHE_PREFIX']}-deps",
+        f"{os.environ['CACHE_PREFIX']}-build",
+    ],
+}
+
+if os.environ["NIF_MODE"] == "build":
+    builder["native"] = {
+        "mode": "build",
+        "image": os.environ["NIF_IMAGE"],
+        "platform": os.environ["NIF_PLATFORM"],
+        "cacheVolumes": [
+            f"{os.environ['NIF_CACHE_PREFIX']}-cargo-home",
+            f"{os.environ['NIF_CACHE_PREFIX']}-cargo-target",
+        ],
+    }
+else:
+    builder["native"] = {
+        "mode": "reuse",
+        "artifact": os.environ["REUSED_NIF_ARTIFACT"],
+    }
+
+install = {
+    "smoke": {
+        "allowFfmpegCli": allow_ffmpeg_cli_smoke,
+    }
+}
 
 manifest = {
     "artifact": os.environ["ARTIFACT_NAME"],
@@ -417,16 +668,9 @@ manifest = {
     "sourceCommitDate": os.environ["COMMIT_DATE"],
     "dirty": False,
     "target": {
-        "os": "linux",
-        "arch": "amd64",
-        "distribution": "Ubuntu 24.04.4 LTS",
-        "otp": "25.3.2.8+dfsg-1ubuntu4.6",
-        "erts": "13.2.2.5",
-        "kernel": "8.5.4.2",
-        "stdlib": "4.3.1.3",
-        "includeErts": False,
+        **target,
         "beamBuiltOn": f"{os.environ['IMAGE']} ({os.environ['PLATFORM']})",
-        "nifBuiltOn": f"reused-from-{Path(os.environ['NIF_ARTIFACT']).name}",
+        "nifBuiltOn": os.environ["NIF_BUILT_ON"],
     },
     "protected": True,
     "licensePublicKey": {
@@ -437,21 +681,12 @@ manifest = {
     "license": license_payload,
     "install": install,
     "builtAt": os.environ["BUILT_AT"],
-    "builder": {
-        "image": os.environ["IMAGE"],
-        "platform": os.environ["PLATFORM"],
-        "source": "clean git archive",
-        "cacheVolumes": [
-            "sesame-dvr-builder-mix",
-            "sesame-dvr-builder-hex",
-            "sesame-dvr-builder-deps",
-            "sesame-dvr-builder-build",
-        ],
-    },
-    "reusedNifArtifact": os.environ["NIF_ARTIFACT"],
+    "builder": builder,
     "sesameDvrNativeSha256": os.environ["NIF_SHA"],
     "ffmpegIngestNifSha256": os.environ["NIF_SHA"],
 }
+if os.environ["REUSED_NIF_ARTIFACT"]:
+    manifest["reusedNifArtifact"] = os.environ["REUSED_NIF_ARTIFACT"]
 
 artifact_contract = {
     "schema": "sesame-dvr-artifact-v1",
@@ -497,16 +732,7 @@ artifact_contract = {
         "commitDate": os.environ["COMMIT_DATE"],
         "dirty": False,
     },
-    "target": {
-        "os": "linux",
-        "arch": "amd64",
-        "distribution": "Ubuntu 24.04.4 LTS",
-        "otp": "25.3.2.8+dfsg-1ubuntu4.6",
-        "erts": "13.2.2.5",
-        "kernel": "8.5.4.2",
-        "stdlib": "4.3.1.3",
-        "includeErts": False,
-    },
+    "target": target,
     "runtime": {
         "requiredNifs": [
             {
@@ -542,6 +768,9 @@ artifact_contract = {
         "defaultTmpDir": "/var/dvr/tmp",
         "defaultServices": ["sesame-dvr"],
         "optionalServices": ["sesame-dvr-onvif"],
+        "smoke": {
+            "allowFfmpegCli": allow_ffmpeg_cli_smoke,
+        },
         "checks": [
             "sha256",
             "source-leak",
@@ -551,32 +780,33 @@ artifact_contract = {
             "version-commit",
         ],
     },
-    "builder": {
-        "image": os.environ["IMAGE"],
-        "platform": os.environ["PLATFORM"],
-        "source": "clean git archive",
-    },
+    "builder": builder,
 }
 
 (artifact_dir / "artifact.json").write_text(
     json.dumps(artifact_contract, ensure_ascii=False, indent=2) + "\n"
 )
-
 (artifact_dir / "manifest.json").write_text(
     json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
 )
 
-readme = f"""# SesameDVR artifact for {os.environ['CLIENT']}
+nif_line = (
+    f"NIF: built with {os.environ['NIF_BUILT_ON']}"
+    if os.environ["NIF_MODE"] == "build"
+    else f"NIF: reused from {os.environ['REUSED_NIF_ARTIFACT']}"
+)
+readme = f"""# Sesame DVR artifact for {os.environ['CLIENT']}
 
 Source: {os.environ['COMMIT_SHA']} {os.environ['COMMIT_SHORT']}
 Build ID: {os.environ['BUILD_ID']}
 Channel: {os.environ['CHANNEL']}
 Artifact SHA256: {os.environ['ARTIFACT_SHA']}
 Protected: true
-Target: Ubuntu 24.04, no-ERTS, OTP 25.3.2.8, linux amd64 NIF
+Target: {os.environ['TARGET_DISTRIBUTION']}, no-ERTS, OTP {os.environ['TARGET_OTP']}, linux amd64 NIF
 Contract: artifact.json schema sesame-dvr-artifact-v1
 Builder: {os.environ['IMAGE']} ({os.environ['PLATFORM']})
-NIF: reused from {os.environ['NIF_ARTIFACT']}
+{nif_line}
+Smoke allow ffmpeg CLI: {str(allow_ffmpeg_cli_smoke).lower()}
 """
 (artifact_dir / "README.md").write_text(readme)
 PY
