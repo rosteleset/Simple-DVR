@@ -578,11 +578,28 @@ tar -tzf "$ARTIFACT" |
   --artifact-dir /var/dvr/tmp/<artifact-dir>
 ```
 
+На RBT installer обычно запускается через `sudo`, а runtime работает как
+`openclaw`. Эти два fingerprint могут отличаться: root читает DMI-поля в
+`/sys/class/dmi/id/*`, а service user может их не читать. Поэтому для RBT
+проверять и service-user fingerprint тоже:
+
+```bash
+sudo -n -u openclaw env SESAME_DVR_LICENSE_REQUIRED=false \
+  /opt/sesame-dvr/bin/sesame_dvr eval \
+  'IO.puts(SesameDvr.HostFingerprint.fingerprint())'
+```
+
+Если root/bootstrap fingerprint и service-user fingerprint отличаются, в
+`license.json` включать оба значения повторным `--fingerprint`. Иначе preflight
+может пройти под root, но новый release упадёт на startup license check под
+`openclaw`, после чего installer откатит `/opt/sesame-dvr`.
+
 Новый `license.json` подписывать только локально:
 
 ```bash
 mix sesame_dvr.license sign \
-  --fingerprint <rbt-fingerprint> \
+  --fingerprint <rbt-root-or-bootstrap-fingerprint> \
+  --fingerprint <rbt-openclaw-runtime-fingerprint> \
   --private-key ../SimpleDVR-License-Keys/private/production/sesame-dvr-license-private.pem \
   --server-name rbt.sesameware.com \
   --out ../SimpleDVR-License-Keys/clients/rbt.sesameware.com/license.json
