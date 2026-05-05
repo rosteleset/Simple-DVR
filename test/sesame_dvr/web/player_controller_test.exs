@@ -71,6 +71,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "webkitRequestFullscreen"
     assert js_conn.resp_body =~ "webkitEnterFullscreen"
     assert js_conn.resp_body =~ "is-fullscreen-fallback"
+    assert js_conn.resp_body =~ "navigationUI"
+    assert js_conn.resp_body =~ "syncFullscreenState"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -83,6 +85,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".timeline-handle"
     assert css_conn.resp_body =~ ".center-play"
     assert css_conn.resp_body =~ ".preview-canvas.is-visible"
+    assert css_conn.resp_body =~ ".player-app:fullscreen"
     assert css_conn.resp_body =~ ".player-app.is-fullscreen-fallback"
     assert css_conn.resp_body =~ ".player-copyright"
   end

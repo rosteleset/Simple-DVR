@@ -1905,10 +1905,7 @@
 
   function handleFullscreenChange() {
     if (!fullscreenElement()) state.fullscreenFallback = false;
-    const active = appFullscreenActive();
-    els.app.classList.toggle("is-fullscreen", active);
-    updateFullscreenButton();
-    updateFullscreenControlsVisibility();
+    syncFullscreenState();
   }
 
   function handleVideoFullscreenBegin() {
@@ -1928,6 +1925,7 @@
     if (request.supported) {
       try {
         await request.result;
+        syncFullscreenState();
         return;
       } catch (_error) {
         // Mobile WebKit can expose a prefixed API but reject it for embedded pages.
@@ -1946,7 +1944,15 @@
       element.msRequestFullscreen;
 
     if (typeof method !== "function") return { supported: false, result: null };
-    return { supported: true, result: method.call(element) };
+    try {
+      const result =
+        method === element.requestFullscreen
+          ? method.call(element, { navigationUI: "hide" })
+          : method.call(element);
+      return { supported: true, result: Promise.resolve(result) };
+    } catch (error) {
+      return { supported: true, result: Promise.reject(error) };
+    }
   }
 
   function exitFullscreen() {
@@ -1986,6 +1992,10 @@
     state.fullscreenFallback = Boolean(active);
     document.body.classList.toggle("is-player-fullscreen-fallback", state.fullscreenFallback);
     els.app.classList.toggle("is-fullscreen-fallback", state.fullscreenFallback);
+    syncFullscreenState();
+  }
+
+  function syncFullscreenState() {
     els.app.classList.toggle("is-fullscreen", appFullscreenActive());
     updateFullscreenButton();
     updateFullscreenControlsVisibility();
@@ -1996,7 +2006,12 @@
   }
 
   function appFullscreenActive() {
-    return state.fullscreenFallback || fullscreenElement() === els.app;
+    const activeElement = fullscreenElement();
+    return (
+      state.fullscreenFallback ||
+      activeElement === els.app ||
+      Boolean(activeElement?.contains?.(els.app))
+    );
   }
 
   function fullscreenElement() {
