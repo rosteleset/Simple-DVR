@@ -521,7 +521,8 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - активировать license key на license server;
   - сохранить `/var/lib/sesame-dvr/license.json`;
   - включить service;
-  - проверить health endpoint и загрузку `sesame_dvr_native.so`;
+  - проверить health endpoint, license status, загрузку `sesame_dvr_native.so`,
+    отсутствие fresh license/fingerprint errors в journal;
   - очищать временные build/install/test directories после успешной установки
     или rollback.
 - [x] Installer не должен:
@@ -535,9 +536,10 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - скачать и проверить персональный `license_anchor.so`;
   - проверить anchor health/status;
   - поддержать customer-specific activation/download policy поверх trial flow.
-- [ ] Добавить uninstall/repair mode:
+- [x] Добавить repair mode для artifact installer:
   - repair переустанавливает artifact и сохраняет `config.json`,
     `license.json`, `license-lease.json`;
+- [ ] Добавить uninstall mode:
   - uninstall не удаляет `/var/dvr/segments` без явного флага.
 - [ ] Добавить offline install mode для закрытых сетей:
   - local `.deb`/`.tar.zst`;
@@ -1080,7 +1082,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
 - [x] 16d. Сделать operator flow/runbook для trial keys.
-- [ ] 16e. Harden public installer до production-grade health/repair/error flow.
+- [x] 16e. Harden public installer до production-grade health/repair/error flow.
+  - bootstrap печатает понятные activation errors с HTTP/error/message;
+  - server-side installer поддерживает `--repair`;
+  - rollback восстанавливает config/env/license/installed-artifact metadata;
+  - smoke проверяет `/api/system/license` и fresh license/fingerprint journal
+    errors.
 - [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
 - [ ] 18. Реализовать anchor build service/API.

@@ -14,6 +14,7 @@ FINGERPRINT_ONLY=0
 FINGERPRINT_OUTPUT=""
 FINGERPRINT_FORMAT="json"
 PREFLIGHT_ONLY=0
+REPAIR_MODE=0
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
@@ -52,6 +53,7 @@ EXPECTED_SOURCE_COMMIT=""
 EXPECTED_NIF_SHA=""
 EXPECTED_TARGET_ARCH=""
 SMOKE_LOG=""
+SMOKE_JOURNAL_SINCE=""
 SWITCH_STARTED=0
 MANIFEST_UPDATED=0
 SERVICES=()
@@ -77,6 +79,7 @@ Options:
   --fingerprint-output PATH  Write fingerprint output to PATH.
   --fingerprint-format FMT   json or raw. Default: json.
   --preflight-only           Verify checksum, unpack, run license/NIF/version eval, and exit.
+  --repair                   Reinstall/repair while preserving existing config/env/license state.
 
   --install-dir <path>       Default: /opt/sesame-dvr.
   --state-dir <path>         Default: /var/lib/sesame-dvr.
@@ -179,6 +182,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --preflight-only)
       PREFLIGHT_ONLY=1
+      shift
+      ;;
+    --repair)
+      REPAIR_MODE=1
       shift
       ;;
     --install-dir)
@@ -469,6 +476,8 @@ resolve_inputs() {
   ARTIFACT_PATH="$(abs_existing_file "$ARTIFACT_PATH")"
   if [[ -n "$LICENSE_PATH" ]]; then
     LICENSE_PATH="$(abs_existing_file "$LICENSE_PATH")"
+  elif [[ "$REPAIR_MODE" == "1" && -f "$STATE_DIR/license.json" ]]; then
+    LICENSE_PATH="$(abs_existing_file "$STATE_DIR/license.json")"
   elif [[ "$FINGERPRINT_ONLY" != "1" ]]; then
     die "license.json is required"
   fi
@@ -908,6 +917,35 @@ ensure_user_group() {
   fi
 }
 
+backup_state_file() {
+  local source="$1"
+  local name="$2"
+  local dest="$BACKUP_DIR/state/$name"
+
+  rm -f "$dest" "$dest.missing"
+  if [[ -e "$source" ]]; then
+    install -d -m 0755 "$(dirname "$dest")"
+    cp -a "$source" "$dest"
+  else
+    install -d -m 0755 "$(dirname "$dest")"
+    : > "$dest.missing"
+  fi
+}
+
+restore_state_file() {
+  local name="$1"
+  local target="$2"
+  local source="$BACKUP_DIR/state/$name"
+
+  if [[ -e "$source" ]]; then
+    install -d -m 0755 "$(dirname "$target")"
+    rm -rf "$target"
+    cp -a "$source" "$target"
+  elif [[ -e "$source.missing" ]]; then
+    rm -f "$target"
+  fi
+}
+
 backup_current_install() {
   log "creating backup at $BACKUP_DIR"
   if [[ -e "$INSTALL_DIR" ]]; then
@@ -915,11 +953,12 @@ backup_current_install() {
   fi
 
   install -d -m 0755 "$BACKUP_DIR/state"
-  for name in license.json config.json sesame-dvr.env installed-artifact-manifest.json installed-artifact-contract.json; do
-    if [[ -e "$STATE_DIR/$name" ]]; then
-      cp -a "$STATE_DIR/$name" "$BACKUP_DIR/state/$name"
-    fi
-  done
+  backup_state_file "$STATE_DIR/license.json" "license.json"
+  backup_state_file "$STATE_DIR/license-lease.json" "license-lease.json"
+  backup_state_file "$CONFIG_PATH" "config.json"
+  backup_state_file "$ENV_FILE" "sesame-dvr.env"
+  backup_state_file "$STATE_DIR/installed-artifact-manifest.json" "installed-artifact-manifest.json"
+  backup_state_file "$STATE_DIR/installed-artifact-contract.json" "installed-artifact-contract.json"
 }
 
 stop_services() {
@@ -1065,6 +1104,7 @@ start_services() {
   fi
 
   log "starting services: ${SERVICES[*]}"
+  SMOKE_JOURNAL_SINCE="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
   systemctl enable "${SERVICES[@]}" >/dev/null 2>&1 || true
   systemctl restart "${SERVICES[@]}"
 }
@@ -1087,6 +1127,7 @@ smoke_inner() {
   local token="$MANAGEMENT_TOKEN"
   local env_token=""
   local version_body="$WORK_DIR/system-version.json"
+  local license_body="$WORK_DIR/system-license.json"
   local streams_body="$WORK_DIR/streams.json"
   local history_body="$WORK_DIR/system-history.json"
   local subscriptions_body="$WORK_DIR/onvif-subscriptions.json"
@@ -1097,7 +1138,7 @@ smoke_inner() {
     token="$env_token"
   fi
   if [[ -n "$token" ]]; then
-    curl_headers=(-H "X-Management-Token: $token")
+    curl_headers=(-H "X-Management-Token: $token" -H "Authorization: Bearer $token")
   fi
 
   echo "smoke_started_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -1131,6 +1172,40 @@ smoke_inner() {
     echo
   else
     echo "system_version=failed"
+    failures=$((failures + 1))
+  fi
+
+  if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/system/license" > "$license_body"; then
+    echo "system_license=ok"
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$license_body" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+doc = json.loads(Path(sys.argv[1]).read_text())
+root = doc.get("license") or {}
+license_doc = root.get("license") or {}
+effective = root.get("effective") or {}
+status = root.get("status")
+valid = root.get("valid")
+effective_valid = effective.get("valid")
+license_id = license_doc.get("licenseId") or "unknown"
+expires_at = license_doc.get("expiresAt") or "unknown"
+print(f"license_status={status}")
+print(f"license_valid={valid}")
+print(f"license_effective_valid={effective_valid}")
+print(f"license_id={license_id}")
+print(f"license_expires_at={expires_at}")
+if status != "valid" or valid is not True or effective_valid is not True:
+    raise SystemExit(1)
+PY
+      if [[ "$?" -ne 0 ]]; then
+        failures=$((failures + 1))
+      fi
+    fi
+  else
+    echo "system_license=failed"
     failures=$((failures + 1))
   fi
 
@@ -1184,6 +1259,18 @@ PY
   echo "ingest_ffmpeg_cli_processes=$ffmpeg_cli_count"
   if [[ "$ALLOW_FFMPEG_CLI" != "1" && "$ffmpeg_cli_count" -gt 0 ]]; then
     failures=$((failures + 1))
+  fi
+
+  if systemd_available && [[ -n "$SMOKE_JOURNAL_SINCE" ]]; then
+    local journal_license_errors
+    journal_license_errors="$(
+      journalctl -u "$PRIMARY_SERVICE" --since "$SMOKE_JOURNAL_SINCE" --no-pager 2>/dev/null |
+        grep -Eci 'fingerprint does not match|license verification failed|license_required|license_expired|license_lease_expired|invalid license' || true
+    )"
+    echo "journal_license_errors=$journal_license_errors"
+    if [[ "$journal_license_errors" -gt 0 ]]; then
+      failures=$((failures + 1))
+    fi
   fi
 
   echo "smoke_failures=$failures"
@@ -1249,6 +1336,7 @@ update_manifest() {
   TMP_DIR="$TMP_DIR" \
   BACKUP_DIR="$BACKUP_DIR" \
   KEEP_BACKUP="$KEEP_BACKUP" \
+  REPAIR_MODE="$REPAIR_MODE" \
   SERVICE_LIST="${SERVICES[*]}" \
   ARTIFACT_PATH="$ARTIFACT_PATH" \
   ARTIFACT_JSON_PATH="$ARTIFACT_JSON_PATH" \
@@ -1288,6 +1376,7 @@ install.update(
         "configPath": os.environ["CONFIG_PATH"],
         "tmpDir": os.environ["TMP_DIR"],
         "services": services,
+        "repairMode": os.environ["REPAIR_MODE"] == "1",
         "sourceArtifactPath": os.environ["ARTIFACT_PATH"],
         "sourceArtifactJsonPath": os.environ["ARTIFACT_JSON_PATH"] or None,
         "stagedArtifactPath": os.environ["WORK_ARTIFACT"],
@@ -1335,12 +1424,12 @@ rollback_install() {
     cp -a "$BACKUP_DIR/opt-sesame-dvr" "$INSTALL_DIR"
   fi
 
-  if [[ -e "$BACKUP_DIR/state/license.json" ]]; then
-    install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$BACKUP_DIR/state/license.json" "$STATE_DIR/license.json"
-  fi
-  if [[ -e "$BACKUP_DIR/state/installed-artifact-contract.json" ]]; then
-    install -m 0644 "$BACKUP_DIR/state/installed-artifact-contract.json" "$STATE_DIR/installed-artifact-contract.json"
-  fi
+  restore_state_file "license.json" "$STATE_DIR/license.json"
+  restore_state_file "license-lease.json" "$STATE_DIR/license-lease.json"
+  restore_state_file "config.json" "$CONFIG_PATH"
+  restore_state_file "sesame-dvr.env" "$ENV_FILE"
+  restore_state_file "installed-artifact-manifest.json" "$STATE_DIR/installed-artifact-manifest.json"
+  restore_state_file "installed-artifact-contract.json" "$STATE_DIR/installed-artifact-contract.json"
 
   if [[ "$SKIP_START" != "1" && systemd_available ]]; then
     systemctl restart "${SERVICES[@]}" 2>/dev/null || true

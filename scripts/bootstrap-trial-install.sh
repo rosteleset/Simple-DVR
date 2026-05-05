@@ -74,6 +74,7 @@ Pass-through installer options:
   --skip-smoke
   --allow-ffmpeg-cli
   --keep-backup
+  --repair
   --skip-checksum
   -h, --help                    Show this help.
 
@@ -174,7 +175,7 @@ while [[ $# -gt 0 ]]; do
       append_installer_arg "$1" "$2"
       shift 2
       ;;
-    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--skip-start|--skip-smoke|--allow-ffmpeg-cli|--keep-backup|--skip-checksum)
+    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--skip-start|--skip-smoke|--allow-ffmpeg-cli|--keep-backup|--repair|--skip-checksum)
       append_installer_arg "$1"
       shift
       ;;
@@ -522,11 +523,46 @@ with open(sys.argv[1], "w", encoding="utf-8") as handle:
 PY
 
   log "activating trial license"
-  curl -fsS \
-    -H "Content-Type: application/json" \
-    --data-binary @"$ACTIVATION_REQUEST" \
-    "$LICENSE_SERVER_URL/v1/trials/activate" > "$ACTIVATION_RESPONSE"
+  local http_code
+  http_code="$(
+    curl -sS \
+      -w '%{http_code}' \
+      -o "$ACTIVATION_RESPONSE" \
+      --connect-timeout 15 \
+      --max-time 120 \
+      --retry 2 \
+      -H "Content-Type: application/json" \
+      --data-binary @"$ACTIVATION_REQUEST" \
+      "$LICENSE_SERVER_URL/v1/trials/activate" || true
+  )"
   rm -f "$ACTIVATION_REQUEST"
+
+  case "$http_code" in
+    2??)
+      ;;
+    *)
+      python3 - "$ACTIVATION_RESPONSE" "$http_code" <<'PY' >&2
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+http_code = sys.argv[2]
+try:
+    body = json.loads(path.read_text())
+except Exception:
+    body = {}
+
+error = body.get("error") or "activation_failed"
+message = body.get("message")
+if not message and path.exists():
+    message = path.read_text(errors="replace").strip()[:500]
+message = message or ""
+print(f"license activation failed: http={http_code} error={error} message={message}")
+PY
+      die "license activation failed; check the trial key, activation limit, and license server URL"
+      ;;
+  esac
 
   python3 - "$ACTIVATION_RESPONSE" "$ARTIFACT_DIR/license.json" <<'PY'
 import json
