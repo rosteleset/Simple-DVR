@@ -30,7 +30,7 @@ ONVIF_MODE="auto"
 WRITE_UNITS="auto"
 PORT="3000"
 ONVIF_PORT="3001"
-WAIT_SECONDS="12"
+WAIT_SECONDS="60"
 MANAGEMENT_TOKEN=""
 
 SKIP_CHECKSUM=0
@@ -100,7 +100,7 @@ Options:
   --onvif-port <port>        Local ONVIF runtime port. Default: 3001.
 
   --management-token <token> Token for smoke API calls.
-  --wait-seconds <seconds>   Wait after service restart before smoke. Default: 12.
+  --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
   --skip-start               Install files but do not start services.
   --skip-smoke               Skip HTTP/process smoke checks.
   --allow-ffmpeg-cli         Do not fail smoke if ffmpeg CLI ingest processes are found.
@@ -1284,6 +1284,42 @@ PY
   [[ "$failures" -eq 0 ]]
 }
 
+wait_for_runtime_ready() {
+  local deadline=$((SECONDS + WAIT_SECONDS))
+  local service state code
+
+  log "waiting up to $WAIT_SECONDS seconds for service/API readiness before smoke"
+
+  while true; do
+    local services_ready=1
+    for service in "${SERVICES[@]}"; do
+      state="$(systemctl is-active "$service" 2>/dev/null || true)"
+      if [[ "$state" != "active" ]]; then
+        services_ready=0
+        break
+      fi
+    done
+
+    if [[ "$services_ready" == "1" ]]; then
+      code="$(
+        curl -sS -o /dev/null -w '%{http_code}' --max-time 2 \
+          "http://127.0.0.1:$PORT/api/system/version" 2>/dev/null || true
+      )"
+      if [[ -n "$code" && "$code" != "000" ]]; then
+        log "service/API ready for smoke"
+        return 0
+      fi
+    fi
+
+    if ((SECONDS >= deadline)); then
+      warn "service/API not ready after $WAIT_SECONDS seconds; running smoke anyway"
+      return 0
+    fi
+
+    sleep 1
+  done
+}
+
 run_smoke() {
   if [[ "$SKIP_START" == "1" || "$SKIP_SMOKE" == "1" ]]; then
     log "smoke skipped"
@@ -1292,8 +1328,7 @@ run_smoke() {
   fi
 
   need_cmd curl
-  log "waiting $WAIT_SECONDS seconds before smoke"
-  sleep "$WAIT_SECONDS"
+  wait_for_runtime_ready
 
   set +e
   smoke_inner > >(tee -a "$SMOKE_LOG") 2>&1
