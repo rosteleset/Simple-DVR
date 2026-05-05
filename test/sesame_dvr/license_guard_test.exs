@@ -4,6 +4,7 @@ defmodule SesameDvr.LicenseGuardTest do
   alias SesameDvr.License
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LicenseLease
+  alias SesameDvr.Native.FFmpegIngest
 
   @now ~U[2026-04-28 12:00:00Z]
   @version_info %{
@@ -220,6 +221,44 @@ defmodule SesameDvr.LicenseGuardTest do
     assert LicenseGuard.limit("maxStreams", nil, pid) == 2
   end
 
+  test "publishes effective license capabilities to native guard when available" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+    {:ok, pid} = start_guard(path, public_key, "host-fp")
+
+    if FFmpegIngest.license_api_available?() do
+      assert LicenseGuard.status(pid).valid == true
+
+      assert %{
+               loaded: true,
+               valid: true,
+               reason: nil,
+               licenseId: "lic-test",
+               features: ["protected", "webrtc"]
+             } = FFmpegIngest.license_status()
+
+      assert FFmpegIngest.license_require_feature("webrtc") == :ok
+      assert FFmpegIngest.license_require_feature("ptz") == {:error, {:feature_disabled, "ptz"}}
+    else
+      assert FFmpegIngest.license_status().valid == false
+    end
+  end
+
+  test "publishes invalid effective license to native guard when available" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+    {:ok, _pid} = start_guard(path, public_key, "other-fp")
+
+    if FFmpegIngest.license_api_available?() do
+      assert %{loaded: true, valid: false, reason: "fingerprint_mismatch"} =
+               FFmpegIngest.license_status()
+
+      assert FFmpegIngest.license_require_feature("webrtc") == {:error, "fingerprint_mismatch"}
+    else
+      assert FFmpegIngest.license_status().valid == false
+    end
+  end
+
   test "refreshes after license file changes" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))
@@ -249,6 +288,14 @@ defmodule SesameDvr.LicenseGuardTest do
   end
 
   defp start_guard(path, public_key, fingerprint, opts \\ []) do
+    on_exit(fn ->
+      if Process.whereis(LicenseGuard) do
+        LicenseGuard.refresh()
+      else
+        FFmpegIngest.license_clear()
+      end
+    end)
+
     LicenseGuard.start_link(
       [
         name: nil,

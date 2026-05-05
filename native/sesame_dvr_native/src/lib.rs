@@ -1,9 +1,8 @@
 #![allow(non_local_definitions)]
 
 use ffmpeg::{
-    codec::packet::Mut as PacketMut,
-    codec, color, encoder, ffi, format, frame, log, media, software, Dictionary, Packet, Rational,
-    Rescale,
+    codec, codec::packet::Mut as PacketMut, color, encoder, ffi, format, frame, log, media,
+    software, Dictionary, Packet, Rational, Rescale,
 };
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
@@ -33,11 +32,42 @@ mod atoms {
     rustler::atoms! {
         ok,
         error,
+        feature_disabled,
         running,
         stopped,
         failed
     }
 }
+
+#[derive(Clone)]
+struct NativeLicenseState {
+    loaded: bool,
+    valid: bool,
+    reason: String,
+    license_id: String,
+    features: Vec<String>,
+}
+
+impl Default for NativeLicenseState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            valid: false,
+            reason: "license_not_loaded".to_string(),
+            license_id: String::new(),
+            features: Vec::new(),
+        }
+    }
+}
+
+enum NativeLicenseError {
+    NotLoaded,
+    Invalid(String),
+    FeatureDisabled(Vec<String>),
+}
+
+static NATIVE_LICENSE_STATE: Lazy<Mutex<NativeLicenseState>> =
+    Lazy::new(|| Mutex::new(NativeLicenseState::default()));
 
 #[derive(Clone)]
 struct IngestConfig {
@@ -179,14 +209,8 @@ unsafe extern "C" {
     ) -> libc::c_int;
     fn av_bsf_init(ctx: *mut AVBSFContextCompat) -> libc::c_int;
     fn av_bsf_free(ctx: *mut *mut AVBSFContextCompat);
-    fn av_bsf_send_packet(
-        ctx: *mut AVBSFContextCompat,
-        pkt: *mut ffi::AVPacket,
-    ) -> libc::c_int;
-    fn av_bsf_receive_packet(
-        ctx: *mut AVBSFContextCompat,
-        pkt: *mut ffi::AVPacket,
-    ) -> libc::c_int;
+    fn av_bsf_send_packet(ctx: *mut AVBSFContextCompat, pkt: *mut ffi::AVPacket) -> libc::c_int;
+    fn av_bsf_receive_packet(ctx: *mut AVBSFContextCompat, pkt: *mut ffi::AVPacket) -> libc::c_int;
 }
 
 struct BitstreamFilter {
@@ -194,10 +218,7 @@ struct BitstreamFilter {
 }
 
 impl BitstreamFilter {
-    fn aac_adtstoasc(
-        parameters: &codec::Parameters,
-        time_base: Rational,
-    ) -> Result<Self, String> {
+    fn aac_adtstoasc(parameters: &codec::Parameters, time_base: Rational) -> Result<Self, String> {
         unsafe {
             let name = CStr::from_bytes_with_nul(b"aac_adtstoasc\0")
                 .map_err(|_| "aac_bsf_name_invalid".to_string())?;
@@ -222,7 +243,10 @@ impl BitstreamFilter {
 
             if copy_result < 0 {
                 av_bsf_free(&mut ctx);
-                return Err(format_av_error("aac_bsf_parameters_copy_failed", copy_result));
+                return Err(format_av_error(
+                    "aac_bsf_parameters_copy_failed",
+                    copy_result,
+                ));
             }
 
             (*ctx).time_base_in = time_base.into();
@@ -310,9 +334,158 @@ fn format_av_error(prefix: &str, code: libc::c_int) -> String {
     format!("{prefix}:{}", ffmpeg::Error::from(code))
 }
 
+fn native_license_snapshot() -> NativeLicenseState {
+    NATIVE_LICENSE_STATE
+        .lock()
+        .map(|state| state.clone())
+        .unwrap_or_else(|_| NativeLicenseState {
+            loaded: false,
+            valid: false,
+            reason: "license_state_lock_poisoned".to_string(),
+            license_id: String::new(),
+            features: Vec::new(),
+        })
+}
+
+fn native_license_require_any(features: &[&str]) -> Result<(), NativeLicenseError> {
+    let owned = features
+        .iter()
+        .map(|feature| (*feature).to_string())
+        .collect::<Vec<_>>();
+
+    native_license_require_any_owned(&owned)
+}
+
+fn native_license_require_any_owned(features: &[String]) -> Result<(), NativeLicenseError> {
+    let state = native_license_snapshot();
+
+    if !state.loaded {
+        return Err(NativeLicenseError::NotLoaded);
+    }
+
+    if !state.valid {
+        return Err(NativeLicenseError::Invalid(
+            non_empty_value(&state.reason).unwrap_or_else(|| "license_invalid".to_string()),
+        ));
+    }
+
+    let requested = normalize_feature_names(features.to_vec());
+
+    if requested.is_empty() || state.features.is_empty() {
+        return Ok(());
+    }
+
+    if requested
+        .iter()
+        .any(|feature| state.features.iter().any(|enabled| enabled == feature))
+    {
+        Ok(())
+    } else {
+        Err(NativeLicenseError::FeatureDisabled(requested))
+    }
+}
+
+fn native_license_error_term<'a>(env: Env<'a>, error: NativeLicenseError) -> Term<'a> {
+    match error {
+        NativeLicenseError::NotLoaded => "license_not_loaded".encode(env),
+        NativeLicenseError::Invalid(reason) => reason.encode(env),
+        NativeLicenseError::FeatureDisabled(features) => {
+            (atoms::feature_disabled(), features).encode(env)
+        }
+    }
+}
+
+fn native_license_error_string(error: NativeLicenseError) -> String {
+    match error {
+        NativeLicenseError::NotLoaded => "license_not_loaded".to_string(),
+        NativeLicenseError::Invalid(reason) => {
+            non_empty_value(&reason).unwrap_or_else(|| "license_invalid".to_string())
+        }
+        NativeLicenseError::FeatureDisabled(features) => {
+            format!("feature_disabled:{}", features.join(","))
+        }
+    }
+}
+
+fn normalize_feature_names(features: Vec<String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+
+    for feature in features {
+        if let Some(feature) = non_empty_value(&feature) {
+            if !normalized.iter().any(|existing| existing == &feature) {
+                normalized.push(feature);
+            }
+        }
+    }
+
+    normalized
+}
+
 fn load(env: Env, _term: Term) -> bool {
     let _ = rustler::resource!(IngestResource, env);
     true
+}
+
+#[rustler::nif]
+fn nif_license_load<'a>(
+    env: Env<'a>,
+    valid: bool,
+    reason: String,
+    license_id: String,
+    features: Vec<String>,
+) -> NifResult<Term<'a>> {
+    let state = NativeLicenseState {
+        loaded: true,
+        valid,
+        reason: non_empty_value(&reason).unwrap_or_else(|| {
+            if valid {
+                String::new()
+            } else {
+                "license_invalid".to_string()
+            }
+        }),
+        license_id: non_empty_value(&license_id).unwrap_or_default(),
+        features: normalize_feature_names(features),
+    };
+
+    match NATIVE_LICENSE_STATE.lock() {
+        Ok(mut guard) => {
+            *guard = state;
+            Ok(atoms::ok().encode(env))
+        }
+        Err(_) => Ok((atoms::error(), "license_state_lock_poisoned").encode(env)),
+    }
+}
+
+#[rustler::nif]
+fn nif_license_clear<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    match NATIVE_LICENSE_STATE.lock() {
+        Ok(mut guard) => {
+            *guard = NativeLicenseState::default();
+            Ok(atoms::ok().encode(env))
+        }
+        Err(_) => Ok((atoms::error(), "license_state_lock_poisoned").encode(env)),
+    }
+}
+
+#[rustler::nif]
+fn nif_license_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let state = native_license_snapshot();
+
+    Term::map_new(env)
+        .map_put("loaded", state.loaded)?
+        .map_put("valid", state.valid)?
+        .map_put("reason", state.reason)?
+        .map_put("licenseId", state.license_id)?
+        .map_put("features", state.features)
+}
+
+#[rustler::nif]
+fn nif_license_require_any_feature<'a>(env: Env<'a>, features: Vec<String>) -> NifResult<Term<'a>> {
+    match native_license_require_any_owned(&features) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(error) => Ok((atoms::error(), native_license_error_term(env, error)).encode(env)),
+    }
 }
 
 #[rustler::nif]
@@ -324,7 +497,8 @@ fn nif_version() -> NifResult<String> {
 }
 
 #[rustler::nif]
-fn nif_start(
+fn nif_start<'a>(
+    env: Env<'a>,
     camera_name: String,
     source: String,
     playlist_path: String,
@@ -333,7 +507,11 @@ fn nif_start(
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
-) -> NifResult<(Atom, ResourceArc<IngestResource>)> {
+) -> NifResult<Term<'a>> {
+    if let Err(error) = native_license_require_any(&["ffmpeg_nif", "ffmpeg_ingest"]) {
+        return Ok((atoms::error(), native_license_error_term(env, error)).encode(env));
+    }
+
     if let Err(e) = &*FFMPEG_INIT {
         return Err(Error::Term(Box::new(e.clone())));
     }
@@ -397,7 +575,7 @@ fn nif_start(
         thread: Mutex::new(Some(handle)),
     });
 
-    Ok((atoms::ok(), resource))
+    Ok((atoms::ok(), resource).encode(env))
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -407,6 +585,14 @@ fn nif_webrtc_whep_offer(
     video_codec: String,
     audio_codec: String,
 ) -> NifResult<(Atom, String, String)> {
+    if let Err(error) = native_license_require_any(&["webrtc", "webrtc_whep"]) {
+        return Ok((
+            atoms::error(),
+            String::new(),
+            native_license_error_string(error),
+        ));
+    }
+
     let Some(codec) = webrtc_live::WebrtcVideoCodec::from_name(&video_codec) else {
         return Ok((
             atoms::error(),
@@ -593,6 +779,10 @@ fn stream_metadata_term<'a>(env: Env<'a>, stream: &StreamMetadata) -> NifResult<
 
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_export_mp4<'a>(env: Env<'a>, input_url: String, output_path: String) -> NifResult<Term<'a>> {
+    if let Err(error) = native_license_require_any(&["mp4_export", "archive"]) {
+        return Ok((atoms::error(), native_license_error_term(env, error)).encode(env));
+    }
+
     if let Err(e) = &*FFMPEG_INIT {
         return Ok((atoms::error(), e.clone()).encode(env));
     }
@@ -609,6 +799,10 @@ fn nif_export_jpeg<'a>(
     input_url: String,
     output_path: String,
 ) -> NifResult<Term<'a>> {
+    if let Err(error) = native_license_require_any(&["jpeg_preview", "archive"]) {
+        return Ok((atoms::error(), native_license_error_term(env, error)).encode(env));
+    }
+
     if let Err(e) = &*FFMPEG_INIT {
         return Ok((atoms::error(), e.clone()).encode(env));
     }
@@ -1043,7 +1237,10 @@ fn process_ingest_packet(
         generated_durations[ist_index],
     );
 
-    if let Some(filter) = bitstream_filters.get_mut(ist_index).and_then(Option::as_mut) {
+    if let Some(filter) = bitstream_filters
+        .get_mut(ist_index)
+        .and_then(Option::as_mut)
+    {
         for packet in filter.filter_packet(packet)? {
             write_mapped_ingest_packet(
                 shared,

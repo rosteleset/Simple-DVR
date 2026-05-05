@@ -25,12 +25,26 @@ defmodule SesameDvr.Archive.Export do
         {:ok, tmp_file}
 
       {:error, nif_reason} ->
-        Logger.warning(
-          "archive export ffmpeg_nif failed, falling back to CLI: #{inspect(nif_reason)}"
-        )
+        if FFmpegIngest.license_error?(nif_reason) do
+          Logger.warning("archive export blocked by license: #{inspect(nif_reason)}")
 
-        _ = File.rm(tmp_file)
-        export_with_cli(camera_name, from, duration, playlist_url, tmp_file, nif_reason)
+          EventLogStore.append(:error, "Archive MP4 export blocked by license: #{camera_name}", %{
+            source: "archive_export",
+            event: "archive_export_failed",
+            camera: camera_name,
+            reason: inspect(nif_reason)
+          })
+
+          _ = File.rm(tmp_file)
+          {:error, nif_reason}
+        else
+          Logger.warning(
+            "archive export ffmpeg_nif failed, falling back to CLI: #{inspect(nif_reason)}"
+          )
+
+          _ = File.rm(tmp_file)
+          export_with_cli(camera_name, from, duration, playlist_url, tmp_file, nif_reason)
+        end
     end
   end
 

@@ -5,6 +5,7 @@ defmodule SesameDvr.LicenseGuard do
 
   alias SesameDvr.License
   alias SesameDvr.LicenseLease
+  alias SesameDvr.Native.FFmpegIngest
 
   @default_refresh_interval_ms 60_000
 
@@ -125,11 +126,10 @@ defmodule SesameDvr.LicenseGuard do
   defp resolve_server(server), do: server
 
   defp refresh_state(state) do
-    Map.put(
-      state,
-      :status,
-      build_status(state.status_opts, state.lease_opts, state.refresh_interval_ms)
-    )
+    status = build_status(state.status_opts, state.lease_opts, state.refresh_interval_ms)
+    _ = FFmpegIngest.license_load(status)
+
+    Map.put(state, :status, status)
   end
 
   defp build_status(

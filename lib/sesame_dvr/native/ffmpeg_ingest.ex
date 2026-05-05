@@ -16,6 +16,90 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def version, do: nif_version()
 
+  def license_api_available? do
+    case nif_license_status() do
+      %{} -> true
+      _other -> false
+    end
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
+  end
+
+  def license_load(%{} = status) do
+    state = license_state_from_status(status)
+
+    nif_license_load(
+      Map.fetch!(state, :valid),
+      Map.fetch!(state, :reason),
+      Map.fetch!(state, :license_id),
+      Map.fetch!(state, :features)
+    )
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def license_status do
+    case nif_license_status() do
+      %{} = status -> decode_license_status(status)
+      other -> %{loaded: false, valid: false, reason: {:unexpected_result, other}, features: []}
+    end
+  rescue
+    _error -> %{loaded: false, valid: false, reason: "nif_not_loaded", features: []}
+  catch
+    :exit, _reason -> %{loaded: false, valid: false, reason: "nif_not_loaded", features: []}
+  end
+
+  def license_clear do
+    nif_license_clear()
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def license_require_feature(feature) when is_binary(feature) or is_atom(feature) do
+    case license_require_any_feature([feature]) do
+      {:error, {:feature_disabled, [feature]}} -> {:error, {:feature_disabled, feature}}
+      other -> other
+    end
+  end
+
+  def license_require_any_feature(features) when is_list(features) do
+    features = Enum.map(features, &to_string/1)
+
+    case nif_license_require_any_feature(features) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def license_error?(reason) when is_binary(reason) do
+    reason in [
+      "license_not_loaded",
+      "license_invalid",
+      "license_state_lock_poisoned",
+      "missing_license",
+      "expired",
+      "not_yet_valid",
+      "fingerprint_mismatch",
+      "license_lease_expired",
+      "lease_expired"
+    ] or
+      String.starts_with?(reason, "feature_disabled:")
+  end
+
+  def license_error?({:feature_disabled, _features}), do: true
+  def license_error?(_reason), do: false
+
   def start(opts) when is_map(opts) do
     nif_start(
       Map.fetch!(opts, :camera_name),
@@ -176,6 +260,13 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_version, do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_license_load(_valid, _reason, _license_id, _features),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_license_clear, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_license_status, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_license_require_any_feature(_features), do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_start(
          _camera_name,
          _source,
@@ -209,6 +300,86 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_webrtc_close(_session_id), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_webrtc_sessions, do: :erlang.nif_error(:nif_not_loaded)
+
+  defp license_state_from_status(status) do
+    valid = get_any_path(status, [:effective, :valid]) == true
+
+    reason =
+      if valid, do: "", else: get_any_path(status, [:effective, :reason]) || "license_invalid"
+
+    license_id = get_any_path(status, [:license, :licenseId]) || ""
+
+    %{
+      valid: valid,
+      reason: to_string(reason),
+      license_id: to_string(license_id),
+      features: status |> license_features_from_status() |> normalize_license_features()
+    }
+  end
+
+  defp license_features_from_status(status) do
+    if lease_active_for_capabilities?(status) do
+      case get_any_path(status, [:lease, :lease, :features]) do
+        nil -> get_any_path(status, [:license, :features])
+        features -> features
+      end
+    else
+      get_any_path(status, [:license, :features])
+    end
+  end
+
+  defp lease_active_for_capabilities?(status) do
+    get_any_path(status, [:lease, :valid]) == true and
+      get_any_path(status, [:lease, :status]) in ["valid", "grace"]
+  end
+
+  defp normalize_license_features(nil), do: []
+
+  defp normalize_license_features(features) when is_list(features) do
+    features
+    |> Enum.map(&to_string/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp normalize_license_features(features) when is_map(features) do
+    features
+    |> Enum.filter(fn {_feature, enabled} -> enabled in [true, "true", "1", 1] end)
+    |> Enum.map(fn {feature, _enabled} -> to_string(feature) end)
+    |> normalize_license_features()
+  end
+
+  defp normalize_license_features(_features), do: []
+
+  defp decode_license_status(status) when is_map(status) do
+    %{
+      loaded: get_stat(status, "loaded") == true,
+      valid: get_stat(status, "valid") == true,
+      reason: blank_to_nil(get_stat(status, "reason")),
+      licenseId: blank_to_nil(get_stat(status, "licenseId")),
+      features: normalize_license_features(get_stat(status, "features"))
+    }
+  end
+
+  defp get_any_path(value, keys) do
+    Enum.reduce_while(keys, value, fn key, acc ->
+      case get_any(acc, key) do
+        nil -> {:halt, nil}
+        value -> {:cont, value}
+      end
+    end)
+  end
+
+  defp get_any(map, key) when is_map(map) do
+    cond do
+      Map.has_key?(map, key) -> Map.get(map, key)
+      is_atom(key) and Map.has_key?(map, Atom.to_string(key)) -> Map.get(map, Atom.to_string(key))
+      true -> nil
+    end
+  end
+
+  defp get_any(_value, _key), do: nil
 
   defp decode_webrtc_session({id, camera_name, created_unix_ms, age_ms, closed})
        when is_binary(id) and is_binary(camera_name) and is_integer(created_unix_ms) and

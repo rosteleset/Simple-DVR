@@ -375,12 +375,21 @@ defmodule SesameDvr.Previews.Generator do
               :ok
 
             {:error, reason} ->
-              Logger.debug(
-                "preview ffmpeg_nif jpeg failed for #{camera_name}, falling back to CLI: #{inspect(reason)}"
-              )
+              if FFmpegIngest.license_error?(reason) do
+                Logger.debug(
+                  "preview ffmpeg_nif jpeg blocked by license for #{camera_name}: #{inspect(reason)}"
+                )
 
-              _ = File.rm(preview_path)
-              run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+                _ = File.rm(preview_path)
+                :error
+              else
+                Logger.debug(
+                  "preview ffmpeg_nif jpeg failed for #{camera_name}, falling back to CLI: #{inspect(reason)}"
+                )
+
+                _ = File.rm(preview_path)
+                run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+              end
           end
         end
       )
