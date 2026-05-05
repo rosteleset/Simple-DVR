@@ -74,6 +74,22 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "loads management token hash" do
+    path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "managementTokenHash" => "pbkdf2_sha256$1$c2FsdA$dmFsdWU"
+      })
+    )
+
+    assert {:ok, config} = Loader.load(path)
+    assert config.management_token_hash == "pbkdf2_sha256$1$c2FsdA$dmFsdWU"
+
+    File.rm(path)
+  end
+
   test "rejects camera names with slash" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 

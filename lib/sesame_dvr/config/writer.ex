@@ -45,6 +45,7 @@ defmodule SesameDvr.Config.Writer do
       "onvifDevices" => Enum.map(config.onvif_devices, &onvif_device_to_map/1)
     }
     |> put_optional("adminUiPasswordHash", config.admin_ui_password_hash)
+    |> put_optional("managementTokenHash", config.management_token_hash)
     |> put_optional("authBackendUrl", config.auth_backend_url)
   end
 
@@ -52,10 +53,13 @@ defmodule SesameDvr.Config.Writer do
     config
     |> to_map()
     |> Map.delete("adminUiPasswordHash")
+    |> Map.delete("managementTokenHash")
     |> Map.delete("cameras")
     |> Map.delete("onvifDevices")
     |> Map.put("authBackendUrl", config.auth_backend_url)
     |> Map.put("adminUiPasswordConfigured", is_binary(config.admin_ui_password_hash))
+    |> Map.put("managementTokenConfigured", management_token_configured?(config))
+    |> Map.put("managementTokenSource", management_token_source(config))
   end
 
   def camera_to_map(%Camera{} = camera) do
@@ -104,4 +108,28 @@ defmodule SesameDvr.Config.Writer do
 
   defp put_optional(map, _key, nil), do: map
   defp put_optional(map, key, value), do: Map.put(map, key, value)
+
+  defp management_token_configured?(%Config{management_token_hash: hash})
+       when is_binary(hash) and hash != "" do
+    true
+  end
+
+  defp management_token_configured?(_config) do
+    case SesameDvr.management_token() do
+      token when is_binary(token) and token != "" -> true
+      _other -> false
+    end
+  end
+
+  defp management_token_source(%Config{management_token_hash: hash})
+       when is_binary(hash) and hash != "" do
+    "config"
+  end
+
+  defp management_token_source(_config) do
+    case SesameDvr.management_token() do
+      token when is_binary(token) and token != "" -> "environment"
+      _other -> "local"
+    end
+  end
 end

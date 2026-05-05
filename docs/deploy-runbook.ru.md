@@ -626,6 +626,14 @@ ExecStart=/opt/sesame-dvr/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/bin/sesame_dvr stop
 ```
 
+`SESAME_DVR_MANAGEMENT_TOKEN` на RBT держать как bootstrap/fallback secret.
+Если оператор сгенерировал новый token в Settings, runtime записывает в
+`/var/lib/sesame-dvr/config.json` только `managementTokenHash`; этот hash
+становится effective source и старый environment-token больше не проходит
+management auth. Новый token показывается в UI один раз. При потере rotated
+token удалить `managementTokenHash` из config вне приложения и перезапустить
+`sesame-dvr`, чтобы вернуться к environment-token.
+
 Smoke-check:
 
 ```bash

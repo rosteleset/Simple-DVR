@@ -188,6 +188,11 @@
     adminLogout: document.getElementById("admin-logout"),
     tokenForm: document.getElementById("token-form"),
     tokenInput: document.getElementById("token-input"),
+    managementTokenStatus: document.getElementById("management-token-status"),
+    rotateManagementToken: document.getElementById("rotate-management-token"),
+    generatedManagementTokenRow: document.getElementById("generated-management-token-row"),
+    generatedManagementToken: document.getElementById("generated-management-token"),
+    copyGeneratedManagementToken: document.getElementById("copy-generated-management-token"),
     clearToken: document.getElementById("clear-token"),
     whepForm: document.getElementById("whep-form"),
     whepBaseInput: document.getElementById("whep-base-input"),
@@ -717,6 +722,29 @@
     toast("Пароль админ-панели сохранён");
   }
 
+  async function rotateManagementToken() {
+    if (!window.confirm("Сгенерировать новый management token? Старый token перестанет работать.")) return;
+
+    const data = await jsonApi("/api/admin/management-token/rotate", "POST", {});
+    const nextToken = data && data.managementToken ? String(data.managementToken) : "";
+    if (!nextToken) throw new Error("Сервер не вернул новый token");
+
+    sessionStorage.setItem(MANAGEMENT_TOKEN_KEY, nextToken);
+    els.tokenInput.value = nextToken;
+
+    if (els.generatedManagementToken) {
+      els.generatedManagementToken.value = nextToken;
+    }
+    if (els.generatedManagementTokenRow) {
+      els.generatedManagementTokenRow.hidden = false;
+    }
+
+    state.serverConfig = data && data.config ? data.config : {};
+    renderServerConfig();
+    await loadAdminSession();
+    toast("Management token обновлён");
+  }
+
   function renderServerConfig() {
     els.globalConfigFields.forEach((field) => {
       const key = field.dataset.globalConfigField;
@@ -731,6 +759,11 @@
         field.value = value == null ? "" : String(value);
       }
     });
+
+    if (els.managementTokenStatus) {
+      els.managementTokenStatus.textContent = managementTokenStatusText(state.serverConfig || {});
+    }
+
     renderAdminSession();
   }
 
@@ -968,6 +1001,14 @@
         else resetPanelScrollTopPosition(button);
       }
     });
+
+  }
+
+  function managementTokenStatusText(config) {
+    if (config.managementTokenSource === "config") return "Effective token задан в config";
+    if (config.managementTokenSource === "environment") return "Effective token задан в environment";
+    if (config.managementTokenConfigured === true) return "Management token задан";
+    return "Management token не задан";
   }
 
   function panelInViewport(panel) {
@@ -6031,6 +6072,17 @@
       await guarded(loadServerConfig);
       await guarded(() => loadStreams(false));
     });
+    if (els.rotateManagementToken) {
+      els.rotateManagementToken.addEventListener("click", () => guarded(rotateManagementToken));
+    }
+    if (els.copyGeneratedManagementToken) {
+      els.copyGeneratedManagementToken.addEventListener("click", () =>
+        guarded(async () => {
+          await copyToClipboard(els.generatedManagementToken.value);
+          toast("Management token скопирован");
+        })
+      );
+    }
     els.clearToken.addEventListener("click", async () => {
       clearManagementToken();
       await guarded(loadAdminSession);

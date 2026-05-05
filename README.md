@@ -217,6 +217,8 @@ The static `/admin` page is served by the application, but management and system
 
 The panel can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.
 
+Settings can rotate the management token. The server returns the generated token once, stores only `managementTokenHash` in `config.json`, and the panel keeps the new token in `sessionStorage`. Once `managementTokenHash` is present, it becomes the effective token source and the old `SESAME_DVR_MANAGEMENT_TOKEN` environment value is no longer accepted; the environment token is only a bootstrap/fallback before the first rotation. If the rotated token is lost, remove `managementTokenHash` from the config out of band and restart the service to fall back to the environment token.
+
 When the panel is opened through the Elixir port `3000`, native WHEP is
 available on the same origin. `WHEP base URL` is now only needed when the panel
 must explicitly point at a different Sesame DVR/nginx origin.
@@ -240,6 +242,7 @@ Security defaults:
 
 - management API is local-only by default: direct loopback requests are accepted, proxied requests with non-local `X-Forwarded-For`/`X-Real-IP` are rejected
 - set `SESAME_DVR_MANAGEMENT_TOKEN` to require `Authorization: Bearer <token>` or `X-Management-Token: <token>`
+- after token rotation from Settings, `managementTokenHash` in `config.json` takes precedence over `SESAME_DVR_MANAGEMENT_TOKEN`
 - remote management requires both `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` and a valid token
 
 HTTP API examples:

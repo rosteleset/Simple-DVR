@@ -291,6 +291,7 @@ http://127.0.0.1:3000/dashboard
 - Если remote-управление осознанно публикуется через nginx, задайте `SESAME_DVR_MANAGEMENT_TOKEN`, включите `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` и убедитесь, что nginx передаёт `X-Forwarded-For` и `X-Real-IP`.
 - Не публикуйте `/api/streams*`, `/api/onvif*`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` без токена.
 - Чтобы открыть панель с уже заданным токеном, используйте `/admin?token=<token>` или `/dashboard?token=<token>`. Панели также принимают `management_token` и `managementToken`, сохраняют токен в `sessionStorage` и убирают токен из адресной строки. Query-string токены всё равно могут попасть в proxy logs до очистки.
+- Для ротации токена используйте кнопку в Settings или `POST /api/admin/management-token/rotate` из уже авторизованной сессии. Ответ содержит новый token один раз; в config сохраняется только `managementTokenHash`. После ротации config-hash имеет приоритет над `SESAME_DVR_MANAGEMENT_TOKEN`. Если rotated token потерян, нужен out-of-band recovery: удалить `managementTokenHash` из config и перезапустить сервис.
 
 Заметка по WebRTC:
 
@@ -626,6 +627,7 @@ systemctl status sesame-dvr --no-pager
 
 - path к `config.json` можно менять через `SESAME_DVR_CONFIG_PATH`
 - `SESAME_DVR_MANAGEMENT_TOKEN` защищает `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions` и `/api/system/*` bearer/header токеном
+- `managementTokenHash` в `config.json`, созданный ротацией токена в Settings, имеет приоритет над `SESAME_DVR_MANAGEMENT_TOKEN` и не хранит plaintext token
 - `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE` по умолчанию `false`; remote-управление также требует валидный токен
 - API/CLI управления потоками обновляет in-memory конфиг и записывает нормализованный `config.json`
 - `enabled: false` оставляет поток в config и не запускает его автоматически; `POST /start` всё ещё может временно запустить его до изменения config или рестарта сервиса

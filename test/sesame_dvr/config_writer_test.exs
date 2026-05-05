@@ -8,6 +8,7 @@ defmodule SesameDvr.Config.WriterTest do
 
   test "serializes supported ingest settings without experimental membrane fields" do
     config = %Config{
+      management_token_hash: "pbkdf2_sha256$1$c2FsdA$dmFsdWU",
       preview_enabled: false,
       preview_jpeg_enabled: true,
       preview_min_interval_ms: 45_000,
@@ -44,8 +45,10 @@ defmodule SesameDvr.Config.WriterTest do
     }
 
     encoded = Writer.to_map(config)
+    global = Writer.global_to_map(config)
 
     assert encoded["ingestProducer"] == "ffmpeg_nif"
+    assert encoded["managementTokenHash"] == "pbkdf2_sha256$1$c2FsdA$dmFsdWU"
     refute Map.has_key?(encoded, "rtmpPushEnabled")
     assert encoded["previewEnabled"] == false
     assert encoded["previewJpegEnabled"] == true
@@ -74,7 +77,10 @@ defmodule SesameDvr.Config.WriterTest do
              }
            ] = encoded["onvifDevices"]
 
-    refute Map.has_key?(Writer.global_to_map(config), "onvifDevices")
+    refute Map.has_key?(global, "onvifDevices")
+    refute Map.has_key?(global, "managementTokenHash")
+    assert global["managementTokenConfigured"] == true
+    assert global["managementTokenSource"] == "config"
     refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))
     refute Map.has_key?(encoded, legacy_key("PruneMirroredLegacyEnabled"))
     refute Map.has_key?(encoded, legacy_key("PruneMirroredLegacyMinAgeSeconds"))

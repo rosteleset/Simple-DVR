@@ -13,6 +13,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Web.ManagementToken
   alias SesameDvr.Web.Router
 
   setup do
@@ -832,6 +833,53 @@ defmodule SesameDvr.Web.StreamControllerTest do
       |> Router.call([])
 
     assert with_token.status == 200
+  end
+
+  test "rotates management token and stores only hash", %{config_path: config_path} do
+    Application.put_env(:sesame_dvr, :management_token, "old-token")
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+
+    rotate_conn =
+      conn(:post, "/api/admin/management-token/rotate", Jason.encode!(%{}))
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "Bearer old-token")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert rotate_conn.status == 200
+
+    assert %{
+             "managementToken" => new_token,
+             "config" => %{
+               "managementTokenConfigured" => true,
+               "managementTokenSource" => "config"
+             }
+           } = Jason.decode!(rotate_conn.resp_body)
+
+    assert is_binary(new_token)
+    assert byte_size(new_token) >= 48
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert is_binary(persisted["managementTokenHash"])
+    refute persisted["managementTokenHash"] == new_token
+    refute Map.has_key?(persisted, "managementToken")
+    assert ManagementToken.verify_token(new_token, persisted["managementTokenHash"])
+
+    old_token_conn =
+      conn(:get, "/api/config")
+      |> Plug.Conn.put_req_header("authorization", "Bearer old-token")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert old_token_conn.status == 401
+
+    new_token_conn =
+      conn(:get, "/api/config")
+      |> Plug.Conn.put_req_header("authorization", "Bearer #{new_token}")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert new_token_conn.status == 200
   end
 
   test "remote management requires explicit allow flag and token" do

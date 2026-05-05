@@ -930,10 +930,18 @@
           <div class="settings-grid">
             <form class="token-form" id="token-form">
               <label for="token-input">Management token</label>
+              <div class="settings-password-status" id="management-token-status"></div>
               <div class="input-row">
                 <input id="token-input" type="password" autocomplete="off" />
                 <button type="submit">Применить</button>
                 <button type="button" id="clear-token">Сброс</button>
+              </div>
+              <div class="input-row">
+                <button type="button" id="rotate-management-token">Сгенерировать новый</button>
+              </div>
+              <div class="input-row" id="generated-management-token-row" hidden>
+                <input id="generated-management-token" type="text" readonly />
+                <button type="button" id="copy-generated-management-token">Копировать</button>
               </div>
             </form>
             <form class="whep-form" id="whep-form">

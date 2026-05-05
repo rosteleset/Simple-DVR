@@ -5,6 +5,7 @@ defmodule SesameDvr.Web.ConfigController do
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
   alias SesameDvr.Web.ControllerHelpers
+  alias SesameDvr.Web.ManagementToken
 
   @max_body_bytes 100_000
 
@@ -25,6 +26,24 @@ defmodule SesameDvr.Web.ConfigController do
       ControllerHelpers.send_json(conn, 200, Writer.global_to_map(config))
     else
       {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def rotate_management_token(conn) do
+    token = ManagementToken.generate()
+
+    with {:ok, config} <- Store.update_global_config(%{"managementToken" => token}) do
+      EventLogStore.append(:info, "Management token rotated", %{
+        source: "config",
+        event: "management_token_rotated"
+      })
+
+      ControllerHelpers.send_json(conn, 200, %{
+        config: Writer.global_to_map(config),
+        managementToken: token
+      })
+    else
       {:error, reason} -> send_error(conn, reason)
     end
   end

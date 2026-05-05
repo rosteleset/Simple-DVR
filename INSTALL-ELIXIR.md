@@ -273,6 +273,7 @@ Security notes:
 - If you intentionally expose remote management through nginx, set `SESAME_DVR_MANAGEMENT_TOKEN`, set `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true`, and make sure nginx forwards `X-Forwarded-For` and `X-Real-IP`.
 - Do not expose `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` tokenless.
 - To open a panel with a prefilled token, use `/admin?token=<token>` or `/dashboard?token=<token>`. The panels also accept `management_token` and `managementToken`, save the token to `sessionStorage`, and remove it from the address bar. Query-string tokens can still be logged by proxies before cleanup.
+- To rotate the token, use the Settings button or `POST /api/admin/management-token/rotate` while already authenticated. The response contains the new token once; the config stores only `managementTokenHash`. After rotation, the config hash takes precedence over `SESAME_DVR_MANAGEMENT_TOKEN`. Losing the rotated token requires out-of-band config recovery: remove `managementTokenHash` and restart the service.
 
 WebRTC note:
 
@@ -584,6 +585,7 @@ The final `find` in `segments` should normally print nothing: preview files shou
 
 - `SESAME_DVR_CONFIG_PATH` changes the config file path
 - `SESAME_DVR_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, and `/api/system/*` with a bearer/header token
+- `managementTokenHash` in `config.json`, created by Settings token rotation, takes precedence over `SESAME_DVR_MANAGEMENT_TOKEN` and stores no plaintext token
 - `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts

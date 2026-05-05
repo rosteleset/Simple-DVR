@@ -5,6 +5,7 @@ defmodule SesameDvr.Web.ManagementAuth do
 
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ControllerHelpers
+  alias SesameDvr.Web.ManagementToken
 
   def init(opts), do: opts
 
@@ -106,11 +107,32 @@ defmodule SesameDvr.Web.ManagementAuth do
   end
 
   defp token_allowed?(conn) do
-    case SesameDvr.management_token() do
-      nil -> local_request?(conn)
-      "" -> local_request?(conn)
-      token -> provided_token_valid?(conn, token)
+    case configured_management_token_hash() do
+      hash when is_binary(hash) and hash != "" ->
+        provided_hashed_token_valid?(conn, hash)
+
+      _other ->
+        case SesameDvr.management_token() do
+          nil -> local_request?(conn)
+          "" -> local_request?(conn)
+          token -> provided_token_valid?(conn, token)
+        end
     end
+  end
+
+  defp configured_management_token_hash do
+    case Process.whereis(SesameDvr.Config.Store) do
+      pid when is_pid(pid) -> SesameDvr.Config.Store.get().management_token_hash
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp provided_hashed_token_valid?(conn, expected_hash) do
+    conn
+    |> provided_tokens()
+    |> Enum.any?(&ManagementToken.verify_token(&1, expected_hash))
   end
 
   defp provided_token_valid?(conn, expected_token) do

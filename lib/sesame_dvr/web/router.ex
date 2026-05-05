@@ -118,6 +118,10 @@ defmodule SesameDvr.Web.Router do
     ConfigController.update(conn)
   end
 
+  post "/api/admin/management-token/rotate" do
+    ConfigController.rotate_management_token(conn)
+  end
+
   get "/api/sessions" do
     SessionController.index(conn)
   end

@@ -7,6 +7,7 @@ defmodule SesameDvr.Config.Store do
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Writer
   alias SesameDvr.Web.AdminPassword
+  alias SesameDvr.Web.ManagementToken
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -372,12 +373,14 @@ defmodule SesameDvr.Config.Store do
     case normalize_global_updates(updates) do
       {:ok, normalized_updates} ->
         {password, normalized_updates} = Map.pop(normalized_updates, "adminUiPassword")
+        {management_token, normalized_updates} = Map.pop(normalized_updates, "managementToken")
 
         next_raw =
           config
           |> Writer.to_map()
           |> Map.merge(normalized_updates)
           |> maybe_put_admin_password_hash(password)
+          |> maybe_put_management_token_hash(management_token)
 
         case Loader.from_map(next_raw) do
           {:ok, next_config} -> persist_and_reply(next_config, {:ok, next_config}, state)
@@ -391,7 +394,7 @@ defmodule SesameDvr.Config.Store do
 
   @string_global_keys MapSet.new(["dvrRoot"])
   @optional_string_global_keys MapSet.new(["authBackendUrl"])
-  @password_global_keys MapSet.new(["adminUiPassword"])
+  @password_global_keys MapSet.new(["adminUiPassword", "managementToken"])
 
   @integer_global_keys MapSet.new([
                          "ffmpegRestartDelayMs",
@@ -562,6 +565,12 @@ defmodule SesameDvr.Config.Store do
 
   defp maybe_put_admin_password_hash(raw, password) when is_binary(password) do
     Map.put(raw, "adminUiPasswordHash", AdminPassword.hash_password(password))
+  end
+
+  defp maybe_put_management_token_hash(raw, nil), do: raw
+
+  defp maybe_put_management_token_hash(raw, token) when is_binary(token) do
+    Map.put(raw, "managementTokenHash", ManagementToken.hash_token(token))
   end
 
   defp persist_and_reply(%Config{} = next_config, reply, previous_state) do
