@@ -165,6 +165,14 @@ scripts/build-sesame-dvr-native.sh
 
 Откройте `http://127.0.0.1:3000/admin`, чтобы управлять потоками и смотреть доступность архива из браузера.
 
+Admin UI поддерживает прямые ссылки на выбранный поток. URL
+`/admin?stream=<urlencoded-stream-name>&tab=manage` сразу выберет поток и откроет
+его вкладку `Управление`; если `tab` не указан, ссылка с `stream` тоже откроет
+`manage`. Другие вкладки потока: `monitor`, `webrtc`, `logs` и `ffprobe`.
+Предзагрузку management token можно совмещать с той же ссылкой, например
+`/admin?token=<management-token>&stream=cam1&tab=manage`; token по-прежнему
+сохраняется в `sessionStorage` и удаляется из адресной строки.
+
 Панель умеет:
 
 - показывать список потоков со статусами `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID и ingest uptime из `GET /api/streams`

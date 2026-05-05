@@ -182,6 +182,14 @@ It uses the existing live HLS, DVR timeline, archive seek, and MP4 export endpoi
 
 Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availability from a browser.
 
+The admin UI supports direct stream links. Open
+`/admin?stream=<urlencoded-stream-name>&tab=manage` to select a stream and show its
+`Управление` tab immediately; if `tab` is omitted, a stream link also defaults to
+`manage`. Other supported stream tabs are `monitor`, `webrtc`, `logs`, and
+`ffprobe`. Token preload can be combined with the same URL, for example
+`/admin?token=<management-token>&stream=cam1&tab=manage`; the token is still
+stored in `sessionStorage` and removed from the address bar.
+
 The panel can:
 
 - list streams with current `enabled`, `runtimeDesired`, `running`, archive-writing, supervisor, restart, PID, and ingest uptime from `GET /api/streams`

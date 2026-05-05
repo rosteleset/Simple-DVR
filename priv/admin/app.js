@@ -468,9 +468,53 @@
     }
   }
 
-  function initialPage() {
-    const page = (window.location.hash || "").replace(/^#/, "");
-    return Object.prototype.hasOwnProperty.call(els.pages, page) ? page : "main";
+  function parseAdminHash() {
+    const hash = (window.location.hash || "").replace(/^#/, "");
+    if (!hash) return { page: "", params: new URLSearchParams() };
+    const queryIndex = hash.indexOf("?");
+    if (queryIndex === -1) return { page: hash, params: new URLSearchParams() };
+    return {
+      page: hash.slice(0, queryIndex),
+      params: new URLSearchParams(hash.slice(queryIndex + 1))
+    };
+  }
+
+  function initialRoute() {
+    const query = new URLSearchParams(window.location.search);
+    const hash = parseAdminHash();
+    const streamName = (query.get("stream") || hash.params.get("stream") || "").trim();
+    const pageCandidate = streamName ? "main" : hash.page;
+    const tabCandidate = query.get("tab") || hash.params.get("tab") || "";
+    return {
+      page: Object.prototype.hasOwnProperty.call(els.pages, pageCandidate) ? pageCandidate : "main",
+      tab: Object.prototype.hasOwnProperty.call(els.panels, tabCandidate)
+        ? tabCandidate
+        : (streamName ? "manage" : "monitor"),
+      streamName
+    };
+  }
+
+  function updateAdminRoute() {
+    if (!window.history || !window.history.replaceState) return;
+    const url = new URL(window.location.href);
+    if (state.activePage === "main") {
+      if (state.selectedName && !state.creatingNew) {
+        url.searchParams.set("stream", state.selectedName);
+      } else {
+        url.searchParams.delete("stream");
+      }
+      if (state.activeTab && state.activeTab !== "monitor") {
+        url.searchParams.set("tab", state.activeTab);
+      } else {
+        url.searchParams.delete("tab");
+      }
+      url.hash = "";
+    } else {
+      url.searchParams.delete("stream");
+      url.searchParams.delete("tab");
+      url.hash = state.activePage === "main" ? "" : state.activePage;
+    }
+    window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
   }
 
   function apiHeaders(extra = {}) {
@@ -551,7 +595,7 @@
     await loadServerVersion();
     await loadLicenseStatus();
     await loadServerConfig();
-    await loadStreams(false);
+    await loadStreams(true);
     toast("Вход выполнен");
   }
 
@@ -1006,6 +1050,7 @@
     const selectionChanged = previousSelectedName !== state.selectedName;
     const streamsChanged = previousSignature !== nextSignature;
     if (selectionChanged) resetPlayerState();
+    if (selectionChanged) updateAdminRoute();
     if (forceRender || streamsChanged || selectionChanged) {
       renderStreams();
     } else {
@@ -1388,6 +1433,7 @@
     state.selectedName = stream.name;
     state.creatingNew = false;
     state.formDirty = false;
+    updateAdminRoute();
     resetRangesState();
     renderStreams();
     renderSelected();
@@ -1624,6 +1670,8 @@
   async function quickStreamAction(name, action) {
     if (state.selectedName !== name) resetPlayerState();
     state.selectedName = name;
+    state.creatingNew = false;
+    updateAdminRoute();
     await jsonApi(`/api/streams/${encodeURIComponent(name)}/${action}`, "POST", {});
     toast(action === "start" ? "Runtime запущен" : "Runtime остановлен");
     await loadStreams(true);
@@ -2860,6 +2908,7 @@
     }
     state.creatingNew = false;
     state.formDirty = false;
+    updateAdminRoute();
     await loadStreams(true);
   }
 
@@ -6192,7 +6241,7 @@
       sessionStorage.setItem(MANAGEMENT_TOKEN_KEY, els.tokenInput.value.trim());
       await guarded(loadAdminSession);
       await guarded(loadServerConfig);
-      await guarded(() => loadStreams(false));
+      await guarded(() => loadStreams(true));
     });
     if (els.rotateManagementToken) {
       els.rotateManagementToken.addEventListener("click", () => guarded(rotateManagementToken));
@@ -6209,7 +6258,7 @@
       clearManagementToken();
       await guarded(loadAdminSession);
       await guarded(loadServerConfig);
-      await guarded(() => loadStreams(false));
+      await guarded(() => loadStreams(true));
     });
     els.whepForm.addEventListener("submit", (event) => guarded(() => {
       event.preventDefault();
@@ -6450,6 +6499,7 @@
       state.selectedName = null;
       state.creatingNew = false;
       state.formDirty = false;
+      updateAdminRoute();
       await loadStreams(false);
     }));
     wireTimelineDrag();
@@ -6566,10 +6616,7 @@
     if (!els.pages[name]) return;
     state.activePage = name;
     updatePageModeClasses();
-    if (window.history && window.history.replaceState) {
-      const hash = name === "main" ? "" : `#${name}`;
-      window.history.replaceState({}, document.title, `${window.location.pathname}${window.location.search}${hash}`);
-    }
+    updateAdminRoute();
     els.topNavItems.forEach((item) => item.classList.toggle("is-active", item.dataset.page === name));
     Object.entries(els.pages).forEach(([pageName, page]) => {
       page.classList.toggle("is-active", pageName === name);
@@ -6591,6 +6638,7 @@
 
   function switchTab(name) {
     state.activeTab = name;
+    updateAdminRoute();
     els.tabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.tab === name));
     Object.entries(els.panels).forEach(([panelName, panel]) => {
       panel.classList.toggle("is-active", panelName === name);
@@ -6643,14 +6691,20 @@
   renderOnvifWorkspaceState();
   renderOnvifCapabilitiesPanelState();
   renderOnvifEventCollectors();
-  switchPage(initialPage());
+  const route = initialRoute();
+  if (route.streamName) {
+    state.selectedName = route.streamName;
+    state.creatingNew = false;
+  }
+  switchPage(route.page);
+  switchTab(route.tab);
   guarded(async () => {
     await loadAdminSession();
     if (state.adminSession.authenticated || !state.adminSession.passwordConfigured) {
       await loadServerVersion();
       await loadLicenseStatus();
       await loadServerConfig();
-      await loadStreams(false);
+      await loadStreams(true);
     }
   });
   state.refreshTimer = window.setInterval(() => {
