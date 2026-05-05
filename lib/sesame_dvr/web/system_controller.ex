@@ -1,7 +1,10 @@
 defmodule SesameDvr.Web.SystemController do
   @moduledoc false
 
+  alias SesameDvr.Archive.Orphans
   alias SesameDvr.BeamProfiler
+  alias SesameDvr.Config.Store
+  alias SesameDvr.EventLogStore
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
@@ -38,6 +41,29 @@ defmodule SesameDvr.Web.SystemController do
       200,
       SystemMetricsHistory.history(conn.query_params["range"])
     )
+  end
+
+  def scan_orphan_archives(conn) do
+    result = Store.get() |> Orphans.start_refresh()
+    ControllerHelpers.send_json(conn, 200, %{archiveOrphans: result})
+  end
+
+  def delete_orphan_archives(conn) do
+    result = Store.get() |> Orphans.delete()
+
+    if result.deletedDirectoryCount > 0 do
+      EventLogStore.append(:warning, "Orphan archive data deleted", %{
+        source: "system",
+        event: "orphan_archives_deleted",
+        deletedBytes: result.deletedBytes,
+        deletedArchiveBytes: result.deletedArchiveBytes,
+        deletedPreviewBytes: result.deletedPreviewBytes,
+        deletedDirectoryCount: result.deletedDirectoryCount,
+        failedCount: length(result.failed || [])
+      })
+    end
+
+    ControllerHelpers.send_json(conn, 200, %{archiveOrphans: result})
   end
 
   def beam_profile(conn) do

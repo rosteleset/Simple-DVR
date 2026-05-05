@@ -98,6 +98,14 @@ defmodule SesameDvr.Web.Router do
     SystemController.history(conn)
   end
 
+  post "/api/system/orphan-archives/scan" do
+    SystemController.scan_orphan_archives(conn)
+  end
+
+  delete "/api/system/orphan-archives" do
+    SystemController.delete_orphan_archives(conn)
+  end
+
   get "/api/system/beam_profile" do
     SystemController.beam_profile(conn)
   end

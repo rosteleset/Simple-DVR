@@ -4,6 +4,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
   import Plug.Conn
   import Plug.Test
 
+  alias SesameDvr.Archive.Orphans
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Web.Router
@@ -76,6 +80,104 @@ defmodule SesameDvr.Web.SystemControllerTest do
     refute Map.has_key?(body["processes"], "samples")
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
+    assert is_map(body["archiveOrphans"])
+    assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
+  end
+
+  test "deletes orphan archive and preview directories" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_orphan_archives_#{System.unique_integer([:positive])}"
+      )
+
+    config = %Config{
+      dvr_root: root,
+      cameras: [%Camera{name: "cam1", source: "rtsp://example.invalid/stream"}]
+    }
+
+    old_store_state = :sys.get_state(Store)
+    :sys.replace_state(Store, fn _state -> config end)
+    Orphans.clear_cache()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      Orphans.clear_cache()
+      File.rm_rf!(root)
+    end)
+
+    active = Path.join([root, "segments", "cam1"])
+    old_archive = Path.join([root, "segments", "cam-old"])
+    ingest = Path.join([root, "segments", "_ingest"])
+    old_preview = Path.join([root, "previews", "cam-old"])
+
+    write_file([active, "2026-05-05", "10", "active.m4s"], "active")
+    write_file([old_archive, "2026-05-05", "10", "old.m4s"], "old")
+    write_file([ingest, "cam-old", "staged.m4s"], "staged")
+    write_file([old_preview, "2026-05-05", "10", "old_preview.jpg"], "jpg")
+
+    conn = conn(:delete, "/api/system/orphan-archives") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveOrphans" => %{
+               "status" => "deleted",
+               "deletedDirectoryCount" => 2,
+               "failed" => []
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert File.dir?(active)
+    assert File.dir?(ingest)
+    refute File.exists?(old_archive)
+    refute File.exists?(old_preview)
+  end
+
+  test "starts orphan archive stats scan explicitly" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_orphan_scan_#{System.unique_integer([:positive])}"
+      )
+
+    config = %Config{
+      dvr_root: root,
+      cameras: [%Camera{name: "cam1", source: "rtsp://example.invalid/stream"}]
+    }
+
+    old_store_state = :sys.get_state(Store)
+    :sys.replace_state(Store, fn _state -> config end)
+    Orphans.clear_cache()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      Orphans.clear_cache()
+      File.rm_rf!(root)
+    end)
+
+    write_file([root, "segments", "cam-old", "2026-05-05", "10", "old.m4s"], "old")
+
+    before_scan = conn(:get, "/api/system/status") |> Router.call([])
+    before_body = Jason.decode!(before_scan.resp_body)
+    assert before_body["archiveOrphans"]["status"] == "pending"
+    assert before_body["archiveOrphans"]["refreshing"] == false
+
+    scan_conn = conn(:post, "/api/system/orphan-archives/scan") |> Router.call([])
+    assert scan_conn.status == 200
+
+    scan_status =
+      scan_conn.resp_body
+      |> Jason.decode!()
+      |> get_in(["archiveOrphans", "status"])
+
+    assert scan_status in ["pending", "ready"]
+
+    assert wait_until(fn -> Orphans.stats(config).status == "ready" end)
+
+    stats = Orphans.stats(config)
+    assert stats.archiveDirectoryCount == 1
+    assert stats.archiveNames == ["cam-old"]
   end
 
   test "serves server version info" do
@@ -465,4 +567,24 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp write_file(parts, content) when is_list(parts) do
+    path = Path.join(parts)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, content)
+    path
+  end
+
+  defp wait_until(fun, attempts \\ 40)
+
+  defp wait_until(fun, attempts) when attempts > 0 do
+    if fun.() do
+      true
+    else
+      Process.sleep(25)
+      wait_until(fun, attempts - 1)
+    end
+  end
+
+  defp wait_until(_fun, 0), do: false
 end

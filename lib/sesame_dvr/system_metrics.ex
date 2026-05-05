@@ -1,6 +1,7 @@
 defmodule SesameDvr.SystemMetrics do
   @moduledoc false
 
+  alias SesameDvr.Archive.Orphans
   alias SesameDvr.DVR.SegmentWatcher
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Store
@@ -74,7 +75,8 @@ defmodule SesameDvr.SystemMetrics do
       segmentWatcher: segment_watcher_snapshot(),
       processes: process_snapshot(processes, opts, sesame_dvr_processes),
       network: network_snapshot(),
-      disks: disk_snapshot()
+      disks: disk_snapshot(),
+      archiveOrphans: archive_orphan_snapshot()
     }
   end
 
@@ -1266,6 +1268,15 @@ defmodule SesameDvr.SystemMetrics do
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
     |> Enum.flat_map(&df_snapshot/1)
+  end
+
+  defp archive_orphan_snapshot do
+    Store.get()
+    |> Orphans.stats()
+  rescue
+    _error -> %{status: "unavailable", error: "archive_orphan_stats_failed"}
+  catch
+    :exit, _reason -> %{status: "unavailable", error: "archive_orphan_stats_unavailable"}
   end
 
   defp dvr_root do

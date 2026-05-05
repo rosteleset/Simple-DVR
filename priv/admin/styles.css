@@ -207,6 +207,35 @@ label {
   justify-content: flex-start;
 }
 
+.settings-maintenance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface);
+}
+
+.settings-maintenance h4,
+.settings-maintenance p {
+  margin: 0;
+}
+
+.settings-maintenance-status {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.settings-maintenance-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .admin-auth-overlay {
   position: fixed;
   inset: 0;
@@ -4131,6 +4160,7 @@ input[type="radio"] {
   .selected-actions,
   .status-pills,
   .button-row,
+  .settings-maintenance,
   .input-row,
   .bulk-row,
   .pagination-row,

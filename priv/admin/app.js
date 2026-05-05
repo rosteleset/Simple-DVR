@@ -171,7 +171,10 @@
     rangesStream: null,
     sessionsSignature: "",
     bulkJob: null,
-    ffprobeRefreshTimer: null
+    ffprobeRefreshTimer: null,
+    orphanArchiveRefreshTimer: null,
+    orphanArchivesRefreshing: false,
+    orphanArchivesDeleting: false
   };
 
   let selectionFieldsFrame = null;
@@ -199,6 +202,9 @@
     clearWhepBase: document.getElementById("clear-whep-base"),
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
+    orphanArchivesStatus: document.getElementById("orphan-archives-status"),
+    refreshOrphanArchives: document.getElementById("refresh-orphan-archives"),
+    deleteOrphanArchives: document.getElementById("delete-orphan-archives"),
     serverVersion: document.getElementById("server-version"),
     licenseStatusBadge: document.getElementById("license-status-badge"),
     licenseStatusDetails: document.getElementById("license-status-details"),
@@ -743,6 +749,122 @@
     renderServerConfig();
     await loadAdminSession();
     toast("Management token обновлён");
+  }
+
+  async function loadOrphanArchiveStatus() {
+    const data = await api("/api/system/status");
+    const orphanArchives = data && data.archiveOrphans ? data.archiveOrphans : null;
+    renderOrphanArchiveStatus(orphanArchives);
+    scheduleOrphanArchiveStatusRefresh(orphanArchives);
+  }
+
+  async function refreshOrphanArchives() {
+    if (state.orphanArchivesRefreshing || state.orphanArchivesDeleting) return;
+    state.orphanArchivesRefreshing = true;
+    renderOrphanArchiveStatus({ status: "pending", refreshing: true });
+
+    let orphanArchives = null;
+    try {
+      const data = await api("/api/system/orphan-archives/scan", { method: "POST" });
+      orphanArchives = data && data.archiveOrphans ? data.archiveOrphans : null;
+      toast("Расчёт осиротевших архивов запущен");
+    } finally {
+      state.orphanArchivesRefreshing = false;
+      renderOrphanArchiveStatus(orphanArchives);
+      scheduleOrphanArchiveStatusRefresh(orphanArchives);
+    }
+  }
+
+  async function deleteOrphanArchives() {
+    if (state.orphanArchivesDeleting || state.orphanArchivesRefreshing) return;
+    const currentStatus = els.orphanArchivesStatus ? els.orphanArchivesStatus.textContent : "";
+    const prompt = [
+      "Удалить осиротевшие архивы и превью потоков, которых уже нет в конфиге?",
+      currentStatus
+    ].filter(Boolean).join("\n");
+    if (!window.confirm(prompt)) return;
+
+    state.orphanArchivesDeleting = true;
+    renderOrphanArchiveStatus(null);
+
+    let orphanArchives = null;
+    try {
+      const data = await api("/api/system/orphan-archives", { method: "DELETE" });
+      orphanArchives = data && data.archiveOrphans ? data.archiveOrphans : null;
+      toast(orphanArchiveDeleteToast(orphanArchives));
+    } finally {
+      state.orphanArchivesDeleting = false;
+      renderOrphanArchiveStatus(orphanArchives);
+    }
+  }
+
+  function renderOrphanArchiveStatus(orphanArchives) {
+    if (els.orphanArchivesStatus) {
+      els.orphanArchivesStatus.textContent = orphanArchiveStatusText(orphanArchives);
+    }
+    const refreshRunning =
+      state.orphanArchivesRefreshing || Boolean(orphanArchives && orphanArchives.refreshing);
+    if (els.refreshOrphanArchives) {
+      els.refreshOrphanArchives.disabled = refreshRunning || state.orphanArchivesDeleting;
+    }
+    if (els.deleteOrphanArchives) {
+      els.deleteOrphanArchives.disabled = state.orphanArchivesDeleting || refreshRunning;
+    }
+  }
+
+  function scheduleOrphanArchiveStatusRefresh(orphanArchives) {
+    window.clearTimeout(state.orphanArchiveRefreshTimer);
+    state.orphanArchiveRefreshTimer = null;
+    if (!orphanArchives || !orphanArchives.refreshing) return;
+
+    state.orphanArchiveRefreshTimer = window.setTimeout(() => {
+      if (state.activePage === "settings") guarded(loadOrphanArchiveStatus);
+    }, 2500);
+  }
+
+  function orphanArchiveStatusText(orphanArchives) {
+    if (state.orphanArchivesDeleting) return "Удаление выполняется...";
+    if (state.orphanArchivesRefreshing || (orphanArchives && orphanArchives.refreshing)) {
+      return "Расчёт размера выполняется в фоне";
+    }
+    if (!orphanArchives) return "Статистика осиротевших архивов недоступна";
+    if (orphanArchives.status === "pending") return "Размер ещё не посчитан";
+    if (orphanArchives.status === "unavailable") return "Статистика осиротевших архивов недоступна";
+
+    const totalBytes = Number(orphanArchives.totalBytes) || 0;
+    const directoryCount = Number(orphanArchives.directoryCount) || 0;
+    const archiveCount = Number(orphanArchives.archiveDirectoryCount) || 0;
+    const previewCount = Number(orphanArchives.previewDirectoryCount) || 0;
+    const parts = [
+      `всего ${formatBytes(totalBytes)}`,
+      `архивы ${formatBytes(orphanArchives.archiveBytes)}/${archiveCount}`,
+      `превью ${formatBytes(orphanArchives.previewBytes)}/${previewCount}`,
+      `${directoryCount} каталог(ов)`
+    ];
+
+    if (orphanArchives.status === "deleted") {
+      parts.unshift(`удалено ${formatBytes(orphanArchives.deletedBytes || 0)}`);
+    }
+    if (orphanArchives.status === "partial") {
+      parts.unshift(`частично удалено ${formatBytes(orphanArchives.deletedBytes || 0)}`);
+      parts.push(`ошибок ${Array.isArray(orphanArchives.failed) ? orphanArchives.failed.length : 0}`);
+    }
+    if (orphanArchives.refreshing) parts.push("обновляется");
+    if (orphanArchives.stale) parts.push("кэш устарел");
+    if (orphanArchives.scannedAt) parts.push(`скан ${formatIsoDateTime(orphanArchives.scannedAt)}`);
+
+    return parts.join(" · ");
+  }
+
+  function orphanArchiveDeleteToast(orphanArchives) {
+    if (!orphanArchives) return "Удаление осиротевших архивов завершено";
+    const deletedBytes = Number(orphanArchives.deletedBytes) || 0;
+    const deletedCount = Number(orphanArchives.deletedDirectoryCount) || 0;
+    const failedCount = Array.isArray(orphanArchives.failed) ? orphanArchives.failed.length : 0;
+    if (failedCount > 0) {
+      return `Удалено ${formatBytes(deletedBytes)} / ${deletedCount} каталог(ов), ошибок: ${failedCount}`;
+    }
+    return `Удалено ${formatBytes(deletedBytes)} / ${deletedCount} каталог(ов)`;
   }
 
   function renderServerConfig() {
@@ -6108,6 +6230,12 @@
       renderApiLinksIfOpen(selectedStream());
     });
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
+    if (els.refreshOrphanArchives) {
+      els.refreshOrphanArchives.addEventListener("click", () => guarded(refreshOrphanArchives));
+    }
+    if (els.deleteOrphanArchives) {
+      els.deleteOrphanArchives.addEventListener("click", () => guarded(deleteOrphanArchives));
+    }
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
       state.summaryFilter = null;
@@ -6456,6 +6584,7 @@
         await loadServerVersion();
         await loadLicenseStatus();
         await loadServerConfig();
+        await loadOrphanArchiveStatus();
       });
     }
   }

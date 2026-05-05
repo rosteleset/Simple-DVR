@@ -46,6 +46,9 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(data-page="clients")
     assert conn.resp_body =~ ~s(data-page="onvif")
     assert conn.resp_body =~ ~s(data-page="settings")
+    assert conn.resp_body =~ ~s(id="refresh-orphan-archives")
+    assert conn.resp_body =~ ~s(id="delete-orphan-archives")
+    assert conn.resp_body =~ "Осиротевшие архивы"
     refute conn.resp_body =~ ~s(data-page="system")
     assert conn.resp_body =~ ~s(id="page-dashboard")
     assert conn.resp_body =~ ~s(id="page-settings")
@@ -210,6 +213,8 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert dashboard_js_conn.resp_body =~ "formatChartTooltipValue"
     assert dashboard_js_conn.resp_body =~ "switchDashboardMode"
     assert dashboard_js_conn.resp_body =~ "setHistoryRange"
+    assert dashboard_js_conn.resp_body =~ "orphanArchiveDiskRow"
+    assert dashboard_js_conn.resp_body =~ "archiveOrphans"
     assert timeline_js_conn.resp_body =~ "renderIntervalTimeline"
     assert timeline_js_conn.resp_body =~ "intervalBounds"
     assert timeline_js_conn.resp_body =~ "onSelectionChange"
@@ -222,6 +227,10 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "filteredStreams"
     assert js_conn.resp_body =~ "apiGroups"
     assert js_conn.resp_body =~ "copyToClipboard"
+    assert js_conn.resp_body =~ "loadOrphanArchiveStatus"
+    assert js_conn.resp_body =~ "refreshOrphanArchives"
+    assert js_conn.resp_body =~ "/api/system/orphan-archives/scan"
+    assert js_conn.resp_body =~ "/api/system/orphan-archives"
     assert js_conn.resp_body =~ "embedUrl"
     assert js_conn.resp_body =~ "renderEmbedPlayer"
     assert js_conn.resp_body =~ "Embed player"
@@ -422,6 +431,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".settings-grid"
     assert css_conn.resp_body =~ ".global-settings-grid"
     assert css_conn.resp_body =~ ".settings-checks"
+    assert css_conn.resp_body =~ ".settings-maintenance"
     assert css_conn.resp_body =~ ".stream-tags"
     assert css_conn.resp_body =~ ".stream-tag.is-good"
     assert css_conn.resp_body =~ ".bulk-toolbar"
@@ -474,6 +484,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "historyMemoryLayers"
     assert js_conn.resp_body =~ "historyDvrMemoryBytes"
     assert js_conn.resp_body =~ "renderDiskDetails"
+    assert js_conn.resp_body =~ "orphanArchiveDiskMeta"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -486,6 +497,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".legend-item.is-root-disk"
     assert css_conn.resp_body =~ ".legend-item.is-dvr-disk"
     assert css_conn.resp_body =~ ".disk-detail-row"
+    assert css_conn.resp_body =~ ".disk-row.is-orphan-archive"
     assert css_conn.resp_body =~ ".topnav-item"
     assert css_conn.resp_body =~ ".topnav-item.is-active"
     assert css_conn.resp_body =~ ".app-copyright"

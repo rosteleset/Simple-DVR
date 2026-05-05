@@ -197,7 +197,7 @@
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
     renderIngestProfile(snapshot.ingestProfile || {});
     renderNetwork(snapshot.network || {}, snapshot, previous);
-    renderDisks(snapshot.disks || []);
+    renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null);
     renderBeam(snapshot);
   }
 
@@ -1657,9 +1657,9 @@
     }
   }
 
-  function renderDisks(disks) {
+  function renderDisks(disks, orphanArchives) {
     els.diskList.innerHTML = "";
-    if (disks.length === 0) {
+    if (disks.length === 0 && !orphanArchives) {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = "Нет данных по дискам";
@@ -1678,6 +1678,60 @@
       row.appendChild(meta);
       els.diskList.appendChild(row);
     }
+
+    if (orphanArchives) {
+      els.diskList.appendChild(orphanArchiveDiskRow(orphanArchives));
+    }
+  }
+
+  function orphanArchiveDiskRow(orphanArchives) {
+    const row = document.createElement("div");
+    row.className = "disk-row is-orphan-archive";
+
+    const summary = document.createElement("div");
+    summary.className = "disk-orphan-summary";
+    const label = document.createElement("span");
+    label.textContent = "Осиротевшие архивы";
+    const value = document.createElement("strong");
+    value.textContent = orphanArchiveDiskValue(orphanArchives);
+    summary.append(label, value);
+
+    const meta = document.createElement("div");
+    meta.className = "disk-meta";
+    meta.textContent = orphanArchiveDiskMeta(orphanArchives);
+
+    row.append(summary, meta);
+    return row;
+  }
+
+  function orphanArchiveDiskValue(orphanArchives) {
+    if (!orphanArchives) return "-";
+    if (orphanArchives.status === "pending") {
+      return orphanArchives.refreshing ? "расчёт..." : "не считалось";
+    }
+    if (orphanArchives.status === "unavailable") return "-";
+    return formatBytes(orphanArchives.totalBytes);
+  }
+
+  function orphanArchiveDiskMeta(orphanArchives) {
+    if (!orphanArchives) return "нет данных";
+    if (orphanArchives.status === "pending") {
+      return orphanArchives.refreshing
+        ? "размер считается в фоне, без блокировки обновления мониторинга"
+        : "расчёт запускается вручную в настройках";
+    }
+    if (orphanArchives.status === "unavailable") return "статистика недоступна";
+
+    const archiveCount = Number(orphanArchives.archiveDirectoryCount) || 0;
+    const previewCount = Number(orphanArchives.previewDirectoryCount) || 0;
+    const parts = [
+      `архив ${formatBytes(orphanArchives.archiveBytes)} / ${archiveCount} каталог(ов)`,
+      `превью ${formatBytes(orphanArchives.previewBytes)} / ${previewCount} каталог(ов)`
+    ];
+    if (orphanArchives.refreshing) parts.push("обновляется");
+    if (orphanArchives.stale) parts.push("кэш устарел");
+    if (orphanArchives.scannedAt) parts.push(`скан ${formatDateTime(orphanArchives.scannedAt)}`);
+    return parts.join(" · ");
   }
 
   function renderBeam(snapshot) {
