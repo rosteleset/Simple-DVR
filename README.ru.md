@@ -351,6 +351,9 @@ cache на сервер не ставятся. Подробный runbook со �
 и Linux x86-64 NIF находится в
 [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).
 
+План интеграции управления потоками из RBT через механизмы кастомизации:
+[docs/rbt-sesame-dvr-integration-todo.ru.md](docs/rbt-sesame-dvr-integration-todo.ru.md).
+
 После deploy можно запустить smoke-check:
 
 ```bash
