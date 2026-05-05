@@ -381,10 +381,10 @@ scripts/deploy-protected-artifact.sh \
 
 ### Trial self-service bootstrap
 
-Для публичного 60-day trial на Ubuntu 24.04 x86-64 можно выдать только trial
-activation key и одну команду. Bootstrap installer сам считает host fingerprint,
-активирует signed `license.json` через license server, скачивает текущий
-protected artifact из static download directory и вызывает
+Для публичного 60-day trial можно выдать trial activation key и одну команду.
+Bootstrap installer сам считает host fingerprint, активирует signed
+`license.json` через license server, выбирает artifact из public index по
+OS/arch и вызывает
 `install-protected-artifact.sh`:
 
 ```bash
@@ -399,10 +399,18 @@ https://isdn.sesameware.com/sesame-dvr-license/
 https://isdn.sesameware.com/sesame-dvr-artifacts/
 ```
 
-Текущий artifact публикуется как `no-ERTS` Ubuntu 24.04 build, поэтому
-bootstrap при необходимости ставит runtime packages через `apt-get`
-(`erlang-nox`, `ffmpeg` и базовые утилиты). Для другого OS/arch нужен отдельный
-artifact channel или self-contained release.
+Trial artifacts публикуются в
+`https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json`.
+Штатная матрица: Ubuntu 22.04/24.04, Debian 12/13, `amd64` и `arm64`.
+Artifacts собираются как include-ERTS release, поэтому bootstrap ставит только
+системные runtime dependencies вроде `ffmpeg` и базовых утилит, без
+`erlang-nox`.
+
+Матрицу собрать и опубликовать можно так:
+
+```bash
+scripts/publish-trial-artifact-matrix.sh --client onvif.mlzone.ru --commit HEAD
+```
 
 ### Legacy workaround: ручная no-ERTS сборка
 

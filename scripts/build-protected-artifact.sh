@@ -9,6 +9,7 @@ COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-bootstrap-customer-specific}"
 BUILD_ID="${BUILD_ID:-}"
 PROFILE="${PROFILE:-ubuntu24-otp25}"
+INCLUDE_ERTS="${INCLUDE_ERTS:-}"
 
 IMAGE="${IMAGE:-}"
 PLATFORM="${PLATFORM:-}"
@@ -40,10 +41,19 @@ Options:
   --commit <rev>                     Git commit/revision to package. Default: HEAD.
   --target-profile <name>            Target profile:
                                       ubuntu24-otp25 (default),
+                                      ubuntu22-amd64,
+                                      ubuntu24-amd64,
+                                      debian12-amd64,
+                                      debian13-amd64,
+                                      ubuntu24-arm64,
+                                      debian12-arm64,
+                                      debian13-arm64,
                                       otp281-ffmpeg58,
                                       video-server.
   --channel <name>                   Artifact channel. Default: $CHANNEL.
   --build-id <id>                    Artifact build id. Default: <commit>-<built-at>.
+  --include-erts                     Build self-contained release with ERTS.
+  --no-include-erts                  Build no-ERTS release.
   --image <name:tag>                 BEAM builder image.
   --platform <platform>              Docker platform for BEAM build.
   --dockerfile <path>                Dockerfile for rebuilding BEAM builder image.
@@ -51,9 +61,9 @@ Options:
   --cache-prefix <name>              Docker volume prefix for BEAM caches.
 
 NIF options:
-  --build-nif                        Build fresh Linux amd64 NIF in Docker.
+  --build-nif                        Build fresh target Linux NIF in Docker.
   --reuse-nif                        Reuse NIF from --nif-artifact/latest client artifact.
-  --nif-artifact <tar.gz>            Release artifact to reuse linux-amd64 NIF from.
+  --nif-artifact <tar.gz>            Release artifact to reuse target Linux NIF from.
   --allow-stale-nif-reuse            Allow NIF reuse even if native paths changed.
   --nif-image <name:tag>             Native builder image.
   --nif-platform <platform>          Docker platform for native builder.
@@ -95,6 +105,14 @@ while [[ $# -gt 0 ]]; do
     --build-id)
       BUILD_ID="${2:?}"
       shift 2
+      ;;
+    --include-erts)
+      INCLUDE_ERTS=true
+      shift
+      ;;
+    --no-include-erts)
+      INCLUDE_ERTS=false
+      shift
       ;;
     --image)
       IMAGE="${2:?}"
@@ -178,7 +196,9 @@ done
 
 case "$PROFILE" in
   ubuntu24-otp25)
-    : "${IMAGE:=sesame-dvr-builder:ubuntu24-otp25-elixir1184}"
+    : "${INCLUDE_ERTS:=false}"
+    TARGET_ARCH="amd64"
+    : "${IMAGE:=sesame-dvr-builder:ubuntu24-otp25-elixir1184-$TARGET_ARCH}"
     : "${PLATFORM:=linux/arm64}"
     : "${DOCKERFILE:=$ROOT_DIR/docker/builder/ubuntu24-otp25-elixir1184/Dockerfile}"
     : "${CACHE_PREFIX:=sesame-dvr-builder}"
@@ -195,7 +215,87 @@ case "$PROFILE" in
     TARGET_KERNEL="8.5.4.2"
     TARGET_STDLIB="4.3.1.3"
     ;;
+  ubuntu22-amd64|ubuntu22-arm64)
+    : "${INCLUDE_ERTS:=true}"
+    TARGET_ARCH="${PROFILE##*-}"
+    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.21-ubuntu-jammy-20260410}"
+    : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${CACHE_PREFIX:=sesame-dvr-builder-ubuntu22-$TARGET_ARCH}"
+    : "${NIF_MODE:=build}"
+    : "${NIF_IMAGE:=sesame-dvr-native-builder:ubuntu22-ffmpeg4-$TARGET_ARCH}"
+    : "${NIF_PLATFORM:=linux/$TARGET_ARCH}"
+    : "${NIF_DOCKERFILE:=$ROOT_DIR/docker/builder/native-ubuntu22-ffmpeg4/Dockerfile}"
+    : "${NIF_CACHE_PREFIX:=sesame-dvr-native-ubuntu22-ffmpeg4-$TARGET_ARCH}"
+    ARTIFACT_KIND="protected_includeerts_ubuntu2204_linux_${TARGET_ARCH}_nif"
+    ARTIFACT_NAME_PREFIX="sesame-dvr-includeerts-ubuntu2204-linux-${TARGET_ARCH}-nif-protected"
+    TARGET_DISTRIBUTION="Ubuntu 22.04 LTS"
+    TARGET_OTP="auto"
+    TARGET_ERTS="auto"
+    TARGET_KERNEL="auto"
+    TARGET_STDLIB="auto"
+    ;;
+  ubuntu24-amd64|ubuntu24-arm64)
+    : "${INCLUDE_ERTS:=true}"
+    TARGET_ARCH="${PROFILE##*-}"
+    : "${IMAGE:=sesame-dvr-builder:ubuntu24-otp25-elixir1184}"
+    : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/ubuntu24-otp25-elixir1184/Dockerfile}"
+    : "${CACHE_PREFIX:=sesame-dvr-builder-ubuntu24-$TARGET_ARCH}"
+    : "${NIF_MODE:=build}"
+    : "${NIF_IMAGE:=sesame-dvr-native-builder:ubuntu24-ffmpeg6-$TARGET_ARCH}"
+    : "${NIF_PLATFORM:=linux/$TARGET_ARCH}"
+    : "${NIF_DOCKERFILE:=$ROOT_DIR/docker/builder/native-ubuntu24-ffmpeg6/Dockerfile}"
+    : "${NIF_CACHE_PREFIX:=sesame-dvr-native-ubuntu24-ffmpeg6-$TARGET_ARCH}"
+    ARTIFACT_KIND="protected_includeerts_ubuntu2404_linux_${TARGET_ARCH}_nif"
+    ARTIFACT_NAME_PREFIX="sesame-dvr-includeerts-ubuntu2404-linux-${TARGET_ARCH}-nif-protected"
+    TARGET_DISTRIBUTION="Ubuntu 24.04 LTS"
+    TARGET_OTP="auto"
+    TARGET_ERTS="auto"
+    TARGET_KERNEL="auto"
+    TARGET_STDLIB="auto"
+    ;;
+  debian12-amd64|debian12-arm64)
+    : "${INCLUDE_ERTS:=true}"
+    TARGET_ARCH="${PROFILE##*-}"
+    : "${IMAGE:=hexpm/elixir:1.19.5-erlang-27.3.2-debian-bookworm-20260421}"
+    : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${CACHE_PREFIX:=sesame-dvr-builder-debian12-$TARGET_ARCH}"
+    : "${NIF_MODE:=build}"
+    : "${NIF_IMAGE:=sesame-dvr-native-builder:debian12-ffmpeg5-$TARGET_ARCH}"
+    : "${NIF_PLATFORM:=linux/$TARGET_ARCH}"
+    : "${NIF_DOCKERFILE:=$ROOT_DIR/docker/builder/native-debian12-ffmpeg5/Dockerfile}"
+    : "${NIF_CACHE_PREFIX:=sesame-dvr-native-debian12-ffmpeg5-$TARGET_ARCH}"
+    ARTIFACT_KIND="protected_includeerts_debian12_linux_${TARGET_ARCH}_nif"
+    ARTIFACT_NAME_PREFIX="sesame-dvr-includeerts-debian12-linux-${TARGET_ARCH}-nif-protected"
+    TARGET_DISTRIBUTION="Debian 12 bookworm"
+    TARGET_OTP="auto"
+    TARGET_ERTS="auto"
+    TARGET_KERNEL="auto"
+    TARGET_STDLIB="auto"
+    ;;
+  debian13-amd64|debian13-arm64)
+    : "${INCLUDE_ERTS:=true}"
+    TARGET_ARCH="${PROFILE##*-}"
+    : "${IMAGE:=sesame-dvr-builder:debian13-otp27-elixir1184-$TARGET_ARCH}"
+    : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/debian13-otp27-elixir1184/Dockerfile}"
+    : "${CACHE_PREFIX:=sesame-dvr-builder-debian13-$TARGET_ARCH}"
+    : "${NIF_MODE:=build}"
+    : "${NIF_IMAGE:=sesame-dvr-native-builder:debian13-ffmpeg7-$TARGET_ARCH}"
+    : "${NIF_PLATFORM:=linux/$TARGET_ARCH}"
+    : "${NIF_DOCKERFILE:=$ROOT_DIR/docker/builder/native-debian13-ffmpeg7/Dockerfile}"
+    : "${NIF_CACHE_PREFIX:=sesame-dvr-native-debian13-ffmpeg7-$TARGET_ARCH}"
+    ARTIFACT_KIND="protected_includeerts_debian13_linux_${TARGET_ARCH}_nif"
+    ARTIFACT_NAME_PREFIX="sesame-dvr-includeerts-debian13-linux-${TARGET_ARCH}-nif-protected"
+    TARGET_DISTRIBUTION="Debian 13 trixie"
+    TARGET_OTP="auto"
+    TARGET_ERTS="auto"
+    TARGET_KERNEL="auto"
+    TARGET_STDLIB="auto"
+    ;;
   otp281-ffmpeg58|video-server)
+    : "${INCLUDE_ERTS:=false}"
+    TARGET_ARCH="amd64"
     : "${IMAGE:=hexpm/elixir:1.19.5-erlang-28.1-ubuntu-jammy-20260410}"
     : "${PLATFORM:=linux/arm64}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-otp281}"
@@ -221,6 +321,20 @@ case "$PROFILE" in
     exit 2
     ;;
 esac
+
+case "$TARGET_ARCH" in
+  amd64)
+    TARGET_PLATFORM_ARCH="x86-64"
+    ;;
+  arm64)
+    TARGET_PLATFORM_ARCH="aarch64|ARM aarch64"
+    ;;
+  *)
+    echo "Unsupported target arch: $TARGET_ARCH" >&2
+    exit 2
+    ;;
+esac
+NIF_TARGET="linux-$TARGET_ARCH"
 
 if [[ -z "$CLIENT" ]]; then
   echo "--client is required" >&2
@@ -350,12 +464,75 @@ PY
         sed -n '1,50p'
     )"
     if [[ -n "$changed_native_paths" ]]; then
-      echo "Refusing to reuse linux-amd64 NIF from $previous_nif_commit; native paths changed:" >&2
+      echo "Refusing to reuse target NIF from $previous_nif_commit; native paths changed:" >&2
       printf '%s\n' "$changed_native_paths" >&2
-      echo "Build a fresh linux-amd64 NIF artifact or pass --allow-stale-nif-reuse explicitly." >&2
+      echo "Build a fresh target NIF artifact or pass --allow-stale-nif-reuse explicitly." >&2
       exit 1
     fi
   fi
+}
+
+ensure_beam_builder_image() {
+  : "${IMAGE:?IMAGE is required}"
+  : "${PLATFORM:?PLATFORM is required}"
+
+  local actual_platform=""
+  if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    actual_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")"
+  fi
+
+  if [[ "$REBUILD_IMAGE" -eq 1 ]]; then
+    if [[ -z "$DOCKERFILE" ]]; then
+      echo "Cannot rebuild image without --dockerfile for profile $PROFILE" >&2
+      exit 1
+    fi
+    docker build --platform "$PLATFORM" -t "$IMAGE" -f "$DOCKERFILE" "$ROOT_DIR"
+  elif [[ "$actual_platform" != "$PLATFORM" ]]; then
+    if [[ -n "$DOCKERFILE" ]]; then
+      docker build --platform "$PLATFORM" -t "$IMAGE" -f "$DOCKERFILE" "$ROOT_DIR"
+    else
+      docker pull --platform "$PLATFORM" "$IMAGE"
+    fi
+  fi
+}
+
+resolve_auto_beam_versions() {
+  if [[ "$TARGET_OTP" != "auto" && "$TARGET_ERTS" != "auto" && "$TARGET_KERNEL" != "auto" && "$TARGET_STDLIB" != "auto" ]]; then
+    return 0
+  fi
+
+  local metadata
+  metadata="$(
+    docker run --rm --platform "$PLATFORM" "$IMAGE" erl -noshell -eval '
+      {ok, KernelVsn} = application:get_key(kernel, vsn),
+      {ok, StdlibVsn} = application:get_key(stdlib, vsn),
+      io:format("otp=~s~nerts=~s~nkernel=~s~nstdlib=~s~n", [
+        erlang:system_info(otp_release),
+        erlang:system_info(version),
+        KernelVsn,
+        StdlibVsn
+      ]),
+      halt().
+    '
+  )"
+
+  local key value
+  while IFS='=' read -r key value; do
+    case "$key" in
+      otp)
+        [[ "$TARGET_OTP" == "auto" ]] && TARGET_OTP="$value"
+        ;;
+      erts)
+        [[ "$TARGET_ERTS" == "auto" ]] && TARGET_ERTS="$value"
+        ;;
+      kernel)
+        [[ "$TARGET_KERNEL" == "auto" ]] && TARGET_KERNEL="$value"
+        ;;
+      stdlib)
+        [[ "$TARGET_STDLIB" == "auto" ]] && TARGET_STDLIB="$value"
+        ;;
+    esac
+  done <<< "$metadata"
 }
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-artifact.XXXXXX")"
@@ -403,7 +580,7 @@ case "$NIF_MODE" in
       NIF_ARTIFACT="$(latest_client_artifact || true)"
     fi
     if [[ -z "$NIF_ARTIFACT" || ! -f "$NIF_ARTIFACT" ]]; then
-      echo "Missing reusable linux-amd64 NIF artifact. Pass --nif-artifact <tar.gz> or --build-nif." >&2
+      echo "Missing reusable target NIF artifact. Pass --nif-artifact <tar.gz> or --build-nif." >&2
       exit 1
     fi
     NIF_ARTIFACT="$(cd "$(dirname "$NIF_ARTIFACT")" && pwd)/$(basename "$NIF_ARTIFACT")"
@@ -430,11 +607,16 @@ case "$NIF_MODE" in
     ;;
   build)
     : "${NIF_IMAGE:?NIF_IMAGE is required for --build-nif}"
-    : "${NIF_PLATFORM:=linux/amd64}"
+    : "${NIF_PLATFORM:=linux/$TARGET_ARCH}"
     : "${NIF_DOCKERFILE:?NIF_DOCKERFILE is required for --build-nif}"
     : "${NIF_CACHE_PREFIX:=sesame-dvr-native}"
 
-    if [[ "$REBUILD_NIF_IMAGE" -eq 1 ]] || ! docker image inspect "$NIF_IMAGE" >/dev/null 2>&1; then
+    NIF_IMAGE_PLATFORM=""
+    if docker image inspect "$NIF_IMAGE" >/dev/null 2>&1; then
+      NIF_IMAGE_PLATFORM="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$NIF_IMAGE")"
+    fi
+
+    if [[ "$REBUILD_NIF_IMAGE" -eq 1 || "$NIF_IMAGE_PLATFORM" != "$NIF_PLATFORM" ]]; then
       docker build --platform "$NIF_PLATFORM" -t "$NIF_IMAGE" -f "$NIF_DOCKERFILE" "$ROOT_DIR"
     fi
 
@@ -465,13 +647,16 @@ case "$NIF_MODE" in
     ;;
 esac
 
-if ! file "$SRC_DIR/priv/native/sesame_dvr_native.so" | grep -q 'ELF 64-bit.*x86-64'; then
-  echo "sesame_dvr_native.so is not a linux x86-64 NIF" >&2
+if ! file "$SRC_DIR/priv/native/sesame_dvr_native.so" | grep -Eq "ELF 64-bit.*($TARGET_PLATFORM_ARCH)"; then
+  echo "sesame_dvr_native.so is not a linux $TARGET_ARCH NIF" >&2
   file "$SRC_DIR/priv/native/sesame_dvr_native.so" >&2 || true
   exit 1
 fi
 
 NIF_SHA="$(sha256_file "$SRC_DIR/priv/native/sesame_dvr_native.so")"
+
+ensure_beam_builder_image
+resolve_auto_beam_versions
 
 SESAME_DVR_VERSION_COMMIT_SHA="$COMMIT_SHA" \
 SESAME_DVR_VERSION_COMMIT="$COMMIT_SHORT" \
@@ -482,36 +667,27 @@ SESAME_DVR_VERSION_BUILD_ID="$BUILD_ID" \
 SESAME_DVR_VERSION_CHANNEL="$CHANNEL" \
 SESAME_DVR_VERSION_PROTECTED=true \
 SESAME_DVR_VERSION_TARGET_OS=linux \
-SESAME_DVR_VERSION_TARGET_ARCH=amd64 \
+SESAME_DVR_VERSION_TARGET_ARCH="$TARGET_ARCH" \
 SESAME_DVR_VERSION_TARGET_DISTRIBUTION="$TARGET_DISTRIBUTION" \
 SESAME_DVR_VERSION_TARGET_OTP="$TARGET_OTP" \
 SESAME_DVR_VERSION_TARGET_ERTS="$TARGET_ERTS" \
-SESAME_DVR_VERSION_TARGET_INCLUDE_ERTS=false \
+SESAME_DVR_VERSION_TARGET_INCLUDE_ERTS="$INCLUDE_ERTS" \
 SESAME_DVR_VERSION_NIF_NAME=sesame_dvr_native.so \
 SESAME_DVR_VERSION_NIF_SHA256="$NIF_SHA" \
-SESAME_DVR_VERSION_NIF_TARGET=linux-amd64 \
+SESAME_DVR_VERSION_NIF_TARGET="$NIF_TARGET" \
 SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
 SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
 SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_SHA256="$LICENSE_PUBLIC_KEY_SHA" \
   "$SRC_DIR/scripts/write-version-info.sh" "$SRC_DIR/priv/server-version.json"
 
-if [[ "$REBUILD_IMAGE" -eq 1 ]]; then
-  if [[ -z "$DOCKERFILE" ]]; then
-    echo "Cannot rebuild image without --dockerfile for profile $PROFILE" >&2
-    exit 1
-  fi
-  docker build --platform "$PLATFORM" -t "$IMAGE" -f "$DOCKERFILE" "$ROOT_DIR"
-elif [[ -n "$DOCKERFILE" ]] && ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  docker build --platform "$PLATFORM" -t "$IMAGE" -f "$DOCKERFILE" "$ROOT_DIR"
-fi
-
 docker run --rm \
   --platform "$PLATFORM" \
   -e MIX_ENV=prod \
-  -e SESAME_DVR_RELEASE_INCLUDE_ERTS=false \
+  -e SESAME_DVR_RELEASE_INCLUDE_ERTS="$INCLUDE_ERTS" \
   -e SOURCE_DATE_EPOCH="$COMMIT_EPOCH" \
   -e ARTIFACT_NAME="$ARTIFACT_NAME" \
   -e TARGET_ERTS="$TARGET_ERTS" \
+  -e TARGET_PLATFORM_ARCH="$TARGET_PLATFORM_ARCH" \
   -v "$SRC_DIR:/work/src" \
   -v "$ARTIFACT_DIR:/work/artifacts" \
   -v "${CACHE_PREFIX}-mix:/root/.mix" \
@@ -534,12 +710,23 @@ docker run --rm \
       mix local.rebar --force
     fi
     mix deps.get --only prod
-    mix compile --force
+    if ! mix compile; then
+      echo "mix compile failed; cleaning BEAM build cache and retrying" >&2
+      find _build -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+      find deps -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+      mix deps.get --only prod
+      mix deps.compile
+      mix compile
+    fi
     rm -rf /work/release
     mix release sesame_dvr --overwrite --path /work/release/sesame_dvr
-    test ! -d /work/release/sesame_dvr/erts-*
+    if [[ "${SESAME_DVR_RELEASE_INCLUDE_ERTS}" == "true" ]]; then
+      test -d /work/release/sesame_dvr/erts-*
+    else
+      test ! -d /work/release/sesame_dvr/erts-*
+    fi
     file /work/release/sesame_dvr/lib/sesame_dvr-*/priv/native/sesame_dvr_native.so |
-      grep -q "ELF 64-bit.*x86-64"
+      grep -Eq "ELF 64-bit.*(${TARGET_PLATFORM_ARCH})"
     cat /work/release/sesame_dvr/releases/start_erl.data | tee /work/artifacts/start_erl.data
     grep -q "^${TARGET_ERTS} " /work/artifacts/start_erl.data
     strings /work/release/sesame_dvr/releases/0.1.0/start.boot |
@@ -599,10 +786,13 @@ NIF_BUILT_ON="$NIF_BUILT_ON" \
 REUSED_NIF_ARTIFACT="$REUSED_NIF_ARTIFACT" \
 ALLOW_FFMPEG_CLI_SMOKE="$ALLOW_FFMPEG_CLI_SMOKE" \
 TARGET_DISTRIBUTION="$TARGET_DISTRIBUTION" \
+TARGET_ARCH="$TARGET_ARCH" \
 TARGET_OTP="$TARGET_OTP" \
 TARGET_ERTS="$TARGET_ERTS" \
 TARGET_KERNEL="$TARGET_KERNEL" \
 TARGET_STDLIB="$TARGET_STDLIB" \
+TARGET_INCLUDE_ERTS="$INCLUDE_ERTS" \
+NIF_TARGET="$NIF_TARGET" \
 python3 - <<'PY'
 import json
 import os
@@ -615,13 +805,13 @@ allow_ffmpeg_cli_smoke = os.environ["ALLOW_FFMPEG_CLI_SMOKE"] == "1"
 
 target = {
     "os": "linux",
-    "arch": "amd64",
+    "arch": os.environ["TARGET_ARCH"],
     "distribution": os.environ["TARGET_DISTRIBUTION"],
     "otp": os.environ["TARGET_OTP"],
     "erts": os.environ["TARGET_ERTS"],
     "kernel": os.environ["TARGET_KERNEL"],
     "stdlib": os.environ["TARGET_STDLIB"],
-    "includeErts": False,
+    "includeErts": os.environ["TARGET_INCLUDE_ERTS"] == "true",
 }
 
 builder = {
@@ -742,7 +932,7 @@ artifact_contract = {
             {
                 "name": "sesame_dvr_native.so",
                 "sha256": os.environ["NIF_SHA"],
-                "target": "linux-amd64",
+                "target": os.environ["NIF_TARGET"],
             }
         ]
     },
@@ -806,7 +996,7 @@ Build ID: {os.environ['BUILD_ID']}
 Channel: {os.environ['CHANNEL']}
 Artifact SHA256: {os.environ['ARTIFACT_SHA']}
 Protected: true
-Target: {os.environ['TARGET_DISTRIBUTION']}, no-ERTS, OTP {os.environ['TARGET_OTP']}, linux amd64 NIF
+Target: {os.environ['TARGET_DISTRIBUTION']}, include ERTS: {os.environ['TARGET_INCLUDE_ERTS']}, OTP {os.environ['TARGET_OTP']}, {os.environ['NIF_TARGET']} NIF
 Contract: artifact.json schema sesame-dvr-artifact-v1
 Builder: {os.environ['IMAGE']} ({os.environ['PLATFORM']})
 {nif_line}

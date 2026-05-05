@@ -20,7 +20,9 @@ defmodule SesameDvr.Web.LiveController do
     Profiling.span("web.live_controller.show", %{camera: camera_name, resource: resource}, fn ->
       case ControllerHelpers.fetch_camera(camera_name) do
         {:ok, config, camera} ->
-          with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", false) do
+          with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", false),
+               {:ok, conn} <-
+                 ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]) do
             conn
             |> fetch_query_params()
             |> send_playlist(config, camera, camera_name, resource)

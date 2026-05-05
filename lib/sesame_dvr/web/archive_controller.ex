@@ -73,7 +73,9 @@ defmodule SesameDvr.Web.ArchiveController do
       fn ->
         case ControllerHelpers.fetch_camera(camera_name) do
           {:ok, config, camera} ->
-            with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true) do
+            with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
+                 {:ok, conn} <-
+                   ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]) do
               conn
               |> fetch_query_params()
               |> send_playlist(config, camera, camera_name, start_unix, end_unix, resource)
@@ -130,7 +132,8 @@ defmodule SesameDvr.Web.ArchiveController do
   defp do_export_mp4(conn, camera_name, from, duration) do
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, _config, camera} ->
-        with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true) do
+        with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
+             {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["mp4_export", "archive"]) do
           send_mp4_export(conn, camera_name, from, duration)
         else
           {:error, conn, status, body} -> send_resp(conn, status, body)

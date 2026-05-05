@@ -5,7 +5,8 @@ SCRIPT_NAME="$(basename "$0")"
 BOOTSTRAP_VERSION="1"
 
 LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com/sesame-dvr-license}"
-ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/linux-amd64/latest/artifact.json}"
+ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
+ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
 LICENSE_KEY="${SESAME_DVR_TRIAL_KEY:-}"
 LICENSE_KEY_FILE=""
@@ -42,12 +43,13 @@ Options:
   --license-key-file PATH       Read trial/activation key from file.
   --server-name NAME            Optional label stored in the issued license.
   --license-server-url URL      Default: $LICENSE_SERVER_URL
-  --artifact-json-url URL       Default: $ARTIFACT_JSON_URL
+  --artifact-index-url URL      Default: $ARTIFACT_INDEX_URL
+  --artifact-json-url URL       Override automatic OS/arch artifact selection.
   --installer-url URL           Default: $INSTALLER_URL
   --tmp-dir PATH                Default: /var/dvr/tmp.
-  --install-system-deps         Install required Ubuntu packages with apt-get.
+  --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
   --no-install-system-deps      Do not install system packages.
-  --allow-unsupported-os        Continue on non-Ubuntu-24.04 hosts.
+  --allow-unsupported-os        Continue host precheck on unsupported OS.
   --keep-work-dir               Keep downloaded files for debugging.
 
 Pass-through installer options:
@@ -129,6 +131,11 @@ while [[ $# -gt 0 ]]; do
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
+      shift 2
+      ;;
+    --artifact-index-url)
+      require_arg "$1" "${2:-}"
+      ARTIFACT_INDEX_URL="$2"
       shift 2
       ;;
     --artifact-json-url)
@@ -226,12 +233,39 @@ load_license_key() {
 
 check_target_host() {
   local arch os_id version_id
-  arch="$(uname -m)"
+  arch="$(host_arch)"
   case "$arch" in
-    x86_64|amd64) ;;
-    *) die "unsupported architecture $arch; current trial artifact is linux amd64" ;;
+    amd64|arm64) ;;
+    *) die "unsupported architecture $arch; no public trial artifact is available" ;;
   esac
 
+  read_os_release
+
+  if [[ "$ALLOW_UNSUPPORTED_OS" == "1" ]]; then
+    return 0
+  fi
+
+  case "$os_id:$version_id" in
+    ubuntu:22.04|ubuntu:24.04|debian:12|debian:13) ;;
+    *)
+      if [[ -n "$ARTIFACT_JSON_URL" ]]; then
+        warn "unsupported OS ${os_id:-unknown} ${version_id:-unknown}; continuing with explicit artifact"
+      else
+        die "unsupported OS ${os_id:-unknown} ${version_id:-unknown}; no public trial artifact is available. Pass --artifact-json-url for a custom artifact or --allow-unsupported-os to override host precheck."
+      fi
+      ;;
+  esac
+}
+
+host_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) printf '%s\n' "amd64" ;;
+    aarch64|arm64) printf '%s\n' "arm64" ;;
+    *) uname -m ;;
+  esac
+}
+
+read_os_release() {
   os_id=""
   version_id=""
   if [[ -r /etc/os-release ]]; then
@@ -239,14 +273,6 @@ check_target_host() {
     . /etc/os-release
     os_id="${ID:-}"
     version_id="${VERSION_ID:-}"
-  fi
-
-  if [[ "$ALLOW_UNSUPPORTED_OS" == "1" ]]; then
-    return 0
-  fi
-
-  if [[ "$os_id" != "ubuntu" || "$version_id" != "24.04" ]]; then
-    die "unsupported OS ${os_id:-unknown} ${version_id:-unknown}; current trial artifact targets Ubuntu 24.04 x86_64. Pass --allow-unsupported-os to override."
   fi
 }
 
@@ -261,9 +287,6 @@ install_system_deps() {
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
   done
 
-  if ! command -v erl >/dev/null 2>&1; then
-    missing+=("erlang-nox")
-  fi
   if ! command -v ffmpeg >/dev/null 2>&1; then
     missing+=("ffmpeg")
   fi
@@ -285,7 +308,7 @@ install_system_deps() {
   apt-get update
   apt-get install -y --no-install-recommends \
     ca-certificates curl python3 tar gzip coreutils findutils file gawk procps \
-    erlang-nox ffmpeg
+    ffmpeg
 }
 
 install_bootstrap_deps() {
@@ -326,6 +349,56 @@ download_file() {
   local out="$2"
   log "downloading $url"
   curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 600 "$url" -o "$out"
+}
+
+resolve_artifact_json_url() {
+  if [[ -n "$ARTIFACT_JSON_URL" ]]; then
+    log "using explicit artifact: $ARTIFACT_JSON_URL"
+    return 0
+  fi
+
+  local index_path="$WORK_DIR/artifact-index.json"
+  local arch os_id version_id
+  arch="$(host_arch)"
+  read_os_release
+
+  download_file "$ARTIFACT_INDEX_URL" "$index_path"
+  ARTIFACT_JSON_URL="$(
+    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+index_path, os_id, version_id, arch = sys.argv[1:5]
+index = json.loads(Path(index_path).read_text())
+artifacts = index.get("artifacts") or []
+
+def norm_version(value):
+    return str(value or "").strip()
+
+def match(item):
+    return (
+        item.get("os") == os_id
+        and norm_version(item.get("version")) == norm_version(version_id)
+        and item.get("arch") == arch
+        and item.get("artifactJsonUrl")
+    )
+
+for item in artifacts:
+    if match(item):
+        print(item["artifactJsonUrl"])
+        break
+else:
+    available = ", ".join(
+        f"{item.get('os')} {item.get('version')} {item.get('arch')}"
+        for item in artifacts
+    )
+    raise SystemExit(
+        f"no artifact in index for {os_id} {version_id} {arch}; available: {available}"
+    )
+PY
+  )"
+  log "selected artifact: $ARTIFACT_JSON_URL"
 }
 
 download_installer() {
@@ -569,6 +642,7 @@ main() {
   check_target_host
   install_bootstrap_deps
   prepare_workspace
+  resolve_artifact_json_url
   collect_fingerprint
   activate_license
   install_system_deps

@@ -95,9 +95,18 @@ defmodule SesameDvr.LicenseGuardTest do
 
     assert LicenseGuard.require_feature("webrtc", pid) == :ok
     assert LicenseGuard.require_feature(:webrtc, pid) == :ok
+    assert LicenseGuard.require_any_feature(["ptz", "webrtc"], pid) == :ok
     assert LicenseGuard.require_feature("ptz", pid) == {:error, {:feature_disabled, "ptz"}}
+
+    assert LicenseGuard.require_any_feature(["ptz", "audio"], pid) ==
+             {:error, {:feature_disabled, ["ptz", "audio"]}}
+
     assert LicenseGuard.limit("maxStreams", nil, pid) == 4
     assert LicenseGuard.limit(:missing, 9, pid) == 9
+    assert LicenseGuard.require_limit_available("maxStreams", 3, pid) == :ok
+
+    assert LicenseGuard.require_limit_available("maxStreams", 4, pid) ==
+             {:error, :max_streams_exceeded}
   end
 
   test "reports valid signed lease" do

@@ -11,8 +11,20 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.License
+  alias SesameDvr.LicenseGuard
+  alias SesameDvr.LicenseLease
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.Router
+
+  @license_now ~U[2026-04-28 12:00:00Z]
+  @license_version %{
+    buildId: "build-20260428",
+    channel: "bootstrap-customer-specific",
+    commitSha: "abcdef1234567890",
+    protected: true,
+    target: %{os: "linux", arch: "amd64"}
+  }
 
   setup do
     dvr_root = Path.join(System.tmp_dir!(), "sms_router_#{System.unique_integer([:positive])}")
@@ -242,6 +254,91 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert allowed_conn.status in [400, 503]
     refute allowed_conn.resp_body =~ "SRS"
+  end
+
+  test "license gate blocks WHEP and MP4 export after lease grace expires", %{
+    camera_name: camera_name
+  } do
+    configure_license_guard!(
+      ["protected", "webrtc", "archive"],
+      lease: %{features: ["protected", "webrtc", "archive"], valid_until: "2026-04-28T10:30:00Z"},
+      grace_period_seconds: 3_600
+    )
+
+    whep_conn =
+      conn(:post, "/#{camera_name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert whep_conn.status == 403
+    assert whep_conn.resp_body =~ "lease_expired"
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    export_conn =
+      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4")
+      |> Router.call([])
+
+    assert export_conn.status == 403
+    assert export_conn.resp_body =~ "lease_expired"
+  end
+
+  test "license gate blocks disabled WHEP feature", %{camera_name: camera_name} do
+    configure_license_guard!(["protected", "archive"])
+
+    conn =
+      conn(:post, "/#{camera_name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert conn.status == 403
+    assert conn.resp_body =~ "feature_disabled"
+  end
+
+  test "valid lease feature override allows archive playlist but blocks WHEP", %{
+    camera_name: camera_name
+  } do
+    configure_license_guard!(
+      ["protected", "webrtc", "archive"],
+      lease: %{features: ["protected", "archive"], valid_until: "2026-04-28T13:00:00Z"}
+    )
+
+    whep_conn =
+      conn(:post, "/#{camera_name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert whep_conn.status == 403
+    assert whep_conn.resp_body =~ "feature_disabled"
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    playlist_conn =
+      conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8")
+      |> Router.call([])
+
+    assert playlist_conn.status == 200
+    assert playlist_conn.resp_body =~ "#EXTM3U"
+  end
+
+  test "bootstrap offline license works without lease", %{camera_name: camera_name} do
+    configure_license_guard!(["protected", "hls_playlist"], lease: :none)
+
+    conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXTM3U"
+  end
+
+  test "license gate blocks HLS playlist when neither hls_playlist nor archive is enabled", %{
+    camera_name: camera_name
+  } do
+    configure_license_guard!(["protected", "webrtc"])
+
+    conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert conn.status == 403
+    assert conn.resp_body =~ "feature_disabled"
   end
 
   test "checks static auth on archive MP4 export and forwards query to internal playlist", %{
@@ -725,5 +822,128 @@ defmodule SesameDvr.Web.RouterTest do
     end)
 
     args_file
+  end
+
+  defp configure_license_guard!(features, opts \\ []) do
+    old_state = :sys.get_state(LicenseGuard)
+    {private_key, public_key} = rsa_key_pair()
+    license_path = write_license_document(valid_license_document(private_key, features))
+
+    lease_opts =
+      case Keyword.get(opts, :lease, :not_configured) do
+        :none ->
+          [
+            path: missing_license_path("sms_missing_license_lease"),
+            required: false,
+            now: @license_now,
+            version_info: @license_version
+          ]
+
+        :not_configured ->
+          [
+            path: missing_license_path("sms_missing_license_lease"),
+            required: false,
+            now: @license_now,
+            version_info: @license_version
+          ]
+
+        %{features: lease_features, valid_until: valid_until} ->
+          lease_path =
+            write_license_document(valid_lease_document(private_key, lease_features, valid_until))
+
+          [
+            path: lease_path,
+            required: true,
+            now: @license_now,
+            version_info: @license_version,
+            grace_period_seconds: Keyword.get(opts, :grace_period_seconds, 86_400)
+          ]
+      end
+
+    :sys.replace_state(LicenseGuard, fn state ->
+      %{
+        state
+        | status_opts: [
+            path: license_path,
+            required: true,
+            fingerprint: "host-fp",
+            now: @license_now,
+            public_key: public_key,
+            version_info: @license_version
+          ],
+          lease_opts: lease_opts,
+          refresh_interval_ms: 0
+      }
+    end)
+
+    LicenseGuard.refresh()
+
+    on_exit(fn ->
+      :sys.replace_state(LicenseGuard, fn state ->
+        %{
+          state
+          | status_opts: old_state.status_opts,
+            lease_opts: old_state.lease_opts,
+            refresh_interval_ms: old_state.refresh_interval_ms
+        }
+      end)
+
+      LicenseGuard.refresh()
+    end)
+  end
+
+  defp valid_license_document(private_key, features) do
+    License.build_document(
+      %{
+        "schema" => "sesame-dvr-license-v2",
+        "licenseId" => "lic-router-test",
+        "customerId" => "customer-test",
+        "serverName" => "router-test",
+        "fingerprints" => ["host-fp"],
+        "issuedAt" => "2026-04-28T00:00:00Z",
+        "keyId" => "production-test",
+        "features" => features,
+        "artifact" => %{"channels" => ["bootstrap-customer-specific"], "protected" => true}
+      },
+      private_key
+    )
+  end
+
+  defp valid_lease_document(private_key, features, valid_until) do
+    License.build_document(
+      %{
+        "schema" => LicenseLease.schema(),
+        "licenseId" => "lic-router-test",
+        "fingerprint" => "host-fp",
+        "features" => features,
+        "issuedAt" => "2026-04-28T11:00:00Z",
+        "validUntil" => valid_until,
+        "buildChannel" => "bootstrap-customer-specific",
+        "keyId" => "production-test"
+      },
+      private_key
+    )
+  end
+
+  defp write_license_document(document) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_router_license_#{System.unique_integer([:positive])}.json"
+      )
+
+    File.write!(path, Jason.encode!(document))
+    on_exit(fn -> File.rm(path) end)
+    path
+  end
+
+  defp missing_license_path(prefix) do
+    Path.join(System.tmp_dir!(), "#{prefix}_#{System.unique_integer([:positive])}.json")
+  end
+
+  defp rsa_key_pair do
+    private_key = :public_key.generate_key({:rsa, 1024, 65_537})
+    public_key = License.public_key_from_private(private_key)
+    {private_key, public_key}
   end
 end

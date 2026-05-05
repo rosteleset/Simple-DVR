@@ -44,11 +44,21 @@ defmodule SesameDvr.LicenseGuard do
   end
 
   def require_feature(feature, server \\ __MODULE__) do
+    require_any_feature([feature], server)
+  end
+
+  def require_any_feature(features, server \\ __MODULE__)
+
+  def require_any_feature(feature, server) when is_binary(feature) or is_atom(feature) do
+    require_any_feature([feature], server)
+  end
+
+  def require_any_feature(features, server) when is_list(features) do
     current = status(server)
 
-    with :ok <- require_valid_status(current),
-         :ok <- feature_allowed?(license_features(current), feature) do
-      :ok
+    with :ok <- require_valid_status(current) do
+      features = Enum.map(features, &to_string/1)
+      any_feature_allowed?(license_features(current), features)
     end
   end
 
@@ -56,6 +66,15 @@ defmodule SesameDvr.LicenseGuard do
     current = status(server)
     limits = license_limits(current) || %{}
     Map.get(limits, to_string(name), Map.get(limits, name, default))
+  end
+
+  def require_limit_available(name, used, server \\ __MODULE__)
+      when is_integer(used) and used >= 0 do
+    case limit(name, nil, server) do
+      limit when is_integer(limit) and used >= limit -> {:error, :max_streams_exceeded}
+      limit when is_binary(limit) -> require_parsed_limit_available(limit, used)
+      _other -> :ok
+    end
   end
 
   @impl true
@@ -264,27 +283,43 @@ defmodule SesameDvr.LicenseGuard do
       get_in(current, [:lease, :status]) in ["valid", "grace"]
   end
 
-  defp feature_allowed?(nil, _feature), do: :ok
-  defp feature_allowed?([], _feature), do: :ok
+  defp require_parsed_limit_available(limit, used) do
+    case Integer.parse(String.trim(limit)) do
+      {limit, ""} when used >= limit -> {:error, :max_streams_exceeded}
+      {_limit, ""} -> :ok
+      _other -> :ok
+    end
+  end
 
-  defp feature_allowed?(features, feature) when is_list(features) do
-    feature = to_string(feature)
+  defp any_feature_allowed?(_current_features, []), do: :ok
+  defp any_feature_allowed?(nil, _features), do: :ok
+  defp any_feature_allowed?([], _features), do: :ok
 
-    if feature in features do
+  defp any_feature_allowed?(current_features, features) when is_list(current_features) do
+    if Enum.any?(features, &(&1 in current_features)) do
       :ok
     else
-      {:error, {:feature_disabled, feature}}
+      disabled_features_error(features)
     end
   end
 
-  defp feature_allowed?(features, feature) when is_map(features) do
-    feature = to_string(feature)
+  defp any_feature_allowed?(current_features, features) when is_map(current_features) do
+    if Enum.any?(features, &feature_enabled?(current_features, &1)) do
+      :ok
+    else
+      disabled_features_error(features)
+    end
+  end
 
+  defp any_feature_allowed?(_current_features, features), do: disabled_features_error(features)
+
+  defp disabled_features_error([feature]), do: {:error, {:feature_disabled, feature}}
+  defp disabled_features_error(features), do: {:error, {:feature_disabled, features}}
+
+  defp feature_enabled?(features, feature) do
     case Map.get(features, feature) do
-      value when value in [true, "true", "1", 1] -> :ok
-      _other -> {:error, {:feature_disabled, feature}}
+      value when value in [true, "true", "1", 1] -> true
+      _other -> false
     end
   end
-
-  defp feature_allowed?(_features, feature), do: {:error, {:feature_disabled, to_string(feature)}}
 end

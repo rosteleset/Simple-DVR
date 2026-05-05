@@ -310,7 +310,12 @@ fallback вместо protected NIF path.
     это не нужно для runtime;
   - release logs/crash dumps не должны раскрывать private internals больше
     необходимого для поддержки.
-- [ ] Ввести отдельный artifact registry или static download bucket:
+- [x] Ввести первый static download bucket для trial artifacts:
+  - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
+  - public `trial/index.json` для выбора artifact по OS/version/arch;
+  - sanitized `artifact.json`/`manifest.json` без customer license/fingerprint;
+  - bootstrap и server-side installer публикуются рядом с artifacts.
+- [ ] Довести artifact registry до release-grade формата:
   - `sesame-dvr_<version>_<arch>_protected.tar.zst`;
   - `sesame-dvr_<version>_<arch>_protected.deb`;
   - checksum file;
@@ -394,14 +399,14 @@ fallback вместо protected NIF path.
     `https://isdn.sesameware.com/sesame-dvr-license/`;
   - скачивает installer + artifact metadata/tarball из
     `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
+  - выбирает artifact по `trial/index.json` для Ubuntu/Debian `amd64`/`arm64`;
+  - штатные trial artifacts собираются как include-ERTS release;
   - вызывает server-side install/update primitive без сборки.
 - [ ] Обобщить это в full customer self-service download wrapper:
-  - выбирать artifact по OS/arch/channel/version, а не только текущий
-    `trial/linux-amd64/latest`;
   - проверять optional signature;
   - сохранять `config.json` отдельно от package;
   - запускать health checks;
-  - поддержать non-Ubuntu/non-amd64 artifacts или include-ERTS release.
+  - добавить customer-specific activation/download policy поверх trial flow.
 - [ ] Обновления в bootstrap-схеме:
   - при изменении protected code пересобирать весь protected package под тот же
     fingerprint;

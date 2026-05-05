@@ -15,6 +15,7 @@ defmodule SesameDvr.Web.WhepController do
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, _config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
+             {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["webrtc", "webrtc_whep"]),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, answer} <-
                FFmpegIngest.webrtc_whep_offer(

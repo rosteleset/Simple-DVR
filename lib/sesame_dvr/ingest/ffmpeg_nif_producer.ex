@@ -3,12 +3,14 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   @behaviour SesameDvr.Ingest.Producer
 
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.DVR.InitMap
   alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.LicenseGuard
   alias SesameDvr.Native.FFmpegIngest
 
   @impl true
@@ -23,28 +25,33 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   @impl true
   def start(%Config{} = config, %Camera{} = camera, start_unix) when is_integer(start_unix) do
-    cond do
-      not FFmpegIngest.available?() ->
-        start_ffmpeg_fallback(config, camera, start_unix)
+    with :ok <- LicenseGuard.require_any_feature(["ffmpeg_nif", "ffmpeg_ingest"]),
+         :ok <- require_stream_capacity(config) do
+      cond do
+        not FFmpegIngest.available?() ->
+          start_ffmpeg_fallback(config, camera, start_unix)
 
-      true ->
-        with producer_root = FileContract.producer_root(config, camera),
-             output_dir = FileContract.producer_camera_path(config, camera),
-             {:ok, %{init_filename: init_filename}} <-
-               InitMap.start_epoch(producer_root, camera.name, start_unix),
-             opts = ingest_opts(config, camera, output_dir, init_filename),
-             {:ok, ref} <- FFmpegIngest.start(opts) do
-          {:ok,
-           %{
-             producer: :ffmpeg_nif,
-             ref: ref,
-             camera_name: camera.name,
-             source: camera.source,
-             ffmpeg_input_args: camera.ffmpeg_input_args,
-             args: compact_args(opts),
-             started_at_unix: start_unix
-           }}
-        end
+        true ->
+          with producer_root = FileContract.producer_root(config, camera),
+               output_dir = FileContract.producer_camera_path(config, camera),
+               {:ok, %{init_filename: init_filename}} <-
+                 InitMap.start_epoch(producer_root, camera.name, start_unix),
+               opts = ingest_opts(config, camera, output_dir, init_filename),
+               {:ok, ref} <- FFmpegIngest.start(opts) do
+            {:ok,
+             %{
+               producer: :ffmpeg_nif,
+               ref: ref,
+               camera_name: camera.name,
+               source: camera.source,
+               ffmpeg_input_args: camera.ffmpeg_input_args,
+               args: compact_args(opts),
+               started_at_unix: start_unix
+             }}
+          end
+      end
+    else
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -140,6 +147,18 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     with {:ok, handle} <- FFmpegProducer.start(config, camera, start_unix) do
       {:ok, %{producer: :ffmpeg, handle: handle}}
     end
+  end
+
+  defp require_stream_capacity(%Config{} = config) do
+    running =
+      config.cameras
+      |> RuntimeState.runtime_statuses()
+      |> Map.values()
+      |> Enum.count(
+        &(Map.get(&1, :running) == true and Map.get(&1, :ingest_producer) == "ffmpeg_nif")
+      )
+
+    LicenseGuard.require_limit_available("maxStreams", running)
   end
 
   defp ingest_opts(%Config{} = config, %Camera{} = camera, output_dir, init_filename) do

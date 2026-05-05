@@ -50,6 +50,7 @@ WORK_ARTIFACT_JSON=""
 WORK_MANIFEST=""
 EXPECTED_SOURCE_COMMIT=""
 EXPECTED_NIF_SHA=""
+EXPECTED_TARGET_ARCH=""
 SMOKE_LOG=""
 SWITCH_STARTED=0
 MANIFEST_UPDATED=0
@@ -318,6 +319,22 @@ maybe_abs_path() {
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+host_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) printf '%s\n' "amd64" ;;
+    aarch64|arm64) printf '%s\n' "arm64" ;;
+    *) uname -m ;;
+  esac
+}
+
+nif_file_pattern() {
+  case "${EXPECTED_TARGET_ARCH:-$(host_arch)}" in
+    amd64|x86_64) printf '%s\n' 'ELF 64-bit.*x86-64' ;;
+    arm64|aarch64) printf '%s\n' 'ELF 64-bit.*(aarch64|ARM aarch64)' ;;
+    *) printf '%s\n' 'ELF 64-bit' ;;
+  esac
 }
 
 systemd_available() {
@@ -605,7 +622,7 @@ target_os = target.get("os")
 target_arch = target.get("arch")
 if target_os and target_os != "linux":
     fail(f"unsupported target os {target_os!r}")
-if target_arch and target_arch not in {"amd64", "x86_64"}:
+if target_arch and target_arch not in {"amd64", "x86_64", "arm64", "aarch64"}:
     fail(f"unsupported target arch {target_arch!r}")
 
 license_file = files.get("license") or {}
@@ -630,6 +647,7 @@ if smoke_allow_ffmpeg_cli is None:
 
 print(f"source_commit={source_commit}")
 print(f"nif_sha={nif_sha}")
+print(f"target_arch={target_arch or ''}")
 if smoke_allow_ffmpeg_cli is True:
     print("smoke_allow_ffmpeg_cli=1")
 PY
@@ -665,6 +683,13 @@ PY
         nif_sha)
           EXPECTED_NIF_SHA="$value"
           ;;
+        target_arch)
+          case "$value" in
+            x86_64) EXPECTED_TARGET_ARCH="amd64" ;;
+            aarch64) EXPECTED_TARGET_ARCH="arm64" ;;
+            *) EXPECTED_TARGET_ARCH="$value" ;;
+          esac
+          ;;
         smoke_allow_ffmpeg_cli)
           if [[ "$value" == "1" ]]; then
             ALLOW_FFMPEG_CLI=1
@@ -679,6 +704,12 @@ PY
   fi
   if [[ -n "$EXPECTED_NIF_SHA" ]]; then
     log "expected native NIF sha256: $EXPECTED_NIF_SHA"
+  fi
+  if [[ -n "$EXPECTED_TARGET_ARCH" ]]; then
+    log "expected target arch: $EXPECTED_TARGET_ARCH"
+    if [[ "$EXPECTED_TARGET_ARCH" != "$(host_arch)" ]]; then
+      die "artifact target arch $EXPECTED_TARGET_ARCH does not match host arch $(host_arch)"
+    fi
   fi
 }
 
@@ -782,9 +813,9 @@ unpack_and_preflight() {
     die "sesame_dvr_native.so is missing from release"
   fi
 
-  if ! file "${nifs[0]}" | grep -q 'ELF 64-bit.*x86-64'; then
+  if ! file "${nifs[0]}" | grep -Eq "$(nif_file_pattern)"; then
     file "${nifs[0]}" >&2 || true
-    die "sesame_dvr_native.so is not a linux x86-64 NIF"
+    die "sesame_dvr_native.so is not a linux ${EXPECTED_TARGET_ARCH:-$(host_arch)} NIF"
   fi
 
   if [[ -n "$EXPECTED_NIF_SHA" ]]; then
@@ -1061,7 +1092,7 @@ smoke_inner() {
     failures=$((failures + 1))
   else
     file "${installed_nifs[0]}"
-    if ! file "${installed_nifs[0]}" | grep -q 'ELF 64-bit.*x86-64'; then
+    if ! file "${installed_nifs[0]}" | grep -Eq "$(nif_file_pattern)"; then
       failures=$((failures + 1))
     fi
   fi

@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.ControllerHelpers do
   import Plug.Conn
 
   alias SesameDvr.Config.Store
+  alias SesameDvr.LicenseGuard
 
   def fetch_camera(camera_name) do
     config = Store.get()
@@ -20,6 +21,13 @@ defmodule SesameDvr.Web.ControllerHelpers do
     conn
     |> put_resp_content_type("application/json")
     |> send_resp(status, json)
+  end
+
+  def authorize_license(conn, features) do
+    case LicenseGuard.require_any_feature(features) do
+      :ok -> {:ok, conn}
+      {:error, reason} -> {:error, conn, 403, "License blocked: #{license_error_code(reason)}"}
+    end
   end
 
   def send_ranged_file(conn, path, size) when is_binary(path) and is_integer(size) do
@@ -96,4 +104,16 @@ defmodule SesameDvr.Web.ControllerHelpers do
       _other -> :invalid
     end
   end
+
+  defp license_error_code({:feature_disabled, _feature}), do: "feature_disabled"
+  defp license_error_code(:max_streams_exceeded), do: "max_streams_exceeded"
+  defp license_error_code("missing_license"), do: "license_required"
+  defp license_error_code(:missing_license), do: "license_required"
+  defp license_error_code("expired"), do: "license_expired"
+  defp license_error_code(:expired), do: "license_expired"
+  defp license_error_code("lease_expired"), do: "lease_expired"
+  defp license_error_code(:lease_expired), do: "lease_expired"
+  defp license_error_code(reason) when is_binary(reason), do: reason
+  defp license_error_code(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp license_error_code(reason), do: inspect(reason)
 end
