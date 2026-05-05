@@ -461,105 +461,25 @@ PY
 }
 
 collect_fingerprint() {
-  log "collecting host fingerprint"
+  log "collecting host fingerprint from artifact release"
+  "$DOWNLOADED_INSTALLER" \
+    --artifact-dir "$ARTIFACT_DIR" \
+    --fingerprint-only \
+    --fingerprint-output "$WORK_DIR/fingerprint-snapshot.json" \
+    --fingerprint-format json \
+    --tmp-dir "$TMP_DIR" \
+    "${INSTALLER_ARGS[@]}" > "$WORK_DIR/fingerprint-output.log"
+
   python3 - "$WORK_DIR/fingerprint-snapshot.json" "$WORK_DIR/fingerprint.txt" <<'PY'
-import glob
-import hashlib
 import json
-import os
-import socket
 import sys
 from pathlib import Path
 
-invalid_values = {
-    "",
-    "0",
-    "none",
-    "unknown",
-    "not specified",
-    "system serial number",
-    "to be filled by o.e.m.",
-    "to be filled by oem",
-    "default string",
-}
-
-machine_id_paths = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
-dmi_paths = {
-    "dmi_product_uuid": "/sys/class/dmi/id/product_uuid",
-    "dmi_board_serial": "/sys/class/dmi/id/board_serial",
-    "dmi_product_serial": "/sys/class/dmi/id/product_serial",
-}
-
-def canonical_json(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-def normalize(value):
-    normalized = " ".join(value.strip().split())
-    if normalized.lower() in invalid_values:
-        return None
-    return normalized
-
-def read_value(path):
-    try:
-        return normalize(Path(path).read_text(errors="replace"))
-    except OSError:
-        return None
-
-def read_first(paths):
-    for path in paths:
-        value = read_value(path)
-        if value:
-            return value
-    return None
-
-def stable_interface(interface):
-    if any(interface.startswith(prefix) for prefix in ["lo", "docker", "veth", "br-", "virbr", "tun", "tap"]):
-        return False
-    return Path("/sys/class/net", interface, "device").exists()
-
-components = {}
-machine_id = read_first(machine_id_paths)
-if machine_id:
-    components["machine_id"] = machine_id
-
-hostname = socket.gethostname().strip().lower()
-if hostname:
-    components["hostname"] = hostname
-
-for key, path in dmi_paths.items():
-    value = read_value(path)
-    if value:
-        components[key] = value
-
-mac_addresses = []
-for path in glob.glob("/sys/class/net/*/address"):
-    interface = Path(path).parent.name
-    if not stable_interface(interface):
-        continue
-    value = read_value(path)
-    if value and value != "00:00:00:00:00:00":
-        mac_addresses.append(value.lower())
-
-mac_addresses = sorted(set(mac_addresses))
-if mac_addresses:
-    components["mac_addresses"] = mac_addresses
-
-fingerprint = hashlib.sha256(
-    canonical_json(
-        {
-            "schema": "sesame-dvr-host-fingerprint-v1",
-            "components": components,
-        }
-    )
-).hexdigest()
-
-snapshot = {
-    "fingerprint": fingerprint,
-    "components": components,
-}
-
-Path(sys.argv[1]).write_text(json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-Path(sys.argv[2]).write_text(fingerprint + "\n")
+doc = json.loads(Path(sys.argv[1]).read_text())
+fingerprint = doc.get("fingerprint") or (doc.get("snapshot") or {}).get("fingerprint")
+if not isinstance(fingerprint, str) or not fingerprint.strip():
+    raise SystemExit("fingerprint-only output does not contain fingerprint")
+Path(sys.argv[2]).write_text(fingerprint.strip() + "\n")
 PY
   log "collected host fingerprint"
 }
@@ -641,19 +561,13 @@ main() {
   load_license_key
   check_target_host
   install_bootstrap_deps
+  install_system_deps
   prepare_workspace
   resolve_artifact_json_url
-  collect_fingerprint
-  activate_license
-  install_system_deps
-
-  need_cmd curl
-  need_cmd python3
-  need_cmd tar
-  need_cmd gzip
-
   download_installer
   download_artifact_package
+  collect_fingerprint
+  activate_license
   run_installer
 
   log "trial install completed successfully"

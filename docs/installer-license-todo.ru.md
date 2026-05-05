@@ -3,8 +3,9 @@
 Дата создания: 2026-05-03.
 Дата актуализации: 2026-05-05, после license status API/UI, license v2
 artifact constraints, runtime `LicenseGuard`, signed lease verifier, deploy
-`onvif.mlzone.ru` и protected deploy `video-server.freedom1.ru` через
-artifact-only installer.
+`onvif.mlzone.ru`, protected deploy `video-server.freedom1.ru` через
+artifact-only installer, public trial license server и trial artifact matrix на
+`isdn.sesameware.com`.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -30,6 +31,9 @@ fallback вместо protected NIF path.
   `notBefore` и `expiresAt`. Схема `sesame-dvr-license-v2` добавляет
   `customerId`, `features`, `limits`, `keyId` и optional artifact constraints:
   channel/build id/source commit/protected flag/target OS/arch.
+- Public trial MVP использует общий include-ERTS protected artifact matrix в
+  channel `trial`; license server привязывает trial license к host fingerprint
+  на этапе установки. Общий artifact не пересобирается под каждый trial host.
 - Online license server должен добавить короткоживущий signed `lease.json`.
 - Protected NIF functions должны сами проверять native license state, anchor
   state и capabilities.
@@ -57,9 +61,16 @@ fallback вместо protected NIF path.
   - `video-server`/`otp281-ffmpeg58`: no-ERTS release под серверный
     OTP/ERTS 28.1/16.1 и свежий Linux `x86-64` NIF, собранный в отдельном
     Debian bullseye/FFmpeg `libavformat58` Docker builder.
+  - trial matrix profiles: Ubuntu 22.04, Ubuntu 24.04, Debian 12, Debian 13 для
+    `amd64` и `arm64`; эти artifacts собираются как include-ERTS releases,
+    чтобы клиентскому серверу не требовался установленный Erlang/OTP.
 - При изменении native-кода старый NIF переиспользовать нельзя; для таких
   сборок использовать `--build-nif` или профиль, где fresh NIF build включён
   по умолчанию.
+- Artifact signing не является обязательным для текущего MVP. Текущий installer
+  обязан проверять checksum/SHA256 и устанавливать только protected artifact;
+  detached signatures можно добавить позже как hardening для внешнего
+  публичного канала поставки.
 
 ## Текущий статус
 
@@ -194,29 +205,76 @@ fallback вместо protected NIF path.
   запускает удалённый `--fingerprint-only`, `--preflight-only` или full
   `--install` action, после успешного action удаляет загруженный remote
   artifact directory, если не передан `--keep-remote-artifact`.
+- есть public trial license server в private license repo и deployment на
+  `isdn.sesameware.com`:
+  - production placement:
+    `https://isdn.sesameware.com/sesame-dvr-license/`;
+  - backend слушает `127.0.0.1:18180` за nginx;
+  - `POST /v1/activate` и `POST /v1/trials/activate` выпускают signed
+    host-bound `license.json`;
+  - `GET /v1/licenses/<license-id>/status` дает support/status lookup;
+  - raw activation key не хранится в nginx/systemd, в config лежит только hash;
+  - текущий trial policy: 60 дней, `customerId=trial`, artifact target
+    `{"os":"linux"}` без привязки к одной архитектуре;
+- опубликован первый static trial artifact bucket:
+  - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
+  - `trial/index.json` содержит 8 artifacts: Ubuntu 22.04/24.04 и Debian 12/13
+    для `amd64`/`arm64`;
+  - текущая матрица собрана от source commit
+    `59a0d612189fdaf68e68cdd475f2d257a5736762`;
+  - рядом опубликованы `bootstrap-trial-install.sh` и
+    `install-protected-artifact.sh`;
+  - public artifacts sanitized: без customer `license.json`, fingerprint,
+    AppleDouble/macOS metadata и private keys;
+- есть `scripts/publish-trial-artifact-matrix.sh`:
+  - собирает matrix artifacts через `scripts/build-protected-artifact.sh`;
+  - staging tree формирует под layout
+    `trial/<os>-<version>/<arch>/latest/`;
+  - генерирует public `trial/index.json`;
+  - поддерживает публикацию bootstrap/server-side installer scripts вместе с
+    artifacts.
+- public trial bootstrap проверен на `rbt.rosintek.net` как customer-like flow:
+  - доступ к клиентскому серверу выполнялся напрямую с рабочей машины, без SSH
+    jump через `isdn`;
+  - текущий server был забэкаплен перед установкой;
+  - trial artifact `ubuntu24-amd64` был скачан публичным bootstrap installer;
+  - существующий `config.json`/stream settings сохранены;
+  - smoke прошёл: service active, protected trial build, valid trial license,
+    API/streams доступны, архив пишет новые segments;
+  - временные bootstrap dirs и trial key очищены после установки.
+- fingerprint hardening:
+  - bootstrap больше не дублирует fingerprint algorithm на Python, а вызывает
+    artifact release в режиме `--fingerprint-only`;
+  - server-side installer запускает fingerprint/preflight eval от имени
+    service user, а не root;
+  - runtime algorithm учитывает только host identifier files, которые доступны
+    всем на чтение, чтобы fingerprint не зависел от пользователя процесса.
 
 Ближайший практический долг:
 
-- packer, server-side install/update script и local remote wrapper уже закрывают
-  repeatable build + delivery + preflight + server-side switch + fingerprint
-  bootstrap. `artifact.json` уже отделяет installer input от audit
-  `manifest.json` и дает stable contract для package validation. Следующий
-  полезный долг:
-  - добавить dry-run mode для packer;
-  - добавить public license key id/version policy check;
-  - подключить первые runtime gates к `SesameDvr.LicenseGuard`
-    (`ffmpeg_nif`, WHEP, HLS/export);
-- artifact signing оставить как optional hardening перед public/self-service
-  installer или external artifact registry.
+- Документный долг: поддерживать этот TODO как live roadmap после каждого
+  installer/license milestone.
+- Следующий практический шаг: оформить operator flow для trial keys:
+  - generate key;
+  - hash key;
+  - добавить key policy в config;
+  - reload/restart license server;
+  - зафиксировать выдачу клиенту без попадания raw key в git.
+- После этого harden installer:
+  - production-grade health checks;
+  - repair mode;
+  - понятные ошибки OS/arch/license/artifact mismatch;
+  - сохранение `config.json`/архива при переустановке.
 
 Не реализовано:
 
-- protected artifact registry/download bucket;
 - CI job/remote builder для protected artifact packer;
 - CI job/remote builder для Linux `x86-64` NIF builder;
-- full customer self-service download wrapper вокруг готового artifact;
+- operator CLI/runbook для выдачи и отзыва trial keys;
+- full customer self-service download wrapper поверх trial MVP;
+- release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- license server, activation, online lease renewal, revocation;
+- online lease renewal, revocation, activation lifecycle/admin audit;
 - native Rust `license_guard`;
 - per-instance `license_anchor.so`;
 - protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS playlist;
@@ -315,14 +373,23 @@ fallback вместо protected NIF path.
   - public `trial/index.json` для выбора artifact по OS/version/arch;
   - sanitized `artifact.json`/`manifest.json` без customer license/fingerprint;
   - bootstrap и server-side installer публикуются рядом с artifacts.
+- [x] Собрать и опубликовать первую trial artifact matrix:
+  - Ubuntu 22.04 LTS `amd64`/`arm64`;
+  - Ubuntu 24.04 LTS `amd64`/`arm64`;
+  - Debian 12 bookworm `amd64`/`arm64`;
+  - Debian 13 trixie `amd64`/`arm64`;
+  - все artifacts include-ERTS, protected, channel `trial`;
+  - public index verified: 8 entries, tarball SHA/size checks match.
 - [ ] Довести artifact registry до release-grade формата:
   - `sesame-dvr_<version>_<arch>_protected.tar.zst`;
   - `sesame-dvr_<version>_<arch>_protected.deb`;
   - checksum file;
-  - detached signature.
-- [ ] Подписывать artifacts release-signing key, отдельным от license-signing
-  key.
-- [ ] Installer обязан проверять checksum и signature до установки.
+  - optional detached signature.
+- [ ] Optional hardening: подписывать artifacts release-signing key, отдельным
+  от license-signing key.
+- [x] Installer проверяет checksum до установки.
+- [ ] Installer проверяет signature до установки, когда artifact signing будет
+  включен для public/external channel.
 
 ## Phase 0.5: bootstrap protected build под fingerprint заказчика
 
@@ -402,6 +469,15 @@ fallback вместо protected NIF path.
   - выбирает artifact по `trial/index.json` для Ubuntu/Debian `amd64`/`arm64`;
   - штатные trial artifacts собираются как include-ERTS release;
   - вызывает server-side install/update primitive без сборки.
+- [x] Прогнать public trial bootstrap на `rbt.rosintek.net` как первый
+  clean-machine acceptance test:
+  - сделать backup текущего установленного server и systemd/env;
+  - отдельно сохранить текущий `config.json` и stream settings;
+  - установить через публичный bootstrap installer и trial key;
+  - перенести stream settings из backup config;
+  - проверить health/license/NIF/streams/archive;
+  - откатиться на backup при сбое;
+  - очистить временные bootstrap dirs и raw trial key после успешной установки.
 - [ ] Обобщить это в full customer self-service download wrapper:
   - проверять optional signature;
   - сохранять `config.json` отдельно от package;
@@ -422,39 +498,43 @@ fallback вместо protected NIF path.
 
 ## Phase 1: installer без сборки на сервере клиента
 
-- [ ] Сделать bootstrap installer:
+- [x] Сделать public trial bootstrap installer для MVP:
 
 ```bash
-curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
+curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
   --license SDVR-XXXX-XXXX \
   --dvr-root /var/dvr \
   --tmp-dir /var/dvr/tmp
 ```
 
-- [ ] Installer responsibilities:
+- [x] MVP installer responsibilities:
   - определить OS/arch;
   - поставить только runtime-зависимости (`ffmpeg`, `openssl`, `ca-certificates`,
     system libs для NIF);
   - создать user/group `sesame-dvr`;
   - создать `/opt/sesame-dvr`, `/var/lib/sesame-dvr`, `/var/dvr/tmp`;
   - скачать precompiled protected artifact;
-  - проверить artifact signature;
+  - проверить artifact checksum;
   - распаковать/установить artifact без исходников;
   - поставить systemd units;
   - собрать host fingerprint через release eval/helper;
   - активировать license key на license server;
   - сохранить `/var/lib/sesame-dvr/license.json`;
-  - сохранить `/var/lib/sesame-dvr/license-lease.json`;
-  - скачать и проверить персональный `license_anchor.so`;
   - включить service;
-  - проверить health endpoint, загрузку `sesame_dvr_native.so` и anchor;
+  - проверить health endpoint и загрузку `sesame_dvr_native.so`;
   - очищать временные build/install/test directories после успешной установки
     или rollback.
-- [ ] Installer не должен:
+- [x] Installer не должен:
   - делать `git clone`;
   - запускать `mix deps.get`, `mix compile`, `cargo build`;
   - хранить private keys;
   - ставить unprotected artifact по protected URL.
+- [ ] Production installer responsibilities после MVP:
+  - проверить artifact signature, если signing включен;
+  - сохранить `/var/lib/sesame-dvr/license-lease.json`;
+  - скачать и проверить персональный `license_anchor.so`;
+  - проверить anchor health/status;
+  - поддержать customer-specific activation/download policy поверх trial flow.
 - [ ] Добавить uninstall/repair mode:
   - repair переустанавливает artifact и сохраняет `config.json`,
     `license.json`, `license-lease.json`;
@@ -466,20 +546,29 @@ curl -fsSL https://install.example.com/sesame-dvr.sh | sudo bash -s -- \
 
 ## Phase 2: license server и online lease
 
-- [ ] Спроектировать license server API:
+- [x] Реализовать draft trial license server API:
   - `POST /v1/activate`;
-  - `POST /v1/lease/renew`;
-  - `POST /v1/deactivate`;
   - `GET /v1/licenses/:id/status` для admin/support.
-- [ ] Activation request:
+- [x] Current activation request:
   - license key;
   - fingerprint snapshot;
+  - hostname/server label;
+  - optional customer/server label.
+- [x] Current activation response:
+  - signed `license.json`;
+  - `licenseId`;
+  - `expiresAt`;
+  - `existing`, если этот key уже активирован на тот же fingerprint.
+- [ ] Спроектировать online lease/revocation API:
+  - `POST /v1/lease/renew`;
+  - `POST /v1/deactivate`;
+  - revocation/admin endpoints.
+- [ ] Расширить activation request:
   - build id;
   - Sesame DVR version;
-  - hostname;
-  - optional customer/server label.
-- [ ] Activation response:
-  - signed `license.json`;
+  - artifact channel/build id;
+  - installer version.
+- [ ] Future activation response:
   - signed short-lived `lease.json`;
   - signed/download URL для персонального `license_anchor.so` или job id его
     сборки;
@@ -973,7 +1062,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - public license key id/version policy check;
   - CI/private builder job или private builder image digest.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
-- [ ] 11. Добавить optional signature/checksum verification для artifacts.
+- [x] 11. Добавить checksum verification для artifacts.
+- [ ] 11a. Добавить optional signature verification для artifacts, если
+  включаем release-signing hardening.
 - [x] 12. Добавить license status API/UI без online lease: status, fingerprint,
   licenseId, expiresAt, error reason.
 - [x] 13. Расширить license payload до v2: `customerId`, `features`, `limits`,
@@ -981,12 +1072,18 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 14. Сделать installer, который ставит precompiled artifact и не запускает
   `mix`/`cargo` на сервере клиента.
 - [x] 15. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
-- [ ] 16. Реализовать license server draft и signed lease format.
-  - draft trial activation server уже поднят на `isdn.sesameware.com`;
-  - signed lease renewal ещё не реализован.
+- [x] 16. Реализовать license server draft/trial activation.
+  - draft trial activation server поднят на `isdn.sesameware.com`;
+  - raw activation key хранится вне git, в config лежит hash.
+- [ ] 16a. Добавить signed lease renewal, revocation и activation lifecycle.
+- [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
+- [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
+  backup текущего server и переносом stream settings.
+- [ ] 16d. Сделать operator flow/runbook для trial keys.
+- [ ] 16e. Harden public installer до production-grade health/repair/error flow.
 - [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
-- [ ] 18. Реализовать anchor build service/API и installer download flow.
+- [ ] 18. Реализовать anchor build service/API.
   - trial installer download flow для текущего static artifact уже есть;
   - anchor build service/API ещё не реализован.
 - [ ] 19. Создать fixtures и benchmark harness для `SegmentIndex`.

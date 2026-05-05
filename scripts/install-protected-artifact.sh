@@ -757,6 +757,24 @@ unpack_artifact() {
   tar -xzf "$WORK_ARTIFACT" -C "$STAGE_DIR"
 }
 
+as_service_user() {
+  local service_uid current_uid
+  service_uid="$(id -u "$SERVICE_USER")"
+  current_uid="$(id -u)"
+
+  if [[ "$current_uid" == "$service_uid" ]]; then
+    "$@"
+    return $?
+  fi
+
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$SERVICE_USER" -- "$@"
+    return $?
+  fi
+
+  die "runuser is required to run release eval as $SERVICE_USER"
+}
+
 fingerprint_only() {
   local root
   root="$(release_root)"
@@ -764,35 +782,40 @@ fingerprint_only() {
   local output_file="$WORK_DIR/fingerprint-output"
 
   log "collecting host fingerprint"
-  SESAME_DVR_LICENSE_REQUIRED=false \
-  SESAME_DVR_FINGERPRINT_FORMAT="$FINGERPRINT_FORMAT" \
-  SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
-  SESAME_DVR_STATE_DIR="$STATE_DIR" \
-  TMPDIR="$TMP_DIR" \
-  RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS" \
-  ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
-    "$root/bin/sesame_dvr" eval "
-      snapshot = SesameDvr.HostFingerprint.snapshot()
-      output =
-        case System.fetch_env!(\"SESAME_DVR_FINGERPRINT_FORMAT\") do
-          \"raw\" ->
-            snapshot[\"fingerprint\"] <> \"\\n\"
+  (
+    cd "$root"
+    as_service_user env \
+      SESAME_DVR_LICENSE_REQUIRED=false \
+      SESAME_DVR_FINGERPRINT_FORMAT="$FINGERPRINT_FORMAT" \
+      SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
+      SESAME_DVR_STATE_DIR="$STATE_DIR" \
+      TMPDIR="$TMP_DIR" \
+      RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS" \
+      ERL_CRASH_DUMP="$TMP_DIR/sesame-dvr-fingerprint-$TS.dump" \
+      ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
+      "$root/bin/sesame_dvr" eval "
+        snapshot = SesameDvr.HostFingerprint.snapshot()
+        output =
+          case System.fetch_env!(\"SESAME_DVR_FINGERPRINT_FORMAT\") do
+            \"raw\" ->
+              snapshot[\"fingerprint\"] <> \"\\n\"
 
-          \"json\" ->
-            Jason.encode!(
-              %{
-                \"mode\" => \"fingerprint-only\",
-                \"generatedAt\" => DateTime.utc_now() |> DateTime.to_iso8601(),
-                \"version\" => SesameDvr.Version.info(),
-                \"fingerprint\" => snapshot[\"fingerprint\"],
-                \"snapshot\" => snapshot
-              },
-              pretty: true
-            ) <> \"\\n\"
-        end
+            \"json\" ->
+              Jason.encode!(
+                %{
+                  \"mode\" => \"fingerprint-only\",
+                  \"generatedAt\" => DateTime.utc_now() |> DateTime.to_iso8601(),
+                  \"version\" => SesameDvr.Version.info(),
+                  \"fingerprint\" => snapshot[\"fingerprint\"],
+                  \"snapshot\" => snapshot
+                },
+                pretty: true
+              ) <> \"\\n\"
+          end
 
-      IO.write(output)
-    " > "$output_file"
+        IO.write(output)
+      "
+  ) > "$output_file"
 
   cat "$output_file"
 
@@ -827,43 +850,48 @@ unpack_and_preflight() {
   fi
 
   log "running release preflight eval"
-  SESAME_DVR_LICENSE_REQUIRED=true \
-  SESAME_DVR_LICENSE_PATH="$WORK_LICENSE" \
-  SESAME_DVR_EXPECTED_SOURCE_COMMIT="$EXPECTED_SOURCE_COMMIT" \
-  SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
-  SESAME_DVR_STATE_DIR="$STATE_DIR" \
-  TMPDIR="$TMP_DIR" \
-  RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-preflight-$TS" \
-  ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
-    "$root/bin/sesame_dvr" eval '
-      license_path = System.fetch_env!("SESAME_DVR_LICENSE_PATH")
-      license = SesameDvr.License.verify_file(license_path)
-      nif = SesameDvr.Native.FFmpegIngest.version()
-      version = SesameDvr.Version.info()
-      expected_commit = System.get_env("SESAME_DVR_EXPECTED_SOURCE_COMMIT", "")
-      actual_commit =
-        version[:commitSha] ||
-          version["commitSha"] ||
-          version[:commit_sha] ||
-          version["commit_sha"] ||
-          version[:commit] ||
-          version["commit"]
+  (
+    cd "$root"
+    as_service_user env \
+      SESAME_DVR_LICENSE_REQUIRED=true \
+      SESAME_DVR_LICENSE_PATH="$WORK_LICENSE" \
+      SESAME_DVR_EXPECTED_SOURCE_COMMIT="$EXPECTED_SOURCE_COMMIT" \
+      SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
+      SESAME_DVR_STATE_DIR="$STATE_DIR" \
+      TMPDIR="$TMP_DIR" \
+      RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-preflight-$TS" \
+      ERL_CRASH_DUMP="$TMP_DIR/sesame-dvr-preflight-$TS.dump" \
+      ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
+      "$root/bin/sesame_dvr" eval '
+        license_path = System.fetch_env!("SESAME_DVR_LICENSE_PATH")
+        license = SesameDvr.License.verify_file(license_path)
+        nif = SesameDvr.Native.FFmpegIngest.version()
+        version = SesameDvr.Version.info()
+        expected_commit = System.get_env("SESAME_DVR_EXPECTED_SOURCE_COMMIT", "")
+        actual_commit =
+          version[:commitSha] ||
+            version["commitSha"] ||
+            version[:commit_sha] ||
+            version["commit_sha"] ||
+            version[:commit] ||
+            version["commit"]
 
-      IO.inspect(%{license: license, nif: nif, version: version}, label: "sesame_dvr_preflight")
+        IO.inspect(%{license: license, nif: nif, version: version}, label: "sesame_dvr_preflight")
 
-      case license do
-        {:ok, _} -> :ok
-        {:error, reason} -> raise "license verification failed: #{inspect(reason)}"
-      end
+        case license do
+          {:ok, _} -> :ok
+          {:error, reason} -> raise "license verification failed: #{inspect(reason)}"
+        end
 
-      unless is_binary(nif) and byte_size(nif) > 0 do
-        raise "NIF version is empty: #{inspect(nif)}"
-      end
+        unless is_binary(nif) and byte_size(nif) > 0 do
+          raise "NIF version is empty: #{inspect(nif)}"
+        end
 
-      if expected_commit != "" and actual_commit != expected_commit do
-        raise "version commit mismatch: expected #{expected_commit}, got #{inspect(actual_commit)}"
-      end
-    '
+        if expected_commit != "" and actual_commit != expected_commit do
+          raise "version commit mismatch: expected #{expected_commit}, got #{inspect(actual_commit)}"
+        end
+      '
+  )
 }
 
 ensure_user_group() {
@@ -1427,6 +1455,7 @@ main() {
   load_artifact_contract
   verify_checksum
   check_archive_contents
+  ensure_user_group
 
   if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
     unpack_artifact
@@ -1441,7 +1470,6 @@ main() {
     return 0
   fi
 
-  ensure_user_group
   backup_current_install
   stop_services
   install_release_files

@@ -1,6 +1,8 @@
 defmodule SesameDvr.HostFingerprint do
   @moduledoc false
 
+  import Bitwise, only: [&&&: 2]
+
   alias SesameDvr.CanonicalJSON
 
   @machine_id_paths ["/etc/machine-id", "/var/lib/dbus/machine-id"]
@@ -35,12 +37,17 @@ defmodule SesameDvr.HostFingerprint do
     snapshot()["fingerprint"]
   end
 
-  def components do
+  def components(opts \\ []) do
+    machine_id_paths = Keyword.get(opts, :machine_id_paths, @machine_id_paths)
+    dmi_paths = Keyword.get(opts, :dmi_paths, @dmi_paths)
+    net_path = Keyword.get(opts, :net_path, "/sys/class/net")
+    hostname = Keyword.get_lazy(opts, :hostname, &hostname/0)
+
     %{}
-    |> put_if_present("machine_id", read_first(@machine_id_paths))
-    |> put_if_present("hostname", hostname())
-    |> Map.merge(read_dmi())
-    |> put_list_if_present("mac_addresses", mac_addresses())
+    |> put_if_present("machine_id", read_first(machine_id_paths))
+    |> put_if_present("hostname", hostname)
+    |> Map.merge(read_dmi(dmi_paths))
+    |> put_list_if_present("mac_addresses", mac_addresses(net_path))
   end
 
   def hash_components(%{} = components) do
@@ -54,8 +61,8 @@ defmodule SesameDvr.HostFingerprint do
     |> Base.encode16(case: :lower)
   end
 
-  defp read_dmi do
-    @dmi_paths
+  defp read_dmi(dmi_paths) do
+    dmi_paths
     |> Enum.reduce(%{}, fn {key, path}, acc ->
       put_if_present(acc, key, read_value(path))
     end)
@@ -66,9 +73,20 @@ defmodule SesameDvr.HostFingerprint do
   end
 
   defp read_value(path) do
-    case File.read(path) do
-      {:ok, value} -> normalize_value(value)
-      {:error, _reason} -> nil
+    with true <- world_readable_regular_file?(path),
+         {:ok, value} <- File.read(path) do
+      normalize_value(value)
+    else
+      _reason -> nil
+    end
+  end
+
+  defp world_readable_regular_file?(path) do
+    case File.stat(path) do
+      {:ok, %{type: :regular, mode: mode}} -> (mode &&& 0o004) != 0
+      {:ok, %{type: :symlink, mode: mode}} -> (mode &&& 0o004) != 0
+      {:ok, _stat} -> false
+      {:error, _reason} -> false
     end
   end
 
@@ -89,13 +107,14 @@ defmodule SesameDvr.HostFingerprint do
     end
   end
 
-  defp mac_addresses do
-    "/sys/class/net/*/address"
+  defp mac_addresses(net_path) do
+    net_path
+    |> Path.join("*/address")
     |> Path.wildcard()
     |> Enum.flat_map(fn path ->
       interface = path |> Path.dirname() |> Path.basename()
 
-      if stable_interface?(interface) do
+      if stable_interface?(net_path, interface) do
         case read_value(path) do
           nil -> []
           "00:00:00:00:00:00" -> []
@@ -109,13 +128,13 @@ defmodule SesameDvr.HostFingerprint do
     |> Enum.sort()
   end
 
-  defp stable_interface?(interface) do
+  defp stable_interface?(net_path, interface) do
     virtual_prefix? =
       Enum.any?(["lo", "docker", "veth", "br-", "virbr", "tun", "tap"], fn prefix ->
         String.starts_with?(interface, prefix)
       end)
 
-    not virtual_prefix? and File.exists?(Path.join(["/sys/class/net", interface, "device"]))
+    not virtual_prefix? and File.exists?(Path.join([net_path, interface, "device"]))
   end
 
   defp put_if_present(map, _key, nil), do: map
