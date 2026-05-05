@@ -1,6 +1,7 @@
 #![allow(non_local_definitions)]
 
 use ffmpeg::{
+    codec::packet::Mut as PacketMut,
     codec, color, encoder, ffi, format, frame, log, media, software, Dictionary, Packet, Rational,
     Rescale,
 };
@@ -154,12 +155,160 @@ struct BufferedPacket {
     packet: ffmpeg::Packet,
 }
 
+#[repr(C)]
+struct AVBitStreamFilterCompat {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct AVBSFContextCompat {
+    av_class: *const libc::c_void,
+    filter: *const AVBitStreamFilterCompat,
+    priv_data: *mut libc::c_void,
+    par_in: *mut ffi::AVCodecParameters,
+    par_out: *mut ffi::AVCodecParameters,
+    time_base_in: ffi::AVRational,
+    time_base_out: ffi::AVRational,
+}
+
+unsafe extern "C" {
+    fn av_bsf_get_by_name(name: *const libc::c_char) -> *const AVBitStreamFilterCompat;
+    fn av_bsf_alloc(
+        filter: *const AVBitStreamFilterCompat,
+        ctx: *mut *mut AVBSFContextCompat,
+    ) -> libc::c_int;
+    fn av_bsf_init(ctx: *mut AVBSFContextCompat) -> libc::c_int;
+    fn av_bsf_free(ctx: *mut *mut AVBSFContextCompat);
+    fn av_bsf_send_packet(
+        ctx: *mut AVBSFContextCompat,
+        pkt: *mut ffi::AVPacket,
+    ) -> libc::c_int;
+    fn av_bsf_receive_packet(
+        ctx: *mut AVBSFContextCompat,
+        pkt: *mut ffi::AVPacket,
+    ) -> libc::c_int;
+}
+
+struct BitstreamFilter {
+    ctx: *mut AVBSFContextCompat,
+}
+
+impl BitstreamFilter {
+    fn aac_adtstoasc(
+        parameters: &codec::Parameters,
+        time_base: Rational,
+    ) -> Result<Self, String> {
+        unsafe {
+            let name = CStr::from_bytes_with_nul(b"aac_adtstoasc\0")
+                .map_err(|_| "aac_bsf_name_invalid".to_string())?;
+            let filter = av_bsf_get_by_name(name.as_ptr());
+
+            if filter.is_null() {
+                return Err("aac_adtstoasc_bsf_not_found".to_string());
+            }
+
+            let mut ctx = std::ptr::null_mut();
+            let alloc_result = av_bsf_alloc(filter, &mut ctx);
+
+            if alloc_result < 0 {
+                return Err(format_av_error("aac_bsf_alloc_failed", alloc_result));
+            }
+
+            if ctx.is_null() {
+                return Err("aac_bsf_alloc_returned_null".to_string());
+            }
+
+            let copy_result = ffi::avcodec_parameters_copy((*ctx).par_in, parameters.as_ptr());
+
+            if copy_result < 0 {
+                av_bsf_free(&mut ctx);
+                return Err(format_av_error("aac_bsf_parameters_copy_failed", copy_result));
+            }
+
+            (*ctx).time_base_in = time_base.into();
+
+            let init_result = av_bsf_init(ctx);
+
+            if init_result < 0 {
+                av_bsf_free(&mut ctx);
+                return Err(format_av_error("aac_bsf_init_failed", init_result));
+            }
+
+            Ok(Self { ctx })
+        }
+    }
+
+    fn output_parameters(&self) -> Result<codec::Parameters, String> {
+        unsafe {
+            let mut parameters = codec::Parameters::new();
+            let copy_result =
+                ffi::avcodec_parameters_copy(parameters.as_mut_ptr(), (*self.ctx).par_out);
+
+            if copy_result < 0 {
+                return Err(format_av_error(
+                    "aac_bsf_output_parameters_copy_failed",
+                    copy_result,
+                ));
+            }
+
+            Ok(parameters)
+        }
+    }
+
+    fn filter_packet(&mut self, mut packet: ffmpeg::Packet) -> Result<Vec<ffmpeg::Packet>, String> {
+        unsafe {
+            let send_result = av_bsf_send_packet(self.ctx, packet.as_mut_ptr());
+
+            if send_result < 0 {
+                return Err(format_av_error("aac_bsf_send_packet_failed", send_result));
+            }
+
+            let mut packets = Vec::new();
+
+            loop {
+                let mut filtered = ffmpeg::Packet::empty();
+                let receive_result = av_bsf_receive_packet(self.ctx, filtered.as_mut_ptr());
+
+                if receive_result == 0 {
+                    packets.push(filtered);
+                    continue;
+                }
+
+                if receive_result == ffi::AVERROR(libc::EAGAIN)
+                    || receive_result == ffi::AVERROR_EOF
+                {
+                    break;
+                }
+
+                return Err(format_av_error(
+                    "aac_bsf_receive_packet_failed",
+                    receive_result,
+                ));
+            }
+
+            Ok(packets)
+        }
+    }
+}
+
+impl Drop for BitstreamFilter {
+    fn drop(&mut self) {
+        unsafe {
+            av_bsf_free(&mut self.ctx);
+        }
+    }
+}
+
 static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
     ffmpeg::init().map_err(|e| format!("ffmpeg_init_failed:{e}"))?;
     ffmpeg::format::network::init();
     log::set_level(log::Level::Warning);
     Ok(())
 });
+
+fn format_av_error(prefix: &str, code: libc::c_int) -> String {
+    format!("{prefix}:{}", ffmpeg::Error::from(code))
+}
 
 fn load(env: Env, _term: Term) -> bool {
     let _ = rustler::resource!(IngestResource, env);
@@ -640,6 +789,9 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
     let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
     let mut generated_next_dts = vec![None; ictx.nb_streams() as usize];
+    let mut bitstream_filters = (0..ictx.nb_streams())
+        .map(|_| None)
+        .collect::<Vec<Option<BitstreamFilter>>>();
     let mut ost_index = 0i32;
     let mut video_selected = false;
     let mut audio_selected = false;
@@ -678,7 +830,14 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         let mut ost = octx
             .add_stream(encoder::find(codec::Id::None))
             .map_err(|e| format!("output_stream_create_failed:{e}"))?;
-        ost.set_parameters(parameters);
+
+        if medium == media::Type::Audio && codec_id == codec::Id::AAC {
+            let filter = BitstreamFilter::aac_adtstoasc(&parameters, ist.time_base())?;
+            ost.set_parameters(filter.output_parameters()?);
+            bitstream_filters[ist_index] = Some(filter);
+        } else {
+            ost.set_parameters(parameters);
+        }
 
         set_output_codec_tag(&mut ost, codec_id);
 
@@ -771,6 +930,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             &mut generated_next_dts,
             &mut timestamp_states,
             &stream_mapping,
+            &mut bitstream_filters,
             &mut pending_packets,
             &mut octx,
         ) {
@@ -814,6 +974,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             &mut generated_next_dts,
             &mut timestamp_states,
             &stream_mapping,
+            &mut bitstream_filters,
             &mut pending_packets,
             &mut octx,
         );
@@ -848,6 +1009,7 @@ fn process_ingest_packet(
     generated_next_dts: &mut [Option<i64>],
     timestamp_states: &mut [TimestampState],
     stream_mapping: &[i32],
+    bitstream_filters: &mut [Option<BitstreamFilter>],
     pending_packets: &mut [Option<ffmpeg::Packet>],
     octx: &mut format::context::Output,
 ) -> Result<(), String> {
@@ -868,11 +1030,6 @@ fn process_ingest_packet(
         return Ok(());
     }
 
-    let ost = octx
-        .stream(mapped as usize)
-        .ok_or_else(|| "output_stream_missing".to_string())?;
-
-    let timestamp_start = Instant::now();
     fill_missing_input_timestamps(
         &mut packet,
         &mut generated_next_dts[ist_index],
@@ -885,6 +1042,55 @@ fn process_ingest_packet(
         ist_time_bases[ist_index],
         generated_durations[ist_index],
     );
+
+    if let Some(filter) = bitstream_filters.get_mut(ist_index).and_then(Option::as_mut) {
+        for packet in filter.filter_packet(packet)? {
+            write_mapped_ingest_packet(
+                shared,
+                ist_index,
+                mapped as usize,
+                packet,
+                ist_time_bases,
+                generated_durations,
+                timestamp_states,
+                pending_packets,
+                octx,
+            )?;
+        }
+
+        return Ok(());
+    }
+
+    write_mapped_ingest_packet(
+        shared,
+        ist_index,
+        mapped as usize,
+        packet,
+        ist_time_bases,
+        generated_durations,
+        timestamp_states,
+        pending_packets,
+        octx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_mapped_ingest_packet(
+    shared: &SharedState,
+    ist_index: usize,
+    mapped: usize,
+    mut packet: ffmpeg::Packet,
+    ist_time_bases: &[Rational],
+    generated_durations: &[i64],
+    timestamp_states: &mut [TimestampState],
+    pending_packets: &mut [Option<ffmpeg::Packet>],
+    octx: &mut format::context::Output,
+) -> Result<(), String> {
+    let ost = octx
+        .stream(mapped)
+        .ok_or_else(|| "output_stream_missing".to_string())?;
+
+    let timestamp_start = Instant::now();
     packet.rescale_ts(ist_time_bases[ist_index], ost.time_base());
     normalize_packet_duration(
         &mut packet,
@@ -893,12 +1099,12 @@ fn process_ingest_packet(
         generated_durations[ist_index],
     );
     packet.set_position(-1);
-    packet.set_stream(mapped as usize);
-    normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped as usize]);
+    packet.set_stream(mapped);
+    normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped]);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
-    write_packet_with_next_duration(packet, &mut pending_packets[mapped as usize], octx)
+    write_packet_with_next_duration(packet, &mut pending_packets[mapped], octx)
         .map(|result| {
             add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
             result
