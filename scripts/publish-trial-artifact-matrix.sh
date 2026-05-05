@@ -210,7 +210,7 @@ build_profile() {
     --commit "$COMMIT" \
     --channel "$CHANNEL" \
     --target-profile "$profile" \
-    --build-nif
+    --build-nif >&2
 
   local artifact_dir
   artifact_dir="$(
