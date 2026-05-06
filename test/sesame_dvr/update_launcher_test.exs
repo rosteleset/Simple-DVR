@@ -1,0 +1,106 @@
+defmodule SesameDvr.UpdateLauncherTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.UpdateLauncher
+
+  @index %{
+    "artifacts" => [
+      %{
+        "os" => "ubuntu",
+        "version" => "24.04",
+        "arch" => "amd64",
+        "profile" => "ubuntu24-amd64",
+        "channel" => "trial",
+        "buildId" => "build-new",
+        "artifactJsonUrl" => "https://example.test/artifact.json"
+      }
+    ]
+  }
+
+  @opts [
+    index: @index,
+    os_release: %{"ID" => "ubuntu", "VERSION_ID" => "24.04", "PRETTY_NAME" => "Ubuntu 24.04 LTS"},
+    arch: "amd64",
+    version_info: %{buildId: "build-current", channel: "trial"}
+  ]
+
+  test "status includes configured launcher state and log tail" do
+    dir = tmp_dir()
+    status_path = Path.join(dir, "status.json")
+    log_path = Path.join(dir, "update.log")
+
+    File.write!(
+      status_path,
+      Jason.encode!(%{
+        "status" => "success",
+        "startedAt" => "2026-05-06T10:00:00Z",
+        "finishedAt" => "2026-05-06T10:01:00Z",
+        "exitCode" => 0
+      })
+    )
+
+    File.write!(log_path, Enum.map_join(1..100, "\n", &"line #{&1}"))
+
+    status =
+      UpdateLauncher.status(
+        @opts ++
+          [
+            status_path: status_path,
+            log_path: log_path,
+            systemd: %{loadState: "loaded", activeState: "inactive", result: "success"}
+          ]
+      )
+
+    assert status.status == "available"
+    assert status.launcher.configured == true
+    assert status.launcher.running == false
+    assert status.launcher.status == "success"
+    assert status.launcher.state["exitCode"] == 0
+    assert status.launcher.logTail =~ "line 100"
+  end
+
+  test "start runs configured unit start command" do
+    test_pid = self()
+
+    assert {:ok, status} =
+             UpdateLauncher.start(
+               @opts ++
+                 [
+                   systemd: %{loadState: "loaded", activeState: "inactive", result: "success"},
+                   start_command: fn unit ->
+                     send(test_pid, {:started, unit})
+                     {:ok, %{exitStatus: 0, output: ""}}
+                   end
+                 ]
+             )
+
+    assert_receive {:started, "sesame-dvr-update.service"}
+    assert status.launcher.running == true
+    assert status.launcher.start.exitStatus == 0
+  end
+
+  test "start rejects already running launcher" do
+    assert {:error, :already_running, status} =
+             UpdateLauncher.start(
+               @opts ++ [systemd: %{loadState: "loaded", activeState: "activating"}]
+             )
+
+    assert status.launcher.running == true
+  end
+
+  defp tmp_dir do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sesame_update_launcher_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(path)
+
+    on_exit(fn ->
+      File.rm_rf(path)
+    end)
+
+    path
+  end
+end

@@ -106,6 +106,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.update_status(conn)
   end
 
+  post "/api/system/update/start" do
+    SystemController.start_update(conn)
+  end
+
   get "/api/system/history" do
     SystemController.history(conn)
   end

@@ -28,6 +28,11 @@ defmodule SesameDvr.Web.SystemControllerTest do
     old_artifact_index_url = Application.get_env(:sesame_dvr, :artifact_index_url)
     old_artifact_host_os_release = Application.get_env(:sesame_dvr, :artifact_host_os_release)
     old_artifact_host_arch = Application.get_env(:sesame_dvr, :artifact_host_arch)
+    old_update_systemd_status = Application.get_env(:sesame_dvr, :update_systemd_status)
+    old_update_start_command = Application.get_env(:sesame_dvr, :update_start_command)
+    old_update_status_path = Application.get_env(:sesame_dvr, :update_status_path)
+    old_update_log_path = Application.get_env(:sesame_dvr, :update_log_path)
+    old_update_unit = Application.get_env(:sesame_dvr, :update_unit)
     old_artifact_index_url_env = System.get_env("SESAME_DVR_ARTIFACT_INDEX_URL")
 
     System.delete_env("SESAME_DVR_MANAGEMENT_TOKEN")
@@ -40,6 +45,11 @@ defmodule SesameDvr.Web.SystemControllerTest do
     Application.delete_env(:sesame_dvr, :artifact_index_url)
     Application.delete_env(:sesame_dvr, :artifact_host_os_release)
     Application.delete_env(:sesame_dvr, :artifact_host_arch)
+    Application.delete_env(:sesame_dvr, :update_systemd_status)
+    Application.delete_env(:sesame_dvr, :update_start_command)
+    Application.delete_env(:sesame_dvr, :update_status_path)
+    Application.delete_env(:sesame_dvr, :update_log_path)
+    Application.delete_env(:sesame_dvr, :update_unit)
 
     on_exit(fn ->
       restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
@@ -52,6 +62,11 @@ defmodule SesameDvr.Web.SystemControllerTest do
       restore_app_env(:artifact_index_url, old_artifact_index_url)
       restore_app_env(:artifact_host_os_release, old_artifact_host_os_release)
       restore_app_env(:artifact_host_arch, old_artifact_host_arch)
+      restore_app_env(:update_systemd_status, old_update_systemd_status)
+      restore_app_env(:update_start_command, old_update_start_command)
+      restore_app_env(:update_status_path, old_update_status_path)
+      restore_app_env(:update_log_path, old_update_log_path)
+      restore_app_env(:update_unit, old_update_unit)
     end)
   end
 
@@ -407,6 +422,53 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     check_conn = conn(:post, "/api/system/update/check", Jason.encode!(%{})) |> Router.call([])
     assert check_conn.status == 200
+  end
+
+  test "starts update through configured launcher" do
+    test_pid = self()
+
+    Application.put_env(
+      :sesame_dvr,
+      :artifact_host_os_release,
+      %{"ID" => "ubuntu", "VERSION_ID" => "24.04", "PRETTY_NAME" => "Ubuntu 24.04 LTS"}
+    )
+
+    Application.put_env(:sesame_dvr, :artifact_host_arch, "amd64")
+
+    Application.put_env(
+      :sesame_dvr,
+      :artifact_index,
+      %{
+        "artifacts" => [
+          %{
+            "os" => "ubuntu",
+            "version" => "24.04",
+            "arch" => "amd64",
+            "profile" => "ubuntu24-amd64",
+            "channel" => "trial",
+            "buildId" => "build-new",
+            "artifactJsonUrl" => "https://example.test/artifact.json"
+          }
+        ]
+      }
+    )
+
+    Application.put_env(
+      :sesame_dvr,
+      :update_systemd_status,
+      %{loadState: "loaded", activeState: "inactive", result: "success"}
+    )
+
+    Application.put_env(:sesame_dvr, :update_start_command, fn unit ->
+      send(test_pid, {:update_started, unit})
+      {:ok, %{exitStatus: 0, output: ""}}
+    end)
+
+    conn = conn(:post, "/api/system/update/start", Jason.encode!(%{})) |> Router.call([])
+
+    assert conn.status == 202
+    assert_receive {:update_started, "sesame-dvr-update.service"}
+    assert %{"update" => %{"launcher" => %{"running" => true}}} = Jason.decode!(conn.resp_body)
   end
 
   test "serves system metrics history for dashboard charts" do

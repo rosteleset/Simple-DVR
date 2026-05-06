@@ -1052,12 +1052,18 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     старта;
   - frontend не выполняет shell-команды напрямую, а вызывает runtime API,
     который уже управляет `sesame-dvr-update`/production updater.
-- [ ] Privileged update launcher для runtime API:
+- [x] Privileged update launcher для runtime API:
   - systemd one-shot unit или отдельный root helper для
     `/usr/local/sbin/sesame-dvr-update`;
   - минимальная sudoers/polkit policy только на этот unit/helper;
   - runtime API запускает update job без shell interpolation;
   - status/log читается из root-owned state/log path с безопасными правами.
+- [ ] Admin UI update launch controls:
+  - `POST /api/system/update/start` уже есть, подключить его к кнопке
+    `Обновить`;
+  - во время running state блокировать повторный запуск;
+  - показывать `launcher.status`, `launcher.systemd`, `launcher.state` и
+    `launcher.logTail` в настройках.
 - [ ] Update plan resolution:
   - прочитать current main build id/version/channel;
   - определить package mode: `customer-specific-full-build` или

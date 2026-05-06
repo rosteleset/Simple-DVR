@@ -30,6 +30,7 @@ SERVICE_USER_EXPLICIT=0
 SERVICE_GROUP_EXPLICIT=0
 PRIMARY_SERVICE="sesame-dvr"
 ONVIF_SERVICE="sesame-dvr-onvif"
+UPDATE_SERVICE=""
 ONVIF_MODE="auto"
 WRITE_UNITS="auto"
 PORT="3000"
@@ -37,6 +38,7 @@ ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 MANAGEMENT_TOKEN=""
 LICENSE_SERVER_URL=""
+UPDATE_RUNNER_PATH="/usr/local/sbin/sesame-dvr-update-systemd-run"
 
 SKIP_CHECKSUM=0
 SKIP_SMOKE=0
@@ -606,6 +608,9 @@ resolve_inputs() {
   ENV_FILE="$(maybe_abs_path "$ENV_FILE")"
   TMP_DIR="$(maybe_abs_path "$TMP_DIR")"
   DVR_ROOT="$(maybe_abs_path "$DVR_ROOT")"
+  if [[ -z "$UPDATE_SERVICE" ]]; then
+    UPDATE_SERVICE="$PRIMARY_SERVICE-update"
+  fi
   if [[ -n "$FINGERPRINT_OUTPUT" ]]; then
     FINGERPRINT_OUTPUT="$(maybe_abs_path "$FINGERPRINT_OUTPUT")"
   fi
@@ -1199,6 +1204,9 @@ Environment=SESAME_DVR_CONFIG_PATH=$CONFIG_PATH
 Environment=SESAME_DVR_STATE_DIR=$STATE_DIR
 Environment=SESAME_DVR_LICENSE_REQUIRED=true
 Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json
+Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service
+Environment=SESAME_DVR_UPDATE_STATUS_PATH=$STATE_DIR/update/status.json
+Environment=SESAME_DVR_UPDATE_LOG_PATH=$STATE_DIR/update/update.log
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 EnvironmentFile=-$ENV_FILE
 ExecStart=$INSTALL_DIR/bin/sesame_dvr start
@@ -1209,6 +1217,216 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
+}
+
+write_update_runner_file() {
+  cat > "$UPDATE_RUNNER_PATH" <<'RUNNER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+STATE_DIR="${SESAME_DVR_STATE_DIR:-/var/lib/sesame-dvr}"
+UPDATE_STATE_DIR="${SESAME_DVR_UPDATE_STATE_DIR:-$STATE_DIR/update}"
+UPDATE_STATUS_PATH="${SESAME_DVR_UPDATE_STATUS_PATH:-$UPDATE_STATE_DIR/status.json}"
+UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-$UPDATE_STATE_DIR/update.log}"
+SERVICE_USER="${SESAME_DVR_UPDATE_SERVICE_USER:-sesame-dvr}"
+SERVICE_GROUP="${SESAME_DVR_UPDATE_SERVICE_GROUP:-sesame-dvr}"
+UPDATER="${SESAME_DVR_UPDATER:-/usr/local/sbin/sesame-dvr-update}"
+
+timestamp() {
+  date -u '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+prepare_state_dir() {
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$UPDATE_STATE_DIR"
+  if [[ ! -e "$UPDATE_LOG_PATH" ]]; then
+    install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" /dev/null "$UPDATE_LOG_PATH"
+  else
+    chown "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_LOG_PATH" 2>/dev/null || true
+    chmod 0640 "$UPDATE_LOG_PATH" 2>/dev/null || true
+  fi
+}
+
+write_status() {
+  local status="$1"
+  local exit_code="${2:-}"
+  local now
+  now="$(timestamp)"
+
+  python3 - "$UPDATE_STATUS_PATH" "$status" "$exit_code" "$now" "$UPDATE_LOG_PATH" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+status = sys.argv[2]
+exit_code_raw = sys.argv[3]
+now = sys.argv[4]
+log_path = sys.argv[5]
+
+try:
+    current = json.loads(path.read_text())
+    if not isinstance(current, dict):
+        current = {}
+except Exception:
+    current = {}
+
+doc = {
+    "status": status,
+    "updatedAt": now,
+    "pid": os.getpid(),
+    "logPath": log_path,
+}
+
+if status == "running":
+    doc["startedAt"] = now
+    doc["finishedAt"] = None
+    doc["exitCode"] = None
+else:
+    doc["startedAt"] = current.get("startedAt") or now
+    doc["finishedAt"] = now
+    try:
+        doc["exitCode"] = int(exit_code_raw)
+    except Exception:
+        doc["exitCode"] = None
+
+path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+PY
+  chown "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_STATUS_PATH" 2>/dev/null || true
+  chmod 0640 "$UPDATE_STATUS_PATH" 2>/dev/null || true
+}
+
+truthy() {
+  case "${1:-}" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+main() {
+  prepare_state_dir
+  write_status running
+
+  if [[ ! -x "$UPDATER" ]]; then
+    {
+      printf '[%s] updater is missing or not executable: %s\n' "$(timestamp)" "$UPDATER"
+    } >> "$UPDATE_LOG_PATH" 2>&1
+    write_status failed 127
+    exit 127
+  fi
+
+  local args=()
+  if truthy "${SESAME_DVR_UPDATE_ALLOW_FFMPEG_CLI:-0}"; then
+    args+=(--allow-ffmpeg-cli)
+  fi
+  if truthy "${SESAME_DVR_UPDATE_SKIP_SMOKE:-0}"; then
+    args+=(--skip-smoke)
+  fi
+  if [[ -n "${SESAME_DVR_UPDATE_WAIT_SECONDS:-}" ]]; then
+    args+=(--wait-seconds "$SESAME_DVR_UPDATE_WAIT_SECONDS")
+  fi
+
+  local rc
+  set +e
+  {
+    printf '\n[%s] starting Sesame DVR update\n' "$(timestamp)"
+    "$UPDATER" "${args[@]}"
+    rc=$?
+    printf '[%s] Sesame DVR update exited rc=%s\n' "$(timestamp)" "$rc"
+  } >> "$UPDATE_LOG_PATH" 2>&1
+  set -e
+
+  if [[ "$rc" == "0" ]]; then
+    write_status success "$rc"
+  else
+    write_status failed "$rc"
+  fi
+  exit "$rc"
+}
+
+main "$@"
+RUNNER
+
+  chmod 0755 "$UPDATE_RUNNER_PATH"
+  chown root:root "$UPDATE_RUNNER_PATH" 2>/dev/null || true
+}
+
+write_update_unit_file() {
+  local path="/etc/systemd/system/$UPDATE_SERVICE.service"
+  local update_state_dir="$STATE_DIR/update"
+
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$update_state_dir"
+  if [[ ! -e "$update_state_dir/update.log" ]]; then
+    install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" /dev/null "$update_state_dir/update.log"
+  fi
+
+  cat > "$path" <<UNIT
+[Unit]
+Description=Sesame DVR Update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
+Environment=SESAME_DVR_STATE_DIR=$STATE_DIR
+Environment=SESAME_DVR_UPDATE_STATE_DIR=$update_state_dir
+Environment=SESAME_DVR_UPDATE_STATUS_PATH=$update_state_dir/status.json
+Environment=SESAME_DVR_UPDATE_LOG_PATH=$update_state_dir/update.log
+Environment=SESAME_DVR_UPDATE_SERVICE_USER=$SERVICE_USER
+Environment=SESAME_DVR_UPDATE_SERVICE_GROUP=$SERVICE_GROUP
+EnvironmentFile=-$ENV_FILE
+ExecStart=$UPDATE_RUNNER_PATH
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+write_update_sudoers_file() {
+  local sudo systemctl sudoers_tmp sudoers_path
+  sudo="$(command -v sudo || true)"
+  systemctl="$(command -v systemctl || true)"
+
+  if [[ -z "$sudo" || -z "$systemctl" ]]; then
+    warn "sudo or systemctl is missing; update API will not be able to start $UPDATE_SERVICE.service"
+    return 0
+  fi
+
+  install -d -m 0755 /etc/sudoers.d
+  sudoers_tmp="$WORK_DIR/sudoers-$UPDATE_SERVICE"
+  sudoers_path="/etc/sudoers.d/$UPDATE_SERVICE"
+
+  cat > "$sudoers_tmp" <<SUDOERS
+# Managed by Sesame DVR installer.
+# Allows the Sesame DVR runtime user to start only the update one-shot unit.
+$SERVICE_USER ALL=(root) NOPASSWD: $systemctl start $UPDATE_SERVICE.service
+SUDOERS
+
+  chmod 0440 "$sudoers_tmp"
+  if command -v visudo >/dev/null 2>&1; then
+    visudo -cf "$sudoers_tmp" >/dev/null
+  fi
+
+  install -m 0440 -o root -g root "$sudoers_tmp" "$sudoers_path"
+}
+
+write_update_launcher() {
+  if [[ "$SKIP_START" == "1" || "$WRITE_UNITS" == "no" ]]; then
+    return 0
+  fi
+
+  systemd_available || return 0
+
+  log "writing update launcher $UPDATE_SERVICE.service"
+  write_update_runner_file
+  write_update_unit_file
+  write_update_sudoers_file
 }
 
 maybe_write_systemd_units() {
@@ -1247,6 +1465,9 @@ maybe_write_systemd_units() {
   if [[ "$wrote" == "1" ]]; then
     systemctl daemon-reload
   fi
+
+  write_update_launcher
+  systemctl daemon-reload
 }
 
 start_services() {

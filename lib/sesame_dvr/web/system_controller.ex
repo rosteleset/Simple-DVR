@@ -10,7 +10,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.SystemMetricsHistory
   alias SesameDvr.SystemMetrics
-  alias SesameDvr.UpdateChecker
+  alias SesameDvr.UpdateLauncher
   alias SesameDvr.Version
   alias SesameDvr.Web.ControllerHelpers
 
@@ -39,7 +39,30 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def update_status(conn) do
-    ControllerHelpers.send_json(conn, 200, %{update: UpdateChecker.status()})
+    ControllerHelpers.send_json(conn, 200, %{update: UpdateLauncher.status()})
+  end
+
+  def start_update(conn) do
+    case UpdateLauncher.start() do
+      {:ok, status} ->
+        ControllerHelpers.send_json(conn, 202, %{update: status})
+
+      {:error, :already_running, status} ->
+        ControllerHelpers.send_json(conn, 409, %{error: "update_already_running", update: status})
+
+      {:error, :not_configured, status} ->
+        ControllerHelpers.send_json(conn, 503, %{
+          error: "update_launcher_not_configured",
+          update: status
+        })
+
+      {:error, reason, status} ->
+        ControllerHelpers.send_json(conn, 503, %{
+          error: "update_start_failed",
+          reason: inspect(reason),
+          update: status
+        })
+    end
   end
 
   def history(conn) do

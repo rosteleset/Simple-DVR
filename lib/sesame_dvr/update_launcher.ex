@@ -1,0 +1,284 @@
+defmodule SesameDvr.UpdateLauncher do
+  @moduledoc false
+
+  alias SesameDvr.UpdateChecker
+
+  @default_unit "sesame-dvr-update.service"
+  @default_state_dir "/var/lib/sesame-dvr"
+  @log_tail_bytes 16_384
+  @log_tail_lines 80
+
+  def status(opts \\ []) do
+    opts
+    |> UpdateChecker.status()
+    |> Map.put(:launcher, launcher_status(opts))
+  end
+
+  def start(opts \\ []) do
+    current = status(opts)
+    launcher = current.launcher || %{}
+
+    cond do
+      launcher[:running] == true ->
+        {:error, :already_running, current}
+
+      launcher[:configured] != true ->
+        {:error, :not_configured, current}
+
+      true ->
+        case start_unit(opts) do
+          {:ok, result} ->
+            {:ok,
+             current
+             |> put_in([:launcher, :start], result)
+             |> put_in([:launcher, :running], true)}
+
+          {:error, reason} ->
+            {:error, reason, put_in(current, [:launcher, :startError], start_error(reason))}
+        end
+    end
+  end
+
+  defp launcher_status(opts) do
+    unit = unit_name(opts)
+    systemd = systemd_status(unit, opts)
+    status_doc = read_status_doc(status_path(opts))
+    log_tail = read_log_tail(log_path(opts))
+    configured = configured?(systemd, opts)
+    running = running?(systemd, status_doc)
+
+    %{
+      configured: configured,
+      unit: unit,
+      running: running,
+      status: launcher_status_name(systemd, status_doc, configured, running),
+      systemd: systemd,
+      state: status_doc,
+      logPath: log_path(opts),
+      logTail: log_tail
+    }
+  end
+
+  defp configured?(%{loadState: "loaded"}, _opts), do: true
+  defp configured?(_systemd, opts), do: Keyword.get(opts, :configured, false)
+
+  defp running?(%{activeState: state}, _status_doc) when state in ["activating", "active"],
+    do: true
+
+  defp running?(_systemd, %{"status" => "running"}), do: true
+  defp running?(_systemd, _status_doc), do: false
+
+  defp launcher_status_name(_systemd, _status_doc, _configured, true), do: "running"
+
+  defp launcher_status_name(_systemd, %{"status" => status}, true, false) when is_binary(status),
+    do: status
+
+  defp launcher_status_name(%{result: "success"}, _status_doc, true, false), do: "success"
+
+  defp launcher_status_name(%{result: result}, _status_doc, true, false)
+       when result not in [nil, "", "success"], do: "failed"
+
+  defp launcher_status_name(_systemd, _status_doc, false, false), do: "not_configured"
+  defp launcher_status_name(_systemd, _status_doc, true, false), do: "idle"
+
+  defp unit_name(opts) do
+    Keyword.get(opts, :unit) ||
+      env_value("SESAME_DVR_UPDATE_UNIT") ||
+      Application.get_env(:sesame_dvr, :update_unit) ||
+      @default_unit
+  end
+
+  defp status_path(opts) do
+    Keyword.get(opts, :status_path) ||
+      env_value("SESAME_DVR_UPDATE_STATUS_PATH") ||
+      Application.get_env(:sesame_dvr, :update_status_path) ||
+      Path.join([state_dir(opts), "update", "status.json"])
+  end
+
+  defp log_path(opts) do
+    Keyword.get(opts, :log_path) ||
+      env_value("SESAME_DVR_UPDATE_LOG_PATH") ||
+      Application.get_env(:sesame_dvr, :update_log_path) ||
+      Path.join([state_dir(opts), "update", "update.log"])
+  end
+
+  defp state_dir(opts) do
+    Keyword.get(opts, :state_dir) ||
+      env_value("SESAME_DVR_STATE_DIR") ||
+      Application.get_env(:sesame_dvr, :state_dir) ||
+      @default_state_dir
+  end
+
+  defp read_status_doc(path) do
+    with {:ok, raw} <- File.read(path),
+         {:ok, %{} = decoded} <- Jason.decode(raw) do
+      decoded
+    else
+      _other -> nil
+    end
+  end
+
+  defp read_log_tail(path) do
+    with {:ok, stat} <- File.stat(path),
+         {:ok, file} <- File.open(path, [:read, :binary]) do
+      offset = max(stat.size - @log_tail_bytes, 0)
+      :file.position(file, offset)
+      data = IO.binread(file, @log_tail_bytes)
+      File.close(file)
+
+      data
+      |> to_string()
+      |> String.split("\n")
+      |> Enum.take(-@log_tail_lines)
+      |> Enum.join("\n")
+    else
+      _other -> ""
+    end
+  end
+
+  defp systemd_status(unit, opts) do
+    cond do
+      Keyword.has_key?(opts, :systemd) ->
+        normalize_systemd_status(Keyword.get(opts, :systemd))
+
+      systemd = Application.get_env(:sesame_dvr, :update_systemd_status) ->
+        normalize_systemd_status(systemd)
+
+      client =
+          Keyword.get(opts, :systemctl_show) ||
+            Application.get_env(:sesame_dvr, :update_systemctl_show) ->
+        client.(unit) |> normalize_systemd_result()
+
+      systemctl = systemctl_path() ->
+        case System.cmd(
+               systemctl,
+               [
+                 "show",
+                 unit,
+                 "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,ExecMainStartTimestamp,ExecMainExitTimestamp"
+               ],
+               stderr_to_stdout: true
+             ) do
+          {output, 0} ->
+            parse_systemctl_show(output)
+
+          {output, status} ->
+            %{loadState: "not-found", error: String.trim(output), exitStatus: status}
+        end
+
+      true ->
+        %{loadState: "unavailable", error: "systemctl not found"}
+    end
+  end
+
+  defp normalize_systemd_result({:ok, value}), do: normalize_systemd_status(value)
+
+  defp normalize_systemd_result({:error, reason}),
+    do: %{loadState: "error", error: inspect(reason)}
+
+  defp normalize_systemd_result(value), do: normalize_systemd_status(value)
+
+  defp normalize_systemd_status(%{} = status), do: status
+  defp normalize_systemd_status(_other), do: %{loadState: "unknown"}
+
+  defp parse_systemctl_show(output) do
+    output
+    |> String.split("\n")
+    |> Enum.reduce(%{}, fn line, acc ->
+      case String.split(line, "=", parts: 2) do
+        ["LoadState", value] ->
+          Map.put(acc, :loadState, value)
+
+        ["ActiveState", value] ->
+          Map.put(acc, :activeState, value)
+
+        ["SubState", value] ->
+          Map.put(acc, :subState, value)
+
+        ["Result", value] ->
+          Map.put(acc, :result, value)
+
+        ["ExecMainStatus", value] ->
+          Map.put(acc, :execMainStatus, parse_int(value))
+
+        ["ExecMainCode", value] ->
+          Map.put(acc, :execMainCode, value)
+
+        ["ExecMainStartTimestamp", value] ->
+          Map.put(acc, :execMainStartTimestamp, blank_to_nil(value))
+
+        ["ExecMainExitTimestamp", value] ->
+          Map.put(acc, :execMainExitTimestamp, blank_to_nil(value))
+
+        _other ->
+          acc
+      end
+    end)
+  end
+
+  defp start_unit(opts) do
+    unit = unit_name(opts)
+
+    cond do
+      client =
+          Keyword.get(opts, :start_command) ||
+            Application.get_env(:sesame_dvr, :update_start_command) ->
+        client.(unit) |> normalize_start_result()
+
+      sudo = sudo_path() ->
+        systemctl = systemctl_path() || "/bin/systemctl"
+
+        case System.cmd(sudo, ["-n", systemctl, "start", unit], stderr_to_stdout: true) do
+          {output, 0} -> {:ok, %{exitStatus: 0, output: String.trim(output)}}
+          {output, status} -> {:error, {:start_failed, status, String.trim(output)}}
+        end
+
+      true ->
+        {:error, :sudo_not_found}
+    end
+  end
+
+  defp normalize_start_result(:ok), do: {:ok, %{exitStatus: 0, output: ""}}
+  defp normalize_start_result({:ok, value}) when is_map(value), do: {:ok, value}
+
+  defp normalize_start_result({:ok, output}) when is_binary(output),
+    do: {:ok, %{exitStatus: 0, output: output}}
+
+  defp normalize_start_result({:error, reason}), do: {:error, reason}
+  defp normalize_start_result(other), do: {:error, {:invalid_start_result, other}}
+
+  defp start_error({:start_failed, status, output}) do
+    %{code: "start_failed", exitStatus: status, output: output}
+  end
+
+  defp start_error(reason) when is_atom(reason), do: %{code: Atom.to_string(reason)}
+  defp start_error(reason), do: %{code: "start_failed", reason: inspect(reason)}
+
+  defp systemctl_path do
+    System.find_executable("systemctl")
+  end
+
+  defp sudo_path do
+    System.find_executable("sudo")
+  end
+
+  defp parse_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} -> int
+      _other -> nil
+    end
+  end
+
+  defp parse_int(_value), do: nil
+
+  defp blank_to_nil(""), do: nil
+  defp blank_to_nil(value), do: value
+
+  defp env_value(name) do
+    case System.get_env(name) do
+      nil -> nil
+      "" -> nil
+      value -> value
+    end
+  end
+end
