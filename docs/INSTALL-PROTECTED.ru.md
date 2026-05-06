@@ -118,7 +118,8 @@ Updater:
 - сохраняет `config.json`, `license.json`, `license-lease.json` и
   `license-renewal.json`;
 - если target требует новый per-instance anchor, запрашивает его у license
-  server, проверяет SHA256 и устанавливает вместе с artifact.
+  server, предварительно обновляет lease при отсутствии/скором истечении,
+  проверяет SHA256 и устанавливает вместе с artifact.
 
 ## Manual artifact install
 

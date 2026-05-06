@@ -1166,8 +1166,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] static updater перед скачиванием тяжелого artifact проверяет текущий
     runtime `/api/system/license` и fail-closed, если API явно сообщает
     invalid/expired/missing license;
-  - [ ] production anchor-aware updater должен перед запросом anchor проверять
-    license status/lease на license server;
+  - [x] production anchor-aware updater перед запросом anchor проверяет lease:
+    если `license-lease.json` отсутствует или истекает меньше чем через час,
+    делает `POST /v1/lease/renew` и staging-сохраняет новый
+    `license-lease.json`/`license-renewal.json` для installer'а;
   - [x] определить, нужен ли новый `license_anchor.so`;
   - [x] запросить у license server новый anchor при missing/incompatible
     current anchor;
@@ -1230,8 +1232,6 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] updater больше не fail-closed на missing/incompatible anchor: он
     запрашивает `/v1/anchor/build`, скачивает `license_anchor.so` и передаёт
     его installer'у;
-  - осталось для production anchor-aware updater:
-    проверить текущий lease и при необходимости renew перед запросом anchor;
   - осталось для production anchor-aware updater:
     добавить offline ABI compatibility check main artifact <-> anchor перед
     переключением release.

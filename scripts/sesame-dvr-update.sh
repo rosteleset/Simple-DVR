@@ -35,6 +35,8 @@ SELECTED_BUILD_ID=""
 UPDATE_ACTION=""
 ANCHOR_BUILD_REQUEST=""
 ANCHOR_BUILD_RESPONSE=""
+LEASE_RENEW_REQUEST=""
+LEASE_RENEW_RESPONSE=""
 STATUS="failed"
 
 if [[ -z "${LANG:-}" || "${LANG:-}" == "C" || "${LANG:-}" == "POSIX" ]]; then
@@ -365,6 +367,8 @@ prepare_workspace() {
   DOWNLOADED_INSTALLER="$WORK_DIR/install-protected-artifact.sh"
   ANCHOR_BUILD_REQUEST="$WORK_DIR/anchor-build-request.json"
   ANCHOR_BUILD_RESPONSE="$WORK_DIR/anchor-build-response.json"
+  LEASE_RENEW_REQUEST="$WORK_DIR/lease-renew-request.json"
+  LEASE_RENEW_RESPONSE="$WORK_DIR/lease-renew-response.json"
   install -d -m 0700 "$WORK_DIR"
   install -d -m 0755 "$ARTIFACT_DIR"
 }
@@ -1047,6 +1051,174 @@ Path(sys.argv[2]).write_text(fingerprint.strip() + "\n")
 PY
 }
 
+ensure_lease_for_anchor() {
+  local renew_action
+  renew_action="$(
+    python3 - "$STATE_DIR/license-lease.json" <<'PY'
+import sys
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+
+path = Path(sys.argv[1])
+if not path.exists():
+    print("renew")
+    raise SystemExit(0)
+
+try:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+except Exception:
+    print("renew")
+    raise SystemExit(0)
+
+payload = doc.get("payload") if isinstance(doc.get("payload"), dict) else doc
+valid_until = payload.get("validUntil") if isinstance(payload, dict) else None
+try:
+    expires = datetime.fromisoformat(str(valid_until).replace("Z", "+00:00"))
+except Exception:
+    print("renew")
+    raise SystemExit(0)
+
+now = datetime.now(timezone.utc).replace(microsecond=0)
+if expires <= now + timedelta(hours=1):
+    print("renew")
+else:
+    print("skip")
+PY
+  )"
+
+  if [[ "$renew_action" == "skip" ]]; then
+    log "current license lease is fresh enough for anchor request"
+    return 0
+  fi
+
+  local license
+  license="$(license_path)"
+  [[ -f "$license" ]] || die "license file is missing: $license"
+  [[ -f "$WORK_DIR/fingerprint.txt" ]] || die "fingerprint is missing before lease renewal"
+
+  FINGERPRINT="$(cat "$WORK_DIR/fingerprint.txt")" \
+  ARTIFACT_JSON_URL="$ARTIFACT_JSON_URL" \
+  python3 - "$license" "$ARTIFACT_DIR/artifact.json" "$LEASE_RENEW_REQUEST" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+license_doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+contract = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+request_path = Path(sys.argv[3])
+payload = license_doc.get("payload") if isinstance(license_doc.get("payload"), dict) else license_doc
+
+target = contract.get("target") if isinstance(contract.get("target"), dict) else {}
+artifact = {
+    "artifactJsonUrl": os.environ["ARTIFACT_JSON_URL"],
+    "channel": contract.get("channel"),
+    "buildId": contract.get("buildId"),
+    "release": contract.get("release"),
+    "product": contract.get("product"),
+    "protected": contract.get("protected"),
+    "target": target,
+}
+artifact = {key: value for key, value in artifact.items() if value not in (None, "", {}, [])}
+
+request = {
+    "licenseId": payload.get("licenseId"),
+    "fingerprint": os.environ["FINGERPRINT"],
+    "buildChannel": contract.get("channel") or "trial",
+    "buildId": contract.get("buildId"),
+    "artifact": artifact,
+}
+request = {key: value for key, value in request.items() if value not in (None, "", {}, [])}
+if not request.get("licenseId"):
+    raise SystemExit("license.json does not contain licenseId")
+
+request_path.write_text(json.dumps(request, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+PY
+
+  write_update_stage "resolving" "Renewing license lease before anchor request"
+  log "renewing license lease before anchor request"
+  local http_code
+  http_code="$(
+    curl -sS \
+      -w '%{http_code}' \
+      -o "$LEASE_RENEW_RESPONSE" \
+      --connect-timeout 15 \
+      --max-time 120 \
+      --retry 1 \
+      -H "Content-Type: application/json" \
+      --data-binary @"$LEASE_RENEW_REQUEST" \
+      "$LICENSE_SERVER_URL/v1/lease/renew" || true
+  )"
+  rm -f "$LEASE_RENEW_REQUEST"
+
+  case "$http_code" in
+    2??)
+      ;;
+    *)
+      python3 - "$LEASE_RENEW_RESPONSE" "$http_code" <<'PY' >&2
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+http_code = sys.argv[2]
+try:
+    body = json.loads(path.read_text())
+except Exception:
+    body = {}
+
+error = body.get("error") or "lease_renewal_failed"
+message = body.get("message") or path.read_text(errors="replace").strip()[:500]
+print(f"license lease renewal failed: http={http_code} error={error} message={message or ''}")
+PY
+      die "license lease renewal failed before anchor request"
+      ;;
+  esac
+
+  python3 - "$LEASE_RENEW_RESPONSE" "$ARTIFACT_DIR/license-lease.json" "$ARTIFACT_DIR/license-renewal.json" "$LICENSE_SERVER_URL" <<'PY'
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+response = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if response.get("ok") is not True:
+    raise SystemExit(f"lease renewal failed: {response}")
+
+lease_doc = response.get("lease") or response.get("licenseLease")
+if not isinstance(lease_doc, dict):
+    raise SystemExit("lease renewal response does not contain lease document")
+
+Path(sys.argv[2]).write_text(json.dumps(lease_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+payload = lease_doc.get("payload") or {}
+issued_at = response.get("serverTime") or payload.get("issuedAt")
+interval = response.get("renewalIntervalSeconds")
+state = {
+    "schema": "sesame-dvr-license-renewal-state-v1",
+    "status": "ok",
+    "url": sys.argv[4].rstrip("/") + "/v1/lease/renew",
+    "lastAttemptAt": issued_at,
+    "lastSuccessAt": issued_at,
+    "leaseValidUntil": payload.get("validUntil"),
+    "renewalIntervalSeconds": interval,
+}
+
+try:
+    issued_dt = dt.datetime.fromisoformat(str(issued_at).replace("Z", "+00:00"))
+    if isinstance(interval, int) and interval >= 60:
+        state["nextAttemptAt"] = (
+            issued_dt + dt.timedelta(seconds=interval)
+        ).astimezone(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+except Exception:
+    pass
+
+Path(sys.argv[3]).write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+print(f"lease_valid_until={payload.get('validUntil')}")
+PY
+}
+
 request_anchor_if_needed() {
   if [[ "$PREFLIGHT_ONLY" == "1" ]]; then
     return 0
@@ -1097,6 +1269,7 @@ PY
   fi
 
   collect_fingerprint_for_anchor
+  ensure_lease_for_anchor
 
   local license
   license="$(license_path)"
