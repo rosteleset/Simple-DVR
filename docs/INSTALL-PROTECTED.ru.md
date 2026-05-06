@@ -137,7 +137,9 @@ sudo bash install-protected-artifact.sh \
 Если в `artifact.json` `runtime.anchor.required=true`, installer не продолжит
 установку без пары `anchor.json` + `license_anchor.so`. На preflight installer
 загружает staged anchor через NIF из target release и проверяет SHA256,
-`anchorKeySha256` и ABI до переключения `/opt/sesame-dvr`. Anchor сохраняется в:
+`anchorKeySha256` и ABI до переключения `/opt/sesame-dvr`. После старта service
+`LicenseGuard` повторно загружает installed anchor в runtime NIF state, а smoke
+проверяет это через `/api/system/license`. Anchor сохраняется в:
 
 ```text
 /var/lib/sesame-dvr/anchors/<anchor-id>.json

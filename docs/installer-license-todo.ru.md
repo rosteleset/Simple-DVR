@@ -120,6 +120,10 @@ fallback вместо protected NIF path.
   - считает effective license status поверх offline license + lease;
   - умеет `require_valid/1`, `require_feature/2` и `limit/3`;
   - valid lease может runtime-override `features` и `limits`;
+  - загружает установленный `/var/lib/sesame-dvr/current_anchor.so` через
+    native anchor API, проверяя SHA256/`anchorKeySha256`/ABI по
+    `/var/lib/sesame-dvr/installed-anchor.json`;
+  - `/api/system/license` возвращает runtime `anchor` status;
   - при переходе effective license в invalid запускает blocked-runtime hook;
   - штатный hook останавливает camera ingest runtime через `Manager.stop_runtime`
     без изменения config/runtime override;
@@ -1298,7 +1302,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     anchor уже установлен;
   - [x] native/runtime `anchor loaded` API через `anchor_status`;
   - [x] native/runtime `license_anchor.so` ABI/SHA/key через `anchor_status`;
-  - sample protected NIF capability check.
+  - [x] installer smoke проверяет `/api/system/license.license.anchor`, если
+    anchor установлен;
+  - [ ] sample protected NIF capability check.
 
 ## Phase 8: documentation и operational playbooks
 

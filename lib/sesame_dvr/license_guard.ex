@@ -7,6 +7,7 @@ defmodule SesameDvr.LicenseGuard do
   alias SesameDvr.LicenseLease
   alias SesameDvr.LicenseRenewal
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Version
 
   @default_refresh_interval_ms 60_000
 
@@ -94,6 +95,7 @@ defmodule SesameDvr.LicenseGuard do
       status_opts: Keyword.get(opts, :status_opts, []),
       lease_opts: Keyword.get(opts, :lease_opts, []),
       renewal_opts: Keyword.get(opts, :renewal_opts, []),
+      anchor_opts: Keyword.get(opts, :anchor_opts, []),
       blocked_runtime: Keyword.get(opts, :blocked_runtime, default_blocked_runtime(name)),
       refresh_interval_ms: refresh_interval_ms(opts),
       status: nil,
@@ -168,6 +170,7 @@ defmodule SesameDvr.LicenseGuard do
         state.refresh_interval_ms,
         state.renewal_opts
       )
+      |> Map.put(:anchor, load_anchor(state.anchor_opts))
 
     _ =
       FFmpegIngest.license_load(status,
@@ -249,6 +252,170 @@ defmodule SesameDvr.LicenseGuard do
   end
 
   defp top_level_error(_effective), do: nil
+
+  defp load_anchor(opts) do
+    state_dir = anchor_state_dir(opts)
+    metadata_path = first_existing_path(anchor_metadata_candidates(opts, state_dir))
+    anchor_path = first_existing_path(anchor_path_candidates(opts, state_dir))
+    required = anchor_required?(opts)
+
+    with {:ok, path} <- require_anchor_path(anchor_path, required),
+         {:ok, metadata_path} <- require_anchor_metadata_path(metadata_path),
+         {:ok, metadata} <- read_anchor_metadata(metadata_path),
+         {:ok, status} <- load_anchor_path(path, metadata) do
+      status
+      |> Map.put(:configured, true)
+      |> Map.put(:required, required)
+      |> Map.put(:metadataPath, metadata_path)
+      |> Map.put(:expectedSha256, anchor_metadata_string(metadata, "sha256"))
+      |> Map.put(:expectedAnchorKeySha256, anchor_metadata_string(metadata, "anchorKeySha256"))
+      |> Map.put(:expectedAbiVersion, anchor_metadata_abi(metadata))
+      |> Map.put(
+        :anchorId,
+        anchor_metadata_string(metadata, "anchorId") || anchor_metadata_string(metadata, "id")
+      )
+    else
+      {:missing, reason} ->
+        _ = FFmpegIngest.anchor_clear()
+
+        FFmpegIngest.anchor_status()
+        |> Map.merge(%{
+          configured: false,
+          required: required,
+          metadataPath: metadata_path,
+          path: anchor_path,
+          valid: false,
+          reason: reason
+        })
+
+      {:error, reason} ->
+        FFmpegIngest.anchor_status()
+        |> Map.merge(%{
+          configured: not is_nil(anchor_path),
+          required: required,
+          metadataPath: metadata_path,
+          path: anchor_path,
+          valid: false,
+          reason: reason
+        })
+    end
+  end
+
+  defp require_anchor_path(nil, true), do: {:missing, "missing_anchor"}
+  defp require_anchor_path(nil, false), do: {:missing, nil}
+  defp require_anchor_path(path, _required), do: {:ok, path}
+
+  defp require_anchor_metadata_path(nil), do: {:error, "missing_anchor_metadata"}
+  defp require_anchor_metadata_path(path), do: {:ok, path}
+
+  defp load_anchor_path(path, metadata) do
+    expected_sha = anchor_metadata_string(metadata, "sha256")
+    expected_key = anchor_metadata_string(metadata, "anchorKeySha256")
+    expected_abi = anchor_metadata_abi(metadata)
+
+    case FFmpegIngest.anchor_load(path, expected_sha, expected_key) do
+      :ok ->
+        status = FFmpegIngest.anchor_status()
+
+        if expected_abi && to_string(status[:abiVersion]) != expected_abi do
+          _ = FFmpegIngest.anchor_clear()
+          {:error, "anchor_abi_mismatch"}
+        else
+          {:ok, status}
+        end
+
+      {:error, reason} ->
+        {:error, normalize_anchor_reason(reason)}
+    end
+  end
+
+  defp read_anchor_metadata(nil), do: {:ok, %{}}
+
+  defp read_anchor_metadata(path) do
+    with {:ok, body} <- File.read(path),
+         {:ok, %{} = metadata} <- Jason.decode(body) do
+      {:ok, metadata}
+    else
+      {:ok, _other} -> {:error, "invalid_anchor_metadata"}
+      {:error, %Jason.DecodeError{}} -> {:error, "invalid_anchor_metadata_json"}
+      {:error, reason} -> {:error, "anchor_metadata_read_failed:#{inspect(reason)}"}
+    end
+  end
+
+  defp anchor_metadata_candidates(opts, state_dir) do
+    [
+      Keyword.get(opts, :metadata_path),
+      env_value("SESAME_DVR_LICENSE_ANCHOR_METADATA_PATH"),
+      env_value("SESAME_DVR_ANCHOR_METADATA_PATH"),
+      Path.join(state_dir, "installed-anchor.json"),
+      Path.join(state_dir, "current-anchor.json"),
+      Path.join([state_dir, "anchors", "current.json"])
+    ]
+  end
+
+  defp anchor_path_candidates(opts, state_dir) do
+    [
+      Keyword.get(opts, :path),
+      env_value("SESAME_DVR_LICENSE_ANCHOR_PATH"),
+      env_value("SESAME_DVR_ANCHOR_PATH"),
+      Path.join(state_dir, "current_anchor.so"),
+      Path.join(state_dir, "license_anchor.so")
+    ]
+  end
+
+  defp anchor_state_dir(opts) do
+    Keyword.get(opts, :state_dir) ||
+      env_value("SESAME_DVR_STATE_DIR") ||
+      SesameDvr.state_dir()
+  end
+
+  defp first_existing_path(paths) do
+    Enum.find(paths, fn
+      path when is_binary(path) and path != "" -> File.exists?(path)
+      _other -> false
+    end)
+  end
+
+  defp anchor_required?(opts) do
+    Keyword.get(opts, :required) == true || version_anchor_required?()
+  end
+
+  defp version_anchor_required? do
+    case Version.info()[:anchor] || Version.info()["anchor"] do
+      %{required: true} -> true
+      %{"required" => true} -> true
+      _other -> false
+    end
+  rescue
+    _error -> false
+  end
+
+  defp anchor_metadata_string(metadata, key) do
+    case Map.get(metadata, key) do
+      value when is_binary(value) and value != "" -> value
+      _other -> nil
+    end
+  end
+
+  defp anchor_metadata_abi(metadata) do
+    metadata
+    |> Map.get("abiVersion", Map.get(metadata, "anchorAbi", Map.get(metadata, "abi")))
+    |> case do
+      value when is_integer(value) and value > 0 -> Integer.to_string(value)
+      value when is_binary(value) and value != "" -> value
+      _other -> nil
+    end
+  end
+
+  defp normalize_anchor_reason(reason) when is_binary(reason), do: reason
+  defp normalize_anchor_reason(reason), do: inspect(reason)
+
+  defp env_value(name) do
+    case System.get_env(name) do
+      value when is_binary(value) and value != "" -> value
+      _other -> nil
+    end
+  end
 
   defp schedule_refresh(%{refresh_interval_ms: interval} = state)
        when is_integer(interval) and interval > 0 do

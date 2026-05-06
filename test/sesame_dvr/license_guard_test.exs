@@ -397,6 +397,88 @@ defmodule SesameDvr.LicenseGuardTest do
     end
   end
 
+  test "license guard loads configured anchor into native runtime" do
+    if FFmpegIngest.anchor_api_available?() and System.find_executable("cargo") do
+      on_exit(fn -> FFmpegIngest.anchor_clear() end)
+
+      {private_key, public_key} = rsa_key_pair()
+      license_path = write_license_document(valid_document(private_key))
+      secret_hex = "fedcba9876543210fedcba9876543210"
+      anchor_key_sha = secret_hex |> decode_hex!() |> sha256_hex()
+
+      out_dir =
+        Path.join(
+          System.tmp_dir!(),
+          "sms_license_guard_anchor_#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(out_dir) end)
+
+      {output, 0} =
+        System.cmd(
+          Path.expand("../../scripts/build-license-anchor.sh", __DIR__),
+          [
+            "--fingerprint-sha256",
+            String.duplicate("b", 64),
+            "--activation-id",
+            "act-test",
+            "--license-id",
+            "lic-test",
+            "--build-id",
+            "build-test",
+            "--build-channel",
+            "trial",
+            "--secret-hex",
+            secret_hex,
+            "--out-dir",
+            out_dir
+          ],
+          stderr_to_stdout: true
+        )
+
+      anchor_path = output |> String.split("\n", trim: true) |> List.last()
+      anchor_sha = File.read!(anchor_path) |> sha256_hex()
+      metadata_path = tmp_json_path("sms_license_guard_anchor_metadata")
+
+      File.write!(
+        metadata_path,
+        Jason.encode!(%{
+          "anchorId" => "anc-test",
+          "artifactStatus" => "ready",
+          "sha256" => anchor_sha,
+          "anchorKeySha256" => anchor_key_sha,
+          "abiVersion" => 1
+        })
+      )
+
+      {:ok, pid} =
+        start_guard(license_path, public_key, "host-fp",
+          anchor_opts: [path: anchor_path, metadata_path: metadata_path]
+        )
+
+      status = LicenseGuard.status(pid)
+
+      assert %{
+               configured: true,
+               loaded: true,
+               valid: true,
+               reason: nil,
+               sha256: ^anchor_sha,
+               abiVersion: 1,
+               anchorKeySha256: ^anchor_key_sha,
+               expectedSha256: ^anchor_sha,
+               expectedAnchorKeySha256: ^anchor_key_sha,
+               expectedAbiVersion: "1",
+               anchorId: "anc-test"
+             } = status.anchor
+
+      assert %{loaded: true, valid: true, anchorKeySha256: ^anchor_key_sha} =
+               FFmpegIngest.anchor_status()
+    else
+      assert FFmpegIngest.anchor_status().valid == false
+    end
+  end
+
   test "native guard rejects tampered signed license payload" do
     {private_key, public_key} = rsa_key_pair()
 
