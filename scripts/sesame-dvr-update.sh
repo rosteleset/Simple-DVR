@@ -76,13 +76,14 @@ warn() {
 write_update_stage() {
   local stage="$1"
   local detail="${2:-}"
+  local exit_code="${3:-}"
   [[ -n "$UPDATE_STATUS_PATH" ]] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
 
   local now
   now="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
-  if ! python3 - "$UPDATE_STATUS_PATH" "$stage" "$detail" "$now" "$UPDATE_LOG_PATH" "${SELECTED_BUILD_ID:-}" <<'PY'
+  if ! python3 - "$UPDATE_STATUS_PATH" "$stage" "$detail" "$exit_code" "$now" "$UPDATE_LOG_PATH" "${SELECTED_BUILD_ID:-}" <<'PY'
 import json
 import os
 import sys
@@ -91,9 +92,10 @@ from pathlib import Path
 path = Path(sys.argv[1])
 stage = sys.argv[2]
 detail = sys.argv[3]
-now = sys.argv[4]
-log_path = sys.argv[5]
-build_id = sys.argv[6]
+exit_code_raw = sys.argv[4]
+now = sys.argv[5]
+log_path = sys.argv[6]
+build_id = sys.argv[7]
 
 try:
     current = json.loads(path.read_text())
@@ -102,12 +104,35 @@ try:
 except Exception:
     current = {}
 
+terminal_stages = {"success", "skipped", "failed"}
+active_stages = {
+    "resolving",
+    "downloading",
+    "preflight",
+    "installing",
+    "restarting",
+    "rollback",
+}
+
 doc = dict(current)
 doc["status"] = stage
 doc["updatedAt"] = now
-doc["startedAt"] = current.get("startedAt") or now
-doc["finishedAt"] = None
-doc["exitCode"] = None
+
+if stage == "resolving" or current.get("status") not in active_stages or not current.get("startedAt"):
+    doc["startedAt"] = now
+else:
+    doc["startedAt"] = current.get("startedAt")
+
+if stage in terminal_stages:
+    doc["finishedAt"] = now
+    try:
+        doc["exitCode"] = int(exit_code_raw) if exit_code_raw != "" else (0 if stage in {"success", "skipped"} else None)
+    except Exception:
+        doc["exitCode"] = None
+else:
+    doc["finishedAt"] = None
+    doc["exitCode"] = None
+
 doc["pid"] = os.getpid()
 
 if detail:
@@ -245,7 +270,7 @@ cleanup() {
   if [[ "$status" == "0" ]]; then
     STATUS="ok"
   else
-    write_update_stage "failed" "Updater exited with status $status" || true
+    write_update_stage "failed" "Updater exited with status $status" "$status" || true
   fi
 
   if [[ -n "$WORK_DIR" && "$KEEP_WORK_DIR" != "1" ]]; then
@@ -477,7 +502,7 @@ maybe_skip_same_build() {
   if [[ -n "$selected" && -n "$installed" && "$selected" == "$installed" ]]; then
     log "selected build is already installed: $selected"
     log "use --force to reinstall the same build"
-    write_update_stage "skipped" "Selected build is already installed: $selected"
+    write_update_stage "skipped" "Selected build is already installed: $selected" "0"
     exit 0
   fi
 }
@@ -530,7 +555,7 @@ main() {
   download_artifact_package
   maybe_skip_same_build
   run_installer
-  write_update_stage "success" "Update completed"
+  write_update_stage "success" "Update completed" "0"
 
   log "sesame-dvr update completed"
 }
