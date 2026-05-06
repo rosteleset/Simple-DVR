@@ -398,7 +398,7 @@ fallback вместо protected NIF path.
   - license public key id;
   - native NIF SHA/target;
   - target OS/arch.
-- [ ] Добавить runtime metadata для будущего anchor:
+- [x] Добавить runtime metadata для будущего anchor:
   - anchor ABI/version constraints;
   - required anchor id/version range;
   - explicit NIF ABI/version constraints;

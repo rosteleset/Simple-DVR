@@ -29,7 +29,15 @@ defmodule SesameDvr.VersionTest do
         "runtime" => %{
           "nifName" => "sesame_dvr_native.so",
           "nifSha256" => "abc123sha",
-          "nifTarget" => "linux-amd64"
+          "nifTarget" => "linux-amd64",
+          "nifAbi" => "sesame_dvr_native:v1"
+        },
+        "anchor" => %{
+          "required" => false,
+          "requiredId" => "anchor-prod",
+          "requiredAbi" => "license_anchor:v1",
+          "minVersion" => "2026.05.0",
+          "maxVersion" => "2026.09.x"
         },
         "licensePublicKeyId" => "sha256:1234567890abcdef",
         "licensePublicKeyVersion" => "production",
@@ -65,7 +73,15 @@ defmodule SesameDvr.VersionTest do
              runtime: %{
                nifName: "sesame_dvr_native.so",
                nifSha256: "abc123sha",
-               nifTarget: "linux-amd64"
+               nifTarget: "linux-amd64",
+               nifAbi: "sesame_dvr_native:v1"
+             },
+             anchor: %{
+               required: false,
+               requiredId: "anchor-prod",
+               requiredAbi: "license_anchor:v1",
+               minVersion: "2026.05.0",
+               maxVersion: "2026.09.x"
              },
              licensePublicKeyId: "sha256:1234567890abcdef",
              licensePublicKeyVersion: "production",

@@ -245,7 +245,12 @@ defmodule SesameDvr.Web.SystemControllerTest do
         "runtime" => %{
           "nifName" => "sesame_dvr_native.so",
           "nifSha256" => "def456sha",
-          "nifTarget" => "linux-amd64"
+          "nifTarget" => "linux-amd64",
+          "nifAbi" => "sesame_dvr_native:v1"
+        },
+        "anchor" => %{
+          "required" => false,
+          "requiredAbi" => "license_anchor:v1"
         },
         "licensePublicKeyId" => "sha256:abcdef1234567890",
         "licensePublicKeyVersion" => "production",
@@ -286,7 +291,12 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "runtime" => %{
                  "nifName" => "sesame_dvr_native.so",
                  "nifSha256" => "def456sha",
-                 "nifTarget" => "linux-amd64"
+                 "nifTarget" => "linux-amd64",
+                 "nifAbi" => "sesame_dvr_native:v1"
+               },
+               "anchor" => %{
+                 "required" => false,
+                 "requiredAbi" => "license_anchor:v1"
                },
                "licensePublicKeyId" => "sha256:abcdef1234567890",
                "licensePublicKeyVersion" => "production",

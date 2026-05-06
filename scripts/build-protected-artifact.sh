@@ -559,6 +559,12 @@ fi
 LICENSE_PUBLIC_KEY_SHA="$(sha256_file "$SRC_DIR/priv/license/sesame-dvr-license-public.pem")"
 LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${LICENSE_PUBLIC_KEY_SHA:0:16}}"
 LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
+NIF_ABI="${NIF_ABI:-sesame_dvr_native:v1}"
+ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-false}"
+ANCHOR_REQUIRED_ID="${ANCHOR_REQUIRED_ID:-}"
+ANCHOR_REQUIRED_ABI="${ANCHOR_REQUIRED_ABI:-}"
+ANCHOR_MIN_VERSION="${ANCHOR_MIN_VERSION:-}"
+ANCHOR_MAX_VERSION="${ANCHOR_MAX_VERSION:-}"
 
 if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_ID" && "$LICENSE_PUBLIC_KEY_ID" != "$REQUIRE_LICENSE_PUBLIC_KEY_ID" ]]; then
   echo "License public key id mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_ID, got $LICENSE_PUBLIC_KEY_ID" >&2
@@ -673,6 +679,12 @@ SESAME_DVR_VERSION_TARGET_INCLUDE_ERTS="$INCLUDE_ERTS" \
 SESAME_DVR_VERSION_NIF_NAME=sesame_dvr_native.so \
 SESAME_DVR_VERSION_NIF_SHA256="$NIF_SHA" \
 SESAME_DVR_VERSION_NIF_TARGET="$NIF_TARGET" \
+SESAME_DVR_VERSION_NIF_ABI="$NIF_ABI" \
+SESAME_DVR_VERSION_ANCHOR_REQUIRED="$ANCHOR_REQUIRED" \
+SESAME_DVR_VERSION_ANCHOR_REQUIRED_ID="$ANCHOR_REQUIRED_ID" \
+SESAME_DVR_VERSION_ANCHOR_REQUIRED_ABI="$ANCHOR_REQUIRED_ABI" \
+SESAME_DVR_VERSION_ANCHOR_MIN_VERSION="$ANCHOR_MIN_VERSION" \
+SESAME_DVR_VERSION_ANCHOR_MAX_VERSION="$ANCHOR_MAX_VERSION" \
 SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
 SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
 SESAME_DVR_VERSION_LICENSE_PUBLIC_KEY_SHA256="$LICENSE_PUBLIC_KEY_SHA" \
@@ -779,6 +791,12 @@ BUILT_AT="$BUILT_AT" \
 CLIENT="$CLIENT" \
 LICENSE_PATH="$LICENSE_PATH" \
 NIF_SHA="$NIF_SHA" \
+NIF_ABI="$NIF_ABI" \
+ANCHOR_REQUIRED="$ANCHOR_REQUIRED" \
+ANCHOR_REQUIRED_ID="$ANCHOR_REQUIRED_ID" \
+ANCHOR_REQUIRED_ABI="$ANCHOR_REQUIRED_ABI" \
+ANCHOR_MIN_VERSION="$ANCHOR_MIN_VERSION" \
+ANCHOR_MAX_VERSION="$ANCHOR_MAX_VERSION" \
 LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
 LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
 LICENSE_PUBLIC_KEY_SHA="$LICENSE_PUBLIC_KEY_SHA" \
@@ -857,6 +875,15 @@ install = {
     }
 }
 
+anchor = {
+    "required": os.environ["ANCHOR_REQUIRED"] == "true",
+    "requiredId": os.environ["ANCHOR_REQUIRED_ID"] or None,
+    "requiredAbi": os.environ["ANCHOR_REQUIRED_ABI"] or None,
+    "minVersion": os.environ["ANCHOR_MIN_VERSION"] or None,
+    "maxVersion": os.environ["ANCHOR_MAX_VERSION"] or None,
+}
+anchor = {key: value for key, value in anchor.items() if value is not None}
+
 manifest = {
     "artifact": os.environ["ARTIFACT_NAME"],
     "artifactJson": "artifact.json",
@@ -886,6 +913,8 @@ manifest = {
     "builder": builder,
     "sesameDvrNativeSha256": os.environ["NIF_SHA"],
     "ffmpegIngestNifSha256": os.environ["NIF_SHA"],
+    "nifAbi": os.environ["NIF_ABI"],
+    "anchor": anchor,
 }
 if os.environ["REUSED_NIF_ARTIFACT"]:
     manifest["reusedNifArtifact"] = os.environ["REUSED_NIF_ARTIFACT"]
@@ -941,8 +970,10 @@ artifact_contract = {
                 "name": "sesame_dvr_native.so",
                 "sha256": os.environ["NIF_SHA"],
                 "target": os.environ["NIF_TARGET"],
+                "abi": os.environ["NIF_ABI"],
             }
-        ]
+        ],
+        "anchor": anchor,
     },
     "license": {
         "publicKey": {

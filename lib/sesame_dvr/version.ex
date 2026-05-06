@@ -42,6 +42,7 @@ defmodule SesameDvr.Version do
         protected: nil,
         target: nil,
         runtime: nil,
+        anchor: nil,
         licensePublicKeyId: nil,
         licensePublicKeyVersion: nil,
         licensePublicKeySha256: nil,
@@ -66,6 +67,7 @@ defmodule SesameDvr.Version do
       protected: nil,
       target: nil,
       runtime: nil,
+      anchor: nil,
       licensePublicKeyId: nil,
       licensePublicKeyVersion: nil,
       licensePublicKeySha256: nil,
@@ -87,6 +89,7 @@ defmodule SesameDvr.Version do
       protected: boolean_value(info, "protected"),
       target: target_value(info),
       runtime: runtime_value(info),
+      anchor: anchor_value(info),
       licensePublicKeyId: string_value(info, "licensePublicKeyId"),
       licensePublicKeyVersion: string_value(info, "licensePublicKeyVersion"),
       licensePublicKeySha256: string_value(info, "licensePublicKeySha256"),
@@ -195,7 +198,26 @@ defmodule SesameDvr.Version do
         normalized = %{
           nifName: string_value(runtime, "nifName"),
           nifSha256: string_value(runtime, "nifSha256"),
-          nifTarget: string_value(runtime, "nifTarget")
+          nifTarget: string_value(runtime, "nifTarget"),
+          nifAbi: string_value(runtime, "nifAbi")
+        }
+
+        empty_map_to_nil(normalized)
+
+      _other ->
+        nil
+    end
+  end
+
+  defp anchor_value(info) do
+    case map_value(info, "anchor") do
+      %{} = anchor ->
+        normalized = %{
+          required: boolean_value(anchor, "required"),
+          requiredId: string_value(anchor, "requiredId"),
+          requiredAbi: string_value(anchor, "requiredAbi"),
+          minVersion: string_value(anchor, "minVersion"),
+          maxVersion: string_value(anchor, "maxVersion")
         }
 
         empty_map_to_nil(normalized)
