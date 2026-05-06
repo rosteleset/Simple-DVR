@@ -969,29 +969,25 @@ defmodule SesameDvr.DVR.SegmentIndex do
       segment_hour_keys = segment_refs |> Enum.map(& &1.hour_key) |> MapSet.new()
       hour_keys = details.hour_keys
 
-      before_entries = entries_array_to_list(state.entries_array)
-
       pending_segment_paths =
         drop_retention_deleted_pending_segments(state, hour_keys, segment_relatives)
 
-      after_entries =
-        Enum.reject(before_entries, &retention_deleted_entry?(&1, hour_keys, segment_relatives))
-
-      removed_count = length(before_entries) - length(after_entries)
       metadata_before = state.hour_metadata
+      state = %{state | pending_segment_paths: pending_segment_paths}
 
-      next_state =
-        if removed_count > 0 do
-          state
-          |> Map.put(:pending_segment_paths, pending_segment_paths)
-          |> rebuild_from_entries(after_entries)
-        else
-          %{state | pending_segment_paths: pending_segment_paths}
+      {next_state, removed_count} =
+        case apply_retention_prefix_delete(state, hour_keys, segment_relatives) do
+          {:ok, next_state, removed_count} ->
+            {next_state, removed_count}
+
+          :fallback ->
+            apply_retention_rebuild_delete(state, hour_keys, segment_relatives)
         end
 
       next_state = update_retention_hour_metadata(next_state, hour_keys, segment_hour_keys)
+      metadata_changed? = metadata_before != next_state.hour_metadata
 
-      if removed_count > 0 or metadata_before != next_state.hour_metadata do
+      if removed_count > 0 or metadata_changed? do
         EventLogStore.append(
           :info,
           "Segment index applied retention cleanup: #{state.camera.name}",
@@ -1009,6 +1005,202 @@ defmodule SesameDvr.DVR.SegmentIndex do
       else
         next_state
       end
+    end
+  end
+
+  defp apply_retention_rebuild_delete(state, hour_keys, segment_relatives) do
+    before_entries = entries_array_to_list(state.entries_array)
+
+    after_entries =
+      Enum.reject(before_entries, &retention_deleted_entry?(&1, hour_keys, segment_relatives))
+
+    removed_count = length(before_entries) - length(after_entries)
+
+    next_state =
+      if removed_count > 0 do
+        rebuild_from_entries(state, after_entries)
+      else
+        state
+      end
+
+    {next_state, removed_count}
+  end
+
+  defp apply_retention_prefix_delete(state, hour_keys, segment_relatives) do
+    cond do
+      MapSet.size(hour_keys) > 0 ->
+        :fallback
+
+      MapSet.size(segment_relatives) == 0 ->
+        {:ok, state, 0}
+
+      true ->
+        state = sync_recent_hour_entries(state)
+
+        {deleted_entries, seen_relatives} =
+          retention_prefix_deleted_entries(state, segment_relatives)
+
+        removed_count = length(deleted_entries)
+
+        cond do
+          removed_count == 0 ->
+            :fallback
+
+          not MapSet.subset?(segment_relatives, seen_relatives) ->
+            :fallback
+
+          not historical_prefix_delete?(state, deleted_entries) ->
+            :fallback
+
+          true ->
+            {:ok, drop_retention_prefix_entries(state, removed_count), removed_count}
+        end
+    end
+  end
+
+  defp retention_prefix_deleted_entries(state, segment_relatives) do
+    do_retention_prefix_deleted_entries(
+      state.entries_array,
+      state.total_count,
+      0,
+      segment_relatives,
+      [],
+      MapSet.new()
+    )
+  end
+
+  defp do_retention_prefix_deleted_entries(
+         _entries_array,
+         total_count,
+         index,
+         _segment_relatives,
+         deleted_entries,
+         seen_relatives
+       )
+       when index >= total_count do
+    {Enum.reverse(deleted_entries), seen_relatives}
+  end
+
+  defp do_retention_prefix_deleted_entries(
+         entries_array,
+         total_count,
+         index,
+         segment_relatives,
+         deleted_entries,
+         seen_relatives
+       ) do
+    entry = array_get(entries_array, index)
+    relative = Map.get(entry, :relative)
+
+    if is_binary(relative) and MapSet.member?(segment_relatives, relative) do
+      do_retention_prefix_deleted_entries(
+        entries_array,
+        total_count,
+        index + 1,
+        segment_relatives,
+        [entry | deleted_entries],
+        MapSet.put(seen_relatives, relative)
+      )
+    else
+      {Enum.reverse(deleted_entries), seen_relatives}
+    end
+  end
+
+  defp historical_prefix_delete?(_state, []), do: true
+
+  defp historical_prefix_delete?(state, deleted_entries) do
+    recent_hour_keys = MapSet.new(state.recent_hour_keys)
+    deleted_count = length(deleted_entries)
+    historical_prefix = Enum.take(state.historical_entries, deleted_count)
+
+    prefix_matches? =
+      historical_prefix
+      |> Enum.zip(deleted_entries)
+      |> Enum.all?(fn {left, right} -> same_entry_identity?(left, right) end)
+
+    length(historical_prefix) == deleted_count and
+      Enum.all?(deleted_entries, fn entry ->
+        not MapSet.member?(recent_hour_keys, entry_hour_key(entry))
+      end) and
+      prefix_matches?
+  end
+
+  defp drop_retention_prefix_entries(state, removed_count) do
+    total_count = state.total_count - removed_count
+    historical_entries = Enum.drop(state.historical_entries, removed_count)
+
+    historical_ranges =
+      drop_historical_ranges_prefix(
+        state.historical_ranges,
+        historical_entries,
+        state.segment_duration
+      )
+
+    recent_entries = flatten_hour_entries(state.recent_hour_entries)
+
+    %{
+      state
+      | historical_entries: historical_entries,
+        historical_ranges: historical_ranges,
+        recent_hour_entries_dirty: false,
+        entries_array:
+          drop_entries_array_prefix(state.entries_array, state.total_count, removed_count),
+        total_count: total_count,
+        latest_entry: latest_entry(historical_entries, recent_entries),
+        ranges: merge_ranges(historical_ranges, recent_entries, state.segment_duration)
+    }
+  end
+
+  defp drop_entries_array_prefix(entries_array, _total_count, removed_count)
+       when removed_count <= 0 do
+    entries_array
+  end
+
+  defp drop_entries_array_prefix(_entries_array, total_count, removed_count)
+       when removed_count >= total_count do
+    :array.new()
+  end
+
+  defp drop_entries_array_prefix(entries_array, total_count, removed_count) do
+    next_total_count = total_count - removed_count
+
+    0..(next_total_count - 1)
+    |> Enum.reduce(entries_array, fn index, acc ->
+      array_set(acc, index, array_get(entries_array, index + removed_count))
+    end)
+    |> array_resize(next_total_count)
+  end
+
+  defp drop_historical_ranges_prefix(_ranges, [], _segment_duration), do: nil
+
+  defp drop_historical_ranges_prefix(nil, historical_entries, segment_duration) do
+    RangeBuilder.from_entries(historical_entries, segment_duration)
+  end
+
+  defp drop_historical_ranges_prefix([], historical_entries, segment_duration) do
+    RangeBuilder.from_entries(historical_entries, segment_duration)
+  end
+
+  defp drop_historical_ranges_prefix(
+         ranges,
+         [%{unix: first_unix} | _] = historical_entries,
+         segment_duration
+       ) do
+    case Enum.drop_while(ranges, fn range -> range.from + range.duration <= first_unix end) do
+      [] ->
+        RangeBuilder.from_entries(historical_entries, segment_duration)
+
+      [%{from: from, duration: duration} = range | rest] ->
+        range_end = from + duration
+
+        adjusted_range =
+          if first_unix > from and first_unix < range_end do
+            %{range | from: first_unix, duration: range_end - first_unix}
+          else
+            range
+          end
+
+        [adjusted_range | rest]
     end
   end
 

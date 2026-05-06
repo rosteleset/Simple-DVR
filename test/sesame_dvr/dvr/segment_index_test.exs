@@ -852,6 +852,75 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "applies retention deletes for historical prefix without losing newer entries", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    historical_hour = local_hour_dir(-3 * 3_600)
+    current_hour = local_hour_dir(0)
+
+    first = write_segment(dvr_root, camera.name, historical_hour, 0)
+    second = write_segment(dvr_root, camera.name, historical_hour, 4)
+    third = write_segment(dvr_root, camera.name, historical_hour, 8)
+    current = write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 4)
+    wait_for_index_idle(pid)
+
+    File.rm!(first)
+    File.rm!(second)
+    SegmentIndex.retention_deleted(camera.name, %{segment_paths: [first, second]})
+
+    wait_for_total_count(camera.name, 2)
+
+    assert Enum.map(
+             SegmentIndex.live_entries(camera.name, 2).entries,
+             &Path.basename(&1.relative)
+           ) ==
+             [Path.basename(third), Path.basename(current)]
+
+    {:ok, third_unix} = Timestamps.parse_segment_filename(Path.basename(third))
+    assert [%{from: ^third_unix} | _rest] = SegmentIndex.ranges(camera.name)
+
+    state = :sys.get_state(pid)
+    assert state.total_count == 2
+
+    assert Enum.map(state.historical_entries, &Path.basename(&1.relative)) == [
+             Path.basename(third)
+           ]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "retention delete falls back for non-prefix historical removals", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    historical_hour = local_hour_dir(-3 * 3_600)
+
+    first = write_segment(dvr_root, camera.name, historical_hour, 0)
+    second = write_segment(dvr_root, camera.name, historical_hour, 4)
+    third = write_segment(dvr_root, camera.name, historical_hour, 8)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 3)
+    wait_for_index_idle(pid)
+
+    File.rm!(second)
+    SegmentIndex.retention_deleted(camera.name, %{segment_paths: [second]})
+
+    wait_for_total_count(camera.name, 2)
+
+    assert Enum.map(
+             SegmentIndex.live_entries(camera.name, 3).entries,
+             &Path.basename(&1.relative)
+           ) ==
+             [Path.basename(first), Path.basename(third)]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   defp wait_for_total_count(camera_name, expected_count, attempts \\ 40)
 
   defp wait_for_total_count(_camera_name, _expected_count, 0) do
