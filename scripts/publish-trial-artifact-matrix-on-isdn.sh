@@ -10,6 +10,7 @@ CHANNEL="${CHANNEL:-trial}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-build}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
+REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts}"
 SKIP_BUILDER_PREPARE=0
 SKIP_PUBLISH=0
@@ -45,6 +46,7 @@ Options:
   --remote USER@HOST        Builder/static host. Default: $REMOTE
   --remote-work-dir PATH    Remote temporary work dir. Default: $REMOTE_WORK_DIR
   --remote-root PATH        Static artifact root on remote. Default: $REMOTE_ROOT
+  --remote-log PATH         Remote build log path. Default: $REMOTE_LOG
   --public-base-url URL     Public URL for remote root. Default: $PUBLIC_BASE_URL
   --skip-builder-prepare    Do not warm/pull builder images before build.
   --rebuild-native-images   Rebuild native builder images during prepare.
@@ -91,6 +93,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --remote-root)
       REMOTE_ROOT="${2:?}"
+      shift 2
+      ;;
+    --remote-log)
+      REMOTE_LOG="${2:?}"
       shift 2
       ;;
     --public-base-url)
@@ -161,6 +167,14 @@ case "$REMOTE_ROOT" in
     ;;
 esac
 
+case "$REMOTE_LOG" in
+  /*) ;;
+  *)
+    echo "--remote-log must be absolute" >&2
+    exit 2
+    ;;
+esac
+
 LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
 CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
 
@@ -180,6 +194,7 @@ SOURCE_REPO="$(git -C "$ROOT_DIR" config --get remote.origin.url || true)"
 SOURCE_REPO="$(printf '%s' "$SOURCE_REPO" | sed -E 's#(https?://)[^/@]+@#\1#')"
 SOURCE_BRANCH="$(git -C "$ROOT_DIR" branch --show-current || true)"
 PROFILE_LIST="${PROFILES[*]}"
+SSH_OPTS=(-o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
 TMP_DIR=""
 BUNDLE_REF=""
@@ -232,16 +247,21 @@ REMOTE_WORK_Q="$(shell_quote "$REMOTE_WORK_DIR")"
 UPLOAD_Q="$(shell_quote "$UPLOAD_DIR")"
 
 echo "Uploading build input to $REMOTE:$UPLOAD_DIR" >&2
-ssh "$REMOTE" "set -euo pipefail; rm -rf $UPLOAD_Q; install -d -m 0755 $UPLOAD_Q"
+ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; rm -rf $UPLOAD_Q; install -d -m 0755 $UPLOAD_Q"
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$TMP_DIR" -czf - \
   "$(basename "$SOURCE_BUNDLE")" \
   "$(basename "$LICENSE_INPUT")" |
-  ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C $UPLOAD_Q"
+  ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; tar -xzf - -C $UPLOAD_Q"
 
 echo "Running trial artifact matrix build on $REMOTE" >&2
-ssh "$REMOTE" \
-  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") bash -s" <<'REMOTE_SCRIPT'
+set +e
+ssh "${SSH_OPTS[@]}" "$REMOTE" \
+  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
+
+install -d -m 0755 "$(dirname "$REMOTE_LOG")"
+: > "$REMOTE_LOG"
+exec > >(tee -a "$REMOTE_LOG") 2>&1
 
 log() {
   printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
@@ -266,6 +286,8 @@ LICENSE_DIR="$REMOTE_WORK_DIR/license-input"
 STAGE_DIR="$REMOTE_WORK_DIR/public-stage"
 SOURCE_BUNDLE="$UPLOAD_DIR/sesame-dvr-source.bundle"
 LICENSE_INPUT="$UPLOAD_DIR/license-input.tar.gz"
+
+log "remote build log: $REMOTE_LOG"
 
 cleanup() {
   rm -rf "$UPLOAD_DIR" "$SOURCE_DIR" "$LICENSE_DIR"
@@ -337,6 +359,15 @@ chmod 0755 "$REMOTE_ROOT/bootstrap-trial-install.sh" "$REMOTE_ROOT/install-prote
 
 log "published trial artifact index: $PUBLIC_BASE_URL/trial/index.json"
 REMOTE_SCRIPT
+remote_rc=$?
+set -e
+
+if [[ "$remote_rc" -ne 0 ]]; then
+  echo "Remote matrix build failed with status $remote_rc" >&2
+  echo "Remote log: $REMOTE:$REMOTE_LOG" >&2
+  ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; if [ -f $(shell_quote "$REMOTE_LOG") ]; then tail -n 200 $(shell_quote "$REMOTE_LOG"); fi" >&2 || true
+  exit "$remote_rc"
+fi
 
 echo "Published trial artifact matrix from $REMOTE" >&2
 echo "Public index: $PUBLIC_BASE_URL/trial/index.json"
