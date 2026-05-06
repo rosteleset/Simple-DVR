@@ -1,0 +1,342 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
+CLIENT="${CLIENT:-onvif.mlzone.ru}"
+COMMIT="${COMMIT:-HEAD}"
+CHANNEL="${CHANNEL:-trial}"
+REMOTE="${REMOTE:-root@isdn.sesameware.com}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-build}"
+REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts}"
+SKIP_BUILDER_PREPARE=0
+SKIP_PUBLISH=0
+KEEP_REMOTE_STAGE=0
+REBUILD_NATIVE_IMAGES=0
+
+DEFAULT_PROFILES=(
+  ubuntu22-amd64
+  ubuntu24-amd64
+  debian12-amd64
+  debian13-amd64
+  ubuntu22-arm64
+  ubuntu24-arm64
+  debian12-arm64
+  debian13-arm64
+)
+PROFILES=()
+
+usage() {
+  cat <<USAGE
+Usage:
+  $0 [options]
+
+Build the trial artifact matrix on ISDN and publish it from the same host.
+
+Options:
+  --license-repo PATH       Local SesameDVR-License-Keys path. Default: $LICENSE_REPO
+  --client NAME             License repo client used as private build input. Default: $CLIENT
+  --commit REV              Source commit/revision to package. Default: $COMMIT
+  --channel NAME            Artifact channel. Default: $CHANNEL
+  --profile NAME            Build/publish one target profile. Can be repeated.
+  --profiles "A B C"        Build/publish the given space-separated profiles.
+  --remote USER@HOST        Builder/static host. Default: $REMOTE
+  --remote-work-dir PATH    Remote temporary work dir. Default: $REMOTE_WORK_DIR
+  --remote-root PATH        Static artifact root on remote. Default: $REMOTE_ROOT
+  --public-base-url URL     Public URL for remote root. Default: $PUBLIC_BASE_URL
+  --skip-builder-prepare    Do not warm/pull builder images before build.
+  --rebuild-native-images   Rebuild native builder images during prepare.
+  --skip-publish            Build and stage on ISDN, but do not update remote root.
+  --keep-remote-stage       Keep the remote staged public tree for inspection.
+  -h, --help                Show this help.
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --license-repo)
+      LICENSE_REPO="${2:?}"
+      shift 2
+      ;;
+    --client)
+      CLIENT="${2:?}"
+      shift 2
+      ;;
+    --commit)
+      COMMIT="${2:?}"
+      shift 2
+      ;;
+    --channel)
+      CHANNEL="${2:?}"
+      shift 2
+      ;;
+    --profile)
+      PROFILES+=("${2:?}")
+      shift 2
+      ;;
+    --profiles)
+      # shellcheck disable=SC2206
+      PROFILES+=(${2:?})
+      shift 2
+      ;;
+    --remote)
+      REMOTE="${2:?}"
+      shift 2
+      ;;
+    --remote-work-dir)
+      REMOTE_WORK_DIR="${2:?}"
+      shift 2
+      ;;
+    --remote-root)
+      REMOTE_ROOT="${2:?}"
+      shift 2
+      ;;
+    --public-base-url)
+      PUBLIC_BASE_URL="${2%/}"
+      shift 2
+      ;;
+    --skip-builder-prepare)
+      SKIP_BUILDER_PREPARE=1
+      shift
+      ;;
+    --rebuild-native-images)
+      REBUILD_NATIVE_IMAGES=1
+      shift
+      ;;
+    --skip-publish)
+      SKIP_PUBLISH=1
+      shift
+      ;;
+    --keep-remote-stage)
+      KEEP_REMOTE_STAGE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "${#PROFILES[@]}" -eq 0 ]]; then
+  PROFILES=("${DEFAULT_PROFILES[@]}")
+fi
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "missing required command: $1" >&2
+    exit 1
+  }
+}
+
+shell_quote() {
+  printf '%q' "$1"
+}
+
+need_cmd git
+need_cmd ssh
+need_cmd tar
+need_cmd mktemp
+
+case "$REMOTE_WORK_DIR" in
+  /*) ;;
+  *)
+    echo "--remote-work-dir must be absolute" >&2
+    exit 2
+    ;;
+esac
+
+case "$REMOTE_ROOT" in
+  /*) ;;
+  *)
+    echo "--remote-root must be absolute" >&2
+    exit 2
+    ;;
+esac
+
+LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
+CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
+
+if [[ ! -f "$CLIENT_DIR/license.json" ]]; then
+  echo "missing client license: $CLIENT_DIR/license.json" >&2
+  exit 1
+fi
+
+if [[ ! -f "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem" ]]; then
+  echo "missing license public key: $LICENSE_REPO/public/production/sesame-dvr-license-public.pem" >&2
+  exit 1
+fi
+
+COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse "$COMMIT^{commit}")"
+COMMIT_SHORT="$(git -C "$ROOT_DIR" rev-parse --short=12 "$COMMIT_SHA")"
+SOURCE_REPO="$(git -C "$ROOT_DIR" config --get remote.origin.url || true)"
+SOURCE_REPO="$(printf '%s' "$SOURCE_REPO" | sed -E 's#(https?://)[^/@]+@#\1#')"
+SOURCE_BRANCH="$(git -C "$ROOT_DIR" branch --show-current || true)"
+PROFILE_LIST="${PROFILES[*]}"
+
+TMP_DIR=""
+BUNDLE_REF=""
+
+cleanup() {
+  if [[ -n "$BUNDLE_REF" ]]; then
+    git -C "$ROOT_DIR" update-ref -d "$BUNDLE_REF" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$TMP_DIR" ]]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-isdn-matrix.XXXXXX")"
+SOURCE_BUNDLE="$TMP_DIR/sesame-dvr-source.bundle"
+LICENSE_INPUT="$TMP_DIR/license-input.tar.gz"
+BUNDLE_REF="refs/sesame-dvr-build/$COMMIT_SHORT-$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+
+echo "Creating source bundle for $COMMIT_SHA" >&2
+git -C "$ROOT_DIR" update-ref "$BUNDLE_REF" "$COMMIT_SHA"
+git -C "$ROOT_DIR" bundle create "$SOURCE_BUNDLE" "$BUNDLE_REF" >/dev/null
+
+license_files=(
+  public/production/sesame-dvr-license-public.pem
+  "clients/$CLIENT/license.json"
+)
+if [[ -f "$CLIENT_DIR/fingerprint.txt" ]]; then
+  license_files+=("clients/$CLIENT/fingerprint.txt")
+fi
+
+echo "Packing minimal license input for $CLIENT" >&2
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$LICENSE_REPO" -czf "$LICENSE_INPUT" "${license_files[@]}"
+
+if [[ "$SKIP_BUILDER_PREPARE" != "1" ]]; then
+  prepare_args=(
+    --remote "$REMOTE"
+    --remote-work-dir "$REMOTE_WORK_DIR/builders"
+    --profiles "$PROFILE_LIST"
+    --skip-pull
+  )
+  if [[ "$REBUILD_NATIVE_IMAGES" == "1" ]]; then
+    prepare_args+=(--rebuild-native-images)
+  fi
+  "$ROOT_DIR/scripts/prepare-isdn-trial-builder-images.sh" "${prepare_args[@]}"
+fi
+
+UPLOAD_DIR="$REMOTE_WORK_DIR/upload"
+REMOTE_WORK_Q="$(shell_quote "$REMOTE_WORK_DIR")"
+UPLOAD_Q="$(shell_quote "$UPLOAD_DIR")"
+
+echo "Uploading build input to $REMOTE:$UPLOAD_DIR" >&2
+ssh "$REMOTE" "set -euo pipefail; rm -rf $UPLOAD_Q; install -d -m 0755 $UPLOAD_Q"
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$TMP_DIR" -czf - \
+  "$(basename "$SOURCE_BUNDLE")" \
+  "$(basename "$LICENSE_INPUT")" |
+  ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C $UPLOAD_Q"
+
+echo "Running trial artifact matrix build on $REMOTE" >&2
+ssh "$REMOTE" \
+  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") bash -s" <<'REMOTE_SCRIPT'
+set -euo pipefail
+
+log() {
+  printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
+}
+
+die() {
+  echo "publish-trial-artifact-matrix-on-isdn: $*" >&2
+  exit 1
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+need_cmd git
+need_cmd tar
+need_cmd python3
+need_cmd docker
+
+SOURCE_DIR="$REMOTE_WORK_DIR/source"
+LICENSE_DIR="$REMOTE_WORK_DIR/license-input"
+STAGE_DIR="$REMOTE_WORK_DIR/public-stage"
+SOURCE_BUNDLE="$UPLOAD_DIR/sesame-dvr-source.bundle"
+LICENSE_INPUT="$UPLOAD_DIR/license-input.tar.gz"
+
+cleanup() {
+  rm -rf "$UPLOAD_DIR" "$SOURCE_DIR" "$LICENSE_DIR"
+  if [[ "$KEEP_REMOTE_STAGE" != "1" ]]; then
+    rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup EXIT
+
+[[ -f "$SOURCE_BUNDLE" ]] || die "uploaded source bundle is missing: $SOURCE_BUNDLE"
+[[ -f "$LICENSE_INPUT" ]] || die "uploaded license input is missing: $LICENSE_INPUT"
+
+rm -rf "$SOURCE_DIR" "$LICENSE_DIR" "$STAGE_DIR"
+install -d -m 0755 "$SOURCE_DIR" "$LICENSE_DIR" "$STAGE_DIR"
+
+log "checking out source $COMMIT_SHA"
+git init -q "$SOURCE_DIR"
+if [[ -n "$SOURCE_REPO" ]]; then
+  git -C "$SOURCE_DIR" remote add origin "$SOURCE_REPO"
+fi
+git -C "$SOURCE_DIR" fetch -q "$SOURCE_BUNDLE" "$BUNDLE_REF"
+if [[ -n "$SOURCE_BRANCH" ]]; then
+  git -C "$SOURCE_DIR" checkout -q -B "$SOURCE_BRANCH" FETCH_HEAD
+else
+  git -C "$SOURCE_DIR" checkout -q --detach FETCH_HEAD
+fi
+checked_out="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
+[[ "$checked_out" == "$COMMIT_SHA" ]] || die "checked out $checked_out, expected $COMMIT_SHA"
+
+log "unpacking license input"
+tar -xzf "$LICENSE_INPUT" -C "$LICENSE_DIR"
+
+bash -n "$SOURCE_DIR/scripts/build-protected-artifact.sh"
+bash -n "$SOURCE_DIR/scripts/publish-trial-artifact-matrix.sh"
+bash -n "$SOURCE_DIR/scripts/install-protected-artifact.sh"
+bash -n "$SOURCE_DIR/scripts/bootstrap-trial-install.sh"
+
+log "building profiles: $PROFILE_LIST"
+"$SOURCE_DIR/scripts/publish-trial-artifact-matrix.sh" \
+  --license-repo "$LICENSE_DIR" \
+  --client "$CLIENT" \
+  --commit "$COMMIT_SHA" \
+  --channel "$CHANNEL" \
+  --profiles "$PROFILE_LIST" \
+  --public-base-url "$PUBLIC_BASE_URL" \
+  --skip-upload \
+  --stage-dir "$STAGE_DIR" \
+  --keep-stage
+
+if [[ "$SKIP_PUBLISH" == "1" ]]; then
+  log "remote publish skipped; staged tree: $STAGE_DIR"
+  exit 0
+fi
+
+log "publishing staged artifacts to $REMOTE_ROOT"
+install -d -m 0755 "$REMOTE_ROOT"
+if [[ -d "$STAGE_DIR/trial" ]]; then
+  find "$STAGE_DIR/trial" -type d -name latest -print |
+    while IFS= read -r latest_dir; do
+      rel="${latest_dir#$STAGE_DIR/}"
+      rm -rf "$REMOTE_ROOT/$rel"
+    done
+fi
+cp -R "$STAGE_DIR"/. "$REMOTE_ROOT"/
+chown -R root:root "$REMOTE_ROOT"
+find "$REMOTE_ROOT" -type d -exec chmod 0755 {} +
+find "$REMOTE_ROOT" -type f -exec chmod 0644 {} +
+chmod 0755 "$REMOTE_ROOT/bootstrap-trial-install.sh" "$REMOTE_ROOT/install-protected-artifact.sh"
+
+log "published trial artifact index: $PUBLIC_BASE_URL/trial/index.json"
+REMOTE_SCRIPT
+
+echo "Published trial artifact matrix from $REMOTE" >&2
+echo "Public index: $PUBLIC_BASE_URL/trial/index.json"

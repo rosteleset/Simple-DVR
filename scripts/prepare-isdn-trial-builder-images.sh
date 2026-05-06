@@ -9,6 +9,7 @@ RESET_CACHE=0
 INSTALL_BINFMT=auto
 SKIP_PULL=0
 SKIP_NATIVE_BUILD=0
+REBUILD_NATIVE_IMAGES=0
 
 DEFAULT_PROFILES=(
   ubuntu22-amd64
@@ -37,6 +38,7 @@ Options:
   --no-install-binfmt       Do not install binfmt; fail if arm64 cannot run.
   --skip-pull               Do not pull BEAM images.
   --skip-native-build       Do not build native builder images.
+  --rebuild-native-images   Rebuild native builder images even when they validate.
   -h, --help                Show this help.
 USAGE
 }
@@ -78,6 +80,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-native-build)
       SKIP_NATIVE_BUILD=1
+      shift
+      ;;
+    --rebuild-native-images)
+      REBUILD_NATIVE_IMAGES=1
       shift
       ;;
     -h|--help)
@@ -122,7 +128,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT_DIR" -czf - docker/builder |
   ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
 
 ssh "$REMOTE" \
-  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 CONTEXT="$REMOTE_WORK_DIR/context"
@@ -307,8 +313,29 @@ build_native_image() {
 
   log "building native image $image ($platform)"
   ensure_native_volumes "$cache_prefix"
+  if [[ "$REBUILD_NATIVE_IMAGES" != "1" ]] && native_image_ready "$image" "$platform"; then
+    log "native image $image ($platform) is already ready"
+    return 0
+  fi
+
   docker buildx build --load --platform "$platform" -t "$image" -f "$CONTEXT/$dockerfile" "$CONTEXT"
   validate_native_image_platform "$image" "$platform"
+  smoke_native_image "$image" "$platform"
+}
+
+native_image_ready() {
+  local image="$1"
+  local platform="$2"
+
+  docker image inspect "$image" >/dev/null 2>&1 || return 1
+  validate_native_image_platform "$image" "$platform" || return 1
+  smoke_native_image "$image" "$platform" || return 1
+}
+
+smoke_native_image() {
+  local image="$1"
+  local platform="$2"
+
   docker run --rm --platform "$platform" "$image" bash -lc '
     set -euo pipefail
     command -v cargo >/dev/null
