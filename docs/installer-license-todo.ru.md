@@ -241,7 +241,8 @@ fallback вместо protected NIF path.
     `POST /v1/admin/activations/status`;
   - admin HTTP endpoints требуют bearer token, в config хранится только hash;
   - local operator CLI умеет `list-activations`,
-    `set-activation-status` и `activation-audit`;
+    `set-activation-status`, `set-license-expiration`,
+    `move-activation-host` и `activation-audit`;
   - `suspended`/`revoked` activation больше не получает lease ни через renew,
     ни через повторный activate для того же key/fingerprint;
   - status changes пишутся в audit log с actor/reason/old/new status;
@@ -287,11 +288,17 @@ fallback вместо protected NIF path.
   - `add-trial-key` генерирует raw activation key, добавляет в config только
     hash/policy и опционально пишет raw key в root-only `0600` файл;
   - `list-activation-keys` показывает policies без raw keys и hashes;
+  - `set-license-expiration` пересоздаёт signed offline `license.json` в
+    server-side activation record без ручного SQLite;
+  - `move-activation-host` переносит существующую activation/license на новый
+    host fingerprint, пересоздаёт signed `license.json`, очищает старые
+    last-seen/lease telemetry поля и пишет audit;
   - admin portal/API умеет создать customer-specific trial key, показать raw
     key/install command один раз, применить policy без restart service и
     отключить unused activation key;
   - runbook описывает выдачу customer-specific 60-day trial key с
-    `maxActivations=1`;
+    `maxActivations=1`, revoke/suspend/reactivate, продление срока, перенос
+    activation на новый host и signing key rotation;
   - обновлённый script развернут на `isdn.sesameware.com`, service health OK.
 - trial activation передаёт в license server install metadata:
   - bootstrap installer name/version;
@@ -1211,7 +1218,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - uninstall;
   - support diagnostics;
   - troubleshooting.
-- [ ] License server runbook:
+- [x] License server runbook:
   - issue key;
   - revoke key;
   - extend expiration;

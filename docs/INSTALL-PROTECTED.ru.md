@@ -40,6 +40,10 @@ https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json
 `arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
 нет клиента на такой архитектуре.
 
+Операторские действия на license server: выдача trial key, revoke/suspend,
+продление срока, перенос activation на новый host и signing key rotation
+описаны в [LICENSE-SERVER-RUNBOOK.ru.md](LICENSE-SERVER-RUNBOOK.ru.md).
+
 ## License commands
 
 Проверить effective license status:
