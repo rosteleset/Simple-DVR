@@ -929,12 +929,18 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 диагностику, но critical paths должны либо отказываться работать, либо работать
 некорректно без функционального вклада anchor.
 
-- [ ] Создать отдельный crate/library для anchor:
-  - маленький код;
-  - стабильный C ABI;
-  - минимум зависимостей;
-  - deterministic build для выбранного target;
-  - per-instance constants вшиваются build service'ом.
+- [x] Создать отдельный crate/library для anchor foundation:
+  - `native/license_anchor`;
+  - маленький codebase без runtime dependencies;
+  - `cdylib` со стабильным C ABI foundation;
+  - metadata JSON write API;
+  - challenge-response write API;
+  - per-instance constants вшиваются через compile-time env.
+- [ ] Довести anchor foundation до production ABI:
+  - заменить placeholder FNV challenge-response на signed/hashed handshake;
+  - добавить explicit exported symbol names/version checks;
+  - добавить Linux amd64 builder path;
+  - зафиксировать deterministic build flags для выбранного target.
 - [ ] Anchor вшивает:
   - allowed fingerprint hash;
   - activation id;

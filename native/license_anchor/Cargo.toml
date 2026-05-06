@@ -1,0 +1,11 @@
+[package]
+name = "sesame_dvr_license_anchor"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "sesame_dvr_license_anchor"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
