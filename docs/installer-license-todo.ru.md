@@ -226,6 +226,16 @@ fallback вместо protected NIF path.
   - raw activation key не хранится в nginx/systemd, в config лежит только hash;
   - текущий trial policy: 60 дней, `customerId=trial`, artifact target
     `{"os":"linux"}` без привязки к одной архитектуре;
+  - есть admin lifecycle foundation:
+    `GET /v1/admin/activations`,
+    `GET /v1/admin/licenses/<license-id>/audit`,
+    `POST /v1/admin/activations/status`;
+  - admin HTTP endpoints требуют bearer token, в config хранится только hash;
+  - local operator CLI умеет `list-activations`,
+    `set-activation-status` и `activation-audit`;
+  - `suspended`/`revoked` activation больше не получает lease ни через renew,
+    ни через повторный activate для того же key/fingerprint;
+  - status changes пишутся в audit log с actor/reason/old/new status;
 - опубликован первый static trial artifact bucket:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
   - `trial/index.json` содержит 8 artifacts: Ubuntu 22.04/24.04 и Debian 12/13
@@ -280,11 +290,12 @@ fallback вместо protected NIF path.
 
 - Документный долг: поддерживать этот TODO как live roadmap после каждого
   installer/license milestone.
-- Следующий практический шаг: harden public installer:
-  - production-grade health checks;
-  - repair mode;
-  - понятные ошибки OS/arch/license/artifact mismatch;
-  - сохранение `config.json`/архива при переустановке.
+- Следующий практический шаг: закрытый admin portal на `isdn.sesameware.com`
+  поверх уже добавленных admin API/CLI:
+  - login/password или nginx basic auth для MVP;
+  - таблица activations/licenses;
+  - карточка instance/license/lease;
+  - operator actions suspend/revoke/reactivate/generate trial key.
 
 Не реализовано:
 
@@ -293,7 +304,6 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- revocation lifecycle/admin audit;
 - закрытый admin portal на `isdn.sesameware.com` для просмотра инстансов,
   лицензий, lease/status/statistics и operator-действий;
 - native Rust `license_guard`;
@@ -643,14 +653,16 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - `serverTime`;
   - `minVersion`;
   - `revocationCounter`.
-- [ ] License server DB:
-  - raw license key не хранить, только slow hash;
+- [x] License server DB/admin lifecycle foundation:
+  - raw activation/license key не хранится, только hash;
   - license status: active, suspended, revoked, expired;
   - max activations;
   - activation history;
   - last seen;
   - lease issue history;
-  - admin audit log.
+  - admin audit log;
+  - закрытые admin endpoints и local operator CLI для list/revoke/suspend/
+    reactivate/audit.
 - [ ] Закрытый admin portal на `isdn.sesameware.com`:
   - HTTPS, отдельный URL под nginx, доступ только по паролю; на MVP допустим
     nginx basic auth + application session, дальше можно добавить TOTP;
@@ -676,7 +688,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
     reason и request metadata;
   - portal должен работать поверх SQLite/API license server, без доступа к
     исходникам SesameDVR и без shell-доступа к клиентским серверам.
-- [ ] Поддержать revocation:
+- [x] Поддержать revocation:
   - revoked license больше не получает lease;
   - revoked activation больше не получает lease;
   - protected runtime переходит в blocked state после grace period.
@@ -1127,7 +1139,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - draft trial activation server поднят на `isdn.sesameware.com`;
   - raw activation key хранится вне git, в config лежит hash.
 - [x] 16a. Добавить signed lease renewal.
-- [ ] 16e. Добавить revocation/admin activation lifecycle поверх lease renewal.
+- [x] 16e. Добавить revocation/admin activation lifecycle поверх lease renewal.
 - [ ] 16f. Добавить закрытый admin portal на `isdn.sesameware.com` для
   инстансов, лицензий, lease status/statistics и operator-действий.
 - [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
