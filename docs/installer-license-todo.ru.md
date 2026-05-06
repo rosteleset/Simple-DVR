@@ -276,6 +276,9 @@ fallback вместо protected NIF path.
   - `add-trial-key` генерирует raw activation key, добавляет в config только
     hash/policy и опционально пишет raw key в root-only `0600` файл;
   - `list-activation-keys` показывает policies без raw keys и hashes;
+  - admin portal/API умеет создать customer-specific trial key, показать raw
+    key/install command один раз, применить policy без restart service и
+    отключить unused activation key;
   - runbook описывает выдачу customer-specific 60-day trial key с
     `maxActivations=1`;
   - обновлённый script развернут на `isdn.sesameware.com`, service health OK.
@@ -293,12 +296,8 @@ fallback вместо protected NIF path.
 
 - Документный долг: поддерживать этот TODO как live roadmap после каждого
   installer/license milestone.
-- Следующий практический шаг: развернуть admin portal на
-  `isdn.sesameware.com`, затем расширить portal operator actions:
-  - генерация customer-specific trial key из UI;
-  - копирование install command;
-  - отключение ещё не использованного activation key;
-  - runtime/statistics telemetry, когда клиент начнёт её присылать.
+- Следующий практический шаг: добавить runtime/statistics telemetry ingest в
+  license server и отображение в portal.
 
 Не реализовано:
 
@@ -307,8 +306,7 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- расширение admin portal: генерация trial keys, install commands,
-  disabled activation keys и runtime/statistics telemetry;
+- расширение admin portal: runtime/statistics telemetry;
 - native Rust `license_guard`;
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
@@ -691,10 +689,11 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
     reason и request metadata;
   - portal должен работать поверх SQLite/API license server, без доступа к
     исходникам SesameDVR и без shell-доступа к клиентским серверам.
-- [ ] Admin portal follow-up:
+- [x] Admin portal follow-up: operator key actions:
   - создать customer-specific trial key из UI;
   - скопировать install command из UI;
   - отключать ещё не использованный activation key из UI;
+- [ ] Admin portal follow-up: telemetry/auth hardening:
   - добавить runtime/statistics telemetry ingest и отображение в portal;
   - добавить отдельную nginx basic auth или application session-cookie, если
     одного bearer-token login будет недостаточно.
@@ -1152,8 +1151,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 16e. Добавить revocation/admin activation lifecycle поверх lease renewal.
 - [x] 16f. Добавить закрытый admin portal MVP на `isdn.sesameware.com` для
   инстансов, лицензий, lease status/statistics и operator-действий.
-- [ ] 16g. Расширить admin portal: trial key generation, install command copy,
-  disabled activation keys и runtime/statistics telemetry.
+- [x] 16g. Расширить admin portal: trial key generation, install command copy,
+  disabled activation keys.
+- [ ] 16h. Добавить runtime/statistics telemetry ingest и отображение в portal.
 - [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
