@@ -17,6 +17,9 @@ FINGERPRINT_OUTPUT=""
 FINGERPRINT_FORMAT="json"
 PREFLIGHT_ONLY=0
 REPAIR_MODE=0
+UNINSTALL_MODE=0
+PURGE_STATE=0
+PURGE_ARCHIVES=0
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
@@ -38,6 +41,7 @@ ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 MANAGEMENT_TOKEN=""
 LICENSE_SERVER_URL=""
+UPDATER_PATH="/usr/local/sbin/sesame-dvr-update"
 UPDATE_RUNNER_PATH="/usr/local/sbin/sesame-dvr-update-systemd-run"
 
 SKIP_CHECKSUM=0
@@ -74,6 +78,7 @@ Usage:
   $SCRIPT_NAME --artifact <tar.gz> --license <license.json> [options]
   $SCRIPT_NAME --preflight-only --artifact-dir <dir> [options]
   $SCRIPT_NAME --fingerprint-only --artifact-dir <dir> [options]
+  $SCRIPT_NAME --uninstall [options]
 
 Options:
   --artifact-dir <dir>       Directory with artifact tar.gz, license.json, sha256.txt.
@@ -92,6 +97,10 @@ Options:
   --fingerprint-format FMT   json or raw. Default: json.
   --preflight-only           Verify checksum, unpack, run license/NIF/version eval, and exit.
   --repair                   Reinstall/repair while preserving existing config/env/license state.
+  --uninstall                Stop/disable services and remove install/update glue.
+                             Preserves state, config, license, and archives by default.
+  --purge-state              With --uninstall: remove <state-dir>.
+  --purge-archives           With --uninstall: remove <dvr-root>/segments.
 
   --install-dir <path>       Default: /opt/sesame-dvr.
   --state-dir <path>         Default: /var/lib/sesame-dvr.
@@ -113,6 +122,7 @@ Options:
 
   --management-token <token> Token for smoke API calls.
   --license-server-url <url> License server base URL for online lease renewal.
+  --updater-path <path>      Default: /usr/local/sbin/sesame-dvr-update.
   --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
   --skip-start               Install files but do not start services.
   --skip-smoke               Skip HTTP/process smoke checks.
@@ -264,6 +274,18 @@ while [[ $# -gt 0 ]]; do
       REPAIR_MODE=1
       shift
       ;;
+    --uninstall)
+      UNINSTALL_MODE=1
+      shift
+      ;;
+    --purge-state)
+      PURGE_STATE=1
+      shift
+      ;;
+    --purge-archives)
+      PURGE_ARCHIVES=1
+      shift
+      ;;
     --install-dir)
       require_arg "$1" "${2:-}"
       INSTALL_DIR="$2"
@@ -350,6 +372,11 @@ while [[ $# -gt 0 ]]; do
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
+      shift 2
+      ;;
+    --updater-path)
+      require_arg "$1" "${2:-}"
+      UPDATER_PATH="$2"
       shift 2
       ;;
     --wait-seconds)
@@ -565,19 +592,57 @@ PY
 }
 
 resolve_inputs() {
+  if [[ -z "$CONFIG_PATH" ]]; then
+    CONFIG_PATH="$STATE_DIR/config.json"
+  fi
+  if [[ -z "$ENV_FILE" ]]; then
+    ENV_FILE="$STATE_DIR/sesame-dvr.env"
+  fi
+
+  INSTALL_DIR="$(maybe_abs_path "$INSTALL_DIR")"
+  STATE_DIR="$(maybe_abs_path "$STATE_DIR")"
+  CONFIG_PATH="$(maybe_abs_path "$CONFIG_PATH")"
+  ENV_FILE="$(maybe_abs_path "$ENV_FILE")"
+  TMP_DIR="$(maybe_abs_path "$TMP_DIR")"
+  DVR_ROOT="$(maybe_abs_path "$DVR_ROOT")"
+  UPDATER_PATH="$(maybe_abs_path "$UPDATER_PATH")"
+  UPDATE_RUNNER_PATH="$(maybe_abs_path "$UPDATE_RUNNER_PATH")"
+  if [[ -z "$UPDATE_SERVICE" ]]; then
+    UPDATE_SERVICE="$PRIMARY_SERVICE-update"
+  fi
+  if [[ -n "$FINGERPRINT_OUTPUT" ]]; then
+    FINGERPRINT_OUTPUT="$(maybe_abs_path "$FINGERPRINT_OUTPUT")"
+  fi
+
+  case "$FINGERPRINT_FORMAT" in
+    json|raw) ;;
+    *) die "--fingerprint-format must be json or raw" ;;
+  esac
+
+  if [[ "$FINGERPRINT_ONLY" == "1" && "$PREFLIGHT_ONLY" == "1" ]]; then
+    die "--fingerprint-only and --preflight-only cannot be used together"
+  fi
+
+  if [[ "$UNINSTALL_MODE" != "1" ]]; then
+    if [[ "$PURGE_STATE" == "1" || "$PURGE_ARCHIVES" == "1" ]]; then
+      die "--purge-state and --purge-archives require --uninstall"
+    fi
+  else
+    if [[ "$FINGERPRINT_ONLY" == "1" || "$PREFLIGHT_ONLY" == "1" || "$REPAIR_MODE" == "1" ]]; then
+      die "--uninstall cannot be combined with --fingerprint-only, --preflight-only, or --repair"
+    fi
+    if [[ -n "$ARTIFACT_DIR" || -n "$ARTIFACT_PATH" || -n "$LICENSE_PATH" || -n "$LICENSE_LEASE_PATH" || -n "$LICENSE_RENEWAL_STATE_PATH" || -n "$ARTIFACT_JSON_PATH" || -n "$MANIFEST_PATH" || -n "$SHA256_PATH" ]]; then
+      die "--uninstall does not accept artifact, license, manifest, or checksum inputs"
+    fi
+    return 0
+  fi
+
   if [[ -n "$ARTIFACT_DIR" && -n "$ARTIFACT_PATH" ]]; then
     die "use either --artifact-dir or --artifact, not both"
   fi
   if [[ -z "$ARTIFACT_DIR" && -z "$ARTIFACT_PATH" ]]; then
     usage >&2
     die "--artifact-dir or --artifact is required"
-  fi
-
-  if [[ -z "$CONFIG_PATH" ]]; then
-    CONFIG_PATH="$STATE_DIR/config.json"
-  fi
-  if [[ -z "$ENV_FILE" ]]; then
-    ENV_FILE="$STATE_DIR/sesame-dvr.env"
   fi
 
   if [[ -n "$ARTIFACT_DIR" ]]; then
@@ -654,28 +719,6 @@ resolve_inputs() {
   elif [[ "$SKIP_CHECKSUM" != "1" ]]; then
     die "sha256.txt is required unless --skip-checksum is passed"
   fi
-
-  INSTALL_DIR="$(maybe_abs_path "$INSTALL_DIR")"
-  STATE_DIR="$(maybe_abs_path "$STATE_DIR")"
-  CONFIG_PATH="$(maybe_abs_path "$CONFIG_PATH")"
-  ENV_FILE="$(maybe_abs_path "$ENV_FILE")"
-  TMP_DIR="$(maybe_abs_path "$TMP_DIR")"
-  DVR_ROOT="$(maybe_abs_path "$DVR_ROOT")"
-  if [[ -z "$UPDATE_SERVICE" ]]; then
-    UPDATE_SERVICE="$PRIMARY_SERVICE-update"
-  fi
-  if [[ -n "$FINGERPRINT_OUTPUT" ]]; then
-    FINGERPRINT_OUTPUT="$(maybe_abs_path "$FINGERPRINT_OUTPUT")"
-  fi
-
-  case "$FINGERPRINT_FORMAT" in
-    json|raw) ;;
-    *) die "--fingerprint-format must be json or raw" ;;
-  esac
-
-  if [[ "$FINGERPRINT_ONLY" == "1" && "$PREFLIGHT_ONLY" == "1" ]]; then
-    die "--fingerprint-only and --preflight-only cannot be used together"
-  fi
 }
 
 select_services() {
@@ -687,6 +730,8 @@ select_services() {
       ;;
     auto)
       if systemd_available && service_exists "$ONVIF_SERVICE"; then
+        SERVICES+=("$ONVIF_SERVICE")
+      elif [[ "$UNINSTALL_MODE" == "1" && ( -e "/etc/systemd/system/$ONVIF_SERVICE.service" || -L "/etc/systemd/system/$ONVIF_SERVICE.service" ) ]]; then
         SERVICES+=("$ONVIF_SERVICE")
       fi
       ;;
@@ -1493,6 +1538,7 @@ Environment=SESAME_DVR_UPDATE_STATUS_PATH=$update_state_dir/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH=$update_state_dir/update.log
 Environment=SESAME_DVR_UPDATE_SERVICE_USER=$SERVICE_USER
 Environment=SESAME_DVR_UPDATE_SERVICE_GROUP=$SERVICE_GROUP
+Environment=SESAME_DVR_UPDATER=$UPDATER_PATH
 EnvironmentFile=-$ENV_FILE
 ExecStart=$UPDATE_RUNNER_PATH
 Nice=5
@@ -1969,6 +2015,7 @@ cleanup_temp_dirs() {
     "$TMP_DIR"/sesame-dvr-artifact-* \
     "$TMP_DIR"/sesame-dvr-release-test-* \
     "$TMP_DIR"/sesame-dvr-install-backup-* \
+    "$TMP_DIR"/sesame-dvr-update.* \
     "$TMP_DIR"/sesame-dvr-release-tmp-preflight-* \
     "$TMP_DIR"/sesame-dvr-release-tmp-fingerprint-*; do
     [[ -e "$path" ]] || continue
@@ -1988,8 +2035,120 @@ cleanup_current_temp_dirs() {
     "$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS"
 }
 
+safe_rm_rf() {
+  local path="$1"
+  local label="$2"
+
+  while [[ "$path" != "/" && "$path" == */ ]]; do
+    path="${path%/}"
+  done
+
+  if [[ -z "$path" || "$path" != /* || "$path" == "/" ]]; then
+    die "refusing to remove unsafe $label path: ${path:-<empty>}"
+  fi
+
+  if [[ -e "$path" || -L "$path" ]]; then
+    log "removing $label: $path"
+    rm -rf -- "$path"
+  fi
+}
+
+safe_rm_file() {
+  local path="$1"
+  local label="$2"
+
+  while [[ "$path" != "/" && "$path" == */ ]]; do
+    path="${path%/}"
+  done
+
+  if [[ -z "$path" || "$path" != /* || "$path" == "/" ]]; then
+    die "refusing to remove unsafe $label path: ${path:-<empty>}"
+  fi
+
+  if [[ -e "$path" || -L "$path" ]]; then
+    log "removing $label: $path"
+    rm -f -- "$path"
+  fi
+}
+
+disable_service_if_present() {
+  local service="$1"
+  [[ -n "$service" ]] || return 0
+
+  if service_exists "$service"; then
+    log "disabling and stopping $service"
+    systemctl disable --now "$service" >/dev/null 2>&1 || true
+  fi
+}
+
+remove_systemd_unit_file() {
+  local service="$1"
+  [[ -n "$service" ]] || return 0
+
+  safe_rm_file "/etc/systemd/system/$service.service" "systemd unit"
+}
+
+uninstall_systemd_glue() {
+  local service
+
+  if systemd_available && [[ "$SKIP_START" != "1" ]]; then
+    disable_service_if_present "$UPDATE_SERVICE"
+    for ((idx=${#SERVICES[@]}-1; idx>=0; idx--)); do
+      service="${SERVICES[$idx]}"
+      disable_service_if_present "$service"
+    done
+  elif [[ "$SKIP_START" == "1" ]]; then
+    warn "service stop/disable skipped by --skip-start"
+  else
+    warn "systemd is not available; removing unit files only"
+  fi
+
+  remove_systemd_unit_file "$UPDATE_SERVICE"
+  for service in "${SERVICES[@]}"; do
+    remove_systemd_unit_file "$service"
+  done
+
+  safe_rm_file "/etc/sudoers.d/$UPDATE_SERVICE" "update sudoers rule"
+  safe_rm_file "$UPDATE_RUNNER_PATH" "update root runner"
+  safe_rm_file "$UPDATER_PATH" "update command"
+
+  if systemd_available; then
+    systemctl daemon-reload || true
+    systemctl reset-failed "$UPDATE_SERVICE" "${SERVICES[@]}" >/dev/null 2>&1 || true
+  fi
+}
+
+run_uninstall() {
+  log "uninstalling Sesame DVR runtime"
+
+  uninstall_systemd_glue
+  safe_rm_rf "$INSTALL_DIR" "install dir"
+
+  if [[ "$PURGE_STATE" == "1" ]]; then
+    safe_rm_rf "$STATE_DIR" "state dir"
+  else
+    log "preserving state dir: $STATE_DIR"
+  fi
+
+  if [[ "$PURGE_ARCHIVES" == "1" ]]; then
+    safe_rm_rf "$DVR_ROOT/segments" "archive segments"
+  else
+    log "preserving archive segments: $DVR_ROOT/segments"
+  fi
+
+  cleanup_temp_dirs
+  log "uninstall completed"
+}
+
 finish() {
   local status=$?
+
+  if [[ "$UNINSTALL_MODE" == "1" ]]; then
+    if [[ "$status" -ne 0 ]]; then
+      warn "uninstall failed with status $status"
+    fi
+    exit "$status"
+  fi
 
   if [[ "$status" -ne 0 ]]; then
     if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
@@ -2055,18 +2214,25 @@ main() {
     die "must run as root"
   fi
 
-  need_cmd awk
-  need_cmd file
   need_cmd find
+  need_cmd awk
+
+  resolve_inputs
+  select_services
+  adopt_existing_service_identity
+
+  if [[ "$UNINSTALL_MODE" == "1" ]]; then
+    run_uninstall
+    return 0
+  fi
+
+  need_cmd file
   need_cmd grep
   need_cmd install
   need_cmd ps
   need_cmd sha256sum
   need_cmd tar
 
-  resolve_inputs
-  select_services
-  adopt_existing_service_identity
   prepare_workspace
   load_artifact_contract
   verify_checksum

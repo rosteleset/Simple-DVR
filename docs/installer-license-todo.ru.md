@@ -633,8 +633,15 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 - [x] Добавить repair mode для artifact installer:
   - repair переустанавливает artifact и сохраняет `config.json`,
     `license.json`, `license-lease.json`;
-- [ ] Добавить uninstall mode:
-  - uninstall не удаляет `/var/dvr/segments` без явного флага.
+- [x] Добавить uninstall mode:
+  - `install-protected-artifact.sh --uninstall` останавливает/disable systemd
+    units, удаляет `/opt/sesame-dvr`, update one-shot unit, sudoers rule,
+    root runner и `/usr/local/sbin/sesame-dvr-update`;
+  - по умолчанию сохраняет `/var/lib/sesame-dvr`, `config.json`,
+    `license.json`, online lease state и `/var/dvr/segments`;
+  - `--purge-state` явно удаляет state dir;
+  - `--purge-archives` явно удаляет только `/var/dvr/segments`, а не весь
+    DVR root.
 - [ ] Добавить offline install mode для закрытых сетей:
   - local `.deb`/`.tar.zst`;
   - local signed `license.json`;
