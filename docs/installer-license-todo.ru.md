@@ -439,9 +439,13 @@ fallback вместо protected NIF path.
   - в artifact не должно быть `.git`, `lib/**/*.ex`, `test/`, `native/src`;
   - для BEAM-файлов проверить, нет ли лишнего debug info/abstract code там, где
     это не нужно для runtime;
-- [ ] Отдельно проверить runtime support logs/crash dumps:
-  - release logs/crash dumps не должны раскрывать private internals больше
-    необходимого для поддержки.
+- [x] Убрать credential leaks из runtime support logs:
+  - `ffmpeg`/`ffmpeg_nif` args, runtime `last_args`, ffmpeg output lines и
+    ingest event messages редактируют URL userinfo в виде
+    `rtsp://<redacted>@host/...`;
+- [ ] Отдельно проверить crash dumps и diagnostic dumps:
+  - dumps не должны раскрывать private internals больше необходимого для
+    поддержки.
 - [x] Ввести первый static download bucket для trial artifacts:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
   - public `trial/index.json` для выбора artifact по OS/version/arch;

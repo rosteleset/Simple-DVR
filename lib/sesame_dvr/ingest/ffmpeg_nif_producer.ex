@@ -11,6 +11,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.LogRedactor
   alias SesameDvr.Native.FFmpegIngest
 
   @impl true
@@ -201,7 +202,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     args = [
       "ffmpeg_nif",
       "--source",
-      redact_url(Map.fetch!(opts, :source)),
+      LogRedactor.redact_url(Map.fetch!(opts, :source)),
       "--hls-time",
       to_string(Map.fetch!(opts, :segment_duration)),
       "--hls-segment-filename",
@@ -210,16 +211,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     ]
 
     args
-  end
-
-  defp redact_url(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{userinfo: userinfo} = uri when is_binary(userinfo) ->
-        URI.to_string(%URI{uri | userinfo: "<redacted>"})
-
-      _other ->
-        url
-    end
   end
 
   defp copy_audio?(%Camera{disable_audio: true}), do: false

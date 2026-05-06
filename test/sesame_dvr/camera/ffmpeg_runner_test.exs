@@ -2,6 +2,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.Camera.FFmpegRunner
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
@@ -39,6 +40,34 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert status.ffmpeg_uptime_seconds >= 65
 
     Port.close(port)
+  end
+
+  test "redacts credentialed source URLs from captured ffmpeg logs" do
+    camera_name = "ffmpeg_runner_redact_#{System.unique_integer([:positive])}"
+    FFmpegLogStore.clear(camera_name)
+
+    on_exit(fn ->
+      FFmpegLogStore.clear(camera_name)
+    end)
+
+    port = make_ref()
+
+    state = %{
+      camera: %Camera{name: camera_name, source: "rtsp://video:secret@10.0.0.1/stream"},
+      port: port,
+      os_pid: 123,
+      log_partial: ""
+    }
+
+    assert {:noreply, _state} =
+             FFmpegRunner.handle_info(
+               {port, {:data, "open rtsp://video:secret@10.0.0.1/stream failed\n"}},
+               state
+             )
+
+    [entry] = FFmpegLogStore.list(camera_name)
+    assert entry.message == "open rtsp://<redacted>@10.0.0.1/stream failed"
+    refute entry.message =~ "secret"
   end
 
   test "health check schedules restart when desired ffmpeg process is missing" do

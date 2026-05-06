@@ -12,6 +12,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.Ingest.Producer
+  alias SesameDvr.LogRedactor
   alias SesameDvr.Names
 
   @signal_poll_ms 100
@@ -199,14 +200,16 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         noreply(next_state, :hibernate)
 
       {:error, reason} ->
+        reason_text = reason |> inspect() |> LogRedactor.redact_text()
+
         Logger.error(
-          "failed to start #{producer_module.name()} producer for #{state.camera.name}: #{inspect(reason)}"
+          "failed to start #{producer_module.name()} producer for #{state.camera.name}: #{reason_text}"
         )
 
         log_event(
           state.camera.name,
           :error,
-          "failed to start #{producer_module.name()} producer: #{inspect(reason)}"
+          "failed to start #{producer_module.name()} producer: #{reason_text}"
         )
 
         next_state =
@@ -227,6 +230,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     state = refresh_runtime_state(state)
 
     if state.recording_enabled do
+      reason = redacted_reason(reason)
       Logger.warning("#{state.camera.name} ingest producer restart requested: #{reason}")
       log_event(state.camera.name, :warning, "ingest producer restart requested: #{reason}")
 
@@ -331,6 +335,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         message =
           case reason do
             reason when is_binary(reason) and reason != "" ->
+              reason = LogRedactor.redact_text(reason)
               "ingest producer exited (#{reason}), restarting"
 
             _other ->
@@ -352,6 +357,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp restart_after_exit(state, reason) do
+    reason = redacted_reason(reason)
     Logger.warning("#{state.camera.name} ingest producer exited (#{reason}), restarting...")
     log_event(state.camera.name, :warning, "ingest producer exited (#{reason}), restarting")
 
@@ -404,6 +410,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   catch
     :exit, _reason -> nil
   end
+
+  defp redacted_reason(reason) when is_binary(reason), do: LogRedactor.redact_text(reason)
+  defp redacted_reason(reason), do: reason |> inspect() |> LogRedactor.redact_text()
 
   defp producer_runtime_info(state, opts) do
     module = producer_module(state)
@@ -625,6 +634,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     line
     |> String.replace(~r/\e\[[0-9;]*[A-Za-z]/, "")
     |> String.trim()
+    |> LogRedactor.redact_text()
   end
 
   defp classify_log_line(line) do
@@ -705,13 +715,29 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   defp compact_args(_args), do: []
 
   defp compact_arg(arg) when is_binary(arg) and byte_size(arg) > @max_arg_bytes do
+    arg
+    |> LogRedactor.redact_text()
+    |> truncate_arg()
+  end
+
+  defp compact_arg(arg) when is_binary(arg) do
+    LogRedactor.redact_text(arg)
+  end
+
+  defp compact_arg(arg) do
+    arg
+    |> inspect()
+    |> LogRedactor.redact_text()
+    |> truncate_arg()
+  end
+
+  defp truncate_arg(arg) when is_binary(arg) and byte_size(arg) > @max_arg_bytes do
     binary_part(arg, 0, @max_arg_bytes) <> "..."
   rescue
     ArgumentError -> String.slice(arg, 0, @max_arg_bytes) <> "..."
   end
 
-  defp compact_arg(arg) when is_binary(arg), do: arg
-  defp compact_arg(arg), do: inspect(arg)
+  defp truncate_arg(arg), do: arg
 
   defp compact_producer_handle(handle, last_args) when is_map(handle) do
     handle
@@ -722,6 +748,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   defp compact_producer_handle(handle, _last_args), do: handle
 
   defp log_event(camera_name, level, message) do
+    message = LogRedactor.redact_text(message)
+
     FFmpegLogStore.append(camera_name, level, message, %{source: "runner"})
 
     unless String.starts_with?(message, "Args:") do
