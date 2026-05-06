@@ -2652,7 +2652,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
         |> Map.put(:duration, duration)
         |> maybe_carry_duration_exact(existing)
 
-      _other -> replacement
+      _other ->
+        replacement
     end
   end
 
