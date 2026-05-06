@@ -1341,7 +1341,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] bundle excludes raw `license.json`, `license-lease.json`,
     `config.json`, private keys and archive media;
   - [x] bundle includes sanitized runtime API snapshots, systemd status,
-    journal tail, update plan/status and installed artifact metadata;
+    journal tail, update plan/status, installed artifact metadata, installed
+    anchor metadata and anchor `.so` file/sha256 summary;
   - [x] best-effort redaction for RTSP/HTTP URL credentials and bearer tokens.
 - [ ] Update existing docs:
   - `README.ru.md`;

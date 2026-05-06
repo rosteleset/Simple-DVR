@@ -277,11 +277,35 @@ collect_state_metadata() {
   install -d -m 0750 "$BUNDLE_DIR/state"
   copy_if_safe "$STATE_DIR/installed-artifact-contract.json" "$BUNDLE_DIR/state/installed-artifact-contract.json"
   copy_if_safe "$STATE_DIR/installed-artifact-manifest.json" "$BUNDLE_DIR/state/installed-artifact-manifest.json"
+  copy_if_safe "$STATE_DIR/installed-anchor.json" "$BUNDLE_DIR/state/installed-anchor.json"
+  copy_if_safe "$STATE_DIR/current-anchor.json" "$BUNDLE_DIR/state/current-anchor.json"
+  copy_if_safe "$STATE_DIR/anchors/current.json" "$BUNDLE_DIR/state/anchors-current.json"
   copy_if_safe "$STATE_DIR/update/status.json" "$BUNDLE_DIR/state/update-status.json"
   copy_if_safe "$STATE_DIR/update/plan.json" "$BUNDLE_DIR/state/update-plan.json"
+  collect_anchor_file_summary
   if [[ -f "$STATE_DIR/update/update.log" ]]; then
     tail -n "$JOURNAL_LINES" "$STATE_DIR/update/update.log" | redact_stream > "$BUNDLE_DIR/state/update-log-tail.txt" || true
   fi
+}
+
+collect_anchor_file_summary() {
+  local output="$BUNDLE_DIR/state/anchor-files.txt"
+  {
+    local path
+    for path in "$STATE_DIR/current_anchor.so" "$STATE_DIR/license_anchor.so"; do
+      printf 'path=%s\n' "$path"
+      if [[ -e "$path" || -L "$path" ]]; then
+        ls -l "$path" || true
+        readlink "$path" 2>/dev/null || true
+        readlink -f "$path" 2>/dev/null || true
+        file "$path" 2>/dev/null || true
+        sha256sum "$path" 2>/dev/null || true
+      else
+        printf 'missing\n'
+      fi
+      printf '\n'
+    done
+  } | redact_stream > "$output"
 }
 
 write_readme() {
