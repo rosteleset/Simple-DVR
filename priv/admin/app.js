@@ -1602,10 +1602,16 @@
   }
 
   function managementTokenStatusText(config) {
-    if (config.managementTokenSource === "config") return "Effective token задан в config";
-    if (config.managementTokenSource === "environment") return "Effective token задан в environment";
-    if (config.managementTokenConfigured === true) return "Management token задан";
-    return "Management token не задан";
+    if (config.managementTokenSource === "config") {
+      return tr("effectiveTokenInConfig", "Effective token задан в config");
+    }
+    if (config.managementTokenSource === "environment") {
+      return tr("effectiveTokenInEnvironment", "Effective token задан в environment");
+    }
+    if (config.managementTokenConfigured === true) {
+      return tr("managementTokenConfigured", "Management token задан");
+    }
+    return tr("managementTokenNotConfigured", "Management token не задан");
   }
 
   function panelInViewport(panel) {
@@ -6970,6 +6976,7 @@
   function renderLocalizedAdminState() {
     configureIconButtons();
     renderAdminSession();
+    renderServerConfig();
     renderLicenseStatus();
     renderUpdateStatus();
     renderUpdateBanner();
