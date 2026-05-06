@@ -251,6 +251,8 @@
   }
 
   function revealDocument() {
+    const loader = document.getElementById("i18n-loader");
+    if (loader) loader.hidden = true;
     document.documentElement.classList.remove("i18n-loading");
     document.documentElement.classList.add("i18n-ready");
   }
