@@ -178,6 +178,8 @@ defmodule SesameDvr.LicenseGuard do
         lease_opts: state.lease_opts
       )
 
+    status = Map.put(status, :native, native_guard_status())
+
     state
     |> maybe_apply_blocked_runtime(status)
     |> Map.put(:status, status)
@@ -409,6 +411,25 @@ defmodule SesameDvr.LicenseGuard do
 
   defp normalize_anchor_reason(reason) when is_binary(reason), do: reason
   defp normalize_anchor_reason(reason), do: inspect(reason)
+
+  defp native_guard_status do
+    license = FFmpegIngest.license_status()
+
+    capabilities =
+      case FFmpegIngest.license_capabilities() do
+        features when is_list(features) ->
+          %{ok: true, features: features, reason: nil}
+
+        {:error, reason} ->
+          %{ok: false, features: [], reason: normalize_anchor_reason(reason)}
+      end
+
+    %{
+      available: FFmpegIngest.license_api_available?(),
+      license: license,
+      capabilities: capabilities
+    }
+  end
 
   defp env_value(name) do
     case System.get_env(name) do

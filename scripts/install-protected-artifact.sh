@@ -2143,12 +2143,16 @@ root = doc.get("license") or {}
 license_doc = root.get("license") or {}
 effective = root.get("effective") or {}
 anchor = root.get("anchor") or {}
+native = root.get("native") or {}
+native_license = native.get("license") or {}
+native_capabilities = native.get("capabilities") or {}
 status = root.get("status")
 valid = root.get("valid")
 effective_valid = effective.get("valid")
 license_id = license_doc.get("licenseId") or "unknown"
 expires_at = license_doc.get("expiresAt") or "unknown"
 anchor_expected = os.environ.get("ANCHOR_EXPECTED") == "1"
+native_present = isinstance(native, dict) and bool(native)
 print(f"license_status={status}")
 print(f"license_valid={valid}")
 print(f"license_effective_valid={effective_valid}")
@@ -2158,9 +2162,20 @@ print(f"license_anchor_configured={anchor.get('configured')}")
 print(f"license_anchor_loaded={anchor.get('loaded')}")
 print(f"license_anchor_valid={anchor.get('valid')}")
 print(f"license_anchor_reason={anchor.get('reason')}")
+print(f"native_license_loaded={native_license.get('loaded')}")
+print(f"native_license_valid={native_license.get('valid')}")
+print(f"native_license_reason={native_license.get('reason')}")
+print(f"native_capabilities_ok={native_capabilities.get('ok')}")
+print(f"native_capabilities_reason={native_capabilities.get('reason')}")
 if status != "valid" or valid is not True or effective_valid is not True:
     raise SystemExit(1)
 if anchor_expected and (anchor.get("loaded") is not True or anchor.get("valid") is not True):
+    raise SystemExit(1)
+if native_present and (
+    native_license.get("loaded") is not True
+    or native_license.get("valid") is not True
+    or native_capabilities.get("ok") is not True
+):
     raise SystemExit(1)
 PY
       if [[ "$?" -ne 0 ]]; then

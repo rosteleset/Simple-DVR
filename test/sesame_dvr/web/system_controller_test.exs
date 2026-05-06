@@ -356,6 +356,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
              }
            } = Jason.decode!(conn.resp_body)
 
+    assert is_map(Jason.decode!(conn.resp_body)["license"]["native"])
     assert is_binary(fingerprint)
     assert is_binary(checked_at)
   end

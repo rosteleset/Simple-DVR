@@ -268,6 +268,20 @@ defmodule SesameDvr.LicenseGuardTest do
                features: ["protected", "webrtc"]
              } = FFmpegIngest.license_status()
 
+      assert %{
+               native: %{
+                 available: true,
+                 license: %{
+                   loaded: true,
+                   valid: true,
+                   reason: nil,
+                   licenseId: "lic-test",
+                   features: ["protected", "webrtc"]
+                 },
+                 capabilities: %{ok: true, features: ["protected", "webrtc"], reason: nil}
+               }
+             } = LicenseGuard.status(pid)
+
       assert FFmpegIngest.license_require_feature("webrtc") == :ok
       assert FFmpegIngest.license_require_feature("ptz") == {:error, {:feature_disabled, "ptz"}}
       assert FFmpegIngest.license_require_limit_available("maxStreams", 3) == :ok
