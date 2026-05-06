@@ -191,6 +191,13 @@
     });
   }
 
+  function stopObserver() {
+    if (!observer) return;
+    observer.disconnect();
+    observer = null;
+    pendingScan = false;
+  }
+
   async function loadCatalog() {
     if (index) return index;
     const response = await fetch(INDEX_URL, { cache: "no-cache" });
@@ -259,6 +266,7 @@
 
   async function setLanguage(nextLanguage, opts = {}) {
     await loadCatalog();
+    const previousLanguage = language;
     language = normalizeLanguage(nextLanguage || DEFAULT_LANGUAGE);
     await loadLanguagePack(DEFAULT_LANGUAGE);
     await loadLanguagePack(language);
@@ -272,9 +280,27 @@
       }
     }
 
-    setDocumentLanguage();
-    translateTree(document.body);
-    document.dispatchEvent(new CustomEvent("sesame:i18n", { detail: { language } }));
+    const shouldRender =
+      opts.force === true ||
+      previousLanguage !== language ||
+      !document.documentElement.classList.contains("i18n-ready");
+
+    if (!shouldRender) {
+      setDocumentLanguage();
+      return language;
+    }
+
+    const wasObserving = Boolean(observer);
+    if (wasObserving) stopObserver();
+
+    try {
+      setDocumentLanguage();
+      document.dispatchEvent(new CustomEvent("sesame:i18n", { detail: { language } }));
+      translateTree(document.body);
+    } finally {
+      if (wasObserving) startObserver();
+    }
+
     return language;
   }
 

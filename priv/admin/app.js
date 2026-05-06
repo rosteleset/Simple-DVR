@@ -36,7 +36,7 @@
   const ONVIF_EVENT_FUTURE_SKEW_MS = 120000;
   const ONVIF_FILTER_DEBOUNCE_MS = 250;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
-  const ONVIF_SCAN_BUTTON_TEXT = "Сканировать RTSP";
+  const ONVIF_SCAN_BUTTON_KEY = "scanRtsp";
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
     ffmpegRestartDelayMs: "integer",
@@ -1583,13 +1583,13 @@
     clampStreamPage(streams.length);
     renderStreamPagination(streams.length);
     if (state.streams.length === 0) {
-      renderStreamEmpty("Потоков нет");
+      renderStreamEmpty(tr("noStreams", "Потоков нет"));
       updateBulkToolbar();
       updateStreamSidebarScrollTop();
       return;
     }
     if (streams.length === 0) {
-      renderStreamEmpty("Ничего не найдено");
+      renderStreamEmpty(tr("nothingFound", "Ничего не найдено"));
       updateBulkToolbar();
       updateStreamSidebarScrollTop();
       return;
@@ -1605,7 +1605,7 @@
       checkbox.type = "checkbox";
       checkbox.className = "stream-select";
       checkbox.checked = state.bulkSelection.has(stream.name);
-      checkbox.setAttribute("aria-label", `Выделить ${stream.name}`);
+      checkbox.setAttribute("aria-label", tr("selectStreamNamed", "Выделить {name}", { name: stream.name }));
       checkbox.dataset.selectStream = stream.name;
       item.appendChild(checkbox);
 
@@ -1638,8 +1638,8 @@
 
       const actions = document.createElement("div");
       actions.className = "stream-quick-actions";
-      actions.appendChild(quickActionButton("Старт", "start"));
-      actions.appendChild(quickActionButton("Стоп", "stop", "danger"));
+      actions.appendChild(quickActionButton(tr("start", "Старт"), "start"));
+      actions.appendChild(quickActionButton(tr("stop", "Стоп"), "stop", "danger"));
       item.appendChild(actions);
 
       fragment.appendChild(item);
@@ -1732,74 +1732,74 @@
   function renderStreamSummary() {
     const stats = streamStats();
     const items = [
-      { label: "Всего", value: stats.total, status: "total", filter: "all", icon: "total-streams", title: "Все потоки в конфиге" },
-      { label: "Config on", value: stats.enabled, status: "enabled", filter: "enabled", icon: "config-on", title: "Потоки, включённые в конфиге" },
-      { label: "Config off", value: stats.disabled, status: "disabled", filter: "disabled", icon: "config-off", title: "Потоки, выключенные в конфиге" },
+      { label: tr("total", "Всего"), value: stats.total, status: "total", filter: "all", icon: "total-streams", title: tr("totalStreamsTitle", "Все потоки в конфиге") },
+      { label: tr("configOn", "Config on"), value: stats.enabled, status: "enabled", filter: "enabled", icon: "config-on", title: tr("configOnTitle", "Потоки, включённые в конфиге") },
+      { label: tr("configOff", "Config off"), value: stats.disabled, status: "disabled", filter: "disabled", icon: "config-off", title: tr("configOffTitle", "Потоки, выключенные в конфиге") },
       {
-        label: "Runtime on",
+        label: tr("runtimeOn", "Runtime on"),
         value: stats.runtimeDesired,
         status: "ffmpeg-running",
         filter: "runtime-on",
         icon: "runtime-on",
-        title: "Потоки, которые должны быть запущены сейчас"
+        title: tr("runtimeOnTitle", "Потоки, которые должны быть запущены сейчас")
       },
       {
-        label: "Runtime off",
+        label: tr("runtimeOff", "Runtime off"),
         value: stats.runtimeStopped,
         status: "disabled",
         filter: "runtime-off",
         icon: "runtime-off",
-        title: "Потоки, которые сейчас не должны быть запущены"
+        title: tr("runtimeOffTitle", "Потоки, которые сейчас не должны быть запущены")
       },
       {
-        label: "Пишут архив",
+        label: tr("writingArchive", "Пишут архив"),
         value: stats.archiveWriting,
         status: "archive",
         filter: "archive-writing",
         icon: "archive-writing",
-        title: "Потоки, у которых сейчас идёт запись архива"
+        title: tr("writingArchiveTitle", "Потоки, у которых сейчас идёт запись архива")
       },
       {
-        label: "Не пишут архив",
+        label: tr("notWritingArchive", "Не пишут архив"),
         value: stats.archiveNotWriting,
         status: "archive-missing",
         filter: "archive-not-writing",
         icon: "archive-not-writing",
-        title: "Потоки, где runtime нужен, но архив сейчас не пишется"
+        title: tr("notWritingArchiveTitle", "Потоки, где runtime нужен, но архив сейчас не пишется")
       },
       {
-        label: "Ingest ok",
+        label: tr("ingestOk", "Ingest ok"),
         value: stats.ffmpegRunning,
         status: "ffmpeg-running",
         filter: "ffmpeg-running",
         icon: "ingest-ok",
-        title: "Потоки, где ingest producer жив и отдаёт данные"
+        title: tr("ingestOkTitle", "Потоки, где ingest producer жив и отдаёт данные")
       },
       {
-        label: "Ingest нет",
+        label: tr("ingestMissing", "Ingest нет"),
         value: stats.ffmpegFailed,
         status: "ffmpeg-failed",
         filter: "ffmpeg-failed",
         icon: "ingest-missing",
-        title: "Потоки, где runtime нужен, но ingest producer не жив"
+        title: tr("ingestMissingTitle", "Потоки, где runtime нужен, но ingest producer не жив")
       },
       {
-        label: "FFmpeg NIF",
+        label: tr("ffmpegNif", "FFmpeg NIF"),
         value: stats.ffmpegNif,
         status: "producer",
         filter: "producer-ffmpeg-nif",
         icon: "ffmpeg-nif",
-        title: "Потоки, которые пишутся через встроенный ffmpeg_nif ingest"
+        title: tr("ffmpegNifTitle", "Потоки, которые пишутся через встроенный ffmpeg_nif ingest")
       },
       {
-        label: "FFmpeg",
+        label: tr("ffmpeg", "FFmpeg"),
         value: stats.ffmpeg,
         status: "producer",
         filter: "producer-ffmpeg",
         icon: "ffmpeg",
-        title: "Потоки, которые пишутся через внешний ffmpeg-процесс"
+        title: tr("ffmpegTitle", "Потоки, которые пишутся через внешний ffmpeg-процесс")
       },
-      { label: "Restart", value: stats.restarting, status: "restarting", filter: "restarting", icon: "restart", title: "Потоки, которые сейчас находятся в рестарте" }
+      { label: tr("restartAction", "Restart"), value: stats.restarting, status: "restarting", filter: "restarting", icon: "restart", title: tr("restartTitle", "Потоки, которые сейчас находятся в рестарте") }
     ];
 
     els.streamSummary.innerHTML = "";
@@ -1908,7 +1908,13 @@
     const start = hasRows ? (state.streamPage - 1) * state.streamPageSize + 1 : 0;
     const end = hasRows ? Math.min(count, state.streamPage * state.streamPageSize) : 0;
 
-    els.streamPaginationInfo.textContent = `${start}-${end} из ${count} · стр. ${state.streamPage}/${pages}`;
+    els.streamPaginationInfo.textContent = tr("paginationInfo", "{start}-{end} из {count} · стр. {page}/{pages}", {
+      start,
+      end,
+      count,
+      page: state.streamPage,
+      pages
+    });
     els.firstStreamPage.disabled = !hasRows || state.streamPage <= 1;
     els.prevStreamPage.disabled = !hasRows || state.streamPage <= 1;
     els.nextStreamPage.disabled = !hasRows || state.streamPage >= pages;
@@ -2064,15 +2070,15 @@
   function archiveProblemLabel(reason) {
     switch (reason) {
       case "source_no_media_packets":
-        return "source no media";
+        return tr("archiveProblemSourceNoMedia", "source no media");
       case "archive_stale":
-        return "archive stale";
+        return tr("archiveProblemStale", "archive stale");
       case "no_valid_archive_segments":
-        return "no archive";
+        return tr("archiveProblemNoArchive", "no archive");
       case "ingest_not_running":
-        return "ingest нет";
+        return tr("archiveProblemIngestMissing", "ingest нет");
       default:
-        return "archive нет";
+        return tr("archiveProblemArchiveMissing", "archive нет");
     }
   }
 
@@ -2087,7 +2093,9 @@
     tag.dataset.streamTagFilter = filter;
     tag.dataset.streamTagLabel = label;
     tag.setAttribute("aria-pressed", state.streamTagFilter === filter ? "true" : "false");
-    tag.title = title ? `${title}. Фильтровать по тегу` : `Фильтровать по тегу ${label}`;
+    tag.title = title
+      ? tr("filterByTagWithTitle", "{title}. Фильтровать по тегу", { title })
+      : tr("filterByTag", "Фильтровать по тегу {label}", { label });
     return tag;
   }
 
@@ -2177,7 +2185,7 @@
     state.creatingNew = false;
     updateAdminRoute();
     await jsonApi(`/api/streams/${encodeURIComponent(name)}/${action}`, "POST", {});
-    toast(action === "start" ? "Runtime запущен" : "Runtime остановлен");
+    toast(action === "start" ? tr("runtimeStarted", "Runtime запущен") : tr("runtimeStopped", "Runtime остановлен"));
     await loadStreams(true);
   }
 
@@ -2223,8 +2231,12 @@
     const visibleCount = pageStreams().length;
     const busy = isBulkJobRunning();
     els.bulkCount.textContent = busy
-      ? `${selected.length} выбрано · задача ${state.bulkJob.completed}/${state.bulkJob.total}`
-      : `${selected.length} выбрано`;
+      ? tr("selectedBulkJobProgress", "{count} выбрано · задача {done}/{total}", {
+          count: selected.length,
+          done: state.bulkJob.completed,
+          total: state.bulkJob.total
+        })
+      : tr("selectedCount", "{count} выбрано", { count: selected.length });
     els.clearStreamSelection.disabled = selected.length === 0 || busy;
     els.selectVisibleStreams.disabled = visibleCount === 0 || busy;
     els.selectAllStreams.disabled = filteredStreams().length === 0 || busy;
@@ -2422,15 +2434,26 @@
       renderFfprobe(null);
       return;
     }
-    addPill(stream.enabled ? "enabled" : "disabled", stream.enabled);
-    if (stream.runtimeOverride) addPill(`runtime ${stream.runtimeOverride}`, stream.runtimeDesired);
-    addPill(`${effectiveIngestProducer(stream)} ${stream.running ? "running" : "stopped"}`, stream.running);
+    addPill(stream.enabled ? tr("enabled", "enabled") : tr("disabled", "disabled"), stream.enabled);
+    if (stream.runtimeOverride) {
+      addPill(tr("runtimeOverridePill", "runtime {value}", { value: stream.runtimeOverride }), stream.runtimeDesired);
+    }
+    addPill(
+      tr("producerStatusPill", "{producer} {status}", {
+        producer: effectiveIngestProducer(stream),
+        status: stream.running ? tr("running", "running") : tr("stopped", "stopped")
+      }),
+      stream.running
+    );
     if (stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0) {
-      addPill(`ingest uptime ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`, true);
+      addPill(tr("ingestUptimePill", "ingest uptime {value}", { value: formatDurationSeconds(stream.ffmpegUptimeSeconds) }), true);
     }
     renderOnvifPill(stream);
-    addPill(stream.supervisorRunning ? "supervisor running" : "supervisor stopped", stream.supervisorRunning);
-    addPill(stream.restarting ? "restarting" : "stable", !stream.restarting);
+    addPill(
+      stream.supervisorRunning ? tr("supervisorRunning", "supervisor running") : tr("supervisorStopped", "supervisor stopped"),
+      stream.supervisorRunning
+    );
+    addPill(stream.restarting ? tr("restarting", "restarting") : tr("stable", "stable"), !stream.restarting);
     renderArchivePill(stream);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
     renderEmbedPlayer(stream);
@@ -2443,7 +2466,7 @@
     if (!stream) {
       els.embedPlayer.removeAttribute("src");
       els.embedPlayer.dataset.src = "";
-      els.embedPlayerEmpty.textContent = "Выберите поток";
+      els.embedPlayerEmpty.textContent = tr("selectAStream", "Выберите поток");
       els.embedPlayerEmpty.classList.add("is-visible");
       els.embedPlayerMeta.textContent = "";
       return;
@@ -2463,7 +2486,7 @@
     const status = stream.archiveStatus || null;
     if (!stream.runtimeDesired || !status) return;
     if (status.writing) {
-      addPill("archive writing", true);
+      addPill(tr("archiveWritingPill", "archive writing"), true);
     } else {
       addPill(archiveProblemLabel(status.reason), false, status.message || "");
     }
@@ -2481,13 +2504,13 @@
     const status = normalizeOnvifStatus(stream && stream.onvifStatus);
     switch (status) {
       case "on":
-        addPill("onvif on", true);
+        addPill(tr("onvifOn", "onvif on"), true);
         return;
       case "off":
-        addPill("onvif off", true);
+        addPill(tr("onvifOff", "onvif off"), true);
         return;
       case "err":
-        addPill("onvif err", false);
+        addPill(tr("onvifErr", "onvif err"), false);
         return;
       default:
         return;
@@ -2507,12 +2530,12 @@
     if (els.openStreamOnvif) els.openStreamOnvif.disabled = !hasSelection;
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
     els.overlayPlayLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
-    const liveTitle = hasSelection && !liveAvailable ? "Live недоступен: ingest producer не запущен" : "";
+    const liveTitle = hasSelection && !liveAvailable ? tr("liveUnavailableIngestStopped", "Live недоступен: ingest producer не запущен") : "";
     els.playLiveWebrtc.title =
       hasSelection && !liveAvailable
         ? liveTitle
         : hasSelection && !webRtcReady
-          ? "WebRTC требует H.264/AVC или HEVC/H.265 с поддержкой браузера"
+          ? tr("webrtcRequiresBrowserCodec", "WebRTC требует H.264/AVC или HEVC/H.265 с поддержкой браузера")
           : "";
     els.overlayPlayLiveWebrtc.title = els.playLiveWebrtc.title;
     els.playArchiveHls.disabled = !hasSelection;
@@ -3461,7 +3484,7 @@
   function renderApiLinks(stream) {
     els.apiLinks.innerHTML = "";
     if (!stream) {
-      renderApiEmpty("Выберите поток, чтобы увидеть его API методы");
+      renderApiEmpty(tr("selectStreamForApiMethods", "Выберите поток, чтобы увидеть его API методы"));
       return;
     }
 
@@ -3538,38 +3561,38 @@
     }
 
     return [
-      { title: "Воспроизведение и архив", items: mediaItems },
+      { title: tr("playbackAndArchive", "Воспроизведение и архив"), items: mediaItems },
       {
         title: "Management API",
         items: [
-          apiItem("Список потоков", "GET", "/api/streams"),
-          apiItem("Клиентские сессии", "GET", "/api/sessions"),
-          apiItem("Глобальный лог Sesame DVR", "GET", "/api/logs"),
-          apiItem("Глобальные настройки", "GET", "/api/config"),
-          apiItem("Системная диагностика", "GET", "/api/system/status"),
-          apiItem("Статус лицензии", "GET", "/api/system/license"),
-          apiItem("ONVIF устройства", "GET", "/api/onvif/devices"),
-          apiItem("ONVIF возможности", "POST", "/api/onvif/devices/capabilities/check"),
-          apiItem("ONVIF события", "GET", "/api/onvif/devices/<id>/events"),
-          apiItem("ONVIF сборщики событий", "GET", "/api/onvif/events/subscriptions"),
-          apiItem("ONVIF bulk сборщиков", "POST", "/api/onvif/events/subscriptions/bulk"),
-          apiItem("ONVIF подписка на события", "POST", "/api/onvif/devices/<id>/events/subscribe"),
-          apiItem("ONVIF остановка событий", "POST", "/api/onvif/devices/<id>/events/unsubscribe"),
-          apiItem("Добавить поток", "POST", "/api/streams"),
-          apiItem("Массовые операции", "POST", "/api/streams/bulk"),
-          apiItem("Статус bulk-задачи", "GET", "/api/streams/bulk/<job-id>"),
-          apiItem("Статус потока", "GET", `/api/streams/${name}`),
-          apiItem("Логи потока", "GET", `/api/streams/${name}/logs`),
-          apiItem("Ffprobe инфо", "GET", `/api/streams/${name}/ffprobe`),
-          apiItem("Запустить ffprobe", "POST", `/api/streams/${name}/ffprobe`),
-          apiItem("Заменить настройки", "PUT", `/api/streams/${name}`),
-          apiItem("Изменить поля", "PATCH", `/api/streams/${name}`),
-          apiItem("Старт runtime", "POST", `/api/streams/${name}/start`),
-          apiItem("Стоп runtime", "POST", `/api/streams/${name}/stop`),
-          apiItem("Рестарт runtime", "POST", `/api/streams/${name}/restart`),
-          apiItem("Включить в config", "POST", `/api/streams/${name}/enable`),
-          apiItem("Выключить в config", "POST", `/api/streams/${name}/disable`),
-          apiItem("Удалить поток", "DELETE", `/api/streams/${name}`)
+          apiItem(tr("apiStreamsList", "Список потоков"), "GET", "/api/streams"),
+          apiItem(tr("apiClientSessions", "Клиентские сессии"), "GET", "/api/sessions"),
+          apiItem(tr("apiGlobalDvrLog", "Глобальный лог Sesame DVR"), "GET", "/api/logs"),
+          apiItem(tr("apiGlobalSettings", "Глобальные настройки"), "GET", "/api/config"),
+          apiItem(tr("apiSystemDiagnostics", "Системная диагностика"), "GET", "/api/system/status"),
+          apiItem(tr("apiLicenseStatus", "Статус лицензии"), "GET", "/api/system/license"),
+          apiItem(tr("apiOnvifDevices", "ONVIF устройства"), "GET", "/api/onvif/devices"),
+          apiItem(tr("apiOnvifCapabilities", "ONVIF возможности"), "POST", "/api/onvif/devices/capabilities/check"),
+          apiItem(tr("apiOnvifEvents", "ONVIF события"), "GET", "/api/onvif/devices/<id>/events"),
+          apiItem(tr("apiOnvifCollectors", "ONVIF сборщики событий"), "GET", "/api/onvif/events/subscriptions"),
+          apiItem(tr("apiOnvifCollectorsBulk", "ONVIF bulk сборщиков"), "POST", "/api/onvif/events/subscriptions/bulk"),
+          apiItem(tr("apiOnvifSubscribe", "ONVIF подписка на события"), "POST", "/api/onvif/devices/<id>/events/subscribe"),
+          apiItem(tr("apiOnvifUnsubscribe", "ONVIF остановка событий"), "POST", "/api/onvif/devices/<id>/events/unsubscribe"),
+          apiItem(tr("apiAddStream", "Добавить поток"), "POST", "/api/streams"),
+          apiItem(tr("apiBulkOperations", "Массовые операции"), "POST", "/api/streams/bulk"),
+          apiItem(tr("apiBulkJobStatus", "Статус bulk-задачи"), "GET", "/api/streams/bulk/<job-id>"),
+          apiItem(tr("apiStreamStatus", "Статус потока"), "GET", `/api/streams/${name}`),
+          apiItem(tr("apiStreamLogs", "Логи потока"), "GET", `/api/streams/${name}/logs`),
+          apiItem(tr("ffprobeInfo", "Ffprobe инфо"), "GET", `/api/streams/${name}/ffprobe`),
+          apiItem(tr("apiRunFfprobe", "Запустить ffprobe"), "POST", `/api/streams/${name}/ffprobe`),
+          apiItem(tr("apiReplaceSettings", "Заменить настройки"), "PUT", `/api/streams/${name}`),
+          apiItem(tr("apiPatchFields", "Изменить поля"), "PATCH", `/api/streams/${name}`),
+          apiItem(tr("apiStartRuntime", "Старт runtime"), "POST", `/api/streams/${name}/start`),
+          apiItem(tr("apiStopRuntime", "Стоп runtime"), "POST", `/api/streams/${name}/stop`),
+          apiItem(tr("apiRestartRuntime", "Рестарт runtime"), "POST", `/api/streams/${name}/restart`),
+          apiItem(tr("apiEnableConfig", "Включить в config"), "POST", `/api/streams/${name}/enable`),
+          apiItem(tr("apiDisableConfig", "Выключить в config"), "POST", `/api/streams/${name}/disable`),
+          apiItem(tr("apiDeleteStream", "Удалить поток"), "DELETE", `/api/streams/${name}`)
         ]
       }
     ];
@@ -3645,7 +3668,7 @@
     button.type = "button";
     button.className = "copy-api";
     button.dataset.copy = item.copyText;
-    button.textContent = "Копировать";
+    button.textContent = tr("copy", "Копировать");
     row.appendChild(button);
 
     return row;
@@ -4014,7 +4037,7 @@
     const previousTimestamp = stream.ffprobeSummary ? stream.ffprobeSummary.timestamp : null;
     window.clearTimeout(state.ffprobeRefreshTimer);
     els.refreshFfprobe.disabled = true;
-    renderFfprobeEmpty("Ffprobe запущен...");
+    renderFfprobeEmpty(tr("ffprobeStarted", "Ffprobe запущен..."));
 
     try {
       await api(`/api/streams/${encodeURIComponent(selectedName)}/ffprobe`, { method: "POST" });
@@ -4050,7 +4073,7 @@
   function renderFfprobe(info) {
     els.ffprobeInfo.innerHTML = "";
     if (!info) {
-      renderFfprobeEmpty("Ffprobe ещё не запускался для выбранного потока");
+      renderFfprobeEmpty(tr("ffprobeNotStarted", "Ffprobe ещё не запускался для выбранного потока"));
       return;
     }
 
@@ -4058,12 +4081,12 @@
     summary.className = "ffprobe-summary";
     const format = info.format || {};
     [
-      ["Статус", info.status || "-"],
-      ["Время", info.timestamp ? new Date(info.timestamp).toLocaleString() : "-"],
-      ["Source", info.source || "-"],
-      ["Format", format.format_name || "-"],
-      ["Длительность", formatProbeDuration(format.duration)],
-      ["Bitrate", formatProbeBitrate(format.bit_rate)]
+      [tr("status", "Статус"), info.status || "-"],
+      [tr("time", "Время"), info.timestamp ? new Date(info.timestamp).toLocaleString(currentLocale()) : "-"],
+      [tr("source", "Source"), info.source || "-"],
+      [tr("format", "Format"), format.format_name || "-"],
+      [tr("duration", "Длительность"), formatProbeDuration(format.duration)],
+      [tr("bitrate", "Bitrate"), formatProbeBitrate(format.bit_rate)]
     ].forEach(([label, value]) => summary.appendChild(ffprobeMetric(label, value)));
     els.ffprobeInfo.appendChild(summary);
 
@@ -4079,7 +4102,7 @@
     if (streams.length > 0) {
       els.ffprobeInfo.appendChild(ffprobeStreamsTable(streams));
     } else if (info.status !== "error") {
-      renderFfprobeEmpty("Ffprobe не вернул stream entries");
+      renderFfprobeEmpty(tr("ffprobeNoStreamEntries", "Ffprobe не вернул stream entries"));
     }
 
     els.ffprobeInfo.appendChild(ffprobePre(JSON.stringify(info, null, 2), "ffprobe-json"));
@@ -4108,7 +4131,15 @@
 
     const thead = document.createElement("thead");
     const headRow = document.createElement("tr");
-    ["#", "Тип", "Codec", "Profile", "Параметры", "FPS", "Bitrate"].forEach((label) => {
+    [
+      "#",
+      tr("type", "Тип"),
+      tr("codec", "Codec"),
+      tr("profile", "Profile"),
+      tr("parameters", "Параметры"),
+      "FPS",
+      tr("bitrate", "Bitrate")
+    ].forEach((label) => {
       const th = document.createElement("th");
       th.textContent = label;
       headRow.appendChild(th);
@@ -4208,7 +4239,7 @@
 
   function renderSessionTable(container, rows, kind) {
     if (rows.length === 0) {
-      container.appendChild(sessionNotice("Активных сессий нет"));
+      container.appendChild(sessionNotice(tr("noActiveSessions", "Активных сессий нет")));
       return;
     }
 
@@ -4232,8 +4263,8 @@
     const row = document.createElement("tr");
     const labels =
       kind === "webrtc"
-        ? ["IP", "Поток", "Session", "Alive", "User-Agent", "Path"]
-        : ["IP", "Поток", "Типы", "Последний запрос", "Запросы", "User-Agent", "Path"];
+        ? ["IP", tr("stream", "Поток"), "Session", "Alive", "User-Agent", "Path"]
+        : ["IP", tr("stream", "Поток"), tr("types", "Типы"), tr("lastRequest", "Последний запрос"), tr("requests", "Запросы"), "User-Agent", "Path"];
     for (const label of labels) {
       const th = document.createElement("th");
       th.textContent = label;
@@ -5810,7 +5841,9 @@
 
     if (els.scanOnvif) {
       els.scanOnvif.disabled = state.onvifScanning;
-      els.scanOnvif.textContent = state.onvifScanning ? "Сканирование..." : ONVIF_SCAN_BUTTON_TEXT;
+      els.scanOnvif.textContent = state.onvifScanning
+        ? tr("scanningEllipsis", "Сканирование...")
+        : tr(ONVIF_SCAN_BUTTON_KEY, "Сканировать RTSP");
     }
 
     if (els.refreshOnvif) {
@@ -6298,7 +6331,9 @@
     state.onvifPage = 1;
     if (els.onvifFilter) els.onvifFilter.value = state.onvifFilter;
     await loadOnvifDevices();
-    toast(state.onvifFilter ? `Фильтр: ${label || state.onvifFilter}` : "Фильтр сброшен");
+    toast(state.onvifFilter
+      ? tr("filterApplied", "Фильтр: {label}", { label: label || state.onvifFilter })
+      : tr("filterCleared", "Фильтр сброшен"));
   }
 
   function handleOnvifTableChange(event) {
@@ -6648,7 +6683,7 @@
   }
 
   function formatDateTime(unix) {
-    return new Date(unix * 1000).toLocaleString();
+    return new Date(unix * 1000).toLocaleString(currentLocale());
   }
 
   function formatIsoDateTime(value) {
@@ -6864,7 +6899,7 @@
     els.openStreamOnvif.addEventListener("click", () => guarded(openSelectedStreamOnvif));
     els.reloadEmbedPlayer.addEventListener("click", () => guarded(() => {
       renderEmbedPlayer(requireStream(), { force: true });
-      toast("Embed player обновлён");
+      toast(tr("embedPlayerUpdated", "Embed player обновлён"));
     }));
     els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
     els.timelineZoomIn.addEventListener("click", () => zoomTimeline(0.5));
@@ -6965,7 +7000,7 @@
       resetPlayerState();
     });
     els.buildMp4Link.addEventListener("click", () => guarded(() => {
-      if (updateMp4Link()) toast("MP4 ссылка сформирована");
+      if (updateMp4Link()) toast(tr("mp4LinkCreated", "MP4 ссылка сформирована"));
     }));
     els.archiveStart.addEventListener("change", syncSelectionFromFields);
     els.archiveEnd.addEventListener("change", syncSelectionFromFields);
@@ -6999,38 +7034,38 @@
     els.startStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/start`, "POST", {});
-      toast("Runtime запущен");
+      toast(tr("runtimeStarted", "Runtime запущен"));
       await loadStreams(true);
     }));
     els.stopStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/stop`, "POST", {});
-      toast("Runtime остановлен");
+      toast(tr("runtimeStopped", "Runtime остановлен"));
       await loadStreams(true);
     }));
     els.restartStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/restart`, "POST", {});
-      toast("Runtime перезапущен");
+      toast(tr("runtimeRestarted", "Runtime перезапущен"));
       await loadStreams(true);
     }));
     els.enableStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/enable`, "POST", {});
-      toast("Поток включён в config");
+      toast(tr("streamEnabledInConfig", "Поток включён в config"));
       await loadStreams(true);
     }));
     els.disableStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/disable`, "POST", {});
-      toast("Поток выключен в config");
+      toast(tr("streamDisabledInConfig", "Поток выключен в config"));
       await loadStreams(true);
     }));
     els.deleteStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       if (!window.confirm(`Удалить поток ${stream.name}?`)) return;
       await api(`/api/streams/${encodeURIComponent(stream.name)}`, { method: "DELETE" });
-      toast("Поток удалён");
+      toast(tr("streamDeleted", "Поток удалён"));
       resetPlayerState();
       state.selectedName = null;
       state.creatingNew = false;
@@ -7043,12 +7078,16 @@
 
   function renderLocalizedAdminState() {
     configureIconButtons();
+    renderStreams();
+    renderSelected();
     renderAdminSession();
     renderServerConfig();
     renderLicenseStatus();
     renderUpdateStatus();
     renderUpdateBanner();
     renderOrphanArchiveStatus(state.orphanArchivesStatus);
+    if (state.sessions) renderSessions();
+    if (state.activeTab === "ffprobe" && selectedStream()) guarded(loadFfprobe);
   }
 
   function handleStreamSummaryClick(event) {
@@ -7107,7 +7146,9 @@
     els.streamSearch.value = "";
     state.streamPage = 1;
     renderStreams();
-    toast(active ? "Фильтр сброшен" : `Фильтр: ${label || filter}`);
+    toast(active
+      ? tr("filterCleared", "Фильтр сброшен")
+      : tr("filterApplied", "Фильтр: {label}", { label: label || filter }));
   }
 
   function handleStreamListChange(event) {
@@ -7210,7 +7251,7 @@
   }
 
   async function copyToClipboard(value) {
-    if (!value) throw new Error("Нет текста для копирования");
+    if (!value) throw new Error(tr("nothingToCopy", "Нет текста для копирования"));
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(value);
     } else {
@@ -7223,9 +7264,9 @@
       textarea.select();
       const copied = document.execCommand("copy");
       textarea.remove();
-      if (!copied) throw new Error("Не удалось скопировать");
+      if (!copied) throw new Error(tr("copyFailed", "Не удалось скопировать"));
     }
-    toast("Скопировано");
+    toast(tr("copied", "Скопировано"));
   }
 
   wireEvents();

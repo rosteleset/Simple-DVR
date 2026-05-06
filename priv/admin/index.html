@@ -38,19 +38,19 @@
       <nav class="topnav main-nav" aria-label="Разделы админки">
         <button class="topnav-item nav-link is-active" type="button" data-page="main">
           <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#streams"></use></svg>
-          <span>Потоки</span>
+          <span data-i18n="streams">Потоки</span>
         </button>
         <button class="topnav-item nav-link" type="button" data-page="dashboard">
           <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#monitor"></use></svg>
-          <span>Мониторинг</span>
+          <span data-i18n="monitoring">Мониторинг</span>
         </button>
         <button class="topnav-item nav-link" type="button" data-page="logs">
           <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#logs"></use></svg>
-          <span>Журналы</span>
+          <span data-i18n="logs">Журналы</span>
         </button>
         <button class="topnav-item nav-link" type="button" data-page="clients">
           <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#clients"></use></svg>
-          <span>Клиенты</span>
+          <span data-i18n="clients">Клиенты</span>
         </button>
         <button class="topnav-item nav-link" type="button" data-page="onvif">
           <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#onvif"></use></svg>
@@ -58,7 +58,7 @@
         </button>
         <button class="topnav-item nav-link" type="button" data-page="settings">
           <svg class="icon" aria-hidden="true"><use href="/admin/icons.svg#settings"></use></svg>
-          <span>Настройки</span>
+          <span data-i18n="settings">Настройки</span>
         </button>
       </nav>
     </header>
@@ -87,7 +87,7 @@
         <div class="layout">
           <aside class="sidebar" id="streams-sidebar">
             <div class="section-head">
-              <h2>Потоки</h2>
+              <h2 data-i18n="streams">Потоки</h2>
               <div class="sidebar-actions">
                 <button id="refresh-streams" type="button">Обновить</button>
                 <button id="new-stream" class="icon-button" type="button" aria-label="Новый поток" title="Новый поток">
@@ -106,19 +106,19 @@
             />
             <div class="bulk-toolbar" id="bulk-toolbar">
               <div class="bulk-summary">
-                <span id="bulk-count">0 выбрано</span>
+                <span id="bulk-count" data-i18n="selectedCountZero">0 выбрано</span>
                 <div class="bulk-row">
-                  <button id="select-visible-streams" type="button">Все видимые</button>
-                  <button id="select-all-streams" type="button">Все найденные</button>
-                  <button id="clear-stream-selection" type="button">Снять</button>
+                  <button id="select-visible-streams" type="button" data-i18n="allVisible">Все видимые</button>
+                  <button id="select-all-streams" type="button" data-i18n="allFound">Все найденные</button>
+                  <button id="clear-stream-selection" type="button" data-i18n="clear">Снять</button>
                 </div>
               </div>
               <div class="bulk-row">
-                <button id="bulk-start" type="button" data-bulk-action="start" title="Запустить runtime без изменения config">Старт</button>
-                <button id="bulk-stop" type="button" data-bulk-action="stop" title="Остановить runtime без изменения config">Стоп</button>
-                <button id="bulk-enable" type="button" data-bulk-action="enable" title="Включить в config и запустить">Вкл</button>
-                <button id="bulk-disable" type="button" data-bulk-action="disable" title="Выключить в config и остановить">Выкл</button>
-                <button id="bulk-delete" type="button" data-bulk-action="delete" class="danger">Удалить</button>
+                <button id="bulk-start" type="button" data-bulk-action="start" title="Запустить runtime без изменения config" data-i18n="start" data-i18n-title="startRuntimeTitle">Старт</button>
+                <button id="bulk-stop" type="button" data-bulk-action="stop" title="Остановить runtime без изменения config" data-i18n="stop" data-i18n-title="stopRuntimeTitle">Стоп</button>
+                <button id="bulk-enable" type="button" data-bulk-action="enable" title="Включить в config и запустить" data-i18n="on" data-i18n-title="enableConfigTitle">Вкл</button>
+                <button id="bulk-disable" type="button" data-bulk-action="disable" title="Выключить в config и остановить" data-i18n="off" data-i18n-title="disableConfigTitle">Выкл</button>
+                <button id="bulk-delete" type="button" data-bulk-action="delete" class="danger" data-i18n="delete">Удалить</button>
               </div>
               <div class="pagination-row">
                 <span id="stream-pagination-info">0-0 из 0</span>
@@ -129,7 +129,7 @@
                   <button id="last-stream-page" type="button" title="Последняя страница">»</button>
                 </div>
                 <label class="page-size-label" for="stream-page-size">
-                  На странице
+                  <span data-i18n="perPage">На странице</span>
                   <select id="stream-page-size">
                     <option value="25">25</option>
                     <option value="50">50</option>
@@ -155,21 +155,21 @@
           <section class="workspace">
             <div class="status-band">
               <div>
-                <span class="eyebrow">Выбранный поток</span>
+                <span class="eyebrow" data-i18n="selectedStream">Выбранный поток</span>
                 <h2 id="selected-title">-</h2>
               </div>
               <div class="selected-actions">
-                <button id="open-stream-onvif" type="button">ONVIF камера</button>
+                <button id="open-stream-onvif" type="button" data-i18n="onvifCamera">ONVIF камера</button>
                 <div class="status-pills" id="status-pills"></div>
               </div>
             </div>
 
-            <div class="tabs" role="tablist" aria-label="Выбранный поток">
+            <div class="tabs" role="tablist" aria-label="Выбранный поток" data-i18n-aria-label="selectedStream">
               <button class="tab is-active" type="button" data-tab="monitor">HLS</button>
               <button class="tab" type="button" data-tab="webrtc">WebRTC</button>
               <button class="tab" type="button" data-tab="logs">Stream logs</button>
-              <button class="tab" type="button" data-tab="ffprobe">Ffprobe инфо</button>
-              <button class="tab" type="button" data-tab="manage">Управление</button>
+              <button class="tab" type="button" data-tab="ffprobe" data-i18n="ffprobeInfo">Ffprobe инфо</button>
+              <button class="tab" type="button" data-tab="manage" data-i18n="manage">Управление</button>
             </div>
 
             <section class="tab-panel is-active" id="tab-monitor">
@@ -178,7 +178,7 @@
                   <div class="section-head">
                     <h3>Embed</h3>
                     <div class="button-row">
-                      <button id="reload-embed-player" type="button">Обновить</button>
+                      <button id="reload-embed-player" type="button" data-i18n="refresh">Обновить</button>
                     </div>
                   </div>
                   <div class="embed-player-shell">
@@ -188,7 +188,7 @@
                       allow="autoplay; fullscreen"
                       allowfullscreen
                     ></iframe>
-                    <div class="embed-empty is-visible" id="embed-player-empty">Выберите поток</div>
+                    <div class="embed-empty is-visible" id="embed-player-empty" data-i18n="selectAStream">Выберите поток</div>
                   </div>
                   <div class="player-meta" id="embed-player-meta"></div>
                 </section>
@@ -217,14 +217,14 @@
                   <div class="section-head">
                     <h3>WebRTC</h3>
                     <div class="button-row">
-                      <button id="play-live-webrtc" type="button">Старт</button>
-                      <button id="stop-player" type="button">Стоп</button>
+                      <button id="play-live-webrtc" type="button" data-i18n="start">Старт</button>
+                      <button id="stop-player" type="button" data-i18n="stop">Стоп</button>
                     </div>
                   </div>
                   <div class="player-shell webrtc-player-shell">
                     <video id="player" controls playsinline muted></video>
                     <div class="player-overlay is-visible" id="player-overlay">
-                      <button id="overlay-play-live-webrtc" type="button">Старт</button>
+                      <button id="overlay-play-live-webrtc" type="button" data-i18n="start">Старт</button>
                     </div>
                   </div>
                   <div class="player-meta" id="player-meta"></div>
@@ -243,10 +243,10 @@
                       <label class="inline-check"><input type="checkbox" data-ffmpeg-level-filter="warning" checked /> warning</label>
                       <label class="inline-check"><input type="checkbox" data-ffmpeg-level-filter="error" checked /> error</label>
                     </div>
-                    <label class="inline-check"><input id="auto-refresh-logs" type="checkbox" checked /> Авто</label>
-                    <button id="refresh-logs" type="button">Обновить</button>
-                    <button id="copy-logs" type="button">Скопировать</button>
-                    <button id="clear-logs" type="button">Очистить</button>
+                    <label class="inline-check"><input id="auto-refresh-logs" type="checkbox" checked /> <span data-i18n="auto">Авто</span></label>
+                    <button id="refresh-logs" type="button" data-i18n="refresh">Обновить</button>
+                    <button id="copy-logs" type="button" data-i18n="copy">Скопировать</button>
+                    <button id="clear-logs" type="button" data-i18n="clearAction">Очистить</button>
                   </div>
                 </div>
                 <div class="ffmpeg-logs" id="ffmpeg-logs"></div>
@@ -256,8 +256,8 @@
             <section class="tab-panel" id="tab-ffprobe">
               <section class="panel">
                 <div class="section-head">
-                  <h3>Ffprobe инфо</h3>
-                  <button id="refresh-ffprobe" type="button">Обновить</button>
+                  <h3 data-i18n="ffprobeInfo">Ffprobe инфо</h3>
+                  <button id="refresh-ffprobe" type="button" data-i18n="refresh">Обновить</button>
                 </div>
                 <div class="ffprobe-info" id="ffprobe-info"></div>
               </section>
@@ -267,7 +267,7 @@
               <form class="editor" id="stream-form">
                 <div class="form-grid">
                   <label>
-                    Имя
+                    <span data-i18n="name">Имя</span>
                     <input id="stream-name" name="name" required />
                   </label>
                   <label>
@@ -287,7 +287,7 @@
                     </select>
                   </label>
                   <label>
-                    Авторизация
+                    <span data-i18n="authorization">Авторизация</span>
                     <select id="stream-auth-mode" name="authMode">
                       <option value="none">none</option>
                       <option value="static">static</option>
@@ -329,19 +329,19 @@
                 </div>
 
                 <div class="button-row form-actions">
-                  <button id="save-stream" type="submit">Сохранить</button>
-                  <button id="start-stream" type="button" title="Запустить runtime без изменения config">Старт</button>
-                  <button id="stop-stream" type="button" title="Остановить runtime без изменения config">Стоп</button>
-                  <button id="restart-stream" type="button" title="Перезапустить runtime выбранного потока">Рестарт</button>
-                  <button id="enable-stream" type="button" title="Включить в config и запустить">Вкл</button>
-                  <button id="disable-stream" type="button" title="Выключить в config и остановить">Выкл</button>
-                  <button id="delete-stream" type="button" class="danger">Удалить</button>
+                  <button id="save-stream" type="submit" data-i18n="save">Сохранить</button>
+                  <button id="start-stream" type="button" title="Запустить runtime без изменения config" data-i18n="start" data-i18n-title="startRuntimeTitle">Старт</button>
+                  <button id="stop-stream" type="button" title="Остановить runtime без изменения config" data-i18n="stop" data-i18n-title="stopRuntimeTitle">Стоп</button>
+                  <button id="restart-stream" type="button" title="Перезапустить runtime выбранного потока" data-i18n="restart" data-i18n-title="restartRuntimeTitle">Рестарт</button>
+                  <button id="enable-stream" type="button" title="Включить в config и запустить" data-i18n="on" data-i18n-title="enableConfigTitle">Вкл</button>
+                  <button id="disable-stream" type="button" title="Выключить в config и остановить" data-i18n="off" data-i18n-title="disableConfigTitle">Выкл</button>
+                  <button id="delete-stream" type="button" class="danger" data-i18n="delete">Удалить</button>
                 </div>
               </form>
             </section>
 
             <details class="api-help" id="api-help">
-              <summary>API методы выбранного потока</summary>
+              <summary data-i18n="selectedStreamApiMethods">API методы выбранного потока</summary>
               <div class="api-link-list" id="api-links"></div>
             </details>
           </section>
@@ -689,10 +689,10 @@
         <section class="panel">
           <div class="section-head">
             <div>
-              <h3>Клиентские сессии</h3>
-              <p class="panel-note">WebRTC берётся из native WHEP registry, HLS считается по недавним запросам к playlist/segment.</p>
+              <h3 data-i18n="clientSessions">Клиентские сессии</h3>
+              <p class="panel-note" data-i18n="clientSessionsNote">WebRTC берётся из native WHEP registry, HLS считается по недавним запросам к playlist/segment.</p>
             </div>
-            <button id="refresh-sessions" type="button">Обновить</button>
+            <button id="refresh-sessions" type="button" data-i18n="refresh">Обновить</button>
           </div>
           <div class="session-columns">
             <div class="session-section">

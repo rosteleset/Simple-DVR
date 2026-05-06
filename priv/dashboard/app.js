@@ -90,6 +90,18 @@
     button.setAttribute("aria-label", label);
   }
 
+  function tr(key, fallback, params = {}) {
+    const source = String(key == null ? "" : key);
+    const translated = window.SesameI18n ? window.SesameI18n.t(source, params) : source;
+    if (translated !== source) return translated;
+
+    let value = fallback == null ? source : String(fallback);
+    Object.entries(params || {}).forEach(([name, replacement]) => {
+      value = value.replaceAll(`{${name}}`, String(replacement));
+    });
+    return value;
+  }
+
   function token() {
     return sessionStorage.getItem(MANAGEMENT_TOKEN_KEY) || "";
   }
@@ -146,7 +158,7 @@
     snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
     render(snapshot, state.previous);
     state.previous = snapshot;
-    els.connectionStatus.textContent = "online";
+    els.connectionStatus.textContent = tr("online", "online");
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
   }
 
@@ -155,7 +167,7 @@
     state.history = data;
     renderHistory(data);
     void loadBeamBreakdown();
-    els.connectionStatus.textContent = "online";
+    els.connectionStatus.textContent = tr("online", "online");
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
   }
 
@@ -167,7 +179,7 @@
     }
 
     state.beamBreakdownLoading = true;
-    renderBeamBreakdownNote("BEAM reductions: обновление...");
+    renderBeamBreakdownNote(tr("beamReductionsUpdating", "BEAM reductions: обновление..."));
 
     try {
       const data = await api("/api/system/beam_profile?duration_ms=1000&limit=8");
@@ -210,7 +222,12 @@
     const cpuLayers = historyCpuLayers();
     const cpuOverlays = historyCpuOverlays();
 
-    setText(els.historyUpdatedAt, latest.collectedAt ? `Обновлено ${formatDateTime(latest.collectedAt)}` : "Истории пока нет");
+    setText(
+      els.historyUpdatedAt,
+      latest.collectedAt
+        ? tr("updatedAtValue", "Обновлено {value}", { value: formatDateTime(latest.collectedAt) })
+        : tr("historyEmpty", "Истории пока нет")
+    );
     setText(els.historyRxCurrent, formatBitsPerSecond(latest.rxBitsPerSecond));
     setText(els.historyTxCurrent, formatBitsPerSecond(latest.txBitsPerSecond));
     setText(els.historyCpuCurrent, formatPercent(latest.cpuPercent));
@@ -229,7 +246,7 @@
     setMeter(els.historyDiskMeter, maxDiskPercent);
     setText(
       els.historyCpuNote,
-      `Сервис ${formatPercent(historyServiceCpu(latest))} · Ingest ${formatPercent(latest.ingestCpuPercent)} · ONVIF ${formatPercent(historyOnvifCpu(latest))} · BEAM other ${formatPercent(historyBeamOtherCpu(latest))} · nginx ${formatPercent(latest.nginxCpuPercent)}`
+      `${tr("service", "Сервис")} ${formatPercent(historyServiceCpu(latest))} · Ingest ${formatPercent(latest.ingestCpuPercent)} · ONVIF ${formatPercent(historyOnvifCpu(latest))} · BEAM other ${formatPercent(historyBeamOtherCpu(latest))} · nginx ${formatPercent(latest.nginxCpuPercent)}`
     );
     setText(
       els.historyMemoryNote,
@@ -242,8 +259,8 @@
     drawTimeChart(els.networkHistoryChart, samples, {
       unit: "Mbps",
       series: [
-        { key: "rxBitsPerSecond", label: "↓ Входящий", color: "#5b84ff", scale: bitsToMbps, format: formatBitsPerSecond },
-        { key: "txBitsPerSecond", label: "↑ Исходящий", color: "#2aa876", scale: bitsToMbps, format: formatBitsPerSecond }
+        { key: "rxBitsPerSecond", label: `↓ ${tr("inbound", "Входящий")}`, color: "#5b84ff", scale: bitsToMbps, format: formatBitsPerSecond },
+        { key: "txBitsPerSecond", label: `↑ ${tr("outbound", "Исходящий")}`, color: "#2aa876", scale: bitsToMbps, format: formatBitsPerSecond }
       ]
     });
     drawTimeChart(els.cpuHistoryChart, samples, {
@@ -1998,7 +2015,7 @@
 
   function formatDateTime(value) {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString();
+    return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString(currentLocale());
   }
 
   function clamp(value, min, max) {
@@ -2079,7 +2096,7 @@
     try {
       await fn();
     } catch (error) {
-      els.connectionStatus.textContent = "ошибка";
+      els.connectionStatus.textContent = tr("error", "ошибка");
       toast(error.message || String(error));
     }
   }
@@ -2145,7 +2162,14 @@
   }
 
   wireEvents();
-  setRefreshIconButton(els.refreshNow, "Обновить мониторинг");
+  function renderDashboardLocale() {
+    setRefreshIconButton(els.refreshNow, tr("refreshMonitoring", "Обновить мониторинг"));
+    if (state.history) renderHistory(state.history);
+    if (state.previous) render(state.previous, null);
+  }
+
+  document.addEventListener("sesame:i18n", renderDashboardLocale);
+  setRefreshIconButton(els.refreshNow, tr("refreshMonitoring", "Обновить мониторинг"));
   if (dashboardVisible()) guarded(loadDashboard);
   restartTimer();
 })();
