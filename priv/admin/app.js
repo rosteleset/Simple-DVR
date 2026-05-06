@@ -1002,6 +1002,7 @@
     const license = status.license || {};
     const lease = status.lease || {};
     const renewal = status.renewal || {};
+    const limits = licenseEffectiveLimits(license, lease);
 
     if (badge) {
       const statusName = status.status || "unknown";
@@ -1022,6 +1023,8 @@
       [tr("customer", "Клиент"), license.trusted ? license.customerId : ""],
       [tr("server", "Сервер"), license.trusted ? license.serverName : ""],
       [tr("licenseValidUntil", "Действует до"), license.trusted ? formatIsoDateTime(license.expiresAt) : ""],
+      [tr("streams", "Потоки"), licenseStreamLimitLabel(limits)],
+      [tr("retention", "Retention"), licenseRetentionLimitLabel(limits)],
       [tr("lease", "Lease"), lease.status ? licenseLeaseSummary(lease) : ""],
       [
         "Fingerprint",
@@ -1047,6 +1050,10 @@
       ["Key", license.trusted ? license.keyId : ""],
       ["Expires", license.trusted ? license.expiresAt : ""],
       ["Features", license.trusted ? licenseFeatureLabel(license.features) : ""],
+      [tr("maxStreams", "Max streams"), licenseLimitValue(limits, "maxStreams")],
+      [tr("runningStreams", "Running streams"), licenseRunningStreamCount()],
+      [tr("retentionDays", "Retention days"), licenseLimitValue(limits, "retentionDays")],
+      ["Limits", licenseLimitsLabel(limits)],
       ["Fingerprint", shortFingerprint(status.fingerprint), status.fingerprint],
       ["Match", license.trusted ? licenseMatchLabel(license.fingerprintMatched) : ""],
       ["Artifact", license.trusted ? licenseArtifactLabel(license.artifactMatched) : ""],
@@ -1140,6 +1147,49 @@
     if (Array.isArray(value)) return value.join(", ");
     if (value && typeof value === "object") return Object.keys(value).join(", ");
     return "";
+  }
+
+  function licenseEffectiveLimits(license, lease) {
+    const leaseLimits = lease && lease.lease && lease.lease.limits;
+    if (leaseLimits && typeof leaseLimits === "object") return leaseLimits;
+    if (license && license.limits && typeof license.limits === "object") return license.limits;
+    return null;
+  }
+
+  function licenseLimitValue(limits, key) {
+    if (!limits || typeof limits !== "object") return "";
+    const value = limits[key];
+    return value == null || value === "" ? "" : value;
+  }
+
+  function licenseStreamLimitLabel(limits) {
+    const maxStreams = licenseLimitValue(limits, "maxStreams");
+    if (maxStreams === "") return "";
+    return `${licenseRunningStreamCount()} / ${maxStreams}`;
+  }
+
+  function licenseRunningStreamCount() {
+    if (!Array.isArray(state.streams)) return 0;
+    return state.streams.filter(
+      (stream) =>
+        stream &&
+        stream.running === true &&
+        (stream.effectiveIngestProducer || stream.ingestProducer || "") === "ffmpeg_nif"
+    ).length;
+  }
+
+  function licenseRetentionLimitLabel(limits) {
+    const retentionDays = licenseLimitValue(limits, "retentionDays");
+    if (retentionDays === "") return "";
+    return tr("retentionDaysValue", "{count} days", { count: retentionDays });
+  }
+
+  function licenseLimitsLabel(limits) {
+    if (!limits || typeof limits !== "object") return "";
+    return Object.keys(limits)
+      .sort()
+      .map((key) => `${key}: ${limits[key]}`)
+      .join(", ");
   }
 
   function renewalStatusLabel(status) {
@@ -1503,6 +1553,7 @@
     } else {
       renderStreamSummary();
     }
+    renderLicenseStatus();
     renderSelected();
     if (refreshRanges) {
       await loadRanges({ forceRender: forceRender || selectionChanged });
