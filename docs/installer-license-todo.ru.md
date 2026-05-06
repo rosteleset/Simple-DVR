@@ -726,7 +726,10 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - server time;
   - `renewalIntervalSeconds`, сейчас 21600, может меняться server-side.
 - [ ] Future activation/anchor response:
-  - signed/download URL для персонального `license_anchor.so` или job id его
+  - [x] activation/lease/status responses license server отдают deterministic
+    `anchor.anchorKeySha256`, `anchorId`, ABI/handshake и target metadata,
+    когда настроен `anchor.masterSecretHex`;
+  - [ ] signed/download URL для персонального `license_anchor.so` или job id его
     сборки.
 - [ ] Добавить anchor build endpoint:
   - `POST /v1/anchor/build`;
@@ -946,7 +949,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [ ] общий NIF/license server должен pin-ить expected `anchorKeySha256`:
     - [x] common NIF strict `anchor_load` path читает anchor metadata через
       exported ABI и проверяет expected `anchorKeySha256`;
-    - [ ] license server activation/anchor response должен отдавать expected
+    - [x] license server activation/anchor response должен отдавать expected
       `anchorKeySha256`;
   - [x] добавить explicit exported symbol names/ABI version export checks в
     local builder;
