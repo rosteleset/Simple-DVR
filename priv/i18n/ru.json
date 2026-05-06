@@ -117,6 +117,7 @@
     "nextRenewalShort": "след. {value}",
     "failureCount": "{count} ошибок",
     "updates": "Обновления",
+    "fullUpdateDetails": "Полная информация об обновлениях",
     "currentVersion": "Текущая версия",
     "availableVersion": "Доступная версия",
     "host": "Хост",

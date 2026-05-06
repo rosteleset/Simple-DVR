@@ -962,8 +962,12 @@
                 <button type="button" id="update-start">Обновить</button>
               </div>
             </div>
-            <div class="update-status-details" id="update-status-details"></div>
-            <pre class="update-log-tail" id="update-log-tail" hidden></pre>
+            <div class="update-status-summary" id="update-status-summary"></div>
+            <details class="update-details-toggle">
+              <summary data-i18n="fullUpdateDetails">Полная информация об обновлениях</summary>
+              <div class="update-status-details" id="update-status-details"></div>
+              <pre class="update-log-tail" id="update-log-tail" hidden></pre>
+            </details>
           </div>
           <div class="settings-grid">
             <form class="token-form" id="token-form">

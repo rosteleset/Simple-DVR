@@ -224,6 +224,7 @@
     updateBannerStart: document.getElementById("update-banner-start"),
     updateBannerDismiss: document.getElementById("update-banner-dismiss"),
     updateStatusBadge: document.getElementById("update-status-badge"),
+    updateStatusSummary: document.getElementById("update-status-summary"),
     updateStatusDetails: document.getElementById("update-status-details"),
     updateCheckNow: document.getElementById("update-check-now"),
     updateStart: document.getElementById("update-start"),
@@ -741,6 +742,22 @@
       els.updateCheckNow.textContent = state.updateChecking
         ? tr("checkingEllipsis", "Проверка...")
         : tr("check", "Проверить");
+    }
+
+    if (els.updateStatusSummary) {
+      const summaryRows = [
+        [tr("currentVersion", "Текущая версия"), systemUpdateBuildLabel(status.current)],
+        [tr("availableVersion", "Доступная версия"), systemUpdateBuildLabel(status.latest)],
+        [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
+        ["Launcher", systemUpdateLauncherLabel(launcher)],
+        [tr("error", "Ошибка"), systemUpdateErrorLabel(status.error || launcher.startError)]
+      ].filter(([, value]) => value != null && value !== "" && value !== "-");
+
+      if (summaryRows.length === 0) {
+        summaryRows.push([tr("status", "Статус"), systemUpdateStatusLabel(statusName)]);
+      }
+
+      renderStatusRows(els.updateStatusSummary, summaryRows, "update-status-row");
     }
 
     if (els.updateStatusDetails) {

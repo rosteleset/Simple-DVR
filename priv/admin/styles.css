@@ -2949,17 +2949,20 @@ label {
   color: #8a6423;
 }
 
-.license-status-summary {
+.license-status-summary,
+.update-status-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px 14px;
 }
 
-.license-details-toggle {
+.license-details-toggle,
+.update-details-toggle {
   min-width: 0;
 }
 
-.license-details-toggle summary {
+.license-details-toggle summary,
+.update-details-toggle summary {
   width: fit-content;
   color: var(--muted);
   cursor: pointer;
@@ -2967,7 +2970,8 @@ label {
   font-weight: 700;
 }
 
-.license-details-toggle[open] .license-status-details {
+.license-details-toggle[open] .license-status-details,
+.update-details-toggle[open] .update-status-details {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
