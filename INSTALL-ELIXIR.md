@@ -475,7 +475,7 @@ WantedBy=multi-user.target
 
 The quoted `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
 
-`StateDirectory=sesame-dvr` creates `/var/lib/sesame-dvr` owned by the service user (`www-data` in this example). The Sesame DVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and `ffmpeg-args-rules.json` there, and protected installs often keep `license.json` there too. If the directory is missing or root-owned without write access for the service user, saving FFmpeg args rules from the admin UI/API fails with `ffmpeg_args_rules_persist_failed` and `:eacces`. If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/sesame-dvr`, or point `SESAME_DVR_STATE_DIR` at a writable path.
+`StateDirectory=sesame-dvr` creates `/var/lib/sesame-dvr` owned by the service user (`www-data` in this example). The Sesame DVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and system metrics history there, and protected installs often keep `license.json` there too. ONVIF event JSONL files are data, not state, and default to `dvrRoot/onvif-events` (normally `/var/dvr/onvif-events`). If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/sesame-dvr`, or point `SESAME_DVR_STATE_DIR` at a writable path.
 
 ## nginx
 
@@ -503,6 +503,7 @@ Versions before the split storage layout wrote everything under `/var/dvr/<camer
 
 - `/var/dvr/segments/<camera>/...` for the HLS/fMP4 archive;
 - `/var/dvr/previews/<camera>/...` for `*_preview.mp4`;
+- `/var/dvr/onvif-events/...` for ONVIF motion-event JSONL files;
 - public segment URLs remain `/dvr/<camera>/...`.
 
 If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while Sesame DVR is stopped so ffmpeg cannot write into the old tree during the move.

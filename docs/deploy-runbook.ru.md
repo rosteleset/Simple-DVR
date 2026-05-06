@@ -58,6 +58,10 @@ ssh <server> '
 - это разложенная копия без `.git` в `/opt/sesame-dvr`;
 - `systemd` units: `sesame-dvr` и `sesame-dvr-onvif`;
 - config/env/license сейчас лежат в `/var/lib/sesame-dvr`;
+- ONVIF event JSONL должны лежать на большом data-разделе:
+  `/var/dvr/onvif-events`. Старый путь
+  `/var/lib/sesame-dvr/onvif-events` допустим только как временный symlink для
+  уже установленного release;
 - для раздельного ONVIF runtime используется второй unit `sesame-dvr-onvif` с
   тем же release. В основном unit задано `SESAME_DVR_ROLE=dvr` и
   `SESAME_DVR_ONVIF_RUNTIME_URL=http://127.0.0.1:3001`; в ONVIF unit
@@ -675,6 +679,11 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 ExecStart=/opt/sesame-dvr/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/bin/sesame_dvr stop
 ```
+
+ONVIF event JSONL по умолчанию хранится в `dvrRoot/onvif-events`, то есть на
+RBT в `/var/dvr/onvif-events`. `SESAME_DVR_ONVIF_EVENTS_DIR` обычно не нужен;
+если его задавать явно, он должен указывать на большой data-раздел, а не на
+`/var/lib/sesame-dvr` на маленьком `/`.
 
 `SESAME_DVR_MANAGEMENT_TOKEN` на RBT держать как bootstrap/fallback secret.
 Если оператор сгенерировал новый token в Settings, runtime записывает в

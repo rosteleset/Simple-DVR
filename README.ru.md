@@ -22,6 +22,7 @@
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
   и, если включено, соответствующие JPEG preview.
+- Сохраняет JSONL-файлы ONVIF motion events в `/var/dvr/onvif-events`.
 - Выполняет retention cleanup внутри Elixir supervision tree.
 
 ## Быстрый старт
@@ -121,7 +122,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 
 Ключевые параметры:
 
-- `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`
+- `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
@@ -385,7 +386,7 @@ RBT_HOST=openclaw@rbt.sesameware.com SERVICE=sesame-dvr scripts/rbt-smoke-check.
 - `WorkingDirectory` указывает на реальную директорию проекта.
 - `ExecStart` указывает на release executable в `_build/prod/rel/sesame_dvr/bin/sesame_dvr`.
 - Production unit обязательно должен задавать `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. Это отключает BEAM scheduler busy-wait; на хостах с сотнями потоков включенный busy-wait может давать заметную загрузку CPU даже у пустого `beam.smp`.
-- Production unit должен давать service user writable state-dir: предпочтительно `StateDirectory=sesame-dvr` и `StateDirectoryMode=0750`, либо вручную созданный `/var/lib/sesame-dvr` с владельцем service user. По умолчанию там лежат `ffprobe-cache.json`, `ffmpeg-args-rules.json` и часто `license.json`; без прав записи сохранение FFmpeg args rules в admin UI/API падает с `ffmpeg_args_rules_persist_failed`.
+- Production unit должен давать service user writable state-dir: предпочтительно `StateDirectory=sesame-dvr` и `StateDirectoryMode=0750`, либо вручную созданный `/var/lib/sesame-dvr` с владельцем service user. По умолчанию там лежат `ffprobe-cache.json`, история system metrics и часто `license.json`; старые установки могут также содержать legacy `ffmpeg-args-rules.json`, но текущий runtime больше не читает и не редактирует FFmpeg args rules.
 - Перед production build/deploy запускайте `scripts/write-version-info.sh`. Он пишет `priv/server-version.json`, который попадает в release и отображается в admin UI через `/api/system/version`.
 - Практический server-specific deploy runbook: [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).
 

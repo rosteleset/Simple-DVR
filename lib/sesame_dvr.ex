@@ -15,6 +15,7 @@ defmodule SesameDvr do
   @default_segment_index_snapshot_compression_level 6
   @default_segment_index_native true
   @default_management_allow_remote false
+  @default_dvr_root "/var/dvr"
   @default_state_dir "/var/lib/sesame-dvr"
   @default_onvif_runtime_port 3001
   @default_system_metrics_history_interval_ms 60_000
@@ -106,11 +107,8 @@ defmodule SesameDvr do
 
   def onvif_events_dir do
     env_path("SESAME_DVR_ONVIF_EVENTS_DIR") ||
-      Application.get_env(
-        :sesame_dvr,
-        :onvif_events_dir,
-        Path.join(state_dir(), "onvif-events")
-      )
+      Application.get_env(:sesame_dvr, :onvif_events_dir) ||
+      Path.join(onvif_events_root(), "onvif-events")
   end
 
   def onvif_event_retention_days do
@@ -295,6 +293,12 @@ defmodule SesameDvr do
       File.exists?(@default_state_dir) -> @default_state_dir
       true -> config_path() |> Path.expand() |> Path.dirname()
     end
+  end
+
+  defp onvif_events_root do
+    runtime_config_value(:dvr_root) ||
+      Application.get_env(:sesame_dvr, :dvr_root) ||
+      @default_dvr_root
   end
 
   defp env_int(name) do

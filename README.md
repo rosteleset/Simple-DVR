@@ -22,6 +22,7 @@ Repository: `https://gitap.ru/SesameWare/SesameDVR.git`
 - Serves live and archive playlists over HTTP.
 - Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
   and, when enabled, matching JPEG previews.
+- Stores ONVIF motion-event JSONL files under `/var/dvr/onvif-events`.
 - Runs retention cleanup inside the Elixir supervision tree.
 
 ## Quick Start
@@ -117,7 +118,7 @@ See [config.example.json](./config.example.json).
 
 Key parameters:
 
-- `dvrRoot`: base DVR storage directory (defaults to `/var/dvr`); segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`
+- `dvrRoot`: base DVR storage directory (defaults to `/var/dvr`); segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`, ONVIF event JSONL files to `dvrRoot/onvif-events`
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
 - `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera

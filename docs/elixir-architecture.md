@@ -356,7 +356,8 @@ noticeable CPU.
 - `Retention.Cleaner`: archive and preview cleanup.
 - `Onvif.EventSubscriber`: one PullPoint collector per configured ONVIF device;
   it schedules the next pull only after the current request completes.
-- `Onvif.EventStore`: JSONL motion-event storage. Appends are cheap; retention
-  pruning is throttled per file instead of scanning and rewriting the history on
-  every stored event.
+- `Onvif.EventStore`: JSONL motion-event storage under
+  `dvrRoot/onvif-events` by default. Appends are cheap; retention pruning is
+  throttled per file instead of scanning and rewriting the history on every
+  stored event.
 - `SystemMetrics` and `BeamProfiler`: dashboard and BEAM CPU diagnostics.
