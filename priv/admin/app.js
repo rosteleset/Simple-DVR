@@ -812,7 +812,9 @@
 
   function systemUpdateStatusName(status) {
     const launcher = status && status.launcher ? status.launcher : {};
-    if (systemUpdateRunning(status)) return "running";
+    if (systemUpdateRunning(status)) {
+      return launcher.status && launcher.status !== "running" ? launcher.status : "running";
+    }
     if (launcher.status === "failed") return "failed";
     if (launcher.status === "success" && status && status.status === "current") return "current";
     return status && status.status ? status.status : "unknown";
@@ -822,6 +824,13 @@
     if (status === "available") return "доступно";
     if (status === "current") return "актуально";
     if (status === "running") return "обновляется";
+    if (status === "resolving") return "подбор artifact";
+    if (status === "downloading") return "скачивание";
+    if (status === "preflight") return "preflight";
+    if (status === "installing") return "установка";
+    if (status === "restarting") return "рестарт";
+    if (status === "rollback") return "rollback";
+    if (status === "skipped") return "пропущено";
     if (status === "success") return "успешно";
     if (status === "failed") return "ошибка";
     if (status === "unsupported_host") return "не поддерживается";
@@ -831,8 +840,18 @@
   }
 
   function systemUpdateStatusClass(status) {
-    if (status === "current" || status === "success") return "is-good";
-    if (status === "available" || status === "running" || status === "unknown_current") return "is-warn";
+    if (status === "current" || status === "success" || status === "skipped") return "is-good";
+    if (
+      status === "available" ||
+      status === "running" ||
+      status === "resolving" ||
+      status === "downloading" ||
+      status === "preflight" ||
+      status === "installing" ||
+      status === "restarting" ||
+      status === "rollback" ||
+      status === "unknown_current"
+    ) return "is-warn";
     if (status === "error" || status === "failed" || status === "unsupported_host") return "is-bad";
     return "is-neutral";
   }

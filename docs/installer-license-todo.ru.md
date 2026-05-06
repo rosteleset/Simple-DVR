@@ -317,6 +317,9 @@ fallback вместо protected NIF path.
     check, launcher state, exit code, ошибку и tail update log;
   - UI защищён от повторного старта во время running state, а скрытие banner
     сохраняется локально до следующего build id.
+  - updater/installer пишут stage status в общий status JSON:
+    `resolving`, `downloading`, `preflight`, `installing`, `restarting`,
+    `rollback`, `skipped`, `success`, `failed`.
 
 Ближайший практический долг:
 
@@ -335,8 +338,7 @@ fallback вместо protected NIF path.
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
   playlist;
 - `.deb`, anchor-aware `sesame-dvr-update`, `sesame-dvr repair` и
-  детализированные update stage statuses (`downloading`, `preflight`,
-  `installing`, `rollback`) из updater runner.
+  production-grade transactional update для common artifact + anchor.
 
 ## Threat model и границы защиты
 
@@ -1063,11 +1065,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     старта;
   - frontend не выполняет shell-команды напрямую, а вызывает runtime API,
     который уже управляет `sesame-dvr-update`/production updater.
-- [ ] Детализировать update stage statuses:
-  - updater runner должен писать в status JSON этапы `downloading`,
-    `preflight`, `installing`, `restarting`, `success`, `failed`, `rollback`;
-  - admin UI уже читает `launcher.state`/`launcher.logTail`, но пока получает
-    только coarse-grained `idle`/`running`/`success`/`failed` от launcher.
+- [x] Детализировать update stage statuses:
+  - updater runner должен писать в status JSON этапы `resolving`,
+    `downloading`, `preflight`, `installing`, `restarting`, `rollback`,
+    `skipped`, `success`, `failed`;
+  - admin UI читает `launcher.state`/`launcher.logTail` и показывает stage,
+    даже пока systemd unit активен.
 - [x] Privileged update launcher для runtime API:
   - systemd one-shot unit или отдельный root helper для
     `/usr/local/sbin/sesame-dvr-update`;

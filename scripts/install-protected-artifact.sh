@@ -130,6 +130,59 @@ warn() {
   printf '[%s] warning: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2
 }
 
+write_update_stage() {
+  local stage="$1"
+  local detail="${2:-}"
+  [[ -n "${SESAME_DVR_UPDATE_STATUS_PATH:-}" ]] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  local now
+  now="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+  if ! python3 - "${SESAME_DVR_UPDATE_STATUS_PATH:-}" "$stage" "$detail" "$now" "${SESAME_DVR_UPDATE_LOG_PATH:-}" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+stage = sys.argv[2]
+detail = sys.argv[3]
+now = sys.argv[4]
+log_path = sys.argv[5]
+
+try:
+    current = json.loads(path.read_text())
+    if not isinstance(current, dict):
+        current = {}
+except Exception:
+    current = {}
+
+doc = dict(current)
+doc["status"] = stage
+doc["updatedAt"] = now
+doc["startedAt"] = current.get("startedAt") or now
+doc["finishedAt"] = None
+doc["exitCode"] = None
+doc["pid"] = os.getpid()
+
+if detail:
+    doc["detail"] = detail
+else:
+    doc.pop("detail", None)
+if log_path:
+    doc["logPath"] = log_path
+
+path.parent.mkdir(parents=True, exist_ok=True)
+tmp = path.with_name(path.name + ".tmp")
+tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+os.replace(tmp, path)
+PY
+  then
+    warn "failed to write update stage status: $stage"
+  fi
+}
+
 die() {
   printf '%s: %s\n' "$SCRIPT_NAME" "$*" >&2
   exit 1
@@ -1896,6 +1949,7 @@ finish() {
 
     local rollback_status="not_needed"
     if [[ "$SWITCH_STARTED" == "1" ]]; then
+      write_update_stage "rollback" "Rolling back failed install" || true
       if rollback_install; then
         rollback_status="success"
       else
@@ -1963,6 +2017,7 @@ main() {
     return 0
   fi
 
+  write_update_stage "preflight" "Running protected artifact preflight"
   unpack_and_preflight
 
   if [[ "$PREFLIGHT_ONLY" == "1" ]]; then
@@ -1970,11 +2025,13 @@ main() {
     return 0
   fi
 
+  write_update_stage "installing" "Installing protected artifact"
   backup_current_install
   stop_services
   install_release_files
   install_state_files
   maybe_write_systemd_units
+  write_update_stage "restarting" "Restarting Sesame DVR services"
   start_services
   run_smoke
   update_manifest "success" "not_needed"

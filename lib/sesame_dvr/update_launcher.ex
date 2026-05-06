@@ -68,6 +68,10 @@ defmodule SesameDvr.UpdateLauncher do
   defp running?(_systemd, %{"status" => "running"}), do: true
   defp running?(_systemd, _status_doc), do: false
 
+  defp launcher_status_name(_systemd, %{"status" => status}, true, true)
+       when is_binary(status) and status != "",
+       do: status
+
   defp launcher_status_name(_systemd, _status_doc, _configured, true), do: "running"
 
   defp launcher_status_name(_systemd, %{"status" => status}, true, false) when is_binary(status),

@@ -88,6 +88,33 @@ defmodule SesameDvr.UpdateLauncherTest do
     assert status.launcher.running == true
   end
 
+  test "status preserves updater stage while systemd unit is active" do
+    dir = tmp_dir()
+    status_path = Path.join(dir, "status.json")
+
+    File.write!(
+      status_path,
+      Jason.encode!(%{
+        "status" => "downloading",
+        "startedAt" => "2026-05-06T10:00:00Z",
+        "updatedAt" => "2026-05-06T10:00:05Z"
+      })
+    )
+
+    status =
+      UpdateLauncher.status(
+        @opts ++
+          [
+            status_path: status_path,
+            log_path: Path.join(dir, "update.log"),
+            systemd: %{loadState: "loaded", activeState: "active", subState: "running"}
+          ]
+      )
+
+    assert status.launcher.running == true
+    assert status.launcher.status == "downloading"
+  end
+
   defp tmp_dir do
     path =
       Path.join(
