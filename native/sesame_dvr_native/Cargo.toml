@@ -23,3 +23,6 @@ sha2 = "0.10"
 time = { version = "0.3", features = ["parsing"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 webrtc = "0.17"
+
+[dev-dependencies]
+rand = "0.8"

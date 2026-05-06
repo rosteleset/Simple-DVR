@@ -1131,3 +1131,177 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("path", state.path)?
         .map_put("sha256", state.sha256)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::rngs::OsRng;
+    use rsa::pkcs1::{EncodeRsaPublicKey, LineEnding};
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+    use rsa::RsaPrivateKey;
+    use serde_json::json;
+
+    const NOW: &str = "2026-04-28T12:00:00Z";
+    const VERSION_JSON: &str = r#"{
+      "buildId":"build-20260428",
+      "channel":"bootstrap-customer-specific",
+      "commitSha":"abcdef1234567890",
+      "protected":true,
+      "target":{"os":"linux","arch":"amd64"}
+    }"#;
+
+    #[test]
+    fn signed_license_load_accepts_valid_payload() {
+        let fixture = signed_license_fixture(json!({
+            "schema": "sesame-dvr-license-v2",
+            "licenseId": "lic-rust-test",
+            "fingerprints": ["host-fp"],
+            "issuedAt": "2026-04-28T00:00:00Z",
+            "expiresAt": "2026-04-29T00:00:00Z",
+            "keyId": "test-key",
+            "features": ["protected", "webrtc_whep"],
+            "artifact": {
+                "channels": ["bootstrap-customer-specific"],
+                "protected": true,
+                "target": {"os": "linux", "arch": "amd64"}
+            }
+        }));
+
+        let state = evaluate_signed_license(
+            &fixture.document_json,
+            "",
+            "host-fp",
+            NOW,
+            VERSION_JSON,
+            &fixture.keyring_json,
+            true,
+            false,
+            86_400,
+            false,
+        );
+
+        assert!(state.loaded);
+        assert!(state.valid);
+        assert_eq!(state.license_id, "lic-rust-test");
+        assert_eq!(state.features, vec!["protected", "webrtc_whep"]);
+    }
+
+    #[test]
+    fn signed_license_load_rejects_tampered_payload() {
+        let mut fixture = signed_license_fixture(json!({
+            "schema": "sesame-dvr-license-v2",
+            "licenseId": "lic-rust-test",
+            "fingerprints": ["host-fp"],
+            "issuedAt": "2026-04-28T00:00:00Z",
+            "expiresAt": "2026-04-29T00:00:00Z",
+            "keyId": "test-key",
+            "features": ["protected"]
+        }));
+
+        fixture.document["payload"]["features"] = json!(["protected", "ptz"]);
+        fixture.document_json = serde_json::to_string(&fixture.document).unwrap();
+
+        let state = evaluate_signed_license(
+            &fixture.document_json,
+            "",
+            "host-fp",
+            NOW,
+            VERSION_JSON,
+            &fixture.keyring_json,
+            true,
+            false,
+            86_400,
+            false,
+        );
+
+        assert!(state.loaded);
+        assert!(!state.valid);
+        assert_eq!(state.reason, "invalid_signature");
+    }
+
+    #[test]
+    fn signed_license_load_rejects_expired_payload() {
+        let fixture = signed_license_fixture(json!({
+            "schema": "sesame-dvr-license-v2",
+            "licenseId": "lic-rust-test",
+            "fingerprints": ["host-fp"],
+            "issuedAt": "2026-04-27T00:00:00Z",
+            "expiresAt": "2026-04-28T00:00:00Z",
+            "keyId": "test-key",
+            "features": ["protected"]
+        }));
+
+        let state = evaluate_signed_license(
+            &fixture.document_json,
+            "",
+            "host-fp",
+            NOW,
+            VERSION_JSON,
+            &fixture.keyring_json,
+            true,
+            false,
+            86_400,
+            false,
+        );
+
+        assert!(state.loaded);
+        assert!(!state.valid);
+        assert_eq!(state.reason, "expired");
+    }
+
+    #[test]
+    fn signed_license_load_rejects_fingerprint_mismatch() {
+        let fixture = signed_license_fixture(json!({
+            "schema": "sesame-dvr-license-v2",
+            "licenseId": "lic-rust-test",
+            "fingerprints": ["other-fp"],
+            "issuedAt": "2026-04-28T00:00:00Z",
+            "expiresAt": "2026-04-29T00:00:00Z",
+            "keyId": "test-key",
+            "features": ["protected"]
+        }));
+
+        let state = evaluate_signed_license(
+            &fixture.document_json,
+            "",
+            "host-fp",
+            NOW,
+            VERSION_JSON,
+            &fixture.keyring_json,
+            true,
+            false,
+            86_400,
+            false,
+        );
+
+        assert!(state.loaded);
+        assert!(!state.valid);
+        assert_eq!(state.reason, "fingerprint_mismatch");
+    }
+
+    struct SignedLicenseFixture {
+        document: Value,
+        document_json: String,
+        keyring_json: String,
+    }
+
+    fn signed_license_fixture(payload: Value) -> SignedLicenseFixture {
+        let mut rng = OsRng;
+        let private_key = RsaPrivateKey::new(&mut rng, 1024).unwrap();
+        let public_key = RsaPublicKey::from(&private_key);
+        let signing_key = SigningKey::<Sha256>::new(private_key);
+        let signature = signing_key.sign(&canonical_json(&payload).unwrap());
+        let signature = general_purpose::URL_SAFE_NO_PAD.encode(signature.to_bytes());
+        let public_key_pem = public_key.to_pkcs1_pem(LineEnding::LF).unwrap();
+        let document = json!({"payload": payload, "signature": signature});
+        let keyring =
+            json!({"keys": [{"id": "test-key", "aliases": [], "publicKeyPem": public_key_pem}]});
+
+        SignedLicenseFixture {
+            document_json: serde_json::to_string(&document).unwrap(),
+            document,
+            keyring_json: serde_json::to_string(&keyring).unwrap(),
+        }
+    }
+}

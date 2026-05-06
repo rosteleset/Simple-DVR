@@ -383,8 +383,7 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- native Rust-side expiry/fingerprint/features unit tests and native
-  license-limit enforcement;
+- native license-limit enforcement;
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
   playlist;
@@ -906,7 +905,11 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - [ ] `segment_index`;
   - [ ] `hls_playlist`;
   - [x] `jpeg_preview`.
-- [ ] Добавить tests для подписи/expiry/fingerprint/features на Rust side.
+- [x] Добавить tests для подписи/expiry/fingerprint/features на Rust side:
+  - valid signed payload accepted;
+  - tampered signed payload rejected;
+  - expired payload rejected;
+  - fingerprint mismatch rejected.
 - [x] Обновить Elixir tests с fake signed license/lease fixtures:
   - valid license/lease публикует capabilities в NIF;
   - tampered signed payload отвергается native guard с `invalid_signature`;
