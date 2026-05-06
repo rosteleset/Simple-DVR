@@ -294,6 +294,8 @@ fallback вместо protected NIF path.
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
 - revocation lifecycle/admin audit;
+- закрытый admin portal на `isdn.sesameware.com` для просмотра инстансов,
+  лицензий, lease/status/statistics и operator-действий;
 - native Rust `license_guard`;
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
@@ -649,6 +651,31 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - last seen;
   - lease issue history;
   - admin audit log.
+- [ ] Закрытый admin portal на `isdn.sesameware.com`:
+  - HTTPS, отдельный URL под nginx, доступ только по паролю; на MVP допустим
+    nginx basic auth + application session, дальше можно добавить TOTP;
+  - не показывать private signing key, raw activation keys и полный
+    fingerprint; raw trial key показывается только в момент генерации, как в
+    CLI-flow;
+  - список всех инстансов/активаций с фильтрами по customer, activation key id,
+    license id, статусу, build channel, artifact build id, OS/arch и last seen;
+  - карточка инстанса: server name, customer, activation id, license id,
+    текущий статус active/suspended/revoked/expired, `issuedAt`, `expiresAt`,
+    `lastSeenAt`, `lastLeaseIssuedAt`, `lastLeaseValidUntil`,
+    `renewalIntervalSeconds`, lease TTL, fingerprint hash prefix;
+  - показывать installer/artifact metadata: bootstrap version, artifact URL,
+    channel/build id, source commit, target OS/arch/distribution, builder
+    profile, protected flag;
+  - показывать доступную runtime/statistics телеметрию, когда клиент начнет её
+    присылать: версия SesameDVR, hostname, public/local IP, uptime, количество
+    камер, storage summary, health/smoke status, последняя ошибка renewal;
+  - operator actions: создать customer-specific trial key, скопировать install
+    command, suspend/revoke/reactivate activation/license, отключить ещё не
+    использованный activation key;
+  - все operator actions пишут audit log с actor, timestamp, old/new status,
+    reason и request metadata;
+  - portal должен работать поверх SQLite/API license server, без доступа к
+    исходникам SesameDVR и без shell-доступа к клиентским серверам.
 - [ ] Поддержать revocation:
   - revoked license больше не получает lease;
   - revoked activation больше не получает lease;
@@ -1101,6 +1128,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - raw activation key хранится вне git, в config лежит hash.
 - [x] 16a. Добавить signed lease renewal.
 - [ ] 16e. Добавить revocation/admin activation lifecycle поверх lease renewal.
+- [ ] 16f. Добавить закрытый admin portal на `isdn.sesameware.com` для
+  инстансов, лицензий, lease status/statistics и operator-действий.
 - [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
