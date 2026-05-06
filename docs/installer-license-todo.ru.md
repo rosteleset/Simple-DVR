@@ -291,13 +291,20 @@ fallback вместо protected NIF path.
   - artifact URL;
   - license server сохраняет эти поля в SQLite и отдаёт их в support/status
     lookup.
+- license renewal передаёт sanitized runtime telemetry:
+  - версия/build/channel/target SesameDVR;
+  - hostname, uptime, CPU/load, memory;
+  - storage summary по DVR/root disks;
+  - агрегаты потоков: total/enabled/running/restarting, ingest producer counts,
+    ONVIF counts, archive writing/problem counts;
+  - RTSP URL, имена потоков, auth token и другие secrets не отправляются;
+  - license server сохраняет последний telemetry snapshot и показывает его в
+    admin portal.
 
 Ближайший практический долг:
 
 - Документный долг: поддерживать этот TODO как live roadmap после каждого
   installer/license milestone.
-- Следующий практический шаг: добавить runtime/statistics telemetry ingest в
-  license server и отображение в portal.
 
 Не реализовано:
 
@@ -306,7 +313,6 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- расширение admin portal: runtime/statistics telemetry;
 - native Rust `license_guard`;
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
@@ -679,9 +685,9 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - показывать installer/artifact metadata: bootstrap version, artifact URL,
     channel/build id, source commit, target OS/arch/distribution, builder
     profile, protected flag;
-  - показывать доступную runtime/statistics телеметрию, когда клиент начнет её
-    присылать: версия SesameDVR, hostname, public/local IP, uptime, количество
-    камер, storage summary, health/smoke status, последняя ошибка renewal;
+  - показывать доступную runtime/statistics телеметрию из lease renewal:
+    версия SesameDVR, hostname, uptime, CPU/load, memory, количество камер,
+    storage summary, ingest/ONVIF/archive aggregates;
   - operator actions: создать customer-specific trial key, скопировать install
     command, suspend/revoke/reactivate activation/license, отключить ещё не
     использованный activation key;
@@ -693,8 +699,12 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - создать customer-specific trial key из UI;
   - скопировать install command из UI;
   - отключать ещё не использованный activation key из UI;
-- [ ] Admin portal follow-up: telemetry/auth hardening:
-  - добавить runtime/statistics telemetry ingest и отображение в portal;
+- [x] Admin portal follow-up: runtime/statistics telemetry:
+  - `POST /v1/lease/renew` принимает sanitized telemetry snapshot;
+  - SQLite хранит последний telemetry snapshot и время получения;
+  - portal показывает hostname, uptime, cameras, archive, load, memory,
+    storage summary;
+- [ ] Admin portal follow-up: auth hardening:
   - добавить отдельную nginx basic auth или application session-cookie, если
     одного bearer-token login будет недостаточно.
 - [x] Поддержать revocation:
@@ -1153,7 +1163,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   инстансов, лицензий, lease status/statistics и operator-действий.
 - [x] 16g. Расширить admin portal: trial key generation, install command copy,
   disabled activation keys.
-- [ ] 16h. Добавить runtime/statistics telemetry ingest и отображение в portal.
+- [x] 16h. Добавить runtime/statistics telemetry ingest и отображение в portal.
 - [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.

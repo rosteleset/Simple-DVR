@@ -366,6 +366,8 @@ defmodule SesameDvr.LicenseGuardTest do
       assert request["fingerprint"] == "host-fp"
       assert request["buildChannel"] == "bootstrap-customer-specific"
       assert request["buildId"] == "build-20260428"
+      assert request["telemetry"]["schema"] == "sesame-dvr-runtime-telemetry-v1"
+      assert request["telemetry"]["streams"]["total"] == 4
 
       lease =
         valid_lease_document(private_key, %{
@@ -387,7 +389,11 @@ defmodule SesameDvr.LicenseGuardTest do
         renewal_opts: [
           renew_url: "https://license.example.test/v1/lease/renew",
           state_path: state_path,
-          http_client: http_client
+          http_client: http_client,
+          telemetry_payload: %{
+            "schema" => "sesame-dvr-runtime-telemetry-v1",
+            "streams" => %{"total" => 4}
+          }
         ]
       )
 

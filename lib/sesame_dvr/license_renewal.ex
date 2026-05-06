@@ -5,6 +5,7 @@ defmodule SesameDvr.LicenseRenewal do
 
   alias SesameDvr.License
   alias SesameDvr.LicenseLease
+  alias SesameDvr.LicenseTelemetry
   alias SesameDvr.Version
 
   @default_min_interval_seconds 6 * 60 * 60
@@ -45,7 +46,7 @@ defmodule SesameDvr.LicenseRenewal do
          version_info <- renewal_version_info(opts, status_opts),
          {:ok, build_channel} <-
            required_string(version_value(version_info, :channel), :missing_build_channel),
-         request <- renewal_request(license_id, fingerprint, build_channel, version_info),
+         request <- renewal_request(license_id, fingerprint, build_channel, version_info, opts),
          now <- renewal_now(opts, status_opts),
          :ok <- write_attempt_state(url, now, opts),
          {:ok, response} <- post_json(url, request, opts),
@@ -120,7 +121,7 @@ defmodule SesameDvr.LicenseRenewal do
     end
   end
 
-  defp renewal_request(license_id, fingerprint, build_channel, version_info) do
+  defp renewal_request(license_id, fingerprint, build_channel, version_info, opts) do
     request = %{
       "licenseId" => license_id,
       "fingerprint" => fingerprint,
@@ -132,7 +133,27 @@ defmodule SesameDvr.LicenseRenewal do
       nil -> request
       build_id -> Map.put(request, "buildId", build_id)
     end
+    |> maybe_put_telemetry(opts, version_info)
   end
+
+  defp maybe_put_telemetry(request, opts, version_info) do
+    cond do
+      Keyword.get(opts, :include_telemetry, true) == false ->
+        request
+
+      Keyword.has_key?(opts, :telemetry_payload) ->
+        put_telemetry(request, Keyword.get(opts, :telemetry_payload))
+
+      true ->
+        put_telemetry(request, LicenseTelemetry.snapshot(version_info: version_info))
+    end
+  end
+
+  defp put_telemetry(request, telemetry) when is_map(telemetry) do
+    Map.put(request, "telemetry", telemetry)
+  end
+
+  defp put_telemetry(request, _telemetry), do: request
 
   defp renewal_due?(lease, now, opts) do
     state = read_state(opts)
