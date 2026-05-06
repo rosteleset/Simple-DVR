@@ -19,7 +19,44 @@ defmodule SesameDvr.License do
   @external_resource @default_public_key_path
   @external_resource @default_public_keyring_path
   default_public_key_pem = File.read!(@default_public_key_path)
-  default_public_keyring_json = File.read!(@default_public_keyring_path)
+
+  inline_public_keyring_entries = fn keys, base_dir ->
+    Enum.map(keys, fn
+      %{"publicKeyPath" => path} = entry when is_binary(path) ->
+        resolved_path =
+          if Path.type(path) == :absolute do
+            path
+          else
+            Path.expand(path, base_dir)
+          end
+
+        entry
+        |> Map.delete("publicKeyPath")
+        |> Map.put("publicKeyPem", File.read!(resolved_path))
+
+      entry ->
+        entry
+    end)
+  end
+
+  inline_public_keyring_paths = fn raw, base_dir ->
+    raw
+    |> Jason.decode!()
+    |> then(fn
+      %{"keys" => keys} = keyring when is_list(keys) ->
+        %{keyring | "keys" => inline_public_keyring_entries.(keys, base_dir)}
+
+      keys when is_list(keys) ->
+        inline_public_keyring_entries.(keys, base_dir)
+    end)
+    |> Jason.encode!()
+  end
+
+  default_public_keyring_json =
+    inline_public_keyring_paths.(
+      File.read!(@default_public_keyring_path),
+      Path.dirname(@default_public_keyring_path)
+    )
 
   @compiled_public_key_pem System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PEM") ||
                              (case System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PATH") do
@@ -31,12 +68,17 @@ defmodule SesameDvr.License do
   @compiled_public_keyring_source (cond do
                                      keyring_json =
                                          System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEYRING_JSON") ->
-                                       {:json, keyring_json, File.cwd!()}
+                                       {:json,
+                                        inline_public_keyring_paths.(keyring_json, File.cwd!()),
+                                        nil}
 
                                      keyring_path =
                                          System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEYRING_PATH") ->
-                                       {:json, File.read!(keyring_path),
-                                        Path.dirname(keyring_path)}
+                                       {:json,
+                                        inline_public_keyring_paths.(
+                                          File.read!(keyring_path),
+                                          Path.dirname(keyring_path)
+                                        ), nil}
 
                                      System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PEM") ||
                                          System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PATH") ->
