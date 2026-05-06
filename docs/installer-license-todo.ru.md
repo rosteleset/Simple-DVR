@@ -249,7 +249,7 @@ fallback вместо protected NIF path.
     Debian 12/13 для `amd64`; `arm64` artifacts собираются и публикуются
     отдельно по явному запросу;
   - текущая матрица собрана от source commit
-    `2764bb9ddf5c9220ffa14a3484cc03487e21747a`;
+    `a4cb5971893d9a68af3f02795bbd2a62abbcc4dc`;
   - рядом опубликованы `bootstrap-trial-install.sh` и
     `install-protected-artifact.sh`;
   - public artifacts sanitized: без customer `license.json`, fingerprint,
@@ -320,6 +320,13 @@ fallback вместо protected NIF path.
   - updater/installer пишут stage status в общий status JSON:
     `resolving`, `downloading`, `preflight`, `installing`, `restarting`,
     `rollback`, `skipped`, `success`, `failed`.
+  - public update path проверен на `rbt.rosintek.net`: старый build
+    `2764bb9ddf5c-20260506100838Z` обновился до
+    `a4cb5971893d-20260506121351Z`, сервис остался `active`, временные
+    update/install dirs очищены;
+  - systemd one-shot path проверен на уже актуальном build: updater возвращает
+    `skipped` с `buildId/detail/exitCode/finishedAt`, а root runner больше не
+    перезаписывает этот детальный terminal status общим `success`.
 
 Ближайший практический долг:
 
