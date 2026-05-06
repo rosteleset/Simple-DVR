@@ -237,7 +237,8 @@ stage_artifact() {
     "$os_id" \
     "$version_id" \
     "$arch" \
-    "$PUBLIC_BASE_URL" <<'PY'
+    "$PUBLIC_BASE_URL" \
+    "$ROOT_DIR" <<'PY'
 import copy
 import gzip
 import hashlib
@@ -248,10 +249,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-artifact_dir, stage_dir, index_items, profile, os_id, version_id, arch, public_base_url = sys.argv[1:9]
+artifact_dir, stage_dir, index_items, profile, os_id, version_id, arch, public_base_url, root_dir = sys.argv[1:10]
 artifact_dir = Path(artifact_dir)
 stage_dir = Path(stage_dir)
 index_items = Path(index_items)
+root_dir = Path(root_dir)
 
 contract = json.loads((artifact_dir / "artifact.json").read_text())
 manifest = json.loads((artifact_dir / "manifest.json").read_text())
@@ -419,6 +421,51 @@ if gzip_path and zstd_path and str(artifact_path).endswith(".tar.gz"):
                 "registryPath": f"{versioned_rel}/tar.zst/artifact.json",
             }
         )
+
+deb_builder = root_dir / "scripts" / "build-protected-deb-package.py"
+if deb_builder.is_file() and str(artifact_path).endswith(".tar.gz"):
+    deb_name = package_base + ".deb"
+    deb_path = versioned_dir / deb_name
+    deb_result = subprocess.run(
+        [
+            sys.executable,
+            str(deb_builder),
+            "--artifact-dir",
+            str(artifact_dir),
+            "--out",
+            str(deb_path),
+            "--package-version",
+            package_version,
+            "--target-label",
+            target.get("distribution") or f"{os_id} {version_id} {arch}",
+            "--updater",
+            str(root_dir / "scripts" / "sesame-dvr-update.sh"),
+            "--license-helper",
+            str(root_dir / "scripts" / "sesame-dvr-license.sh"),
+            "--support-diagnostics",
+            str(root_dir / "scripts" / "sesame-dvr-support-diagnostics.sh"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if deb_result.returncode != 0:
+        detail = deb_result.stderr.strip() or deb_result.stdout.strip()
+        raise SystemExit(f"deb package creation failed: {detail}")
+    deb_info = json.loads(deb_result.stdout)
+    deb_sha_path = deb_path.with_suffix(deb_path.suffix + ".sha256")
+    packages.append(
+        {
+            "format": "deb",
+            "package": deb_name,
+            "packageSha256": deb_info["sha256"],
+            "packageBytes": int(deb_info["bytes"]),
+            "packageUrl": f"{versioned_url}/{deb_name}",
+            "checksumUrl": f"{versioned_url}/{deb_sha_path.name}",
+            "registryPath": f"{versioned_rel}/{deb_name}",
+        }
+    )
 
 item = {
     "profile": profile,

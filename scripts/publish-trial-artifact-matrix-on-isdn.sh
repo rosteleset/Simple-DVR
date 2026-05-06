@@ -323,6 +323,7 @@ bash -n "$SOURCE_DIR/scripts/bootstrap-trial-install.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-update.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-license.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
+python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
 log "building profiles: $PROFILE_LIST"
 "$SOURCE_DIR/scripts/publish-trial-artifact-matrix.sh" \

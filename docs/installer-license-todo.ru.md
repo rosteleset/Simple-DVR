@@ -263,6 +263,8 @@ fallback вместо protected NIF path.
   - если на builder host есть `zstd`, рядом публикуется optional
     `tar.zst` package; bootstrap/updater умеют выбрать его через
     `--artifact-package-format tar.zst`;
+  - versioned registry также публикует experimental `.deb` package
+    `sesame-dvr_<build>_<target>_<arch>_protected.deb` с checksum и metadata;
   - текущая матрица собрана от source commit
     `a4cb5971893d9a68af3f02795bbd2a62abbcc4dc`;
   - рядом опубликованы `bootstrap-trial-install.sh` и
@@ -496,7 +498,7 @@ fallback вместо protected NIF path.
   - [x] optional `sesame-dvr_<version>_<target>_<arch>_protected.tar.zst`;
   - [x] installer умеет ставить `tar.gz` и `tar.zst`;
   - [x] bootstrap/updater умеют выбрать package format из index;
-  - `sesame-dvr_<version>_<arch>_protected.deb`;
+  - [x] experimental `sesame-dvr_<version>_<target>_<arch>_protected.deb`;
   - [x] checksum file per package;
   - optional detached signature.
 - [ ] Optional hardening: подписывать artifacts release-signing key, отдельным
@@ -1077,12 +1079,15 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 
 ## Phase 7: installer/update integration
 
-- [ ] `.deb` package:
+- [x] `.deb` package MVP:
   - `sesame-dvr-protected`;
   - systemd units;
   - tmpfiles.d;
   - default env;
-  - postinst health checks.
+  - postinst health checks: release binary exists, systemd daemon-reload,
+    enable primary service, restart/check active when license already exists;
+  - package includes update/license/support helpers under `/usr/sbin`;
+  - package intentionally does not embed customer license or activation key.
 - [x] `sesame-dvr-update` MVP для текущего static trial flow:
   - выбирает artifact из public index по OS/version/arch;
   - скачивает artifact contract/tarball/checksum/manifest и installer;
