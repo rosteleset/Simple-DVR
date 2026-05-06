@@ -113,6 +113,7 @@ fallback вместо protected NIF path.
   - держит cached status и периодически перечитывает license state;
   - проверяет offline `license.json`;
   - читает signed `license-lease.json`, если lease включен;
+  - проверяет подписи через runtime public-key keyring по `keyId`;
   - поддерживает lease status `valid`/`grace`/`invalid`/`missing`/
     `not_configured`;
   - применяет configurable grace period после `validUntil`;
@@ -230,6 +231,9 @@ fallback вместо protected NIF path.
   - raw activation key не хранится в nginx/systemd, в config лежит только hash;
   - текущий trial policy: 60 дней, `customerId=trial`, artifact target
     `{"os":"linux"}` без привязки к одной архитектуре;
+  - signing key rotation foundation: config поддерживает `signingKeys`, новые
+    license подписываются активным `keyId`, lease renewal подписывается тем же
+    `keyId`, который лежит в offline license;
   - есть admin lifecycle foundation:
     `GET /v1/admin/activations`,
     `GET /v1/admin/licenses/<license-id>/audit`,
@@ -755,10 +759,14 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - revoked license больше не получает lease;
   - revoked activation больше не получает lease;
   - protected runtime переходит в blocked state после grace period.
-- [ ] Поддержать key rotation:
-  - `keyId` в license/lease;
-  - несколько public keys в release/NIF;
-  - old key revoke date.
+- [x] Поддержать key rotation foundation:
+  - `keyId` в license/lease уже используется;
+  - runtime содержит public-key keyring
+    `priv/license/sesame-dvr-license-public-keys.json`;
+  - verifier выбирает public key по `payload.keyId`;
+  - keyring поддерживает aliases и `revokedAt` для старых ключей;
+  - license server config поддерживает `signingKeys` и подписывает lease тем же
+    `keyId`, что offline license.
 
 ## Phase 3: LicenseGuard в Elixir runtime
 

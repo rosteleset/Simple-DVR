@@ -1,0 +1,9 @@
+{
+  "keys": [
+    {
+      "id": "production-2026-05",
+      "version": "production",
+      "publicKeyPath": "sesame-dvr-license-public.pem"
+    }
+  ]
+}

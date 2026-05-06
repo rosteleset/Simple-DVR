@@ -12,8 +12,14 @@ defmodule SesameDvr.License do
                              "../../priv/license/sesame-dvr-license-public.pem",
                              __DIR__
                            )
+  @default_public_keyring_path Path.expand(
+                                 "../../priv/license/sesame-dvr-license-public-keys.json",
+                                 __DIR__
+                               )
   @external_resource @default_public_key_path
+  @external_resource @default_public_keyring_path
   default_public_key_pem = File.read!(@default_public_key_path)
+  default_public_keyring_json = File.read!(@default_public_keyring_path)
 
   @compiled_public_key_pem System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PEM") ||
                              (case System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PATH") do
@@ -21,6 +27,26 @@ defmodule SesameDvr.License do
                                 "" -> default_public_key_pem
                                 path -> File.read!(path)
                               end)
+
+  @compiled_public_keyring_source (cond do
+                                     keyring_json =
+                                         System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEYRING_JSON") ->
+                                       {:json, keyring_json, File.cwd!()}
+
+                                     keyring_path =
+                                         System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEYRING_PATH") ->
+                                       {:json, File.read!(keyring_path),
+                                        Path.dirname(keyring_path)}
+
+                                     System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PEM") ||
+                                         System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_PATH") ->
+                                       {:pem, @compiled_public_key_pem,
+                                        System.get_env("SESAME_DVR_LICENSE_PUBLIC_KEY_ID")}
+
+                                     true ->
+                                       {:json, default_public_keyring_json,
+                                        Path.dirname(@default_public_keyring_path)}
+                                   end)
 
   def check_startup! do
     path = license_path()
@@ -77,11 +103,11 @@ defmodule SesameDvr.License do
   def verify_file(path, opts \\ []) do
     with {:ok, raw} <- File.read(path),
          {:ok, document} <- Jason.decode(raw),
-         {:ok, public_key} <- public_key(),
+         {:ok, public_keys} <- public_keys(),
          fingerprint <- Keyword.get_lazy(opts, :fingerprint, &HostFingerprint.fingerprint/0),
          now <- Keyword.get_lazy(opts, :now, &DateTime.utc_now/0),
          version_info <- Keyword.get_lazy(opts, :version_info, &Version.info/0) do
-      verify_document(document, public_key, fingerprint, now, version_info)
+      verify_document(document, public_keys, fingerprint, now, version_info)
     else
       {:error, reason} -> {:error, reason}
     end
@@ -135,7 +161,7 @@ defmodule SesameDvr.License do
       )
       when is_map(payload) and is_binary(signature) and is_binary(fingerprint) do
     with {:ok, signature} <- decode_signature(signature),
-         :ok <- verify_signature(payload, signature, public_key),
+         :ok <- verify_payload_signature(payload, signature, public_key, now),
          :ok <- verify_time_window(payload, now),
          :ok <- verify_fingerprint(payload, fingerprint),
          :ok <- verify_artifact_constraints(payload, version_info) do
@@ -161,12 +187,54 @@ defmodule SesameDvr.License do
   end
 
   def public_key do
-    decode_public_key(@compiled_public_key_pem)
+    with {:ok, [entry | _rest]} <- public_keys() do
+      {:ok, Map.fetch!(entry, :public_key)}
+    end
+  end
+
+  def public_keys do
+    decode_public_keyring(@compiled_public_keyring_source)
   end
 
   def decode_public_key(pem) when is_binary(pem) do
     decode_pem(pem, [:RSAPublicKey, :SubjectPublicKeyInfo])
   end
+
+  def decode_public_keyring({:pem, pem, key_id}) when is_binary(pem) do
+    with {:ok, public_key} <- decode_public_key(pem) do
+      {:ok, [keyring_entry(key_id, [], nil, public_key)]}
+    end
+  end
+
+  def decode_public_keyring({:json, raw, base_dir}) when is_binary(raw) do
+    with {:ok, decoded} <- Jason.decode(raw),
+         {:ok, keys} <- keyring_keys(decoded) do
+      decode_public_keyring_entries(keys, base_dir)
+    end
+  rescue
+    error -> {:error, {:invalid_public_keyring, Exception.message(error)}}
+  end
+
+  def decode_public_keyring(public_key) when is_tuple(public_key) do
+    {:ok, [keyring_entry(nil, [], nil, public_key)]}
+  end
+
+  def decode_public_keyring(entries) when is_list(entries) do
+    entries
+    |> Enum.reduce_while({:ok, []}, fn entry, {:ok, acc} ->
+      case normalize_keyring_entry(entry) do
+        {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, []} -> {:error, :empty_public_keyring}
+      {:ok, entries} -> {:ok, Enum.reverse(entries)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def decode_public_keyring(_value), do: {:error, :invalid_public_keyring}
 
   def decode_private_key(pem) when is_binary(pem) do
     decode_pem(pem, [:RSAPrivateKey, :PrivateKeyInfo])
@@ -198,6 +266,14 @@ defmodule SesameDvr.License do
   def format_error(:missing_fingerprint), do: "license has no fingerprints"
   def format_error(:missing_license), do: "license file is missing"
   def format_error(:invalid_license_document), do: "invalid license document"
+  def format_error(:empty_public_keyring), do: "license public keyring is empty"
+  def format_error(:invalid_public_keyring), do: "invalid license public keyring"
+
+  def format_error({:invalid_public_keyring, reason}),
+    do: "invalid license public keyring: #{reason}"
+
+  def format_error({:unknown_license_key_id, key_id}), do: "unknown license key id: #{key_id}"
+  def format_error({:license_key_revoked, key_id}), do: "license key is revoked: #{key_id}"
   def format_error({:missing_runtime_metadata, field}), do: "runtime metadata is missing #{field}"
 
   def format_error({:artifact_constraint_mismatch, field}) do
@@ -211,8 +287,8 @@ defmodule SesameDvr.License do
          {:ok, document} <- decode_license_json(raw),
          {:ok, payload, encoded_signature} <- decode_license_document(document),
          {:ok, signature} <- decode_signature(encoded_signature),
-         {:ok, public_key} <- status_public_key(opts) do
-      case verify_signature(payload, signature, public_key) do
+         {:ok, public_keys} <- status_public_keys(opts) do
+      case verify_payload_signature(payload, signature, public_keys, now) do
         :ok ->
           summarize_verified_status(base, payload, fingerprint, now, version_info)
 
@@ -262,13 +338,27 @@ defmodule SesameDvr.License do
 
   defp decode_license_document(_document), do: {:error, :invalid_license_document}
 
-  defp status_public_key(opts) do
-    case Keyword.fetch(opts, :public_key) do
-      {:ok, {:ok, public_key}} -> {:ok, public_key}
-      {:ok, public_key} -> {:ok, public_key}
-      :error -> public_key()
+  defp status_public_keys(opts) do
+    cond do
+      Keyword.has_key?(opts, :public_keys) ->
+        opts
+        |> Keyword.fetch!(:public_keys)
+        |> unwrap_ok()
+        |> decode_public_keyring()
+
+      Keyword.has_key?(opts, :public_key) ->
+        opts
+        |> Keyword.fetch!(:public_key)
+        |> unwrap_ok()
+        |> decode_public_keyring()
+
+      true ->
+        public_keys()
     end
   end
+
+  defp unwrap_ok({:ok, value}), do: value
+  defp unwrap_ok(value), do: value
 
   defp license_status_summary(payload, fingerprint, version_info) do
     fingerprints = payload_fingerprints(payload)
@@ -323,6 +413,144 @@ defmodule SesameDvr.License do
     _error -> false
   end
 
+  defp keyring_keys(%{"keys" => keys}) when is_list(keys), do: {:ok, keys}
+  defp keyring_keys(keys) when is_list(keys), do: {:ok, keys}
+  defp keyring_keys(_decoded), do: {:error, :invalid_public_keyring}
+
+  defp decode_public_keyring_entries(keys, base_dir) do
+    keys
+    |> Enum.reduce_while({:ok, []}, fn entry, {:ok, acc} ->
+      case decode_public_keyring_entry(entry, base_dir) do
+        {:ok, decoded} -> {:cont, {:ok, [decoded | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, []} -> {:error, :empty_public_keyring}
+      {:ok, entries} -> {:ok, Enum.reverse(entries)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp decode_public_keyring_entry(%{} = entry, base_dir) do
+    with {:ok, pem} <- keyring_entry_pem(entry, base_dir),
+         {:ok, public_key} <- decode_public_key(pem),
+         {:ok, revoked_at} <-
+           optional_datetime(Map.get(entry, "revokedAt") || Map.get(entry, "revokedAfter")) do
+      {:ok,
+       keyring_entry(
+         string_value(entry, "id") || string_value(entry, "keyId"),
+         string_list(entry, "aliases"),
+         revoked_at,
+         public_key
+       )
+       |> Map.put(:version, string_value(entry, "version"))
+       |> Map.put(:sha256, string_value(entry, "sha256"))}
+    end
+  end
+
+  defp decode_public_keyring_entry(_entry, _base_dir), do: {:error, :invalid_public_keyring}
+
+  defp keyring_entry_pem(%{"publicKeyPem" => pem}, _base_dir) when is_binary(pem), do: {:ok, pem}
+
+  defp keyring_entry_pem(%{"publicKeyPath" => path}, base_dir) when is_binary(path) do
+    resolved_path =
+      if Path.type(path) == :absolute do
+        path
+      else
+        Path.expand(path, base_dir)
+      end
+
+    File.read(resolved_path)
+  end
+
+  defp keyring_entry_pem(_entry, _base_dir), do: {:error, :invalid_public_keyring}
+
+  defp normalize_keyring_entry(%{public_key: public_key} = entry) when is_tuple(public_key) do
+    with {:ok, revoked_at} <-
+           optional_datetime(
+             Map.get(entry, :revoked_at) || Map.get(entry, :revokedAt) ||
+               Map.get(entry, "revokedAt")
+           ) do
+      {:ok,
+       keyring_entry(
+         Map.get(entry, :id) || Map.get(entry, "id"),
+         Map.get(entry, :aliases) || Map.get(entry, "aliases") || [],
+         revoked_at,
+         public_key
+       )}
+    end
+  end
+
+  defp normalize_keyring_entry(%{"public_key" => public_key} = entry) when is_tuple(public_key) do
+    normalize_keyring_entry(%{
+      public_key: public_key,
+      id: Map.get(entry, "id"),
+      aliases: Map.get(entry, "aliases"),
+      revokedAt: Map.get(entry, "revokedAt")
+    })
+  end
+
+  defp normalize_keyring_entry(public_key) when is_tuple(public_key) do
+    {:ok, keyring_entry(nil, [], nil, public_key)}
+  end
+
+  defp normalize_keyring_entry(_entry), do: {:error, :invalid_public_keyring}
+
+  defp keyring_entry(id, aliases, revoked_at, public_key) do
+    %{
+      id: normalize_string(id),
+      aliases: normalize_string_list(aliases),
+      revoked_at: revoked_at,
+      public_key: public_key
+    }
+  end
+
+  defp keyring_candidates(entries, payload, now) do
+    key_id = string_value(payload, "keyId")
+    matching = Enum.filter(entries, &keyring_entry_matches?(&1, key_id))
+
+    cond do
+      matching == [] and is_binary(key_id) ->
+        {:error, {:unknown_license_key_id, key_id}}
+
+      matching == [] ->
+        {:error, :empty_public_keyring}
+
+      true ->
+        active = Enum.reject(matching, &keyring_entry_revoked?(&1, now))
+
+        if active == [] do
+          {:error, {:license_key_revoked, key_id || "unknown"}}
+        else
+          {:ok, active}
+        end
+    end
+  end
+
+  defp keyring_entry_matches?(_entry, nil), do: true
+  defp keyring_entry_matches?(%{id: nil, aliases: []}, _key_id), do: true
+
+  defp keyring_entry_matches?(entry, key_id) do
+    entry.id == key_id or key_id in entry.aliases
+  end
+
+  defp keyring_entry_revoked?(%{revoked_at: nil}, _now), do: false
+
+  defp keyring_entry_revoked?(%{revoked_at: %DateTime{} = revoked_at}, now) do
+    DateTime.compare(now, revoked_at) != :lt
+  end
+
+  defp optional_datetime(nil), do: {:ok, nil}
+  defp optional_datetime(""), do: {:ok, nil}
+  defp optional_datetime(%DateTime{} = datetime), do: {:ok, datetime}
+
+  defp optional_datetime(value) when is_binary(value) do
+    parse_datetime(value)
+  end
+
+  defp optional_datetime(_value), do: {:error, :invalid_public_keyring}
+
   defp decode_pem(pem, accepted_types) do
     case :public_key.pem_decode(pem) do
       [] ->
@@ -354,13 +582,42 @@ defmodule SesameDvr.License do
     end
   end
 
-  defp verify_signature(payload, signature, public_key) do
+  def verify_payload_signature(
+        payload,
+        signature,
+        public_key_or_keyring,
+        now \\ DateTime.utc_now()
+      )
+
+  def verify_payload_signature(payload, signature, public_key, _now)
+      when is_tuple(public_key) and tuple_size(public_key) > 0 and
+             elem(public_key, 0) in [:RSAPublicKey, :SubjectPublicKeyInfo] do
     data = CanonicalJSON.encode!(payload)
 
     if :public_key.verify(data, :sha256, signature, public_key) do
       :ok
     else
       {:error, :invalid_signature}
+    end
+  end
+
+  def verify_payload_signature(payload, signature, public_keyring, now)
+      when is_list(public_keyring) do
+    with {:ok, entries} <- decode_public_keyring(public_keyring),
+         {:ok, candidates} <- keyring_candidates(entries, payload, now) do
+      data = CanonicalJSON.encode!(payload)
+
+      if Enum.any?(candidates, &:public_key.verify(data, :sha256, signature, &1.public_key)) do
+        :ok
+      else
+        {:error, :invalid_signature}
+      end
+    end
+  end
+
+  def verify_payload_signature(payload, signature, keyring_source, now) do
+    with {:ok, entries} <- decode_public_keyring(keyring_source) do
+      verify_payload_signature(payload, signature, entries, now)
     end
   end
 
@@ -601,6 +858,32 @@ defmodule SesameDvr.License do
       _other -> nil
     end
   end
+
+  defp string_list(map, key), do: normalize_string_list(Map.get(map, key))
+
+  defp normalize_string(nil), do: nil
+
+  defp normalize_string(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> case do
+      "" -> nil
+      normalized -> normalized
+    end
+  end
+
+  defp normalize_string(value) when is_atom(value),
+    do: value |> Atom.to_string() |> normalize_string()
+
+  defp normalize_string(_value), do: nil
+
+  defp normalize_string_list(values) when is_list(values) do
+    values
+    |> Enum.map(&normalize_string/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp normalize_string_list(_values), do: []
 
   defp reject_empty_values(map) do
     map

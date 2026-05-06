@@ -357,6 +357,7 @@ defmodule SesameDvr.LicenseGuard do
     |> put_if_missing(:key_id, Map.get(license, :keyId))
     |> put_if_missing(:now, Keyword.get(status_opts, :now))
     |> put_if_missing(:version_info, Keyword.get(status_opts, :version_info))
+    |> put_if_missing(:public_keys, Keyword.get(status_opts, :public_keys))
     |> put_if_missing(:public_key, Keyword.get(status_opts, :public_key))
   end
 

@@ -133,6 +133,29 @@ defmodule SesameDvr.LicenseGuardTest do
     assert status.lease.lease.buildChannelMatched == true
   end
 
+  test "verifies offline license and lease through keyring" do
+    {_old_private_key, old_public_key} = rsa_key_pair()
+    {new_private_key, new_public_key} = rsa_key_pair()
+
+    keyring = [
+      %{id: "production-old", public_key: old_public_key},
+      %{id: "production-test", public_key: new_public_key}
+    ]
+
+    path = write_license_document(valid_document(new_private_key))
+    lease_path = write_lease_document(valid_lease_document(new_private_key))
+
+    {:ok, pid} =
+      start_guard(path, keyring, "host-fp", lease_opts: lease_opts(lease_path))
+
+    status = LicenseGuard.status(pid)
+
+    assert status.status == "valid"
+    assert status.offline.status == "valid"
+    assert status.lease.status == "valid"
+    assert status.lease.lease.keyId == "production-test"
+  end
+
   test "keeps effective license valid while expired lease is inside grace" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))

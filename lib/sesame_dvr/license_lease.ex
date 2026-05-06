@@ -1,7 +1,6 @@
 defmodule SesameDvr.LicenseLease do
   @moduledoc false
 
-  alias SesameDvr.CanonicalJSON
   alias SesameDvr.HostFingerprint
   alias SesameDvr.License
   alias SesameDvr.Version
@@ -45,8 +44,8 @@ defmodule SesameDvr.LicenseLease do
   def verify_file(path, opts \\ []) do
     with {:ok, raw} <- File.read(path),
          {:ok, document} <- decode_lease_json(raw),
-         {:ok, public_key} <- status_public_key(opts) do
-      verify_document(document, public_key, opts)
+         {:ok, public_keys} <- status_public_keys(opts) do
+      verify_document(document, public_keys, opts)
     else
       {:error, reason} -> {:error, reason}
     end
@@ -59,7 +58,7 @@ defmodule SesameDvr.LicenseLease do
 
     with {:ok, payload, encoded_signature} <- decode_lease_document(document),
          {:ok, signature} <- decode_signature(encoded_signature),
-         :ok <- verify_signature(payload, signature, public_key),
+         :ok <- License.verify_payload_signature(payload, signature, public_key, now),
          :ok <- verify_payload(payload, fingerprint, now, version_info, opts) do
       {:ok, %{payload: payload, fingerprint: fingerprint}}
     end
@@ -118,6 +117,17 @@ defmodule SesameDvr.LicenseLease do
   def format_error(:lease_expired), do: "license lease expired"
   def format_error(:lease_grace), do: "license lease expired, grace period is active"
   def format_error(:missing_build_channel), do: "lease has no build channel"
+  def format_error(:empty_public_keyring), do: License.format_error(:empty_public_keyring)
+  def format_error(:invalid_public_keyring), do: License.format_error(:invalid_public_keyring)
+
+  def format_error({:invalid_public_keyring, reason}),
+    do: License.format_error({:invalid_public_keyring, reason})
+
+  def format_error({:unknown_license_key_id, key_id}),
+    do: License.format_error({:unknown_license_key_id, key_id})
+
+  def format_error({:license_key_revoked, key_id}),
+    do: License.format_error({:license_key_revoked, key_id})
 
   def format_error({:missing_runtime_metadata, field}) do
     "runtime metadata is missing #{field}"
@@ -134,8 +144,8 @@ defmodule SesameDvr.LicenseLease do
          {:ok, document} <- decode_lease_json(raw),
          {:ok, payload, encoded_signature} <- decode_lease_document(document),
          {:ok, signature} <- decode_signature(encoded_signature),
-         {:ok, public_key} <- status_public_key(opts) do
-      case verify_signature(payload, signature, public_key) do
+         {:ok, public_keys} <- status_public_keys(opts) do
+      case License.verify_payload_signature(payload, signature, public_keys, now) do
         :ok ->
           summarize_verified_status(
             base,
@@ -245,13 +255,27 @@ defmodule SesameDvr.LicenseLease do
 
   defp decode_lease_document(_document), do: {:error, :invalid_lease_document}
 
-  defp status_public_key(opts) do
-    case Keyword.fetch(opts, :public_key) do
-      {:ok, {:ok, public_key}} -> {:ok, public_key}
-      {:ok, public_key} -> {:ok, public_key}
-      :error -> License.public_key()
+  defp status_public_keys(opts) do
+    cond do
+      Keyword.has_key?(opts, :public_keys) ->
+        opts
+        |> Keyword.fetch!(:public_keys)
+        |> unwrap_ok()
+        |> License.decode_public_keyring()
+
+      Keyword.has_key?(opts, :public_key) ->
+        opts
+        |> Keyword.fetch!(:public_key)
+        |> unwrap_ok()
+        |> License.decode_public_keyring()
+
+      true ->
+        License.public_keys()
     end
   end
+
+  defp unwrap_ok({:ok, value}), do: value
+  defp unwrap_ok(value), do: value
 
   defp decode_signature(signature) do
     case Base.url_decode64(signature, padding: false) do
@@ -263,16 +287,6 @@ defmodule SesameDvr.LicenseLease do
           {:ok, decoded} -> {:ok, decoded}
           :error -> {:error, {:invalid_signature_encoding, :invalid_base64}}
         end
-    end
-  end
-
-  defp verify_signature(payload, signature, public_key) do
-    data = CanonicalJSON.encode!(payload)
-
-    if :public_key.verify(data, :sha256, signature, public_key) do
-      :ok
-    else
-      {:error, :invalid_signature}
     end
   end
 

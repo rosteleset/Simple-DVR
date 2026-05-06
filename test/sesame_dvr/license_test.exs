@@ -106,6 +106,62 @@ defmodule SesameDvr.LicenseTest do
              License.verify_document(document, public_key, "host-fp", @now, @version_info)
   end
 
+  test "selects public key by key id from keyring" do
+    {old_private_key, old_public_key} = rsa_key_pair()
+    {new_private_key, new_public_key} = rsa_key_pair()
+
+    keyring = [
+      %{id: "production-old", public_key: old_public_key},
+      %{id: "production-new", public_key: new_public_key}
+    ]
+
+    payload = %{
+      "schema" => "sesame-dvr-license-v2",
+      "licenseId" => "lic-test",
+      "fingerprints" => ["host-fp"],
+      "keyId" => "production-new",
+      "artifact" => %{"channels" => ["bootstrap-customer-specific"], "protected" => true}
+    }
+
+    document = License.build_document(payload, new_private_key)
+
+    assert {:ok, %{payload: ^payload, fingerprint: "host-fp"}} =
+             License.verify_document(document, keyring, "host-fp", @now, @version_info)
+
+    unknown_key_document =
+      payload
+      |> Map.put("keyId", "production-missing")
+      |> License.build_document(new_private_key)
+
+    assert {:error, {:unknown_license_key_id, "production-missing"}} =
+             License.verify_document(
+               unknown_key_document,
+               keyring,
+               "host-fp",
+               @now,
+               @version_info
+             )
+
+    revoked_keyring = [
+      %{id: "production-old", public_key: old_public_key, revoked_at: "2026-04-01T00:00:00Z"},
+      %{id: "production-new", public_key: new_public_key}
+    ]
+
+    revoked_document =
+      payload
+      |> Map.put("keyId", "production-old")
+      |> License.build_document(old_private_key)
+
+    assert {:error, {:license_key_revoked, "production-old"}} =
+             License.verify_document(
+               revoked_document,
+               revoked_keyring,
+               "host-fp",
+               @now,
+               @version_info
+             )
+  end
+
   test "rejects v2 license when artifact channel is not allowed" do
     {private_key, public_key} = rsa_key_pair()
 
