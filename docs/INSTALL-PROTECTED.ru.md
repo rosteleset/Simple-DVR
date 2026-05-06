@@ -36,6 +36,13 @@ Bootstrap installer:
 https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json
 ```
 
+По умолчанию bootstrap/updater берут backward-compatible `tar.gz` package из
+`latest`. Для проверки нового compressed package можно явно выбрать `tar.zst`:
+
+```bash
+sudo sesame-dvr-update --artifact-package-format tar.zst --preflight-only
+```
+
 Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`.
 `arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
 нет клиента на такой архитектуре.

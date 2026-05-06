@@ -576,12 +576,19 @@ PY
   fi
 
   mapfile -t matches < <(
-    find "$dir" -maxdepth 1 -type f \( -name 'sesame-dvr-*.tar.gz' -o -name '*.tar.gz' -o -name '*.tgz' \) |
+    find "$dir" -maxdepth 1 -type f \( \
+      -name 'sesame-dvr-*.tar.gz' -o \
+      -name 'sesame-dvr-*.tar.zst' -o \
+      -name '*.tar.gz' -o \
+      -name '*.tar.zst' -o \
+      -name '*.tgz' -o \
+      -name '*.tzst' \
+    \) |
       sort
   )
 
   if [[ "${#matches[@]}" -eq 0 ]]; then
-    die "no .tar.gz artifact found in $dir"
+    die "no supported tar.gz/tar.zst artifact found in $dir"
   fi
   if [[ "${#matches[@]}" -gt 1 ]]; then
     printf '%s\n' "${matches[@]}" >&2
@@ -969,16 +976,86 @@ verify_checksum() {
   (cd "$WORK_DIR" && sha256sum -c sha256.txt >&2)
 }
 
+artifact_archive_format() {
+  case "$WORK_ARTIFACT" in
+    *.tar.zst|*.tzst)
+      printf '%s\n' "tar.zst"
+      ;;
+    *.tar.gz|*.tgz)
+      printf '%s\n' "tar.gz"
+      ;;
+    *)
+      python3 - "$WORK_ARTIFACT_JSON" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+try:
+    contract = json.loads(path.read_text())
+except Exception:
+    contract = {}
+artifact = (contract.get("files") or {}).get("artifact") or {}
+print(artifact.get("format") or "")
+PY
+      ;;
+  esac
+}
+
+need_artifact_decompressor() {
+  case "$(artifact_archive_format)" in
+    tar.gz)
+      need_cmd gzip
+      ;;
+    tar.zst)
+      need_cmd zstd
+      ;;
+    *)
+      die "unsupported artifact archive format for $(basename "$WORK_ARTIFACT")"
+      ;;
+  esac
+}
+
+artifact_tar_list() {
+  case "$(artifact_archive_format)" in
+    tar.gz)
+      tar -tzf "$WORK_ARTIFACT"
+      ;;
+    tar.zst)
+      zstd -dc "$WORK_ARTIFACT" | tar -tf -
+      ;;
+    *)
+      die "unsupported artifact archive format for $(basename "$WORK_ARTIFACT")"
+      ;;
+  esac
+}
+
+artifact_tar_extract() {
+  local dest="$1"
+  case "$(artifact_archive_format)" in
+    tar.gz)
+      tar -xzf "$WORK_ARTIFACT" -C "$dest"
+      ;;
+    tar.zst)
+      zstd -dc "$WORK_ARTIFACT" | tar -xf - -C "$dest"
+      ;;
+    *)
+      die "unsupported artifact archive format for $(basename "$WORK_ARTIFACT")"
+      ;;
+  esac
+}
+
 check_archive_contents() {
   log "checking artifact contents"
-  if tar -tzf "$WORK_ARTIFACT" |
-    grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >/dev/null; then
-    tar -tzf "$WORK_ARTIFACT" |
-      grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >&2
+  local listing="$WORK_DIR/archive-members.txt"
+  artifact_tar_list > "$listing"
+
+  if grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' "$listing" >/dev/null; then
+    grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' "$listing" >&2
     die "artifact contains source/build files"
   fi
 
-  if tar -tzf "$WORK_ARTIFACT" | grep -E '(^__MACOSX/|(^|/)\._)' >/dev/null; then
+  if grep -E '(^__MACOSX/|(^|/)\._)' "$listing" >/dev/null; then
     die "artifact contains macOS metadata files"
   fi
 }
@@ -1000,7 +1077,7 @@ release_root() {
 
 unpack_artifact() {
   log "unpacking artifact"
-  tar -xzf "$WORK_ARTIFACT" -C "$STAGE_DIR"
+  artifact_tar_extract "$STAGE_DIR"
 }
 
 as_service_user() {
@@ -2297,6 +2374,7 @@ main() {
   prepare_workspace
   load_artifact_contract
   verify_checksum
+  need_artifact_decompressor
   check_archive_contents
   ensure_user_group
   prepare_workspace_permissions

@@ -7,6 +7,7 @@ BOOTSTRAP_VERSION="3"
 LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com/sesame-dvr-license}"
 ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
 ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
+ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
 UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-update.sh}"
 LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
@@ -50,6 +51,7 @@ Options:
   --license-server-url URL      Default: $LICENSE_SERVER_URL
   --artifact-index-url URL      Default: $ARTIFACT_INDEX_URL
   --artifact-json-url URL       Override automatic OS/arch artifact selection.
+  --artifact-package-format FMT Prefer package format from index: tar.gz or tar.zst.
   --installer-url URL           Default: $INSTALLER_URL
   --updater-url URL             Default: $UPDATER_URL
   --license-helper-url URL      Default: $LICENSE_HELPER_URL
@@ -153,6 +155,14 @@ while [[ $# -gt 0 ]]; do
     --artifact-json-url)
       require_arg "$1" "${2:-}"
       ARTIFACT_JSON_URL="$2"
+      shift 2
+      ;;
+    --artifact-package-format)
+      require_arg "$1" "${2:-}"
+      case "$2" in
+        tar.gz|tar.zst) ARTIFACT_PACKAGE_FORMAT="$2" ;;
+        *) die "--artifact-package-format must be tar.gz or tar.zst" ;;
+      esac
       shift 2
       ;;
     --installer-url)
@@ -322,6 +332,10 @@ install_system_deps() {
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
   done
 
+  if [[ "$ARTIFACT_PACKAGE_FORMAT" == "tar.zst" ]] && ! command -v zstd >/dev/null 2>&1; then
+    missing+=("zstd")
+  fi
+
   if ! command -v ffmpeg >/dev/null 2>&1; then
     missing+=("ffmpeg")
   fi
@@ -340,10 +354,15 @@ install_system_deps() {
 
   log "installing system dependencies with apt-get"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update
-  apt-get install -y --no-install-recommends \
-    ca-certificates curl python3 tar gzip coreutils findutils file gawk procps \
+  local packages=(
+    ca-certificates curl python3 tar gzip coreutils findutils file gawk procps
     ffmpeg
+  )
+  if [[ "$ARTIFACT_PACKAGE_FORMAT" == "tar.zst" ]]; then
+    packages+=(zstd)
+  fi
+  apt-get update
+  apt-get install -y --no-install-recommends "${packages[@]}"
 }
 
 install_bootstrap_deps() {
@@ -399,12 +418,12 @@ resolve_artifact_json_url() {
 
   download_file "$ARTIFACT_INDEX_URL" "$index_path"
   ARTIFACT_JSON_URL="$(
-    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" <<'PY'
+    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-index_path, os_id, version_id, arch = sys.argv[1:5]
+index_path, os_id, version_id, arch, preferred_format = sys.argv[1:6]
 try:
     index = json.loads(Path(index_path).read_text())
 except Exception as exc:
@@ -417,17 +436,31 @@ if not isinstance(artifacts, list) or not artifacts:
 def norm_version(value):
     return str(value or "").strip()
 
+def package_url(item):
+    if preferred_format:
+        for package in item.get("packages") or []:
+            if (
+                isinstance(package, dict)
+                and package.get("format") == preferred_format
+                and package.get("artifactJsonUrl")
+            ):
+                return package["artifactJsonUrl"]
+        if preferred_format == "tar.gz" and item.get("artifactJsonUrl"):
+            return item["artifactJsonUrl"]
+        return None
+    return item.get("artifactJsonUrl")
+
 def match(item):
     return (
         item.get("os") == os_id
         and norm_version(item.get("version")) == norm_version(version_id)
         and item.get("arch") == arch
-        and item.get("artifactJsonUrl")
+        and package_url(item)
     )
 
 for item in artifacts:
     if match(item):
-        print(item["artifactJsonUrl"])
+        print(package_url(item))
         break
 else:
     available_items = sorted(
@@ -438,8 +471,9 @@ else:
         }
     )
     available = ", ".join(available_items)
+    package_hint = f" packageFormat={preferred_format}" if preferred_format else ""
     raise SystemExit(
-        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}; available: {available}"
+        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}; available: {available}"
     )
 PY
   )"
@@ -490,8 +524,11 @@ PY
   while IFS=$'\t' read -r name url path; do
     [[ -n "$name" ]] || continue
     case "$name" in
-      artifact|sha256)
+      artifact)
         download_file "$url" "$ARTIFACT_DIR/$(basename "$path")"
+        ;;
+      sha256)
+        download_file "$url" "$ARTIFACT_DIR/sha256.txt"
         ;;
       manifest)
         if ! download_file "$url" "$ARTIFACT_DIR/$(basename "$path")"; then

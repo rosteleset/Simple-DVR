@@ -229,108 +229,228 @@ stage_artifact() {
   local os_id version_id arch
   IFS=$'\t' read -r os_id version_id arch < <(profile_target "$profile")
 
-  local public_rel="trial/${os_id}-${version_id}/${arch}/latest"
-  local public_dir="$STAGE_DIR/$public_rel"
-  local public_url="$PUBLIC_BASE_URL/$public_rel"
-  mkdir -p "$public_dir"
-
-  local artifact_name
-  artifact_name="$(python3 - "$artifact_dir/artifact.json" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-contract = json.loads(Path(sys.argv[1]).read_text())
-print(((contract.get("files") or {}).get("artifact") or {}).get("path") or "")
-PY
-)"
-  if [[ -z "$artifact_name" || ! -f "$artifact_dir/$artifact_name" ]]; then
-    echo "Artifact tarball declared in $artifact_dir/artifact.json is missing" >&2
-    exit 1
-  fi
-
-  install -m 0644 "$artifact_dir/$artifact_name" "$public_dir/$artifact_name"
-  install -m 0644 "$artifact_dir/sha256.txt" "$public_dir/sha256.txt"
-
   python3 - \
-    "$artifact_dir/artifact.json" \
-    "$artifact_dir/manifest.json" \
-    "$public_dir/artifact.json" \
-    "$public_dir/manifest.json" \
+    "$artifact_dir" \
+    "$STAGE_DIR" \
     "$INDEX_ITEMS" \
     "$profile" \
     "$os_id" \
     "$version_id" \
     "$arch" \
-    "$public_url/artifact.json" <<'PY'
+    "$PUBLIC_BASE_URL" <<'PY'
+import copy
+import gzip
+import hashlib
 import json
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-contract_in, manifest_in, contract_out, manifest_out, index_items, profile, os_id, version_id, arch, artifact_json_url = sys.argv[1:11]
+artifact_dir, stage_dir, index_items, profile, os_id, version_id, arch, public_base_url = sys.argv[1:9]
+artifact_dir = Path(artifact_dir)
+stage_dir = Path(stage_dir)
+index_items = Path(index_items)
 
-contract = json.loads(Path(contract_in).read_text())
-manifest = json.loads(Path(manifest_in).read_text())
+contract = json.loads((artifact_dir / "artifact.json").read_text())
+manifest = json.loads((artifact_dir / "manifest.json").read_text())
+
+source = contract.get("source") or {}
+target = contract.get("target") or {}
+files = contract.get("files") or {}
+artifact = files.get("artifact") or {}
+source_commit = source.get("commit") or ""
+build_id = contract.get("buildId") or source.get("commitShort") or source_commit[:12]
+
+def fail(message):
+    raise SystemExit(message)
+
+def safe_part(value):
+    value = re.sub(r"[^A-Za-z0-9_.+-]+", "-", str(value or "").strip())
+    value = value.strip(".-")
+    return value or "unknown"
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+
+artifact_name = artifact.get("path")
+if not artifact_name:
+    fail(f"artifact path is missing in {artifact_dir}/artifact.json")
+artifact_path = artifact_dir / artifact_name
+if not artifact_path.is_file():
+    fail(f"artifact tarball declared in {artifact_dir}/artifact.json is missing: {artifact_name}")
+
+artifact_sha = artifact.get("sha256") or sha256_file(artifact_path)
+artifact_bytes = artifact.get("bytes") or artifact_path.stat().st_size
+package_version = safe_part(build_id)
+os_version_slug = safe_part(version_id)
+target_slug = f"{safe_part(os_id)}-{os_version_slug}"
+package_base = f"sesame-dvr_{package_version}_{safe_part(os_id)}{os_version_slug}_{safe_part(arch)}_protected"
+tar_gz_name = package_base + ".tar.gz"
+
+latest_rel = f"trial/{target_slug}/{arch}/latest"
+versioned_rel = f"trial/{target_slug}/{arch}/{package_version}"
+latest_dir = stage_dir / latest_rel
+versioned_dir = stage_dir / versioned_rel
+latest_url = f"{public_base_url}/{latest_rel}"
+versioned_url = f"{public_base_url}/{versioned_rel}"
+latest_dir.mkdir(parents=True, exist_ok=True)
+versioned_dir.mkdir(parents=True, exist_ok=True)
+
 license_meta = contract.get("license") or {}
 public_key = license_meta.get("publicKey")
 
-contract["license"] = {
-    "publicKey": public_key,
-    "schema": license_meta.get("schema"),
-    "activation": "trial-license-server",
-}
+def sanitized_contract(format_name, package_name, sha256, bytes_count):
+    result = copy.deepcopy(contract)
+    result["license"] = {
+        "publicKey": public_key,
+        "schema": license_meta.get("schema"),
+        "activation": "trial-license-server",
+    }
+    result_files = result.setdefault("files", {})
+    result_files["artifact"] = {
+        **(result_files.get("artifact") or {}),
+        "path": package_name,
+        "format": format_name,
+        "root": "sesame_dvr",
+        "sha256": sha256,
+        "bytes": int(bytes_count),
+        "required": True,
+    }
+    result_files["sha256"] = {
+        "path": "sha256.txt",
+        "required": True,
+    }
+    return result
 
-manifest.pop("license", None)
-manifest.pop("reusedNifArtifact", None)
+def sanitized_manifest(package_name, sha256, bytes_count):
+    result = copy.deepcopy(manifest)
+    result["artifact"] = package_name
+    result["artifactSha256"] = sha256
+    result["artifactBytes"] = int(bytes_count)
+    result.pop("license", None)
+    result.pop("reusedNifArtifact", None)
+    builder = result.get("builder")
+    if isinstance(builder, dict):
+        builder.pop("cacheVolumes", None)
+        native = builder.get("native")
+        if isinstance(native, dict):
+            native.pop("cacheVolumes", None)
+            native.pop("artifact", None)
+    return result
 
-builder = manifest.get("builder")
-if isinstance(builder, dict):
-    builder.pop("cacheVolumes", None)
-    native = builder.get("native")
-    if isinstance(native, dict):
-        native.pop("cacheVolumes", None)
-        native.pop("artifact", None)
+def write_package(directory, package_name, package_path, format_name, sha256, bytes_count):
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / package_name
+    if package_path.resolve() != destination.resolve():
+        shutil.copy2(package_path, destination)
+    (directory / "sha256.txt").write_text(f"{sha256}  {package_name}\n")
+    write_json(directory / "artifact.json", sanitized_contract(format_name, package_name, sha256, bytes_count))
+    write_json(directory / "manifest.json", sanitized_manifest(package_name, sha256, bytes_count))
+    (directory / "README.md").write_text(
+        "\n".join(
+            [
+                "# SesameDVR trial artifact",
+                "",
+                f"Profile: {profile}",
+                f"Build ID: {build_id}",
+                f"Package: {package_name}",
+                f"Format: {format_name}",
+                "Contract: artifact.json",
+                "",
+            ]
+        )
+    )
 
-Path(contract_out).write_text(json.dumps(contract, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-Path(manifest_out).write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+write_package(latest_dir, tar_gz_name, artifact_path, "tar.gz", artifact_sha, artifact_bytes)
+write_package(versioned_dir, tar_gz_name, artifact_path, "tar.gz", artifact_sha, artifact_bytes)
 
-files = contract.get("files") or {}
-artifact = files.get("artifact") or {}
-target = contract.get("target") or {}
+packages = [
+    {
+        "format": "tar.gz",
+        "artifact": tar_gz_name,
+        "artifactSha256": artifact_sha,
+        "artifactBytes": int(artifact_bytes),
+        "artifactJsonUrl": f"{latest_url}/artifact.json",
+        "versionedArtifactJsonUrl": f"{versioned_url}/artifact.json",
+        "registryPath": f"{versioned_rel}/artifact.json",
+    }
+]
+
+gzip_path = shutil.which("gzip")
+zstd_path = shutil.which("zstd")
+if gzip_path and zstd_path and str(artifact_path).endswith(".tar.gz"):
+    zst_dir = versioned_dir / "tar.zst"
+    zst_name = package_base + ".tar.zst"
+    zst_path = zst_dir / zst_name
+    zst_dir.mkdir(parents=True, exist_ok=True)
+    with gzip.open(artifact_path, "rb") as source_stream:
+        result = subprocess.run(
+            [zstd_path, "-T0", "-3", "-q", "-f", "-o", str(zst_path)],
+            stdin=source_stream,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        print(f"warning: zstd package creation failed: {detail}", file=sys.stderr)
+        shutil.rmtree(zst_dir, ignore_errors=True)
+    else:
+        zst_sha = sha256_file(zst_path)
+        zst_bytes = zst_path.stat().st_size
+        write_package(zst_dir, zst_name, zst_path, "tar.zst", zst_sha, zst_bytes)
+        packages.append(
+            {
+                "format": "tar.zst",
+                "artifact": zst_name,
+                "artifactSha256": zst_sha,
+                "artifactBytes": int(zst_bytes),
+                "artifactJsonUrl": f"{versioned_url}/tar.zst/artifact.json",
+                "versionedArtifactJsonUrl": f"{versioned_url}/tar.zst/artifact.json",
+                "registryPath": f"{versioned_rel}/tar.zst/artifact.json",
+            }
+        )
+
 item = {
     "profile": profile,
     "os": os_id,
     "version": version_id,
     "arch": arch,
+    "packageVersion": package_version,
     "distribution": target.get("distribution"),
     "includeErts": target.get("includeErts"),
     "otp": target.get("otp"),
     "erts": target.get("erts"),
-    "buildId": contract.get("buildId"),
+    "buildId": build_id,
     "channel": contract.get("channel"),
-    "sourceCommit": ((contract.get("source") or {}).get("commit")),
-    "sourceCommitDate": ((contract.get("source") or {}).get("commitDate")),
-    "artifact": artifact.get("path"),
-    "artifactSha256": artifact.get("sha256"),
-    "artifactBytes": artifact.get("bytes"),
-    "artifactJsonUrl": artifact_json_url,
+    "sourceCommit": source_commit,
+    "sourceCommitDate": source.get("commitDate"),
+    "artifact": tar_gz_name,
+    "artifactSha256": artifact_sha,
+    "artifactBytes": int(artifact_bytes),
+    "artifactFormat": "tar.gz",
+    "artifactJsonUrl": f"{latest_url}/artifact.json",
+    "versionedArtifactJsonUrl": f"{versioned_url}/artifact.json",
+    "registryPath": f"{versioned_rel}/artifact.json",
+    "packages": packages,
 }
 
 with open(index_items, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(item, ensure_ascii=False, sort_keys=True) + "\n")
 PY
 
-  cat > "$public_dir/README.md" <<EOF
-# SesameDVR trial artifact
-
-Profile: $profile
-Artifact: $artifact_name
-Contract: artifact.json
-EOF
-
   if [[ "$profile" == "ubuntu24-amd64" ]]; then
     mkdir -p "$STAGE_DIR/trial/linux-amd64/latest"
-    cp -a "$public_dir/." "$STAGE_DIR/trial/linux-amd64/latest/"
+    cp -a "$STAGE_DIR/trial/${os_id}-${version_id}/${arch}/latest/." "$STAGE_DIR/trial/linux-amd64/latest/"
   fi
 }
 
@@ -355,7 +475,7 @@ if Path(items_path).exists():
 
 items.sort(key=lambda item: (item["os"], item["version"], item["arch"]))
 index = {
-    "schema": "sesame-dvr-trial-artifact-index-v1",
+    "schema": "sesame-dvr-trial-artifact-index-v2",
     "generatedAt": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     "installerUrl": f"{public_base_url}/install-protected-artifact.sh",
     "bootstrapUrl": f"{public_base_url}/bootstrap-trial-install.sh",
@@ -392,7 +512,12 @@ upload_stage() {
       chown -R root:root '$REMOTE_ROOT'
       find '$REMOTE_ROOT' -type d -exec chmod 0755 {} +
       find '$REMOTE_ROOT' -type f -exec chmod 0644 {} +
-      chmod 0755 '$REMOTE_ROOT/bootstrap-trial-install.sh' '$REMOTE_ROOT/install-protected-artifact.sh' '$REMOTE_ROOT/sesame-dvr-update.sh'
+      chmod 0755 \
+        '$REMOTE_ROOT/bootstrap-trial-install.sh' \
+        '$REMOTE_ROOT/install-protected-artifact.sh' \
+        '$REMOTE_ROOT/sesame-dvr-update.sh' \
+        '$REMOTE_ROOT/sesame-dvr-license.sh' \
+        '$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh'
     "
 }
 

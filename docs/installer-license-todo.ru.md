@@ -255,6 +255,14 @@ fallback вместо protected NIF path.
   - `trial/index.json` штатно содержит 4 artifacts: Ubuntu 22.04/24.04 и
     Debian 12/13 для `amd64`; `arm64` artifacts собираются и публикуются
     отдельно по явному запросу;
+  - index schema v2 сохраняет backward-compatible `artifactJsonUrl` на
+    `latest/artifact.json`, но дополнительно публикует versioned registry path
+    `trial/<os>-<version>/<arch>/<build-id>/`;
+  - public package names приведены к release-style формату
+    `sesame-dvr_<build>_<target>_<arch>_protected.tar.gz`;
+  - если на builder host есть `zstd`, рядом публикуется optional
+    `tar.zst` package; bootstrap/updater умеют выбрать его через
+    `--artifact-package-format tar.zst`;
   - текущая матрица собрана от source commit
     `a4cb5971893d9a68af3f02795bbd2a62abbcc4dc`;
   - рядом опубликованы `bootstrap-trial-install.sh` и
@@ -264,8 +272,10 @@ fallback вместо protected NIF path.
 - есть `scripts/publish-trial-artifact-matrix.sh`:
   - собирает matrix artifacts через `scripts/build-protected-artifact.sh`;
   - staging tree формирует под layout
-    `trial/<os>-<version>/<arch>/latest/`;
+    `trial/<os>-<version>/<arch>/latest/` и versioned
+    `trial/<os>-<version>/<arch>/<build-id>/`;
   - генерирует public `trial/index.json`;
+  - добавляет package metadata для `tar.gz` и optional `tar.zst`;
   - поддерживает публикацию bootstrap/server-side installer scripts вместе с
     artifacts.
 - public trial bootstrap проверен на `rbt.rosintek.net` как customer-like flow:
@@ -481,9 +491,13 @@ fallback вместо protected NIF path.
   - bootstrap installer ставит wrapper в `/usr/local/sbin/sesame-dvr-update`;
   - public index содержит `updaterUrl`.
 - [ ] Довести artifact registry до release-grade формата:
-  - `sesame-dvr_<version>_<arch>_protected.tar.zst`;
+  - [x] versioned registry path рядом с backward-compatible `latest`;
+  - [x] release-style package names для public tarball;
+  - [x] optional `sesame-dvr_<version>_<target>_<arch>_protected.tar.zst`;
+  - [x] installer умеет ставить `tar.gz` и `tar.zst`;
+  - [x] bootstrap/updater умеют выбрать package format из index;
   - `sesame-dvr_<version>_<arch>_protected.deb`;
-  - checksum file;
+  - [x] checksum file per package;
   - optional detached signature.
 - [ ] Optional hardening: подписывать artifacts release-signing key, отдельным
   от license-signing key.
