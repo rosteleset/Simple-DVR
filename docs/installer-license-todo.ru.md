@@ -354,6 +354,17 @@ fallback вместо protected NIF path.
   - systemd one-shot path проверен на уже актуальном build: updater возвращает
     `skipped` с `buildId/detail/exitCode/finishedAt`, а root runner больше не
     перезаписывает этот детальный terminal status общим `success`.
+- native license/anchor guard foundation:
+  - NIF держит internal license state и capability checks для protected native
+    paths;
+  - добавлены NIF API `license_capabilities`, `anchor_load`, `anchor_status`,
+    `anchor_clear`;
+  - `anchor_load` проверяет SHA256 файла до перевода anchor state в valid;
+  - если runtime metadata содержит `anchor.required=true`, native capability
+    checks fail-closed с `anchor_required`, пока anchor не загружен и не
+    прошёл checksum check;
+  - текущие trial/customer artifacts имеют `anchor.required=false`, поэтому
+    поведение действующих установок не меняется.
 
 Ближайший практический долг:
 
@@ -859,12 +870,13 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 
 - [ ] Добавить Rust-модуль `license_guard`.
 - [ ] NIF API:
-  - `license_load(license_json, lease_json, fingerprint_json)`;
-  - `license_status()`;
-  - `license_capabilities()`;
-  - `anchor_load(path_or_bytes)`;
-  - `anchor_status()`;
-  - protected internal `require_capability(capability)`.
+  - [ ] `license_load(license_json, lease_json, fingerprint_json)` с native
+    signature verification;
+  - [x] `license_status()`;
+  - [x] `license_capabilities()`;
+  - [x] `anchor_load(path_or_bytes)` MVP с file path + SHA256 check;
+  - [x] `anchor_status()`;
+  - [x] protected internal `require_capability(capability)`.
 - [ ] NIF сам проверяет:
   - canonical JSON signature;
   - `keyId`;
@@ -874,9 +886,10 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - feature/limit capability.
 - [ ] Protected NIF functions не должны доверять строке `"ok"` или bool,
   переданным из Elixir. Они должны проверять internal native state.
-- [ ] Native state должен быть invalid by default до успешного `license_load`.
-- [ ] Native protected capabilities должны быть inactive до успешной загрузки
-  compatible anchor.
+- [x] Native state должен быть invalid by default до успешного `license_load`.
+- [x] Native protected capabilities должны быть inactive до успешной загрузки
+  compatible anchor, если runtime metadata требует anchor; ABI/signature
+  compatibility anchor ещё впереди.
 - [ ] Добавить capability names:
   - `segment_index`;
   - `ffmpeg_ingest`;

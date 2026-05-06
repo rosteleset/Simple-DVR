@@ -1,6 +1,8 @@
 defmodule SesameDvr.Native.FFmpegIngest do
   @moduledoc false
 
+  alias SesameDvr.Version
+
   @on_load :load_nif
 
   @type ingest_ref :: reference()
@@ -27,14 +29,48 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> false
   end
 
+  def anchor_api_available? do
+    case nif_anchor_status() do
+      %{} -> true
+      _other -> false
+    end
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
+  end
+
   def license_load(%{} = status) do
     state = license_state_from_status(status)
 
-    nif_license_load(
+    case license_load_guard(state) do
+      :ok ->
+        :ok
+
+      :unavailable ->
+        nif_license_load(
+          Map.fetch!(state, :valid),
+          Map.fetch!(state, :reason),
+          Map.fetch!(state, :license_id),
+          Map.fetch!(state, :features)
+        )
+
+      other ->
+        other
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  defp license_load_guard(state) do
+    nif_license_load_guard(
       Map.fetch!(state, :valid),
       Map.fetch!(state, :reason),
       Map.fetch!(state, :license_id),
-      Map.fetch!(state, :features)
+      Map.fetch!(state, :features),
+      Map.fetch!(state, :anchor_required)
     )
   rescue
     _error -> :unavailable
@@ -59,6 +95,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
     _error -> :unavailable
   catch
     :exit, _reason -> :unavailable
+  end
+
+  def license_capabilities do
+    case nif_license_capabilities() do
+      features when is_list(features) -> normalize_license_features(features)
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   def license_require_feature(feature) when is_binary(feature) or is_atom(feature) do
@@ -99,6 +147,37 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def license_error?({:feature_disabled, _features}), do: true
   def license_error?(_reason), do: false
+
+  def anchor_load(path, expected_sha256 \\ nil) when is_binary(path) do
+    case nif_anchor_load(path, expected_sha256 || "") do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def anchor_clear do
+    nif_anchor_clear()
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def anchor_status do
+    case nif_anchor_status() do
+      %{} = status -> decode_anchor_status(status)
+      other -> %{loaded: false, valid: false, reason: {:unexpected_result, other}}
+    end
+  rescue
+    _error -> %{loaded: false, valid: false, reason: "nif_not_loaded"}
+  catch
+    :exit, _reason -> %{loaded: false, valid: false, reason: "nif_not_loaded"}
+  end
 
   def start(opts) when is_map(opts) do
     nif_start(
@@ -263,9 +342,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_license_load(_valid, _reason, _license_id, _features),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_license_load_guard(_valid, _reason, _license_id, _features, _anchor_required),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_license_clear, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_status, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_require_any_feature(_features), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_license_capabilities, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_anchor_load(_path, _expected_sha256), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_anchor_clear, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_anchor_status, do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_start(
          _camera_name,
@@ -313,7 +399,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
       valid: valid,
       reason: to_string(reason),
       license_id: to_string(license_id),
-      features: status |> license_features_from_status() |> normalize_license_features()
+      features: status |> license_features_from_status() |> normalize_license_features(),
+      anchor_required: anchor_required_from_status(status)
     }
   end
 
@@ -352,13 +439,42 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp normalize_license_features(_features), do: []
 
+  defp anchor_required_from_status(status) do
+    case get_any_path(status, [:version, :anchor, :required]) ||
+           get_any_path(status, [:versionInfo, :anchor, :required]) ||
+           get_any_path(status, [:runtime, :anchor, :required]) do
+      true ->
+        true
+
+      false ->
+        false
+
+      _other ->
+        case Version.info() do
+          %{anchor: %{required: true}} -> true
+          _other -> false
+        end
+    end
+  end
+
   defp decode_license_status(status) when is_map(status) do
     %{
       loaded: get_stat(status, "loaded") == true,
       valid: get_stat(status, "valid") == true,
       reason: blank_to_nil(get_stat(status, "reason")),
       licenseId: blank_to_nil(get_stat(status, "licenseId")),
-      features: normalize_license_features(get_stat(status, "features"))
+      features: normalize_license_features(get_stat(status, "features")),
+      anchorRequired: get_stat(status, "anchorRequired") == true
+    }
+  end
+
+  defp decode_anchor_status(status) when is_map(status) do
+    %{
+      loaded: get_stat(status, "loaded") == true,
+      valid: get_stat(status, "valid") == true,
+      reason: blank_to_nil(get_stat(status, "reason")),
+      path: blank_to_nil(get_stat(status, "path")),
+      sha256: blank_to_nil(get_stat(status, "sha256"))
     }
   end
 

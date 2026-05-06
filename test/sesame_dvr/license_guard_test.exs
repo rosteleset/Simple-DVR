@@ -283,6 +283,49 @@ defmodule SesameDvr.LicenseGuardTest do
     end
   end
 
+  test "native guard blocks protected capabilities when anchor is required and missing" do
+    if FFmpegIngest.license_api_available?() and FFmpegIngest.anchor_api_available?() do
+      anchor_path = tmp_json_path("sms_native_anchor")
+      anchor_body = "native-anchor-test"
+      File.write!(anchor_path, anchor_body)
+      anchor_sha = :crypto.hash(:sha256, anchor_body) |> Base.encode16(case: :lower)
+
+      on_exit(fn ->
+        FFmpegIngest.anchor_clear()
+        FFmpegIngest.license_clear()
+      end)
+
+      assert :ok = FFmpegIngest.anchor_clear()
+
+      assert :ok =
+               FFmpegIngest.license_load(%{
+                 effective: %{valid: true},
+                 license: %{licenseId: "lic-anchor", features: ["webrtc"]},
+                 version: %{anchor: %{required: true}}
+               })
+
+      assert %{loaded: true, valid: true, anchorRequired: true} = FFmpegIngest.license_status()
+      assert FFmpegIngest.license_require_feature("webrtc") == {:error, "anchor_required"}
+      assert FFmpegIngest.license_capabilities() == {:error, "anchor_required"}
+
+      assert FFmpegIngest.anchor_load(anchor_path, String.duplicate("0", 64)) ==
+               {:error, "anchor_sha256_mismatch"}
+
+      assert %{loaded: true, valid: false, reason: "anchor_sha256_mismatch"} =
+               FFmpegIngest.anchor_status()
+
+      assert :ok = FFmpegIngest.anchor_load(anchor_path, anchor_sha)
+
+      assert %{loaded: true, valid: true, reason: nil, sha256: ^anchor_sha} =
+               FFmpegIngest.anchor_status()
+
+      assert FFmpegIngest.license_require_feature("webrtc") == :ok
+      assert FFmpegIngest.license_capabilities() == ["webrtc"]
+    else
+      assert FFmpegIngest.anchor_status().valid == false
+    end
+  end
+
   test "refreshes after license file changes" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))

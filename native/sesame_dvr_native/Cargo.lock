@@ -1840,6 +1840,7 @@ dependencies = [
  "libc",
  "once_cell",
  "rustler",
+ "sha2",
  "tokio",
  "webrtc",
  "webrtc-media",
