@@ -187,6 +187,10 @@ defmodule SesameDvr.Web.PlayerControllerTest do
              &match?(%{"state" => "idle", "from" => 1_777_658_400, "to" => 1_777_658_410}, &1)
            )
 
+    assert Enum.all?(intervals, &Map.has_key?(&1, "deviceId"))
+    refute Enum.any?(intervals, &Map.has_key?(&1, "deviceName"))
+    refute Enum.any?(intervals, &Map.has_key?(&1, "sourceStreams"))
+
     assert Enum.any?(
              intervals,
              &match?(%{"state" => "motion", "from" => 1_777_658_410, "to" => 1_777_658_420}, &1)

@@ -404,8 +404,6 @@ defmodule SesameDvr.Onvif do
     [
       %{
         deviceId: device.id,
-        deviceName: motion_timeline_device_name(device),
-        sourceStreams: device.source_streams || [],
         state: Atom.to_string(state),
         from: start_unix,
         to: end_unix,

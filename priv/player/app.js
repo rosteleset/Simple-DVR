@@ -412,7 +412,7 @@
     const response = await fetch(withPlaybackToken(path), { headers: { accept: "application/json" } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    return normalizeMotionIntervals(data.intervals || []);
+    return normalizeMotionIntervals(data.intervals || [], data.devices || []);
   }
 
   function motionViewKey() {
@@ -440,19 +440,34 @@
     }
   }
 
-  function normalizeMotionIntervals(intervals) {
+  function normalizeMotionDevices(devices) {
+    const byId = new Map();
+    for (const device of devices) {
+      const id = device.deviceId || device.device_id || device.id || "";
+      if (!id) continue;
+      byId.set(id, {
+        deviceName: device.deviceName || device.device_name || device.name || ""
+      });
+    }
+    return byId;
+  }
+
+  function normalizeMotionIntervals(intervals, devices = []) {
+    const devicesById = normalizeMotionDevices(devices);
+
     return intervals
       .map((interval) => {
         const from = Number(interval.from);
         const to = Number(interval.to || from + Number(interval.duration));
+        const deviceId = interval.deviceId || interval.device_id || "";
+        const device = devicesById.get(deviceId) || {};
         return {
           from,
           to,
           duration: Math.max(0, to - from),
           state: String(interval.state || ""),
-          deviceId: interval.deviceId || interval.device_id || "",
-          deviceName: interval.deviceName || interval.device_name || "",
-          sourceStreams: Array.isArray(interval.sourceStreams) ? interval.sourceStreams : []
+          deviceId,
+          deviceName: device.deviceName || ""
         };
       })
       .filter(
