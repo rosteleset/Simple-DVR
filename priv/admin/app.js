@@ -745,6 +745,7 @@
         ["Проверено", formatIsoDateTime(status.checkedAt)],
         ["Launcher", systemUpdateLauncherLabel(launcher)],
         ["Unit", launcher.unit || ""],
+        ["Systemd", systemUpdateSystemdLabel(launcher.systemd)],
         ["Запущено", formatIsoDateTime(launcherState.startedAt)],
         ["Завершено", formatIsoDateTime(launcherState.finishedAt)],
         ["Код выхода", launcherState.exitCode == null ? "" : launcherState.exitCode],
@@ -877,6 +878,17 @@
     if (!launcher) return "";
     if (launcher.configured !== true) return "не настроен";
     return systemUpdateStatusLabel(launcher.status || "unknown");
+  }
+
+  function systemUpdateSystemdLabel(systemd) {
+    if (!systemd) return "";
+    return [
+      systemd.loadState,
+      systemd.activeState,
+      systemd.subState,
+      systemd.result,
+      systemd.execMainStatus == null ? "" : `exit ${systemd.execMainStatus}`
+    ].filter(Boolean).join(" · ");
   }
 
   function systemUpdateLatestBuildId(status) {

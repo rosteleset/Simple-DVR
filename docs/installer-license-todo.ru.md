@@ -5,7 +5,8 @@
 artifact constraints, runtime `LicenseGuard`, signed lease verifier, blocked
 runtime state, deploy `onvif.mlzone.ru`, protected deploy
 `video-server.freedom1.ru` через artifact-only installer, public trial license
-server и trial artifact matrix на `isdn.sesameware.com`.
+server, trial artifact matrix на `isdn.sesameware.com` и runtime/admin update
+flow MVP.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -304,6 +305,18 @@ fallback вместо protected NIF path.
   - RTSP URL, имена потоков, auth token и другие secrets не отправляются;
   - license server сохраняет последний telemetry snapshot и показывает его в
     admin portal.
+- runtime/admin update flow MVP:
+  - `GET /api/system/update/status` и `POST /api/system/update/check`
+    выбирают latest artifact из public trial index под host OS/version/arch;
+  - `POST /api/system/update/start` запускает update через минимальный
+    privileged systemd one-shot launcher без shell interpolation;
+  - installer ставит `/usr/local/sbin/sesame-dvr-update`, root runner,
+    one-shot unit, sudoers policy и status/log paths;
+  - admin UI показывает dismissible banner при доступной версии, кнопки
+    `Проверить`/`Обновить` в `Настройках`, current/target build, host, last
+    check, launcher state, exit code, ошибку и tail update log;
+  - UI защищён от повторного старта во время running state, а скрытие banner
+    сохраняется локально до следующего build id.
 
 Ближайший практический долг:
 
@@ -321,8 +334,9 @@ fallback вместо protected NIF path.
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
   playlist;
-- `.deb`, anchor-aware `sesame-dvr-update`, `sesame-dvr repair`, UI для
-  проверки/запуска/мониторинга обновлений.
+- `.deb`, anchor-aware `sesame-dvr-update`, `sesame-dvr repair` и
+  детализированные update stage statuses (`downloading`, `preflight`,
+  `installing`, `rollback`) из updater runner.
 
 ## Threat model и границы защиты
 
@@ -1036,29 +1050,31 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - возвращает `current`, `available`, `unsupported_host`,
     `unknown_current` или `error`;
   - не запускает shell update из runtime process.
-- [ ] SesameDVR Admin UI для обновлений:
+- [x] SesameDVR Admin UI для обновлений:
   - использовать runtime update check/status API;
   - если доступна новая версия, сверху в admin UI показывается dismissible
     banner с кратким описанием версии и кнопкой `Обновить`;
   - скрытие banner по крестику сохраняется локально, но новая версия или новый
     update state снова может показать banner;
   - в разделе `Настройки` есть действия `Проверить обновления` и `Обновить`;
-  - в `Настройках` отображается текущий update status: idle, checking,
-    available, downloading, preflight, installing, restarting, success,
-    failed, rollback;
   - UI показывает last check time, current build id, target build id, channel,
     краткую ошибку и ссылку на последние строки update log;
   - запуск update требует admin session/management token и защищён от двойного
     старта;
   - frontend не выполняет shell-команды напрямую, а вызывает runtime API,
     который уже управляет `sesame-dvr-update`/production updater.
+- [ ] Детализировать update stage statuses:
+  - updater runner должен писать в status JSON этапы `downloading`,
+    `preflight`, `installing`, `restarting`, `success`, `failed`, `rollback`;
+  - admin UI уже читает `launcher.state`/`launcher.logTail`, но пока получает
+    только coarse-grained `idle`/`running`/`success`/`failed` от launcher.
 - [x] Privileged update launcher для runtime API:
   - systemd one-shot unit или отдельный root helper для
     `/usr/local/sbin/sesame-dvr-update`;
   - минимальная sudoers/polkit policy только на этот unit/helper;
   - runtime API запускает update job без shell interpolation;
   - status/log читается из root-owned state/log path с безопасными правами.
-- [ ] Admin UI update launch controls:
+- [x] Admin UI update launch controls:
   - `POST /api/system/update/start` уже есть, подключить его к кнопке
     `Обновить`;
   - во время running state блокировать повторный запуск;
