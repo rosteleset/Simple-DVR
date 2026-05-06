@@ -1349,6 +1349,64 @@ PY
   chmod 0640 "$UPDATE_STATUS_PATH" 2>/dev/null || true
 }
 
+finish_status() {
+  local fallback_status="$1"
+  local exit_code="${2:-}"
+  local now
+  now="$(timestamp)"
+
+  python3 - "$UPDATE_STATUS_PATH" "$fallback_status" "$exit_code" "$now" "$UPDATE_LOG_PATH" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+fallback_status = sys.argv[2]
+exit_code_raw = sys.argv[3]
+now = sys.argv[4]
+log_path = sys.argv[5]
+
+try:
+    exit_code = int(exit_code_raw)
+except Exception:
+    exit_code = None
+
+try:
+    current = json.loads(path.read_text())
+    if not isinstance(current, dict):
+        current = {}
+except Exception:
+    current = {}
+
+current_status = current.get("status")
+
+if current_status in {"success", "skipped", "failed"}:
+    doc = dict(current)
+    doc["updatedAt"] = now
+    doc["pid"] = os.getpid()
+    doc["logPath"] = log_path
+    doc["startedAt"] = doc.get("startedAt") or now
+    doc["finishedAt"] = doc.get("finishedAt") or now
+    if doc.get("exitCode") is None:
+        doc["exitCode"] = exit_code
+else:
+    doc = {
+        "status": fallback_status,
+        "updatedAt": now,
+        "startedAt": current.get("startedAt") or now,
+        "finishedAt": now,
+        "exitCode": exit_code,
+        "pid": os.getpid(),
+        "logPath": log_path,
+    }
+
+path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+PY
+  chown "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_STATUS_PATH" 2>/dev/null || true
+  chmod 0640 "$UPDATE_STATUS_PATH" 2>/dev/null || true
+}
+
 truthy() {
   case "${1:-}" in
     1|true|TRUE|yes|YES|on|ON) return 0 ;;
@@ -1383,16 +1441,20 @@ main() {
   set +e
   {
     printf '\n[%s] starting Sesame DVR update\n' "$(timestamp)"
-    "$UPDATER" "${args[@]}"
+    if [[ "${#args[@]}" -gt 0 ]]; then
+      "$UPDATER" "${args[@]}"
+    else
+      "$UPDATER"
+    fi
     rc=$?
     printf '[%s] Sesame DVR update exited rc=%s\n' "$(timestamp)" "$rc"
   } >> "$UPDATE_LOG_PATH" 2>&1
   set -e
 
   if [[ "$rc" == "0" ]]; then
-    write_status success "$rc"
+    finish_status success "$rc"
   else
-    write_status failed "$rc"
+    finish_status failed "$rc"
   fi
   exit "$rc"
 }
