@@ -289,6 +289,8 @@ defmodule SesameDvr.LicenseGuardTest do
                FFmpegIngest.license_status()
 
       assert FFmpegIngest.license_require_feature("webrtc") == {:error, "fingerprint_mismatch"}
+      assert FFmpegIngest.segment_index_ranges_from_entries([], 4.0) ==
+               {:error, "fingerprint_mismatch"}
     else
       assert FFmpegIngest.license_status().valid == false
     end

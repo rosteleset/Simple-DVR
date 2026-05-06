@@ -365,6 +365,9 @@ fallback вместо protected NIF path.
   - NIF хранит effective license limits и применяет `maxStreams` через
     native active-ingest session counter в `nif_start`, так что protected
     ingest не зависит только от Elixir-side precheck;
+  - существующие SegmentIndex NIF functions теперь тоже проходят через
+    native capability check (`segment_index`, compatibility `archive`/
+    `protected`);
   - добавлены NIF API `license_capabilities`, `anchor_load`, `anchor_status`,
     `anchor_clear`;
   - `anchor_load` проверяет SHA256 файла до перевода anchor state в valid;
@@ -905,7 +908,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - [x] `ffmpeg_ingest` с compatibility alias `ffmpeg_nif`;
   - [x] `webrtc_whep` с compatibility alias `webrtc`;
   - [x] `mp4_export`;
-  - [ ] `segment_index`;
+  - [x] `segment_index` с compatibility aliases `archive`/`protected`;
   - [ ] `hls_playlist`;
   - [x] `jpeg_preview`.
 - [x] Добавить tests для подписи/expiry/fingerprint/features на Rust side:

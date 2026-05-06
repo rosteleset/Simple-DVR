@@ -1,3 +1,4 @@
+use crate::license_guard;
 use rustler::{Encoder, Env, NifResult, Term};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -65,6 +66,10 @@ fn nif_segment_index_scan_hour<'a>(
     hour_key: String,
     hour_path: String,
 ) -> NifResult<Term<'a>> {
+    if let Some(error) = segment_index_license_error(env) {
+        return Ok(error);
+    }
+
     let entries = scan_hour_entries(&camera_path, &hour_key, Path::new(&hour_path));
     ok_tuple(env, encode_entries(env, &entries)?)
 }
@@ -75,6 +80,10 @@ fn nif_segment_index_entry_from_path<'a>(
     camera_path: String,
     full_path: String,
 ) -> NifResult<Term<'a>> {
+    if let Some(error) = segment_index_license_error(env) {
+        return Ok(error);
+    }
+
     match entry_from_path(Path::new(&camera_path), Path::new(&full_path)) {
         Some(entry) => ok_tuple(env, entry_term(env, &entry)?),
         None => Ok(atoms::ignore().encode(env)),
@@ -87,6 +96,10 @@ fn nif_segment_index_ranges_from_entries<'a>(
     entries: Vec<Term<'a>>,
     segment_duration: f64,
 ) -> NifResult<Term<'a>> {
+    if let Some(error) = segment_index_license_error(env) {
+        return Ok(error);
+    }
+
     let decoded = entries
         .into_iter()
         .map(range_entry_from_term)
@@ -94,6 +107,13 @@ fn nif_segment_index_ranges_from_entries<'a>(
 
     let ranges = ranges_from_entries(&decoded, segment_duration);
     ok_tuple(env, encode_ranges(env, &ranges)?)
+}
+
+fn segment_index_license_error<'a>(env: Env<'a>) -> Option<Term<'a>> {
+    match license_guard::require_any(&["segment_index", "archive", "protected"]) {
+        Ok(()) => None,
+        Err(error) => Some((atoms::error(), license_guard::error_term(env, error)).encode(env)),
+    }
 }
 
 fn ok_tuple<'a>(env: Env<'a>, value: Term<'a>) -> NifResult<Term<'a>> {
