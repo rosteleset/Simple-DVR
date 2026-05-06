@@ -1202,12 +1202,14 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 
 ## Phase 8: documentation и operational playbooks
 
-- [ ] `INSTALL-PROTECTED.ru.md`:
-  - one-line install;
-  - offline install;
-  - activation;
-  - renewal;
+- [x] `INSTALL-PROTECTED.ru.md`:
+  - one-line trial install;
+  - current local artifact install/preflight/fingerprint-only modes;
+  - activation через bootstrap/license server;
+  - online lease renewal через support helper;
   - migration from source deploy;
+  - uninstall;
+  - support diagnostics;
   - troubleshooting.
 - [ ] License server runbook:
   - issue key;

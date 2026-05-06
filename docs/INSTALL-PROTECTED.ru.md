@@ -1,0 +1,238 @@
+# SesameDVR protected install
+
+Документ описывает текущий production/trial flow без исходников на сервере
+клиента. Сервер клиента получает только protected release artifact, signed
+`license.json`, online `license-lease.json`, systemd units и support helpers.
+
+## One-line trial install
+
+Оператор на сервере клиента запускает одну команду с выданным activation key:
+
+```bash
+curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+  | sudo bash -s -- --license-key '<trial-or-customer-key>' --server-name "$(hostname -f)"
+```
+
+Bootstrap installer:
+
+- определяет OS/arch;
+- ставит runtime dependencies для Debian/Ubuntu;
+- скачивает matching protected artifact из public trial index;
+- собирает host fingerprint через protected release eval, без Mix/Cargo;
+- активирует license key на license server;
+- сохраняет `/var/lib/sesame-dvr/license.json`;
+- сохраняет online lease в `/var/lib/sesame-dvr/license-lease.json`, если
+  license server его выдал;
+- ставит release в `/opt/sesame-dvr`;
+- создает/обновляет systemd units;
+- устанавливает helpers:
+  `/usr/local/sbin/sesame-dvr-update`,
+  `/usr/local/sbin/sesame-dvr-license`,
+  `/usr/local/sbin/sesame-dvr-support-diagnostics`.
+
+Публичный artifact index:
+
+```text
+https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json
+```
+
+Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`.
+`arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
+нет клиента на такой архитектуре.
+
+## License commands
+
+Проверить effective license status:
+
+```bash
+sudo sesame-dvr-license status
+sudo sesame-dvr-license status --json
+```
+
+Принудительно обновить online lease:
+
+```bash
+sudo sesame-dvr-license renew
+sudo sesame-dvr-license renew --json
+```
+
+Получить fingerprint без исходников:
+
+```bash
+sudo sesame-dvr-license fingerprint
+sudo sesame-dvr-license fingerprint --raw
+```
+
+`status` и `renew` сначала используют локальный runtime API. Если API
+недоступен, helper fallback-ится на installed release eval. `fingerprint`
+всегда использует installed release eval, чтобы алгоритм совпадал с runtime.
+
+## Update
+
+Проверить и применить последнюю подходящую trial сборку:
+
+```bash
+sudo sesame-dvr-update
+```
+
+Только preflight без переключения release:
+
+```bash
+sudo sesame-dvr-update --preflight-only
+```
+
+Переустановить тот же build:
+
+```bash
+sudo sesame-dvr-update --force
+```
+
+Updater:
+
+- выбирает artifact по `/etc/os-release` и `uname -m`;
+- сравнивает target `buildId` с установленным
+  `/var/lib/sesame-dvr/installed-artifact-contract.json`;
+- пишет план в `/var/lib/sesame-dvr/update/plan.json`;
+- пишет статус в `/var/lib/sesame-dvr/update/status.json`;
+- сохраняет `config.json`, `license.json`, `license-lease.json` и
+  `license-renewal.json`;
+- не ставит artifact, если target уже требует anchor-aware production update,
+  а compatible anchor отсутствует.
+
+## Manual artifact install
+
+Если artifact уже доставлен локально, installer можно запустить напрямую:
+
+```bash
+sudo bash install-protected-artifact.sh \
+  --artifact-dir /path/to/artifact-dir \
+  --license /path/to/license.json \
+  --license-server-url https://isdn.sesameware.com/sesame-dvr-license
+```
+
+Repair/reinstall с сохранением state:
+
+```bash
+sudo bash install-protected-artifact.sh \
+  --repair \
+  --artifact-dir /path/to/artifact-dir
+```
+
+Preflight:
+
+```bash
+sudo bash install-protected-artifact.sh \
+  --preflight-only \
+  --artifact-dir /path/to/artifact-dir
+```
+
+Fingerprint-only bootstrap mode:
+
+```bash
+sudo bash install-protected-artifact.sh \
+  --fingerprint-only \
+  --artifact-dir /path/to/artifact-dir \
+  --fingerprint-format raw
+```
+
+## Uninstall
+
+Безопасный uninstall не удаляет state и архив:
+
+```bash
+sudo bash install-protected-artifact.sh --uninstall
+```
+
+Явное удаление state:
+
+```bash
+sudo bash install-protected-artifact.sh --uninstall --purge-state
+```
+
+Явное удаление archive segments:
+
+```bash
+sudo bash install-protected-artifact.sh --uninstall --purge-archives
+```
+
+`--purge-archives` удаляет только `/var/dvr/segments`, не весь DVR root.
+
+## Migration From Source Deploy
+
+Перед миграцией с source deploy:
+
+```bash
+sudo systemctl stop sesame-dvr sesame-dvr-onvif 2>/dev/null || true
+sudo tar -C / -czf /root/sesame-dvr-state-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz \
+  var/lib/sesame-dvr \
+  etc/systemd/system/sesame-dvr.service \
+  etc/systemd/system/sesame-dvr-onvif.service 2>/dev/null || true
+```
+
+Дальше запускается protected install/update. Целевые paths для protected flow:
+
+```text
+/opt/sesame-dvr                         release
+/var/lib/sesame-dvr/config.json         config
+/var/lib/sesame-dvr/license.json        offline license
+/var/lib/sesame-dvr/license-lease.json  online lease
+/var/dvr/segments                       archive
+/var/dvr/tmp                            installer/update temp
+```
+
+После успешного smoke source checkout, Mix/Cargo caches и временные install
+директории на сервере клиента не нужны.
+
+## Diagnostics
+
+Собрать safe support bundle:
+
+```bash
+sudo sesame-dvr-support-diagnostics \
+  --output /var/dvr/tmp/sesame-dvr-support-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
+```
+
+Bundle не включает raw `license.json`, `license-lease.json`, `config.json`,
+private keys и archive media. RTSP/HTTP credentials и bearer tokens в логах
+редактируются best-effort.
+
+Полезные проверки вручную:
+
+```bash
+sudo systemctl status sesame-dvr --no-pager
+sudo journalctl -u sesame-dvr -n 200 --no-pager
+curl -fsS http://127.0.0.1:3000/api/system/version
+sudo sesame-dvr-license status
+sudo sesame-dvr-update --preflight-only
+```
+
+## Troubleshooting
+
+`unsupported OS`:
+сервер не попал в public trial matrix. Нужен отдельный artifact profile или
+явный `--artifact-json-url`.
+
+`license file is missing`:
+проверить `/var/lib/sesame-dvr/license.json` и результат
+`sudo sesame-dvr-license status --json`.
+
+`license lease expired`:
+запустить `sudo sesame-dvr-license renew`; если не помогает, проверить доступ
+к `https://isdn.sesameware.com/sesame-dvr-license`.
+
+`artifact target arch does not match host arch`:
+artifact выбран не под этот `uname -m`; проверить public index и updater plan.
+
+`selected artifact requires anchor-aware production update flow`:
+это ожидаемый fail-closed для будущих common artifact + per-instance anchor
+сборок. Нужен production updater/anchor endpoint, текущий static trial updater
+такой artifact ставить не должен.
+
+`systemd is not available`:
+для chroot/container install использовать `--skip-start`, затем создать service
+units вручную или запускать installer на реальном systemd host.
+
+`smoke failed`:
+смотреть `/var/dvr/tmp/sesame-dvr-artifact-*/smoke.log`, update log в
+`/var/lib/sesame-dvr/update/update.log`, journal primary service и license
+status.
