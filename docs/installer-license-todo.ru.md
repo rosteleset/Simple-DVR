@@ -236,6 +236,9 @@ fallback вместо protected NIF path.
   - `suspended`/`revoked` activation больше не получает lease ни через renew,
     ни через повторный activate для того же key/fingerprint;
   - status changes пишутся в audit log с actor/reason/old/new status;
+  - MVP browser portal доступен на `/admin`: token login, таблица
+    activations/licenses, detail panel, audit panel, actions
+    active/suspended/revoked;
 - опубликован первый static trial artifact bucket:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
   - `trial/index.json` содержит 8 artifacts: Ubuntu 22.04/24.04 и Debian 12/13
@@ -290,12 +293,12 @@ fallback вместо protected NIF path.
 
 - Документный долг: поддерживать этот TODO как live roadmap после каждого
   installer/license milestone.
-- Следующий практический шаг: закрытый admin portal на `isdn.sesameware.com`
-  поверх уже добавленных admin API/CLI:
-  - login/password или nginx basic auth для MVP;
-  - таблица activations/licenses;
-  - карточка instance/license/lease;
-  - operator actions suspend/revoke/reactivate/generate trial key.
+- Следующий практический шаг: развернуть admin portal на
+  `isdn.sesameware.com`, затем расширить portal operator actions:
+  - генерация customer-specific trial key из UI;
+  - копирование install command;
+  - отключение ещё не использованного activation key;
+  - runtime/statistics telemetry, когда клиент начнёт её присылать.
 
 Не реализовано:
 
@@ -304,8 +307,8 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- закрытый admin portal на `isdn.sesameware.com` для просмотра инстансов,
-  лицензий, lease/status/statistics и operator-действий;
+- расширение admin portal: генерация trial keys, install commands,
+  disabled activation keys и runtime/statistics telemetry;
 - native Rust `license_guard`;
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
@@ -663,7 +666,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - admin audit log;
   - закрытые admin endpoints и local operator CLI для list/revoke/suspend/
     reactivate/audit.
-- [ ] Закрытый admin portal на `isdn.sesameware.com`:
+- [x] Закрытый admin portal MVP:
   - HTTPS, отдельный URL под nginx, доступ только по паролю; на MVP допустим
     nginx basic auth + application session, дальше можно добавить TOTP;
   - не показывать private signing key, raw activation keys и полный
@@ -688,6 +691,13 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
     reason и request metadata;
   - portal должен работать поверх SQLite/API license server, без доступа к
     исходникам SesameDVR и без shell-доступа к клиентским серверам.
+- [ ] Admin portal follow-up:
+  - создать customer-specific trial key из UI;
+  - скопировать install command из UI;
+  - отключать ещё не использованный activation key из UI;
+  - добавить runtime/statistics telemetry ingest и отображение в portal;
+  - добавить отдельную nginx basic auth или application session-cookie, если
+    одного bearer-token login будет недостаточно.
 - [x] Поддержать revocation:
   - revoked license больше не получает lease;
   - revoked activation больше не получает lease;
@@ -1140,8 +1150,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - raw activation key хранится вне git, в config лежит hash.
 - [x] 16a. Добавить signed lease renewal.
 - [x] 16e. Добавить revocation/admin activation lifecycle поверх lease renewal.
-- [ ] 16f. Добавить закрытый admin portal на `isdn.sesameware.com` для
+- [x] 16f. Добавить закрытый admin portal MVP на `isdn.sesameware.com` для
   инстансов, лицензий, lease status/statistics и operator-действий.
+- [ ] 16g. Расширить admin portal: trial key generation, install command copy,
+  disabled activation keys и runtime/statistics telemetry.
 - [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
