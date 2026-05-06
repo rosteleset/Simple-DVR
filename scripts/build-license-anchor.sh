@@ -6,6 +6,27 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ANCHOR_DIR="$ROOT_DIR/native/license_anchor"
 OUT_DIR="$ROOT_DIR/_build/license-anchor"
 
+if [[ -z "${CARGO:-}" && "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" && -x /opt/homebrew/bin/cargo ]]; then
+  CARGO=/opt/homebrew/bin/cargo
+fi
+
+if [[ -z "${RUSTC:-}" && "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" && -x /opt/homebrew/bin/rustc ]]; then
+  RUSTC=/opt/homebrew/bin/rustc
+  export RUSTC
+fi
+
+if [[ -z "${CARGO:-}" && -x "${HOME:-}/.cargo/bin/cargo" ]]; then
+  CARGO="${HOME}/.cargo/bin/cargo"
+fi
+
+if [[ -z "${RUSTC:-}" && -x "${HOME:-}/.cargo/bin/rustc" ]]; then
+  RUSTC="${HOME}/.cargo/bin/rustc"
+  export RUSTC
+fi
+
+TARGET_DIR="${CARGO_TARGET_DIR:-"$ANCHOR_DIR/target-$(uname -s)-$(uname -m)"}"
+export CARGO_TARGET_DIR="$TARGET_DIR"
+
 fingerprint_sha256=""
 activation_id=""
 license_id=""
@@ -155,12 +176,12 @@ export SESAME_DVR_ANCHOR_BUILD_ID="$build_id"
 export SESAME_DVR_ANCHOR_BUILD_CHANNEL="$build_channel"
 export SESAME_DVR_ANCHOR_SECRET_HEX="$secret_hex"
 
-cargo "${args[@]}"
+"${CARGO:-cargo}" "${args[@]}"
 
-lib_name="$(find "$ANCHOR_DIR/target/$profile_dir" -maxdepth 1 -type f \( -name 'libsesame_dvr_license_anchor.so' -o -name 'libsesame_dvr_license_anchor.dylib' \) | head -n 1)"
+lib_name="$(find "$TARGET_DIR/$profile_dir" -maxdepth 1 -type f \( -name 'libsesame_dvr_license_anchor.so' -o -name 'libsesame_dvr_license_anchor.dylib' \) | head -n 1)"
 
 if [[ -z "$lib_name" ]]; then
-  echo "built anchor library not found under $ANCHOR_DIR/target/$profile_dir" >&2
+  echo "built anchor library not found under $TARGET_DIR/$profile_dir" >&2
   exit 1
 fi
 

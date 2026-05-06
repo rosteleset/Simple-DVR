@@ -192,8 +192,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
   def license_error?({:feature_disabled, _features}), do: true
   def license_error?(_reason), do: false
 
-  def anchor_load(path, expected_sha256 \\ nil) when is_binary(path) do
-    case nif_anchor_load(path, expected_sha256 || "") do
+  def anchor_load(path, expected_sha256 \\ nil, expected_anchor_key_sha256 \\ nil)
+      when is_binary(path) do
+    result =
+      case expected_anchor_key_sha256 do
+        key when is_binary(key) and key != "" ->
+          nif_anchor_load_with_key(path, expected_sha256 || "", key)
+
+        _other ->
+          nif_anchor_load(path, expected_sha256 || "")
+      end
+
+    case result do
       :ok -> :ok
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}
@@ -409,6 +419,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_license_require_limit_available(_name, _used), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_capabilities, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_anchor_load(_path, _expected_sha256), do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_anchor_load_with_key(_path, _expected_sha256, _expected_anchor_key_sha256),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_anchor_clear, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_anchor_status, do: :erlang.nif_error(:nif_not_loaded)
 
@@ -604,7 +618,12 @@ defmodule SesameDvr.Native.FFmpegIngest do
       valid: get_stat(status, "valid") == true,
       reason: blank_to_nil(get_stat(status, "reason")),
       path: blank_to_nil(get_stat(status, "path")),
-      sha256: blank_to_nil(get_stat(status, "sha256"))
+      sha256: blank_to_nil(get_stat(status, "sha256")),
+      abiVersion: get_stat(status, "abiVersion"),
+      handshake: blank_to_nil(get_stat(status, "handshake")),
+      anchorKeySha256: blank_to_nil(get_stat(status, "anchorKeySha256")),
+      developmentKey: get_stat(status, "developmentKey") == true,
+      metadataJson: blank_to_nil(get_stat(status, "metadataJson"))
     }
   end
 

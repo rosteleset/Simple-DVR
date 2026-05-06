@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose, Engine as _};
+use libloading::{Library, Symbol};
 use once_cell::sync::Lazy;
 use rsa::pkcs1::DecodeRsaPublicKey;
 use rsa::pkcs1v15::{Signature as RsaPkcs1v15Signature, VerifyingKey};
@@ -9,7 +10,9 @@ use rustler::{Encoder, Env, NifResult, Term};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::ffi::c_uchar;
 use std::fs;
+use std::ptr;
 use std::sync::Mutex;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -22,6 +25,10 @@ mod atoms {
         max_streams_exceeded
     }
 }
+
+const ANCHOR_ABI_VERSION: u32 = 1;
+const ANCHOR_SCHEMA: &str = "sesame-dvr-license-anchor-v1";
+const MAX_ANCHOR_METADATA_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
 struct NativeLicenseState {
@@ -55,6 +62,11 @@ struct NativeAnchorState {
     reason: String,
     path: String,
     sha256: String,
+    abi_version: Option<u32>,
+    handshake: String,
+    anchor_key_sha256: String,
+    development_key: bool,
+    metadata_json: String,
 }
 
 impl Default for NativeAnchorState {
@@ -65,9 +77,26 @@ impl Default for NativeAnchorState {
             reason: "anchor_not_loaded".to_string(),
             path: String::new(),
             sha256: String::new(),
+            abi_version: None,
+            handshake: String::new(),
+            anchor_key_sha256: String::new(),
+            development_key: false,
+            metadata_json: String::new(),
         }
     }
 }
+
+#[derive(Debug)]
+struct AnchorMetadata {
+    abi_version: u32,
+    handshake: String,
+    anchor_key_sha256: String,
+    development_key: bool,
+    raw_json: String,
+}
+
+type AnchorAbiVersionFn = unsafe extern "C" fn() -> u32;
+type AnchorMetadataJsonWriteFn = unsafe extern "C" fn(*mut c_uchar, usize) -> usize;
 
 #[derive(Clone)]
 struct NativePublicKeyEntry {
@@ -240,6 +269,11 @@ fn anchor_snapshot() -> NativeAnchorState {
             reason: "anchor_state_lock_poisoned".to_string(),
             path: String::new(),
             sha256: String::new(),
+            abi_version: None,
+            handshake: String::new(),
+            anchor_key_sha256: String::new(),
+            development_key: false,
+            metadata_json: String::new(),
         })
 }
 
@@ -265,6 +299,120 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>()
+}
+
+fn anchor_error_state(
+    loaded: bool,
+    path: String,
+    sha256: String,
+    reason: String,
+) -> NativeAnchorState {
+    NativeAnchorState {
+        loaded,
+        valid: false,
+        reason,
+        path,
+        sha256,
+        abi_version: None,
+        handshake: String::new(),
+        anchor_key_sha256: String::new(),
+        development_key: false,
+        metadata_json: String::new(),
+    }
+}
+
+fn load_anchor_metadata(
+    path: &str,
+    expected_anchor_key_sha256: Option<&str>,
+) -> Result<AnchorMetadata, String> {
+    let library =
+        unsafe { Library::new(path) }.map_err(|error| format!("anchor_open_failed:{error}"))?;
+
+    let abi_version = unsafe {
+        let abi_version_fn: Symbol<AnchorAbiVersionFn> = library
+            .get(b"sesame_anchor_abi_version\0")
+            .map_err(|_| "anchor_missing_symbol:sesame_anchor_abi_version".to_string())?;
+
+        abi_version_fn()
+    };
+
+    if abi_version != ANCHOR_ABI_VERSION {
+        return Err("anchor_abi_mismatch".to_string());
+    }
+
+    let metadata_json = unsafe {
+        let metadata_write_fn: Symbol<AnchorMetadataJsonWriteFn> = library
+            .get(b"sesame_anchor_metadata_json_write\0")
+            .map_err(|_| "anchor_missing_symbol:sesame_anchor_metadata_json_write".to_string())?;
+
+        let required = metadata_write_fn(ptr::null_mut(), 0);
+
+        if required == 0 || required > MAX_ANCHOR_METADATA_BYTES {
+            return Err("anchor_metadata_size_invalid".to_string());
+        }
+
+        let mut buffer = vec![0_u8; required];
+        let written = metadata_write_fn(buffer.as_mut_ptr(), buffer.len());
+
+        if written != required {
+            return Err("anchor_metadata_write_failed".to_string());
+        }
+
+        String::from_utf8(buffer).map_err(|_| "anchor_metadata_not_utf8".to_string())?
+    };
+
+    decode_anchor_metadata_json(&metadata_json, abi_version, expected_anchor_key_sha256)
+}
+
+fn decode_anchor_metadata_json(
+    metadata_json: &str,
+    abi_version: u32,
+    expected_anchor_key_sha256: Option<&str>,
+) -> Result<AnchorMetadata, String> {
+    let metadata = decode_json_document(metadata_json, "invalid_anchor_metadata_json")?;
+
+    match string_field(&metadata, "schema").as_deref() {
+        Some(ANCHOR_SCHEMA) => {}
+        _other => return Err("invalid_anchor_schema".to_string()),
+    }
+
+    let metadata_abi_version = value_field(&metadata, "abiVersion")
+        .and_then(integer_value)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| "missing_anchor_abi_version".to_string())?;
+
+    if metadata_abi_version != abi_version || metadata_abi_version != ANCHOR_ABI_VERSION {
+        return Err("anchor_abi_mismatch".to_string());
+    }
+
+    let handshake = string_field(&metadata, "handshake")
+        .ok_or_else(|| "missing_anchor_handshake".to_string())?;
+
+    let anchor_key_sha256 = string_field(&metadata, "anchorKeySha256")
+        .ok_or_else(|| "missing_anchor_key_sha256".to_string())?;
+
+    if let Some(expected) = expected_anchor_key_sha256.and_then(non_empty_value) {
+        if !anchor_key_sha256.eq_ignore_ascii_case(&expected) {
+            return Err("anchor_key_sha256_mismatch".to_string());
+        }
+
+        if value_field(&metadata, "developmentKey")
+            .map(json_truthy)
+            .unwrap_or(false)
+        {
+            return Err("anchor_development_key".to_string());
+        }
+    }
+
+    Ok(AnchorMetadata {
+        abi_version: metadata_abi_version,
+        handshake,
+        anchor_key_sha256,
+        development_key: value_field(&metadata, "developmentKey")
+            .map(json_truthy)
+            .unwrap_or(false),
+        raw_json: metadata_json.to_string(),
+    })
 }
 
 fn store_anchor_state(state: NativeAnchorState) -> Result<(), &'static str> {
@@ -1201,16 +1349,35 @@ fn nif_license_capabilities<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_anchor_load<'a>(env: Env<'a>, path: String, expected_sha256: String) -> NifResult<Term<'a>> {
+    anchor_load_impl(env, path, expected_sha256, String::new(), false)
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_anchor_load_with_key<'a>(
+    env: Env<'a>,
+    path: String,
+    expected_sha256: String,
+    expected_anchor_key_sha256: String,
+) -> NifResult<Term<'a>> {
+    anchor_load_impl(env, path, expected_sha256, expected_anchor_key_sha256, true)
+}
+
+fn anchor_load_impl<'a>(
+    env: Env<'a>,
+    path: String,
+    expected_sha256: String,
+    expected_anchor_key_sha256: String,
+    require_metadata: bool,
+) -> NifResult<Term<'a>> {
     let path = match non_empty_value(&path) {
         Some(path) => path,
         None => {
-            let _ = store_anchor_state(NativeAnchorState {
-                loaded: false,
-                valid: false,
-                reason: "anchor_path_missing".to_string(),
-                path: String::new(),
-                sha256: String::new(),
-            });
+            let _ = store_anchor_state(anchor_error_state(
+                false,
+                String::new(),
+                String::new(),
+                "anchor_path_missing".to_string(),
+            ));
             return Ok((atoms::error(), "anchor_path_missing").encode(env));
         }
     };
@@ -1219,13 +1386,12 @@ fn nif_anchor_load<'a>(env: Env<'a>, path: String, expected_sha256: String) -> N
         Ok(bytes) => bytes,
         Err(error) => {
             let reason = format!("anchor_read_failed:{error}");
-            let _ = store_anchor_state(NativeAnchorState {
-                loaded: false,
-                valid: false,
-                reason: reason.clone(),
+            let _ = store_anchor_state(anchor_error_state(
+                false,
                 path,
-                sha256: String::new(),
-            });
+                String::new(),
+                reason.clone(),
+            ));
             return Ok((atoms::error(), reason).encode(env));
         }
     };
@@ -1236,16 +1402,35 @@ fn nif_anchor_load<'a>(env: Env<'a>, path: String, expected_sha256: String) -> N
     if let Some(expected_sha256) = expected_sha256 {
         if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
             let reason = "anchor_sha256_mismatch".to_string();
-            let _ = store_anchor_state(NativeAnchorState {
-                loaded: true,
-                valid: false,
-                reason: reason.clone(),
+            let _ = store_anchor_state(anchor_error_state(
+                true,
                 path,
-                sha256: actual_sha256,
-            });
+                actual_sha256,
+                reason.clone(),
+            ));
             return Ok((atoms::error(), reason).encode(env));
         }
     }
+
+    let metadata = if require_metadata {
+        match load_anchor_metadata(
+            &path,
+            non_empty_value(&expected_anchor_key_sha256).as_deref(),
+        ) {
+            Ok(metadata) => Some(metadata),
+            Err(reason) => {
+                let _ = store_anchor_state(anchor_error_state(
+                    true,
+                    path,
+                    actual_sha256,
+                    reason.clone(),
+                ));
+                return Ok((atoms::error(), reason).encode(env));
+            }
+        }
+    } else {
+        None
+    };
 
     match store_anchor_state(NativeAnchorState {
         loaded: true,
@@ -1253,6 +1438,23 @@ fn nif_anchor_load<'a>(env: Env<'a>, path: String, expected_sha256: String) -> N
         reason: String::new(),
         path,
         sha256: actual_sha256,
+        abi_version: metadata.as_ref().map(|metadata| metadata.abi_version),
+        handshake: metadata
+            .as_ref()
+            .map(|metadata| metadata.handshake.clone())
+            .unwrap_or_default(),
+        anchor_key_sha256: metadata
+            .as_ref()
+            .map(|metadata| metadata.anchor_key_sha256.clone())
+            .unwrap_or_default(),
+        development_key: metadata
+            .as_ref()
+            .map(|metadata| metadata.development_key)
+            .unwrap_or(false),
+        metadata_json: metadata
+            .as_ref()
+            .map(|metadata| metadata.raw_json.clone())
+            .unwrap_or_default(),
     }) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
@@ -1276,7 +1478,12 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("valid", state.valid)?
         .map_put("reason", state.reason)?
         .map_put("path", state.path)?
-        .map_put("sha256", state.sha256)
+        .map_put("sha256", state.sha256)?
+        .map_put("abiVersion", state.abi_version)?
+        .map_put("handshake", state.handshake)?
+        .map_put("anchorKeySha256", state.anchor_key_sha256)?
+        .map_put("developmentKey", state.development_key)?
+        .map_put("metadataJson", state.metadata_json)
 }
 
 #[cfg(test)]
@@ -1427,6 +1634,62 @@ mod tests {
         assert!(state.loaded);
         assert!(!state.valid);
         assert_eq!(state.reason, "fingerprint_mismatch");
+    }
+
+    #[test]
+    fn anchor_metadata_accepts_expected_key_sha256() {
+        let anchor_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let raw = json!({
+            "schema": ANCHOR_SCHEMA,
+            "abiVersion": ANCHOR_ABI_VERSION,
+            "handshake": "hmac-sha256-v1",
+            "anchorKeySha256": anchor_key,
+            "developmentKey": false
+        })
+        .to_string();
+
+        let metadata =
+            decode_anchor_metadata_json(&raw, ANCHOR_ABI_VERSION, Some(anchor_key)).unwrap();
+
+        assert_eq!(metadata.abi_version, ANCHOR_ABI_VERSION);
+        assert_eq!(metadata.handshake, "hmac-sha256-v1");
+        assert_eq!(metadata.anchor_key_sha256, anchor_key);
+        assert!(!metadata.development_key);
+    }
+
+    #[test]
+    fn anchor_metadata_rejects_key_sha256_mismatch() {
+        let raw = json!({
+            "schema": ANCHOR_SCHEMA,
+            "abiVersion": ANCHOR_ABI_VERSION,
+            "handshake": "hmac-sha256-v1",
+            "anchorKeySha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "developmentKey": false
+        })
+        .to_string();
+
+        assert_eq!(
+            decode_anchor_metadata_json(&raw, ANCHOR_ABI_VERSION, Some("other")).unwrap_err(),
+            "anchor_key_sha256_mismatch"
+        );
+    }
+
+    #[test]
+    fn anchor_metadata_rejects_development_key_when_pinned() {
+        let anchor_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let raw = json!({
+            "schema": ANCHOR_SCHEMA,
+            "abiVersion": ANCHOR_ABI_VERSION,
+            "handshake": "hmac-sha256-v1",
+            "anchorKeySha256": anchor_key,
+            "developmentKey": true
+        })
+        .to_string();
+
+        assert_eq!(
+            decode_anchor_metadata_json(&raw, ANCHOR_ABI_VERSION, Some(anchor_key)).unwrap_err(),
+            "anchor_development_key"
+        );
     }
 
     struct SignedLicenseFixture {

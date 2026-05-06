@@ -289,6 +289,7 @@ defmodule SesameDvr.LicenseGuardTest do
                FFmpegIngest.license_status()
 
       assert FFmpegIngest.license_require_feature("webrtc") == {:error, "fingerprint_mismatch"}
+
       assert FFmpegIngest.segment_index_ranges_from_entries([], 4.0) ==
                {:error, "fingerprint_mismatch"}
     else
@@ -334,6 +335,63 @@ defmodule SesameDvr.LicenseGuardTest do
 
       assert FFmpegIngest.license_require_feature("webrtc") == :ok
       assert FFmpegIngest.license_capabilities() == ["webrtc"]
+    else
+      assert FFmpegIngest.anchor_status().valid == false
+    end
+  end
+
+  test "native guard loads anchor metadata and pins anchor key sha256" do
+    if FFmpegIngest.anchor_api_available?() and System.find_executable("cargo") do
+      on_exit(fn -> FFmpegIngest.anchor_clear() end)
+
+      secret_hex = "0123456789abcdef0123456789abcdef"
+      anchor_key_sha = secret_hex |> decode_hex!() |> sha256_hex()
+
+      out_dir =
+        Path.join(System.tmp_dir!(), "sms_license_anchor_#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf(out_dir) end)
+
+      {output, 0} =
+        System.cmd(
+          Path.expand("../../scripts/build-license-anchor.sh", __DIR__),
+          [
+            "--fingerprint-sha256",
+            String.duplicate("a", 64),
+            "--activation-id",
+            "act-test",
+            "--license-id",
+            "lic-test",
+            "--build-id",
+            "build-test",
+            "--build-channel",
+            "trial",
+            "--secret-hex",
+            secret_hex,
+            "--out-dir",
+            out_dir
+          ],
+          stderr_to_stdout: true
+        )
+
+      anchor_path = output |> String.split("\n", trim: true) |> List.last()
+      anchor_sha = File.read!(anchor_path) |> sha256_hex()
+
+      assert FFmpegIngest.anchor_load(anchor_path, anchor_sha, String.duplicate("0", 64)) ==
+               {:error, "anchor_key_sha256_mismatch"}
+
+      assert :ok = FFmpegIngest.anchor_load(anchor_path, anchor_sha, anchor_key_sha)
+
+      assert %{
+               loaded: true,
+               valid: true,
+               reason: nil,
+               sha256: ^anchor_sha,
+               abiVersion: 1,
+               handshake: "hmac-sha256-v1",
+               anchorKeySha256: ^anchor_key_sha,
+               developmentKey: false
+             } = FFmpegIngest.anchor_status()
     else
       assert FFmpegIngest.anchor_status().valid == false
     end
@@ -721,6 +779,10 @@ defmodule SesameDvr.LicenseGuardTest do
     on_exit(fn -> File.rm(path) end)
     path
   end
+
+  defp decode_hex!(value), do: Base.decode16!(value, case: :mixed)
+
+  defp sha256_hex(value), do: :crypto.hash(:sha256, value) |> Base.encode16(case: :lower)
 
   defp valid_lease_document(private_key, overrides \\ %{}) do
     payload =

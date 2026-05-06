@@ -943,7 +943,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     compile-time secret;
   - [x] добавить local `scripts/build-license-anchor.sh` для repeatable
     per-instance build с compile-time constants;
-  - [ ] общий NIF/license server должен pin-ить expected `anchorKeySha256`;
+  - [ ] общий NIF/license server должен pin-ить expected `anchorKeySha256`:
+    - [x] common NIF strict `anchor_load` path читает anchor metadata через
+      exported ABI и проверяет expected `anchorKeySha256`;
+    - [ ] license server activation/anchor response должен отдавать expected
+      `anchorKeySha256`;
   - [x] добавить explicit exported symbol names/ABI version export checks в
     local builder;
   - [x] добавить Linux amd64 builder path через
