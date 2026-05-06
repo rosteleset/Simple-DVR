@@ -1068,15 +1068,17 @@ validate_anchor_inputs() {
 
   need_cmd python3
   local output=""
-  if ! output="$(python3 - "$WORK_ANCHOR_METADATA" "$WORK_ANCHOR_SO" <<'PY'
+  if ! output="$(EXPECTED_ANCHOR_REQUIRED="$EXPECTED_ANCHOR_REQUIRED" python3 - "$WORK_ANCHOR_METADATA" "$WORK_ANCHOR_SO" <<'PY'
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 metadata_path = Path(sys.argv[1])
 anchor_path = Path(sys.argv[2])
+anchor_required = os.environ.get("EXPECTED_ANCHOR_REQUIRED") == "1"
 
 def fail(message):
     raise SystemExit(f"anchor validation failed: {message}")
@@ -1110,6 +1112,8 @@ if anchor_key_sha256 in (None, ""):
     anchor_key_sha256 = ""
 elif not isinstance(anchor_key_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", anchor_key_sha256):
     fail(f"invalid anchorKeySha256: {anchor_key_sha256!r}")
+if anchor_required and not anchor_key_sha256:
+    fail("anchorKeySha256 is required when artifact requires anchor")
 
 abi_version = metadata.get("abiVersion") or metadata.get("anchorAbi") or metadata.get("abi")
 if abi_version in (None, ""):
@@ -1121,6 +1125,8 @@ else:
         fail(f"invalid abiVersion: {abi_version!r}")
     if int(abi_version) <= 0:
         fail(f"invalid abiVersion: {abi_version!r}")
+if anchor_required and not abi_version:
+    fail("abiVersion is required when artifact requires anchor")
 
 status = metadata.get("artifactStatus")
 if status not in (None, "", "ready"):
