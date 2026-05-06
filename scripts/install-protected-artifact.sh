@@ -70,6 +70,10 @@ EXPECTED_SOURCE_COMMIT=""
 EXPECTED_NIF_SHA=""
 EXPECTED_TARGET_ARCH=""
 EXPECTED_ANCHOR_REQUIRED=0
+EXPECTED_ANCHOR_ID=""
+EXPECTED_ANCHOR_SHA=""
+EXPECTED_ANCHOR_KEY_SHA=""
+EXPECTED_ANCHOR_ABI=""
 SMOKE_LOG=""
 SMOKE_JOURNAL_SINCE=""
 SWITCH_STARTED=0
@@ -1045,6 +1049,11 @@ PY
 }
 
 validate_anchor_inputs() {
+  EXPECTED_ANCHOR_ID=""
+  EXPECTED_ANCHOR_SHA=""
+  EXPECTED_ANCHOR_KEY_SHA=""
+  EXPECTED_ANCHOR_ABI=""
+
   if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
     return 0
   fi
@@ -1058,7 +1067,8 @@ validate_anchor_inputs() {
   fi
 
   need_cmd python3
-  python3 - "$WORK_ANCHOR_METADATA" "$WORK_ANCHOR_SO" <<'PY'
+  local output=""
+  if ! output="$(python3 - "$WORK_ANCHOR_METADATA" "$WORK_ANCHOR_SO" <<'PY'
 import hashlib
 import json
 import re
@@ -1088,18 +1098,67 @@ if not anchor_path.is_file():
 
 expected_sha = metadata.get("sha256")
 actual_sha = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
-if isinstance(expected_sha, str) and expected_sha and expected_sha != actual_sha:
+if isinstance(expected_sha, str) and expected_sha and expected_sha.lower() != actual_sha:
     fail(f"sha256 mismatch expected={expected_sha} actual={actual_sha}")
+if expected_sha in (None, ""):
+    expected_sha = actual_sha
+if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha):
+    fail(f"invalid sha256: {expected_sha!r}")
+
+anchor_key_sha256 = metadata.get("anchorKeySha256")
+if anchor_key_sha256 in (None, ""):
+    anchor_key_sha256 = ""
+elif not isinstance(anchor_key_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", anchor_key_sha256):
+    fail(f"invalid anchorKeySha256: {anchor_key_sha256!r}")
+
+abi_version = metadata.get("abiVersion") or metadata.get("anchorAbi") or metadata.get("abi")
+if abi_version in (None, ""):
+    abi_version = ""
+else:
+    try:
+        abi_version = str(int(abi_version))
+    except Exception:
+        fail(f"invalid abiVersion: {abi_version!r}")
+    if int(abi_version) <= 0:
+        fail(f"invalid abiVersion: {abi_version!r}")
 
 status = metadata.get("artifactStatus")
 if status not in (None, "", "ready"):
     fail(f"artifactStatus is {status!r}, expected 'ready'")
+
+print(f"anchor_id={anchor_id}")
+print(f"anchor_sha={expected_sha.lower()}")
+print(f"anchor_key_sha={anchor_key_sha256.lower()}")
+print(f"anchor_abi={abi_version}")
 PY
+  )"; then
+    die "anchor validation failed"
+  fi
+
+  local key value
+  while IFS='=' read -r key value; do
+    case "$key" in
+      anchor_id)
+        EXPECTED_ANCHOR_ID="$value"
+        ;;
+      anchor_sha)
+        EXPECTED_ANCHOR_SHA="$value"
+        ;;
+      anchor_key_sha)
+        EXPECTED_ANCHOR_KEY_SHA="$value"
+        ;;
+      anchor_abi)
+        EXPECTED_ANCHOR_ABI="$value"
+        ;;
+    esac
+  done <<< "$output"
 
   if command -v file >/dev/null 2>&1; then
     file "$WORK_ANCHOR_SO" | grep -Eq "$(nif_file_pattern)" ||
       die "license_anchor.so target architecture does not match expected target"
   fi
+
+  log "expected license anchor: id=${EXPECTED_ANCHOR_ID:-unknown} abi=${EXPECTED_ANCHOR_ABI:-unknown} sha256=${EXPECTED_ANCHOR_SHA:-unknown}"
 }
 
 verify_checksum() {
@@ -1315,6 +1374,11 @@ unpack_and_preflight() {
       SESAME_DVR_LICENSE_REQUIRED=true \
       SESAME_DVR_LICENSE_PATH="$WORK_LICENSE" \
       SESAME_DVR_EXPECTED_SOURCE_COMMIT="$EXPECTED_SOURCE_COMMIT" \
+      SESAME_DVR_ANCHOR_PATH="${WORK_ANCHOR_SO:-}" \
+      SESAME_DVR_EXPECTED_ANCHOR_SHA="$EXPECTED_ANCHOR_SHA" \
+      SESAME_DVR_EXPECTED_ANCHOR_KEY_SHA="$EXPECTED_ANCHOR_KEY_SHA" \
+      SESAME_DVR_EXPECTED_ANCHOR_ABI="$EXPECTED_ANCHOR_ABI" \
+      SESAME_DVR_EXPECTED_ANCHOR_ID="$EXPECTED_ANCHOR_ID" \
       SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
       SESAME_DVR_STATE_DIR="$STATE_DIR" \
       TMPDIR="$TMP_DIR" \
@@ -1326,6 +1390,11 @@ unpack_and_preflight() {
         license = SesameDvr.License.verify_file(license_path)
         nif = SesameDvr.Native.FFmpegIngest.version()
         version = SesameDvr.Version.info()
+        anchor_path = System.get_env("SESAME_DVR_ANCHOR_PATH", "")
+        expected_anchor_sha = System.get_env("SESAME_DVR_EXPECTED_ANCHOR_SHA", "")
+        expected_anchor_key_sha = System.get_env("SESAME_DVR_EXPECTED_ANCHOR_KEY_SHA", "")
+        expected_anchor_abi = System.get_env("SESAME_DVR_EXPECTED_ANCHOR_ABI", "")
+        expected_anchor_id = System.get_env("SESAME_DVR_EXPECTED_ANCHOR_ID", "")
         expected_commit = System.get_env("SESAME_DVR_EXPECTED_SOURCE_COMMIT", "")
         actual_commit =
           version[:commitSha] ||
@@ -1335,7 +1404,33 @@ unpack_and_preflight() {
             version[:commit] ||
             version["commit"]
 
-        IO.inspect(%{license: license, nif: nif, version: version}, label: "sesame_dvr_preflight")
+        anchor =
+          if anchor_path != "" do
+            case SesameDvr.Native.FFmpegIngest.anchor_load(
+                   anchor_path,
+                   expected_anchor_sha,
+                   expected_anchor_key_sha
+                 ) do
+              :ok -> :ok
+              {:error, reason} -> raise "license anchor load failed: #{inspect(reason)}"
+            end
+
+            status = SesameDvr.Native.FFmpegIngest.anchor_status()
+
+            unless status[:loaded] == true and status[:valid] == true do
+              raise "license anchor status is not valid: #{inspect(status)}"
+            end
+
+            if expected_anchor_abi != "" and to_string(status[:abiVersion]) != expected_anchor_abi do
+              raise "license anchor ABI mismatch for #{expected_anchor_id}: expected #{expected_anchor_abi}, got #{inspect(status[:abiVersion])}"
+            end
+
+            status
+          else
+            :not_configured
+          end
+
+        IO.inspect(%{license: license, nif: nif, version: version, anchor: anchor}, label: "sesame_dvr_preflight")
 
         case license do
           {:ok, _} -> :ok

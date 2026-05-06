@@ -1,7 +1,7 @@
 # TODO: installer, license server и protected NIF-core
 
 Дата создания: 2026-05-03.
-Дата актуализации: 2026-05-06, после license status API/UI, license v2
+Дата актуализации: 2026-05-07, после license status API/UI, license v2
 artifact constraints, runtime `LicenseGuard`, signed lease verifier, blocked
 runtime state, deploy `onvif.mlzone.ru`, protected deploy
 `video-server.freedom1.ru` через artifact-only installer, public trial license
@@ -1016,9 +1016,15 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - SHA256 из `anchor.json` проверяется до установки;
   - rollback installer'а откатывает current anchor symlink-и и metadata.
 - [ ] Update flow:
-  - при обновлении common artifact проверять ABI compatibility с anchor;
-  - при incompatible ABI автоматически запросить новый anchor;
-  - rollback должен откатывать common artifact и anchor согласованно.
+  - [x] при preflight common artifact загружать staged `license_anchor.so`
+    через NIF из target release и проверять SHA256, `anchorKeySha256` и ABI до
+    переключения release;
+  - [x] при missing/incompatible anchor updater автоматически запрашивает новый
+    anchor у license server;
+  - [x] rollback installer'а откатывает common artifact и current anchor
+    symlink-и согласованно;
+  - [ ] перейти от swap `/opt/sesame-dvr` к versioned atomic layout
+    `/opt/sesame-dvr/releases/<build-id>` + `current` symlink.
 - [ ] Acceptance criteria:
   - protected NIF без anchor не запускает critical capabilities;
   - anchor от другого fingerprint/build id rejected;
@@ -1232,9 +1238,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] updater больше не fail-closed на missing/incompatible anchor: он
     запрашивает `/v1/anchor/build`, скачивает `license_anchor.so` и передаёт
     его installer'у;
-  - осталось для production anchor-aware updater:
-    добавить offline ABI compatibility check main artifact <-> anchor перед
-    переключением release.
+  - [x] installer выполняет offline ABI compatibility check main artifact <->
+    anchor: staged anchor загружается через NIF из target release до
+    переключения release.
 - [ ] Anchor update classes:
   - bootstrap customer-specific full build: обновлять весь signed package под
     fingerprint заказчика, без отдельного anchor lifecycle;
@@ -1255,7 +1261,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - stage target main artifact в новый release dir;
   - stage target anchor в anchors dir;
   - проверить подписи/checksum обоих artifacts;
-  - выполнить offline compatibility check main<->anchor;
+  - [x] выполнить offline compatibility check main<->anchor в installer
+    preflight;
   - переключить оба symlink;
   - рестартовать service;
   - выполнить health checks;
@@ -1289,9 +1296,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] `sesame_dvr_native.so` ABI/version;
   - [x] optional anchor metadata and `license_anchor.so` file check, если
     anchor уже установлен;
-  - [ ] native/runtime `anchor loaded` API после реализации anchor loader;
-  - [ ] native/runtime `license_anchor.so` ABI/version/build id после
-    реализации anchor loader;
+  - [x] native/runtime `anchor loaded` API через `anchor_status`;
+  - [x] native/runtime `license_anchor.so` ABI/SHA/key через `anchor_status`;
   - sample protected NIF capability check.
 
 ## Phase 8: documentation и operational playbooks
