@@ -1216,11 +1216,20 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - move activation to new host;
   - rotate signing key.
 - [ ] Support diagnostics:
-  - [ ] `sesame-dvr license status`;
-  - [ ] `sesame-dvr license renew`;
-  - [ ] `sesame-dvr license fingerprint`;
+  - [x] `sesame-dvr license status` через
+    `scripts/sesame-dvr-license.sh status`;
+  - [x] `sesame-dvr license renew` через
+    `scripts/sesame-dvr-license.sh renew`;
+  - [x] `sesame-dvr license fingerprint` через
+    `scripts/sesame-dvr-license.sh fingerprint`;
+  - [x] bootstrap trial install ставит helper как
+    `/usr/local/sbin/sesame-dvr-license`;
+  - [x] trial artifact registry публикует helper/support scripts рядом с
+    bootstrap, installer и updater;
   - [x] standalone safe support bundle script:
     `scripts/sesame-dvr-support-diagnostics.sh`;
+  - [x] bootstrap trial install ставит bundle helper как
+    `/usr/local/sbin/sesame-dvr-support-diagnostics`;
   - [x] bundle excludes raw `license.json`, `license-lease.json`,
     `config.json`, private keys and archive media;
   - [x] bundle includes sanitized runtime API snapshots, systemd status,

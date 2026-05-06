@@ -338,6 +338,8 @@ finalize_index() {
   install -m 0755 "$ROOT_DIR/scripts/bootstrap-trial-install.sh" "$STAGE_DIR/bootstrap-trial-install.sh"
   install -m 0755 "$ROOT_DIR/scripts/install-protected-artifact.sh" "$STAGE_DIR/install-protected-artifact.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-update.sh" "$STAGE_DIR/sesame-dvr-update.sh"
+  install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-license.sh" "$STAGE_DIR/sesame-dvr-license.sh"
+  install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh" "$STAGE_DIR/sesame-dvr-support-diagnostics.sh"
 
   python3 - "$INDEX_ITEMS" "$STAGE_DIR/trial/index.json" "$PUBLIC_BASE_URL" <<'PY'
 import datetime as dt
@@ -358,6 +360,8 @@ index = {
     "installerUrl": f"{public_base_url}/install-protected-artifact.sh",
     "bootstrapUrl": f"{public_base_url}/bootstrap-trial-install.sh",
     "updaterUrl": f"{public_base_url}/sesame-dvr-update.sh",
+    "licenseHelperUrl": f"{public_base_url}/sesame-dvr-license.sh",
+    "supportDiagnosticsUrl": f"{public_base_url}/sesame-dvr-support-diagnostics.sh",
     "artifacts": items,
 }
 
