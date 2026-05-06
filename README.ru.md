@@ -386,6 +386,7 @@ RBT_HOST=openclaw@rbt.sesameware.com SERVICE=sesame-dvr scripts/rbt-smoke-check.
 - `WorkingDirectory` указывает на реальную директорию проекта.
 - `ExecStart` указывает на release executable в `_build/prod/rel/sesame_dvr/bin/sesame_dvr`.
 - Production unit обязательно должен задавать `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. Это отключает BEAM scheduler busy-wait; на хостах с сотнями потоков включенный busy-wait может давать заметную загрузку CPU даже у пустого `beam.smp`.
+- Production unit по умолчанию должен задавать `Environment=ERL_CRASH_DUMP=/dev/null`. Включайте dump только явно, во временный закрытый diagnostic path для поддержки.
 - Production unit должен давать service user writable state-dir: предпочтительно `StateDirectory=sesame-dvr` и `StateDirectoryMode=0750`, либо вручную созданный `/var/lib/sesame-dvr` с владельцем service user. По умолчанию там лежат `ffprobe-cache.json`, история system metrics и часто `license.json`; старые установки могут также содержать legacy `ffmpeg-args-rules.json`, но текущий runtime больше не читает и не редактирует FFmpeg args rules.
 - Перед production build/deploy запускайте `scripts/write-version-info.sh`. Он пишет `priv/server-version.json`, который попадает в release и отображается в admin UI через `/api/system/version`.
 - Практический server-specific deploy runbook: [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).

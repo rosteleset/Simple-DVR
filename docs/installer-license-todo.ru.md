@@ -443,9 +443,12 @@ fallback вместо protected NIF path.
   - `ffmpeg`/`ffmpeg_nif` args, runtime `last_args`, ffmpeg output lines и
     ingest event messages редактируют URL userinfo в виде
     `rtsp://<redacted>@host/...`;
-- [ ] Отдельно проверить crash dumps и diagnostic dumps:
-  - dumps не должны раскрывать private internals больше необходимого для
-    поддержки.
+- [x] Отключить BEAM crash dumps в production/protected default:
+  - installer-created systemd units ставят `ERL_CRASH_DUMP=/dev/null`;
+  - fingerprint/preflight release eval также запускается с
+    `ERL_CRASH_DUMP=/dev/null`;
+  - diagnostic dump остаётся только explicit operator override во временный
+    закрытый путь.
 - [x] Ввести первый static download bucket для trial artifacts:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
   - public `trial/index.json` для выбора artifact по OS/version/arch;

@@ -483,6 +483,7 @@ StateDirectory=sesame-dvr
 StateDirectoryMode=0750
 Environment=PORT=3000
 Environment=SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json
+Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 ExecStart=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr stop
@@ -494,6 +495,8 @@ WantedBy=multi-user.target
 ```
 
 Строка `ERL_AFLAGS` в кавычках обязательна для production-инсталляций, особенно на хостах с сотнями потоков. Она отключает BEAM scheduler busy-wait для обычных, dirty CPU и dirty IO scheduler'ов. Без неё даже пустой `beam.smp` может заметно грузить CPU только из-за вращения scheduler threads. На `video-server.freedom1.ru` это снизило CPU пустого `beam.smp` примерно с `13.4%` до `2.5-2.9%` одного ядра на 20-секундном `/proc`-сэмпле.
+
+Production unit также должен по умолчанию задавать `ERL_CRASH_DUMP=/dev/null`. BEAM crash dump может содержать state процессов, environment, config values и license/runtime data; включайте dump только явно, во временный закрытый diagnostic path, когда это нужно для поддержки.
 
 `StateDirectory=sesame-dvr` создаёт `/var/lib/sesame-dvr` с владельцем service user (`www-data` в примере). Этот каталог должен быть writable для процесса Sesame DVR: туда по умолчанию пишутся `ffprobe-cache.json` и история system metrics, а в protected-инсталляциях там часто лежит `license.json`. JSONL-файлы ONVIF events считаются data, а не state, и по умолчанию лежат в `dvrRoot/onvif-events` (обычно `/var/dvr/onvif-events`). Если `StateDirectory` не используется, создайте каталог вручную, например `sudo install -d -o www-data -g www-data -m 0750 /var/lib/sesame-dvr`, либо задайте writable путь через `SESAME_DVR_STATE_DIR`.
 

@@ -690,6 +690,7 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 Environment=SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true
 Environment=SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
 Environment=SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
+Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 ExecStart=/opt/sesame-dvr/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/bin/sesame_dvr stop

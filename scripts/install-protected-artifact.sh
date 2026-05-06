@@ -992,7 +992,7 @@ fingerprint_only() {
       SESAME_DVR_STATE_DIR="$STATE_DIR" \
       TMPDIR="$TMP_DIR" \
       RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS" \
-      ERL_CRASH_DUMP="$TMP_DIR/sesame-dvr-fingerprint-$TS.dump" \
+      ERL_CRASH_DUMP=/dev/null \
       ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
       "$root/bin/sesame_dvr" eval "
         snapshot = SesameDvr.HostFingerprint.snapshot()
@@ -1061,7 +1061,7 @@ unpack_and_preflight() {
       SESAME_DVR_STATE_DIR="$STATE_DIR" \
       TMPDIR="$TMP_DIR" \
       RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-preflight-$TS" \
-      ERL_CRASH_DUMP="$TMP_DIR/sesame-dvr-preflight-$TS.dump" \
+      ERL_CRASH_DUMP=/dev/null \
       ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
       "$root/bin/sesame_dvr" eval '
         license_path = System.fetch_env!("SESAME_DVR_LICENSE_PATH")
@@ -1260,6 +1260,7 @@ Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json
 Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service
 Environment=SESAME_DVR_UPDATE_STATUS_PATH=$STATE_DIR/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH=$STATE_DIR/update/update.log
+Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 EnvironmentFile=-$ENV_FILE
 ExecStart=$INSTALL_DIR/bin/sesame_dvr start

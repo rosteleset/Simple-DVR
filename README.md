@@ -396,6 +396,7 @@ If you run this as a service, verify:
 - `WorkingDirectory` points to the real project directory.
 - `ExecStart` points to the release executable under `_build/prod/rel/sesame_dvr/bin/sesame_dvr`.
 - Production units must set `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
+- Production units should set `Environment=ERL_CRASH_DUMP=/dev/null` by default. Only override it to a private diagnostic path for short-lived support sessions.
 - Production units must provide a writable state directory for the service user: preferably `StateDirectory=sesame-dvr` with `StateDirectoryMode=0750`, or a manually created `/var/lib/sesame-dvr` owned by the service user. By default this directory contains `ffprobe-cache.json`, system metrics history, and often `license.json`; old installs can also have a legacy `ffmpeg-args-rules.json`, but current runtime no longer reads or edits FFmpeg args rules.
 - Run `scripts/write-version-info.sh` before production build/deploy. It writes `priv/server-version.json`, which is included in the release and shown in the admin UI through `/api/system/version`.
 
