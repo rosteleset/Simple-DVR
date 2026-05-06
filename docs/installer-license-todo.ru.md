@@ -1118,14 +1118,25 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - показывать `launcher.status`, `launcher.systemd`, `launcher.state` и
     `launcher.logTail` в настройках.
 - [ ] Update plan resolution:
-  - прочитать current main build id/version/channel;
-  - определить package mode: `customer-specific-full-build` или
-    `common-artifact-plus-anchor`;
-  - прочитать current anchor ABI/version/build id;
-  - получить target main build metadata;
-  - сравнить `requiredAnchorAbi`, `minAnchorVersion`, compatible anchor range;
-  - проверить текущий lease и при необходимости renew перед запросом anchor;
-  - запросить у license server новый anchor, если текущий несовместим.
+  - [x] static updater строит `sesame-dvr-update-plan-v1` после загрузки
+    target `artifact.json` и пишет его в
+    `/var/lib/sesame-dvr/update/plan.json` и общий update status JSON;
+  - [x] plan читает current `installed-artifact-contract.json`,
+    `installed-artifact-manifest.json`, target main metadata,
+    текущий `license-lease.json` и optional current anchor metadata;
+  - [x] plan определяет `packageMode`:
+    `customer-specific-full-build` для текущего full artifact flow или
+    `common-artifact-plus-anchor`, если target artifact требует anchor;
+  - [x] static updater fail-closed, если target artifact уже требует
+    несовместимый/missing anchor, чтобы не поставить main artifact без
+    production anchor lifecycle;
+  - осталось для production anchor-aware updater:
+    проверить текущий lease и при необходимости renew перед запросом anchor;
+  - осталось для production anchor-aware updater:
+    запросить у license server новый anchor, если текущий несовместим;
+  - осталось для production anchor-aware updater:
+    превратить `unsupported_anchor_update` в transactional
+    `main artifact + anchor` update flow.
 - [ ] Anchor update classes:
   - bootstrap customer-specific full build: обновлять весь signed package под
     fingerprint заказчика, без отдельного anchor lifecycle;

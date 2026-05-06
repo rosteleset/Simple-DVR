@@ -10,6 +10,7 @@ INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://isdn.sesameware.com/sesame-dv
 LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com/sesame-dvr-license}"
 UPDATE_STATUS_PATH="${SESAME_DVR_UPDATE_STATUS_PATH:-}"
 UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-}"
+UPDATE_PLAN_PATH="${SESAME_DVR_UPDATE_PLAN_PATH:-}"
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
@@ -50,6 +51,7 @@ Options:
   --artifact-json-url URL       Override automatic OS/arch artifact selection.
   --installer-url URL           Default: $INSTALLER_URL
   --license-server-url URL      Default: $LICENSE_SERVER_URL
+  --update-plan-path PATH       Default: <state-dir>/update/plan.json.
   --install-dir PATH            Default: $INSTALL_DIR
   --state-dir PATH              Default: $STATE_DIR
   --tmp-dir PATH                Default: $TMP_DIR
@@ -187,6 +189,11 @@ while [[ $# -gt 0 ]]; do
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
+      shift 2
+      ;;
+    --update-plan-path)
+      require_arg "$1" "${2:-}"
+      UPDATE_PLAN_PATH="$2"
       shift 2
       ;;
     --install-dir)
@@ -403,9 +410,15 @@ download_installer() {
   chmod 0755 "$DOWNLOADED_INSTALLER"
 }
 
+download_artifact_contract() {
+  download_file "$ARTIFACT_JSON_URL" "$ARTIFACT_DIR/artifact.json"
+}
+
 download_artifact_package() {
   local list_file="$WORK_DIR/artifact-downloads.tsv"
-  download_file "$ARTIFACT_JSON_URL" "$ARTIFACT_DIR/artifact.json"
+  if [[ ! -f "$ARTIFACT_DIR/artifact.json" ]]; then
+    download_artifact_contract
+  fi
 
   python3 - "$ARTIFACT_JSON_URL" "$ARTIFACT_DIR/artifact.json" > "$list_file" <<'PY'
 import json
@@ -490,6 +503,355 @@ print(contract.get("buildId") or "")
 PY
 }
 
+resolve_update_plan() {
+  SELECTED_BUILD_ID="$(selected_build_id)"
+  if [[ -z "$UPDATE_PLAN_PATH" ]]; then
+    UPDATE_PLAN_PATH="$STATE_DIR/update/plan.json"
+  fi
+
+  local action
+  action="$(
+    python3 - \
+      "$ARTIFACT_DIR/artifact.json" \
+      "$STATE_DIR/installed-artifact-contract.json" \
+      "$STATE_DIR/installed-artifact-manifest.json" \
+      "$STATE_DIR/license-lease.json" \
+      "$STATE_DIR/installed-anchor.json" \
+      "$STATE_DIR/current-anchor.json" \
+      "$STATE_DIR/anchors/current.json" \
+      "$UPDATE_PLAN_PATH" \
+      "$UPDATE_STATUS_PATH" \
+      "$ARTIFACT_JSON_URL" \
+      "$LICENSE_SERVER_URL" \
+      "$FORCE" \
+      "$PREFLIGHT_ONLY" \
+      "$UPDATER_VERSION" <<'PY'
+import json
+import os
+import re
+import socket
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+(
+    target_contract_path,
+    current_contract_path,
+    current_manifest_path,
+    lease_path,
+    installed_anchor_path,
+    current_anchor_path,
+    anchors_current_path,
+    plan_path,
+    status_path,
+    artifact_json_url,
+    license_server_url,
+    force_raw,
+    preflight_raw,
+    updater_version,
+) = sys.argv[1:15]
+
+
+def read_json(path):
+    candidate = Path(path)
+    if not path or not candidate.exists():
+        return None
+    try:
+        doc = json.loads(candidate.read_text())
+        return doc if isinstance(doc, dict) else None
+    except Exception:
+        return None
+
+
+def compact_dict(value):
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in value.items() if item not in (None, "", [], {})}
+
+
+def source_summary(contract, manifest):
+    source = contract.get("source") or {}
+    return compact_dict(
+        {
+            "repo": source.get("repo") or manifest.get("sourceRepo"),
+            "branch": source.get("branch") or manifest.get("sourceBranch"),
+            "commit": source.get("commit") or manifest.get("sourceCommit"),
+            "commitShort": source.get("commitShort"),
+            "commitDate": source.get("commitDate") or manifest.get("sourceCommitDate"),
+        }
+    )
+
+
+def runtime_anchor(contract, manifest):
+    runtime = contract.get("runtime") or {}
+    anchor = runtime.get("anchor")
+    if not isinstance(anchor, dict):
+        anchor = contract.get("anchor")
+    if not isinstance(anchor, dict):
+        anchor = manifest.get("anchor")
+    return anchor if isinstance(anchor, dict) else {}
+
+
+def contract_summary(contract, manifest=None):
+    contract = contract or {}
+    manifest = manifest or {}
+    present = bool(contract or manifest)
+    runtime = contract.get("runtime") or {}
+    artifact_file = (contract.get("files") or {}).get("artifact") or {}
+    return compact_dict(
+        {
+            "present": present,
+            "buildId": contract.get("buildId") or manifest.get("buildId"),
+            "channel": contract.get("channel") or manifest.get("channel"),
+            "protected": contract.get("protected", manifest.get("protected")),
+            "builtAt": contract.get("builtAt") or manifest.get("builtAt"),
+            "source": source_summary(contract, manifest),
+            "target": contract.get("target") or manifest.get("target"),
+            "runtime": compact_dict(
+                {
+                    "requiredNifs": runtime.get("requiredNifs"),
+                    "anchor": runtime_anchor(contract, manifest),
+                    "nifAbi": manifest.get("nifAbi"),
+                }
+            ),
+            "artifact": compact_dict(
+                {
+                    "path": artifact_file.get("path") or manifest.get("artifact"),
+                    "format": artifact_file.get("format"),
+                    "sha256": artifact_file.get("sha256") or manifest.get("artifactSha256"),
+                    "bytes": artifact_file.get("bytes") or manifest.get("artifactBytes"),
+                }
+            ),
+        }
+    )
+
+
+def parse_version(value):
+    if not value:
+        return None
+    parts = [int(part) for part in re.findall(r"\d+", str(value))]
+    return parts or None
+
+
+def version_gte(actual, expected):
+    actual_parts = parse_version(actual)
+    expected_parts = parse_version(expected)
+    if actual_parts is None or expected_parts is None:
+        return None
+    width = max(len(actual_parts), len(expected_parts))
+    actual_parts += [0] * (width - len(actual_parts))
+    expected_parts += [0] * (width - len(expected_parts))
+    return actual_parts >= expected_parts
+
+
+def version_lte(actual, expected):
+    actual_parts = parse_version(actual)
+    expected_parts = parse_version(expected)
+    if actual_parts is None or expected_parts is None:
+        return None
+    width = max(len(actual_parts), len(expected_parts))
+    actual_parts += [0] * (width - len(actual_parts))
+    expected_parts += [0] * (width - len(expected_parts))
+    return actual_parts <= expected_parts
+
+
+def read_current_anchor(paths):
+    for path in paths:
+        doc = read_json(path)
+        if doc:
+            doc = dict(doc)
+            doc["metadataPath"] = path
+            return doc
+    return None
+
+
+def anchor_value(anchor, *names):
+    if not isinstance(anchor, dict):
+        return None
+    for name in names:
+        value = anchor.get(name)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def anchor_plan(target_anchor, current_anchor):
+    target_anchor = target_anchor if isinstance(target_anchor, dict) else {}
+    required = target_anchor.get("required") is True
+    if not required:
+        return {
+            "required": False,
+            "compatible": True,
+            "action": "not_required",
+            "reason": "target artifact does not require a per-instance anchor",
+            "target": target_anchor,
+            "current": current_anchor,
+        }
+
+    if not current_anchor:
+        return {
+            "required": True,
+            "compatible": False,
+            "action": "request_anchor",
+            "reason": "target artifact requires an anchor and no current anchor metadata was found",
+            "target": target_anchor,
+            "current": None,
+        }
+
+    checks = []
+    required_id = target_anchor.get("requiredId")
+    current_id = anchor_value(current_anchor, "anchorId", "id", "requiredId")
+    if required_id:
+        checks.append(("requiredId", current_id == required_id, current_id, required_id))
+
+    required_abi = target_anchor.get("requiredAbi")
+    current_abi = anchor_value(current_anchor, "abi", "anchorAbi", "requiredAbi")
+    if required_abi:
+        checks.append(("requiredAbi", current_abi == required_abi, current_abi, required_abi))
+
+    min_version = target_anchor.get("minVersion")
+    current_version = anchor_value(current_anchor, "version", "anchorVersion")
+    if min_version:
+        checks.append(("minVersion", version_gte(current_version, min_version), current_version, min_version))
+
+    max_version = target_anchor.get("maxVersion")
+    if max_version:
+        checks.append(("maxVersion", version_lte(current_version, max_version), current_version, max_version))
+
+    failed = [check for check in checks if check[1] is not True]
+    if failed:
+        name, ok, actual, expected = failed[0]
+        return {
+            "required": True,
+            "compatible": False,
+            "action": "request_anchor",
+            "reason": f"current anchor does not satisfy {name}: current={actual!r} expected={expected!r}",
+            "target": target_anchor,
+            "current": current_anchor,
+            "checks": [
+                {"name": name, "ok": ok, "current": actual, "expected": expected}
+                for name, ok, actual, expected in checks
+            ],
+        }
+
+    return {
+        "required": True,
+        "compatible": True,
+        "action": "keep_current",
+        "reason": "current anchor satisfies target constraints",
+        "target": target_anchor,
+        "current": current_anchor,
+        "checks": [
+            {"name": name, "ok": ok, "current": actual, "expected": expected}
+            for name, ok, actual, expected in checks
+        ],
+    }
+
+
+target_contract = read_json(target_contract_path) or {}
+current_contract = read_json(current_contract_path) or {}
+current_manifest = read_json(current_manifest_path) or {}
+lease_doc = read_json(lease_path) or {}
+current_anchor = read_current_anchor([installed_anchor_path, current_anchor_path, anchors_current_path])
+
+current = contract_summary(current_contract, current_manifest)
+target = contract_summary(target_contract, {})
+target["artifactJsonUrl"] = artifact_json_url
+
+target_anchor = ((target.get("runtime") or {}).get("anchor") or {})
+anchor = anchor_plan(target_anchor, current_anchor)
+package_mode = "common-artifact-plus-anchor" if anchor["required"] else "customer-specific-full-build"
+
+current_build_id = current.get("buildId")
+target_build_id = target.get("buildId")
+same_build = bool(current_build_id and target_build_id and current_build_id == target_build_id)
+force = force_raw == "1"
+preflight = preflight_raw == "1"
+
+if same_build and not force and not preflight:
+    decision_action = "skip_same_build"
+    decision_reason = "selected build is already installed"
+elif package_mode == "common-artifact-plus-anchor" and anchor.get("action") == "request_anchor":
+    decision_action = "unsupported_anchor_update"
+    decision_reason = "target artifact requires anchor-aware production update flow"
+elif preflight:
+    decision_action = "preflight"
+    decision_reason = "preflight-only mode"
+elif package_mode == "common-artifact-plus-anchor":
+    decision_action = "install_artifact_and_anchor"
+    decision_reason = "target artifact and current anchor are compatible"
+else:
+    decision_action = "install_full_artifact"
+    decision_reason = "target artifact can be installed by the static updater"
+
+lease_payload = lease_doc.get("payload") if isinstance(lease_doc.get("payload"), dict) else lease_doc
+lease_summary = compact_dict(
+    {
+        "present": bool(lease_doc),
+        "leaseId": lease_payload.get("leaseId") if isinstance(lease_payload, dict) else None,
+        "issuedAt": lease_payload.get("issuedAt") if isinstance(lease_payload, dict) else None,
+        "validUntil": lease_payload.get("validUntil") if isinstance(lease_payload, dict) else None,
+        "renewAfterSeconds": lease_payload.get("renewAfterSeconds") if isinstance(lease_payload, dict) else None,
+        "refreshAfterSeconds": lease_payload.get("refreshAfterSeconds") if isinstance(lease_payload, dict) else None,
+    }
+)
+
+plan = {
+    "schema": "sesame-dvr-update-plan-v1",
+    "generatedAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+    "generatedBy": socket.gethostname(),
+    "updater": {
+        "script": "scripts/sesame-dvr-update.sh",
+        "version": int(updater_version),
+    },
+    "packageMode": package_mode,
+    "licenseServerUrl": license_server_url,
+    "current": current,
+    "target": target,
+    "anchor": anchor,
+    "lease": lease_summary,
+    "decision": {
+        "action": decision_action,
+        "reason": decision_reason,
+        "sameBuild": same_build,
+        "force": force,
+        "preflightOnly": preflight,
+    },
+}
+
+if plan_path:
+    path = Path(plan_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
+    os.replace(tmp, path)
+
+if status_path:
+    path = Path(status_path)
+    try:
+        status = json.loads(path.read_text())
+        if not isinstance(status, dict):
+            status = {}
+    except Exception:
+        status = {}
+    status["plan"] = plan
+    if target_build_id:
+        status["buildId"] = target_build_id
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(status, ensure_ascii=False, indent=2) + "\n")
+    os.replace(tmp, path)
+
+print(decision_action)
+PY
+  )"
+
+  log "resolved update plan: $action"
+  if [[ "$action" == "unsupported_anchor_update" ]]; then
+    die "selected artifact requires anchor-aware production update flow, which is not implemented in this updater yet"
+  fi
+}
+
 maybe_skip_same_build() {
   if [[ "$FORCE" == "1" || "$PREFLIGHT_ONLY" == "1" ]]; then
     return 0
@@ -548,6 +910,9 @@ main() {
   prepare_workspace
   write_update_stage "resolving" "Resolving matching artifact"
   resolve_artifact_json_url
+  write_update_stage "downloading" "Downloading selected artifact metadata"
+  download_artifact_contract
+  resolve_update_plan
   maybe_skip_same_build
   write_update_stage "downloading" "Downloading updater installer"
   download_installer
