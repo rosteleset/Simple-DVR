@@ -64,9 +64,12 @@ fallback вместо protected NIF path.
   - `video-server`/`otp281-ffmpeg58`: no-ERTS release под серверный
     OTP/ERTS 28.1/16.1 и свежий Linux `x86-64` NIF, собранный в отдельном
     Debian bullseye/FFmpeg `libavformat58` Docker builder.
-  - trial matrix profiles: Ubuntu 22.04, Ubuntu 24.04, Debian 12, Debian 13 для
-    `amd64` и `arm64`; эти artifacts собираются как include-ERTS releases,
-    чтобы клиентскому серверу не требовался установленный Erlang/OTP.
+  - trial matrix default profiles: Ubuntu 22.04, Ubuntu 24.04, Debian 12,
+    Debian 13 для `amd64`; эти artifacts собираются как include-ERTS releases,
+    чтобы клиентскому серверу не требовался установленный Erlang/OTP;
+    `arm64` поддерживается profile-ами, но собирается только по явному
+    `--profile/--profiles`, потому что QEMU/cross-build заметно тормозит
+    штатный publish.
 - При изменении native-кода старый NIF переиспользовать нельзя; для таких
   сборок использовать `--build-nif` или профиль, где fresh NIF build включён
   по умолчанию.
@@ -241,8 +244,9 @@ fallback вместо protected NIF path.
     active/suspended/revoked;
 - опубликован первый static trial artifact bucket:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
-  - `trial/index.json` содержит 8 artifacts: Ubuntu 22.04/24.04 и Debian 12/13
-    для `amd64`/`arm64`;
+  - `trial/index.json` штатно содержит 4 artifacts: Ubuntu 22.04/24.04 и
+    Debian 12/13 для `amd64`; `arm64` artifacts собираются и публикуются
+    отдельно по явному запросу;
   - текущая матрица собрана от source commit
     `59a0d612189fdaf68e68cdd475f2d257a5736762`;
   - рядом опубликованы `bootstrap-trial-install.sh` и
@@ -413,12 +417,14 @@ fallback вместо protected NIF path.
   - sanitized `artifact.json`/`manifest.json` без customer license/fingerprint;
   - bootstrap и server-side installer публикуются рядом с artifacts.
 - [x] Собрать и опубликовать первую trial artifact matrix:
-  - Ubuntu 22.04 LTS `amd64`/`arm64`;
-  - Ubuntu 24.04 LTS `amd64`/`arm64`;
-  - Debian 12 bookworm `amd64`/`arm64`;
-  - Debian 13 trixie `amd64`/`arm64`;
+  - Ubuntu 22.04 LTS `amd64`;
+  - Ubuntu 24.04 LTS `amd64`;
+  - Debian 12 bookworm `amd64`;
+  - Debian 13 trixie `amd64`;
+  - `arm64` profiles есть, но временно не входят в default matrix до появления
+    реальных клиентов на этой архитектуре;
   - все artifacts include-ERTS, protected, channel `trial`;
-  - public index verified: 8 entries, tarball SHA/size checks match.
+  - public index verified: tarball SHA/size checks match.
 - [ ] Довести artifact registry до release-grade формата:
   - `sesame-dvr_<version>_<arch>_protected.tar.zst`;
   - `sesame-dvr_<version>_<arch>_protected.deb`;
@@ -505,7 +511,8 @@ fallback вместо protected NIF path.
     `https://isdn.sesameware.com/sesame-dvr-license/`;
   - скачивает installer + artifact metadata/tarball из
     `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
-  - выбирает artifact по `trial/index.json` для Ubuntu/Debian `amd64`/`arm64`;
+  - выбирает artifact по `trial/index.json` для Ubuntu/Debian `amd64`
+    default matrix; `arm64` можно добавить публикацией явных profiles;
   - штатные trial artifacts собираются как include-ERTS release;
   - вызывает server-side install/update primitive без сборки.
 - [x] Прогнать public trial bootstrap на `rbt.rosintek.net` как первый

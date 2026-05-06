@@ -22,10 +22,6 @@ DEFAULT_PROFILES=(
   ubuntu24-amd64
   debian12-amd64
   debian13-amd64
-  ubuntu22-arm64
-  ubuntu24-arm64
-  debian12-arm64
-  debian13-arm64
 )
 PROFILES=()
 

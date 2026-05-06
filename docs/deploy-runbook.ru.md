@@ -405,7 +405,10 @@ https://isdn.sesameware.com/sesame-dvr-artifacts/
 
 Trial artifacts публикуются в
 `https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json`.
-Штатная матрица: Ubuntu 22.04/24.04, Debian 12/13, `amd64` и `arm64`.
+Штатная матрица: Ubuntu 22.04/24.04, Debian 12/13, `amd64`.
+`arm64` profiles поддерживаются, но собираются только явным `--profile`/
+`--profiles`, чтобы обычный publish не уходил в медленный QEMU/cross-build без
+реального клиента на этой архитектуре.
 Artifacts собираются как include-ERTS release, поэтому bootstrap ставит только
 системные runtime dependencies вроде `ffmpeg` и базовых утилит, без
 `erlang-nox`.
