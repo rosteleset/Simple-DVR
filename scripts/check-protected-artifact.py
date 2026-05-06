@@ -34,6 +34,44 @@ FORBIDDEN_ROOT_DIRS = {
     "native",
     "test",
 }
+OTP_APPS_WITH_HEADERS = {
+    "asn1",
+    "common_test",
+    "compiler",
+    "crypto",
+    "debugger",
+    "dialyzer",
+    "diameter",
+    "edoc",
+    "eldap",
+    "erl_docgen",
+    "erl_interface",
+    "erts",
+    "et",
+    "eunit",
+    "ftp",
+    "inets",
+    "kernel",
+    "megaco",
+    "mnesia",
+    "observer",
+    "odbc",
+    "os_mon",
+    "parsetools",
+    "public_key",
+    "reltool",
+    "runtime_tools",
+    "sasl",
+    "snmp",
+    "ssh",
+    "ssl",
+    "stdlib",
+    "syntax_tools",
+    "tftp",
+    "tools",
+    "wx",
+    "xmerl",
+}
 
 
 def fail(message: str) -> None:
@@ -72,9 +110,26 @@ def source_leak_reason(name: str) -> str | None:
         return f"forbidden release root path sesame_dvr/{parts[1]}"
     if basename in FORBIDDEN_SOURCE_BASENAMES:
         return f"forbidden build/source file {basename}"
+    if path.suffix == ".hrl" and release_otp_header(path):
+        return None
     if path.suffix in FORBIDDEN_SOURCE_SUFFIXES:
         return f"forbidden source suffix {path.suffix}"
     return None
+
+
+def release_otp_header(path: PurePosixPath) -> bool:
+    parts = path.parts
+    if len(parts) < 5 or parts[0] != "sesame_dvr" or parts[1] != "lib":
+        return False
+    if parts[3] != "include":
+        return False
+
+    app_dir = parts[2]
+    for app in OTP_APPS_WITH_HEADERS:
+        if app_dir == app or app_dir.startswith(f"{app}-"):
+            return True
+
+    return False
 
 
 def beam_chunks(data: bytes) -> list[str]:

@@ -71,6 +71,31 @@ class CheckProtectedArtifactTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("forbidden source suffix .ex", result.stderr)
 
+    def test_allows_otp_headers_from_include_erts_release(self):
+        result = self.run_checker(
+            {
+                "sesame_dvr/lib/sesame_dvr-0.1.0/ebin/Elixir.SesameDvr.beam": fake_beam(
+                    [("Code", b"ok")]
+                ),
+                "sesame_dvr/lib/inets-8.3.1.2/include/httpd.hrl": "-define(HTTPD, true).\n",
+            }
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_protected_app_headers(self):
+        result = self.run_checker(
+            {
+                "sesame_dvr/lib/sesame_dvr-0.1.0/ebin/Elixir.SesameDvr.beam": fake_beam(
+                    [("Code", b"ok")]
+                ),
+                "sesame_dvr/lib/sesame_dvr-0.1.0/include/private.hrl": "-define(SECRET, true).\n",
+            }
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("forbidden source suffix .hrl", result.stderr)
+
     def test_rejects_protected_app_beam_debug_chunks(self):
         result = self.run_checker(
             {
