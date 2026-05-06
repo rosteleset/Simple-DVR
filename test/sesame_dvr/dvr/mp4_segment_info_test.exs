@@ -55,6 +55,32 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
     assert :ets.info(MP4SegmentInfo, :size) == 1
   end
 
+  test "extracts duration from self-initializing fmp4 media boxes" do
+    path =
+      Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}.fmp4")
+
+    File.write!(path, valid_duration_fmp4())
+
+    on_exit(fn -> File.rm(path) end)
+
+    assert {:ok, %{duration: 3.0}} = MP4SegmentInfo.for_file(path)
+    assert MP4SegmentInfo.duration(path) == {:ok, 3.0}
+  end
+
+  test "extracts duration from media-only m4s using init track timescale" do
+    root = Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}")
+    init_path = Path.join(root, "init.mp4")
+    segment_path = Path.join(root, "segment.m4s")
+
+    File.mkdir_p!(root)
+    File.write!(init_path, init_mp4())
+    File.write!(segment_path, media_fragment())
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    assert MP4SegmentInfo.duration(segment_path, init_path) == {:ok, 3.0}
+  end
+
   test "returns an error when moov is missing" do
     path =
       Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}.fmp4")
@@ -85,6 +111,58 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
       box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
       box("mdat", "media")
     ]
+  end
+
+  defp valid_duration_fmp4 do
+    [
+      init_mp4(),
+      media_fragment()
+    ]
+  end
+
+  defp init_mp4(track_id \\ 1, timescale \\ 90_000) do
+    [
+      box("ftyp", "isom"),
+      box(
+        "moov",
+        box(
+          "trak",
+          box("tkhd", tkhd(track_id)) <>
+            box("mdia", box("mdhd", mdhd(timescale)))
+        )
+      )
+    ]
+  end
+
+  defp media_fragment(track_id \\ 1, default_sample_duration \\ 9_000, sample_count \\ 30) do
+    [
+      box("styp", "msdh"),
+      box(
+        "moof",
+        box(
+          "traf",
+          box("tfhd", tfhd_default_duration(track_id, default_sample_duration)) <>
+            box("trun", trun_default_samples(sample_count))
+        )
+      ),
+      box("mdat", "media")
+    ]
+  end
+
+  defp tkhd(track_id) do
+    <<0::8, 0::24, 0::32, 0::32, track_id::32, 0::32>>
+  end
+
+  defp mdhd(timescale) do
+    <<0::8, 0::24, 0::32, 0::32, timescale::32, 0::32, 0::16, 0::16>>
+  end
+
+  defp tfhd_default_duration(track_id, default_sample_duration) do
+    <<0::8, 0x000008::24, track_id::32, default_sample_duration::32>>
+  end
+
+  defp trun_default_samples(sample_count) do
+    <<0::8, 0::24, sample_count::32>>
   end
 
   defp box(type, payload) do

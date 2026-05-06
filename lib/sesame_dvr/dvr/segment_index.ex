@@ -13,6 +13,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.DVR.InitMap
   alias SesameDvr.DVR.LocalPlaylist
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
@@ -99,7 +100,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp segment_metadata(metadata) when is_map(metadata) do
     metadata
-    |> Map.take([:duration])
+    |> Map.take([:duration, :duration_exact])
     |> normalize_segment_metadata()
   end
 
@@ -113,12 +114,21 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp segment_metadata(_metadata), do: %{}
 
-  defp normalize_segment_metadata(%{duration: duration})
+  defp normalize_segment_metadata(%{duration: duration} = metadata)
        when is_number(duration) and duration > 0 do
     %{duration: duration * 1.0}
+    |> maybe_put_duration_exact(metadata)
   end
 
   defp normalize_segment_metadata(_metadata), do: %{}
+
+  defp maybe_put_duration_exact(normalized, raw_metadata) do
+    if Map.get(raw_metadata, :duration_exact) == true do
+      Map.put(normalized, :duration_exact, true)
+    else
+      normalized
+    end
+  end
 
   defp runtime_active?(%Camera{} = camera) do
     RuntimeState.runtime_enabled?(camera.name, camera.enabled)
@@ -1521,12 +1531,54 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp apply_segment_metadata(entry, state, full_path, metadata) do
     case segment_metadata(metadata) do
-      %{duration: duration} ->
-        Map.put(entry, :duration, duration)
+      %{duration: duration} = metadata ->
+        entry
+        |> Map.put(:duration, duration)
+        |> maybe_mark_exact_metadata(metadata)
 
       _metadata ->
-        maybe_put_local_playlist_duration(entry, state, full_path)
+        entry
+        |> maybe_put_mp4_duration(state, full_path)
+        |> maybe_put_local_playlist_duration(state, full_path)
     end
+  end
+
+  defp maybe_mark_exact_metadata(entry, %{duration_exact: true}) do
+    Map.put(entry, :duration_exact, true)
+  end
+
+  defp maybe_mark_exact_metadata(entry, _metadata), do: entry
+
+  defp maybe_put_mp4_duration(%{layout: :hls_fmp4_m4s} = entry, state, full_path) do
+    init_path = InitMap.init_path_for_segment(state.dvr_root, state.camera.name, entry.unix)
+
+    case MP4SegmentInfo.duration(full_path, init_path) do
+      {:ok, duration} ->
+        entry
+        |> Map.put(:duration, duration)
+        |> Map.put(:duration_exact, true)
+
+      {:error, _reason} ->
+        entry
+    end
+  end
+
+  defp maybe_put_mp4_duration(%{layout: :archive_fmp4} = entry, _state, full_path) do
+    case MP4SegmentInfo.duration(full_path) do
+      {:ok, duration} ->
+        entry
+        |> Map.put(:duration, duration)
+        |> Map.put(:duration_exact, true)
+
+      {:error, _reason} ->
+        entry
+    end
+  end
+
+  defp maybe_put_mp4_duration(entry, _state, _full_path), do: entry
+
+  defp maybe_put_local_playlist_duration(%{duration_exact: true} = entry, _state, _full_path) do
+    entry
   end
 
   defp maybe_put_local_playlist_duration(%{layout: :hls_fmp4_m4s} = entry, state, full_path) do
@@ -2595,10 +2647,20 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp carry_replacement_metadata(existing, replacement) do
     case existing do
-      %{duration: duration} -> Map.put(replacement, :duration, duration)
+      %{duration: duration} ->
+        replacement
+        |> Map.put(:duration, duration)
+        |> maybe_carry_duration_exact(existing)
+
       _other -> replacement
     end
   end
+
+  defp maybe_carry_duration_exact(replacement, %{duration_exact: true}) do
+    Map.put(replacement, :duration_exact, true)
+  end
+
+  defp maybe_carry_duration_exact(replacement, _existing), do: replacement
 
   defp replace_historical_entry(state, index, existing, replacement) do
     historical_entries =

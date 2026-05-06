@@ -802,6 +802,16 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{"error" => "invalid_global_config_value"} = Jason.decode!(conn.resp_body)
   end
 
+  test "rejects unsupported interface language values" do
+    conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"interfaceLanguage" => "klingon"}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+    assert %{"error" => "invalid_global_config_value"} = Jason.decode!(conn.resp_body)
+  end
+
   test "rejects management requests forwarded from non-local clients" do
     conn =
       conn(:get, "/api/streams")

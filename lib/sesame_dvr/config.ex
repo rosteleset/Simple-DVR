@@ -4,9 +4,12 @@ defmodule SesameDvr.Config do
   alias __MODULE__.Camera
   alias __MODULE__.OnvifDevice
 
+  @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar)
+
   defstruct dvr_root: "/var/dvr",
             ffmpeg_restart_delay_ms: 5_000,
             camera_stop_timeout_ms: 3_000,
+            interface_language: "ru",
             admin_ui_password_hash: nil,
             management_token_hash: nil,
             preview_enabled: true,
@@ -26,6 +29,8 @@ defmodule SesameDvr.Config do
             auth_backend_url: nil,
             cameras: [],
             onvif_devices: []
+
+  def supported_interface_languages, do: @supported_interface_languages
 
   defmodule Camera do
     @moduledoc false

@@ -1,0 +1,83 @@
+{
+  "defaultLanguage": "ru",
+  "languages": {
+    "ru": {
+      "name": "Русский",
+      "nativeName": "Русский",
+      "locale": "ru-RU",
+      "dir": "ltr"
+    },
+    "en": {
+      "name": "English",
+      "nativeName": "English",
+      "locale": "en-US",
+      "dir": "ltr"
+    },
+    "de": {
+      "name": "German",
+      "nativeName": "Deutsch",
+      "locale": "de-DE",
+      "dir": "ltr"
+    },
+    "fr": {
+      "name": "French",
+      "nativeName": "Français",
+      "locale": "fr-FR",
+      "dir": "ltr"
+    },
+    "es": {
+      "name": "Spanish",
+      "nativeName": "Español",
+      "locale": "es-ES",
+      "dir": "ltr"
+    },
+    "it": {
+      "name": "Italian",
+      "nativeName": "Italiano",
+      "locale": "it-IT",
+      "dir": "ltr"
+    },
+    "pt": {
+      "name": "Portuguese",
+      "nativeName": "Português",
+      "locale": "pt-PT",
+      "dir": "ltr"
+    },
+    "bg": {
+      "name": "Bulgarian",
+      "nativeName": "Български",
+      "locale": "bg-BG",
+      "dir": "ltr"
+    },
+    "pl": {
+      "name": "Polish",
+      "nativeName": "Polski",
+      "locale": "pl-PL",
+      "dir": "ltr"
+    },
+    "zh": {
+      "name": "Chinese",
+      "nativeName": "中文",
+      "locale": "zh-CN",
+      "dir": "ltr"
+    },
+    "ja": {
+      "name": "Japanese",
+      "nativeName": "日本語",
+      "locale": "ja-JP",
+      "dir": "ltr"
+    },
+    "ko": {
+      "name": "Korean",
+      "nativeName": "한국어",
+      "locale": "ko-KR",
+      "dir": "ltr"
+    },
+    "ar": {
+      "name": "Arabic",
+      "nativeName": "العربية",
+      "locale": "ar",
+      "dir": "rtl"
+    }
+  }
+}

@@ -27,6 +27,7 @@ defmodule SesameDvr.Config.Writer do
       "dvrRoot" => config.dvr_root,
       "ffmpegRestartDelayMs" => config.ffmpeg_restart_delay_ms,
       "cameraStopTimeoutMs" => config.camera_stop_timeout_ms,
+      "interfaceLanguage" => config.interface_language,
       "previewEnabled" => config.preview_enabled,
       "previewDuration" => config.preview_duration,
       "previewJpegEnabled" => config.preview_jpeg_enabled,
@@ -60,6 +61,7 @@ defmodule SesameDvr.Config.Writer do
     |> Map.put("adminUiPasswordConfigured", is_binary(config.admin_ui_password_hash))
     |> Map.put("managementTokenConfigured", management_token_configured?(config))
     |> Map.put("managementTokenSource", management_token_source(config))
+    |> Map.put("supportedInterfaceLanguages", Config.supported_interface_languages())
   end
 
   def camera_to_map(%Camera{} = camera) do

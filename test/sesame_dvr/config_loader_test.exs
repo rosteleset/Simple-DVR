@@ -21,6 +21,7 @@ defmodule SesameDvr.Config.LoaderTest do
 
     assert {:ok, config} = Loader.load(path)
     assert config.ingest_producer == "ffmpeg_nif"
+    assert config.interface_language == "ru"
     assert [%{ingest_producer: nil}] = config.cameras
 
     File.rm(path)
@@ -125,6 +126,7 @@ defmodule SesameDvr.Config.LoaderTest do
         "segmentDuration" => 6,
         "liveWindow" => 10,
         "ingestProducer" => "membrane",
+        "interfaceLanguage" => "en",
         "rtmpPushEnabled" => false,
         "membraneStorage" => "blackhole",
         "membraneH265RepeatParameterSets" => false,
@@ -212,6 +214,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "ffmpeg_nif"
+    assert config.interface_language == "en"
     refute Map.has_key?(Map.from_struct(config), :rtmp_push_enabled)
     refute Map.has_key?(Map.from_struct(config), :removed_archive_mirror_enabled)
     assert config.archive_stale_restart_enabled == false

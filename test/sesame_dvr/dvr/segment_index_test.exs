@@ -291,6 +291,33 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "reads exact m4s duration from fmp4 fragment boxes", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = current_hour_base()
+
+    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 60)
+    write_segment(dvr_root, camera.name, current_hour, 64)
+    write_hls_init(dvr_root, camera.name)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 2)
+
+    third_segment_path = write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 68, 6.0)
+    SegmentIndex.segment_created(camera.name, third_segment_path)
+    wait_for_total_count(camera.name, 3)
+
+    latest_entry = SegmentIndex.latest_entry(camera.name)
+    assert latest_entry.duration == 6.0
+    assert latest_entry.duration_exact == true
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
+    assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 14.0}]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "inserts out-of-order recent segments without rebuilding historical entries", %{
     dvr_root: dvr_root,
     camera: camera
@@ -1002,6 +1029,26 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     segment_path
   end
 
+  defp write_hls_init(dvr_root, camera_name) do
+    path = Path.join([dvr_root, camera_name, "init.mp4"])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, init_mp4())
+    path
+  end
+
+  defp write_hls_fmp4_segment(dvr_root, camera_name, naive, second_offset, duration_seconds) do
+    segment_time = NaiveDateTime.add(naive, second_offset, :second)
+    day_dir = Date.to_iso8601(NaiveDateTime.to_date(segment_time))
+    hour_dir = segment_time.hour |> Integer.to_string() |> String.pad_leading(2, "0")
+    segment_dir = Path.join([dvr_root, camera_name, day_dir, hour_dir])
+
+    File.mkdir_p!(segment_dir)
+
+    segment_path = Path.join(segment_dir, segment_filename(segment_time, 0))
+    File.write!(segment_path, media_fragment(duration_seconds))
+    segment_path
+  end
+
   defp write_playlist(dvr_root, camera_name, segments) do
     playlist_path = Path.join([dvr_root, camera_name, "index.m3u8"])
 
@@ -1089,6 +1136,54 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
   defp init_only_fmp4 do
     [box("ftyp", "isom"), box("moov", "metadata"), box("styp", "msdh")]
+  end
+
+  defp init_mp4(track_id \\ 1, timescale \\ 90_000) do
+    [
+      box("ftyp", "isom"),
+      box(
+        "moov",
+        box(
+          "trak",
+          box("tkhd", tkhd(track_id)) <>
+            box("mdia", box("mdhd", mdhd(timescale)))
+        )
+      )
+    ]
+  end
+
+  defp media_fragment(duration_seconds, track_id \\ 1, timescale \\ 90_000) do
+    sample_count = 30
+    default_sample_duration = round(duration_seconds * timescale / sample_count)
+
+    [
+      box("styp", "msdh"),
+      box(
+        "moof",
+        box(
+          "traf",
+          box("tfhd", tfhd_default_duration(track_id, default_sample_duration)) <>
+            box("trun", trun_default_samples(sample_count))
+        )
+      ),
+      box("mdat", "media")
+    ]
+  end
+
+  defp tkhd(track_id) do
+    <<0::8, 0::24, 0::32, 0::32, track_id::32, 0::32>>
+  end
+
+  defp mdhd(timescale) do
+    <<0::8, 0::24, 0::32, 0::32, timescale::32, 0::32, 0::16, 0::16>>
+  end
+
+  defp tfhd_default_duration(track_id, default_sample_duration) do
+    <<0::8, 0x000008::24, track_id::32, default_sample_duration::32>>
+  end
+
+  defp trun_default_samples(sample_count) do
+    <<0::8, 0::24, sample_count::32>>
   end
 
   defp box(type, payload) do

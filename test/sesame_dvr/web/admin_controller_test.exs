@@ -38,6 +38,8 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
+    assert conn.resp_body =~ ~s(data-i18n="interfaceLanguage")
+    assert conn.resp_body =~ ~s(data-global-config-field="interfaceLanguage")
     assert conn.resp_body =~ ~s(data-global-config-field="ingestProducer")
     assert conn.resp_body =~ ~s(data-global-config-field="previewJpegEnabled")
     assert conn.resp_body =~ ~s(data-global-config-field="onvifEventPullIntervalMs")
@@ -55,6 +57,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="refresh-orphan-archives")
     assert conn.resp_body =~ ~s(id="delete-orphan-archives")
     assert conn.resp_body =~ "Осиротевшие архивы"
+    assert conn.resp_body =~ ~s(src="/i18n/i18n.js")
     refute conn.resp_body =~ ~s(data-page="system")
     assert conn.resp_body =~ ~s(id="page-dashboard")
     assert conn.resp_body =~ ~s(id="page-settings")
@@ -178,6 +181,9 @@ defmodule SesameDvr.Web.AdminControllerTest do
     js_conn = conn(:get, "/admin/app.js") |> Router.call([])
     timeline_js_conn = conn(:get, "/admin/timeline.js") |> Router.call([])
     dashboard_js_conn = conn(:get, "/dashboard/app.js") |> Router.call([])
+    i18n_js_conn = conn(:get, "/i18n/i18n.js") |> Router.call([])
+    i18n_index_conn = conn(:get, "/i18n/index.json") |> Router.call([])
+    i18n_en_conn = conn(:get, "/i18n/en.json") |> Router.call([])
     css_conn = conn(:get, "/admin/styles.css") |> Router.call([])
     logo_conn = conn(:get, "/admin/logo.svg") |> Router.call([])
     icons_conn = conn(:get, "/admin/icons.svg") |> Router.call([])
@@ -187,6 +193,9 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.status == 200
     assert timeline_js_conn.status == 200
     assert dashboard_js_conn.status == 200
+    assert i18n_js_conn.status == 200
+    assert i18n_index_conn.status == 200
+    assert i18n_en_conn.status == 200
     assert logo_conn.status == 200
     assert icons_conn.status == 200
     assert favicon_conn.status == 200
@@ -200,6 +209,16 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert get_resp_header(dashboard_js_conn, "content-type") == [
              "application/javascript; charset=utf-8"
            ]
+
+    assert get_resp_header(i18n_js_conn, "content-type") == [
+             "application/javascript; charset=utf-8"
+           ]
+
+    assert get_resp_header(i18n_index_conn, "content-type") == [
+             "application/json; charset=utf-8"
+           ]
+
+    assert get_resp_header(i18n_en_conn, "content-type") == ["application/json; charset=utf-8"]
 
     assert get_resp_header(logo_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
     assert get_resp_header(icons_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
@@ -221,6 +240,9 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert dashboard_js_conn.resp_body =~ "setHistoryRange"
     assert dashboard_js_conn.resp_body =~ "orphanArchiveDiskRow"
     assert dashboard_js_conn.resp_body =~ "archiveOrphans"
+    assert i18n_js_conn.resp_body =~ "SesameI18n"
+    assert i18n_index_conn.resp_body =~ ~s("en")
+    assert i18n_en_conn.resp_body =~ ~s("streams": "Streams")
     assert timeline_js_conn.resp_body =~ "renderIntervalTimeline"
     assert timeline_js_conn.resp_body =~ "intervalBounds"
     assert timeline_js_conn.resp_body =~ "onSelectionChange"

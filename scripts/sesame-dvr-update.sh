@@ -16,11 +16,13 @@ INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
 TMP_DIR="/var/dvr/tmp"
 SERVICE="sesame-dvr"
+PORT="${PORT:-3000}"
 ALLOW_UNSUPPORTED_OS=0
 PREFLIGHT_ONLY=0
 FORCE=0
 KEEP_WORK_DIR=0
 SKIP_SMOKE=0
+SKIP_LICENSE_PRECHECK=0
 ALLOW_FFMPEG_CLI=0
 WAIT_SECONDS="60"
 INSTALLER_ARGS=()
@@ -56,10 +58,12 @@ Options:
   --state-dir PATH              Default: $STATE_DIR
   --tmp-dir PATH                Default: $TMP_DIR
   --service NAME                Default: $SERVICE
+  --port PORT                   Local runtime HTTP port. Default: $PORT
   --wait-seconds SECONDS        Default: $WAIT_SECONDS
   --preflight-only              Verify the selected artifact without switching.
   --force                       Reinstall even if the selected build is already installed.
   --allow-unsupported-os        Continue host precheck on unsupported OS.
+  --skip-license-precheck       Do not query current runtime license before update.
   --skip-smoke                  Pass through to install-protected-artifact.sh.
   --allow-ffmpeg-cli            Pass through to install-protected-artifact.sh.
   --keep-work-dir               Keep downloaded files for debugging.
@@ -220,6 +224,12 @@ while [[ $# -gt 0 ]]; do
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;
+    --port)
+      require_arg "$1" "${2:-}"
+      PORT="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
     --wait-seconds)
       require_arg "$1" "${2:-}"
       WAIT_SECONDS="$2"
@@ -236,6 +246,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --allow-unsupported-os)
       ALLOW_UNSUPPORTED_OS=1
+      shift
+      ;;
+    --skip-license-precheck)
+      SKIP_LICENSE_PRECHECK=1
       shift
       ;;
     --skip-smoke)
@@ -468,6 +482,112 @@ PY
         ;;
     esac
   done < "$list_file"
+}
+
+read_token_from_env_file() {
+  local file="${1:-}"
+  [[ -n "$file" && -f "$file" ]] || return 0
+  (
+    set -a
+    # shellcheck source=/dev/null
+    . "$file" >/dev/null 2>&1 || exit 0
+    printf '%s' "${SESAME_DVR_MANAGEMENT_TOKEN:-}"
+  )
+}
+
+check_current_license() {
+  if [[ "$SKIP_LICENSE_PRECHECK" == "1" || "$PREFLIGHT_ONLY" == "1" ]]; then
+    return 0
+  fi
+
+  local body="$WORK_DIR/current-license.json"
+  local token="${SESAME_DVR_MANAGEMENT_TOKEN:-}"
+  local env_file="${SESAME_DVR_ENV_FILE:-$STATE_DIR/sesame-dvr.env}"
+  local curl_args=(-sS -o "$body" -w '%{http_code}' --max-time 8)
+
+  if [[ -z "$token" ]]; then
+    token="$(read_token_from_env_file "$env_file")"
+  fi
+  if [[ -n "$token" ]]; then
+    curl_args+=(-H "X-Management-Token: $token" -H "Authorization: Bearer $token")
+  fi
+  curl_args+=("http://127.0.0.1:$PORT/api/system/license")
+
+  local code rc
+  set +e
+  code="$(curl "${curl_args[@]}" 2>/dev/null)"
+  rc=$?
+  set -e
+
+  if [[ "$rc" -ne 0 || -z "$code" || "$code" == "000" ]]; then
+    warn "current license precheck skipped: runtime API is unavailable on 127.0.0.1:$PORT"
+    return 0
+  fi
+  if [[ "$code" == "401" || "$code" == "403" ]]; then
+    warn "current license precheck skipped: runtime API authorization failed"
+    return 0
+  fi
+  if [[ "$code" != 2* ]]; then
+    warn "current license precheck skipped: runtime API returned HTTP $code"
+    return 0
+  fi
+
+  local result
+  if ! result="$(python3 - "$body" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+try:
+    doc = json.loads(Path(sys.argv[1]).read_text())
+except Exception as exc:
+    print(f"unknown\tinvalid JSON: {exc}")
+    sys.exit(0)
+
+license_status = doc.get("license") or {}
+effective = license_status.get("effective") or {}
+status = license_status.get("status")
+valid = license_status.get("valid")
+effective_valid = effective.get("valid")
+reason = (
+    effective.get("reason")
+    or license_status.get("reason")
+    or effective.get("message")
+    or license_status.get("message")
+    or status
+    or "license_invalid"
+)
+
+if valid is False or effective_valid is False or status in {"invalid", "expired", "missing"}:
+    print(f"invalid\t{reason}")
+elif valid is True and (effective_valid is True or effective_valid is None) and status in {None, "valid"}:
+    print(f"valid\t{status or 'valid'}")
+else:
+    print(f"unknown\tstatus={status!r} valid={valid!r} effectiveValid={effective_valid!r}")
+PY
+  )"; then
+    warn "current license precheck skipped: could not parse runtime response"
+    return 0
+  fi
+
+  local state detail
+  state="${result%%$'\t'*}"
+  detail="$result"
+  if [[ "$result" == *$'\t'* ]]; then
+    detail="${result#*$'\t'}"
+  fi
+
+  case "$state" in
+    valid)
+      log "current license precheck passed: $detail"
+      ;;
+    invalid)
+      die "current license is not valid: $detail"
+      ;;
+    *)
+      warn "current license precheck inconclusive: $detail"
+      ;;
+  esac
 }
 
 selected_build_id() {
@@ -914,6 +1034,8 @@ main() {
   download_artifact_contract
   resolve_update_plan
   maybe_skip_same_build
+  write_update_stage "resolving" "Checking current license status"
+  check_current_license
   write_update_stage "downloading" "Downloading updater installer"
   download_installer
   write_update_stage "downloading" "Downloading selected artifact"

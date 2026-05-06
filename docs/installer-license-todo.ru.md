@@ -1069,7 +1069,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - запускает `install-protected-artifact.sh --repair`;
   - поддерживает `--preflight-only`.
 - [ ] `sesame-dvr-update` anchor-aware production command:
-  - проверить license status до update;
+  - [x] static updater перед скачиванием тяжелого artifact проверяет текущий
+    runtime `/api/system/license` и fail-closed, если API явно сообщает
+    invalid/expired/missing license;
+  - [ ] production anchor-aware updater должен перед запросом anchor проверять
+    license status/lease на license server;
   - скачать signed artifact;
   - verify signature;
   - определить, нужен ли новый `license_anchor.so`;

@@ -89,6 +89,23 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
     refute Enum.any?(entries, &Map.get(&1, :discontinuity))
   end
 
+  test "uses exact fmp4 fragment duration for archive hls playlist entries" do
+    {config, camera_name, root} = config_fixture()
+
+    write_hls_init(root, camera_name)
+    write_hls_m4s(root, camera_name, "2026-04-30/17/20260430_170300.m4s", 6.0)
+    write_hls_m4s(root, camera_name, "2026-04-30/17/20260430_170307.m4s", 3.0)
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{relative: "2026-04-30/17/20260430_170300.m4s", unix: 1_777_557_780},
+        %{relative: "2026-04-30/17/20260430_170307.m4s", unix: 1_777_557_787}
+      ])
+
+    assert Enum.map(entries, & &1.duration) == [6.0, 3.0]
+    refute Enum.any?(entries, &Map.get(&1, :discontinuity))
+  end
+
   test "skips init-only self-initializing fmp4 segments" do
     {config, camera_name, root} = config_fixture()
 
@@ -136,6 +153,68 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, [box("ftyp", "isom"), box("moov", "metadata"), box("styp", "msdh")])
     path
+  end
+
+  defp write_hls_init(root, camera_name) do
+    path = Path.join([Config.segments_root(%Config{dvr_root: root}), camera_name, "init.mp4"])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, init_mp4())
+    path
+  end
+
+  defp write_hls_m4s(root, camera_name, relative, duration_seconds) do
+    path = Path.join([Config.segments_root(%Config{dvr_root: root}), camera_name, relative])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, media_fragment(duration_seconds))
+    path
+  end
+
+  defp init_mp4(track_id \\ 1, timescale \\ 90_000) do
+    [
+      box("ftyp", "isom"),
+      box(
+        "moov",
+        box(
+          "trak",
+          box("tkhd", tkhd(track_id)) <>
+            box("mdia", box("mdhd", mdhd(timescale)))
+        )
+      )
+    ]
+  end
+
+  defp media_fragment(duration_seconds, track_id \\ 1, timescale \\ 90_000) do
+    sample_count = 30
+    default_sample_duration = round(duration_seconds * timescale / sample_count)
+
+    [
+      box("styp", "msdh"),
+      box(
+        "moof",
+        box(
+          "traf",
+          box("tfhd", tfhd_default_duration(track_id, default_sample_duration)) <>
+            box("trun", trun_default_samples(sample_count))
+        )
+      ),
+      box("mdat", "media")
+    ]
+  end
+
+  defp tkhd(track_id) do
+    <<0::8, 0::24, 0::32, 0::32, track_id::32, 0::32>>
+  end
+
+  defp mdhd(timescale) do
+    <<0::8, 0::24, 0::32, 0::32, timescale::32, 0::32, 0::16, 0::16>>
+  end
+
+  defp tfhd_default_duration(track_id, default_sample_duration) do
+    <<0::8, 0x000008::24, track_id::32, default_sample_duration::32>>
+  end
+
+  defp trun_default_samples(sample_count) do
+    <<0::8, 0::24, sample_count::32>>
   end
 
   defp box(type, payload) do

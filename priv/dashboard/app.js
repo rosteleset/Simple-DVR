@@ -1283,7 +1283,7 @@
   function formatTooltipTime(unixMs) {
     const date = new Date(unixMs);
     if (Number.isNaN(date.getTime())) return "-";
-    return date.toLocaleString([], {
+    return date.toLocaleString(currentLocale(), {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -1296,9 +1296,9 @@
   function formatChartTime(unixMs) {
     const date = new Date(unixMs);
     if (state.historyRange === "1h" || state.historyRange === "6h") {
-      return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return date.toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" });
     }
-    return date.toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+    return date.toLocaleString(currentLocale(), { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   }
 
   function renderHost(host) {
@@ -1974,7 +1974,11 @@
 
   function formatNumber(value) {
     if (value == null || Number.isNaN(Number(value))) return "-";
-    return Number(value).toLocaleString([], { maximumFractionDigits: 1 });
+    return Number(value).toLocaleString(currentLocale(), { maximumFractionDigits: 1 });
+  }
+
+  function currentLocale() {
+    return window.SesameI18n ? window.SesameI18n.locale() : [];
   }
 
   function numberOrNull(value) {

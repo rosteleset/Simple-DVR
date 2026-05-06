@@ -1,9 +1,22 @@
 defmodule SesameDvr.DVR.MP4SegmentInfo do
   @moduledoc false
 
+  import Bitwise
+
   @container_boxes MapSet.new(["moof", "traf"])
   @cache_table __MODULE__
   @cache_max_entries 100_000
+  @tfhd_base_data_offset_present 0x000001
+  @tfhd_sample_description_index_present 0x000002
+  @tfhd_default_sample_duration_present 0x000008
+  @tfhd_default_sample_size_present 0x000010
+  @tfhd_default_sample_flags_present 0x000020
+  @trun_data_offset_present 0x000001
+  @trun_first_sample_flags_present 0x000004
+  @trun_sample_duration_present 0x000100
+  @trun_sample_size_present 0x000200
+  @trun_sample_flags_present 0x000400
+  @trun_sample_composition_time_offsets_present 0x000800
 
   def for_file(path) when is_binary(path) do
     with {:ok, %{size: size, mtime: mtime}} when size > 0 <- File.stat(path) do
@@ -15,6 +28,19 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   end
 
   def for_file(_path), do: {:error, :invalid_path}
+
+  def duration(path, init_path \\ nil)
+
+  def duration(path, init_path) when is_binary(path) do
+    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- File.stat(path) do
+      cached_or_parse_duration(path, size, mtime, init_path)
+    else
+      {:ok, %{size: _size}} -> {:error, :empty_file}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def duration(_path, _init_path), do: {:error, :invalid_path}
 
   def clear_cache do
     case :ets.whereis(@cache_table) do
@@ -60,6 +86,51 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
     end
   end
 
+  defp cached_or_parse_duration(path, size, mtime, init_path) do
+    cached_or_parse_duration(path, size, mtime, init_path, true)
+  end
+
+  defp cached_or_parse_duration(path, size, mtime, init_path, retry?) do
+    table = cache_table()
+    key = duration_cache_key(path, size, mtime, init_path)
+
+    try do
+      case :ets.lookup(table, key) do
+        [{^key, result}] ->
+          result
+
+        [] ->
+          result = parse_duration_path(path, init_path)
+
+          if match?({:ok, _duration}, result) do
+            prune_cache_if_needed(table)
+            :ets.insert(table, {key, result})
+          end
+
+          result
+      end
+    rescue
+      ArgumentError ->
+        if retry? do
+          cached_or_parse_duration(path, size, mtime, init_path, false)
+        else
+          parse_duration_path(path, init_path)
+        end
+    end
+  end
+
+  defp duration_cache_key(path, size, mtime, init_path) when is_binary(init_path) do
+    init_version =
+      case File.stat(init_path) do
+        {:ok, %{size: init_size, mtime: init_mtime}} -> {init_path, init_size, init_mtime}
+        {:error, reason} -> {init_path, reason}
+      end
+
+    {:duration, path, size, mtime, init_version}
+  end
+
+  defp duration_cache_key(path, size, mtime, _init_path), do: {:duration, path, size, mtime}
+
   defp prune_cache_if_needed(table) do
     case :ets.info(table, :size) do
       size when is_integer(size) and size >= @cache_max_entries ->
@@ -73,6 +144,17 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   defp parse_path(path, size) do
     with {:ok, result} <- File.open(path, [:read, :binary], &parse_file(&1, size)) do
       result
+    end
+  end
+
+  defp parse_duration_path(path, init_path) do
+    with {:ok, %{size: size}} when size > 0 <- File.stat(path),
+         {:ok, result} <-
+           File.open(path, [:read, :binary], &parse_duration_file(&1, size, init_path)) do
+      result
+    else
+      {:ok, %{size: _size}} -> {:error, :empty_file}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -101,15 +183,47 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
          {:ok, moov_end} <- moov_end(boxes),
          :ok <- validate_media_boxes(io, boxes),
          true <- moov_end < size do
-      {:ok,
-       %{
-         init: %{offset: 0, length: moov_end},
-         media: %{offset: moov_end, length: size - moov_end},
-         base_decode_time: first_base_decode_time(io, boxes)
-       }}
+      info = %{
+        init: %{offset: 0, length: moov_end},
+        media: %{offset: moov_end, length: size - moov_end},
+        base_decode_time: first_base_decode_time(io, boxes)
+      }
+
+      {:ok, maybe_put_duration(info, io, boxes)}
     else
       false -> {:error, :missing_media_range}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp parse_duration_file(io, size, init_path) do
+    with {:ok, boxes} <- read_boxes(io, 0, size, []),
+         :ok <- validate_fragment_boxes(io, boxes),
+         {:ok, timescales} <- duration_timescales(io, boxes, init_path),
+         {:ok, track_ticks} <- fragment_track_ticks(io, boxes),
+         {:ok, duration} <- duration_seconds(track_ticks, timescales) do
+      {:ok, duration}
+    else
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp maybe_put_duration(info, io, boxes) do
+    with timescales when map_size(timescales) > 0 <- track_timescales(io, boxes),
+         {:ok, track_ticks} <- fragment_track_ticks(io, boxes),
+         {:ok, duration} <- duration_seconds(track_ticks, timescales) do
+      Map.put(info, :duration, duration)
+    else
+      _other -> info
+    end
+  end
+
+  defp validate_fragment_boxes(io, boxes) do
+    with true <- Enum.any?(boxes, &find_box?(io, &1, "moof")),
+         true <- Enum.any?(boxes, &media_mdat?(io, &1)) do
+      :ok
+    else
+      false -> {:error, :missing_media_payload}
     end
   end
 
@@ -179,6 +293,295 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   end
 
   defp read_tfdt_base_decode_time(_io, _box), do: nil
+
+  defp duration_timescales(io, boxes, init_path) do
+    case track_timescales(io, boxes) do
+      timescales when map_size(timescales) > 0 ->
+        {:ok, timescales}
+
+      _empty ->
+        track_timescales_from_init(init_path)
+    end
+  end
+
+  defp track_timescales_from_init(init_path) when is_binary(init_path) do
+    with {:ok, %{size: size}} when size > 0 <- File.stat(init_path),
+         {:ok, result} <-
+           File.open(init_path, [:read, :binary], fn io ->
+             with {:ok, boxes} <- read_boxes(io, 0, size, []),
+                  timescales when map_size(timescales) > 0 <- track_timescales(io, boxes) do
+               {:ok, timescales}
+             else
+               {:error, reason} -> {:error, reason}
+               _other -> {:error, :missing_track_timescale}
+             end
+           end) do
+      result
+    else
+      {:ok, %{size: _size}} -> {:error, :empty_init_file}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp track_timescales_from_init(_init_path), do: {:error, :missing_init}
+
+  defp track_timescales(io, boxes) do
+    boxes
+    |> Enum.filter(&(&1.type == "moov"))
+    |> Enum.flat_map(&child_boxes(io, &1))
+    |> Enum.filter(&(&1.type == "trak"))
+    |> Enum.reduce(%{}, fn trak, acc ->
+      case track_info(io, trak) do
+        %{track_id: track_id, timescale: timescale}
+        when is_integer(track_id) and track_id > 0 and is_integer(timescale) and timescale > 0 ->
+          Map.put(acc, track_id, timescale)
+
+        _other ->
+          acc
+      end
+    end)
+  end
+
+  defp track_info(io, trak) do
+    children = child_boxes(io, trak)
+    track_id = Enum.find_value(children, &read_tkhd_track_id(io, &1))
+    timescale = Enum.find_value(children, &mdia_timescale(io, &1))
+
+    if is_integer(track_id) and is_integer(timescale) do
+      %{track_id: track_id, timescale: timescale}
+    else
+      nil
+    end
+  end
+
+  defp mdia_timescale(io, %{type: "mdia"} = mdia) do
+    child_boxes(io, mdia)
+    |> Enum.find_value(&read_mdhd_timescale(io, &1))
+  end
+
+  defp mdia_timescale(_io, _box), do: nil
+
+  defp read_tkhd_track_id(io, %{type: "tkhd", offset: offset, header_size: header_size}) do
+    payload_offset = offset + header_size
+
+    case pread(io, payload_offset, 24) do
+      {:ok, <<1::8, _flags::binary-size(3), _creation::64, _modification::64, track_id::32>>} ->
+        positive_integer(track_id)
+
+      _other ->
+        case pread(io, payload_offset, 16) do
+          {:ok, <<0::8, _flags::binary-size(3), _creation::32, _modification::32, track_id::32>>} ->
+            positive_integer(track_id)
+
+          _other ->
+            nil
+        end
+    end
+  end
+
+  defp read_tkhd_track_id(_io, _box), do: nil
+
+  defp read_mdhd_timescale(io, %{type: "mdhd", offset: offset, header_size: header_size}) do
+    payload_offset = offset + header_size
+
+    case pread(io, payload_offset, 24) do
+      {:ok, <<1::8, _flags::binary-size(3), _creation::64, _modification::64, timescale::32>>} ->
+        positive_integer(timescale)
+
+      _other ->
+        case pread(io, payload_offset, 16) do
+          {:ok, <<0::8, _flags::binary-size(3), _creation::32, _modification::32, timescale::32>>} ->
+            positive_integer(timescale)
+
+          _other ->
+            nil
+        end
+    end
+  end
+
+  defp read_mdhd_timescale(_io, _box), do: nil
+
+  defp fragment_track_ticks(io, boxes) do
+    durations =
+      boxes
+      |> Enum.filter(&(&1.type == "moof"))
+      |> Enum.reduce(%{}, fn moof, acc ->
+        child_boxes(io, moof)
+        |> Enum.filter(&(&1.type == "traf"))
+        |> Enum.reduce(acc, &put_traf_duration(io, &1, &2))
+      end)
+
+    if map_size(durations) > 0 do
+      {:ok, durations}
+    else
+      {:error, :missing_fragment_duration}
+    end
+  end
+
+  defp put_traf_duration(io, traf, acc) do
+    children = child_boxes(io, traf)
+
+    with %{track_id: track_id} = tfhd <- Enum.find_value(children, &read_tfhd(io, &1)),
+         duration when is_integer(duration) and duration > 0 <-
+           traf_duration_ticks(io, children, tfhd) do
+      Map.update(acc, track_id, duration, &(&1 + duration))
+    else
+      _other -> acc
+    end
+  end
+
+  defp read_tfhd(io, %{type: "tfhd", offset: offset, header_size: header_size, size: size}) do
+    payload_size = size - header_size
+
+    with {:ok, payload} <- pread(io, offset + header_size, payload_size),
+         <<_version::8, flags::24, track_id::32, rest::binary>> <- payload,
+         {:ok, rest} <- maybe_skip_flag(rest, flags, @tfhd_base_data_offset_present, 8),
+         {:ok, rest} <- maybe_skip_flag(rest, flags, @tfhd_sample_description_index_present, 4),
+         {default_sample_duration, rest} <-
+           maybe_take_u32_flag(rest, flags, @tfhd_default_sample_duration_present),
+         {:ok, rest} <- maybe_skip_flag(rest, flags, @tfhd_default_sample_size_present, 4),
+         {:ok, _rest} <- maybe_skip_flag(rest, flags, @tfhd_default_sample_flags_present, 4),
+         track_id when is_integer(track_id) and track_id > 0 <- track_id do
+      %{track_id: track_id, default_sample_duration: default_sample_duration}
+    else
+      _other -> nil
+    end
+  end
+
+  defp read_tfhd(_io, _box), do: nil
+
+  defp traf_duration_ticks(io, children, tfhd) do
+    duration =
+      children
+      |> Enum.filter(&(&1.type == "trun"))
+      |> Enum.reduce(0, fn trun, acc ->
+        case read_trun_duration(io, trun, tfhd.default_sample_duration) do
+          duration when is_integer(duration) and duration > 0 -> acc + duration
+          _other -> acc
+        end
+      end)
+
+    if duration > 0, do: duration, else: nil
+  end
+
+  defp read_trun_duration(
+         io,
+         %{type: "trun", offset: offset, header_size: header_size, size: size},
+         default_sample_duration
+       ) do
+    payload_size = size - header_size
+
+    with {:ok, payload} <- pread(io, offset + header_size, payload_size),
+         <<_version::8, flags::24, sample_count::32, rest::binary>> <- payload,
+         {:ok, rest} <- maybe_skip_flag(rest, flags, @trun_data_offset_present, 4),
+         {:ok, rest} <- maybe_skip_flag(rest, flags, @trun_first_sample_flags_present, 4) do
+      cond do
+        sample_count <= 0 ->
+          nil
+
+        flag?(flags, @trun_sample_duration_present) ->
+          case trun_explicit_duration(rest, sample_count, flags, 0) do
+            {:ok, duration} -> duration
+            :error -> nil
+          end
+
+        is_integer(default_sample_duration) and default_sample_duration > 0 ->
+          sample_count * default_sample_duration
+
+        true ->
+          nil
+      end
+    else
+      _other -> nil
+    end
+  end
+
+  defp read_trun_duration(_io, _box, _default_sample_duration), do: nil
+
+  defp trun_explicit_duration(_rest, 0, _flags, acc), do: {:ok, acc}
+
+  defp trun_explicit_duration(rest, sample_count, flags, acc) do
+    with {duration, rest} <- take_u32(rest),
+         {:ok, rest} <- maybe_skip_flag(rest, flags, @trun_sample_size_present, 4),
+         {:ok, rest} <- maybe_skip_flag(rest, flags, @trun_sample_flags_present, 4),
+         {:ok, rest} <-
+           maybe_skip_flag(rest, flags, @trun_sample_composition_time_offsets_present, 4) do
+      trun_explicit_duration(rest, sample_count - 1, flags, acc + duration)
+    else
+      _other -> :error
+    end
+  end
+
+  defp duration_seconds(track_ticks, timescales) do
+    fallback_timescale = sole_timescale(timescales)
+
+    durations =
+      track_ticks
+      |> Enum.flat_map(fn {track_id, ticks} ->
+        timescale = Map.get(timescales, track_id) || fallback_timescale
+
+        if is_integer(timescale) and timescale > 0 and is_integer(ticks) and ticks > 0 do
+          [ticks / timescale]
+        else
+          []
+        end
+      end)
+
+    case durations do
+      [] -> {:error, :missing_track_timescale}
+      values -> {:ok, Enum.max(values)}
+    end
+  end
+
+  defp sole_timescale(timescales) when map_size(timescales) == 1 do
+    timescales |> Map.values() |> hd()
+  end
+
+  defp sole_timescale(_timescales), do: nil
+
+  defp find_box?(_io, %{type: type}, type), do: true
+
+  defp find_box?(io, box, wanted_type) do
+    if box.type in ["moof", "traf", "moov", "trak", "mdia"] do
+      child_boxes(io, box)
+      |> Enum.any?(&find_box?(io, &1, wanted_type))
+    else
+      false
+    end
+  end
+
+  defp child_boxes(io, box) do
+    children_start = box.offset + box.header_size
+    children_size = box.size - box.header_size
+
+    case read_boxes(io, children_start, children_size, []) do
+      {:ok, children} -> children
+      {:error, _reason} -> []
+    end
+  end
+
+  defp maybe_skip_flag(rest, flags, flag, count) do
+    if flag?(flags, flag), do: skip_bytes(rest, count), else: {:ok, rest}
+  end
+
+  defp maybe_take_u32_flag(rest, flags, flag) do
+    if flag?(flags, flag), do: take_u32(rest), else: {nil, rest}
+  end
+
+  defp flag?(flags, flag), do: band(flags, flag) == flag
+
+  defp take_u32(<<value::32, rest::binary>>), do: {value, rest}
+  defp take_u32(_rest), do: :error
+
+  defp skip_bytes(rest, count) when byte_size(rest) >= count do
+    <<_skip::binary-size(count), next::binary>> = rest
+    {:ok, next}
+  end
+
+  defp skip_bytes(_rest, _count), do: :error
+
+  defp positive_integer(value) when is_integer(value) and value > 0, do: value
+  defp positive_integer(_value), do: nil
 
   defp read_boxes(_io, _offset, size, acc) when size <= 0, do: {:ok, Enum.reverse(acc)}
 

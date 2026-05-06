@@ -55,7 +55,8 @@
     cleanupIntervalMinutes: "integer",
     archiveStaleRestartEnabled: "boolean",
     archiveStaleRestartAfterSeconds: "integer",
-    authBackendUrl: "optional-string"
+    authBackendUrl: "optional-string",
+    interfaceLanguage: "string"
   };
   const HLS_BUFFER_CONFIG = {
     lowLatencyMode: true,
@@ -1105,6 +1106,9 @@
     const data = await jsonApi("/api/config", "PATCH", serverConfigPayload());
     state.serverConfig = data || {};
     renderServerConfig();
+    if (window.SesameI18n && data && data.interfaceLanguage) {
+      await window.SesameI18n.setLanguage(data.interfaceLanguage);
+    }
     await loadStreams(true, { forceRender: true, refreshRanges: false });
     toast("Глобальные настройки сохранены");
   }
@@ -6530,7 +6534,7 @@
   }
 
   function shortDateTime(unix) {
-    return new Date(unix * 1000).toLocaleString([], {
+    return new Date(unix * 1000).toLocaleString(currentLocale(), {
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
@@ -6541,10 +6545,10 @@
   function formatTimelineLabel(unix, spanSeconds) {
     const date = new Date(unix * 1000);
     if (spanSeconds <= 6 * 3600) {
-      return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      return date.toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
     if (spanSeconds <= 2 * 86_400) {
-      return date.toLocaleString([], {
+      return date.toLocaleString(currentLocale(), {
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
@@ -6552,6 +6556,10 @@
       });
     }
     return shortDateTime(unix);
+  }
+
+  function currentLocale() {
+    return window.SesameI18n ? window.SesameI18n.locale() : [];
   }
 
   function numberValue(value) {

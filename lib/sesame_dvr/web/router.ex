@@ -14,6 +14,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.DashboardController
   alias SesameDvr.Web.HLSSessionStore
+  alias SesameDvr.Web.I18nController
   alias SesameDvr.Web.LiveController
   alias SesameDvr.Web.LogController
   alias SesameDvr.Web.OnvifController
@@ -68,6 +69,14 @@ defmodule SesameDvr.Web.Router do
 
   get "/player/:asset" do
     PlayerController.asset(conn, asset)
+  end
+
+  get "/i18n/:asset" do
+    I18nController.asset(conn, asset)
+  end
+
+  get "/api/i18n" do
+    I18nController.show(conn)
   end
 
   get "/api/system/status" do

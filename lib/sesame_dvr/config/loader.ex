@@ -35,6 +35,7 @@ defmodule SesameDvr.Config.Loader do
          dvr_root: string_value(raw, "dvrRoot", "/var/dvr"),
          ffmpeg_restart_delay_ms: integer_value(raw, "ffmpegRestartDelayMs", 5_000),
          camera_stop_timeout_ms: integer_value(raw, "cameraStopTimeoutMs", 3_000),
+         interface_language: interface_language_value(raw, "interfaceLanguage", "ru"),
          admin_ui_password_hash: optional_string(raw, "adminUiPasswordHash"),
          management_token_hash: optional_string(raw, "managementTokenHash"),
          preview_enabled: boolean_value(raw, "previewEnabled", true),
@@ -235,6 +236,18 @@ defmodule SesameDvr.Config.Loader do
 
   defp source_value(raw) do
     optional_string(raw, "source") || optional_string(raw, "rtsp")
+  end
+
+  defp interface_language_value(raw, key, default) do
+    value =
+      raw
+      |> optional_string(key)
+      |> case do
+        nil -> default
+        language -> language |> String.trim() |> String.downcase()
+      end
+
+    if value in Config.supported_interface_languages(), do: value, else: default
   end
 
   defp normalize_onvif_host(host) do

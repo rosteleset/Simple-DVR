@@ -41,10 +41,55 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     segment_uri = "/dvr/#{camera_name}/#{relative}"
 
     entry
-    |> Map.take([:duration, :unix])
+    |> Map.take([:duration, :duration_exact, :unix])
     |> Map.put(:segment_uri, segment_uri)
+    |> put_duration(camera_name, segments_root, init_resolver, entry)
     |> put_init(camera_name, segments_root, init_resolver, entry, segment_uri)
     |> List.wrap()
+  end
+
+  defp put_duration(playlist_entry, camera_name, segments_root, init_resolver, entry) do
+    full_path = Path.join([segments_root, camera_name, entry.relative])
+
+    cond do
+      Map.get(playlist_entry, :duration_exact) == true ->
+        playlist_entry
+
+      StorageLayout.self_initializing?(entry) ->
+        put_duration_from_self_initializing(playlist_entry, full_path)
+
+      Map.get(entry, :layout) == :hls_fmp4_m4s or
+          String.ends_with?(String.downcase(entry.relative), ".m4s") ->
+        init_path = InitMap.init_path_for_segment(init_resolver, entry.unix)
+        put_duration_from_media_fragment(playlist_entry, full_path, init_path)
+
+      true ->
+        playlist_entry
+    end
+  end
+
+  defp put_duration_from_self_initializing(playlist_entry, full_path) do
+    case MP4SegmentInfo.duration(full_path) do
+      {:ok, duration} ->
+        playlist_entry
+        |> Map.put(:duration, duration)
+        |> Map.put(:duration_exact, true)
+
+      {:error, _reason} ->
+        playlist_entry
+    end
+  end
+
+  defp put_duration_from_media_fragment(playlist_entry, full_path, init_path) do
+    case MP4SegmentInfo.duration(full_path, init_path) do
+      {:ok, duration} ->
+        playlist_entry
+        |> Map.put(:duration, duration)
+        |> Map.put(:duration_exact, true)
+
+      {:error, _reason} ->
+        playlist_entry
+    end
   end
 
   defp put_init(playlist_entry, camera_name, segments_root, init_resolver, entry, segment_uri) do
@@ -58,6 +103,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
           |> Map.put(:init_byterange, info.init)
           |> Map.put(:segment_byterange, info.media)
           |> Map.put(:init_discontinuity_key, :self_initializing_fmp4)
+          |> maybe_put_exact_duration(info)
           |> maybe_put_base_decode_time(info.base_decode_time)
 
         {:error, _reason} ->
@@ -71,12 +117,16 @@ defmodule SesameDvr.DVR.PlaylistEntries do
 
   defp replace_duration_with_inferred?(entry, inferred_duration, segment_duration)
        when is_number(inferred_duration) and inferred_duration > 0 do
-    case Map.get(entry, :duration) do
-      duration when is_number(duration) and duration > 0 ->
-        stale_fallback_duration?(duration, inferred_duration, segment_duration)
+    if Map.get(entry, :duration_exact) == true do
+      false
+    else
+      case Map.get(entry, :duration) do
+        duration when is_number(duration) and duration > 0 ->
+          stale_fallback_duration?(duration, inferred_duration, segment_duration)
 
-      _duration ->
-        true
+        _duration ->
+          true
+      end
     end
   end
 
@@ -95,6 +145,15 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   defp maybe_put_base_decode_time(entry, base_decode_time) when is_integer(base_decode_time) do
     Map.put(entry, :base_decode_time, base_decode_time)
   end
+
+  defp maybe_put_exact_duration(entry, %{duration: duration})
+       when is_number(duration) and duration > 0 do
+    entry
+    |> Map.put(:duration, duration)
+    |> Map.put(:duration_exact, true)
+  end
+
+  defp maybe_put_exact_duration(entry, _info), do: entry
 
   defp mark_discontinuities(entries, segment_duration) do
     {marked, _previous} =

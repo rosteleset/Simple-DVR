@@ -1012,16 +1012,34 @@
           </div>
           <form class="global-config-form" id="global-config-form">
             <div class="section-head">
-              <h4>Global config</h4>
+              <h4 data-i18n="globalConfig">Global config</h4>
               <button type="submit">Сохранить</button>
             </div>
             <div class="global-settings-grid">
               <label>
-                DVR root
+                <span data-i18n="interfaceLanguage">Interface language</span>
+                <select id="interface-language-input" data-global-config-field="interfaceLanguage">
+                  <option value="ru">Русский</option>
+                  <option value="en">English</option>
+                  <option value="de">Deutsch</option>
+                  <option value="fr">Français</option>
+                  <option value="es">Español</option>
+                  <option value="it">Italiano</option>
+                  <option value="pt">Português</option>
+                  <option value="bg">Български</option>
+                  <option value="pl">Polski</option>
+                  <option value="zh">中文</option>
+                  <option value="ja">日本語</option>
+                  <option value="ko">한국어</option>
+                  <option value="ar">العربية</option>
+                </select>
+              </label>
+              <label>
+                <span data-i18n="dvrRoot">DVR root</span>
                 <input data-global-config-field="dvrRoot" type="text" />
               </label>
               <label>
-                Ingest producer
+                <span data-i18n="ingestProducer">Ingest producer</span>
                 <select data-global-config-field="ingestProducer">
                   <option value="ffmpeg_nif">ffmpeg_nif</option>
                   <option value="ffmpeg">ffmpeg</option>
@@ -1081,8 +1099,8 @@
               </label>
             </div>
             <div class="settings-checks">
-              <label><input data-global-config-field="previewEnabled" type="checkbox" /> Preview enabled</label>
-              <label><input data-global-config-field="previewJpegEnabled" type="checkbox" /> Preview JPG enabled</label>
+              <label><input data-global-config-field="previewEnabled" type="checkbox" /> <span data-i18n="previewEnabled">Preview enabled</span></label>
+              <label><input data-global-config-field="previewJpegEnabled" type="checkbox" /> <span data-i18n="previewJpgEnabled">Preview JPG enabled</span></label>
               <label><input data-global-config-field="archiveStaleRestartEnabled" type="checkbox" /> Archive stale restart</label>
             </div>
           </form>
@@ -1095,6 +1113,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>
     </button>
     <div class="toast" id="toast" aria-live="polite"></div>
+    <script src="/i18n/i18n.js"></script>
     <script src="/dashboard/app.js"></script>
     <script src="/admin/timeline.js"></script>
     <script src="/admin/app.js"></script>

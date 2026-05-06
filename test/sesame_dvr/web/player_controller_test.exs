@@ -38,6 +38,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert conn.resp_body =~ ~s(id="selection-end")
     assert conn.resp_body =~ ~s(id="selection-toggle")
     assert conn.resp_body =~ ~s(id="motion-playback-toggle")
+    assert conn.resp_body =~ "/i18n/i18n.js"
     assert conn.resp_body =~ "/player/app.js"
     assert conn.resp_body =~ "/player/styles.css"
   end

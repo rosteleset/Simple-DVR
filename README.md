@@ -222,6 +222,13 @@ The panel can:
 
 The old `/dashboard` URL redirects to `/admin#dashboard` for compatibility.
 
+The admin UI, dashboard, and embed/player load interface strings through
+`/i18n/index.json` plus one language file per locale, for example
+`/i18n/ru.json` or `/i18n/en.json`. Translation keys are stable English ids.
+The persisted `interfaceLanguage` config field selects the default UI language;
+it defaults to `ru` and can be changed from Settings. Player pages can also be
+opened with `?lang=<code>` for a per-link override.
+
 The static `/admin` page is served by the application, but management and system-status data still go through `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, or `/api/system/*` and use the same local-only/token protection. For production access, prefer an SSH tunnel to `127.0.0.1:3000`; if you intentionally expose remote management, configure a token and set `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true`.
 
 The panel can preload a token from `/admin?token=<token>` or `/dashboard?token=<token>`; `management_token` and `managementToken` are also accepted. The browser saves it to `sessionStorage` and removes the token from the address bar. Query-string tokens can still appear in access logs before that cleanup, so treat such links as sensitive.

@@ -142,6 +142,12 @@ Create or update stream payloads use the same camera fields as `config.json`: `n
 
 ONVIF inventory is stored in `config.json` as `onvifDevices[]`. `POST /api/onvif/devices/scan` builds candidates from camera RTSP `source` URLs, reusing host, login, and password, then verifies `GetDeviceInformation` with WS-Security UsernameToken and adds only successful non-duplicates. If ONVIF capabilities advertise Events/Device XAddr on a different host, Sesame DVR rewrites that XAddr to the configured device host/port so PullPoint still works behind NAT/VPN and with cameras that publish an unreachable address. `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot, and the current collector list is available through `GET /api/onvif/events/subscriptions`. The global `onvifEventPullIntervalMs` setting defaults collector polling to 5000 ms; device-level `eventsPullIntervalMs` overrides it. A collector schedules its next PullMessages request only after the previous request finishes.
 
+The global `interfaceLanguage` setting controls the default language for the
+admin UI, dashboard, and embed/player. It defaults to `ru`. Supported values are
+`ru`, `en`, `de`, `fr`, `es`, `it`, `pt`, `bg`, `pl`, `zh`, `ja`, `ko`, and
+`ar`. Translation files live as separate JSON files under `priv/i18n/`, with
+English string ids and localized values.
+
 Disabled streams remain in config and in `GET /api/streams`, but their camera runtime supervisor is not started at boot. When a stream is enabled, the runtime supervisor and ingest producer runner are started lazily; disabling the stream stops them again. Segment indexes are managed separately so archive metadata can still be read without holding per-camera runtime processes.
 
 `start` and `stop` are runtime-only operations. They do not update `config.json`: `start` can temporarily run a disabled stream, and `stop` can temporarily stop an enabled stream. `enable` and `disable` are persistent operations: they change `enabled` in config, clear any temporary runtime override, and synchronize runtime with the new desired state.

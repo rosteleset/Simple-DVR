@@ -429,7 +429,8 @@ defmodule SesameDvr.Config.Store do
                        ])
 
   @enum_global_values %{
-    "ingestProducer" => ["ffmpeg_nif", "ffmpeg"]
+    "ingestProducer" => ["ffmpeg_nif", "ffmpeg"],
+    "interfaceLanguage" => Config.supported_interface_languages()
   }
 
   @global_config_keys MapSet.union(

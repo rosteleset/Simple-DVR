@@ -2151,7 +2151,7 @@
   }
 
   function formatDateTime(unix) {
-    return new Date(unix * 1000).toLocaleString([], {
+    return new Date(unix * 1000).toLocaleString(currentLocale(), {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -2162,7 +2162,7 @@
   }
 
   function formatShortDateTime(unix) {
-    return new Date(unix * 1000).toLocaleString([], {
+    return new Date(unix * 1000).toLocaleString(currentLocale(), {
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
@@ -2171,7 +2171,7 @@
   }
 
   function formatHandleTime(unix) {
-    return new Date(unix * 1000).toLocaleTimeString([], {
+    return new Date(unix * 1000).toLocaleTimeString(currentLocale(), {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit"
@@ -2195,7 +2195,11 @@
         : span > 36 * 3600
         ? { month: "2-digit", day: "2-digit", hour: "2-digit" }
         : { hour: "2-digit", minute: "2-digit" };
-    return new Date(unix * 1000).toLocaleString([], options);
+    return new Date(unix * 1000).toLocaleString(currentLocale(), options);
+  }
+
+  function currentLocale() {
+    return window.SesameI18n ? window.SesameI18n.locale() : [];
   }
 
   init();

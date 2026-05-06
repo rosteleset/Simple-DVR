@@ -3105,6 +3105,11 @@ label {
   padding: 0;
 }
 
+#page-main .layout {
+  max-width: 1540px;
+  margin: 0 auto;
+}
+
 .top-page.page-content > .panel,
 .dashboard {
   padding: 22px;
