@@ -356,7 +356,7 @@ fallback вместо protected NIF path.
     перезаписывает этот детальный terminal status общим `success`.
 - native license/anchor guard foundation:
   - NIF держит internal license state и capability checks для protected native
-    paths;
+    paths в отдельном Rust-модуле `license_guard`;
   - добавлены NIF API `license_capabilities`, `anchor_load`, `anchor_status`,
     `anchor_clear`;
   - `anchor_load` проверяет SHA256 файла до перевода anchor state в valid;
@@ -868,7 +868,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 
 ## Phase 4: native license guard в NIF
 
-- [ ] Добавить Rust-модуль `license_guard`.
+- [x] Добавить Rust-модуль `license_guard`.
 - [ ] NIF API:
   - [ ] `license_load(license_json, lease_json, fingerprint_json)` с native
     signature verification;
