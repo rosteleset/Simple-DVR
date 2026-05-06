@@ -114,6 +114,8 @@ docker info >/dev/null
 docker_env=(
   -e CARGO_HOME=/work/cargo-home
   -e CARGO_TARGET_DIR=/work/cargo-target
+  -e CARGO_INCREMENTAL=0
+  -e SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1}"
   -e TMPDIR=/work/tmp
 )
 if [[ -n "${SESAME_DVR_ANCHOR_SECRET_HEX:-}" ]]; then

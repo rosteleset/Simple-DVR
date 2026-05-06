@@ -960,7 +960,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     local builder;
   - [x] добавить Linux amd64 builder path через
     `scripts/build-license-anchor-linux-amd64.sh`;
-  - зафиксировать deterministic build flags для выбранного target.
+  - [x] зафиксировать deterministic build flags для выбранного target:
+    `CARGO_INCREMENTAL=0`, fixed fallback `SOURCE_DATE_EPOCH`, release
+    codegen-units=1, strip symbols, panic=abort и path remap.
 - [ ] Anchor вшивает:
   - allowed fingerprint hash;
   - activation id;

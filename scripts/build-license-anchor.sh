@@ -151,6 +151,15 @@ require_exported_symbols() {
   done
 }
 
+append_rustflag() {
+  local flag="$1"
+
+  case " ${RUSTFLAGS:-} " in
+    *" $flag "*) ;;
+    *) RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$flag" ;;
+  esac
+}
+
 require_value "--fingerprint-sha256" "$fingerprint_sha256"
 require_value "--activation-id" "$activation_id"
 require_value "--license-id" "$license_id"
@@ -176,6 +185,18 @@ export SESAME_DVR_ANCHOR_LICENSE_ID="$license_id"
 export SESAME_DVR_ANCHOR_BUILD_ID="$build_id"
 export SESAME_DVR_ANCHOR_BUILD_CHANNEL="$build_channel"
 export SESAME_DVR_ANCHOR_SECRET_HEX="$secret_hex"
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1}"
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-false}"
+export CARGO_PROFILE_RELEASE_INCREMENTAL="${CARGO_PROFILE_RELEASE_INCREMENTAL:-false}"
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
+export CARGO_PROFILE_RELEASE_PANIC="${CARGO_PROFILE_RELEASE_PANIC:-abort}"
+export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
+
+append_rustflag "--remap-path-prefix=$ROOT_DIR=/sesame-dvr"
+append_rustflag "--remap-path-prefix=$ANCHOR_DIR=/sesame-dvr/native/license_anchor"
+export RUSTFLAGS
 
 "${CARGO:-cargo}" "${args[@]}"
 
