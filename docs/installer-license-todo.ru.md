@@ -259,6 +259,15 @@ fallback вместо protected NIF path.
   - runbook описывает выдачу customer-specific 60-day trial key с
     `maxActivations=1`;
   - обновлённый script развернут на `isdn.sesameware.com`, service health OK.
+- trial activation передаёт в license server install metadata:
+  - bootstrap installer name/version;
+  - artifact channel/build id;
+  - source commit;
+  - target OS/arch/distribution;
+  - builder profile;
+  - artifact URL;
+  - license server сохраняет эти поля в SQLite и отдаёт их в support/status
+    lookup.
 
 Ближайший практический долг:
 
@@ -568,9 +577,9 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - `POST /v1/lease/renew` выдает signed lease и проверяет fingerprint/status;
   - `POST /v1/deactivate`;
   - revocation/admin endpoints.
-- [ ] Расширить activation request:
+- [x] Расширить activation request:
   - build id;
-  - Sesame DVR version;
+  - Sesame DVR release/build/source metadata;
   - artifact channel/build id;
   - installer version.
 - [x] Current activation response:

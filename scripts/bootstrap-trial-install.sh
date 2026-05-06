@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="$(basename "$0")"
-BOOTSTRAP_VERSION="2"
+BOOTSTRAP_VERSION="3"
 
 LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com/sesame-dvr-license}"
 ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
@@ -673,10 +673,92 @@ request = {
         "os": platform.platform(),
         "machine": platform.machine(),
     },
-    "artifact": {
-        "artifactJsonUrl": os.environ["ARTIFACT_JSON_URL"],
-    },
 }
+
+def short_string(value, max_len=240):
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.strip().split())
+    return value[:max_len] if value else None
+
+def compact_dict(value, keys):
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for key in keys:
+        item = value.get(key)
+        if isinstance(item, (str, int, bool)) or item is None:
+            if isinstance(item, str):
+                item = short_string(item)
+            if item is not None:
+                result[key] = item
+    return result
+
+source = contract.get("source") if isinstance(contract.get("source"), dict) else {}
+target = contract.get("target") if isinstance(contract.get("target"), dict) else {}
+builder = contract.get("builder") if isinstance(contract.get("builder"), dict) else {}
+runtime = contract.get("runtime") if isinstance(contract.get("runtime"), dict) else {}
+
+artifact = {
+    "artifactJsonUrl": os.environ["ARTIFACT_JSON_URL"],
+}
+artifact.update(compact_dict(contract, [
+    "schema",
+    "contractVersion",
+    "product",
+    "release",
+    "channel",
+    "buildId",
+    "builtAt",
+    "mode",
+    "protected",
+]))
+
+source_snapshot = compact_dict(source, ["repo", "branch", "commit", "commitShort", "commitDate", "dirty"])
+if source_snapshot:
+    artifact["source"] = source_snapshot
+
+target_snapshot = compact_dict(target, [
+    "os",
+    "arch",
+    "distribution",
+    "otp",
+    "erts",
+    "kernel",
+    "stdlib",
+    "includeErts",
+])
+if target_snapshot:
+    artifact["target"] = target_snapshot
+
+builder_snapshot = compact_dict(builder, ["profile", "image", "platform", "source"])
+if builder_snapshot:
+    artifact["builder"] = builder_snapshot
+
+required_nifs = []
+for nif in runtime.get("requiredNifs") or []:
+    if not isinstance(nif, dict):
+        continue
+    item = compact_dict(nif, ["name", "target", "sha256"])
+    if item:
+        required_nifs.append(item)
+if required_nifs:
+    artifact["runtime"] = {"requiredNifs": required_nifs[:8]}
+
+request["artifact"] = artifact
+
+sesame_dvr = {
+    "release": artifact.get("release"),
+    "product": artifact.get("product"),
+    "buildId": artifact.get("buildId"),
+    "channel": artifact.get("channel"),
+    "builtAt": artifact.get("builtAt"),
+}
+if source_snapshot.get("commit"):
+    sesame_dvr["sourceCommit"] = source_snapshot["commit"]
+if source_snapshot.get("commitShort"):
+    sesame_dvr["sourceCommitShort"] = source_snapshot["commitShort"]
+request["sesameDvr"] = {key: value for key, value in sesame_dvr.items() if value is not None}
 
 if contract.get("channel"):
     request["buildChannel"] = contract["channel"]
