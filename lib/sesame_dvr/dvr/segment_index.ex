@@ -69,6 +69,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  def retention_deleted(camera_name, details) when is_binary(camera_name) and is_map(details) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] -> GenServer.cast(pid, {:retention_deleted, details})
+      [] -> :ok
+    end
+  end
+
   def runtime_stopped(camera_name) when is_binary(camera_name) do
     case lookup_segment_index(camera_name) do
       [{pid, _value}] -> GenServer.cast(pid, :runtime_stopped)
@@ -181,6 +188,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         reconcile_queue: [],
         reconcile_current: nil,
         reconcile_reason: nil,
+        pending_retention_delete: empty_retention_delete(),
         unsaved_segment_count: 0,
         snapshot_loaded: false,
         total_count: 0,
@@ -275,6 +283,24 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_cast(:runtime_stopped, state) do
     {:noreply, %{state | runtime_active: false}, :hibernate}
+  end
+
+  @impl true
+  def handle_cast({:retention_deleted, details}, %{refresh_in_progress: true} = state) do
+    details = normalize_retention_delete(details)
+    {:noreply, queue_retention_delete(state, details)}
+  end
+
+  @impl true
+  def handle_cast({:retention_deleted, details}, %{reconciliation_in_progress: true} = state) do
+    details = normalize_retention_delete(details)
+    {:noreply, queue_retention_delete(state, details)}
+  end
+
+  @impl true
+  def handle_cast({:retention_deleted, details}, state) do
+    details = normalize_retention_delete(details)
+    {:noreply, apply_retention_delete(state, details), :hibernate}
   end
 
   @impl true
@@ -420,6 +446,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
     next_state =
       next_state
+      |> apply_pending_retention_deletes()
       |> apply_pending_segment_paths()
       |> Map.put(:refresh_in_progress, false)
       |> maybe_log_refresh_complete(state, refresh_type)
@@ -470,6 +497,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         reconciliation_in_progress: false,
         last_full_refresh_ms: System.monotonic_time(:millisecond)
       })
+      |> apply_pending_retention_deletes()
 
     if base_state.archive_change_pending do
       {:noreply,
@@ -741,6 +769,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
             last_full_refresh_ms: System.monotonic_time(:millisecond),
             reconcile_reason: nil
           })
+          |> apply_pending_retention_deletes()
 
         if base_state.archive_change_pending do
           base_state
@@ -853,6 +882,216 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp archive_change_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp archive_change_reason(reason) when is_binary(reason), do: reason
   defp archive_change_reason(reason), do: inspect(reason)
+
+  defp empty_retention_delete do
+    %{hour_keys: MapSet.new(), segment_paths: MapSet.new()}
+  end
+
+  defp normalize_retention_delete(details) when is_map(details) do
+    %{
+      hour_keys:
+        details
+        |> first_present([:hour_keys, :hourKeys, "hour_keys", "hourKeys"])
+        |> normalize_hour_key_set(),
+      segment_paths:
+        details
+        |> first_present([:segment_paths, :segmentPaths, "segment_paths", "segmentPaths"])
+        |> normalize_binary_set()
+    }
+  end
+
+  defp normalize_retention_delete(_details), do: empty_retention_delete()
+
+  defp first_present(map, keys) do
+    Enum.find_value(keys, fn key ->
+      case Map.fetch(map, key) do
+        {:ok, value} -> {:present, value}
+        :error -> nil
+      end
+    end)
+    |> case do
+      {:present, value} -> value
+      nil -> []
+    end
+  end
+
+  defp normalize_hour_key_set(value) do
+    value
+    |> normalize_list()
+    |> Enum.filter(&StorageLayout.valid_hour_key?/1)
+    |> MapSet.new()
+  end
+
+  defp normalize_binary_set(value) do
+    value
+    |> normalize_list()
+    |> Enum.filter(&is_binary/1)
+    |> MapSet.new()
+  end
+
+  defp normalize_list(%MapSet{} = set), do: MapSet.to_list(set)
+  defp normalize_list(list) when is_list(list), do: list
+  defp normalize_list(value) when is_binary(value), do: [value]
+  defp normalize_list(_value), do: []
+
+  defp retention_delete_empty?(%{hour_keys: hour_keys, segment_paths: segment_paths}) do
+    MapSet.size(hour_keys) == 0 and MapSet.size(segment_paths) == 0
+  end
+
+  defp queue_retention_delete(state, details) do
+    pending = Map.get(state, :pending_retention_delete, empty_retention_delete())
+
+    %{
+      state
+      | pending_retention_delete: %{
+          hour_keys: MapSet.union(pending.hour_keys, details.hour_keys),
+          segment_paths: MapSet.union(pending.segment_paths, details.segment_paths)
+        }
+    }
+  end
+
+  defp apply_pending_retention_deletes(state) do
+    details = Map.get(state, :pending_retention_delete, empty_retention_delete())
+
+    state
+    |> Map.put(:pending_retention_delete, empty_retention_delete())
+    |> apply_retention_delete(details)
+  end
+
+  defp apply_retention_delete(state, details) do
+    details = normalize_retention_delete(details)
+
+    if retention_delete_empty?(details) do
+      state
+    else
+      segment_refs = retention_segment_refs(state.camera_path, details.segment_paths)
+      segment_relatives = segment_refs |> Enum.map(& &1.relative) |> MapSet.new()
+      segment_hour_keys = segment_refs |> Enum.map(& &1.hour_key) |> MapSet.new()
+      hour_keys = details.hour_keys
+
+      before_entries = entries_array_to_list(state.entries_array)
+
+      pending_segment_paths =
+        drop_retention_deleted_pending_segments(state, hour_keys, segment_relatives)
+
+      after_entries =
+        Enum.reject(before_entries, &retention_deleted_entry?(&1, hour_keys, segment_relatives))
+
+      removed_count = length(before_entries) - length(after_entries)
+      metadata_before = state.hour_metadata
+
+      next_state =
+        if removed_count > 0 do
+          state
+          |> Map.put(:pending_segment_paths, pending_segment_paths)
+          |> rebuild_from_entries(after_entries)
+        else
+          %{state | pending_segment_paths: pending_segment_paths}
+        end
+
+      next_state = update_retention_hour_metadata(next_state, hour_keys, segment_hour_keys)
+
+      if removed_count > 0 or metadata_before != next_state.hour_metadata do
+        EventLogStore.append(
+          :info,
+          "Segment index applied retention cleanup: #{state.camera.name}",
+          %{
+            source: "segment_index",
+            event: "segment_index_retention_delete_applied",
+            camera: state.camera.name,
+            removedSegments: removed_count,
+            deletedHourCount: MapSet.size(hour_keys),
+            deletedSegmentCount: MapSet.size(segment_relatives)
+          }
+        )
+
+        persist_snapshot_async(next_state)
+      else
+        next_state
+      end
+    end
+  end
+
+  defp retention_segment_refs(camera_path, segment_paths) do
+    segment_paths
+    |> Enum.flat_map(fn segment_path ->
+      case retention_segment_ref(camera_path, segment_path) do
+        nil -> []
+        ref -> [ref]
+      end
+    end)
+  end
+
+  defp retention_segment_ref(camera_path, segment_path) when is_binary(segment_path) do
+    relative =
+      segment_path
+      |> Path.expand()
+      |> Path.relative_to(Path.expand(camera_path))
+
+    case StorageLayout.segment_entry_from_relative(relative) do
+      {:ok, %{relative: relative, hour_key: hour_key}} ->
+        %{relative: relative, hour_key: hour_key}
+
+      _other ->
+        nil
+    end
+  end
+
+  defp retention_segment_ref(_camera_path, _segment_path), do: nil
+
+  defp drop_retention_deleted_pending_segments(state, hour_keys, segment_relatives) do
+    state.pending_segment_paths
+    |> Enum.reject(fn {full_path, _metadata} ->
+      case retention_segment_ref(state.camera_path, full_path) do
+        nil -> false
+        ref -> retention_ref_deleted?(ref, hour_keys, segment_relatives)
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp retention_deleted_entry?(entry, hour_keys, segment_relatives) do
+    retention_ref_deleted?(
+      %{hour_key: entry_hour_key(entry), relative: Map.get(entry, :relative)},
+      hour_keys,
+      segment_relatives
+    )
+  end
+
+  defp retention_ref_deleted?(
+         %{hour_key: hour_key, relative: relative},
+         hour_keys,
+         segment_relatives
+       ) do
+    (is_binary(hour_key) and MapSet.member?(hour_keys, hour_key)) or
+      (is_binary(relative) and MapSet.member?(segment_relatives, relative))
+  end
+
+  defp update_retention_hour_metadata(state, deleted_hour_keys, segment_hour_keys) do
+    deleted_hour_list = MapSet.to_list(deleted_hour_keys)
+    metadata_hour_keys = MapSet.difference(segment_hour_keys, deleted_hour_keys)
+
+    hour_metadata =
+      state.hour_metadata
+      |> Map.drop(deleted_hour_list)
+      |> sync_retention_hour_metadata(state.camera_path, metadata_hour_keys)
+
+    dirty_keys =
+      state.hour_metadata_dirty_keys
+      |> MapSet.difference(deleted_hour_keys)
+      |> MapSet.difference(metadata_hour_keys)
+
+    %{state | hour_metadata: hour_metadata, hour_metadata_dirty_keys: dirty_keys}
+  end
+
+  defp sync_retention_hour_metadata(hour_metadata, camera_path, hour_keys) do
+    Enum.reduce(hour_keys, hour_metadata, fn hour_key, acc ->
+      case hour_metadata_for_key(camera_path, hour_key) do
+        {:ok, metadata} -> Map.put(acc, hour_key, metadata)
+        :error -> Map.delete(acc, hour_key)
+      end
+    end)
+  end
 
   defp reconciliation_queue(camera_path, hour_metadata) do
     hour_dirs = StorageLayout.list_hour_dirs(camera_path)

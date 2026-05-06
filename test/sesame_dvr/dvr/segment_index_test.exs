@@ -666,6 +666,9 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 2)
+    wait_for_index_idle(pid)
+    EventLogStore.clear()
+    ReconciliationProfiler.reset()
 
     retention_camera = %{camera | retention_days: 60 / 86_400}
 
@@ -677,6 +680,16 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     entries = SegmentIndex.entries_in_range(camera.name, 0, 9_999_999_999)
     assert Enum.map(entries, &Path.basename(&1.relative)) == [Path.basename(retained_path)]
+
+    assert wait_for_log_event("segment_index_retention_delete_applied", camera.name)
+
+    refute Enum.any?(
+             EventLogStore.list(200),
+             &(&1.event == "segment_index_reconcile_started" and &1.camera == camera.name)
+           )
+
+    profile = ReconciliationProfiler.profile(limit: 10)
+    refute Enum.any?(profile.byStage, &(&1.stage in ["queue", "work_scan", "apply_scan"]))
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

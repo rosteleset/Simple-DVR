@@ -51,43 +51,26 @@ defmodule SesameDvr.Retention.Cleaner do
     base_dir = Path.join(dvr_root, camera_name)
     retention_ms = trunc(retention_days * @day_ms)
 
-    deleted? =
-      if File.dir?(base_dir) do
-        result =
-          base_dir
-          |> StorageLayout.list_hour_dirs()
-          |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
-            result = cleanup_archive_hour(hour_dir, retention_ms, now_ms, result)
+    if File.dir?(base_dir) do
+      result =
+        base_dir
+        |> StorageLayout.list_hour_dirs()
+        |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
+          result = cleanup_archive_hour(hour_dir, retention_ms, now_ms, result)
 
-            if cleanup_budget_exhausted?(result) do
-              {:halt, result}
-            else
-              {:cont, result}
-            end
-          end)
+          if cleanup_budget_exhausted?(result) do
+            {:halt, result}
+          else
+            {:cont, result}
+          end
+        end)
 
-        if result.deleted? do
-          prune_empty_child_dirs(base_dir)
-        end
-
-        result.deleted?
-      else
-        false
+      if result.deleted? do
+        prune_empty_child_dirs(base_dir)
+        notify_archive_retention_deleted(camera_name, retention_days, result)
       end
-
-    if deleted? do
-      EventLogStore.append(
-        :info,
-        "Retention cleanup deleted expired archive data: #{camera_name}",
-        %{
-          source: "retention",
-          event: "retention_deleted",
-          camera: camera_name,
-          retentionDays: retention_days
-        }
-      )
-
-      SegmentIndex.archive_changed(camera_name, :retention_deleted)
+    else
+      false
     end
   end
 
@@ -141,7 +124,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp cleanup_archive_hour(%{hour_key: hour_key, path: hour_path}, retention_ms, now_ms, result) do
     case StorageLayout.hour_end_ms(hour_key) do
       {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-        delete_expired_dir(hour_path, result)
+        delete_expired_hour_dir(hour_key, hour_path, result)
 
       {:ok, _hour_end_ms} ->
         hour_path
@@ -263,6 +246,8 @@ defmodule SesameDvr.Retention.Cleaner do
   defp new_cleanup_result do
     %{
       deleted?: false,
+      deleted_hour_keys: MapSet.new(),
+      deleted_segment_paths: MapSet.new(),
       expired_dirs_left:
         Application.get_env(
           :sesame_dvr,
@@ -297,6 +282,17 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
+  defp delete_expired_hour_dir(hour_key, hour_path, result) do
+    before_dirs_left = result.expired_dirs_left
+    result = delete_expired_dir(hour_path, result)
+
+    if result.expired_dirs_left < before_dirs_left do
+      Map.update!(result, :deleted_hour_keys, &MapSet.put(&1, hour_key))
+    else
+      result
+    end
+  end
+
   defp delete_expired_file(_path, %{expired_files_left: files_left} = result)
        when files_left <= 0 do
     result
@@ -304,10 +300,36 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp delete_expired_file(path, result) do
     if File.regular?(path) and File.rm(path) == :ok do
-      %{result | deleted?: true, expired_files_left: result.expired_files_left - 1}
+      result
+      |> Map.put(:deleted?, true)
+      |> Map.update!(:expired_files_left, &(&1 - 1))
+      |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
     else
       result
     end
+  end
+
+  defp notify_archive_retention_deleted(camera_name, retention_days, result) do
+    deleted_hour_keys = result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort()
+    deleted_segment_paths = result.deleted_segment_paths |> MapSet.to_list() |> Enum.sort()
+
+    EventLogStore.append(
+      :info,
+      "Retention cleanup deleted expired archive data: #{camera_name}",
+      %{
+        source: "retention",
+        event: "retention_deleted",
+        camera: camera_name,
+        retentionDays: retention_days,
+        deletedHourCount: length(deleted_hour_keys),
+        deletedSegmentCount: length(deleted_segment_paths)
+      }
+    )
+
+    SegmentIndex.retention_deleted(camera_name, %{
+      hour_keys: deleted_hour_keys,
+      segment_paths: deleted_segment_paths
+    })
   end
 
   defp day_end_ms(day_name) do
