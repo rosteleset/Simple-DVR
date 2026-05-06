@@ -635,8 +635,9 @@ fn continuous(
 fn range_entry_from_term(term: Term) -> NifResult<RangeEntry> {
     let unix_term = term.map_get(atoms::unix())?;
     let unix = unix_term.decode::<i64>()?;
-    let duration = optional_number(term.map_get(atoms::duration()).ok());
-    let exact_duration = optional_float(term.map_get(atoms::duration()).ok())
+    let duration_term = term.map_get(atoms::duration()).ok();
+    let duration = optional_number(duration_term);
+    let exact_duration = optional_exact_float(duration_term)
         .map(|value| value > 0.0)
         .unwrap_or(false);
 
@@ -647,8 +648,14 @@ fn range_entry_from_term(term: Term) -> NifResult<RangeEntry> {
     })
 }
 
-fn optional_float(term: Option<Term>) -> Option<f64> {
-    term.and_then(|term| term.decode::<f64>().ok())
+fn optional_exact_float(term: Option<Term>) -> Option<f64> {
+    term.and_then(|term| {
+        if term.decode::<i64>().is_ok() {
+            None
+        } else {
+            term.decode::<f64>().ok()
+        }
+    })
 }
 
 fn optional_number(term: Option<Term>) -> Option<f64> {
@@ -733,6 +740,44 @@ mod tests {
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].from, 0);
         assert_eq!(ranges[0].duration, 40.0);
+    }
+
+    #[test]
+    fn re_infers_integer_fallback_durations() {
+        let entries = [0, 10, 20, 30]
+            .into_iter()
+            .map(|unix| RangeEntry {
+                unix,
+                duration: Some(4.0),
+                exact_duration: false,
+            })
+            .collect::<Vec<_>>();
+
+        let ranges = ranges_from_entries(&entries, 4.0);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].from, 0);
+        assert_eq!(ranges[0].duration, 34.0);
+    }
+
+    #[test]
+    fn keeps_exact_float_durations() {
+        let entries = [
+            RangeEntry {
+                unix: 0,
+                duration: Some(3.5),
+                exact_duration: true,
+            },
+            RangeEntry {
+                unix: 4,
+                duration: Some(4.25),
+                exact_duration: true,
+            },
+        ];
+
+        let ranges = ranges_from_entries(&entries, 4.0);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].from, 0);
+        assert_eq!(ranges[0].duration, 8.25);
     }
 
     #[test]
