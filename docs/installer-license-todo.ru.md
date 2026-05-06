@@ -937,9 +937,15 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - challenge-response write API;
   - per-instance constants вшиваются через compile-time env.
 - [ ] Довести anchor foundation до production ABI:
-  - заменить placeholder FNV challenge-response на signed/hashed handshake;
-  - добавить explicit exported symbol names/version checks;
-  - добавить Linux amd64 builder path;
+  - [x] заменить placeholder FNV challenge-response на HMAC-SHA256
+    challenge-response foundation;
+  - [x] metadata содержит `handshake` и `anchorKeySha256`, без публикации
+    compile-time secret;
+  - [x] добавить local `scripts/build-license-anchor.sh` для repeatable
+    per-instance build с compile-time constants;
+  - [ ] общий NIF/license server должен pin-ить expected `anchorKeySha256`;
+  - [ ] добавить explicit exported symbol names/version checks;
+  - [ ] добавить Linux amd64 builder path;
   - зафиксировать deterministic build flags для выбранного target.
 - [ ] Anchor вшивает:
   - allowed fingerprint hash;

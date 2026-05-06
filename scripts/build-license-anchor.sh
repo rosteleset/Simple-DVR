@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ANCHOR_DIR="$ROOT_DIR/native/license_anchor"
+OUT_DIR="$ROOT_DIR/_build/license-anchor"
+
+fingerprint_sha256=""
+activation_id=""
+license_id=""
+build_id=""
+build_channel=""
+secret_hex=""
+release=1
+
+usage() {
+  cat <<USAGE
+Usage: $0 --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL --secret-hex HEX [--out-dir DIR] [--debug]
+
+Build the per-instance Sesame DVR license anchor cdylib with compile-time
+instance constants. The secret is not written to logs or metadata; metadata
+contains only anchorKeySha256.
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fingerprint-sha256)
+      fingerprint_sha256="${2:-}"
+      shift 2
+      ;;
+    --activation-id)
+      activation_id="${2:-}"
+      shift 2
+      ;;
+    --license-id)
+      license_id="${2:-}"
+      shift 2
+      ;;
+    --build-id)
+      build_id="${2:-}"
+      shift 2
+      ;;
+    --build-channel)
+      build_channel="${2:-}"
+      shift 2
+      ;;
+    --secret-hex)
+      secret_hex="${2:-}"
+      shift 2
+      ;;
+    --out-dir)
+      OUT_DIR="${2:-}"
+      shift 2
+      ;;
+    --debug)
+      release=0
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+require_value() {
+  local name="$1"
+  local value="$2"
+
+  if [[ -z "$value" ]]; then
+    echo "missing required $name" >&2
+    usage >&2
+    exit 2
+  fi
+}
+
+require_hex() {
+  local name="$1"
+  local value="$2"
+
+  if [[ ! "$value" =~ ^[0-9a-fA-F]+$ ]] || (( ${#value} % 2 != 0 )); then
+    echo "$name must be even-length hex" >&2
+    exit 2
+  fi
+}
+
+require_value "--fingerprint-sha256" "$fingerprint_sha256"
+require_value "--activation-id" "$activation_id"
+require_value "--license-id" "$license_id"
+require_value "--build-id" "$build_id"
+require_value "--build-channel" "$build_channel"
+require_value "--secret-hex" "$secret_hex"
+require_hex "--fingerprint-sha256" "$fingerprint_sha256"
+require_hex "--secret-hex" "$secret_hex"
+
+mkdir -p "$OUT_DIR"
+
+args=(build --manifest-path "$ANCHOR_DIR/Cargo.toml")
+profile_dir="debug"
+
+if [[ "$release" == "1" ]]; then
+  args+=(--release)
+  profile_dir="release"
+fi
+
+export SESAME_DVR_ANCHOR_FINGERPRINT_SHA256="$fingerprint_sha256"
+export SESAME_DVR_ANCHOR_ACTIVATION_ID="$activation_id"
+export SESAME_DVR_ANCHOR_LICENSE_ID="$license_id"
+export SESAME_DVR_ANCHOR_BUILD_ID="$build_id"
+export SESAME_DVR_ANCHOR_BUILD_CHANNEL="$build_channel"
+export SESAME_DVR_ANCHOR_SECRET_HEX="$secret_hex"
+
+cargo "${args[@]}"
+
+lib_name="$(find "$ANCHOR_DIR/target/$profile_dir" -maxdepth 1 -type f \( -name 'libsesame_dvr_license_anchor.so' -o -name 'libsesame_dvr_license_anchor.dylib' \) | head -n 1)"
+
+if [[ -z "$lib_name" ]]; then
+  echo "built anchor library not found under $ANCHOR_DIR/target/$profile_dir" >&2
+  exit 1
+fi
+
+target_path="$OUT_DIR/license_anchor$(basename "$lib_name" | sed -E 's/^libsesame_dvr_license_anchor//')"
+cp "$lib_name" "$target_path"
+shasum -a 256 "$target_path" > "$target_path.sha256"
+
+echo "$target_path"
