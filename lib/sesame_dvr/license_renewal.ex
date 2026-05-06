@@ -92,7 +92,10 @@ defmodule SesameDvr.LicenseRenewal do
       lastAttemptAt: nil,
       lastSuccessAt: nil,
       nextAttemptAt: nil,
+      leaseValidUntil: nil,
       renewalIntervalSeconds: nil,
+      failureCount: 0,
+      lastErrorAt: nil,
       lastError: nil
     }
 
@@ -105,7 +108,10 @@ defmodule SesameDvr.LicenseRenewal do
           lastAttemptAt: Map.get(doc, "lastAttemptAt"),
           lastSuccessAt: Map.get(doc, "lastSuccessAt"),
           nextAttemptAt: Map.get(doc, "nextAttemptAt"),
+          leaseValidUntil: Map.get(doc, "leaseValidUntil"),
           renewalIntervalSeconds: Map.get(doc, "renewalIntervalSeconds"),
+          failureCount: parse_integer(Map.get(doc, "failureCount")) || 0,
+          lastErrorAt: Map.get(doc, "lastErrorAt"),
           lastError: Map.get(doc, "lastError")
       }
     else
@@ -247,8 +253,13 @@ defmodule SesameDvr.LicenseRenewal do
         "status" => "attempting",
         "url" => url,
         "lastAttemptAt" => DateTime.to_iso8601(now),
+        "lastSuccessAt" => Map.get(state, "lastSuccessAt"),
+        "leaseValidUntil" => Map.get(state, "leaseValidUntil"),
         "nextAttemptAt" => next_attempt_at(now, opts, state),
-        "renewalIntervalSeconds" => renewal_interval_seconds(opts, state)
+        "renewalIntervalSeconds" => renewal_interval_seconds(opts, state),
+        "failureCount" => parse_integer(Map.get(state, "failureCount")) || 0,
+        "lastErrorAt" => Map.get(state, "lastErrorAt"),
+        "lastError" => Map.get(state, "lastError")
       },
       opts
     )
@@ -264,7 +275,10 @@ defmodule SesameDvr.LicenseRenewal do
       "lastSuccessAt" => DateTime.to_iso8601(now),
       "nextAttemptAt" => next_attempt_at(now, opts, response),
       "leaseValidUntil" => Map.get(payload, "validUntil"),
-      "renewalIntervalSeconds" => renewal_interval_seconds(opts, response)
+      "renewalIntervalSeconds" => renewal_interval_seconds(opts, response),
+      "failureCount" => 0,
+      "lastErrorAt" => nil,
+      "lastError" => nil
     }
 
     with :ok <- write_state(state, opts), do: {:ok, state}
@@ -274,19 +288,105 @@ defmodule SesameDvr.LicenseRenewal do
 
   defp write_error_state(url, reason, now, opts) do
     state = read_state(opts)
+    failure_count = (parse_integer(Map.get(state, "failureCount")) || 0) + 1
 
     write_state(
       %{
         "status" => "error",
         "url" => url,
         "lastAttemptAt" => DateTime.to_iso8601(now),
+        "lastSuccessAt" => Map.get(state, "lastSuccessAt"),
+        "leaseValidUntil" => Map.get(state, "leaseValidUntil"),
         "nextAttemptAt" => next_attempt_at(now, opts, state),
         "renewalIntervalSeconds" => renewal_interval_seconds(opts, state),
-        "lastError" => inspect(reason)
+        "failureCount" => failure_count,
+        "lastErrorAt" => DateTime.to_iso8601(now),
+        "lastError" => error_summary(reason)
       },
       opts
     )
   end
+
+  defp error_summary({:http_status, status, detail}) do
+    %{
+      "reason" => "http_status",
+      "message" => "license server returned HTTP #{status}",
+      "httpStatus" => status,
+      "detail" => error_detail(detail),
+      "retryable" => retryable_http_status?(status)
+    }
+  end
+
+  defp error_summary({:http_error, reason}) do
+    %{
+      "reason" => "http_error",
+      "message" => "license server request failed: #{inspect(reason)}",
+      "retryable" => true
+    }
+  end
+
+  defp error_summary({:invalid_response_json, message}) do
+    %{
+      "reason" => "invalid_response_json",
+      "message" => "license server returned invalid JSON: #{message}",
+      "retryable" => true
+    }
+  end
+
+  defp error_summary(:invalid_response) do
+    %{
+      "reason" => "invalid_response",
+      "message" => "license server returned an invalid response",
+      "retryable" => true
+    }
+  end
+
+  defp error_summary(:missing_lease) do
+    %{
+      "reason" => "missing_lease",
+      "message" => "license server response did not contain a lease",
+      "retryable" => true
+    }
+  end
+
+  defp error_summary(reason) when is_atom(reason) do
+    %{
+      "reason" => Atom.to_string(reason),
+      "message" => inspect(reason),
+      "retryable" => false
+    }
+  end
+
+  defp error_summary(reason) do
+    %{
+      "reason" => "renewal_failed",
+      "message" => inspect(reason),
+      "retryable" => false
+    }
+  end
+
+  defp error_detail(nil), do: nil
+
+  defp error_detail(detail) when is_binary(detail) do
+    String.slice(detail, 0, 500)
+  end
+
+  defp error_detail(%{} = detail) do
+    detail
+    |> Map.take(["error", "message", "code"])
+    |> case do
+      empty when empty == %{} -> inspect(detail)
+      value -> value
+    end
+  end
+
+  defp error_detail(detail), do: inspect(detail)
+
+  defp retryable_http_status?(status) when is_integer(status) do
+    status in [408, 425, 429] or status >= 500
+  end
+
+  defp retryable_http_status?(_status), do: true
 
   defp write_state(state, opts) do
     state =

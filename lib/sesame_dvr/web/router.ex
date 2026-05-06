@@ -94,6 +94,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.license(conn)
   end
 
+  post "/api/system/license/renew" do
+    SystemController.renew_license(conn)
+  end
+
   get "/api/system/history" do
     SystemController.history(conn)
   end

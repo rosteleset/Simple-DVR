@@ -33,6 +33,10 @@ defmodule SesameDvr.Web.SystemController do
     ControllerHelpers.send_json(conn, 200, %{license: LicenseGuard.status()})
   end
 
+  def renew_license(conn) do
+    ControllerHelpers.send_json(conn, 200, %{license: LicenseGuard.renew_lease()})
+  end
+
   def history(conn) do
     conn = fetch_query_params(conn)
 

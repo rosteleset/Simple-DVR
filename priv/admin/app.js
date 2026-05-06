@@ -208,6 +208,7 @@
     serverVersion: document.getElementById("server-version"),
     licenseStatusBadge: document.getElementById("license-status-badge"),
     licenseStatusDetails: document.getElementById("license-status-details"),
+    licenseRenewNow: document.getElementById("license-renew-now"),
     streamsSidebar: document.getElementById("streams-sidebar"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
@@ -624,6 +625,18 @@
     renderLicenseStatus();
   }
 
+  async function renewLicenseNow() {
+    if (els.licenseRenewNow) els.licenseRenewNow.disabled = true;
+    try {
+      const data = await jsonApi("/api/system/license/renew", "POST", {});
+      state.licenseStatus = data && data.license ? data.license : {};
+      renderLicenseStatus();
+      toast("License renewal requested");
+    } finally {
+      renderLicenseStatus();
+    }
+  }
+
   function renderServerVersion() {
     if (!els.serverVersion) return;
     const version = state.serverVersion || {};
@@ -663,12 +676,22 @@
     const details = els.licenseStatusDetails;
     const status = state.licenseStatus || {};
     const license = status.license || {};
+    const lease = status.lease || {};
+    const renewal = status.renewal || {};
 
     if (badge) {
       const statusName = status.status || "unknown";
       badge.textContent = licenseStatusLabel(statusName);
       badge.className = `license-status-badge ${licenseStatusClass(statusName)}`;
       badge.title = status.error && status.error.message ? status.error.message : "";
+    }
+
+    if (els.licenseRenewNow) {
+      const canRenew = renewal.enabled === true && license.trusted === true;
+      els.licenseRenewNow.disabled = !canRenew;
+      els.licenseRenewNow.title = canRenew
+        ? "Request license lease renewal now"
+        : "Online license renewal is not configured";
     }
 
     if (!details) return;
@@ -685,6 +708,15 @@
       ["Fingerprint", shortFingerprint(status.fingerprint)],
       ["Match", license.trusted ? licenseMatchLabel(license.fingerprintMatched) : ""],
       ["Artifact", license.trusted ? licenseArtifactLabel(license.artifactMatched) : ""],
+      ["Lease", lease.status ? licenseStatusLabel(lease.status) : ""],
+      ["Activation", lease.lease && lease.lease.activationId ? lease.lease.activationId : ""],
+      ["Lease until", lease.validUntil || ""],
+      ["Grace until", lease.graceUntil || ""],
+      ["Renewal", renewal.status ? renewalStatusLabel(renewal.status) : ""],
+      ["Last renewal", renewal.lastSuccessAt || ""],
+      ["Next renewal", renewal.nextAttemptAt || ""],
+      ["Renewal failures", renewal.failureCount ? renewal.failureCount : ""],
+      ["Renewal error", renewalErrorLabel(renewal.lastError)],
       ["Error", status.error && status.error.message ? status.error.message : ""]
     ].filter(([, value]) => value != null && value !== "");
 
@@ -706,6 +738,10 @@
 
   function licenseStatusLabel(status) {
     if (status === "valid") return "valid";
+    if (status === "grace") return "grace";
+    if (status === "error") return "error";
+    if (status === "attempting") return "renewing";
+    if (status === "not_configured") return "not configured";
     if (status === "missing") return "missing";
     if (status === "invalid") return "invalid";
     if (status === "not_required") return "not required";
@@ -734,6 +770,22 @@
     if (Array.isArray(value)) return value.join(", ");
     if (value && typeof value === "object") return Object.keys(value).join(", ");
     return "";
+  }
+
+  function renewalStatusLabel(status) {
+    if (status === "ok") return "ok";
+    return licenseStatusLabel(status);
+  }
+
+  function renewalErrorLabel(error) {
+    if (!error) return "";
+    if (typeof error === "string") return error;
+    if (typeof error === "object") {
+      const reason = error.reason || "renewal_failed";
+      const message = error.message || error.detail || "";
+      return message ? `${reason}: ${message}` : reason;
+    }
+    return String(error);
   }
 
   function shortFingerprint(value) {
@@ -6245,6 +6297,9 @@
     });
     if (els.rotateManagementToken) {
       els.rotateManagementToken.addEventListener("click", () => guarded(rotateManagementToken));
+    }
+    if (els.licenseRenewNow) {
+      els.licenseRenewNow.addEventListener("click", () => guarded(renewLicenseNow));
     }
     if (els.copyGeneratedManagementToken) {
       els.copyGeneratedManagementToken.addEventListener("click", () =>

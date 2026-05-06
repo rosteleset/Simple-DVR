@@ -673,7 +673,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 - [x] Local lease grace policy:
   - `lease.validUntil` + configurable grace, например 24-72 часа;
   - после grace: blocked state.
-- [ ] Online renewal grace policy:
+- [x] Online renewal grace policy:
   - короткая network ошибка не останавливает DVR;
   - после последнего successful lease renewal применяется тот же grace window.
 - [ ] Blocked state:
@@ -684,7 +684,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - оставить admin license screen, logs и limited status.
 - [ ] Protected build должен игнорировать попытку отключить обязательную
   лицензию через env/config.
-- [ ] Admin UI:
+- [x] Admin UI:
   - license status;
   - expiresAt;
   - lease validUntil;

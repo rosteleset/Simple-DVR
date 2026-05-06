@@ -383,6 +383,67 @@ defmodule SesameDvr.LicenseGuardTest do
            ) == {:ok, :throttled}
   end
 
+  test "keeps last successful lease metadata after transient renewal error" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+
+    lease_path =
+      write_lease_document(
+        valid_lease_document(private_key, %{
+          "issuedAt" => "2026-04-28T12:00:00Z",
+          "validUntil" => "2026-04-30T12:00:00Z"
+        })
+      )
+
+    state_path =
+      write_renewal_state(%{
+        "status" => "ok",
+        "lastAttemptAt" => "2026-04-28T12:00:00Z",
+        "lastSuccessAt" => "2026-04-28T12:00:00Z",
+        "leaseValidUntil" => "2026-04-30T12:00:00Z",
+        "renewalIntervalSeconds" => 900
+      })
+
+    http_client = fn _url, _request, _opts -> {:error, {:http_error, :timeout}} end
+
+    assert LicenseRenewal.maybe_renew(
+             [
+               path: path,
+               required: true,
+               fingerprint: "host-fp",
+               now: ~U[2026-04-28 12:30:00Z],
+               public_key: public_key,
+               version_info: @version_info
+             ],
+             [
+               path: lease_path,
+               required: true,
+               now: ~U[2026-04-28 12:30:00Z],
+               version_info: @version_info
+             ],
+             renew_url: "https://license.example.test/v1/lease/renew",
+             state_path: state_path,
+             http_client: http_client
+           ) == {:error, {:http_error, :timeout}}
+
+    state = File.read!(state_path) |> Jason.decode!()
+    assert state["status"] == "error"
+    assert state["lastSuccessAt"] == "2026-04-28T12:00:00Z"
+    assert state["leaseValidUntil"] == "2026-04-30T12:00:00Z"
+    assert state["nextAttemptAt"] == "2026-04-28T12:45:00Z"
+    assert state["failureCount"] == 1
+    assert state["lastErrorAt"] == "2026-04-28T12:30:00Z"
+    assert state["lastError"]["reason"] == "http_error"
+    assert state["lastError"]["retryable"] == true
+
+    status = LicenseRenewal.status(state_path: state_path)
+    assert status.status == "error"
+    assert status.lastSuccessAt == "2026-04-28T12:00:00Z"
+    assert status.leaseValidUntil == "2026-04-30T12:00:00Z"
+    assert status.failureCount == 1
+    assert status.lastError["reason"] == "http_error"
+  end
+
   defp start_guard(path, public_key, fingerprint, opts \\ []) do
     on_exit(fn ->
       if Process.whereis(LicenseGuard) do

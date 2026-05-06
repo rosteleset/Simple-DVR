@@ -515,12 +515,25 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert without_token.status == 401
 
+    renew_without_token =
+      conn(:post, "/api/system/license/renew", Jason.encode!(%{})) |> Router.call([])
+
+    assert renew_without_token.status == 401
+
     with_token =
       conn(:get, "/api/system/license")
       |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
       |> Router.call([])
 
     assert with_token.status == 200
+
+    renew_with_token =
+      conn(:post, "/api/system/license/renew", Jason.encode!(%{}))
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert renew_with_token.status == 200
   end
 
   test "ingest profile uses management auth" do
