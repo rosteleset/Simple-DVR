@@ -248,7 +248,7 @@ fallback вместо protected NIF path.
     Debian 12/13 для `amd64`; `arm64` artifacts собираются и публикуются
     отдельно по явному запросу;
   - текущая матрица собрана от source commit
-    `59a0d612189fdaf68e68cdd475f2d257a5736762`;
+    `2764bb9ddf5c9220ffa14a3484cc03487e21747a`;
   - рядом опубликованы `bootstrap-trial-install.sh` и
     `install-protected-artifact.sh`;
   - public artifacts sanitized: без customer `license.json`, fingerprint,
