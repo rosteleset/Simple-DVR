@@ -14,7 +14,7 @@ ANCHOR_ARGS=()
 
 usage() {
   cat <<USAGE
-Usage: $0 [wrapper options] --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL --secret-hex HEX
+Usage: $0 [wrapper options] --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL [--secret-hex HEX]
 
 Build the per-instance license anchor for Linux amd64 inside Docker.
 
@@ -111,6 +111,15 @@ fi
 need_cmd docker
 docker info >/dev/null
 
+docker_env=(
+  -e CARGO_HOME=/work/cargo-home
+  -e CARGO_TARGET_DIR=/work/cargo-target
+  -e TMPDIR=/work/tmp
+)
+if [[ -n "${SESAME_DVR_ANCHOR_SECRET_HEX:-}" ]]; then
+  docker_env+=(-e SESAME_DVR_ANCHOR_SECRET_HEX)
+fi
+
 image_platform=""
 if docker image inspect "$IMAGE" >/dev/null 2>&1; then
   image_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")"
@@ -124,9 +133,7 @@ mkdir -p "$OUT_DIR"
 
 docker run --rm \
   --platform "$PLATFORM" \
-  -e CARGO_HOME=/work/cargo-home \
-  -e CARGO_TARGET_DIR=/work/cargo-target \
-  -e TMPDIR=/work/tmp \
+  "${docker_env[@]}" \
   -v "$ROOT_DIR:/work/src" \
   -v "$OUT_DIR:/work/out" \
   -v "${CACHE_PREFIX}-cargo-home:/work/cargo-home" \

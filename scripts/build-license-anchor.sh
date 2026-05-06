@@ -32,7 +32,7 @@ activation_id=""
 license_id=""
 build_id=""
 build_channel=""
-secret_hex=""
+secret_hex="${SESAME_DVR_ANCHOR_SECRET_HEX:-}"
 release=1
 
 required_symbols=(
@@ -43,11 +43,12 @@ required_symbols=(
 
 usage() {
   cat <<USAGE
-Usage: $0 --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL --secret-hex HEX [--out-dir DIR] [--debug]
+Usage: $0 --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL [--secret-hex HEX] [--out-dir DIR] [--debug]
 
 Build the per-instance Sesame DVR license anchor cdylib with compile-time
 instance constants. The secret is not written to logs or metadata; metadata
-contains only anchorKeySha256.
+contains only anchorKeySha256. Prefer passing the secret via
+SESAME_DVR_ANCHOR_SECRET_HEX so it is not exposed in process argv.
 USAGE
 }
 

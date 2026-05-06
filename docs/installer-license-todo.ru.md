@@ -1416,9 +1416,15 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - Rust `license_guard` и signed raw license/lease load реализованы;
   - anchor loader пока MVP file SHA256, без ABI/signature handshake;
   - SegmentIndex/HLS native checks и native limit checks ещё впереди.
-- [ ] 18. Реализовать anchor build service/API.
-  - trial installer download flow для текущего static artifact уже есть;
-  - anchor build service/API ещё не реализован.
+- [x] 18. Реализовать anchor build service/API.
+  - на license server добавлен `POST /v1/anchor/build`: проверяет активную
+    license/fingerprint/build target, деривит per-instance anchor secret,
+    запускает configured builder и публикует `license_anchor.so` + `anchor.json`;
+  - derived secret передаётся builder'у через `SESAME_DVR_ANCHOR_SECRET_HEX`, а
+    не через argv, и не попадает в `anchor.json`/API response;
+  - текущий production target endpoint-а: Linux amd64;
+  - следующий шаг: подключить bootstrap/updater к этому endpoint-у, скачать
+    anchor рядом с common artifact и установить его в state/runtime path.
 - [ ] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
 - [ ] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
 - [ ] 21. Подключить native backend под feature flag и сравнить с Elixir output.
