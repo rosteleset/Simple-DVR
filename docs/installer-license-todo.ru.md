@@ -321,7 +321,8 @@ fallback вместо protected NIF path.
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
   playlist;
-- `.deb`, `sesame-dvr-update`, `sesame-dvr repair`.
+- `.deb`, anchor-aware `sesame-dvr-update`, `sesame-dvr repair`, UI для
+  проверки/запуска/мониторинга обновлений.
 
 ## Threat model и границы защиты
 
@@ -425,6 +426,16 @@ fallback вместо protected NIF path.
     реальных клиентов на этой архитектуре;
   - все artifacts include-ERTS, protected, channel `trial`;
   - public index verified: tarball SHA/size checks match.
+- [x] Добавить public `sesame-dvr-update` MVP для trial/static artifacts:
+  - wrapper скачивает matching artifact из `trial/index.json`;
+  - скачивает свежий `install-protected-artifact.sh`;
+  - сравнивает selected `buildId` с установленным
+    `/var/lib/sesame-dvr/installed-artifact-contract.json`;
+  - по умолчанию запускает installer в `--repair` mode и сохраняет
+    config/license/lease/state;
+  - поддерживает `--preflight-only`, `--force`, `--keep-work-dir`;
+  - bootstrap installer ставит wrapper в `/usr/local/sbin/sesame-dvr-update`;
+  - public index содержит `updaterUrl`.
 - [ ] Довести artifact registry до release-grade формата:
   - `sesame-dvr_<version>_<arch>_protected.tar.zst`;
   - `sesame-dvr_<version>_<arch>_protected.deb`;
@@ -1001,8 +1012,14 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - tmpfiles.d;
   - default env;
   - postinst health checks.
-- [ ] `sesame-dvr-update` command:
-  - проверить license status;
+- [x] `sesame-dvr-update` MVP для текущего static trial flow:
+  - выбирает artifact из public index по OS/version/arch;
+  - скачивает artifact contract/tarball/checksum/manifest и installer;
+  - пропускает уже установленный `buildId`, если не передан `--force`;
+  - запускает `install-protected-artifact.sh --repair`;
+  - поддерживает `--preflight-only`.
+- [ ] `sesame-dvr-update` anchor-aware production command:
+  - проверить license status до update;
   - скачать signed artifact;
   - verify signature;
   - определить, нужен ли новый `license_anchor.so`;
@@ -1011,6 +1028,23 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - atomic switch current anchor symlink;
   - restart service;
   - rollback on failed health check.
+- [ ] SesameDVR Admin UI для обновлений:
+  - backend endpoint проверяет доступность новой версии через artifact index /
+    license server и сравнивает её с текущим `buildId`;
+  - если доступна новая версия, сверху в admin UI показывается dismissible
+    banner с кратким описанием версии и кнопкой `Обновить`;
+  - скрытие banner по крестику сохраняется локально, но новая версия или новый
+    update state снова может показать banner;
+  - в разделе `Настройки` есть действия `Проверить обновления` и `Обновить`;
+  - в `Настройках` отображается текущий update status: idle, checking,
+    available, downloading, preflight, installing, restarting, success,
+    failed, rollback;
+  - UI показывает last check time, current build id, target build id, channel,
+    краткую ошибку и ссылку на последние строки update log;
+  - запуск update требует admin session/management token и защищён от двойного
+    старта;
+  - frontend не выполняет shell-команды напрямую, а вызывает runtime API,
+    который уже управляет `sesame-dvr-update`/production updater.
 - [ ] Update plan resolution:
   - прочитать current main build id/version/channel;
   - определить package mode: `customer-specific-full-build` или

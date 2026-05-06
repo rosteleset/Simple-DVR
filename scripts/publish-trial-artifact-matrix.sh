@@ -337,6 +337,7 @@ EOF
 finalize_index() {
   install -m 0755 "$ROOT_DIR/scripts/bootstrap-trial-install.sh" "$STAGE_DIR/bootstrap-trial-install.sh"
   install -m 0755 "$ROOT_DIR/scripts/install-protected-artifact.sh" "$STAGE_DIR/install-protected-artifact.sh"
+  install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-update.sh" "$STAGE_DIR/sesame-dvr-update.sh"
 
   python3 - "$INDEX_ITEMS" "$STAGE_DIR/trial/index.json" "$PUBLIC_BASE_URL" <<'PY'
 import datetime as dt
@@ -356,6 +357,7 @@ index = {
     "generatedAt": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     "installerUrl": f"{public_base_url}/install-protected-artifact.sh",
     "bootstrapUrl": f"{public_base_url}/bootstrap-trial-install.sh",
+    "updaterUrl": f"{public_base_url}/sesame-dvr-update.sh",
     "artifacts": items,
 }
 
@@ -386,7 +388,7 @@ upload_stage() {
       chown -R root:root '$REMOTE_ROOT'
       find '$REMOTE_ROOT' -type d -exec chmod 0755 {} +
       find '$REMOTE_ROOT' -type f -exec chmod 0644 {} +
-      chmod 0755 '$REMOTE_ROOT/bootstrap-trial-install.sh' '$REMOTE_ROOT/install-protected-artifact.sh'
+      chmod 0755 '$REMOTE_ROOT/bootstrap-trial-install.sh' '$REMOTE_ROOT/install-protected-artifact.sh' '$REMOTE_ROOT/sesame-dvr-update.sh'
     "
 }
 

@@ -320,6 +320,7 @@ bash -n "$SOURCE_DIR/scripts/build-protected-artifact.sh"
 bash -n "$SOURCE_DIR/scripts/publish-trial-artifact-matrix.sh"
 bash -n "$SOURCE_DIR/scripts/install-protected-artifact.sh"
 bash -n "$SOURCE_DIR/scripts/bootstrap-trial-install.sh"
+bash -n "$SOURCE_DIR/scripts/sesame-dvr-update.sh"
 
 log "building profiles: $PROFILE_LIST"
 "$SOURCE_DIR/scripts/publish-trial-artifact-matrix.sh" \
@@ -351,7 +352,7 @@ cp -R "$STAGE_DIR"/. "$REMOTE_ROOT"/
 chown -R root:root "$REMOTE_ROOT"
 find "$REMOTE_ROOT" -type d -exec chmod 0755 {} +
 find "$REMOTE_ROOT" -type f -exec chmod 0644 {} +
-chmod 0755 "$REMOTE_ROOT/bootstrap-trial-install.sh" "$REMOTE_ROOT/install-protected-artifact.sh"
+chmod 0755 "$REMOTE_ROOT/bootstrap-trial-install.sh" "$REMOTE_ROOT/install-protected-artifact.sh" "$REMOTE_ROOT/sesame-dvr-update.sh"
 
 log "published trial artifact index: $PUBLIC_BASE_URL/trial/index.json"
 REMOTE_SCRIPT

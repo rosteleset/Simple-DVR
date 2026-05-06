@@ -396,6 +396,18 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   | sudo bash -s -- --license-key SDVR-TRIAL-...
 ```
 
+После установки bootstrap кладёт update wrapper:
+
+```bash
+sudo /usr/local/sbin/sesame-dvr-update
+sudo /usr/local/sbin/sesame-dvr-update --preflight-only
+```
+
+Wrapper выбирает matching artifact из того же public
+`trial/index.json`, пропускает уже установленный `buildId`, если не передан
+`--force`, и вызывает `install-protected-artifact.sh --repair`, сохраняя
+`config.json`, `license.json`, `license-lease.json` и renewal state.
+
 Публичные endpoints:
 
 ```text

@@ -8,6 +8,7 @@ LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com
 ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
 ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
+UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-update.sh}"
 LICENSE_KEY="${SESAME_DVR_TRIAL_KEY:-}"
 LICENSE_KEY_FILE=""
 SERVER_NAME=""
@@ -15,6 +16,7 @@ TMP_DIR="/var/dvr/tmp"
 KEEP_WORK_DIR=0
 INSTALL_SYSTEM_DEPS=auto
 ALLOW_UNSUPPORTED_OS=0
+INSTALL_UPDATER=1
 INSTALLER_ARGS=()
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -46,6 +48,8 @@ Options:
   --artifact-index-url URL      Default: $ARTIFACT_INDEX_URL
   --artifact-json-url URL       Override automatic OS/arch artifact selection.
   --installer-url URL           Default: $INSTALLER_URL
+  --updater-url URL             Default: $UPDATER_URL
+  --no-install-updater          Do not install /usr/local/sbin/sesame-dvr-update.
   --tmp-dir PATH                Default: /var/dvr/tmp.
   --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
   --no-install-system-deps      Do not install system packages.
@@ -148,6 +152,15 @@ while [[ $# -gt 0 ]]; do
       require_arg "$1" "${2:-}"
       INSTALLER_URL="$2"
       shift 2
+      ;;
+    --updater-url)
+      require_arg "$1" "${2:-}"
+      UPDATER_URL="$2"
+      shift 2
+      ;;
+    --no-install-updater)
+      INSTALL_UPDATER=0
+      shift
       ;;
     --tmp-dir)
       require_arg "$1" "${2:-}"
@@ -870,6 +883,23 @@ run_installer() {
     "${INSTALLER_ARGS[@]}"
 }
 
+install_updater() {
+  if [[ "$INSTALL_UPDATER" != "1" ]]; then
+    return 0
+  fi
+
+  local updater_path="$WORK_DIR/sesame-dvr-update.sh"
+  if ! download_file "$UPDATER_URL" "$updater_path"; then
+    warn "updater download failed; skipping /usr/local/sbin/sesame-dvr-update"
+    return 0
+  fi
+  if ! install -m 0755 "$updater_path" /usr/local/sbin/sesame-dvr-update; then
+    warn "updater install failed; skipping /usr/local/sbin/sesame-dvr-update"
+    return 0
+  fi
+  log "installed /usr/local/sbin/sesame-dvr-update"
+}
+
 main() {
   check_root
   load_license_key
@@ -884,6 +914,7 @@ main() {
   collect_fingerprint
   activate_license
   run_installer
+  install_updater
 
   log "trial install completed successfully"
 }
