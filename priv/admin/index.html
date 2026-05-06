@@ -56,6 +56,25 @@
       </nav>
     </header>
 
+    <section class="update-banner" id="update-banner" hidden>
+      <div class="update-banner-copy">
+        <strong id="update-banner-title">Доступна новая версия</strong>
+        <span id="update-banner-text"></span>
+      </div>
+      <div class="update-banner-actions">
+        <button type="button" id="update-banner-start">Обновить</button>
+        <button
+          class="icon-button"
+          type="button"
+          id="update-banner-dismiss"
+          aria-label="Скрыть уведомление об обновлении"
+          title="Скрыть"
+        >
+          &times;
+        </button>
+      </div>
+    </section>
+
     <main class="app-pages">
       <section class="top-page is-active" id="page-main">
         <div class="layout">
@@ -929,6 +948,18 @@
               </div>
             </div>
             <div class="license-status-details" id="license-status-details"></div>
+          </div>
+          <div class="settings-update">
+            <div class="settings-update-head">
+              <span>Обновления</span>
+              <div class="settings-update-actions">
+                <strong class="update-status-badge" id="update-status-badge">...</strong>
+                <button type="button" id="update-check-now">Проверить</button>
+                <button type="button" id="update-start">Обновить</button>
+              </div>
+            </div>
+            <div class="update-status-details" id="update-status-details"></div>
+            <pre class="update-log-tail" id="update-log-tail" hidden></pre>
           </div>
           <div class="settings-grid">
             <form class="token-form" id="token-form">

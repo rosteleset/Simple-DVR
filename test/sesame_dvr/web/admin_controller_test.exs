@@ -30,6 +30,11 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="license-status-details")
     assert conn.resp_body =~ ~s(id="license-renew-now")
     assert conn.resp_body =~ "Лицензия"
+    assert conn.resp_body =~ ~s(id="update-banner")
+    assert conn.resp_body =~ ~s(id="update-status-badge")
+    assert conn.resp_body =~ ~s(id="update-check-now")
+    assert conn.resp_body =~ ~s(id="update-start")
+    assert conn.resp_body =~ "Обновления"
     assert conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
@@ -308,10 +313,16 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/system/version"
     assert js_conn.resp_body =~ "/api/system/license"
     assert js_conn.resp_body =~ "/api/system/license/renew"
+    assert js_conn.resp_body =~ "/api/system/update/status"
+    assert js_conn.resp_body =~ "/api/system/update/check"
+    assert js_conn.resp_body =~ "/api/system/update/start"
     assert js_conn.resp_body =~ "loadServerConfig"
     assert js_conn.resp_body =~ "loadServerVersion"
     assert js_conn.resp_body =~ "loadLicenseStatus"
     assert js_conn.resp_body =~ "renewLicenseNow"
+    assert js_conn.resp_body =~ "loadUpdateStatus"
+    assert js_conn.resp_body =~ "startUpdateNow"
+    assert js_conn.resp_body =~ "UPDATE_BANNER_DISMISSED_KEY"
     assert js_conn.resp_body =~ "updateFfmpegArgsVisibility"
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
     assert js_conn.resp_body =~ "serverConfigPayload"
@@ -439,6 +450,10 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert css_conn.resp_body =~ ".global-settings-grid"
     assert css_conn.resp_body =~ ".settings-checks"
     assert css_conn.resp_body =~ ".settings-maintenance"
+    assert css_conn.resp_body =~ ".update-banner"
+    assert css_conn.resp_body =~ ".settings-update"
+    assert css_conn.resp_body =~ ".update-status-badge"
+    assert css_conn.resp_body =~ ".update-log-tail"
     assert css_conn.resp_body =~ ".stream-tags"
     assert css_conn.resp_body =~ ".stream-tag.is-good"
     assert css_conn.resp_body =~ ".bulk-toolbar"

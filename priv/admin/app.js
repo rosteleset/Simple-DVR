@@ -4,6 +4,8 @@
   const WHEP_BASE_KEY = "sesame-dvr-whep-base";
   const STREAM_PAGE_SIZE_KEY = "sesame-dvr-stream-page-size";
   const ONVIF_CAPABILITIES_EXPANDED_KEY = "sesame-dvr-onvif-capabilities-expanded";
+  const UPDATE_BANNER_DISMISSED_KEY = "sesame-dvr-update-banner-dismissed-build";
+  const UPDATE_STATUS_REFRESH_MS = 5000;
   const STATUS_ICON_BASE = "/admin/status-icons";
   const STATUS_ICON_NAMES = new Set([
     "add",
@@ -106,6 +108,10 @@
     serverConfig: null,
     serverVersion: null,
     licenseStatus: null,
+    updateStatus: null,
+    updateChecking: false,
+    updateStarting: false,
+    updateRefreshTimer: null,
     ffmpegLogs: null,
     ffmpegLogLevels: new Set(EVENT_LOG_LEVELS),
     eventLogs: [],
@@ -209,6 +215,16 @@
     licenseStatusBadge: document.getElementById("license-status-badge"),
     licenseStatusDetails: document.getElementById("license-status-details"),
     licenseRenewNow: document.getElementById("license-renew-now"),
+    updateBanner: document.getElementById("update-banner"),
+    updateBannerTitle: document.getElementById("update-banner-title"),
+    updateBannerText: document.getElementById("update-banner-text"),
+    updateBannerStart: document.getElementById("update-banner-start"),
+    updateBannerDismiss: document.getElementById("update-banner-dismiss"),
+    updateStatusBadge: document.getElementById("update-status-badge"),
+    updateStatusDetails: document.getElementById("update-status-details"),
+    updateCheckNow: document.getElementById("update-check-now"),
+    updateStart: document.getElementById("update-start"),
+    updateLogTail: document.getElementById("update-log-tail"),
     streamsSidebar: document.getElementById("streams-sidebar"),
     refreshStreams: document.getElementById("refresh-streams"),
     streamSearch: document.getElementById("stream-search"),
@@ -595,6 +611,7 @@
     await loadAdminSession();
     await loadServerVersion();
     await loadLicenseStatus();
+    await loadUpdateStatus();
     await loadServerConfig();
     await loadStreams(true);
     toast("Вход выполнен");
@@ -635,6 +652,260 @@
     } finally {
       renderLicenseStatus();
     }
+  }
+
+  async function loadUpdateStatus() {
+    const data = await api("/api/system/update/status");
+    state.updateStatus = data && data.update ? data.update : {};
+    renderUpdateStatus();
+    scheduleUpdateStatusRefresh();
+  }
+
+  async function checkUpdatesNow() {
+    if (state.updateChecking) return;
+    state.updateChecking = true;
+    renderUpdateStatus();
+
+    try {
+      const data = await jsonApi("/api/system/update/check", "POST", {});
+      state.updateStatus = data && data.update ? data.update : {};
+      renderUpdateStatus();
+      toast(systemUpdateCheckToast(state.updateStatus));
+    } finally {
+      state.updateChecking = false;
+      renderUpdateStatus();
+      scheduleUpdateStatusRefresh();
+    }
+  }
+
+  async function startUpdateNow() {
+    if (state.updateStarting) return;
+
+    const status = state.updateStatus || {};
+    if (!systemUpdateCanStart(status)) throw new Error(systemUpdateStartBlockedMessage(status));
+    if (!window.confirm("Запустить обновление SesameDVR? Сервис будет перезапущен.")) return;
+
+    state.updateStarting = true;
+    renderUpdateStatus();
+
+    try {
+      const data = await jsonApi("/api/system/update/start", "POST", {});
+      state.updateStatus = data && data.update ? data.update : {};
+      renderUpdateStatus();
+      toast("Обновление запущено");
+    } finally {
+      state.updateStarting = false;
+      renderUpdateStatus();
+      scheduleUpdateStatusRefresh();
+    }
+  }
+
+  function dismissUpdateBanner() {
+    const buildId = systemUpdateLatestBuildId(state.updateStatus);
+    if (buildId) window.localStorage.setItem(UPDATE_BANNER_DISMISSED_KEY, buildId);
+    renderUpdateBanner();
+  }
+
+  function renderUpdateStatus() {
+    const status = state.updateStatus || {};
+    const launcher = status.launcher || {};
+    const launcherState = launcher.state || {};
+    const statusName = systemUpdateStatusName(status);
+
+    if (els.updateStatusBadge) {
+      els.updateStatusBadge.textContent = systemUpdateStatusLabel(statusName);
+      els.updateStatusBadge.className = `update-status-badge ${systemUpdateStatusClass(statusName)}`;
+      els.updateStatusBadge.title = systemUpdateErrorLabel(status.error || launcher.startError);
+    }
+
+    const startDisabled = !systemUpdateCanStart(status) || state.updateStarting;
+    const startText = systemUpdateRunning(status) ? "Обновляется..." : state.updateStarting ? "Запуск..." : "Обновить";
+    const startTitle = systemUpdateStartTitle(status);
+
+    [els.updateStart, els.updateBannerStart].forEach((button) => {
+      if (!button) return;
+      button.disabled = startDisabled;
+      button.textContent = startText;
+      button.title = startTitle;
+    });
+
+    if (els.updateCheckNow) {
+      els.updateCheckNow.disabled = state.updateChecking;
+      els.updateCheckNow.textContent = state.updateChecking ? "Проверка..." : "Проверить";
+    }
+
+    if (els.updateStatusDetails) {
+      els.updateStatusDetails.replaceChildren();
+
+      const rows = [
+        ["Статус", systemUpdateStatusLabel(statusName)],
+        ["Текущая версия", systemUpdateBuildLabel(status.current)],
+        ["Доступная версия", systemUpdateBuildLabel(status.latest)],
+        ["Хост", systemUpdateHostLabel(status.host)],
+        ["Проверено", formatIsoDateTime(status.checkedAt)],
+        ["Launcher", systemUpdateLauncherLabel(launcher)],
+        ["Unit", launcher.unit || ""],
+        ["Запущено", formatIsoDateTime(launcherState.startedAt)],
+        ["Завершено", formatIsoDateTime(launcherState.finishedAt)],
+        ["Код выхода", launcherState.exitCode == null ? "" : launcherState.exitCode],
+        ["Ошибка", systemUpdateErrorLabel(status.error || launcher.startError)]
+      ].filter(([, value]) => value != null && value !== "" && value !== "-");
+
+      rows.forEach(([label, value]) => {
+        const row = document.createElement("div");
+        row.className = "update-status-row";
+
+        const labelEl = document.createElement("span");
+        labelEl.textContent = label;
+
+        const valueEl = document.createElement("strong");
+        valueEl.textContent = String(value);
+
+        row.append(labelEl, valueEl);
+        els.updateStatusDetails.appendChild(row);
+      });
+    }
+
+    if (els.updateLogTail) {
+      const logTail = launcher.logTail || "";
+      els.updateLogTail.hidden = !logTail.trim();
+      els.updateLogTail.textContent = logTail;
+    }
+
+    renderUpdateBanner();
+  }
+
+  function renderUpdateBanner() {
+    if (!els.updateBanner) return;
+
+    const status = state.updateStatus || {};
+    const latestBuildId = systemUpdateLatestBuildId(status);
+    const dismissedBuildId = storageValue(window.localStorage, UPDATE_BANNER_DISMISSED_KEY);
+    const visible = systemUpdateAvailable(status) && latestBuildId && dismissedBuildId !== latestBuildId;
+
+    els.updateBanner.hidden = !visible;
+    if (!visible) return;
+
+    if (els.updateBannerTitle) {
+      els.updateBannerTitle.textContent = "Доступна новая версия";
+    }
+    if (els.updateBannerText) {
+      const currentBuildId = status.current && status.current.buildId ? status.current.buildId : "текущая";
+      els.updateBannerText.textContent = `Сейчас ${currentBuildId}, доступна ${latestBuildId}.`;
+    }
+  }
+
+  function systemUpdateAvailable(status) {
+    return status && status.available === true;
+  }
+
+  function systemUpdateRunning(status) {
+    const launcher = status && status.launcher ? status.launcher : {};
+    return launcher.running === true || launcher.status === "running";
+  }
+
+  function systemUpdateCanStart(status) {
+    const launcher = status && status.launcher ? status.launcher : {};
+    return systemUpdateAvailable(status) && launcher.configured === true && !systemUpdateRunning(status);
+  }
+
+  function systemUpdateStatusName(status) {
+    const launcher = status && status.launcher ? status.launcher : {};
+    if (systemUpdateRunning(status)) return "running";
+    if (launcher.status === "failed") return "failed";
+    if (launcher.status === "success" && status && status.status === "current") return "current";
+    return status && status.status ? status.status : "unknown";
+  }
+
+  function systemUpdateStatusLabel(status) {
+    if (status === "available") return "доступно";
+    if (status === "current") return "актуально";
+    if (status === "running") return "обновляется";
+    if (status === "success") return "успешно";
+    if (status === "failed") return "ошибка";
+    if (status === "unsupported_host") return "не поддерживается";
+    if (status === "error") return "ошибка";
+    if (status === "unknown_current") return "неизвестна текущая";
+    return "неизвестно";
+  }
+
+  function systemUpdateStatusClass(status) {
+    if (status === "current" || status === "success") return "is-good";
+    if (status === "available" || status === "running" || status === "unknown_current") return "is-warn";
+    if (status === "error" || status === "failed" || status === "unsupported_host") return "is-bad";
+    return "is-neutral";
+  }
+
+  function systemUpdateCheckToast(status) {
+    if (systemUpdateAvailable(status)) return "Доступна новая версия";
+    if (status && status.status === "current") return "Установлена актуальная версия";
+    if (status && status.status === "unsupported_host") return "Для этого сервера нет подходящего artifact";
+    if (status && status.status === "error") return systemUpdateErrorLabel(status.error) || "Проверка обновлений не удалась";
+    return "Проверка обновлений завершена";
+  }
+
+  function systemUpdateStartBlockedMessage(status) {
+    const launcher = status && status.launcher ? status.launcher : {};
+    if (systemUpdateRunning(status)) return "Обновление уже выполняется";
+    if (!systemUpdateAvailable(status)) return "Новая версия не найдена";
+    if (launcher.configured !== true) return "Launcher обновления не настроен";
+    return "Обновление сейчас недоступно";
+  }
+
+  function systemUpdateStartTitle(status) {
+    return systemUpdateCanStart(status)
+      ? "Запустить обновление через systemd"
+      : systemUpdateStartBlockedMessage(status);
+  }
+
+  function systemUpdateBuildLabel(build) {
+    if (!build) return "";
+    return [build.buildId, build.channel, systemUpdateTargetLabel(build.target)].filter(Boolean).join(" · ");
+  }
+
+  function systemUpdateHostLabel(host) {
+    if (!host) return "";
+    return [host.prettyName || host.os, host.version, host.arch].filter(Boolean).join(" · ");
+  }
+
+  function systemUpdateTargetLabel(target) {
+    if (!target) return "";
+    return [target.os, target.version, target.arch].filter(Boolean).join(" ");
+  }
+
+  function systemUpdateLauncherLabel(launcher) {
+    if (!launcher) return "";
+    if (launcher.configured !== true) return "не настроен";
+    return systemUpdateStatusLabel(launcher.status || "unknown");
+  }
+
+  function systemUpdateLatestBuildId(status) {
+    return status && status.latest && status.latest.buildId ? status.latest.buildId : "";
+  }
+
+  function systemUpdateErrorLabel(error) {
+    if (!error) return "";
+    if (typeof error === "string") return error;
+    if (typeof error === "object") {
+      const code = error.code || error.error || "";
+      const message = error.message || error.reason || error.output || "";
+      return [code, message].filter(Boolean).join(": ");
+    }
+    return String(error);
+  }
+
+  function scheduleUpdateStatusRefresh() {
+    window.clearTimeout(state.updateRefreshTimer);
+    state.updateRefreshTimer = null;
+    if (!systemUpdateRunning(state.updateStatus)) return;
+
+    state.updateRefreshTimer = window.setTimeout(() => {
+      if (!document.hidden && (state.adminSession.authenticated || !state.adminSession.passwordConfigured)) {
+        guarded(loadUpdateStatus);
+      } else {
+        scheduleUpdateStatusRefresh();
+      }
+    }, UPDATE_STATUS_REFRESH_MS);
   }
 
   function renderServerVersion() {
@@ -6301,6 +6572,18 @@
     if (els.licenseRenewNow) {
       els.licenseRenewNow.addEventListener("click", () => guarded(renewLicenseNow));
     }
+    if (els.updateCheckNow) {
+      els.updateCheckNow.addEventListener("click", () => guarded(checkUpdatesNow));
+    }
+    if (els.updateStart) {
+      els.updateStart.addEventListener("click", () => guarded(startUpdateNow));
+    }
+    if (els.updateBannerStart) {
+      els.updateBannerStart.addEventListener("click", () => guarded(startUpdateNow));
+    }
+    if (els.updateBannerDismiss) {
+      els.updateBannerDismiss.addEventListener("click", dismissUpdateBanner);
+    }
     if (els.copyGeneratedManagementToken) {
       els.copyGeneratedManagementToken.addEventListener("click", () =>
         guarded(async () => {
@@ -6685,6 +6968,7 @@
       guarded(async () => {
         await loadServerVersion();
         await loadLicenseStatus();
+        await loadUpdateStatus();
         await loadServerConfig();
         await loadOrphanArchiveStatus();
       });
@@ -6758,6 +7042,7 @@
     if (state.adminSession.authenticated || !state.adminSession.passwordConfigured) {
       await loadServerVersion();
       await loadLicenseStatus();
+      await loadUpdateStatus();
       await loadServerConfig();
       await loadStreams(true);
     }
@@ -6769,6 +7054,7 @@
   }, ADMIN_REFRESH_MS);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && (state.adminSession.authenticated || !state.adminSession.passwordConfigured)) {
+      guarded(loadUpdateStatus);
       guarded(() => loadStreams(true, { forceRender: true }));
     }
   });
