@@ -330,7 +330,7 @@ fn nif_start<'a>(
     rtsp_transport_tcp: bool,
     copy_audio: bool,
 ) -> NifResult<Term<'a>> {
-    if let Err(error) = license_guard::require_any(&["ffmpeg_nif", "ffmpeg_ingest"]) {
+    if let Err(error) = license_guard::require_any(&["ffmpeg_ingest", "ffmpeg_nif"]) {
         return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
     }
 
@@ -407,7 +407,7 @@ fn nif_webrtc_whep_offer(
     video_codec: String,
     audio_codec: String,
 ) -> NifResult<(Atom, String, String)> {
-    if let Err(error) = license_guard::require_any(&["webrtc", "webrtc_whep"]) {
+    if let Err(error) = license_guard::require_any(&["webrtc_whep", "webrtc"]) {
         return Ok((
             atoms::error(),
             String::new(),

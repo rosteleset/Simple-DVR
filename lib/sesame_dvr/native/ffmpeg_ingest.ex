@@ -1,6 +1,7 @@
 defmodule SesameDvr.Native.FFmpegIngest do
   @moduledoc false
 
+  alias SesameDvr.License
   alias SesameDvr.Version
 
   @on_load :load_nif
@@ -40,7 +41,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> false
   end
 
-  def license_load(%{} = status) do
+  def license_load(%{} = status, opts \\ []) do
+    case license_load_json(status, opts) do
+      :ok -> :ok
+      :unavailable -> license_load_from_status(status)
+      {:error, :native_context_unavailable} -> license_load_from_status(status)
+      other -> other
+    end
+  end
+
+  defp license_load_from_status(%{} = status) do
     state = license_state_from_status(status)
 
     case license_load_guard(state) do
@@ -57,6 +67,27 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
       other ->
         other
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  defp license_load_json(status, opts) do
+    with {:ok, context} <- native_license_context(status, opts) do
+      nif_license_load_json(
+        Map.fetch!(context, :license_json),
+        Map.fetch!(context, :lease_json),
+        Map.fetch!(context, :fingerprint),
+        Map.fetch!(context, :now),
+        Map.fetch!(context, :version_json),
+        Map.fetch!(context, :public_keyring_json),
+        Map.fetch!(context, :license_required),
+        Map.fetch!(context, :lease_required),
+        Map.fetch!(context, :lease_grace_seconds),
+        Map.fetch!(context, :anchor_required)
+      )
     end
   rescue
     _error -> :unavailable
@@ -345,6 +376,20 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_license_load_guard(_valid, _reason, _license_id, _features, _anchor_required),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_license_load_json(
+         _license_json,
+         _lease_json,
+         _fingerprint,
+         _now,
+         _version_json,
+         _public_keyring_json,
+         _license_required,
+         _lease_required,
+         _lease_grace_seconds,
+         _anchor_required
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_license_clear, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_status, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_require_any_feature(_features), do: :erlang.nif_error(:nif_not_loaded)
@@ -402,6 +447,77 @@ defmodule SesameDvr.Native.FFmpegIngest do
       features: status |> license_features_from_status() |> normalize_license_features(),
       anchor_required: anchor_required_from_status(status)
     }
+  end
+
+  defp native_license_context(status, opts) do
+    status_opts = Keyword.get(opts, :status_opts, [])
+    lease_opts = Keyword.get(opts, :lease_opts, [])
+    license_required = get_any(status, :required) == true
+    lease_status = get_any(status, :lease) || %{}
+    lease_required = get_any(lease_status, :required) == true
+    fingerprint = get_any(status, :fingerprint)
+
+    with fingerprint when is_binary(fingerprint) and fingerprint != "" <- fingerprint,
+         {:ok, public_keyring_json} <- License.native_public_keyring_json(status_opts),
+         {:ok, license_json} <- read_native_json(status_path(status, status_opts)),
+         {:ok, lease_json} <- read_native_json(status_path(lease_status, lease_opts)) do
+      {:ok,
+       %{
+         license_json: license_json,
+         lease_json: lease_json,
+         fingerprint: fingerprint,
+         now: native_now(status, status_opts),
+         version_json: native_version_json(status_opts),
+         public_keyring_json: public_keyring_json,
+         license_required: license_required,
+         lease_required: lease_required,
+         lease_grace_seconds: native_lease_grace_seconds(lease_opts),
+         anchor_required: anchor_required_from_status(status)
+       }}
+    else
+      _other -> {:error, :native_context_unavailable}
+    end
+  end
+
+  defp status_path(status, opts) do
+    get_any(status, :path) || Keyword.get(opts, :path)
+  end
+
+  defp read_native_json(nil), do: {:ok, ""}
+  defp read_native_json(""), do: {:ok, ""}
+
+  defp read_native_json(path) when is_binary(path) do
+    case File.read(path) do
+      {:ok, raw} -> {:ok, raw}
+      {:error, :enoent} -> {:ok, ""}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp read_native_json(_path), do: {:ok, ""}
+
+  defp native_now(status, status_opts) do
+    get_any(status, :checkedAt) ||
+      case Keyword.get(status_opts, :now) do
+        %DateTime{} = now -> DateTime.to_iso8601(now)
+        now when is_binary(now) -> now
+        _other -> DateTime.utc_now() |> DateTime.to_iso8601()
+      end
+  end
+
+  defp native_version_json(status_opts) do
+    status_opts
+    |> Keyword.get_lazy(:version_info, &Version.info/0)
+    |> Jason.encode!()
+  end
+
+  defp native_lease_grace_seconds(lease_opts) do
+    case Keyword.get(lease_opts, :grace_period_seconds) do
+      seconds when is_integer(seconds) and seconds >= 0 -> seconds
+      _other -> SesameDvr.LicenseLease.grace_period_seconds()
+    end
+  rescue
+    _error -> 86_400
   end
 
   defp license_features_from_status(status) do

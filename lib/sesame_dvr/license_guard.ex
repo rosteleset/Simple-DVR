@@ -169,7 +169,11 @@ defmodule SesameDvr.LicenseGuard do
         state.renewal_opts
       )
 
-    _ = FFmpegIngest.license_load(status)
+    _ =
+      FFmpegIngest.license_load(status,
+        status_opts: state.status_opts,
+        lease_opts: state.lease_opts
+      )
 
     state
     |> maybe_apply_blocked_runtime(status)

@@ -326,6 +326,51 @@ defmodule SesameDvr.LicenseGuardTest do
     end
   end
 
+  test "native guard rejects tampered signed license payload" do
+    {private_key, public_key} = rsa_key_pair()
+
+    tampered =
+      private_key
+      |> valid_document()
+      |> put_in(["payload", "features"], ["protected", "webrtc", "ptz"])
+
+    path = write_license_document(tampered)
+
+    if FFmpegIngest.license_api_available?() do
+      on_exit(fn -> FFmpegIngest.license_clear() end)
+
+      assert :ok =
+               FFmpegIngest.license_load(
+                 %{
+                   required: true,
+                   configured: true,
+                   path: path,
+                   checkedAt: DateTime.to_iso8601(@now),
+                   fingerprint: "host-fp",
+                   effective: %{valid: true},
+                   license: %{licenseId: "lic-test", features: ["protected", "webrtc", "ptz"]},
+                   lease: %{required: false, status: "not_configured", valid: nil}
+                 },
+                 status_opts: [
+                   path: path,
+                   required: true,
+                   fingerprint: "host-fp",
+                   now: @now,
+                   public_key: public_key,
+                   version_info: @version_info
+                 ],
+                 lease_opts: [required: false, now: @now, version_info: @version_info]
+               )
+
+      assert %{loaded: true, valid: false, reason: "invalid_signature"} =
+               FFmpegIngest.license_status()
+
+      assert FFmpegIngest.license_require_feature("webrtc") == {:error, "invalid_signature"}
+    else
+      assert FFmpegIngest.license_status().valid == false
+    end
+  end
+
   test "refreshes after license file changes" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))

@@ -238,6 +238,26 @@ defmodule SesameDvr.License do
     decode_public_keyring(@compiled_public_keyring_source)
   end
 
+  def native_public_keyring_json(opts \\ []) do
+    source =
+      cond do
+        Keyword.has_key?(opts, :public_keys) ->
+          opts |> Keyword.fetch!(:public_keys) |> unwrap_ok()
+
+        Keyword.has_key?(opts, :public_key) ->
+          opts |> Keyword.fetch!(:public_key) |> unwrap_ok()
+
+        true ->
+          @compiled_public_keyring_source
+      end
+
+    with {:ok, entries} <- decode_public_keyring(source) do
+      {:ok, Jason.encode!(%{"keys" => Enum.map(entries, &native_public_keyring_entry/1)})}
+    end
+  rescue
+    error -> {:error, {:invalid_public_keyring, Exception.message(error)}}
+  end
+
   def decode_public_key(pem) when is_binary(pem) do
     decode_pem(pem, [:RSAPublicKey, :SubjectPublicKeyInfo])
   end
@@ -546,6 +566,30 @@ defmodule SesameDvr.License do
       revoked_at: revoked_at,
       public_key: public_key
     }
+  end
+
+  defp native_public_keyring_entry(entry) do
+    %{
+      "id" => entry.id,
+      "aliases" => entry.aliases,
+      "publicKeyPem" => public_key_pem(entry.public_key)
+    }
+    |> put_native_keyring_datetime("revokedAt", entry.revoked_at)
+    |> Enum.reject(fn {_key, value} -> is_nil(value) or value == [] end)
+    |> Map.new()
+  end
+
+  defp put_native_keyring_datetime(entry, _key, nil), do: entry
+
+  defp put_native_keyring_datetime(entry, key, %DateTime{} = datetime) do
+    Map.put(entry, key, DateTime.to_iso8601(datetime))
+  end
+
+  defp public_key_pem(public_key) when is_tuple(public_key) and tuple_size(public_key) > 0 do
+    public_key
+    |> then(&:public_key.pem_entry_encode(elem(&1, 0), &1))
+    |> List.wrap()
+    |> :public_key.pem_encode()
   end
 
   defp keyring_candidates(entries, payload, now) do

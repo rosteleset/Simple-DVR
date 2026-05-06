@@ -357,6 +357,11 @@ fallback вместо protected NIF path.
 - native license/anchor guard foundation:
   - NIF держит internal license state и capability checks для protected native
     paths в отдельном Rust-модуле `license_guard`;
+  - runtime передаёт в NIF raw signed `license.json`, optional
+    `license-lease.json`, fingerprint, runtime metadata и compiled public-key
+    keyring; новый NIF path сам проверяет canonical JSON подпись, `keyId`,
+    срок offline license, lease `validUntil`, fingerprint и artifact
+    constraints перед публикацией native capability state;
   - добавлены NIF API `license_capabilities`, `anchor_load`, `anchor_status`,
     `anchor_clear`;
   - `anchor_load` проверяет SHA256 файла до перевода anchor state в valid;
@@ -378,7 +383,8 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- native Rust `license_guard`;
+- native Rust-side expiry/fingerprint/features unit tests and native
+  license-limit enforcement;
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
   playlist;
@@ -870,35 +876,41 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 
 - [x] Добавить Rust-модуль `license_guard`.
 - [ ] NIF API:
-  - [ ] `license_load(license_json, lease_json, fingerprint_json)` с native
-    signature verification;
+  - [x] `license_load(license_json, lease_json, fingerprint_json)` с native
+    signature verification для raw signed license/lease JSON;
   - [x] `license_status()`;
   - [x] `license_capabilities()`;
   - [x] `anchor_load(path_or_bytes)` MVP с file path + SHA256 check;
   - [x] `anchor_status()`;
   - [x] protected internal `require_capability(capability)`.
-- [ ] NIF сам проверяет:
+- [x] NIF сам проверяет:
   - canonical JSON signature;
   - `keyId`;
-  - license expiry;
-  - lease `validUntil`;
+  - license expiry/notBefore;
+  - lease `validUntil` + grace;
   - fingerprint match;
-  - feature/limit capability.
-- [ ] Protected NIF functions не должны доверять строке `"ok"` или bool,
-  переданным из Elixir. Они должны проверять internal native state.
+  - artifact channel/build/target constraints;
+  - feature capability.
+- [x] Protected NIF functions не доверяют строке `"ok"` или bool для нового
+  runtime path: после загрузки raw signed JSON они проверяют internal native
+  state. Старый `license_load_guard(valid, ...)` оставлен как compatibility
+  fallback для старых NIF/dev context без raw files.
 - [x] Native state должен быть invalid by default до успешного `license_load`.
 - [x] Native protected capabilities должны быть inactive до успешной загрузки
   compatible anchor, если runtime metadata требует anchor; ABI/signature
   compatibility anchor ещё впереди.
-- [ ] Добавить capability names:
-  - `segment_index`;
-  - `ffmpeg_ingest`;
-  - `webrtc_whep`;
-  - `mp4_export`;
-  - `hls_playlist`;
-  - `jpeg_preview`.
+- [ ] Добавить/нормализовать capability names:
+  - [x] `ffmpeg_ingest` с compatibility alias `ffmpeg_nif`;
+  - [x] `webrtc_whep` с compatibility alias `webrtc`;
+  - [x] `mp4_export`;
+  - [ ] `segment_index`;
+  - [ ] `hls_playlist`;
+  - [x] `jpeg_preview`.
 - [ ] Добавить tests для подписи/expiry/fingerprint/features на Rust side.
-- [ ] Обновить Elixir tests с fake signed license/lease fixtures.
+- [x] Обновить Elixir tests с fake signed license/lease fixtures:
+  - valid license/lease публикует capabilities в NIF;
+  - tampered signed payload отвергается native guard с `invalid_signature`;
+  - invalid fingerprint/expired lease остаются blocked через effective status.
 
 ## Phase 4.5: per-instance functional `license_anchor.so`
 
@@ -1370,6 +1382,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     errors.
 - [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
+  - Rust `license_guard` и signed raw license/lease load реализованы;
+  - anchor loader пока MVP file SHA256, без ABI/signature handshake;
+  - SegmentIndex/HLS native checks и native limit checks ещё впереди.
 - [ ] 18. Реализовать anchor build service/API.
   - trial installer download flow для текущего static artifact уже есть;
   - anchor build service/API ещё не реализован.

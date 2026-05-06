@@ -1,8 +1,17 @@
+use base64::{engine::general_purpose, Engine as _};
 use once_cell::sync::Lazy;
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs1v15::{Signature as RsaPkcs1v15Signature, VerifyingKey};
+use rsa::pkcs8::DecodePublicKey;
+use rsa::signature::Verifier;
+use rsa::RsaPublicKey;
 use rustler::{Encoder, Env, NifResult, Term};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::sync::Mutex;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 
 mod atoms {
     rustler::atoms! {
@@ -54,6 +63,25 @@ impl Default for NativeAnchorState {
             sha256: String::new(),
         }
     }
+}
+
+#[derive(Clone)]
+struct NativePublicKeyEntry {
+    id: Option<String>,
+    aliases: Vec<String>,
+    revoked_at: Option<OffsetDateTime>,
+    public_key: RsaPublicKey,
+}
+
+struct SignedPayload {
+    payload: Value,
+    signature: Vec<u8>,
+}
+
+struct LeaseEvaluation {
+    valid: bool,
+    reason: String,
+    features: Option<Vec<String>>,
 }
 
 pub enum NativeLicenseError {
@@ -242,6 +270,712 @@ fn non_empty_value(value: &str) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+fn evaluate_signed_license(
+    license_json: &str,
+    lease_json: &str,
+    fingerprint: &str,
+    now_iso: &str,
+    version_json: &str,
+    public_keyring_json: &str,
+    license_required: bool,
+    lease_required: bool,
+    lease_grace_seconds: i64,
+    anchor_required: bool,
+) -> NativeLicenseState {
+    let fingerprint = match non_empty_value(fingerprint) {
+        Some(fingerprint) => fingerprint,
+        None => {
+            return build_license_state(
+                false,
+                "missing_fingerprint".to_string(),
+                String::new(),
+                Vec::new(),
+                anchor_required,
+            );
+        }
+    };
+
+    if non_empty_value(license_json).is_none() {
+        return build_license_state(
+            !license_required,
+            if license_required {
+                "missing_license".to_string()
+            } else {
+                String::new()
+            },
+            String::new(),
+            Vec::new(),
+            anchor_required,
+        );
+    }
+
+    let now = match parse_datetime(now_iso) {
+        Ok(now) => now,
+        Err(reason) => {
+            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+        }
+    };
+
+    let keyring = match decode_keyring(public_keyring_json) {
+        Ok(keyring) => keyring,
+        Err(reason) => {
+            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+        }
+    };
+
+    let version = match decode_json_document(version_json, "invalid_version_json") {
+        Ok(version) => version,
+        Err(reason) => {
+            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+        }
+    };
+
+    let signed_license = match decode_signed_document(license_json, "license") {
+        Ok(signed_license) => signed_license,
+        Err(reason) => {
+            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+        }
+    };
+
+    if let Err(reason) = verify_payload_signature(&signed_license, &keyring, now) {
+        return build_license_state(
+            false,
+            reason,
+            license_id(&signed_license.payload),
+            Vec::new(),
+            anchor_required,
+        );
+    }
+
+    if let Err(reason) =
+        verify_license_payload(&signed_license.payload, &fingerprint, now, &version)
+    {
+        return build_license_state(
+            false,
+            reason,
+            license_id(&signed_license.payload),
+            Vec::new(),
+            anchor_required,
+        );
+    }
+
+    let license_id = license_id(&signed_license.payload);
+    let key_id = string_field(&signed_license.payload, "keyId");
+    let offline_features = feature_names(value_field(&signed_license.payload, "features"));
+
+    let lease = evaluate_lease(
+        lease_json,
+        lease_required,
+        lease_grace_seconds,
+        &signed_license.payload,
+        key_id.as_deref(),
+        &fingerprint,
+        now,
+        &version,
+        &keyring,
+    );
+
+    match lease {
+        Ok(LeaseEvaluation {
+            valid: true,
+            features,
+            ..
+        }) => build_license_state(
+            true,
+            String::new(),
+            license_id,
+            features.unwrap_or(offline_features),
+            anchor_required,
+        ),
+        Ok(LeaseEvaluation {
+            valid: false,
+            reason,
+            ..
+        }) => build_license_state(false, reason, license_id, Vec::new(), anchor_required),
+        Err(reason) => build_license_state(false, reason, license_id, Vec::new(), anchor_required),
+    }
+}
+
+fn evaluate_lease(
+    lease_json: &str,
+    lease_required: bool,
+    lease_grace_seconds: i64,
+    license_payload: &Value,
+    license_key_id: Option<&str>,
+    fingerprint: &str,
+    now: OffsetDateTime,
+    version: &Value,
+    keyring: &[NativePublicKeyEntry],
+) -> Result<LeaseEvaluation, String> {
+    if non_empty_value(lease_json).is_none() {
+        return Ok(LeaseEvaluation {
+            valid: !lease_required,
+            reason: if lease_required {
+                "missing_lease".to_string()
+            } else {
+                String::new()
+            },
+            features: None,
+        });
+    }
+
+    let signed_lease = decode_signed_document(lease_json, "lease")?;
+    verify_payload_signature(&signed_lease, keyring, now)?;
+    verify_lease_payload(
+        &signed_lease.payload,
+        license_payload,
+        license_key_id,
+        fingerprint,
+        now,
+        version,
+        lease_grace_seconds,
+    )
+}
+
+fn verify_license_payload(
+    payload: &Value,
+    fingerprint: &str,
+    now: OffsetDateTime,
+    version: &Value,
+) -> Result<(), String> {
+    verify_time_window(payload, now)?;
+    verify_fingerprint(payload, fingerprint)?;
+    verify_artifact_constraints(payload, version)
+}
+
+fn verify_lease_payload(
+    payload: &Value,
+    license_payload: &Value,
+    license_key_id: Option<&str>,
+    fingerprint: &str,
+    now: OffsetDateTime,
+    version: &Value,
+    lease_grace_seconds: i64,
+) -> Result<LeaseEvaluation, String> {
+    match string_field(payload, "schema").as_deref() {
+        Some("sesame-dvr-license-lease-v1") => {}
+        _other => return Err("invalid_lease_schema".to_string()),
+    }
+
+    let expected_license_id = license_id(license_payload);
+    let lease_license_id = string_field(payload, "licenseId");
+
+    if lease_license_id.as_deref() != Some(expected_license_id.as_str()) {
+        return Err("license_id_mismatch".to_string());
+    }
+
+    match (string_field(payload, "keyId"), license_key_id) {
+        (Some(lease_key_id), Some(expected_key_id)) if lease_key_id != expected_key_id => {
+            return Err("key_id_mismatch".to_string());
+        }
+        (None, Some(_expected_key_id)) => return Err("missing_key_id".to_string()),
+        _other => {}
+    }
+
+    match string_field(payload, "fingerprint") {
+        Some(lease_fingerprint) if lease_fingerprint == fingerprint => {}
+        Some(_other) => return Err("fingerprint_mismatch".to_string()),
+        None => return Err("missing_fingerprint".to_string()),
+    }
+
+    verify_lease_build_channel(payload, version)?;
+
+    let valid_until = match string_field(payload, "validUntil") {
+        Some(valid_until) => parse_datetime(&valid_until).map_err(|_| "invalid_valid_until")?,
+        None => return Err("missing_valid_until".to_string()),
+    };
+
+    if now <= valid_until {
+        return Ok(LeaseEvaluation {
+            valid: true,
+            reason: String::new(),
+            features: lease_features(payload),
+        });
+    }
+
+    let grace_until = valid_until + Duration::seconds(lease_grace_seconds.max(0));
+
+    if now <= grace_until {
+        Ok(LeaseEvaluation {
+            valid: true,
+            reason: "lease_grace".to_string(),
+            features: lease_features(payload),
+        })
+    } else {
+        Ok(LeaseEvaluation {
+            valid: false,
+            reason: "lease_expired".to_string(),
+            features: None,
+        })
+    }
+}
+
+fn decode_signed_document(raw: &str, kind: &str) -> Result<SignedPayload, String> {
+    let document = decode_json_document(raw, &format!("invalid_{kind}_json"))?;
+    let payload = value_field(&document, "payload")
+        .filter(|payload| payload.is_object())
+        .cloned()
+        .ok_or_else(|| format!("invalid_{kind}_document"))?;
+    let signature = string_field(&document, "signature")
+        .ok_or_else(|| format!("invalid_{kind}_document"))
+        .and_then(|signature| decode_signature(&signature))?;
+
+    Ok(SignedPayload { payload, signature })
+}
+
+fn decode_json_document(raw: &str, reason: &str) -> Result<Value, String> {
+    serde_json::from_str(raw).map_err(|_| reason.to_string())
+}
+
+fn verify_payload_signature(
+    signed_payload: &SignedPayload,
+    keyring: &[NativePublicKeyEntry],
+    now: OffsetDateTime,
+) -> Result<(), String> {
+    let canonical = canonical_json(&signed_payload.payload)?;
+    let key_id = string_field(&signed_payload.payload, "keyId");
+    let candidates = keyring_candidates(keyring, key_id.as_deref(), now)?;
+    let signature = RsaPkcs1v15Signature::try_from(signed_payload.signature.as_slice())
+        .map_err(|_| "invalid_signature_encoding".to_string())?;
+
+    if candidates.iter().any(|entry| {
+        let verifier = VerifyingKey::<Sha256>::new(entry.public_key.clone());
+        verifier.verify(&canonical, &signature).is_ok()
+    }) {
+        Ok(())
+    } else {
+        Err("invalid_signature".to_string())
+    }
+}
+
+fn decode_signature(signature: &str) -> Result<Vec<u8>, String> {
+    general_purpose::URL_SAFE_NO_PAD
+        .decode(signature)
+        .or_else(|_| general_purpose::STANDARD.decode(signature))
+        .map_err(|_| "invalid_signature_encoding".to_string())
+}
+
+fn decode_keyring(raw: &str) -> Result<Vec<NativePublicKeyEntry>, String> {
+    let decoded = decode_json_document(raw, "invalid_public_keyring")?;
+    let keys = if let Some(keys) = decoded.get("keys").and_then(Value::as_array) {
+        keys
+    } else {
+        decoded
+            .as_array()
+            .ok_or_else(|| "invalid_public_keyring".to_string())?
+    };
+
+    let mut entries = Vec::new();
+
+    for entry in keys {
+        let object = entry
+            .as_object()
+            .ok_or_else(|| "invalid_public_keyring".to_string())?;
+        let pem = object
+            .get("publicKeyPem")
+            .and_then(Value::as_str)
+            .and_then(non_empty_value)
+            .ok_or_else(|| "invalid_public_keyring".to_string())?;
+        let public_key = parse_public_key_pem(&pem)?;
+        let revoked_at = match object.get("revokedAt").and_then(Value::as_str) {
+            Some(value) if !value.trim().is_empty() => {
+                Some(parse_datetime(value).map_err(|_| "invalid_public_keyring".to_string())?)
+            }
+            _other => None,
+        };
+
+        entries.push(NativePublicKeyEntry {
+            id: string_object_field(entry, "id"),
+            aliases: string_array_object_field(entry, "aliases"),
+            revoked_at,
+            public_key,
+        });
+    }
+
+    if entries.is_empty() {
+        Err("empty_public_keyring".to_string())
+    } else {
+        Ok(entries)
+    }
+}
+
+fn parse_public_key_pem(pem: &str) -> Result<RsaPublicKey, String> {
+    RsaPublicKey::from_pkcs1_pem(pem)
+        .or_else(|_| RsaPublicKey::from_public_key_pem(pem))
+        .map_err(|_| "invalid_public_keyring".to_string())
+}
+
+fn keyring_candidates<'a>(
+    keyring: &'a [NativePublicKeyEntry],
+    key_id: Option<&str>,
+    now: OffsetDateTime,
+) -> Result<Vec<&'a NativePublicKeyEntry>, String> {
+    let matching = keyring
+        .iter()
+        .filter(|entry| keyring_entry_matches(entry, key_id))
+        .collect::<Vec<_>>();
+
+    if matching.is_empty() {
+        return match key_id {
+            Some(key_id) => Err(format!("unknown_license_key_id:{key_id}")),
+            None => Err("empty_public_keyring".to_string()),
+        };
+    }
+
+    let active = matching
+        .into_iter()
+        .filter(|entry| !entry.revoked_at.is_some_and(|revoked_at| now >= revoked_at))
+        .collect::<Vec<_>>();
+
+    if active.is_empty() {
+        Err(format!(
+            "license_key_revoked:{}",
+            key_id.unwrap_or("unknown")
+        ))
+    } else {
+        Ok(active)
+    }
+}
+
+fn keyring_entry_matches(entry: &NativePublicKeyEntry, key_id: Option<&str>) -> bool {
+    match key_id {
+        None => true,
+        Some(key_id) => {
+            (entry.id.is_none() && entry.aliases.is_empty())
+                || entry.id.as_deref() == Some(key_id)
+                || entry.aliases.iter().any(|alias| alias == key_id)
+        }
+    }
+}
+
+fn verify_time_window(payload: &Value, now: OffsetDateTime) -> Result<(), String> {
+    if let Some(not_before) = string_field(payload, "notBefore") {
+        let not_before = parse_datetime(&not_before).map_err(|_| "invalid_not_before")?;
+
+        if now < not_before {
+            return Err("not_yet_valid".to_string());
+        }
+    }
+
+    if let Some(expires_at) = string_field(payload, "expiresAt") {
+        let expires_at = parse_datetime(&expires_at).map_err(|_| "invalid_expires_at")?;
+
+        if now > expires_at {
+            return Err("expired".to_string());
+        }
+    }
+
+    Ok(())
+}
+
+fn verify_fingerprint(payload: &Value, fingerprint: &str) -> Result<(), String> {
+    let fingerprints = license_fingerprints(payload);
+
+    if fingerprints.is_empty() {
+        return Err("missing_fingerprint".to_string());
+    }
+
+    if fingerprints
+        .iter()
+        .any(|candidate| candidate == fingerprint)
+    {
+        Ok(())
+    } else {
+        Err("fingerprint_mismatch".to_string())
+    }
+}
+
+fn verify_artifact_constraints(payload: &Value, version: &Value) -> Result<(), String> {
+    let Some(artifact) = value_field(payload, "artifact").filter(|value| value.is_object()) else {
+        return Ok(());
+    };
+
+    verify_allowed(
+        "channel",
+        version_string(version, &["channel"]),
+        string_list_field(artifact, "channels", "channel"),
+    )?;
+    verify_allowed(
+        "build id",
+        version_string(version, &["buildId"]),
+        string_list_field(artifact, "buildIds", "buildId"),
+    )?;
+    verify_commit_allowed(
+        version_string(version, &["commitSha"]),
+        string_list_field(artifact, "commitShas", "commitSha"),
+    )?;
+
+    if let Some(expected) = value_field(artifact, "protected").and_then(Value::as_bool) {
+        match value_field(version, "protected").and_then(Value::as_bool) {
+            Some(actual) if actual == expected => {}
+            _other => return Err("artifact_constraint_mismatch:protected flag".to_string()),
+        }
+    }
+
+    if let Some(target) = value_field(artifact, "target").filter(|value| value.is_object()) {
+        verify_expected(
+            "target os",
+            version_string(version, &["target", "os"]),
+            string_field(target, "os"),
+        )?;
+        verify_expected(
+            "target arch",
+            version_string(version, &["target", "arch"]),
+            string_field(target, "arch"),
+        )?;
+    }
+
+    Ok(())
+}
+
+fn verify_lease_build_channel(payload: &Value, version: &Value) -> Result<(), String> {
+    let Some(build_channel) = string_field(payload, "buildChannel") else {
+        return Ok(());
+    };
+
+    match version_string(version, &["channel"]) {
+        Some(actual) if actual == build_channel => Ok(()),
+        Some(_actual) => Err("lease_constraint_mismatch:build channel".to_string()),
+        None => Err("missing_runtime_metadata:channel".to_string()),
+    }
+}
+
+fn verify_allowed(field: &str, actual: Option<String>, allowed: Vec<String>) -> Result<(), String> {
+    if allowed.is_empty() {
+        return Ok(());
+    }
+
+    match actual {
+        Some(actual) if allowed.iter().any(|allowed| allowed == &actual) => Ok(()),
+        Some(_actual) => Err(format!("artifact_constraint_mismatch:{field}")),
+        None => Err(format!("missing_runtime_metadata:{field}")),
+    }
+}
+
+fn verify_commit_allowed(actual: Option<String>, allowed: Vec<String>) -> Result<(), String> {
+    if allowed.is_empty() {
+        return Ok(());
+    }
+
+    match actual {
+        Some(actual)
+            if allowed.iter().any(|allowed| {
+                actual == *allowed || actual.starts_with(allowed) || allowed.starts_with(&actual)
+            }) =>
+        {
+            Ok(())
+        }
+        Some(_actual) => Err("artifact_constraint_mismatch:commit sha".to_string()),
+        None => Err("missing_runtime_metadata:commit sha".to_string()),
+    }
+}
+
+fn verify_expected(
+    field: &str,
+    actual: Option<String>,
+    expected: Option<String>,
+) -> Result<(), String> {
+    match expected {
+        None => Ok(()),
+        Some(expected) => match actual {
+            Some(actual) if actual == expected => Ok(()),
+            Some(_actual) => Err(format!("artifact_constraint_mismatch:{field}")),
+            None => Err(format!("missing_runtime_metadata:{field}")),
+        },
+    }
+}
+
+fn parse_datetime(value: &str) -> Result<OffsetDateTime, String> {
+    OffsetDateTime::parse(value, &Rfc3339).map_err(|_| "invalid_datetime".to_string())
+}
+
+fn canonical_json(value: &Value) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    encode_canonical_json_value(value, &mut output)?;
+    Ok(output)
+}
+
+fn encode_canonical_json_value(value: &Value, output: &mut Vec<u8>) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            output.push(b'{');
+            let mut keys = map.keys().collect::<Vec<_>>();
+            keys.sort();
+
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    output.push(b',');
+                }
+
+                let encoded_key = serde_json::to_vec(key).map_err(|_| "canonical_json_failed")?;
+                output.extend_from_slice(&encoded_key);
+                output.push(b':');
+
+                if let Some(value) = map.get(*key) {
+                    encode_canonical_json_value(value, output)?;
+                }
+            }
+
+            output.push(b'}');
+            Ok(())
+        }
+        Value::Array(values) => {
+            output.push(b'[');
+
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    output.push(b',');
+                }
+
+                encode_canonical_json_value(value, output)?;
+            }
+
+            output.push(b']');
+            Ok(())
+        }
+        _other => {
+            let encoded = serde_json::to_vec(value).map_err(|_| "canonical_json_failed")?;
+            output.extend_from_slice(&encoded);
+            Ok(())
+        }
+    }
+}
+
+fn value_field<'a>(value: &'a Value, field: &str) -> Option<&'a Value> {
+    value.as_object()?.get(field)
+}
+
+fn string_field(value: &Value, field: &str) -> Option<String> {
+    value_field(value, field)
+        .and_then(Value::as_str)
+        .and_then(non_empty_value)
+}
+
+fn string_object_field(value: &Value, field: &str) -> Option<String> {
+    string_field(value, field)
+}
+
+fn string_array_object_field(value: &Value, field: &str) -> Vec<String> {
+    value_field(value, field)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(non_empty_value)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+fn string_list_field(value: &Value, plural_field: &str, singular_field: &str) -> Vec<String> {
+    let plural = string_array_object_field(value, plural_field);
+
+    if !plural.is_empty() {
+        plural
+    } else {
+        string_field(value, singular_field)
+            .map(|value| vec![value])
+            .unwrap_or_default()
+    }
+}
+
+fn version_string(version: &Value, path: &[&str]) -> Option<String> {
+    let mut current = version;
+
+    for key in path {
+        current = value_field(current, key)?;
+    }
+
+    current.as_str().and_then(non_empty_value)
+}
+
+fn license_id(payload: &Value) -> String {
+    string_field(payload, "licenseId").unwrap_or_default()
+}
+
+fn license_fingerprints(payload: &Value) -> Vec<String> {
+    let plural = string_array_object_field(payload, "fingerprints");
+
+    if !plural.is_empty() {
+        plural
+    } else {
+        string_field(payload, "fingerprint")
+            .map(|fingerprint| vec![fingerprint])
+            .unwrap_or_default()
+    }
+}
+
+fn lease_features(payload: &Value) -> Option<Vec<String>> {
+    value_field(payload, "features").map(|features| feature_names(Some(features)))
+}
+
+fn feature_names(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(values)) => normalize_feature_names(
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        ),
+        Some(Value::Object(map)) => normalize_feature_names(
+            map.iter()
+                .filter_map(|(feature, enabled)| {
+                    if json_truthy(enabled) {
+                        Some(feature.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>(),
+        ),
+        _other => Vec::new(),
+    }
+}
+
+fn json_truthy(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_i64() == Some(1) || value.as_u64() == Some(1),
+        Value::String(value) => matches!(value.trim().to_lowercase().as_str(), "1" | "true"),
+        _other => false,
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_license_load_json<'a>(
+    env: Env<'a>,
+    license_json: String,
+    lease_json: String,
+    fingerprint: String,
+    now_iso: String,
+    version_json: String,
+    public_keyring_json: String,
+    license_required: bool,
+    lease_required: bool,
+    lease_grace_seconds: i64,
+    anchor_required: bool,
+) -> NifResult<Term<'a>> {
+    let state = evaluate_signed_license(
+        &license_json,
+        &lease_json,
+        &fingerprint,
+        &now_iso,
+        &version_json,
+        &public_keyring_json,
+        license_required,
+        lease_required,
+        lease_grace_seconds,
+        anchor_required,
+    );
+
+    match store_license_state(state) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
 }
 
