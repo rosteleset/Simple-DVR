@@ -946,7 +946,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [ ] общий NIF/license server должен pin-ить expected `anchorKeySha256`;
   - [x] добавить explicit exported symbol names/ABI version export checks в
     local builder;
-  - [ ] добавить Linux amd64 builder path;
+  - [x] добавить Linux amd64 builder path через
+    `scripts/build-license-anchor-linux-amd64.sh`;
   - зафиксировать deterministic build flags для выбранного target.
 - [ ] Anchor вшивает:
   - allowed fingerprint hash;
