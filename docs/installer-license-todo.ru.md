@@ -362,6 +362,9 @@ fallback вместо protected NIF path.
     keyring; новый NIF path сам проверяет canonical JSON подпись, `keyId`,
     срок offline license, lease `validUntil`, fingerprint и artifact
     constraints перед публикацией native capability state;
+  - NIF хранит effective license limits и применяет `maxStreams` через
+    native active-ingest session counter в `nif_start`, так что protected
+    ingest не зависит только от Elixir-side precheck;
   - добавлены NIF API `license_capabilities`, `anchor_load`, `anchor_status`,
     `anchor_clear`;
   - `anchor_load` проверяет SHA256 файла до перевода anchor state в valid;
@@ -383,7 +386,6 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- native license-limit enforcement;
 - per-instance `license_anchor.so`;
 - native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
   playlist;
@@ -889,7 +891,8 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - lease `validUntil` + grace;
   - fingerprint match;
   - artifact channel/build/target constraints;
-  - feature capability.
+  - feature capability;
+  - `maxStreams` limit для native ingest session reservation.
 - [x] Protected NIF functions не доверяют строке `"ok"` или bool для нового
   runtime path: после загрузки raw signed JSON они проверяют internal native
   state. Старый `license_load_guard(valid, ...)` оставлен как compatibility
@@ -912,6 +915,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - fingerprint mismatch rejected.
 - [x] Обновить Elixir tests с fake signed license/lease fixtures:
   - valid license/lease публикует capabilities в NIF;
+  - native guard применяет offline и lease-override `maxStreams`;
   - tampered signed payload отвергается native guard с `invalid_signature`;
   - invalid fingerprint/expired lease остаются blocked через effective status.
 

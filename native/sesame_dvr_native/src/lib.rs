@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
 use std::ffi::CStr;
 use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +28,8 @@ const HEVC_HEADER_REPAIR_MAX_WAIT: Duration = Duration::from_secs(35);
 const HEVC_NAL_VPS: u8 = 32;
 const HEVC_NAL_SPS: u8 = 33;
 const HEVC_NAL_PPS: u8 = 34;
+
+static ACTIVE_INGEST_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 
 mod atoms {
     rustler::atoms! {
@@ -305,6 +307,31 @@ fn format_av_error(prefix: &str, code: libc::c_int) -> String {
     format!("{prefix}:{}", ffmpeg::Error::from(code))
 }
 
+fn reserve_ingest_session() -> Result<(), license_guard::NativeLicenseError> {
+    loop {
+        let used = ACTIVE_INGEST_SESSIONS.load(Ordering::Acquire);
+        license_guard::require_limit_available("maxStreams", used)?;
+
+        if ACTIVE_INGEST_SESSIONS
+            .compare_exchange(
+                used,
+                used.saturating_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+}
+
+fn release_ingest_session() {
+    let _ = ACTIVE_INGEST_SESSIONS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+        used.checked_sub(1)
+    });
+}
+
 fn load(env: Env, _term: Term) -> bool {
     let _ = rustler::resource!(IngestResource, env);
     true
@@ -336,6 +363,10 @@ fn nif_start<'a>(
 
     if let Err(e) = &*FFMPEG_INIT {
         return Err(Error::Term(Box::new(e.clone())));
+    }
+
+    if let Err(error) = reserve_ingest_session() {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
     }
 
     let camera_name = non_empty_value(&camera_name).unwrap_or_else(|| "unknown".to_string());
@@ -389,8 +420,13 @@ fn nif_start<'a>(
             if let Ok(mut status) = thread_shared.status.lock() {
                 *status = next_status;
             }
+
+            release_ingest_session();
         })
-        .map_err(|e| Error::Term(Box::new(format!("thread_spawn_failed:{e}"))))?;
+        .map_err(|e| {
+            release_ingest_session();
+            Error::Term(Box::new(format!("thread_spawn_failed:{e}")))
+        })?;
 
     let resource = ResourceArc::new(IngestResource {
         shared,

@@ -243,6 +243,13 @@ defmodule SesameDvr.LicenseGuardTest do
     assert LicenseGuard.require_feature("protected", pid) == :ok
     assert LicenseGuard.require_feature("webrtc", pid) == {:error, {:feature_disabled, "webrtc"}}
     assert LicenseGuard.limit("maxStreams", nil, pid) == 2
+
+    if FFmpegIngest.license_api_available?() do
+      assert FFmpegIngest.license_require_limit_available("maxStreams", 1) == :ok
+
+      assert FFmpegIngest.license_require_limit_available("maxStreams", 2) ==
+               {:error, :max_streams_exceeded}
+    end
   end
 
   test "publishes effective license capabilities to native guard when available" do
@@ -263,6 +270,10 @@ defmodule SesameDvr.LicenseGuardTest do
 
       assert FFmpegIngest.license_require_feature("webrtc") == :ok
       assert FFmpegIngest.license_require_feature("ptz") == {:error, {:feature_disabled, "ptz"}}
+      assert FFmpegIngest.license_require_limit_available("maxStreams", 3) == :ok
+
+      assert FFmpegIngest.license_require_limit_available("maxStreams", 4) ==
+               {:error, :max_streams_exceeded}
     else
       assert FFmpegIngest.license_status().valid == false
     end

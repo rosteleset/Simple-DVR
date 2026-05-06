@@ -161,6 +161,19 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, reason -> {:error, reason}
   end
 
+  def license_require_limit_available(name, used)
+      when (is_binary(name) or is_atom(name)) and is_integer(used) and used >= 0 do
+    case nif_license_require_limit_available(to_string(name), used) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def license_error?(reason) when is_binary(reason) do
     reason in [
       "license_not_loaded",
@@ -393,6 +406,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_license_clear, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_status, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_require_any_feature(_features), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_license_require_limit_available(_name, _used), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_license_capabilities, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_anchor_load(_path, _expected_sha256), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_anchor_clear, do: :erlang.nif_error(:nif_not_loaded)

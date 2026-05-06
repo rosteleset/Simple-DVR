@@ -8,6 +8,7 @@ use rsa::RsaPublicKey;
 use rustler::{Encoder, Env, NifResult, Term};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::sync::Mutex;
 use time::format_description::well_known::Rfc3339;
@@ -17,7 +18,8 @@ mod atoms {
     rustler::atoms! {
         ok,
         error,
-        feature_disabled
+        feature_disabled,
+        max_streams_exceeded
     }
 }
 
@@ -28,6 +30,7 @@ struct NativeLicenseState {
     reason: String,
     license_id: String,
     features: Vec<String>,
+    limits: HashMap<String, i64>,
     anchor_required: bool,
 }
 
@@ -39,6 +42,7 @@ impl Default for NativeLicenseState {
             reason: "license_not_loaded".to_string(),
             license_id: String::new(),
             features: Vec::new(),
+            limits: HashMap::new(),
             anchor_required: false,
         }
     }
@@ -82,12 +86,14 @@ struct LeaseEvaluation {
     valid: bool,
     reason: String,
     features: Option<Vec<String>>,
+    limits: Option<HashMap<String, i64>>,
 }
 
 pub enum NativeLicenseError {
     NotLoaded,
     Invalid(String),
     FeatureDisabled(Vec<String>),
+    LimitExceeded(String),
 }
 
 static NATIVE_LICENSE_STATE: Lazy<Mutex<NativeLicenseState>> =
@@ -104,7 +110,42 @@ pub fn require_any(features: &[&str]) -> Result<(), NativeLicenseError> {
     require_any_owned(&owned)
 }
 
+pub fn require_limit_available(name: &str, used: usize) -> Result<(), NativeLicenseError> {
+    require_loaded_valid_anchor()?;
+
+    let state = license_snapshot();
+    let Some(limit) = state.limits.get(name).copied() else {
+        return Ok(());
+    };
+
+    if limit >= 0 && used as i64 >= limit {
+        Err(NativeLicenseError::LimitExceeded(name.to_string()))
+    } else {
+        Ok(())
+    }
+}
+
 fn require_any_owned(features: &[String]) -> Result<(), NativeLicenseError> {
+    require_loaded_valid_anchor()?;
+    let state = license_snapshot();
+
+    let requested = normalize_feature_names(features.to_vec());
+
+    if requested.is_empty() || state.features.is_empty() {
+        return Ok(());
+    }
+
+    if requested
+        .iter()
+        .any(|feature| state.features.iter().any(|enabled| enabled == feature))
+    {
+        Ok(())
+    } else {
+        Err(NativeLicenseError::FeatureDisabled(requested))
+    }
+}
+
+fn require_loaded_valid_anchor() -> Result<(), NativeLicenseError> {
     let state = license_snapshot();
 
     if !state.loaded {
@@ -131,20 +172,7 @@ fn require_any_owned(features: &[String]) -> Result<(), NativeLicenseError> {
         }
     }
 
-    let requested = normalize_feature_names(features.to_vec());
-
-    if requested.is_empty() || state.features.is_empty() {
-        return Ok(());
-    }
-
-    if requested
-        .iter()
-        .any(|feature| state.features.iter().any(|enabled| enabled == feature))
-    {
-        Ok(())
-    } else {
-        Err(NativeLicenseError::FeatureDisabled(requested))
-    }
+    Ok(())
 }
 
 pub fn error_term<'a>(env: Env<'a>, error: NativeLicenseError) -> Term<'a> {
@@ -154,6 +182,7 @@ pub fn error_term<'a>(env: Env<'a>, error: NativeLicenseError) -> Term<'a> {
         NativeLicenseError::FeatureDisabled(features) => {
             (atoms::feature_disabled(), features).encode(env)
         }
+        NativeLicenseError::LimitExceeded(name) => limit_error_term(env, &name),
     }
 }
 
@@ -166,6 +195,23 @@ pub fn error_string(error: NativeLicenseError) -> String {
         NativeLicenseError::FeatureDisabled(features) => {
             format!("feature_disabled:{}", features.join(","))
         }
+        NativeLicenseError::LimitExceeded(name) => limit_error_string(&name),
+    }
+}
+
+fn limit_error_term<'a>(env: Env<'a>, name: &str) -> Term<'a> {
+    if name == "maxStreams" {
+        atoms::max_streams_exceeded().encode(env)
+    } else {
+        limit_error_string(name).encode(env)
+    }
+}
+
+fn limit_error_string(name: &str) -> String {
+    if name == "maxStreams" {
+        "max_streams_exceeded".to_string()
+    } else {
+        format!("limit_exceeded:{name}")
     }
 }
 
@@ -179,6 +225,7 @@ fn license_snapshot() -> NativeLicenseState {
             reason: "license_state_lock_poisoned".to_string(),
             license_id: String::new(),
             features: Vec::new(),
+            limits: HashMap::new(),
             anchor_required: false,
         })
 }
@@ -245,6 +292,7 @@ fn build_license_state(
     reason: String,
     license_id: String,
     features: Vec<String>,
+    limits: HashMap<String, i64>,
     anchor_required: bool,
 ) -> NativeLicenseState {
     NativeLicenseState {
@@ -259,6 +307,7 @@ fn build_license_state(
         }),
         license_id: non_empty_value(&license_id).unwrap_or_default(),
         features: normalize_feature_names(features),
+        limits,
         anchor_required,
     }
 }
@@ -293,6 +342,7 @@ fn evaluate_signed_license(
                 "missing_fingerprint".to_string(),
                 String::new(),
                 Vec::new(),
+                HashMap::new(),
                 anchor_required,
             );
         }
@@ -308,6 +358,7 @@ fn evaluate_signed_license(
             },
             String::new(),
             Vec::new(),
+            HashMap::new(),
             anchor_required,
         );
     }
@@ -315,28 +366,56 @@ fn evaluate_signed_license(
     let now = match parse_datetime(now_iso) {
         Ok(now) => now,
         Err(reason) => {
-            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+            return build_license_state(
+                false,
+                reason,
+                String::new(),
+                Vec::new(),
+                HashMap::new(),
+                anchor_required,
+            );
         }
     };
 
     let keyring = match decode_keyring(public_keyring_json) {
         Ok(keyring) => keyring,
         Err(reason) => {
-            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+            return build_license_state(
+                false,
+                reason,
+                String::new(),
+                Vec::new(),
+                HashMap::new(),
+                anchor_required,
+            );
         }
     };
 
     let version = match decode_json_document(version_json, "invalid_version_json") {
         Ok(version) => version,
         Err(reason) => {
-            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+            return build_license_state(
+                false,
+                reason,
+                String::new(),
+                Vec::new(),
+                HashMap::new(),
+                anchor_required,
+            );
         }
     };
 
     let signed_license = match decode_signed_document(license_json, "license") {
         Ok(signed_license) => signed_license,
         Err(reason) => {
-            return build_license_state(false, reason, String::new(), Vec::new(), anchor_required);
+            return build_license_state(
+                false,
+                reason,
+                String::new(),
+                Vec::new(),
+                HashMap::new(),
+                anchor_required,
+            );
         }
     };
 
@@ -346,6 +425,7 @@ fn evaluate_signed_license(
             reason,
             license_id(&signed_license.payload),
             Vec::new(),
+            HashMap::new(),
             anchor_required,
         );
     }
@@ -358,6 +438,7 @@ fn evaluate_signed_license(
             reason,
             license_id(&signed_license.payload),
             Vec::new(),
+            HashMap::new(),
             anchor_required,
         );
     }
@@ -365,6 +446,7 @@ fn evaluate_signed_license(
     let license_id = license_id(&signed_license.payload);
     let key_id = string_field(&signed_license.payload, "keyId");
     let offline_features = feature_names(value_field(&signed_license.payload, "features"));
+    let offline_limits = limit_values(value_field(&signed_license.payload, "limits"));
 
     let lease = evaluate_lease(
         lease_json,
@@ -382,20 +464,36 @@ fn evaluate_signed_license(
         Ok(LeaseEvaluation {
             valid: true,
             features,
+            limits,
             ..
         }) => build_license_state(
             true,
             String::new(),
             license_id,
             features.unwrap_or(offline_features),
+            limits.unwrap_or(offline_limits),
             anchor_required,
         ),
         Ok(LeaseEvaluation {
             valid: false,
             reason,
             ..
-        }) => build_license_state(false, reason, license_id, Vec::new(), anchor_required),
-        Err(reason) => build_license_state(false, reason, license_id, Vec::new(), anchor_required),
+        }) => build_license_state(
+            false,
+            reason,
+            license_id,
+            Vec::new(),
+            HashMap::new(),
+            anchor_required,
+        ),
+        Err(reason) => build_license_state(
+            false,
+            reason,
+            license_id,
+            Vec::new(),
+            HashMap::new(),
+            anchor_required,
+        ),
     }
 }
 
@@ -419,6 +517,7 @@ fn evaluate_lease(
                 String::new()
             },
             features: None,
+            limits: None,
         });
     }
 
@@ -493,6 +592,7 @@ fn verify_lease_payload(
             valid: true,
             reason: String::new(),
             features: lease_features(payload),
+            limits: lease_limits(payload),
         });
     }
 
@@ -503,12 +603,14 @@ fn verify_lease_payload(
             valid: true,
             reason: "lease_grace".to_string(),
             features: lease_features(payload),
+            limits: lease_limits(payload),
         })
     } else {
         Ok(LeaseEvaluation {
             valid: false,
             reason: "lease_expired".to_string(),
             features: None,
+            limits: None,
         })
     }
 }
@@ -913,6 +1015,10 @@ fn lease_features(payload: &Value) -> Option<Vec<String>> {
     value_field(payload, "features").map(|features| feature_names(Some(features)))
 }
 
+fn lease_limits(payload: &Value) -> Option<HashMap<String, i64>> {
+    value_field(payload, "limits").map(|limits| limit_values(Some(limits)))
+}
+
 fn feature_names(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(values)) => normalize_feature_names(
@@ -934,6 +1040,28 @@ fn feature_names(value: Option<&Value>) -> Vec<String> {
                 .collect::<Vec<_>>(),
         ),
         _other => Vec::new(),
+    }
+}
+
+fn limit_values(value: Option<&Value>) -> HashMap<String, i64> {
+    let Some(Value::Object(map)) = value else {
+        return HashMap::new();
+    };
+
+    map.iter()
+        .filter_map(|(name, value)| {
+            let name = non_empty_value(name)?;
+            let limit = integer_value(value)?;
+            Some((name, limit))
+        })
+        .collect::<HashMap<_, _>>()
+}
+
+fn integer_value(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(value) => value.trim().parse::<i64>().ok(),
+        _other => None,
     }
 }
 
@@ -987,7 +1115,7 @@ fn nif_license_load<'a>(
     license_id: String,
     features: Vec<String>,
 ) -> NifResult<Term<'a>> {
-    let state = build_license_state(valid, reason, license_id, features, false);
+    let state = build_license_state(valid, reason, license_id, features, HashMap::new(), false);
 
     match store_license_state(state) {
         Ok(()) => Ok(atoms::ok().encode(env)),
@@ -1004,7 +1132,14 @@ fn nif_license_load_guard<'a>(
     features: Vec<String>,
     anchor_required: bool,
 ) -> NifResult<Term<'a>> {
-    let state = build_license_state(valid, reason, license_id, features, anchor_required);
+    let state = build_license_state(
+        valid,
+        reason,
+        license_id,
+        features,
+        HashMap::new(),
+        anchor_required,
+    );
 
     match store_license_state(state) {
         Ok(()) => Ok(atoms::ok().encode(env)),
@@ -1039,6 +1174,18 @@ fn nif_license_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 #[rustler::nif]
 fn nif_license_require_any_feature<'a>(env: Env<'a>, features: Vec<String>) -> NifResult<Term<'a>> {
     match require_any_owned(&features) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(error) => Ok((atoms::error(), error_term(env, error)).encode(env)),
+    }
+}
+
+#[rustler::nif]
+fn nif_license_require_limit_available<'a>(
+    env: Env<'a>,
+    name: String,
+    used: u64,
+) -> NifResult<Term<'a>> {
+    match require_limit_available(&name, used as usize) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(error) => Ok((atoms::error(), error_term(env, error)).encode(env)),
     }
@@ -1161,6 +1308,7 @@ mod tests {
             "expiresAt": "2026-04-29T00:00:00Z",
             "keyId": "test-key",
             "features": ["protected", "webrtc_whep"],
+            "limits": {"maxStreams": 4},
             "artifact": {
                 "channels": ["bootstrap-customer-specific"],
                 "protected": true,
@@ -1185,6 +1333,7 @@ mod tests {
         assert!(state.valid);
         assert_eq!(state.license_id, "lic-rust-test");
         assert_eq!(state.features, vec!["protected", "webrtc_whep"]);
+        assert_eq!(state.limits.get("maxStreams"), Some(&4));
     }
 
     #[test]
