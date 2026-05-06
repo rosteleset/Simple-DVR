@@ -366,7 +366,7 @@
         format: formatPercent
       },
       {
-        label: "Остальной CPU",
+        label: tr("hostOtherCpu", "Остальной CPU"),
         color: "#8b949e",
         fillColor: "rgba(139, 148, 158, 0.36)",
         value: historyHostOtherCpu,
@@ -377,8 +377,8 @@
 
   function historyCpuOverlays() {
     return [
-      { key: "cpuPercent", label: "CPU всего", color: "#1f2529", format: formatPercent, lineWidth: 2 },
-      { label: "Сервис", color: "#5b84ff", value: historyServiceCpu, format: formatPercent, lineWidth: 2 }
+      { key: "cpuPercent", label: tr("totalCpu", "CPU всего"), color: "#1f2529", format: formatPercent, lineWidth: 2 },
+      { label: tr("service", "Сервис"), color: "#5b84ff", value: historyServiceCpu, format: formatPercent, lineWidth: 2 }
     ];
   }
 
@@ -413,7 +413,7 @@
         format: formatPercent
       },
       {
-        label: "Остальная RAM",
+        label: tr("hostOtherRam", "Остальная RAM"),
         color: "#8b949e",
         fillColor: "rgba(139, 148, 158, 0.34)",
         value: historyHostOtherMemoryPercent,
@@ -424,7 +424,7 @@
 
   function historyMemoryOverlays() {
     return [
-      { key: "memoryPercent", label: "RAM всего", color: "#2aa876", format: formatPercent, lineWidth: 2 }
+      { key: "memoryPercent", label: tr("totalRam", "RAM всего"), color: "#2aa876", format: formatPercent, lineWidth: 2 }
     ];
   }
 
