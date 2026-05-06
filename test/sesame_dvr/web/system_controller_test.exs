@@ -23,16 +23,35 @@ defmodule SesameDvr.Web.SystemControllerTest do
     old_management_allow_remote_env =
       System.get_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
 
+    old_artifact_index = Application.get_env(:sesame_dvr, :artifact_index)
+    old_artifact_index_json = Application.get_env(:sesame_dvr, :artifact_index_json)
+    old_artifact_index_url = Application.get_env(:sesame_dvr, :artifact_index_url)
+    old_artifact_host_os_release = Application.get_env(:sesame_dvr, :artifact_host_os_release)
+    old_artifact_host_arch = Application.get_env(:sesame_dvr, :artifact_host_arch)
+    old_artifact_index_url_env = System.get_env("SESAME_DVR_ARTIFACT_INDEX_URL")
+
     System.delete_env("SESAME_DVR_MANAGEMENT_TOKEN")
     System.delete_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
+    System.delete_env("SESAME_DVR_ARTIFACT_INDEX_URL")
     Application.delete_env(:sesame_dvr, :management_token)
     Application.delete_env(:sesame_dvr, :management_allow_remote)
+    Application.delete_env(:sesame_dvr, :artifact_index)
+    Application.delete_env(:sesame_dvr, :artifact_index_json)
+    Application.delete_env(:sesame_dvr, :artifact_index_url)
+    Application.delete_env(:sesame_dvr, :artifact_host_os_release)
+    Application.delete_env(:sesame_dvr, :artifact_host_arch)
 
     on_exit(fn ->
       restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
       restore_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
+      restore_env("SESAME_DVR_ARTIFACT_INDEX_URL", old_artifact_index_url_env)
       restore_app_env(:management_token, old_management_token)
       restore_app_env(:management_allow_remote, old_management_allow_remote)
+      restore_app_env(:artifact_index, old_artifact_index)
+      restore_app_env(:artifact_index_json, old_artifact_index_json)
+      restore_app_env(:artifact_index_url, old_artifact_index_url)
+      restore_app_env(:artifact_host_os_release, old_artifact_host_os_release)
+      restore_app_env(:artifact_host_arch, old_artifact_host_arch)
     end)
   end
 
@@ -314,6 +333,80 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert is_binary(fingerprint)
     assert is_binary(checked_at)
+  end
+
+  test "serves update status from configured artifact index" do
+    path =
+      write_file(
+        [
+          System.tmp_dir!(),
+          "sms_system_update_version_#{System.unique_integer([:positive])}.json"
+        ],
+        Jason.encode!(%{
+          "buildId" => "build-current",
+          "commit" => "abc123",
+          "commitSha" => "abc123456",
+          "channel" => "trial",
+          "protected" => true,
+          "target" => %{"os" => "linux", "arch" => "amd64", "distribution" => "Ubuntu 24.04 LTS"}
+        })
+      )
+
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+
+    Application.put_env(
+      :sesame_dvr,
+      :artifact_host_os_release,
+      %{"ID" => "ubuntu", "VERSION_ID" => "24.04", "PRETTY_NAME" => "Ubuntu 24.04 LTS"}
+    )
+
+    Application.put_env(:sesame_dvr, :artifact_host_arch, "amd64")
+
+    Application.put_env(
+      :sesame_dvr,
+      :artifact_index_json,
+      Jason.encode!(%{
+        "schema" => "sesame-dvr-trial-artifact-index-v1",
+        "artifacts" => [
+          %{
+            "os" => "ubuntu",
+            "version" => "24.04",
+            "arch" => "amd64",
+            "profile" => "ubuntu24-amd64",
+            "channel" => "trial",
+            "buildId" => "build-new",
+            "artifactJsonUrl" => "https://example.test/artifact.json"
+          }
+        ]
+      })
+    )
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end)
+
+    conn = conn(:get, "/api/system/update/status") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "update" => %{
+               "status" => "available",
+               "available" => true,
+               "current" => %{"buildId" => "build-current"},
+               "latest" => %{
+                 "buildId" => "build-new",
+                 "artifactJsonUrl" => "https://example.test/artifact.json"
+               },
+               "host" => %{"os" => "ubuntu", "version" => "24.04", "arch" => "amd64"}
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    check_conn = conn(:post, "/api/system/update/check", Jason.encode!(%{})) |> Router.call([])
+    assert check_conn.status == 200
   end
 
   test "serves system metrics history for dashboard charts" do

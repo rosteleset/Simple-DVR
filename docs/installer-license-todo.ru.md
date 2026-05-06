@@ -1028,9 +1028,16 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - atomic switch current anchor symlink;
   - restart service;
   - rollback on failed health check.
+- [x] Runtime update check/status API:
+  - `GET /api/system/update/status`;
+  - `POST /api/system/update/check`;
+  - читает artifact index, выбирает artifact по host OS/version/arch;
+  - сравнивает latest `buildId` с текущим `Version.info().buildId`;
+  - возвращает `current`, `available`, `unsupported_host`,
+    `unknown_current` или `error`;
+  - не запускает shell update из runtime process.
 - [ ] SesameDVR Admin UI для обновлений:
-  - backend endpoint проверяет доступность новой версии через artifact index /
-    license server и сравнивает её с текущим `buildId`;
+  - использовать runtime update check/status API;
   - если доступна новая версия, сверху в admin UI показывается dismissible
     banner с кратким описанием версии и кнопкой `Обновить`;
   - скрытие banner по крестику сохраняется локально, но новая версия или новый
@@ -1045,6 +1052,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     старта;
   - frontend не выполняет shell-команды напрямую, а вызывает runtime API,
     который уже управляет `sesame-dvr-update`/production updater.
+- [ ] Privileged update launcher для runtime API:
+  - systemd one-shot unit или отдельный root helper для
+    `/usr/local/sbin/sesame-dvr-update`;
+  - минимальная sudoers/polkit policy только на этот unit/helper;
+  - runtime API запускает update job без shell interpolation;
+  - status/log читается из root-owned state/log path с безопасными правами.
 - [ ] Update plan resolution:
   - прочитать current main build id/version/channel;
   - определить package mode: `customer-specific-full-build` или

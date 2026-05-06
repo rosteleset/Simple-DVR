@@ -10,6 +10,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.SystemMetricsHistory
   alias SesameDvr.SystemMetrics
+  alias SesameDvr.UpdateChecker
   alias SesameDvr.Version
   alias SesameDvr.Web.ControllerHelpers
 
@@ -35,6 +36,10 @@ defmodule SesameDvr.Web.SystemController do
 
   def renew_license(conn) do
     ControllerHelpers.send_json(conn, 200, %{license: LicenseGuard.renew_lease()})
+  end
+
+  def update_status(conn) do
+    ControllerHelpers.send_json(conn, 200, %{update: UpdateChecker.status()})
   end
 
   def history(conn) do

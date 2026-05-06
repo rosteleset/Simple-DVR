@@ -1,0 +1,360 @@
+defmodule SesameDvr.UpdateChecker do
+  @moduledoc false
+
+  alias SesameDvr.Version
+
+  @default_index_url "https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json"
+  @default_timeout_ms 15_000
+
+  def status(opts \\ []) do
+    now = DateTime.utc_now()
+    version_info = Keyword.get_lazy(opts, :version_info, &Version.info/0)
+    host = host_target(opts)
+    index_url = index_url(opts)
+
+    base = %{
+      checkedAt: DateTime.to_iso8601(now),
+      status: "unknown",
+      available: false,
+      indexUrl: index_url,
+      current: current_summary(version_info),
+      host: host,
+      latest: nil,
+      error: nil
+    }
+
+    with {:ok, index} <- fetch_index(index_url, opts),
+         {:ok, artifact} <- select_artifact(index, host) do
+      latest = artifact_summary(artifact)
+
+      %{
+        base
+        | status: availability_status(version_info, latest),
+          available: update_available?(version_info, latest),
+          latest: latest
+      }
+    else
+      {:error, {:no_matching_artifact, available}} ->
+        %{
+          base
+          | status: "unsupported_host",
+            error: %{
+              code: "no_matching_artifact",
+              message: "No artifact is available for this host OS/version/arch.",
+              available: available
+            }
+        }
+
+      {:error, reason} ->
+        %{base | status: "error", error: error_summary(reason)}
+    end
+  end
+
+  defp index_url(opts) do
+    Keyword.get(opts, :index_url) ||
+      env_value("SESAME_DVR_ARTIFACT_INDEX_URL") ||
+      Application.get_env(:sesame_dvr, :artifact_index_url) ||
+      @default_index_url
+  end
+
+  defp fetch_index(_url, opts) do
+    cond do
+      Keyword.has_key?(opts, :index) ->
+        normalize_index(Keyword.get(opts, :index))
+
+      Keyword.has_key?(opts, :index_json) ->
+        decode_index(Keyword.get(opts, :index_json))
+
+      app_index = Application.get_env(:sesame_dvr, :artifact_index) ->
+        normalize_index(app_index)
+
+      app_index_json = Application.get_env(:sesame_dvr, :artifact_index_json) ->
+        decode_index(app_index_json)
+
+      true ->
+        http_get_json(index_url(opts), opts)
+    end
+  end
+
+  defp normalize_index(%{} = index), do: {:ok, index}
+  defp normalize_index(_other), do: {:error, :invalid_index}
+
+  defp decode_index(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = index} -> {:ok, index}
+      {:ok, _other} -> {:error, :invalid_index}
+      {:error, error} -> {:error, {:invalid_index_json, Exception.message(error)}}
+    end
+  end
+
+  defp decode_index(_other), do: {:error, :invalid_index}
+
+  defp select_artifact(index, host) do
+    artifacts = Map.get(index, "artifacts") || []
+
+    cond do
+      not is_list(artifacts) ->
+        {:error, :invalid_index}
+
+      artifact = Enum.find(artifacts, &artifact_matches_host?(&1, host)) ->
+        {:ok, artifact}
+
+      true ->
+        available =
+          artifacts
+          |> Enum.filter(&is_map/1)
+          |> Enum.map(fn artifact ->
+            [Map.get(artifact, "os"), Map.get(artifact, "version"), Map.get(artifact, "arch")]
+            |> Enum.reject(&blank?/1)
+            |> Enum.join(" ")
+          end)
+          |> Enum.reject(&(&1 == ""))
+          |> Enum.uniq()
+          |> Enum.sort()
+
+        {:error, {:no_matching_artifact, available}}
+    end
+  end
+
+  defp artifact_matches_host?(%{} = artifact, host) do
+    Map.get(artifact, "os") == host.os and
+      version_equal?(Map.get(artifact, "version"), host.version) and
+      Map.get(artifact, "arch") == host.arch and
+      not blank?(Map.get(artifact, "artifactJsonUrl"))
+  end
+
+  defp artifact_matches_host?(_artifact, _host), do: false
+
+  defp version_equal?(left, right), do: string_value(left) == string_value(right)
+
+  defp current_summary(version_info) when is_map(version_info) do
+    target = map_value(version_info, :target) || %{}
+
+    %{
+      buildId: map_value(version_info, :buildId),
+      commit: map_value(version_info, :commit),
+      commitSha: map_value(version_info, :commitSha),
+      channel: map_value(version_info, :channel),
+      protected: map_value(version_info, :protected),
+      target: %{
+        os: map_value(target, :os),
+        arch: map_value(target, :arch),
+        distribution: map_value(target, :distribution)
+      }
+    }
+  end
+
+  defp current_summary(_version_info), do: current_summary(%{})
+
+  defp artifact_summary(%{} = artifact) do
+    %{
+      buildId: Map.get(artifact, "buildId"),
+      channel: Map.get(artifact, "channel"),
+      profile: Map.get(artifact, "profile"),
+      sourceCommit: Map.get(artifact, "sourceCommit"),
+      sourceCommitDate: Map.get(artifact, "sourceCommitDate"),
+      artifactJsonUrl: Map.get(artifact, "artifactJsonUrl"),
+      artifactSha256: Map.get(artifact, "artifactSha256"),
+      artifactBytes: Map.get(artifact, "artifactBytes"),
+      target: %{
+        os: Map.get(artifact, "os"),
+        version: Map.get(artifact, "version"),
+        arch: Map.get(artifact, "arch"),
+        distribution: Map.get(artifact, "distribution")
+      }
+    }
+  end
+
+  defp update_available?(version_info, latest) do
+    current_build_id = map_value(version_info || %{}, :buildId)
+    latest_build_id = latest[:buildId]
+
+    is_binary(current_build_id) and current_build_id != "" and
+      is_binary(latest_build_id) and latest_build_id != "" and
+      current_build_id != latest_build_id
+  end
+
+  defp availability_status(version_info, latest) do
+    current_build_id = map_value(version_info || %{}, :buildId)
+    latest_build_id = latest[:buildId]
+
+    cond do
+      update_available?(version_info, latest) ->
+        "available"
+
+      is_binary(current_build_id) and current_build_id != "" and
+          current_build_id == latest_build_id ->
+        "current"
+
+      blank?(current_build_id) ->
+        "unknown_current"
+
+      true ->
+        "unknown"
+    end
+  end
+
+  defp host_target(opts) do
+    os_release =
+      Keyword.get(opts, :os_release) ||
+        Application.get_env(:sesame_dvr, :artifact_host_os_release) ||
+        read_os_release()
+
+    %{
+      os: os_release["ID"],
+      version: os_release["VERSION_ID"],
+      prettyName: os_release["PRETTY_NAME"],
+      arch:
+        Keyword.get(opts, :arch) ||
+          Application.get_env(:sesame_dvr, :artifact_host_arch) ||
+          host_arch()
+    }
+  end
+
+  defp read_os_release do
+    case File.read("/etc/os-release") do
+      {:ok, content} -> parse_os_release(content)
+      {:error, _reason} -> %{}
+    end
+  end
+
+  def parse_os_release(content) when is_binary(content) do
+    content
+    |> String.split("\n")
+    |> Enum.reduce(%{}, fn line, acc ->
+      case String.split(line, "=", parts: 2) do
+        [key, value] when key != "" ->
+          Map.put(acc, key, unquote_os_release_value(value))
+
+        _other ->
+          acc
+      end
+    end)
+  end
+
+  defp unquote_os_release_value(value) do
+    value
+    |> String.trim()
+    |> String.trim_leading("\"")
+    |> String.trim_trailing("\"")
+  end
+
+  defp host_arch do
+    case System.cmd("uname", ["-m"], stderr_to_stdout: true) do
+      {arch, 0} -> normalize_arch(String.trim(arch))
+      {_output, _status} -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp normalize_arch(arch) when arch in ["x86_64", "amd64"], do: "amd64"
+  defp normalize_arch(arch) when arch in ["aarch64", "arm64"], do: "arm64"
+  defp normalize_arch(arch), do: arch
+
+  defp http_get_json(url, opts) do
+    case Keyword.get(opts, :http_get) do
+      client when is_function(client, 1) ->
+        client.(url) |> decode_http_get_result()
+
+      _other ->
+        httpc_get_json(url, opts)
+    end
+  end
+
+  defp decode_http_get_result({:ok, %{} = decoded}), do: {:ok, decoded}
+  defp decode_http_get_result({:ok, body}) when is_binary(body), do: decode_index(body)
+  defp decode_http_get_result({:error, reason}), do: {:error, reason}
+  defp decode_http_get_result(_other), do: {:error, :invalid_http_response}
+
+  defp httpc_get_json(url, opts) do
+    with :ok <- ensure_http_started() do
+      timeout = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
+
+      http_options =
+        [
+          timeout: timeout,
+          connect_timeout: timeout,
+          autoredirect: false
+        ] ++ ssl_options(url)
+
+      request = {String.to_charlist(url), [{~c"Accept", ~c"application/json"}]}
+
+      case :httpc.request(:get, request, http_options, body_format: :binary) do
+        {:ok, {{_version, status, _reason}, _headers, response_body}} when status in 200..299 ->
+          decode_index(response_body)
+
+        {:ok, {{_version, status, _reason}, _headers, response_body}} ->
+          {:error, {:http_status, status, response_error(response_body)}}
+
+        {:error, reason} ->
+          {:error, {:http_error, reason}}
+      end
+    end
+  end
+
+  defp ensure_http_started do
+    case Application.ensure_all_started(:inets) do
+      {:ok, _apps} -> :ok
+      {:error, {:already_started, _app}} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp ssl_options("https://" <> _rest) do
+    [
+      ssl: [
+        verify: :verify_peer,
+        cacerts: :public_key.cacerts_get(),
+        depth: 4,
+        customize_hostname_check: [
+          match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
+        ]
+      ]
+    ]
+  rescue
+    _error -> [ssl: [verify: :verify_none]]
+  end
+
+  defp ssl_options(_url), do: []
+
+  defp response_error(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{} = decoded} -> decoded
+      _other -> String.slice(body, 0, 500)
+    end
+  end
+
+  defp error_summary({:http_status, status, detail}) do
+    %{code: "http_status", status: status, detail: detail}
+  end
+
+  defp error_summary({:http_error, reason}) do
+    %{code: "http_error", reason: inspect(reason)}
+  end
+
+  defp error_summary({:invalid_index_json, message}) do
+    %{code: "invalid_index_json", message: message}
+  end
+
+  defp error_summary(reason) when is_atom(reason), do: %{code: Atom.to_string(reason)}
+  defp error_summary(reason), do: %{code: "update_check_failed", reason: inspect(reason)}
+
+  defp map_value(map, key) when is_map(map) and is_atom(key) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp env_value(name) do
+    case System.get_env(name) do
+      nil -> nil
+      "" -> nil
+      value -> value
+    end
+  end
+
+  defp string_value(value) when is_binary(value), do: String.trim(value)
+  defp string_value(value) when is_integer(value), do: Integer.to_string(value)
+  defp string_value(_value), do: ""
+
+  defp blank?(value), do: string_value(value) == ""
+end

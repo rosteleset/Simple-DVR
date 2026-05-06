@@ -1,0 +1,106 @@
+defmodule SesameDvr.UpdateCheckerTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.UpdateChecker
+
+  @os_release %{
+    "ID" => "ubuntu",
+    "VERSION_ID" => "24.04",
+    "PRETTY_NAME" => "Ubuntu 24.04 LTS"
+  }
+
+  @current_version %{
+    buildId: "build-current",
+    commit: "abc123",
+    commitSha: "abc123456",
+    channel: "trial",
+    protected: true,
+    target: %{os: "linux", arch: "amd64", distribution: "Ubuntu 24.04 LTS"}
+  }
+
+  test "reports current when latest matching artifact has same build id" do
+    status =
+      UpdateChecker.status(
+        index: index("build-current"),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version,
+        index_url: "https://example.test/index.json"
+      )
+
+    assert status.status == "current"
+    assert status.available == false
+    assert status.current.buildId == "build-current"
+    assert status.latest.buildId == "build-current"
+    assert status.latest.artifactJsonUrl == "https://example.test/artifact.json"
+
+    assert status.host == %{
+             os: "ubuntu",
+             version: "24.04",
+             prettyName: "Ubuntu 24.04 LTS",
+             arch: "amd64"
+           }
+  end
+
+  test "reports available when matching artifact has a newer build id" do
+    status =
+      UpdateChecker.status(
+        index: index("build-new"),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version
+      )
+
+    assert status.status == "available"
+    assert status.available == true
+    assert status.latest.buildId == "build-new"
+  end
+
+  test "reports unsupported host when index has no matching artifact" do
+    status =
+      UpdateChecker.status(
+        index: index("build-new"),
+        os_release: %{"ID" => "debian", "VERSION_ID" => "12"},
+        arch: "arm64",
+        version_info: @current_version
+      )
+
+    assert status.status == "unsupported_host"
+    assert status.available == false
+    assert status.error.code == "no_matching_artifact"
+    assert "ubuntu 24.04 amd64" in status.error.available
+  end
+
+  test "parses os-release key value content" do
+    assert %{
+             "ID" => "ubuntu",
+             "VERSION_ID" => "24.04",
+             "PRETTY_NAME" => "Ubuntu 24.04.4 LTS"
+           } =
+             UpdateChecker.parse_os_release("""
+             PRETTY_NAME="Ubuntu 24.04.4 LTS"
+             ID=ubuntu
+             VERSION_ID="24.04"
+             """)
+  end
+
+  defp index(build_id) do
+    %{
+      "schema" => "sesame-dvr-trial-artifact-index-v1",
+      "artifacts" => [
+        %{
+          "os" => "ubuntu",
+          "version" => "24.04",
+          "arch" => "amd64",
+          "profile" => "ubuntu24-amd64",
+          "channel" => "trial",
+          "buildId" => build_id,
+          "sourceCommit" => "abc123456",
+          "artifactJsonUrl" => "https://example.test/artifact.json",
+          "artifactSha256" => "sha256",
+          "artifactBytes" => 123
+        }
+      ]
+    }
+  end
+end
