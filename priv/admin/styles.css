@@ -2949,6 +2949,30 @@ label {
   color: #8a6423;
 }
 
+.license-status-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 14px;
+}
+
+.license-details-toggle {
+  min-width: 0;
+}
+
+.license-details-toggle summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.license-details-toggle[open] .license-status-details {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
 .license-status-details,
 .update-status-details {
   display: grid;
@@ -4137,6 +4161,7 @@ input[type="radio"] {
   }
 
   .update-banner,
+  .settings-license-head,
   .settings-update-head {
     align-items: stretch;
     flex-direction: column;
@@ -4147,6 +4172,7 @@ input[type="radio"] {
   }
 
   .update-banner-actions,
+  .settings-license-actions,
   .settings-update-actions {
     justify-content: flex-start;
     flex-wrap: wrap;

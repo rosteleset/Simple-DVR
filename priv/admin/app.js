@@ -214,6 +214,7 @@
     deleteOrphanArchives: document.getElementById("delete-orphan-archives"),
     serverVersion: document.getElementById("server-version"),
     licenseStatusBadge: document.getElementById("license-status-badge"),
+    licenseStatusSummary: document.getElementById("license-status-summary"),
     licenseStatusDetails: document.getElementById("license-status-details"),
     licenseRenewNow: document.getElementById("license-renew-now"),
     updateBanner: document.getElementById("update-banner"),
@@ -976,6 +977,7 @@
 
   function renderLicenseStatus() {
     const badge = els.licenseStatusBadge;
+    const summary = els.licenseStatusSummary;
     const details = els.licenseStatusDetails;
     const status = state.licenseStatus || {};
     const license = status.license || {};
@@ -997,9 +999,27 @@
         : "Online license renewal is not configured";
     }
 
-    if (!details) return;
+    const summaryRows = [
+      ["Клиент", license.trusted ? license.customerId : ""],
+      ["Сервер", license.trusted ? license.serverName : ""],
+      ["Действует до", license.trusted ? formatIsoDateTime(license.expiresAt) : ""],
+      ["Lease", lease.status ? licenseLeaseSummary(lease) : ""],
+      [
+        "Fingerprint",
+        license.trusted ? licenseMatchLabel(license.fingerprintMatched) : shortFingerprint(status.fingerprint),
+        status.fingerprint
+      ],
+      ["Обновление", licenseRenewalSummary(renewal)],
+      ["Ошибка", status.error && status.error.message ? status.error.message : ""]
+    ].filter(([, value]) => value != null && value !== "");
 
-    details.replaceChildren();
+    if (summaryRows.length === 0) {
+      summaryRows.push(["Статус", licenseStatusLabel(status.status || "unknown")]);
+    }
+
+    if (summary) renderStatusRows(summary, summaryRows, "license-status-row");
+
+    if (!details) return;
 
     const rows = [
       ["ID", license.trusted ? license.licenseId : ""],
@@ -1008,7 +1028,7 @@
       ["Key", license.trusted ? license.keyId : ""],
       ["Expires", license.trusted ? license.expiresAt : ""],
       ["Features", license.trusted ? licenseFeatureLabel(license.features) : ""],
-      ["Fingerprint", shortFingerprint(status.fingerprint)],
+      ["Fingerprint", shortFingerprint(status.fingerprint), status.fingerprint],
       ["Match", license.trusted ? licenseMatchLabel(license.fingerprintMatched) : ""],
       ["Artifact", license.trusted ? licenseArtifactLabel(license.artifactMatched) : ""],
       ["Lease", lease.status ? licenseStatusLabel(lease.status) : ""],
@@ -1023,20 +1043,44 @@
       ["Error", status.error && status.error.message ? status.error.message : ""]
     ].filter(([, value]) => value != null && value !== "");
 
-    rows.forEach(([label, value]) => {
+    renderStatusRows(details, rows, "license-status-row");
+  }
+
+  function renderStatusRows(container, rows, rowClass) {
+    container.replaceChildren();
+
+    rows.forEach(([label, value, title]) => {
       const row = document.createElement("div");
-      row.className = "license-status-row";
+      row.className = rowClass;
 
       const labelEl = document.createElement("span");
       labelEl.textContent = label;
 
       const valueEl = document.createElement("strong");
       valueEl.textContent = String(value);
-      if (label === "Fingerprint") valueEl.title = status.fingerprint || "";
+      if (title) valueEl.title = String(title);
 
       row.append(labelEl, valueEl);
-      details.appendChild(row);
+      container.appendChild(row);
     });
+  }
+
+  function licenseLeaseSummary(lease) {
+    const status = licenseStatusLabel(lease.status);
+    const validUntil = formatIsoDateTime(lease.validUntil);
+    const graceUntil = formatIsoDateTime(lease.graceUntil);
+    if (lease.validUntil) return `${status} до ${validUntil}`;
+    if (lease.graceUntil) return `${status}, grace до ${graceUntil}`;
+    return status;
+  }
+
+  function licenseRenewalSummary(renewal) {
+    const parts = [];
+    if (renewal.status) parts.push(renewalStatusLabel(renewal.status));
+    if (renewal.nextAttemptAt) parts.push(`след. ${formatIsoDateTime(renewal.nextAttemptAt)}`);
+    if (renewal.failureCount) parts.push(`${renewal.failureCount} failures`);
+    if (renewal.lastError) parts.push(renewalErrorLabel(renewal.lastError));
+    return parts.join(" / ");
   }
 
   function licenseStatusLabel(status) {
