@@ -887,7 +887,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 ## Phase 4: native license guard в NIF
 
 - [x] Добавить Rust-модуль `license_guard`.
-- [ ] NIF API:
+- [x] NIF API:
   - [x] `license_load(license_json, lease_json, fingerprint_json)` с native
     signature verification для raw signed license/lease JSON;
   - [x] `license_status()`;
@@ -910,8 +910,8 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   fallback для старых NIF/dev context без raw files.
 - [x] Native state должен быть invalid by default до успешного `license_load`.
 - [x] Native protected capabilities должны быть inactive до успешной загрузки
-  compatible anchor, если runtime metadata требует anchor; ABI/signature
-  compatibility anchor ещё впереди.
+  compatible anchor, если runtime metadata требует anchor; ABI/SHA/key
+  compatibility anchor проверяется до install switch и в runtime guard.
 - [ ] Добавить/нормализовать capability names:
   - [x] `ffmpeg_ingest` с compatibility alias `ffmpeg_nif`;
   - [x] `webrtc_whep` с compatibility alias `webrtc`;
@@ -951,7 +951,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     compile-time secret;
   - [x] добавить local `scripts/build-license-anchor.sh` для repeatable
     per-instance build с compile-time constants;
-  - [ ] общий NIF/license server должен pin-ить expected `anchorKeySha256`:
+  - [x] общий NIF/license server должен pin-ить expected `anchorKeySha256`:
     - [x] common NIF strict `anchor_load` path читает anchor metadata через
       exported ABI и проверяет expected `anchorKeySha256`;
     - [x] license server activation/anchor response должен отдавать expected
@@ -969,7 +969,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - ABI version;
   - notBefore/expiresAt или policy id;
   - obfuscated constants/tables для runtime algorithms.
-- [ ] Общий protected NIF загружает anchor через `dlopen`/platform equivalent.
+- [x] Общий protected NIF загружает anchor через `dlopen`/platform equivalent.
 - [ ] Anchor ABI должен быть не `is_valid()`, а functional vtable:
   - `anchor_metadata()`;
   - `anchor_init(build_id, fingerprint, license, lease)`;
@@ -1433,11 +1433,14 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - rollback восстанавливает config/env/license/installed-artifact metadata;
   - smoke проверяет `/api/system/license` и fresh license/fingerprint journal
     errors.
-- [ ] 17. Реализовать Rust `license_guard`, anchor loader и native capability
+- [x] 17. Реализовать Rust `license_guard`, anchor loader и native capability
   checks.
   - Rust `license_guard` и signed raw license/lease load реализованы;
-  - anchor loader пока MVP file SHA256, без ABI/signature handshake;
-  - SegmentIndex/HLS native checks и native limit checks ещё впереди.
+  - anchor loader проверяет SHA256, exported ABI metadata и
+    `anchorKeySha256`;
+  - native capability checks подключены к FFmpeg ingest, WHEP, MP4/JPEG,
+    SegmentIndex и native limits;
+  - HLS playlist пока остается Elixir/API gate, без отдельного native path.
 - [x] 18. Реализовать anchor build service/API.
   - на license server добавлен `POST /v1/anchor/build`: проверяет активную
     license/fingerprint/build target, деривит per-instance anchor secret,
