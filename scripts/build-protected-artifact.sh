@@ -16,6 +16,7 @@ PLATFORM="${PLATFORM:-}"
 DOCKERFILE="${DOCKERFILE:-}"
 REBUILD_IMAGE=0
 CACHE_PREFIX="${CACHE_PREFIX:-}"
+DRY_RUN=0
 
 NIF_MODE="${NIF_MODE:-}"
 NIF_ARTIFACT="${NIF_ARTIFACT:-}"
@@ -59,6 +60,8 @@ Options:
   --dockerfile <path>                Dockerfile for rebuilding BEAM builder image.
   --rebuild-image                    Rebuild the BEAM builder image.
   --cache-prefix <name>              Docker volume prefix for BEAM caches.
+  --dry-run                          Validate inputs and print build plan JSON
+                                      without Docker or artifact writes.
 
 NIF options:
   --build-nif                        Build fresh target Linux NIF in Docker.
@@ -133,6 +136,10 @@ while [[ $# -gt 0 ]]; do
     --cache-prefix)
       CACHE_PREFIX="${2:?}"
       shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
       ;;
     --build-nif)
       NIF_MODE="build"
@@ -395,6 +402,154 @@ fi
 ARTIFACT_DIR="$ARTIFACTS_ROOT/${DIR_TS}_${COMMIT_SHORT}_${ARTIFACT_KIND}"
 ARTIFACT_NAME="${ARTIFACT_NAME_PREFIX}-${COMMIT_SHORT}.tar.gz"
 ARTIFACT_PATH="$ARTIFACT_DIR/$ARTIFACT_NAME"
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  if ! LICENSE_PUBLIC_KEY_SHA="$(
+    git -C "$ROOT_DIR" show "$COMMIT_SHA:priv/license/sesame-dvr-license-public.pem" |
+      python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+  )"; then
+    echo "Missing priv/license/sesame-dvr-license-public.pem in $COMMIT_SHA" >&2
+    exit 1
+  fi
+  LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${LICENSE_PUBLIC_KEY_SHA:0:16}}"
+  LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
+
+  if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_ID" && "$LICENSE_PUBLIC_KEY_ID" != "$REQUIRE_LICENSE_PUBLIC_KEY_ID" ]]; then
+    echo "License public key id mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_ID, got $LICENSE_PUBLIC_KEY_ID" >&2
+    exit 1
+  fi
+  if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" && "$LICENSE_PUBLIC_KEY_VERSION" != "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" ]]; then
+    echo "License public key version mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_VERSION, got $LICENSE_PUBLIC_KEY_VERSION" >&2
+    exit 1
+  fi
+
+  DRY_RUN_NIF_ARTIFACT="$NIF_ARTIFACT"
+  if [[ "$NIF_MODE" == "reuse" ]]; then
+    if [[ -z "$DRY_RUN_NIF_ARTIFACT" ]]; then
+      DRY_RUN_NIF_ARTIFACT="$(latest_client_artifact || true)"
+    fi
+    if [[ -z "$DRY_RUN_NIF_ARTIFACT" || ! -f "$DRY_RUN_NIF_ARTIFACT" ]]; then
+      echo "Missing reusable target NIF artifact. Pass --nif-artifact <tar.gz> or --build-nif." >&2
+      exit 1
+    fi
+  fi
+
+  CLIENT="$CLIENT" \
+  LICENSE_REPO="$LICENSE_REPO" \
+  LICENSE_PATH="$LICENSE_PATH" \
+  FINGERPRINT_PATH="$FINGERPRINT_PATH" \
+  ARTIFACT_DIR="$ARTIFACT_DIR" \
+  ARTIFACT_NAME="$ARTIFACT_NAME" \
+  ARTIFACT_PATH="$ARTIFACT_PATH" \
+  SOURCE_REPO="$SOURCE_REPO" \
+  SOURCE_BRANCH="$SOURCE_BRANCH" \
+  COMMIT_SHA="$COMMIT_SHA" \
+  COMMIT_SHORT="$COMMIT_SHORT" \
+  COMMIT_DATE="$COMMIT_DATE" \
+  BUILD_ID="$BUILD_ID" \
+  CHANNEL="$CHANNEL" \
+  BUILT_AT="$BUILT_AT" \
+  PROFILE="$PROFILE" \
+  IMAGE="$IMAGE" \
+  PLATFORM="$PLATFORM" \
+  DOCKERFILE="$DOCKERFILE" \
+  CACHE_PREFIX="$CACHE_PREFIX" \
+  REBUILD_IMAGE="$REBUILD_IMAGE" \
+  NIF_MODE="$NIF_MODE" \
+  NIF_ARTIFACT="$DRY_RUN_NIF_ARTIFACT" \
+  NIF_IMAGE="$NIF_IMAGE" \
+  NIF_PLATFORM="$NIF_PLATFORM" \
+  NIF_DOCKERFILE="$NIF_DOCKERFILE" \
+  NIF_CACHE_PREFIX="$NIF_CACHE_PREFIX" \
+  REBUILD_NIF_IMAGE="$REBUILD_NIF_IMAGE" \
+  ALLOW_STALE_NIF_REUSE="$ALLOW_STALE_NIF_REUSE" \
+  ALLOW_FFMPEG_CLI_SMOKE="$ALLOW_FFMPEG_CLI_SMOKE" \
+  TARGET_DISTRIBUTION="$TARGET_DISTRIBUTION" \
+  TARGET_ARCH="$TARGET_ARCH" \
+  TARGET_OTP="$TARGET_OTP" \
+  TARGET_ERTS="$TARGET_ERTS" \
+  TARGET_INCLUDE_ERTS="$INCLUDE_ERTS" \
+  NIF_TARGET="$NIF_TARGET" \
+  LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
+  LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
+  LICENSE_PUBLIC_KEY_SHA="$LICENSE_PUBLIC_KEY_SHA" \
+  python3 - <<'PY'
+import json
+import os
+
+def flag(name):
+    return os.environ.get(name) in {"1", "true", "yes"}
+
+plan = {
+    "schema": "sesame-dvr-protected-artifact-build-plan-v1",
+    "mode": "dry-run",
+    "client": os.environ["CLIENT"],
+    "licenseRepo": os.environ["LICENSE_REPO"],
+    "licensePath": os.environ["LICENSE_PATH"],
+    "fingerprintPath": os.environ["FINGERPRINT_PATH"],
+    "source": {
+        "repo": os.environ["SOURCE_REPO"],
+        "branch": os.environ["SOURCE_BRANCH"],
+        "commit": os.environ["COMMIT_SHA"],
+        "commitShort": os.environ["COMMIT_SHORT"],
+        "commitDate": os.environ["COMMIT_DATE"],
+    },
+    "artifact": {
+        "directory": os.environ["ARTIFACT_DIR"],
+        "name": os.environ["ARTIFACT_NAME"],
+        "path": os.environ["ARTIFACT_PATH"],
+        "buildId": os.environ["BUILD_ID"],
+        "channel": os.environ["CHANNEL"],
+        "protected": True,
+        "builtAt": os.environ["BUILT_AT"],
+    },
+    "target": {
+        "profile": os.environ["PROFILE"],
+        "distribution": os.environ["TARGET_DISTRIBUTION"],
+        "arch": os.environ["TARGET_ARCH"],
+        "includeErts": flag("TARGET_INCLUDE_ERTS"),
+        "otp": os.environ["TARGET_OTP"],
+        "erts": os.environ["TARGET_ERTS"],
+    },
+    "builder": {
+        "image": os.environ["IMAGE"],
+        "platform": os.environ["PLATFORM"],
+        "dockerfile": os.environ["DOCKERFILE"],
+        "rebuildImage": flag("REBUILD_IMAGE"),
+        "cachePrefix": os.environ["CACHE_PREFIX"],
+    },
+    "native": {
+        "mode": os.environ["NIF_MODE"],
+        "target": os.environ["NIF_TARGET"],
+        "artifact": os.environ["NIF_ARTIFACT"],
+        "image": os.environ["NIF_IMAGE"],
+        "platform": os.environ["NIF_PLATFORM"],
+        "dockerfile": os.environ["NIF_DOCKERFILE"],
+        "rebuildImage": flag("REBUILD_NIF_IMAGE"),
+        "cachePrefix": os.environ["NIF_CACHE_PREFIX"],
+        "allowStaleReuse": flag("ALLOW_STALE_NIF_REUSE"),
+    },
+    "policy": {
+        "allowFfmpegCliSmoke": flag("ALLOW_FFMPEG_CLI_SMOKE"),
+        "licensePublicKey": {
+            "id": os.environ["LICENSE_PUBLIC_KEY_ID"],
+            "version": os.environ["LICENSE_PUBLIC_KEY_VERSION"],
+            "sha256": os.environ["LICENSE_PUBLIC_KEY_SHA"],
+        },
+    },
+    "actions": [
+        "validate license input",
+        "create clean git archive",
+        "build or reuse target NIF",
+        "build protected release in Docker",
+        "check protected artifact",
+        "write artifact contract and manifest",
+    ],
+}
+print(json.dumps(plan, ensure_ascii=False, indent=2, sort_keys=True))
+PY
+  exit 0
+fi
 
 if [[ -e "$ARTIFACT_DIR" ]]; then
   echo "Artifact directory already exists: $ARTIFACT_DIR" >&2

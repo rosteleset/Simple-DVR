@@ -259,6 +259,13 @@ scripts/build-protected-artifact.sh \
   --client onvif.mlzone.ru \
   --license-repo ../SimpleDVR-License-Keys \
   --target-profile ubuntu24-otp25 \
+  --channel bootstrap-customer-specific \
+  --dry-run
+
+scripts/build-protected-artifact.sh \
+  --client onvif.mlzone.ru \
+  --license-repo ../SimpleDVR-License-Keys \
+  --target-profile ubuntu24-otp25 \
   --channel bootstrap-customer-specific
 ```
 

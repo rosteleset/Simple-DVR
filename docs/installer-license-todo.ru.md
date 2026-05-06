@@ -445,7 +445,8 @@ fallback вместо protected NIF path.
   - pin builder image digest или публиковать image в private registry;
   - добавить `--protected/--unprotected` explicit flags, если этот script
     перестанет быть strictly protected-only;
-  - добавить dry-run mode;
+  - [x] добавить dry-run mode: `build-protected-artifact.sh --dry-run`
+    печатает JSON build plan без Docker/artifact writes;
   - public license key id/version policy check уже есть как explicit
     `--require-license-public-key-id` и
     `--require-license-public-key-version`; следующий шаг — зафиксировать
@@ -1321,6 +1322,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - protected/unprotected mode flags, если нужен общий packer для обоих
     channels;
   - public license key id/version policy check;
+  - dry-run build plan для проверки expensive build inputs;
   - CI/private builder job или private builder image digest.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
 - [x] 11. Добавить checksum verification для artifacts.
