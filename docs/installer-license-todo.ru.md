@@ -240,8 +240,9 @@ fallback вместо protected NIF path.
   - `suspended`/`revoked` activation больше не получает lease ни через renew,
     ни через повторный activate для того же key/fingerprint;
   - status changes пишутся в audit log с actor/reason/old/new status;
-  - MVP browser portal доступен на `/admin`: token login, таблица
-    activations/licenses, detail panel, audit panel, actions
+  - MVP browser portal доступен на `/admin`: password/token login с
+    подписанной HttpOnly session cookie, таблица activations/licenses, detail
+    panel, audit panel, actions
     active/suspended/revoked;
 - опубликован первый static trial artifact bucket:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
@@ -745,9 +746,11 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - SQLite хранит последний telemetry snapshot и время получения;
   - portal показывает hostname, uptime, cameras, archive, load, memory,
     storage summary;
-- [ ] Admin portal follow-up: auth hardening:
-  - добавить отдельную nginx basic auth или application session-cookie, если
-    одного bearer-token login будет недостаточно.
+- [x] Admin portal follow-up: auth hardening:
+  - browser portal меняет admin token/password на подписанную HttpOnly session
+    cookie через `/v1/admin/session`;
+  - bearer/header auth сохранён для CLI/support scripts;
+  - deployed на `isdn.sesameware.com`, `/v1/admin/session` health OK.
 - [x] Поддержать revocation:
   - revoked license больше не получает lease;
   - revoked activation больше не получает lease;
