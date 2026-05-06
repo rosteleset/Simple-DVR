@@ -181,7 +181,8 @@
     ffprobeRefreshTimer: null,
     orphanArchiveRefreshTimer: null,
     orphanArchivesRefreshing: false,
-    orphanArchivesDeleting: false
+    orphanArchivesDeleting: false,
+    orphanArchivesStatus: null
   };
 
   let selectionFieldsFrame = null;
@@ -431,26 +432,26 @@
   }
 
   function setRefreshIconButton(button, label) {
-    setSquareIconButton(button, "refresh", label || "Обновить");
+    setSquareIconButton(button, "refresh", label || tr("refresh", "Обновить"));
   }
 
   function configureIconButtons() {
     [
-      [els.refreshStreams, "Обновить потоки"],
-      [els.reloadEmbedPlayer, "Обновить Embed"],
-      [els.refreshRanges, "Обновить интервалы архива"],
-      [els.refreshLogs, "Обновить лог потока"],
-      [els.refreshEvents, "Обновить Sesame DVR лог"],
-      [els.refreshFfprobe, "Обновить ffprobe"],
-      [els.refreshNow, "Обновить мониторинг"],
-      [els.refreshSessions, "Обновить клиентские сессии"],
-      [els.refreshOnvif, "Обновить список ONVIF устройств"],
-      [els.refreshOnvifCollectors, "Обновить сборщики событий"],
-      [els.refreshOnvifCapabilities, "Обновить ONVIF возможности"],
-      [els.refreshOnvifEvents, "Обновить журнал событий"]
+      [els.refreshStreams, tr("refreshStreams", "Обновить потоки")],
+      [els.reloadEmbedPlayer, tr("refreshEmbed", "Обновить Embed")],
+      [els.refreshRanges, tr("refreshArchiveRanges", "Обновить интервалы архива")],
+      [els.refreshLogs, tr("refreshStreamLog", "Обновить лог потока")],
+      [els.refreshEvents, tr("refreshDvrLog", "Обновить Sesame DVR лог")],
+      [els.refreshFfprobe, tr("refreshFfprobe", "Обновить ffprobe")],
+      [els.refreshNow, tr("refreshMonitoring", "Обновить мониторинг")],
+      [els.refreshSessions, tr("refreshClientSessions", "Обновить клиентские сессии")],
+      [els.refreshOnvif, tr("refreshOnvifDevices", "Обновить список ONVIF устройств")],
+      [els.refreshOnvifCollectors, tr("refreshEventCollectors", "Обновить сборщики событий")],
+      [els.refreshOnvifCapabilities, tr("refreshOnvifCapabilities", "Обновить ONVIF возможности")],
+      [els.refreshOnvifEvents, tr("refreshEventLog", "Обновить журнал событий")]
     ].forEach(([button, label]) => setRefreshIconButton(button, label));
 
-    setSquareIconButton(els.newStream, "add", "Новый поток");
+    setSquareIconButton(els.newStream, "add", tr("newStream", "Новый поток"));
   }
 
   function token() {
@@ -595,8 +596,8 @@
 
     if (els.adminPasswordStatus) {
       els.adminPasswordStatus.textContent = session.passwordConfigured
-        ? "Пароль админ-панели задан"
-        : "Пароль админ-панели не задан";
+        ? tr("adminPasswordConfigured", "Пароль админ-панели задан")
+        : tr("adminPasswordNotConfigured", "Пароль админ-панели не задан");
     }
 
     if (els.adminLogout) {
@@ -607,7 +608,7 @@
   async function loginAdmin(event) {
     event.preventDefault();
     const password = els.adminLoginPassword.value.trim();
-    if (!password) throw new Error("Введите пароль");
+    if (!password) throw new Error(tr("enterPassword", "Введите пароль"));
     await jsonApi("/api/admin/login", "POST", { password });
     els.adminLoginPassword.value = "";
     await loadAdminSession();
@@ -616,14 +617,14 @@
     await loadUpdateStatus();
     await loadServerConfig();
     await loadStreams(true);
-    toast("Вход выполнен");
+    toast(tr("signedIn", "Вход выполнен"));
   }
 
   async function logoutAdmin() {
     await jsonApi("/api/admin/logout", "POST", {});
     clearManagementToken();
     await loadAdminSession();
-    toast("Выход выполнен");
+    toast(tr("signedOut", "Выход выполнен"));
   }
 
   async function loadServerConfig() {
@@ -685,7 +686,7 @@
 
     const status = state.updateStatus || {};
     if (!systemUpdateCanStart(status)) throw new Error(systemUpdateStartBlockedMessage(status));
-    if (!window.confirm("Запустить обновление SesameDVR? Сервис будет перезапущен.")) return;
+    if (!window.confirm(tr("confirmStartUpdate", "Запустить обновление SesameDVR? Сервис будет перезапущен."))) return;
 
     state.updateStarting = true;
     renderUpdateStatus();
@@ -694,7 +695,7 @@
       const data = await jsonApi("/api/system/update/start", "POST", {});
       state.updateStatus = data && data.update ? data.update : {};
       renderUpdateStatus();
-      toast("Обновление запущено");
+      toast(tr("updateStarted", "Обновление запущено"));
     } finally {
       state.updateStarting = false;
       renderUpdateStatus();
@@ -721,7 +722,11 @@
     }
 
     const startDisabled = !systemUpdateCanStart(status) || state.updateStarting;
-    const startText = systemUpdateRunning(status) ? "Обновляется..." : state.updateStarting ? "Запуск..." : "Обновить";
+    const startText = systemUpdateRunning(status)
+      ? tr("updatingEllipsis", "Обновляется...")
+      : state.updateStarting
+        ? tr("startingEllipsis", "Запуск...")
+        : tr("refresh", "Обновить");
     const startTitle = systemUpdateStartTitle(status);
 
     [els.updateStart, els.updateBannerStart].forEach((button) => {
@@ -733,40 +738,28 @@
 
     if (els.updateCheckNow) {
       els.updateCheckNow.disabled = state.updateChecking;
-      els.updateCheckNow.textContent = state.updateChecking ? "Проверка..." : "Проверить";
+      els.updateCheckNow.textContent = state.updateChecking
+        ? tr("checkingEllipsis", "Проверка...")
+        : tr("check", "Проверить");
     }
 
     if (els.updateStatusDetails) {
-      els.updateStatusDetails.replaceChildren();
-
       const rows = [
-        ["Статус", systemUpdateStatusLabel(statusName)],
-        ["Текущая версия", systemUpdateBuildLabel(status.current)],
-        ["Доступная версия", systemUpdateBuildLabel(status.latest)],
-        ["Хост", systemUpdateHostLabel(status.host)],
-        ["Проверено", formatIsoDateTime(status.checkedAt)],
+        [tr("status", "Статус"), systemUpdateStatusLabel(statusName)],
+        [tr("currentVersion", "Текущая версия"), systemUpdateBuildLabel(status.current)],
+        [tr("availableVersion", "Доступная версия"), systemUpdateBuildLabel(status.latest)],
+        [tr("host", "Хост"), systemUpdateHostLabel(status.host)],
+        [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
         ["Launcher", systemUpdateLauncherLabel(launcher)],
         ["Unit", launcher.unit || ""],
         ["Systemd", systemUpdateSystemdLabel(launcher.systemd)],
-        ["Запущено", formatIsoDateTime(launcherState.startedAt)],
-        ["Завершено", formatIsoDateTime(launcherState.finishedAt)],
-        ["Код выхода", launcherState.exitCode == null ? "" : launcherState.exitCode],
-        ["Ошибка", systemUpdateErrorLabel(status.error || launcher.startError)]
+        [tr("startedAt", "Запущено"), formatIsoDateTime(launcherState.startedAt)],
+        [tr("finishedAt", "Завершено"), formatIsoDateTime(launcherState.finishedAt)],
+        [tr("exitCode", "Код выхода"), launcherState.exitCode == null ? "" : launcherState.exitCode],
+        [tr("error", "Ошибка"), systemUpdateErrorLabel(status.error || launcher.startError)]
       ].filter(([, value]) => value != null && value !== "" && value !== "-");
 
-      rows.forEach(([label, value]) => {
-        const row = document.createElement("div");
-        row.className = "update-status-row";
-
-        const labelEl = document.createElement("span");
-        labelEl.textContent = label;
-
-        const valueEl = document.createElement("strong");
-        valueEl.textContent = String(value);
-
-        row.append(labelEl, valueEl);
-        els.updateStatusDetails.appendChild(row);
-      });
+      renderStatusRows(els.updateStatusDetails, rows, "update-status-row");
     }
 
     if (els.updateLogTail) {
@@ -790,11 +783,16 @@
     if (!visible) return;
 
     if (els.updateBannerTitle) {
-      els.updateBannerTitle.textContent = "Доступна новая версия";
+      els.updateBannerTitle.textContent = tr("newVersionAvailable", "Доступна новая версия");
     }
     if (els.updateBannerText) {
-      const currentBuildId = status.current && status.current.buildId ? status.current.buildId : "текущая";
-      els.updateBannerText.textContent = `Сейчас ${currentBuildId}, доступна ${latestBuildId}.`;
+      const currentBuildId = status.current && status.current.buildId
+        ? status.current.buildId
+        : tr("currentVersionShort", "текущая");
+      els.updateBannerText.textContent = tr("newVersionBannerText", "Сейчас {current}, доступна {latest}.", {
+        current: currentBuildId,
+        latest: latestBuildId
+      });
     }
   }
 
@@ -823,22 +821,22 @@
   }
 
   function systemUpdateStatusLabel(status) {
-    if (status === "available") return "доступно";
-    if (status === "current") return "актуально";
-    if (status === "running") return "обновляется";
-    if (status === "resolving") return "подбор artifact";
-    if (status === "downloading") return "скачивание";
+    if (status === "available") return tr("updateStatusAvailable", "доступно");
+    if (status === "current") return tr("updateStatusCurrent", "актуально");
+    if (status === "running") return tr("updateStatusRunning", "обновляется");
+    if (status === "resolving") return tr("updateStatusResolving", "подбор artifact");
+    if (status === "downloading") return tr("updateStatusDownloading", "скачивание");
     if (status === "preflight") return "preflight";
-    if (status === "installing") return "установка";
-    if (status === "restarting") return "рестарт";
+    if (status === "installing") return tr("updateStatusInstalling", "установка");
+    if (status === "restarting") return tr("updateStatusRestarting", "рестарт");
     if (status === "rollback") return "rollback";
-    if (status === "skipped") return "пропущено";
-    if (status === "success") return "успешно";
-    if (status === "failed") return "ошибка";
-    if (status === "unsupported_host") return "не поддерживается";
-    if (status === "error") return "ошибка";
-    if (status === "unknown_current") return "неизвестна текущая";
-    return "неизвестно";
+    if (status === "skipped") return tr("updateStatusSkipped", "пропущено");
+    if (status === "success") return tr("updateStatusSuccess", "успешно");
+    if (status === "failed") return tr("updateStatusFailed", "ошибка");
+    if (status === "unsupported_host") return tr("updateStatusUnsupportedHost", "не поддерживается");
+    if (status === "error") return tr("updateStatusFailed", "ошибка");
+    if (status === "unknown_current") return tr("updateStatusUnknownCurrent", "неизвестна текущая");
+    return tr("unknown", "неизвестно");
   }
 
   function systemUpdateStatusClass(status) {
@@ -859,24 +857,28 @@
   }
 
   function systemUpdateCheckToast(status) {
-    if (systemUpdateAvailable(status)) return "Доступна новая версия";
-    if (status && status.status === "current") return "Установлена актуальная версия";
-    if (status && status.status === "unsupported_host") return "Для этого сервера нет подходящего artifact";
-    if (status && status.status === "error") return systemUpdateErrorLabel(status.error) || "Проверка обновлений не удалась";
-    return "Проверка обновлений завершена";
+    if (systemUpdateAvailable(status)) return tr("newVersionAvailable", "Доступна новая версия");
+    if (status && status.status === "current") return tr("installedCurrentVersion", "Установлена актуальная версия");
+    if (status && status.status === "unsupported_host") {
+      return tr("noSuitableArtifact", "Для этого сервера нет подходящего artifact");
+    }
+    if (status && status.status === "error") {
+      return systemUpdateErrorLabel(status.error) || tr("updateCheckFailed", "Проверка обновлений не удалась");
+    }
+    return tr("updateCheckCompleted", "Проверка обновлений завершена");
   }
 
   function systemUpdateStartBlockedMessage(status) {
     const launcher = status && status.launcher ? status.launcher : {};
-    if (systemUpdateRunning(status)) return "Обновление уже выполняется";
-    if (!systemUpdateAvailable(status)) return "Новая версия не найдена";
-    if (launcher.configured !== true) return "Launcher обновления не настроен";
-    return "Обновление сейчас недоступно";
+    if (systemUpdateRunning(status)) return tr("updateAlreadyRunning", "Обновление уже выполняется");
+    if (!systemUpdateAvailable(status)) return tr("noNewVersionFound", "Новая версия не найдена");
+    if (launcher.configured !== true) return tr("updateLauncherNotConfigured", "Launcher обновления не настроен");
+    return tr("updateUnavailable", "Обновление сейчас недоступно");
   }
 
   function systemUpdateStartTitle(status) {
     return systemUpdateCanStart(status)
-      ? "Запустить обновление через systemd"
+      ? tr("startUpdateViaSystemd", "Запустить обновление через systemd")
       : systemUpdateStartBlockedMessage(status);
   }
 
@@ -897,7 +899,7 @@
 
   function systemUpdateLauncherLabel(launcher) {
     if (!launcher) return "";
-    if (launcher.configured !== true) return "не настроен";
+    if (launcher.configured !== true) return tr("notConfigured", "не настроен");
     return systemUpdateStatusLabel(launcher.status || "unknown");
   }
 
@@ -1000,21 +1002,21 @@
     }
 
     const summaryRows = [
-      ["Клиент", license.trusted ? license.customerId : ""],
-      ["Сервер", license.trusted ? license.serverName : ""],
-      ["Действует до", license.trusted ? formatIsoDateTime(license.expiresAt) : ""],
-      ["Lease", lease.status ? licenseLeaseSummary(lease) : ""],
+      [tr("customer", "Клиент"), license.trusted ? license.customerId : ""],
+      [tr("server", "Сервер"), license.trusted ? license.serverName : ""],
+      [tr("licenseValidUntil", "Действует до"), license.trusted ? formatIsoDateTime(license.expiresAt) : ""],
+      [tr("lease", "Lease"), lease.status ? licenseLeaseSummary(lease) : ""],
       [
         "Fingerprint",
         license.trusted ? licenseMatchLabel(license.fingerprintMatched) : shortFingerprint(status.fingerprint),
         status.fingerprint
       ],
-      ["Обновление", licenseRenewalSummary(renewal)],
-      ["Ошибка", status.error && status.error.message ? status.error.message : ""]
+      [tr("renewal", "Обновление"), licenseRenewalSummary(renewal)],
+      [tr("error", "Ошибка"), status.error && status.error.message ? status.error.message : ""]
     ].filter(([, value]) => value != null && value !== "");
 
     if (summaryRows.length === 0) {
-      summaryRows.push(["Статус", licenseStatusLabel(status.status || "unknown")]);
+      summaryRows.push([tr("status", "Статус"), licenseStatusLabel(status.status || "unknown")]);
     }
 
     if (summary) renderStatusRows(summary, summaryRows, "license-status-row");
@@ -1069,16 +1071,20 @@
     const status = licenseStatusLabel(lease.status);
     const validUntil = formatIsoDateTime(lease.validUntil);
     const graceUntil = formatIsoDateTime(lease.graceUntil);
-    if (lease.validUntil) return `${status} до ${validUntil}`;
-    if (lease.graceUntil) return `${status}, grace до ${graceUntil}`;
+    if (lease.validUntil) return tr("licenseLeaseUntil", "{status} до {value}", { status, value: validUntil });
+    if (lease.graceUntil) return tr("licenseLeaseGraceUntil", "{status}, grace до {value}", { status, value: graceUntil });
     return status;
   }
 
   function licenseRenewalSummary(renewal) {
     const parts = [];
     if (renewal.status) parts.push(renewalStatusLabel(renewal.status));
-    if (renewal.nextAttemptAt) parts.push(`след. ${formatIsoDateTime(renewal.nextAttemptAt)}`);
-    if (renewal.failureCount) parts.push(`${renewal.failureCount} failures`);
+    if (renewal.nextAttemptAt) {
+      parts.push(tr("nextRenewalShort", "след. {value}", { value: formatIsoDateTime(renewal.nextAttemptAt) }));
+    }
+    if (renewal.failureCount) {
+      parts.push(tr("failureCount", "{count} ошибок", { count: renewal.failureCount }));
+    }
     if (renewal.lastError) parts.push(renewalErrorLabel(renewal.lastError));
     return parts.join(" / ");
   }
@@ -1154,7 +1160,7 @@
       await window.SesameI18n.setLanguage(data.interfaceLanguage);
     }
     await loadStreams(true, { forceRender: true, refreshRanges: false });
-    toast("Глобальные настройки сохранены");
+    toast(tr("globalSettingsSaved", "Глобальные настройки сохранены"));
   }
 
   async function saveAdminPassword(event) {
@@ -1162,8 +1168,8 @@
     const password = els.adminPasswordInput.value.trim();
     const confirm = els.adminPasswordConfirm.value.trim();
 
-    if (!password) throw new Error("Введите новый пароль");
-    if (password !== confirm) throw new Error("Пароли не совпадают");
+    if (!password) throw new Error(tr("enterNewPassword", "Введите новый пароль"));
+    if (password !== confirm) throw new Error(tr("passwordsDoNotMatch", "Пароли не совпадают"));
 
     const data = await jsonApi("/api/config", "PATCH", { adminUiPassword: password });
     state.serverConfig = data || {};
@@ -1171,15 +1177,15 @@
     els.adminPasswordConfirm.value = "";
     renderServerConfig();
     await loadAdminSession();
-    toast("Пароль админ-панели сохранён");
+    toast(tr("adminPasswordSaved", "Пароль админ-панели сохранён"));
   }
 
   async function rotateManagementToken() {
-    if (!window.confirm("Сгенерировать новый management token? Старый token перестанет работать.")) return;
+    if (!window.confirm(tr("confirmRotateManagementToken", "Сгенерировать новый management token? Старый token перестанет работать."))) return;
 
     const data = await jsonApi("/api/admin/management-token/rotate", "POST", {});
     const nextToken = data && data.managementToken ? String(data.managementToken) : "";
-    if (!nextToken) throw new Error("Сервер не вернул новый token");
+    if (!nextToken) throw new Error(tr("serverDidNotReturnToken", "Сервер не вернул новый token"));
 
     sessionStorage.setItem(MANAGEMENT_TOKEN_KEY, nextToken);
     els.tokenInput.value = nextToken;
@@ -1194,7 +1200,7 @@
     state.serverConfig = data && data.config ? data.config : {};
     renderServerConfig();
     await loadAdminSession();
-    toast("Management token обновлён");
+    toast(tr("managementTokenUpdated", "Management token обновлён"));
   }
 
   async function loadOrphanArchiveStatus() {
@@ -1213,7 +1219,7 @@
     try {
       const data = await api("/api/system/orphan-archives/scan", { method: "POST" });
       orphanArchives = data && data.archiveOrphans ? data.archiveOrphans : null;
-      toast("Расчёт осиротевших архивов запущен");
+      toast(tr("orphanArchiveScanStarted", "Расчёт осиротевших архивов запущен"));
     } finally {
       state.orphanArchivesRefreshing = false;
       renderOrphanArchiveStatus(orphanArchives);
@@ -1225,7 +1231,7 @@
     if (state.orphanArchivesDeleting || state.orphanArchivesRefreshing) return;
     const currentStatus = els.orphanArchivesStatus ? els.orphanArchivesStatus.textContent : "";
     const prompt = [
-      "Удалить осиротевшие архивы и превью потоков, которых уже нет в конфиге?",
+      tr("confirmDeleteOrphanArchives", "Удалить осиротевшие архивы и превью потоков, которых уже нет в конфиге?"),
       currentStatus
     ].filter(Boolean).join("\n");
     if (!window.confirm(prompt)) return;
@@ -1245,6 +1251,7 @@
   }
 
   function renderOrphanArchiveStatus(orphanArchives) {
+    state.orphanArchivesStatus = orphanArchives || null;
     if (els.orphanArchivesStatus) {
       els.orphanArchivesStatus.textContent = orphanArchiveStatusText(orphanArchives);
     }
@@ -1269,48 +1276,69 @@
   }
 
   function orphanArchiveStatusText(orphanArchives) {
-    if (state.orphanArchivesDeleting) return "Удаление выполняется...";
+    if (state.orphanArchivesDeleting) return tr("deleteInProgress", "Удаление выполняется...");
     if (state.orphanArchivesRefreshing || (orphanArchives && orphanArchives.refreshing)) {
-      return "Расчёт размера выполняется в фоне";
+      return tr("sizeCalculationInBackground", "Расчёт размера выполняется в фоне");
     }
-    if (!orphanArchives) return "Статистика осиротевших архивов недоступна";
-    if (orphanArchives.status === "pending") return "Размер ещё не посчитан";
-    if (orphanArchives.status === "unavailable") return "Статистика осиротевших архивов недоступна";
+    if (!orphanArchives) return tr("orphanArchiveStatsUnavailable", "Статистика осиротевших архивов недоступна");
+    if (orphanArchives.status === "pending") return tr("sizeNotCalculatedYet", "Размер ещё не посчитан");
+    if (orphanArchives.status === "unavailable") {
+      return tr("orphanArchiveStatsUnavailable", "Статистика осиротевших архивов недоступна");
+    }
 
     const totalBytes = Number(orphanArchives.totalBytes) || 0;
     const directoryCount = Number(orphanArchives.directoryCount) || 0;
     const archiveCount = Number(orphanArchives.archiveDirectoryCount) || 0;
     const previewCount = Number(orphanArchives.previewDirectoryCount) || 0;
     const parts = [
-      `всего ${formatBytes(totalBytes)}`,
-      `архивы ${formatBytes(orphanArchives.archiveBytes)}/${archiveCount}`,
-      `превью ${formatBytes(orphanArchives.previewBytes)}/${previewCount}`,
-      `${directoryCount} каталог(ов)`
+      tr("orphanArchiveTotalBytes", "всего {value}", { value: formatBytes(totalBytes) }),
+      tr("orphanArchiveArchiveBytes", "архивы {value}/{count}", {
+        value: formatBytes(orphanArchives.archiveBytes),
+        count: archiveCount
+      }),
+      tr("orphanArchivePreviewBytes", "превью {value}/{count}", {
+        value: formatBytes(orphanArchives.previewBytes),
+        count: previewCount
+      }),
+      tr("directoryCount", "{count} каталог(ов)", { count: directoryCount })
     ];
 
     if (orphanArchives.status === "deleted") {
-      parts.unshift(`удалено ${formatBytes(orphanArchives.deletedBytes || 0)}`);
+      parts.unshift(tr("deletedBytes", "удалено {value}", { value: formatBytes(orphanArchives.deletedBytes || 0) }));
     }
     if (orphanArchives.status === "partial") {
-      parts.unshift(`частично удалено ${formatBytes(orphanArchives.deletedBytes || 0)}`);
-      parts.push(`ошибок ${Array.isArray(orphanArchives.failed) ? orphanArchives.failed.length : 0}`);
+      parts.unshift(tr("partiallyDeletedBytes", "частично удалено {value}", {
+        value: formatBytes(orphanArchives.deletedBytes || 0)
+      }));
+      parts.push(tr("errorCount", "ошибок {count}", {
+        count: Array.isArray(orphanArchives.failed) ? orphanArchives.failed.length : 0
+      }));
     }
-    if (orphanArchives.refreshing) parts.push("обновляется");
-    if (orphanArchives.stale) parts.push("кэш устарел");
-    if (orphanArchives.scannedAt) parts.push(`скан ${formatIsoDateTime(orphanArchives.scannedAt)}`);
+    if (orphanArchives.refreshing) parts.push(tr("updating", "обновляется"));
+    if (orphanArchives.stale) parts.push(tr("cacheStale", "кэш устарел"));
+    if (orphanArchives.scannedAt) {
+      parts.push(tr("scanAt", "скан {value}", { value: formatIsoDateTime(orphanArchives.scannedAt) }));
+    }
 
     return parts.join(" · ");
   }
 
   function orphanArchiveDeleteToast(orphanArchives) {
-    if (!orphanArchives) return "Удаление осиротевших архивов завершено";
+    if (!orphanArchives) return tr("orphanArchiveDeleteCompleted", "Удаление осиротевших архивов завершено");
     const deletedBytes = Number(orphanArchives.deletedBytes) || 0;
     const deletedCount = Number(orphanArchives.deletedDirectoryCount) || 0;
     const failedCount = Array.isArray(orphanArchives.failed) ? orphanArchives.failed.length : 0;
     if (failedCount > 0) {
-      return `Удалено ${formatBytes(deletedBytes)} / ${deletedCount} каталог(ов), ошибок: ${failedCount}`;
+      return tr("orphanArchiveDeletePartialToast", "Удалено {bytes} / {count} каталог(ов), ошибок: {failed}", {
+        bytes: formatBytes(deletedBytes),
+        count: deletedCount,
+        failed: failedCount
+      });
     }
-    return `Удалено ${formatBytes(deletedBytes)} / ${deletedCount} каталог(ов)`;
+    return tr("orphanArchiveDeleteToast", "Удалено {bytes} / {count} каталог(ов)", {
+      bytes: formatBytes(deletedBytes),
+      count: deletedCount
+    });
   }
 
   function renderServerConfig() {
@@ -6552,7 +6580,7 @@
   function formatIsoDateTime(value) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value || "-";
-    return date.toLocaleString();
+    return date.toLocaleString(currentLocale());
   }
 
   function timestampMs(value) {
@@ -6606,6 +6634,18 @@
     return window.SesameI18n ? window.SesameI18n.locale() : [];
   }
 
+  function tr(key, fallback, params = {}) {
+    const source = String(key == null ? "" : key);
+    const translated = window.SesameI18n ? window.SesameI18n.t(source, params) : source;
+    if (translated !== source) return translated;
+
+    let value = fallback == null ? source : String(fallback);
+    Object.entries(params || {}).forEach(([name, replacement]) => {
+      value = value.replaceAll(`{${name}}`, String(replacement));
+    });
+    return value;
+  }
+
   function numberValue(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number : 0;
@@ -6633,6 +6673,7 @@
     applyQueryToken();
     els.tokenInput.value = token();
     els.whepBaseInput.value = whepBase();
+    document.addEventListener("sesame:i18n", renderLocalizedAdminState);
     if (els.adminLoginForm) {
       els.adminLoginForm.addEventListener("submit", (event) => guarded(() => loginAdmin(event)));
     }
@@ -6671,7 +6712,7 @@
       els.copyGeneratedManagementToken.addEventListener("click", () =>
         guarded(async () => {
           await copyToClipboard(els.generatedManagementToken.value);
-          toast("Management token скопирован");
+          toast(tr("managementTokenCopied", "Management token скопирован"));
         })
       );
     }
@@ -6690,13 +6731,13 @@
       } else {
         sessionStorage.removeItem(WHEP_BASE_KEY);
       }
-      toast("WHEP base URL сохранён");
+      toast(tr("whepBaseSaved", "WHEP base URL сохранён"));
       renderApiLinksIfOpen(selectedStream());
     }));
     els.clearWhepBase.addEventListener("click", () => {
       sessionStorage.removeItem(WHEP_BASE_KEY);
       els.whepBaseInput.value = "";
-      toast("WHEP base URL сброшен");
+      toast(tr("whepBaseReset", "WHEP base URL сброшен"));
       renderApiLinksIfOpen(selectedStream());
     });
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
@@ -6924,6 +6965,15 @@
       await loadStreams(false);
     }));
     wireTimelineDrag();
+  }
+
+  function renderLocalizedAdminState() {
+    configureIconButtons();
+    renderAdminSession();
+    renderLicenseStatus();
+    renderUpdateStatus();
+    renderUpdateBanner();
+    renderOrphanArchiveStatus(state.orphanArchivesStatus);
   }
 
   function handleStreamSummaryClick(event) {
