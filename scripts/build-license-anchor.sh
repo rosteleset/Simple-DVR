@@ -14,6 +14,12 @@ build_channel=""
 secret_hex=""
 release=1
 
+required_symbols=(
+  sesame_anchor_abi_version
+  sesame_anchor_metadata_json_write
+  sesame_anchor_challenge_response_write
+)
+
 usage() {
   cat <<USAGE
 Usage: $0 --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL --secret-hex HEX [--out-dir DIR] [--debug]
@@ -91,6 +97,38 @@ require_hex() {
   fi
 }
 
+exported_symbols() {
+  local lib_path="$1"
+
+  if ! command -v nm >/dev/null 2>&1; then
+    echo "nm is required to verify anchor ABI exports" >&2
+    return 1
+  fi
+
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    nm -gU "$lib_path" 2>/dev/null
+  else
+    nm -D --defined-only "$lib_path" 2>/dev/null || nm -g --defined-only "$lib_path" 2>/dev/null
+  fi |
+    awk '{print $NF}' |
+    sed -E 's/^_//' |
+    sort -u
+}
+
+require_exported_symbols() {
+  local lib_path="$1"
+  local symbols
+
+  symbols="$(exported_symbols "$lib_path")"
+
+  for symbol in "${required_symbols[@]}"; do
+    if ! grep -qx "$symbol" <<<"$symbols"; then
+      echo "anchor ABI export is missing: $symbol" >&2
+      return 1
+    fi
+  done
+}
+
 require_value "--fingerprint-sha256" "$fingerprint_sha256"
 require_value "--activation-id" "$activation_id"
 require_value "--license-id" "$license_id"
@@ -125,6 +163,8 @@ if [[ -z "$lib_name" ]]; then
   echo "built anchor library not found under $ANCHOR_DIR/target/$profile_dir" >&2
   exit 1
 fi
+
+require_exported_symbols "$lib_name"
 
 target_path="$OUT_DIR/license_anchor$(basename "$lib_name" | sed -E 's/^libsesame_dvr_license_anchor//')"
 cp "$lib_name" "$target_path"
