@@ -1216,10 +1216,16 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - move activation to new host;
   - rotate signing key.
 - [ ] Support diagnostics:
-  - `sesame-dvr license status`;
-  - `sesame-dvr license renew`;
-  - `sesame-dvr license fingerprint`;
-  - safe support bundle without private keys.
+  - [ ] `sesame-dvr license status`;
+  - [ ] `sesame-dvr license renew`;
+  - [ ] `sesame-dvr license fingerprint`;
+  - [x] standalone safe support bundle script:
+    `scripts/sesame-dvr-support-diagnostics.sh`;
+  - [x] bundle excludes raw `license.json`, `license-lease.json`,
+    `config.json`, private keys and archive media;
+  - [x] bundle includes sanitized runtime API snapshots, systemd status,
+    journal tail, update plan/status and installed artifact metadata;
+  - [x] best-effort redaction for RTSP/HTTP URL credentials and bearer tokens.
 - [ ] Update existing docs:
   - `README.ru.md`;
   - `INSTALL-ELIXIR.ru.md`;
