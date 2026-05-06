@@ -250,6 +250,11 @@
     return (navigator.languages && navigator.languages[0]) || navigator.language || "";
   }
 
+  function revealDocument() {
+    document.documentElement.classList.remove("i18n-loading");
+    document.documentElement.classList.add("i18n-ready");
+  }
+
   async function setLanguage(nextLanguage, opts = {}) {
     await loadCatalog();
     language = normalizeLanguage(nextLanguage || DEFAULT_LANGUAGE);
@@ -275,28 +280,32 @@
     if (readyPromise) return readyPromise;
 
     readyPromise = (async () => {
-      await loadCatalog();
-      await loadLanguagePack(DEFAULT_LANGUAGE);
-
-      let stored = null;
       try {
-        stored = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
-      } catch (_error) {
-        stored = null;
+        await loadCatalog();
+        await loadLanguagePack(DEFAULT_LANGUAGE);
+
+        let stored = null;
+        try {
+          stored = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+        } catch (_error) {
+          stored = null;
+        }
+
+        await setLanguage(
+          queryLanguage() ||
+            (await serverLanguage()) ||
+            stored ||
+            document.documentElement.lang ||
+            browserLanguage() ||
+            DEFAULT_LANGUAGE,
+          { persist: false }
+        );
+
+        startObserver();
+        return language;
+      } finally {
+        revealDocument();
       }
-
-      await setLanguage(
-        queryLanguage() ||
-          (await serverLanguage()) ||
-          stored ||
-          document.documentElement.lang ||
-          browserLanguage() ||
-          DEFAULT_LANGUAGE,
-        { persist: false }
-      );
-
-      startObserver();
-      return language;
     })();
 
     return readyPromise;
