@@ -728,6 +728,24 @@ docker run --rm \
       grep -Eq "ELF 64-bit.*(${TARGET_PLATFORM_ARCH})"
     cat /work/release/sesame_dvr/releases/start_erl.data | tee /work/artifacts/start_erl.data
     grep -q "^${TARGET_ERTS} " /work/artifacts/start_erl.data
+    erl -noshell -eval '\''
+      Files = filelib:wildcard("/work/release/sesame_dvr/lib/sesame_dvr-*/ebin/*.beam"),
+      case Files of
+        [] ->
+          io:format(standard_error, "beam strip failed: no sesame_dvr app BEAM files found~n", []),
+          halt(1);
+        _ ->
+          ok
+      end,
+      case beam_lib:strip_files(Files) of
+        {ok, Stripped} ->
+          io:format("stripped_app_beams=~p~n", [length(Stripped)]),
+          halt(0);
+        Error ->
+          io:format(standard_error, "beam strip failed: ~p~n", [Error]),
+          halt(1)
+      end.
+    '\''
     strings /work/release/sesame_dvr/releases/0.1.0/start.boot |
       grep -E '\''\$ROOT/lib/(kernel|stdlib)-'\'' |
       head -n 8 > /work/artifacts/boot-paths.txt || true
@@ -735,16 +753,7 @@ docker run --rm \
       -czf "/work/artifacts/${ARTIFACT_NAME}" -C /work/release sesame_dvr
   '
 
-if tar -tzf "$ARTIFACT_PATH" | grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >/dev/null; then
-  echo "Artifact contains source/build files" >&2
-  tar -tzf "$ARTIFACT_PATH" | grep -E '(^sesame_dvr/(mix\.exs|native|test|docs|\.git)|\.(ex|exs|rs)$|Cargo\.(toml|lock)$)' >&2
-  exit 1
-fi
-
-if tar -tzf "$ARTIFACT_PATH" | grep -E '(^__MACOSX/|(^|/)\._)' >/dev/null; then
-  echo "Artifact contains macOS metadata files" >&2
-  exit 1
-fi
+python3 "$ROOT_DIR/scripts/check-protected-artifact.py" "$ARTIFACT_PATH" --protected-app sesame_dvr
 
 ARTIFACT_SHA="$(sha256_file "$ARTIFACT_PATH")"
 ARTIFACT_BYTES="$(wc -c < "$ARTIFACT_PATH" | tr -d ' ')"

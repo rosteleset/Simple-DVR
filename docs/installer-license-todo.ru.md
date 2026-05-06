@@ -149,7 +149,8 @@ fallback вместо protected NIF path.
     `mix local.hex`/`mix local.rebar`, если cache volume уже заполнен;
   - проверяет Linux `x86-64` NIF;
   - проверяет boot paths для Ubuntu OTP 25.3.2.8;
-  - проверяет отсутствие source leaks и macOS metadata;
+  - strip-ит BEAM-файлы protected app и проверяет отсутствие source leaks,
+    macOS metadata и `Abst`/`Dbgi` debug chunks в `sesame_dvr` BEAM;
   - отказывается автоматически переиспользовать Linux `x86-64` NIF, если между
     artifact-источником NIF и текущим commit менялись `native/`,
     `priv/native`, `lib/sesame_dvr/native`, `mix.exs` или `mix.lock`;
@@ -434,10 +435,11 @@ fallback вместо protected NIF path.
   - отдельный Linux amd64 NIF builder под FFmpeg ABI `libavformat58`;
   - artifact smoke policy `allowFfmpegCli`;
   - deploy без ручной сборки на сервере клиента.
-- [ ] Проверить production release глубже на наличие debug chunks:
+- [x] Проверить production artifact глубже на наличие source/debug leaks:
   - в artifact не должно быть `.git`, `lib/**/*.ex`, `test/`, `native/src`;
   - для BEAM-файлов проверить, нет ли лишнего debug info/abstract code там, где
     это не нужно для runtime;
+- [ ] Отдельно проверить runtime support logs/crash dumps:
   - release logs/crash dumps не должны раскрывать private internals больше
     необходимого для поддержки.
 - [x] Ввести первый static download bucket для trial artifacts:
@@ -1205,6 +1207,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - `sesame_dvr_native.so`;
   - public key;
   - no `.git`, `mix.exs`, `lib/**/*.ex`, `test/`, `native/src`;
+  - strip/check protected app BEAM without `Abst`/`Dbgi` debug chunks;
   - manifest/checksum/license copy;
   - xattrs stripped/disabled.
 - [x] 4. Сделать bootstrap protected full-build package под fingerprint первых

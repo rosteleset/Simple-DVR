@@ -6,6 +6,7 @@ defmodule SesameDvr.MixProject do
       app: :sesame_dvr,
       version: "0.1.0",
       elixir: "~> 1.14",
+      elixirc_options: elixirc_options(),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       releases: releases()
@@ -34,6 +35,14 @@ defmodule SesameDvr.MixProject do
         include_executables_for: [:unix]
       ]
     ]
+  end
+
+  defp elixirc_options do
+    if Mix.env() == :prod do
+      [debug_info: false]
+    else
+      []
+    end
   end
 
   defp release_include_erts? do
