@@ -265,8 +265,10 @@ fallback вместо protected NIF path.
     `--artifact-package-format tar.zst`;
   - versioned registry также публикует experimental `.deb` package
     `sesame-dvr_<build>_<target>_<arch>_protected.deb` с checksum и metadata;
+  - все entries в `packages[]` имеют uniform metadata:
+    `packageUrl`, `checksumUrl`, `sha256`, `bytes`;
   - текущая матрица собрана от source commit
-    `a4cb5971893d9a68af3f02795bbd2a62abbcc4dc`;
+    `ab34df8bbe9854cd3fec58043d739e1eaeb4436f`;
   - рядом опубликованы `bootstrap-trial-install.sh` и
     `install-protected-artifact.sh`;
   - public artifacts sanitized: без customer `license.json`, fingerprint,
@@ -500,6 +502,8 @@ fallback вместо protected NIF path.
   - [x] bootstrap/updater умеют выбрать package format из index;
   - [x] experimental `sesame-dvr_<version>_<target>_<arch>_protected.deb`;
   - [x] checksum file per package;
+  - [x] uniform package metadata: `packageUrl`, `checksumUrl`, `sha256`,
+    `bytes`;
   - optional detached signature.
 - [ ] Optional hardening: подписывать artifacts release-signing key, отдельным
   от license-signing key.

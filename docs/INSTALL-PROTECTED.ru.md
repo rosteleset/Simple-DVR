@@ -46,6 +46,9 @@ sudo sesame-dvr-update --artifact-package-format tar.zst --preflight-only
 Versioned registry также публикует `.deb` packages. Это package format для
 операторских/CI сценариев, где license уже доставляется отдельно; one-line
 trial install по-прежнему должен идти через bootstrap installer.
+В `trial/index.json` у каждого package есть `packageUrl`, `checksumUrl`,
+`sha256` и `bytes`; старые поля `artifactJsonUrl`/`artifactSha256` сохранены
+для совместимости bootstrap/updater flow.
 
 Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`.
 `arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
