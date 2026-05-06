@@ -9,6 +9,8 @@ ARTIFACT_PATH=""
 LICENSE_PATH=""
 LICENSE_LEASE_PATH=""
 LICENSE_RENEWAL_STATE_PATH=""
+ANCHOR_METADATA_PATH=""
+ANCHOR_SO_PATH=""
 ARTIFACT_JSON_PATH=""
 MANIFEST_PATH=""
 SHA256_PATH=""
@@ -60,11 +62,14 @@ WORK_ARTIFACT=""
 WORK_LICENSE=""
 WORK_LICENSE_LEASE=""
 WORK_LICENSE_RENEWAL_STATE=""
+WORK_ANCHOR_METADATA=""
+WORK_ANCHOR_SO=""
 WORK_ARTIFACT_JSON=""
 WORK_MANIFEST=""
 EXPECTED_SOURCE_COMMIT=""
 EXPECTED_NIF_SHA=""
 EXPECTED_TARGET_ARCH=""
+EXPECTED_ANCHOR_REQUIRED=0
 SMOKE_LOG=""
 SMOKE_JOURNAL_SINCE=""
 SWITCH_STARTED=0
@@ -87,6 +92,8 @@ Options:
   --license-lease <path>     Optional signed online license lease file.
   --license-renewal-state <path>
                             Optional lease renewal state file.
+  --anchor-metadata <path>   Optional per-instance anchor metadata JSON.
+  --anchor-so <path>         Optional per-instance license_anchor.so.
   --artifact-json <path>     Artifact contract. Default: artifact.json next to artifact.
   --manifest <path>          Manifest file. Default: manifest.json next to artifact.
   --sha256 <path>            sha256.txt file. Default: sha256.txt next to artifact.
@@ -231,6 +238,16 @@ while [[ $# -gt 0 ]]; do
     --license-renewal-state)
       require_arg "$1" "${2:-}"
       LICENSE_RENEWAL_STATE_PATH="$2"
+      shift 2
+      ;;
+    --anchor-metadata)
+      require_arg "$1" "${2:-}"
+      ANCHOR_METADATA_PATH="$2"
+      shift 2
+      ;;
+    --anchor-so)
+      require_arg "$1" "${2:-}"
+      ANCHOR_SO_PATH="$2"
       shift 2
       ;;
     --artifact-json)
@@ -638,7 +655,7 @@ resolve_inputs() {
     if [[ "$FINGERPRINT_ONLY" == "1" || "$PREFLIGHT_ONLY" == "1" || "$REPAIR_MODE" == "1" ]]; then
       die "--uninstall cannot be combined with --fingerprint-only, --preflight-only, or --repair"
     fi
-    if [[ -n "$ARTIFACT_DIR" || -n "$ARTIFACT_PATH" || -n "$LICENSE_PATH" || -n "$LICENSE_LEASE_PATH" || -n "$LICENSE_RENEWAL_STATE_PATH" || -n "$ARTIFACT_JSON_PATH" || -n "$MANIFEST_PATH" || -n "$SHA256_PATH" ]]; then
+    if [[ -n "$ARTIFACT_DIR" || -n "$ARTIFACT_PATH" || -n "$LICENSE_PATH" || -n "$LICENSE_LEASE_PATH" || -n "$LICENSE_RENEWAL_STATE_PATH" || -n "$ANCHOR_METADATA_PATH" || -n "$ANCHOR_SO_PATH" || -n "$ARTIFACT_JSON_PATH" || -n "$MANIFEST_PATH" || -n "$SHA256_PATH" ]]; then
       die "--uninstall does not accept artifact, license, manifest, or checksum inputs"
     fi
     return 0
@@ -664,6 +681,12 @@ resolve_inputs() {
     if [[ -z "$LICENSE_RENEWAL_STATE_PATH" && -f "$ARTIFACT_DIR/license-renewal.json" ]]; then
       LICENSE_RENEWAL_STATE_PATH="$ARTIFACT_DIR/license-renewal.json"
     fi
+    if [[ -z "$ANCHOR_METADATA_PATH" && -f "$ARTIFACT_DIR/anchor.json" ]]; then
+      ANCHOR_METADATA_PATH="$ARTIFACT_DIR/anchor.json"
+    fi
+    if [[ -z "$ANCHOR_SO_PATH" && -f "$ARTIFACT_DIR/license_anchor.so" ]]; then
+      ANCHOR_SO_PATH="$ARTIFACT_DIR/license_anchor.so"
+    fi
     if [[ -z "$ARTIFACT_JSON_PATH" && -f "$ARTIFACT_DIR/artifact.json" ]]; then
       ARTIFACT_JSON_PATH="$ARTIFACT_DIR/artifact.json"
     fi
@@ -685,6 +708,12 @@ resolve_inputs() {
     fi
     if [[ -z "$LICENSE_RENEWAL_STATE_PATH" && -f "$artifact_dirname/license-renewal.json" ]]; then
       LICENSE_RENEWAL_STATE_PATH="$artifact_dirname/license-renewal.json"
+    fi
+    if [[ -z "$ANCHOR_METADATA_PATH" && -f "$artifact_dirname/anchor.json" ]]; then
+      ANCHOR_METADATA_PATH="$artifact_dirname/anchor.json"
+    fi
+    if [[ -z "$ANCHOR_SO_PATH" && -f "$artifact_dirname/license_anchor.so" ]]; then
+      ANCHOR_SO_PATH="$artifact_dirname/license_anchor.so"
     fi
     if [[ -z "$ARTIFACT_JSON_PATH" && -f "$artifact_dirname/artifact.json" ]]; then
       ARTIFACT_JSON_PATH="$artifact_dirname/artifact.json"
@@ -714,6 +743,26 @@ resolve_inputs() {
     LICENSE_RENEWAL_STATE_PATH="$(abs_existing_file "$LICENSE_RENEWAL_STATE_PATH")"
   elif [[ "$REPAIR_MODE" == "1" && -f "$STATE_DIR/license-renewal.json" ]]; then
     LICENSE_RENEWAL_STATE_PATH="$(abs_existing_file "$STATE_DIR/license-renewal.json")"
+  fi
+  if [[ -n "$ANCHOR_METADATA_PATH" ]]; then
+    ANCHOR_METADATA_PATH="$(abs_existing_file "$ANCHOR_METADATA_PATH")"
+  elif [[ "$REPAIR_MODE" == "1" && -f "$STATE_DIR/installed-anchor.json" ]]; then
+    ANCHOR_METADATA_PATH="$(abs_existing_file "$STATE_DIR/installed-anchor.json")"
+  elif [[ "$REPAIR_MODE" == "1" && -f "$STATE_DIR/current-anchor.json" ]]; then
+    ANCHOR_METADATA_PATH="$(abs_existing_file "$STATE_DIR/current-anchor.json")"
+  fi
+  if [[ -n "$ANCHOR_SO_PATH" ]]; then
+    ANCHOR_SO_PATH="$(abs_existing_file "$ANCHOR_SO_PATH")"
+  elif [[ "$REPAIR_MODE" == "1" && -e "$STATE_DIR/current_anchor.so" ]]; then
+    ANCHOR_SO_PATH="$(abs_existing_file "$STATE_DIR/current_anchor.so")"
+  elif [[ "$REPAIR_MODE" == "1" && -e "$STATE_DIR/license_anchor.so" ]]; then
+    ANCHOR_SO_PATH="$(abs_existing_file "$STATE_DIR/license_anchor.so")"
+  fi
+  if [[ -n "$ANCHOR_METADATA_PATH" && -z "$ANCHOR_SO_PATH" ]]; then
+    die "--anchor-so is required when --anchor-metadata is provided"
+  fi
+  if [[ -z "$ANCHOR_METADATA_PATH" && -n "$ANCHOR_SO_PATH" ]]; then
+    die "--anchor-metadata is required when --anchor-so is provided"
   fi
   if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
     ARTIFACT_JSON_PATH="$(abs_existing_file "$ARTIFACT_JSON_PATH")"
@@ -768,6 +817,12 @@ prepare_workspace() {
   if [[ -n "$LICENSE_RENEWAL_STATE_PATH" ]]; then
     cp "$LICENSE_RENEWAL_STATE_PATH" "$WORK_DIR/license-renewal.json"
   fi
+  if [[ -n "$ANCHOR_METADATA_PATH" ]]; then
+    cp "$ANCHOR_METADATA_PATH" "$WORK_DIR/anchor.json"
+  fi
+  if [[ -n "$ANCHOR_SO_PATH" ]]; then
+    cp "$ANCHOR_SO_PATH" "$WORK_DIR/license_anchor.so"
+  fi
   if [[ -n "$SHA256_PATH" ]]; then
     cp "$SHA256_PATH" "$WORK_DIR/sha256.txt"
   fi
@@ -790,6 +845,12 @@ prepare_workspace() {
   if [[ -n "$LICENSE_RENEWAL_STATE_PATH" ]]; then
     WORK_LICENSE_RENEWAL_STATE="$WORK_DIR/license-renewal.json"
   fi
+  if [[ -n "$ANCHOR_METADATA_PATH" ]]; then
+    WORK_ANCHOR_METADATA="$WORK_DIR/anchor.json"
+  fi
+  if [[ -n "$ANCHOR_SO_PATH" ]]; then
+    WORK_ANCHOR_SO="$WORK_DIR/license_anchor.so"
+  fi
   if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
     WORK_ARTIFACT_JSON="$WORK_DIR/artifact.json"
   fi
@@ -809,6 +870,14 @@ prepare_workspace_permissions() {
   if [[ -n "$WORK_LICENSE_RENEWAL_STATE" && -f "$WORK_LICENSE_RENEWAL_STATE" ]]; then
     chown "root:$SERVICE_GROUP" "$WORK_LICENSE_RENEWAL_STATE" 2>/dev/null || true
     chmod 0640 "$WORK_LICENSE_RENEWAL_STATE"
+  fi
+  if [[ -n "$WORK_ANCHOR_METADATA" && -f "$WORK_ANCHOR_METADATA" ]]; then
+    chown "root:$SERVICE_GROUP" "$WORK_ANCHOR_METADATA" 2>/dev/null || true
+    chmod 0640 "$WORK_ANCHOR_METADATA"
+  fi
+  if [[ -n "$WORK_ANCHOR_SO" && -f "$WORK_ANCHOR_SO" ]]; then
+    chown "root:$SERVICE_GROUP" "$WORK_ANCHOR_SO" 2>/dev/null || true
+    chmod 0750 "$WORK_ANCHOR_SO"
   fi
 }
 
@@ -903,6 +972,10 @@ print(f"nif_sha={nif_sha}")
 print(f"target_arch={target_arch or ''}")
 if smoke_allow_ffmpeg_cli is True:
     print("smoke_allow_ffmpeg_cli=1")
+
+anchor = ((contract.get("runtime") or {}).get("anchor") or contract.get("anchor") or {})
+if isinstance(anchor, dict) and anchor.get("required") is True:
+    print("anchor_required=1")
 PY
     )"; then
       die "artifact.json validation failed"
@@ -948,6 +1021,11 @@ PY
             ALLOW_FFMPEG_CLI=1
           fi
           ;;
+        anchor_required)
+          if [[ "$value" == "1" ]]; then
+            EXPECTED_ANCHOR_REQUIRED=1
+          fi
+          ;;
       esac
     done <<< "$output"
   fi
@@ -963,6 +1041,64 @@ PY
     if [[ "$EXPECTED_TARGET_ARCH" != "$(host_arch)" ]]; then
       die "artifact target arch $EXPECTED_TARGET_ARCH does not match host arch $(host_arch)"
     fi
+  fi
+}
+
+validate_anchor_inputs() {
+  if [[ "$FINGERPRINT_ONLY" == "1" ]]; then
+    return 0
+  fi
+
+  if [[ "$EXPECTED_ANCHOR_REQUIRED" == "1" && ( -z "$WORK_ANCHOR_METADATA" || -z "$WORK_ANCHOR_SO" ) ]]; then
+    die "artifact requires per-instance license anchor, but anchor metadata or license_anchor.so is missing"
+  fi
+
+  if [[ -z "$WORK_ANCHOR_METADATA" && -z "$WORK_ANCHOR_SO" ]]; then
+    return 0
+  fi
+
+  need_cmd python3
+  python3 - "$WORK_ANCHOR_METADATA" "$WORK_ANCHOR_SO" <<'PY'
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+metadata_path = Path(sys.argv[1])
+anchor_path = Path(sys.argv[2])
+
+def fail(message):
+    raise SystemExit(f"anchor validation failed: {message}")
+
+try:
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+except Exception as exc:
+    fail(f"metadata is not valid JSON: {exc}")
+
+if not isinstance(metadata, dict):
+    fail("metadata must be a JSON object")
+
+anchor_id = metadata.get("anchorId") or metadata.get("id")
+if not isinstance(anchor_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{3,160}", anchor_id):
+    fail(f"invalid anchorId: {anchor_id!r}")
+
+if not anchor_path.is_file():
+    fail(f"license_anchor.so is missing: {anchor_path}")
+
+expected_sha = metadata.get("sha256")
+actual_sha = hashlib.sha256(anchor_path.read_bytes()).hexdigest()
+if isinstance(expected_sha, str) and expected_sha and expected_sha != actual_sha:
+    fail(f"sha256 mismatch expected={expected_sha} actual={actual_sha}")
+
+status = metadata.get("artifactStatus")
+if status not in (None, "", "ready"):
+    fail(f"artifactStatus is {status!r}, expected 'ready'")
+PY
+
+  if command -v file >/dev/null 2>&1; then
+    file "$WORK_ANCHOR_SO" | grep -Eq "$(nif_file_pattern)" ||
+      die "license_anchor.so target architecture does not match expected target"
   fi
 }
 
@@ -1270,6 +1406,11 @@ backup_current_install() {
   backup_state_file "$STATE_DIR/license.json" "license.json"
   backup_state_file "$STATE_DIR/license-lease.json" "license-lease.json"
   backup_state_file "$STATE_DIR/license-renewal.json" "license-renewal.json"
+  backup_state_file "$STATE_DIR/installed-anchor.json" "installed-anchor.json"
+  backup_state_file "$STATE_DIR/current-anchor.json" "current-anchor.json"
+  backup_state_file "$STATE_DIR/current_anchor.so" "current_anchor.so"
+  backup_state_file "$STATE_DIR/license_anchor.so" "license_anchor.so"
+  backup_state_file "$STATE_DIR/anchors/current.json" "anchors-current.json"
   backup_state_file "$CONFIG_PATH" "config.json"
   backup_state_file "$ENV_FILE" "sesame-dvr.env"
   backup_state_file "$STATE_DIR/installed-artifact-manifest.json" "installed-artifact-manifest.json"
@@ -1315,6 +1456,49 @@ install_release_files() {
   mv "$NEW_INSTALL_DIR" "$INSTALL_DIR"
 }
 
+install_anchor_files() {
+  if [[ -z "$WORK_ANCHOR_METADATA" || -z "$WORK_ANCHOR_SO" ]]; then
+    return 0
+  fi
+
+  local anchor_id anchors_dir anchor_so_dest anchor_metadata_dest
+  anchor_id="$(
+    python3 - "$WORK_ANCHOR_METADATA" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+anchor_id = doc.get("anchorId") or doc.get("id")
+if not isinstance(anchor_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{3,160}", anchor_id):
+    raise SystemExit("invalid anchorId")
+print(anchor_id)
+PY
+  )"
+
+  anchors_dir="$STATE_DIR/anchors"
+  anchor_so_dest="$anchors_dir/$anchor_id.so"
+  anchor_metadata_dest="$anchors_dir/$anchor_id.json"
+
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$anchors_dir"
+  install -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_ANCHOR_SO" "$anchor_so_dest"
+  install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_ANCHOR_METADATA" "$anchor_metadata_dest"
+
+  ln -sfn "anchors/$anchor_id.so" "$STATE_DIR/current_anchor.so"
+  ln -sfn "anchors/$anchor_id.so" "$STATE_DIR/license_anchor.so"
+  ln -sfn "anchors/$anchor_id.json" "$STATE_DIR/installed-anchor.json"
+  ln -sfn "anchors/$anchor_id.json" "$STATE_DIR/current-anchor.json"
+  ln -sfn "$anchor_id.json" "$anchors_dir/current.json"
+
+  chown -h "$SERVICE_USER:$SERVICE_GROUP" \
+    "$STATE_DIR/current_anchor.so" \
+    "$STATE_DIR/license_anchor.so" \
+    "$STATE_DIR/installed-anchor.json" \
+    "$STATE_DIR/current-anchor.json" \
+    "$anchors_dir/current.json" 2>/dev/null || true
+}
+
 install_state_files() {
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$STATE_DIR"
   install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE" "$STATE_DIR/license.json"
@@ -1326,6 +1510,8 @@ install_state_files() {
   if [[ -n "$WORK_LICENSE_RENEWAL_STATE" && -f "$WORK_LICENSE_RENEWAL_STATE" ]]; then
     install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE_RENEWAL_STATE" "$STATE_DIR/license-renewal.json"
   fi
+
+  install_anchor_files
 
   if [[ -n "$LICENSE_SERVER_URL" ]]; then
     write_env_setting "SESAME_DVR_LICENSE_SERVER_URL" "$LICENSE_SERVER_URL"
@@ -1808,7 +1994,7 @@ from pathlib import Path
 
 doc = json.loads(Path(sys.argv[1]).read_text())
 anchor_id = doc.get("anchorId") or doc.get("id") or "unknown"
-abi = doc.get("abi") or doc.get("anchorAbi") or "unknown"
+abi = doc.get("abi") or doc.get("anchorAbi") or doc.get("abiVersion") or "unknown"
 version = doc.get("version") or doc.get("anchorVersion") or "unknown"
 build_id = doc.get("buildId") or doc.get("anchorBuildId") or "unknown"
 print(f"anchor_id={anchor_id}")
@@ -2135,6 +2321,11 @@ rollback_install() {
   restore_state_file "license.json" "$STATE_DIR/license.json"
   restore_state_file "license-lease.json" "$STATE_DIR/license-lease.json"
   restore_state_file "license-renewal.json" "$STATE_DIR/license-renewal.json"
+  restore_state_file "installed-anchor.json" "$STATE_DIR/installed-anchor.json"
+  restore_state_file "current-anchor.json" "$STATE_DIR/current-anchor.json"
+  restore_state_file "current_anchor.so" "$STATE_DIR/current_anchor.so"
+  restore_state_file "license_anchor.so" "$STATE_DIR/license_anchor.so"
+  restore_state_file "anchors-current.json" "$STATE_DIR/anchors/current.json"
   restore_state_file "config.json" "$CONFIG_PATH"
   restore_state_file "sesame-dvr.env" "$ENV_FILE"
   restore_state_file "installed-artifact-manifest.json" "$STATE_DIR/installed-artifact-manifest.json"
@@ -2373,6 +2564,7 @@ main() {
 
   prepare_workspace
   load_artifact_contract
+  validate_anchor_inputs
   verify_checksum
   need_artifact_decompressor
   check_archive_contents

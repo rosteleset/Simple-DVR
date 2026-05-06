@@ -1004,10 +1004,17 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     risk;
   - RTP timestamp unwrap или codec adaptation per packet/sample не переносить в
     anchor на первом этапе.
-- [ ] Installer сохраняет anchor:
-  - `/var/lib/sesame-dvr/license_anchor.so` или другой protected state path;
+- [x] Installer сохраняет anchor:
+  - поддержаны входы `--anchor-metadata` и `--anchor-so`;
+  - anchor сохраняется в `/var/lib/sesame-dvr/anchors/<anchor-id>.json/.so`;
+  - current symlink-и:
+    `/var/lib/sesame-dvr/current_anchor.so`,
+    `/var/lib/sesame-dvr/license_anchor.so`,
+    `/var/lib/sesame-dvr/current-anchor.json`,
+    `/var/lib/sesame-dvr/installed-anchor.json`;
   - owner `sesame-dvr`, mode `0640`/`0750`;
-  - проверка signature/checksum до установки.
+  - SHA256 из `anchor.json` проверяется до установки;
+  - rollback installer'а откатывает current anchor symlink-и и metadata.
 - [ ] Update flow:
   - при обновлении common artifact проверять ABI compatibility с anchor;
   - при incompatible ABI автоматически запросить новый anchor;
@@ -1161,10 +1168,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     invalid/expired/missing license;
   - [ ] production anchor-aware updater должен перед запросом anchor проверять
     license status/lease на license server;
+  - [x] определить, нужен ли новый `license_anchor.so`;
+  - [x] запросить у license server новый anchor при missing/incompatible
+    current anchor;
+  - [x] скачать и проверить новый anchor по SHA256;
   - скачать signed artifact;
   - verify signature;
-  - определить, нужен ли новый `license_anchor.so`;
-  - скачать/собрать/проверить новый anchor при необходимости;
   - atomic switch current release symlink;
   - atomic switch current anchor symlink;
   - restart service;
@@ -1218,16 +1227,14 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] plan определяет `packageMode`:
     `customer-specific-full-build` для текущего full artifact flow или
     `common-artifact-plus-anchor`, если target artifact требует anchor;
-  - [x] static updater fail-closed, если target artifact уже требует
-    несовместимый/missing anchor, чтобы не поставить main artifact без
-    production anchor lifecycle;
+  - [x] updater больше не fail-closed на missing/incompatible anchor: он
+    запрашивает `/v1/anchor/build`, скачивает `license_anchor.so` и передаёт
+    его installer'у;
   - осталось для production anchor-aware updater:
     проверить текущий lease и при необходимости renew перед запросом anchor;
   - осталось для production anchor-aware updater:
-    запросить у license server новый anchor, если текущий несовместим;
-  - осталось для production anchor-aware updater:
-    превратить `unsupported_anchor_update` в transactional
-    `main artifact + anchor` update flow.
+    добавить offline ABI compatibility check main artifact <-> anchor перед
+    переключением release.
 - [ ] Anchor update classes:
   - bootstrap customer-specific full build: обновлять весь signed package под
     fingerprint заказчика, без отдельного anchor lifecycle;
@@ -1423,8 +1430,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - derived secret передаётся builder'у через `SESAME_DVR_ANCHOR_SECRET_HEX`, а
     не через argv, и не попадает в `anchor.json`/API response;
   - текущий production target endpoint-а: Linux amd64;
-  - следующий шаг: подключить bootstrap/updater к этому endpoint-у, скачать
-    anchor рядом с common artifact и установить его в state/runtime path.
+  - bootstrap/updater подключены к endpoint-у: скачивают anchor рядом с common
+    artifact, проверяют SHA256 и передают installer'у;
+  - installer сохраняет anchor в state/runtime path и откатывает symlink-и при
+    rollback.
 - [ ] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
 - [ ] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
 - [ ] 21. Подключить native backend под feature flag и сравнить с Elixir output.

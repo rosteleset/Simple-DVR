@@ -23,6 +23,9 @@ Bootstrap installer:
 - сохраняет `/var/lib/sesame-dvr/license.json`;
 - сохраняет online lease в `/var/lib/sesame-dvr/license-lease.json`, если
   license server его выдал;
+- если artifact/license response требует per-instance anchor, запрашивает
+  `/v1/anchor/build`, скачивает `license_anchor.so`, проверяет SHA256 и
+  сохраняет anchor metadata;
 - ставит release в `/opt/sesame-dvr`;
 - создает/обновляет systemd units;
 - устанавливает helpers:
@@ -114,8 +117,8 @@ Updater:
 - пишет статус в `/var/lib/sesame-dvr/update/status.json`;
 - сохраняет `config.json`, `license.json`, `license-lease.json` и
   `license-renewal.json`;
-- не ставит artifact, если target уже требует anchor-aware production update,
-  а compatible anchor отсутствует.
+- если target требует новый per-instance anchor, запрашивает его у license
+  server, проверяет SHA256 и устанавливает вместе с artifact.
 
 ## Manual artifact install
 
@@ -125,7 +128,21 @@ Updater:
 sudo bash install-protected-artifact.sh \
   --artifact-dir /path/to/artifact-dir \
   --license /path/to/license.json \
+  --anchor-metadata /path/to/anchor.json \
+  --anchor-so /path/to/license_anchor.so \
   --license-server-url https://isdn.sesameware.com/sesame-dvr-license
+```
+
+Если в `artifact.json` `runtime.anchor.required=true`, installer не продолжит
+установку без пары `anchor.json` + `license_anchor.so`. Anchor сохраняется в:
+
+```text
+/var/lib/sesame-dvr/anchors/<anchor-id>.json
+/var/lib/sesame-dvr/anchors/<anchor-id>.so
+/var/lib/sesame-dvr/current-anchor.json -> anchors/<anchor-id>.json
+/var/lib/sesame-dvr/installed-anchor.json -> anchors/<anchor-id>.json
+/var/lib/sesame-dvr/current_anchor.so -> anchors/<anchor-id>.so
+/var/lib/sesame-dvr/license_anchor.so -> anchors/<anchor-id>.so
 ```
 
 Repair/reinstall с сохранением state:
@@ -241,10 +258,9 @@ sudo sesame-dvr-update --preflight-only
 `artifact target arch does not match host arch`:
 artifact выбран не под этот `uname -m`; проверить public index и updater plan.
 
-`selected artifact requires anchor-aware production update flow`:
-это ожидаемый fail-closed для будущих common artifact + per-instance anchor
-сборок. Нужен production updater/anchor endpoint, текущий static trial updater
-такой artifact ставить не должен.
+`license anchor build failed`:
+проверить доступ к license server, статус license/activation и наличие builder
+config на `isdn.sesameware.com`.
 
 `systemd is not available`:
 для chroot/container install использовать `--skip-start`, затем создать service

@@ -29,6 +29,8 @@ ARTIFACT_DIR=""
 DOWNLOADED_INSTALLER=""
 ACTIVATION_REQUEST=""
 ACTIVATION_RESPONSE=""
+ANCHOR_BUILD_REQUEST=""
+ANCHOR_BUILD_RESPONSE=""
 STATUS="failed"
 
 if [[ -z "${LANG:-}" || "${LANG:-}" == "C" || "${LANG:-}" == "POSIX" ]]; then
@@ -393,6 +395,8 @@ prepare_workspace() {
   DOWNLOADED_INSTALLER="$WORK_DIR/install-protected-artifact.sh"
   ACTIVATION_REQUEST="$WORK_DIR/activation-request.json"
   ACTIVATION_RESPONSE="$WORK_DIR/activation-response.json"
+  ANCHOR_BUILD_REQUEST="$WORK_DIR/anchor-build-request.json"
+  ANCHOR_BUILD_RESPONSE="$WORK_DIR/anchor-build-response.json"
 
   install -d -m 0700 "$WORK_DIR"
   install -d -m 0755 "$ARTIFACT_DIR"
@@ -932,6 +936,153 @@ print(f"existing={response.get('existing')}")
 PY
 }
 
+request_anchor_if_needed() {
+  local fingerprint
+  fingerprint="$(cat "$WORK_DIR/fingerprint.txt")"
+
+  local action
+  action="$(
+    FINGERPRINT="$fingerprint" \
+    ARTIFACT_JSON_URL="$ARTIFACT_JSON_URL" \
+    python3 - "$ACTIVATION_RESPONSE" "$ARTIFACT_DIR/artifact.json" "$ANCHOR_BUILD_REQUEST" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+activation = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+contract = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+request_path = Path(sys.argv[3])
+
+response_anchor = activation.get("anchor") if isinstance(activation.get("anchor"), dict) else {}
+target_anchor = ((contract.get("runtime") or {}).get("anchor") or contract.get("anchor") or {})
+required = response_anchor.get("required") is True or (
+    isinstance(target_anchor, dict) and target_anchor.get("required") is True
+)
+
+if not required:
+    print("skip")
+    raise SystemExit(0)
+
+if response_anchor.get("status") != "metadata_ready":
+    raise SystemExit(f"license response does not provide anchor metadata: {response_anchor}")
+
+target = contract.get("target") if isinstance(contract.get("target"), dict) else {}
+artifact = {
+    "artifactJsonUrl": os.environ["ARTIFACT_JSON_URL"],
+    "channel": contract.get("channel"),
+    "buildId": contract.get("buildId"),
+    "release": contract.get("release"),
+    "product": contract.get("product"),
+    "protected": contract.get("protected"),
+    "target": target,
+}
+artifact = {key: value for key, value in artifact.items() if value not in (None, "", {}, [])}
+
+request = {
+    "licenseId": activation.get("licenseId"),
+    "activationId": activation.get("activationId"),
+    "fingerprint": os.environ["FINGERPRINT"],
+    "buildChannel": contract.get("channel") or response_anchor.get("buildChannel") or "trial",
+    "buildId": contract.get("buildId") or response_anchor.get("buildId"),
+    "artifact": artifact,
+}
+request = {key: value for key, value in request.items() if value not in (None, "", {}, [])}
+if not request.get("licenseId") and not request.get("activationId"):
+    raise SystemExit("activation response does not contain licenseId or activationId")
+if not request.get("buildId"):
+    raise SystemExit("artifact contract does not contain buildId for anchor build")
+
+request_path.write_text(json.dumps(request, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+print("build")
+PY
+  )"
+
+  if [[ "$action" == "skip" ]]; then
+    return 0
+  fi
+
+  log "requesting per-instance license anchor"
+  local http_code
+  http_code="$(
+    curl -sS \
+      -w '%{http_code}' \
+      -o "$ANCHOR_BUILD_RESPONSE" \
+      --connect-timeout 15 \
+      --max-time 900 \
+      --retry 1 \
+      -H "Content-Type: application/json" \
+      --data-binary @"$ANCHOR_BUILD_REQUEST" \
+      "$LICENSE_SERVER_URL/v1/anchor/build" || true
+  )"
+  rm -f "$ANCHOR_BUILD_REQUEST"
+
+  case "$http_code" in
+    2??)
+      ;;
+    *)
+      python3 - "$ANCHOR_BUILD_RESPONSE" "$http_code" <<'PY' >&2
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+http_code = sys.argv[2]
+try:
+    body = json.loads(path.read_text())
+except Exception:
+    body = {}
+
+error = body.get("error") or "anchor_build_failed"
+message = body.get("message") or path.read_text(errors="replace").strip()[:500]
+print(f"anchor build failed: http={http_code} error={error} message={message or ''}")
+PY
+      die "license anchor build failed"
+      ;;
+  esac
+
+  local anchor_url
+  anchor_url="$(
+    python3 - "$ANCHOR_BUILD_RESPONSE" "$ARTIFACT_DIR/anchor.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+response = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if response.get("ok") is not True:
+    raise SystemExit(f"anchor build failed: {response}")
+
+anchor = response.get("anchor")
+if not isinstance(anchor, dict):
+    raise SystemExit("anchor build response does not contain anchor metadata")
+
+download_url = anchor.get("downloadUrl")
+if not isinstance(download_url, str) or not download_url.strip():
+    raise SystemExit("anchor build response does not contain downloadUrl")
+
+Path(sys.argv[2]).write_text(json.dumps(anchor, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+print(download_url)
+PY
+  )"
+
+  download_file "$anchor_url" "$ARTIFACT_DIR/license_anchor.so"
+
+  python3 - "$ARTIFACT_DIR/anchor.json" "$ARTIFACT_DIR/license_anchor.so" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+anchor = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+anchor_so = Path(sys.argv[2])
+expected = anchor.get("sha256")
+actual = hashlib.sha256(anchor_so.read_bytes()).hexdigest()
+if expected and actual != expected:
+    raise SystemExit(f"license_anchor.so sha256 mismatch expected={expected} actual={actual}")
+print(f"anchor_id={anchor.get('anchorId')}")
+PY
+}
+
 run_installer() {
   log "installing SesameDVR protected artifact"
   "$DOWNLOADED_INSTALLER" \
@@ -1000,6 +1151,7 @@ main() {
   validate_artifact_contract
   collect_fingerprint
   activate_license
+  request_anchor_if_needed
   run_installer
   install_updater
   install_support_tools
