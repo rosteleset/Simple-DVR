@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="$(basename "$0")"
-BOOTSTRAP_VERSION="1"
+BOOTSTRAP_VERSION="2"
 
 LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com/sesame-dvr-license}"
 ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
@@ -371,8 +371,14 @@ import sys
 from pathlib import Path
 
 index_path, os_id, version_id, arch = sys.argv[1:5]
-index = json.loads(Path(index_path).read_text())
+try:
+    index = json.loads(Path(index_path).read_text())
+except Exception as exc:
+    raise SystemExit(f"artifact index is not valid JSON: {exc}")
+
 artifacts = index.get("artifacts") or []
+if not isinstance(artifacts, list) or not artifacts:
+    raise SystemExit("artifact index does not contain any artifacts")
 
 def norm_version(value):
     return str(value or "").strip()
@@ -390,12 +396,16 @@ for item in artifacts:
         print(item["artifactJsonUrl"])
         break
 else:
-    available = ", ".join(
-        f"{item.get('os')} {item.get('version')} {item.get('arch')}"
-        for item in artifacts
+    available_items = sorted(
+        {
+            f"{item.get('os') or '?'} {item.get('version') or '?'} {item.get('arch') or '?'}"
+            for item in artifacts
+            if isinstance(item, dict)
+        }
     )
+    available = ", ".join(available_items)
     raise SystemExit(
-        f"no artifact in index for {os_id} {version_id} {arch}; available: {available}"
+        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}; available: {available}"
     )
 PY
   )"
@@ -459,6 +469,148 @@ PY
         ;;
     esac
   done < "$list_file"
+}
+
+validate_artifact_contract() {
+  local arch os_id version_id
+  arch="$(host_arch)"
+  read_os_release
+
+  python3 - "$ARTIFACT_DIR/artifact.json" "$ARTIFACT_DIR" "$arch" "${os_id:-}" "${version_id:-}" "$ALLOW_UNSUPPORTED_OS" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+contract_path = Path(sys.argv[1])
+artifact_dir = Path(sys.argv[2])
+host_arch = sys.argv[3]
+host_os = sys.argv[4]
+host_version = sys.argv[5]
+allow_unsupported_os = sys.argv[6] == "1"
+
+def fail(message):
+    raise SystemExit(f"artifact validation failed: {message}")
+
+def safe_relative_path(value, label):
+    if not isinstance(value, str) or not value.strip():
+        fail(f"{label} is missing")
+    candidate = Path(value)
+    if candidate.is_absolute() or ".." in candidate.parts or str(candidate) in {"", "."}:
+        fail(f"{label} is unsafe: {value}")
+    return candidate
+
+def normalize_arch(value):
+    value = str(value or "").strip()
+    return {
+        "x86_64": "amd64",
+        "amd64": "amd64",
+        "aarch64": "arm64",
+        "arm64": "arm64",
+    }.get(value, value)
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+try:
+    contract = json.loads(contract_path.read_text())
+except Exception as exc:
+    fail(f"artifact.json is not valid JSON: {exc}")
+
+if contract.get("schema") != "sesame-dvr-artifact-v1":
+    fail(f"unsupported artifact schema {contract.get('schema')!r}")
+if contract.get("protected") is not True or contract.get("mode") != "protected":
+    fail("artifact is not a protected build")
+if contract.get("channel") != "trial":
+    fail(f"artifact channel is {contract.get('channel')!r}, expected 'trial'")
+
+license_meta = contract.get("license") or {}
+activation = license_meta.get("activation")
+if activation and activation != "trial-license-server":
+    fail(f"artifact license activation is {activation!r}, expected 'trial-license-server'")
+
+target = contract.get("target") or {}
+target_os = target.get("os")
+if target_os and target_os != "linux":
+    fail(f"artifact target os is {target_os!r}, expected 'linux'")
+
+target_arch = normalize_arch(target.get("arch"))
+if target_arch and target_arch != normalize_arch(host_arch):
+    fail(f"artifact target arch is {target_arch}, host arch is {host_arch}")
+
+builder = contract.get("builder") or {}
+profile = builder.get("profile")
+profile_targets = {
+    "ubuntu22": ("ubuntu", "22.04"),
+    "ubuntu24": ("ubuntu", "24.04"),
+    "debian12": ("debian", "12"),
+    "debian13": ("debian", "13"),
+}
+if isinstance(profile, str):
+    parts = profile.split("-")
+    if len(parts) >= 2:
+        expected = profile_targets.get(parts[0])
+        profile_arch = normalize_arch(parts[-1])
+        if profile_arch and profile_arch != normalize_arch(host_arch):
+            fail(f"artifact profile {profile!r} targets arch {profile_arch}, host arch is {host_arch}")
+        if expected and not allow_unsupported_os:
+            expected_os, expected_version = expected
+            if (host_os, host_version) != (expected_os, expected_version):
+                fail(
+                    f"artifact profile {profile!r} targets {expected_os} {expected_version}, "
+                    f"host is {host_os or 'unknown'} {host_version or 'unknown'}"
+                )
+
+files = contract.get("files") or {}
+artifact_entry = files.get("artifact") or {}
+artifact_rel = safe_relative_path(artifact_entry.get("path"), "files.artifact.path")
+artifact_path = artifact_dir / artifact_rel
+if not artifact_path.is_file():
+    fail(f"artifact tarball is missing: {artifact_rel.as_posix()}")
+
+declared_bytes = artifact_entry.get("bytes")
+if isinstance(declared_bytes, int) and declared_bytes >= 0:
+    actual_bytes = artifact_path.stat().st_size
+    if actual_bytes != declared_bytes:
+        fail(f"artifact size mismatch for {artifact_rel.as_posix()}: expected {declared_bytes}, got {actual_bytes}")
+
+declared_sha = artifact_entry.get("sha256")
+if isinstance(declared_sha, str) and declared_sha:
+    actual_sha = sha256_file(artifact_path)
+    if actual_sha != declared_sha:
+        fail(f"artifact sha256 mismatch for {artifact_rel.as_posix()}: expected {declared_sha}, got {actual_sha}")
+
+sha_entry = files.get("sha256") or {}
+sha_rel_value = sha_entry.get("path")
+if sha_rel_value:
+    sha_rel = safe_relative_path(sha_rel_value, "files.sha256.path")
+    sha_path = artifact_dir / sha_rel
+    if not sha_path.is_file():
+        fail(f"sha256 file is missing: {sha_rel.as_posix()}")
+    sha_lines = sha_path.read_text(errors="replace").splitlines()
+    first_line = sha_lines[0].strip() if sha_lines else ""
+    if declared_sha and declared_sha not in first_line:
+        fail("sha256.txt does not contain artifact.json declared sha256")
+
+required_nifs = ((contract.get("runtime") or {}).get("requiredNifs") or [])
+expected_nif_target = f"linux-{normalize_arch(host_arch)}"
+for nif in required_nifs:
+    if not isinstance(nif, dict):
+        continue
+    target_value = nif.get("target")
+    if target_value and target_value != expected_nif_target:
+        fail(f"required NIF {nif.get('name') or '?'} targets {target_value}, expected {expected_nif_target}")
+
+print(
+    f"artifact_contract=ok channel={contract.get('channel')} "
+    f"profile={profile or ''} arch={target_arch or host_arch}",
+    file=sys.stderr,
+)
+PY
 }
 
 collect_fingerprint() {
@@ -646,6 +798,7 @@ main() {
   resolve_artifact_json_url
   download_installer
   download_artifact_package
+  validate_artifact_contract
   collect_fingerprint
   activate_license
   run_installer
