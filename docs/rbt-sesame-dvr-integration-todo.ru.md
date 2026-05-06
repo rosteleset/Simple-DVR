@@ -1,6 +1,6 @@
 # TODO: интеграция RBT и SesameDVR
 
-Дата актуализации: 2026-05-05.
+Дата актуализации: 2026-05-06.
 
 Цель: через механизмы кастомизации RBT управлять потоками видеокамер на
 SesameDVR, не правя tracked core-код RBT для самой бизнес-интеграции. В RBT
@@ -11,6 +11,8 @@ SesameDVR, не правя tracked core-код RBT для самой бизне�
 - merge commit: `1f3ccc6e2e5daa9ea9ab612f504fbc8a2923c4db`
 - RBT custom-компонент: https://gitap.ru/SesameWare/RBT-Sesame-intergation
 - live demo install: `rbt.sesameware.com:/opt/rbt`
+- второй live SesameDVR server для проверки multi-DVR сценария: `FreeDom1`
+  (`https://video-server.freedom1.ru`)
 
 ## Принятые решения
 
@@ -454,6 +456,9 @@ scheme/host/port и отличаются только path, штатный match
   tracked RBT `client/version.cli`;
 - fullscreen workaround: RBT/Leaflet используют pseudo-fullscreen, а iframe
   SesameDVR preview получает `allowfullscreen` / `allow="fullscreen"`.
+- live config содержит два SesameDVR server'а (`SesameDVR local` и
+  `FreeDom1`); selector и backend management-доступ к `FreeDom1` проверены без
+  раскрытия management token в браузер/документацию.
 
 ## TODO
 
@@ -486,14 +491,14 @@ scheme/host/port и отличаются только path, штатный match
 - [x] Live demo: компонент установлен на `rbt.sesameware.com:/opt/rbt`,
       config подключен, `client/modules/custom/version` используется для
       cache-bust без правки tracked `client/version.cli`.
+- [x] Live demo: добавить второй SesameDVR server `FreeDom1` и проверить
+      multi-DVR selector/resolver на live-конфиге.
 
 ### Осталось сделать / проверить
 
 - [ ] Проверить полный happy path на существующей камере с уже заполненным RTSP
       URL: открыть вкладку DVR, выбрать сервер, сохранить, убедиться что stream
       появился в SesameDVR и playback/archive работают через RBT.
-- [ ] Проверить несколько SesameDVR серверов в RBT config: selector, построение
-      `dvrStream`, backend resolver по scheme/host/port.
 - [ ] Проверить смену `playbackToken` при `autoManage=true`: после сохранения
       SesameDVR stream должен получить новый `authToken`, старый token должен
       перестать открывать playback.
