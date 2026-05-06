@@ -25,6 +25,7 @@ INSTALLER_ARGS=()
 WORK_DIR=""
 ARTIFACT_DIR=""
 DOWNLOADED_INSTALLER=""
+SELECTED_BUILD_ID=""
 STATUS="failed"
 
 if [[ -z "${LANG:-}" || "${LANG:-}" == "C" || "${LANG:-}" == "POSIX" ]]; then
@@ -259,7 +260,8 @@ resolve_artifact_json_url() {
   read_os_release
 
   download_file "$ARTIFACT_INDEX_URL" "$index_path"
-  ARTIFACT_JSON_URL="$(
+  local selected
+  selected="$(
     python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" <<'PY'
 import json
 import sys
@@ -288,7 +290,7 @@ def match(item):
 
 for item in artifacts:
     if match(item):
-        print(item["artifactJsonUrl"])
+        print(f"{item['artifactJsonUrl']}\t{item.get('buildId') or ''}")
         break
 else:
     available_items = sorted(
@@ -304,6 +306,10 @@ else:
     )
 PY
   )"
+  ARTIFACT_JSON_URL="${selected%%$'\t'*}"
+  if [[ "$selected" == *$'\t'* ]]; then
+    SELECTED_BUILD_ID="${selected#*$'\t'}"
+  fi
   log "selected artifact: $ARTIFACT_JSON_URL"
 }
 
@@ -367,6 +373,11 @@ PY
 }
 
 selected_build_id() {
+  if [[ -n "$SELECTED_BUILD_ID" ]]; then
+    printf '%s\n' "$SELECTED_BUILD_ID"
+    return 0
+  fi
+
   python3 - "$ARTIFACT_DIR/artifact.json" <<'PY'
 import json
 import sys
@@ -444,6 +455,7 @@ main() {
 
   prepare_workspace
   resolve_artifact_json_url
+  maybe_skip_same_build
   download_installer
   download_artifact_package
   maybe_skip_same_build
