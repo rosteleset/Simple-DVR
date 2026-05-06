@@ -1,11 +1,11 @@
 # TODO: installer, license server и protected NIF-core
 
 Дата создания: 2026-05-03.
-Дата актуализации: 2026-05-05, после license status API/UI, license v2
-artifact constraints, runtime `LicenseGuard`, signed lease verifier, deploy
-`onvif.mlzone.ru`, protected deploy `video-server.freedom1.ru` через
-artifact-only installer, public trial license server и trial artifact matrix на
-`isdn.sesameware.com`.
+Дата актуализации: 2026-05-06, после license status API/UI, license v2
+artifact constraints, runtime `LicenseGuard`, signed lease verifier, blocked
+runtime state, deploy `onvif.mlzone.ru`, protected deploy
+`video-server.freedom1.ru` через artifact-only installer, public trial license
+server и trial artifact matrix на `isdn.sesameware.com`.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -115,6 +115,13 @@ fallback вместо protected NIF path.
   - считает effective license status поверх offline license + lease;
   - умеет `require_valid/1`, `require_feature/2` и `limit/3`;
   - valid lease может runtime-override `features` и `limits`;
+  - при переходе effective license в invalid запускает blocked-runtime hook;
+  - штатный hook останавливает camera ingest runtime через `Manager.stop_runtime`
+    без изменения config/runtime override;
+  - `Camera.Manager` и `Camera.RuntimeReconciler` не стартуют ingest при
+    invalid effective license;
+  - protected artifact metadata (`protected=true`) принудительно делает license
+    required, даже если env/config пытается выключить проверку;
 - есть `scripts/write-version-info.sh`, который пишет commit/branch/date в
   `priv/server-version.json`;
 - `mix release` поддерживает no-ERTS artifact через
@@ -286,10 +293,11 @@ fallback вместо protected NIF path.
 - full customer self-service download wrapper поверх trial MVP;
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
-- online lease renewal, revocation, activation lifecycle/admin audit;
+- revocation lifecycle/admin audit;
 - native Rust `license_guard`;
 - per-instance `license_anchor.so`;
-- protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS playlist;
+- native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
+  playlist;
 - `.deb`, `sesame-dvr-update`, `sesame-dvr repair`.
 
 ## Threat model и границы защиты
@@ -676,13 +684,13 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 - [x] Online renewal grace policy:
   - короткая network ошибка не останавливает DVR;
   - после последнего successful lease renewal применяется тот же grace window.
-- [ ] Blocked state:
+- [x] Blocked state:
   - остановить ingest;
   - запретить WebRTC WHEP;
   - запретить MP4 export;
   - запретить HLS playlist generation;
   - оставить admin license screen, logs и limited status.
-- [ ] Protected build должен игнорировать попытку отключить обязательную
+- [x] Protected build должен игнорировать попытку отключить обязательную
   лицензию через env/config.
 - [x] Admin UI:
   - license status;

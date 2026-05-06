@@ -31,7 +31,7 @@ defmodule SesameDvr.Boot do
     Enum.each(config.cameras, fn camera ->
       :ok = File.mkdir_p(Config.segment_camera_path(config, camera.name))
       :ok = File.mkdir_p(Config.preview_camera_path(config, camera.name))
-      :ok = Manager.ensure_started(camera)
+      log_start_result(camera.name, Manager.ensure_started(camera))
     end)
 
     enabled_count = Enum.count(config.cameras, & &1.enabled)
@@ -53,5 +53,20 @@ defmodule SesameDvr.Boot do
     )
 
     {:noreply, state}
+  end
+
+  defp log_start_result(_camera_name, :ok), do: :ok
+
+  defp log_start_result(camera_name, {:error, reason}) do
+    EventLogStore.append(
+      :warning,
+      "Camera runtime not started during boot: #{camera_name}",
+      %{
+        source: "boot",
+        event: "camera_runtime_boot_start_blocked",
+        camera: camera_name,
+        reason: inspect(reason)
+      }
+    )
   end
 end

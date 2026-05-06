@@ -11,6 +11,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
+  alias SesameDvr.LicenseGuard
 
   @initial_delay_ms 10_000
   @interval_ms 10_000
@@ -61,9 +62,30 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   defp reconcile_camera(%Camera{} = camera, config, cycle) do
     desired? = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
     supervisor_running? = Manager.supervisor_running?(camera.name)
+    license = LicenseGuard.require_valid()
 
     with :ok <- ensure_index(camera) do
       cond do
+        match?({:error, _reason}, license) and supervisor_running? ->
+          {:error, reason} = license
+
+          EventLogStore.append(
+            :warning,
+            "Runtime supervisor running while license is invalid; stopping: #{camera.name}",
+            %{
+              source: "runtime_reconciler",
+              event: "runtime_supervisor_stopped_license_blocked",
+              camera: camera.name,
+              reason: inspect(reason)
+            }
+          )
+
+          log_result(camera.name, Manager.stop_runtime(camera.name))
+          cycle
+
+        match?({:error, _reason}, license) ->
+          cycle
+
         desired? and not supervisor_running? ->
           EventLogStore.append(
             :warning,

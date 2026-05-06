@@ -47,7 +47,17 @@ defmodule SesameDvr.License do
     end
   end
 
-  def required? do
+  def required?(opts \\ []) do
+    version_info = Keyword.get_lazy(opts, :version_info, &Version.info/0)
+
+    if protected_build?(version_info) do
+      true
+    else
+      configured_required?()
+    end
+  end
+
+  defp configured_required? do
     case env_bool("SESAME_DVR_LICENSE_REQUIRED") do
       nil -> Application.get_env(:sesame_dvr, :license_required, false)
       value -> value
@@ -79,10 +89,10 @@ defmodule SesameDvr.License do
 
   def status(opts \\ []) do
     path = Keyword.get(opts, :path) || license_path()
-    required? = Keyword.get_lazy(opts, :required, &required?/0)
     fingerprint = Keyword.get_lazy(opts, :fingerprint, &HostFingerprint.fingerprint/0)
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     version_info = Keyword.get_lazy(opts, :version_info, &Version.info/0)
+    required? = effective_required?(Keyword.fetch(opts, :required), version_info)
 
     base = %{
       status: "unknown",
@@ -295,6 +305,23 @@ defmodule SesameDvr.License do
   defp reason_code(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp reason_code({reason, _detail}) when is_atom(reason), do: Atom.to_string(reason)
   defp reason_code(reason), do: inspect(reason)
+
+  defp effective_required?(required_option, version_info) do
+    if protected_build?(version_info) do
+      true
+    else
+      case required_option do
+        {:ok, value} -> value
+        :error -> configured_required?()
+      end
+    end
+  end
+
+  defp protected_build?(version_info) do
+    version_value(version_info, :protected) == true
+  rescue
+    _error -> false
+  end
 
   defp decode_pem(pem, accepted_types) do
     case :public_key.pem_decode(pem) do

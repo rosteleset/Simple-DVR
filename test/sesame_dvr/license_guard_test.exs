@@ -288,6 +288,72 @@ defmodule SesameDvr.LicenseGuardTest do
     assert status.nextRefreshAt == nil
   end
 
+  test "runs blocked runtime handler when effective license transitions invalid" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+    parent = self()
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp",
+        refresh_interval_ms: 0,
+        blocked_runtime: fn status ->
+          send(parent, {:license_blocked, status.effective.reason})
+        end
+      )
+
+    assert LicenseGuard.status(pid).effective.valid == true
+
+    File.write!(
+      path,
+      Jason.encode!(
+        License.build_document(
+          %{
+            "schema" => "sesame-dvr-license-v2",
+            "licenseId" => "lic-test",
+            "fingerprints" => ["other-fp"]
+          },
+          private_key
+        )
+      )
+    )
+
+    status = LicenseGuard.refresh(pid)
+
+    assert status.effective.valid == false
+    assert status.effective.reason == "fingerprint_mismatch"
+    assert_receive {:license_blocked, "fingerprint_mismatch"}, 1_000
+
+    LicenseGuard.refresh(pid)
+    refute_receive {:license_blocked, _reason}, 100
+  end
+
+  test "does not run blocked runtime handler while lease grace keeps license effective" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+
+    lease_path =
+      write_lease_document(
+        valid_lease_document(private_key, %{"validUntil" => "2026-04-28T11:30:00Z"})
+      )
+
+    parent = self()
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp",
+        refresh_interval_ms: 0,
+        lease_opts: lease_opts(lease_path, grace_period_seconds: 3_600),
+        blocked_runtime: fn status ->
+          send(parent, {:license_blocked, status.effective.reason})
+        end
+      )
+
+    status = LicenseGuard.status(pid)
+
+    assert status.effective.valid == true
+    assert status.effective.reason == "lease_grace"
+    refute_receive {:license_blocked, _reason}, 100
+  end
+
   test "renews lease online and stores server renewal interval" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))

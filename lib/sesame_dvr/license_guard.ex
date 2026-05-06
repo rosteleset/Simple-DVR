@@ -88,10 +88,13 @@ defmodule SesameDvr.LicenseGuard do
 
   @impl true
   def init(opts) do
+    name = Keyword.get(opts, :name, __MODULE__)
+
     state = %{
       status_opts: Keyword.get(opts, :status_opts, []),
       lease_opts: Keyword.get(opts, :lease_opts, []),
       renewal_opts: Keyword.get(opts, :renewal_opts, []),
+      blocked_runtime: Keyword.get(opts, :blocked_runtime, default_blocked_runtime(name)),
       refresh_interval_ms: refresh_interval_ms(opts),
       status: nil,
       timer: nil
@@ -168,7 +171,9 @@ defmodule SesameDvr.LicenseGuard do
 
     _ = FFmpegIngest.license_load(status)
 
-    Map.put(state, :status, status)
+    state
+    |> maybe_apply_blocked_runtime(status)
+    |> Map.put(:status, status)
   end
 
   defp build_status(
@@ -254,6 +259,58 @@ defmodule SesameDvr.LicenseGuard do
     Process.cancel_timer(timer)
     %{state | timer: nil}
   end
+
+  defp maybe_apply_blocked_runtime(state, status) do
+    if blocked_transition?(state.status, status) do
+      start_blocked_runtime_task(state.blocked_runtime, status)
+    end
+
+    state
+  end
+
+  defp blocked_transition?(old_status, new_status) do
+    effective_valid?(old_status) != false and effective_valid?(new_status) == false
+  end
+
+  defp effective_valid?(%{effective: %{valid: valid}}), do: valid
+  defp effective_valid?(%{valid: valid}), do: valid
+  defp effective_valid?(_status), do: nil
+
+  defp start_blocked_runtime_task(nil, _status), do: :ok
+
+  defp start_blocked_runtime_task(blocked_runtime, status) do
+    _ =
+      Task.start(fn ->
+        invoke_blocked_runtime(blocked_runtime, status)
+      end)
+
+    :ok
+  end
+
+  defp invoke_blocked_runtime(blocked_runtime, status) when is_function(blocked_runtime, 1) do
+    blocked_runtime.(status)
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp invoke_blocked_runtime({module, function, extra_args}, status)
+       when is_atom(module) and is_atom(function) and is_list(extra_args) do
+    apply(module, function, [status | extra_args])
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp invoke_blocked_runtime(_blocked_runtime, _status), do: :ok
+
+  defp default_blocked_runtime(__MODULE__) do
+    {SesameDvr.LicenseBlockedRuntime, :apply, []}
+  end
+
+  defp default_blocked_runtime(_name), do: nil
 
   defp refresh_interval_ms(opts) do
     case Keyword.get(opts, :refresh_interval_ms) do

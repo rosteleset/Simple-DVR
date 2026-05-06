@@ -306,6 +306,41 @@ defmodule SesameDvr.LicenseTest do
     assert :ok = License.check_startup!()
   end
 
+  test "protected runtime metadata forces required license even when disabled" do
+    old_required = System.get_env("SESAME_DVR_LICENSE_REQUIRED")
+    old_required_config = Application.get_env(:sesame_dvr, :license_required)
+
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_missing_protected_license_#{System.unique_integer([:positive])}.json"
+      )
+
+    System.put_env("SESAME_DVR_LICENSE_REQUIRED", "false")
+    Application.put_env(:sesame_dvr, :license_required, false)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_LICENSE_REQUIRED", old_required)
+      restore_app_env(:license_required, old_required_config)
+    end)
+
+    assert License.required?(version_info: @version_info) == true
+
+    status =
+      License.status(
+        path: path,
+        required: false,
+        fingerprint: "host-fp",
+        now: @now,
+        version_info: @version_info
+      )
+
+    assert status.status == "missing"
+    assert status.valid == false
+    assert status.required == true
+    assert status.error.reason == "missing_license"
+  end
+
   defp write_license_document(document) do
     path =
       Path.join(
@@ -326,4 +361,6 @@ defmodule SesameDvr.LicenseTest do
 
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
+  defp restore_app_env(name, nil), do: Application.delete_env(:sesame_dvr, name)
+  defp restore_app_env(name, value), do: Application.put_env(:sesame_dvr, name, value)
 end

@@ -1,0 +1,67 @@
+defmodule SesameDvr.LicenseBlockedRuntime do
+  @moduledoc false
+
+  alias SesameDvr.Camera.Manager
+  alias SesameDvr.Config.Store
+  alias SesameDvr.EventLogStore
+
+  def apply(status) when is_map(status) do
+    reason = blocked_reason(status)
+
+    with true <- runtime_available?(),
+         %{cameras: cameras} <- Store.get() do
+      EventLogStore.append(
+        :warning,
+        "License invalid; stopping camera ingest runtime",
+        %{
+          source: "license_guard",
+          event: "license_blocked_runtime",
+          reason: reason,
+          cameras: length(cameras)
+        }
+      )
+
+      Enum.each(cameras, &stop_camera(&1.name, reason))
+    else
+      _other -> :ok
+    end
+
+    :ok
+  end
+
+  def apply(_status), do: :ok
+
+  defp stop_camera(camera_name, reason) when is_binary(camera_name) do
+    case Manager.stop_runtime(camera_name) do
+      :ok ->
+        :ok
+
+      {:error, stop_reason} ->
+        EventLogStore.append(
+          :warning,
+          "Failed to stop camera ingest runtime after license block: #{camera_name}",
+          %{
+            source: "license_guard",
+            event: "license_blocked_runtime_stop_failed",
+            camera: camera_name,
+            reason: reason,
+            stopReason: inspect(stop_reason)
+          }
+        )
+    end
+  end
+
+  defp stop_camera(_camera_name, _reason), do: :ok
+
+  defp runtime_available? do
+    Process.whereis(SesameDvr.Config.Store) != nil and
+      Process.whereis(SesameDvr.Registry) != nil and
+      Process.whereis(SesameDvr.CameraDynamicSupervisor) != nil
+  end
+
+  defp blocked_reason(status) do
+    get_in(status, [:effective, :reason]) ||
+      get_in(status, [:error, :reason]) ||
+      "license_invalid"
+  end
+end

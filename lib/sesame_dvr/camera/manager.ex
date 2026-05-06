@@ -7,6 +7,7 @@ defmodule SesameDvr.Camera.Manager do
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
+  alias SesameDvr.LicenseGuard
 
   def ensure_started(%Camera{} = camera) do
     :ok = ensure_camera_dir(camera.name)
@@ -15,16 +16,20 @@ defmodule SesameDvr.Camera.Manager do
     if not camera.enabled do
       :ok
     else
-      SegmentIndex.archive_changed(camera.name, :runtime_start)
-      ensure_runtime_started(camera)
+      with :ok <- LicenseGuard.require_valid() do
+        SegmentIndex.archive_changed(camera.name, :runtime_start)
+        ensure_runtime_started(camera)
+      end
     end
   end
 
   def start_runtime(%Camera{} = camera) do
-    :ok = ensure_camera_dir(camera.name)
-    :ok = ensure_segment_index_started(camera)
-    SegmentIndex.archive_changed(camera.name, :runtime_start)
-    ensure_runtime_started(camera)
+    with :ok <- LicenseGuard.require_valid() do
+      :ok = ensure_camera_dir(camera.name)
+      :ok = ensure_segment_index_started(camera)
+      SegmentIndex.archive_changed(camera.name, :runtime_start)
+      ensure_runtime_started(camera)
+    end
   end
 
   defp ensure_runtime_started(%Camera{} = camera) do
