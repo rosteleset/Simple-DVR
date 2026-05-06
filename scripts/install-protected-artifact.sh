@@ -1663,6 +1663,7 @@ smoke_inner() {
   local env_token=""
   local version_body="$WORK_DIR/system-version.json"
   local license_body="$WORK_DIR/system-license.json"
+  local status_body="$WORK_DIR/system-status.json"
   local streams_body="$WORK_DIR/streams.json"
   local history_body="$WORK_DIR/system-history.json"
   local subscriptions_body="$WORK_DIR/onvif-subscriptions.json"
@@ -1699,6 +1700,59 @@ smoke_inner() {
     if ! file "${installed_nifs[0]}" | grep -Eq "$(nif_file_pattern)"; then
       failures=$((failures + 1))
     fi
+  fi
+
+  local anchor_metadata_path=""
+  local anchor_so_path=""
+  local candidate
+  for candidate in \
+    "$STATE_DIR/installed-anchor.json" \
+    "$STATE_DIR/current-anchor.json" \
+    "$STATE_DIR/anchors/current.json"; do
+    if [[ -s "$candidate" ]]; then
+      anchor_metadata_path="$candidate"
+      break
+    fi
+  done
+  for candidate in "$STATE_DIR/current_anchor.so" "$STATE_DIR/license_anchor.so"; do
+    if [[ -e "$candidate" || -L "$candidate" ]]; then
+      anchor_so_path="$candidate"
+      break
+    fi
+  done
+
+  if [[ -n "$anchor_metadata_path" ]]; then
+    echo "anchor_metadata=$anchor_metadata_path"
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$anchor_metadata_path" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+doc = json.loads(Path(sys.argv[1]).read_text())
+anchor_id = doc.get("anchorId") or doc.get("id") or "unknown"
+abi = doc.get("abi") or doc.get("anchorAbi") or "unknown"
+version = doc.get("version") or doc.get("anchorVersion") or "unknown"
+build_id = doc.get("buildId") or doc.get("anchorBuildId") or "unknown"
+print(f"anchor_id={anchor_id}")
+print(f"anchor_abi={abi}")
+print(f"anchor_version={version}")
+print(f"anchor_build_id={build_id}")
+PY
+      if [[ "$?" -ne 0 ]]; then
+        failures=$((failures + 1))
+      fi
+    fi
+    if [[ -n "$anchor_so_path" ]]; then
+      echo "license_anchor_so=$anchor_so_path"
+      file "$anchor_so_path" || failures=$((failures + 1))
+    else
+      echo "license_anchor_so=missing"
+      failures=$((failures + 1))
+    fi
+  else
+    echo "anchor_metadata=not_configured"
+    echo "license_anchor_so=not_configured"
   fi
 
   if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/system/version" > "$version_body"; then
@@ -1763,6 +1817,13 @@ PY
     if [[ "$?" -ne 0 ]]; then
       failures=$((failures + 1))
     fi
+  fi
+
+  if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/system/status" > "$status_body"; then
+    echo "system_status=ok"
+  else
+    echo "system_status=failed"
+    failures=$((failures + 1))
   fi
 
   if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/streams" > "$streams_body"; then

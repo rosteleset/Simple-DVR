@@ -1188,13 +1188,16 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - per-server paths: `/var/dvr/tmp`, state dir, dvr root;
   - protected/unprotected channel.
 - [ ] Health checks после install/update:
-  - `/api/system/version`;
-  - `/api/system/status`;
-  - license status;
-  - NIF loaded;
-  - anchor loaded;
-  - `sesame_dvr_native.so` ABI/version;
-  - `license_anchor.so` ABI/version/build id;
+  - [x] `/api/system/version`;
+  - [x] `/api/system/status`;
+  - [x] license status;
+  - [x] NIF loaded;
+  - [x] `sesame_dvr_native.so` ABI/version;
+  - [x] optional anchor metadata and `license_anchor.so` file check, если
+    anchor уже установлен;
+  - [ ] native/runtime `anchor loaded` API после реализации anchor loader;
+  - [ ] native/runtime `license_anchor.so` ABI/version/build id после
+    реализации anchor loader;
   - sample protected NIF capability check.
 
 ## Phase 8: documentation и operational playbooks
