@@ -1,0 +1,466 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
+CLIENT="${CLIENT:-onvif.mlzone.ru}"
+COMMIT="${COMMIT:-HEAD}"
+CHANNEL="${CHANNEL:-trial}"
+REMOTE="${REMOTE:-root@isdn.sesameware.com}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-build}"
+REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
+REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts}"
+JOB_ROOT="${JOB_ROOT:-"$ROOT_DIR/_build/private-builder-jobs"}"
+LOCK_DIR="${LOCK_DIR:-}"
+SKIP_BUILDER_PREPARE=0
+SKIP_PUBLISH=0
+KEEP_REMOTE_STAGE=0
+REBUILD_NATIVE_IMAGES=0
+SKIP_SELF_TESTS=0
+RUN_MIX_TEST=0
+ALLOW_DIRTY_SOURCE=0
+ALLOW_DIRTY_LICENSE_REPO=0
+DRY_RUN=0
+
+DEFAULT_PROFILES=(
+  ubuntu22-amd64
+  ubuntu24-amd64
+  debian12-amd64
+  debian13-amd64
+)
+PROFILES=()
+
+usage() {
+  cat <<USAGE
+Usage:
+  $0 [options]
+
+Run the private trial artifact builder job. This wrapper is intended for a
+trusted CI/cron host: it takes a clean source commit, locks concurrent runs,
+captures a local job log/summary, and delegates the build/publish work to ISDN.
+
+Options:
+  --license-repo PATH          Default: $LICENSE_REPO
+  --client NAME                License repo client input. Default: $CLIENT
+  --commit REV                 Source commit/revision to package. Default: $COMMIT
+  --channel NAME               Artifact channel. Default: $CHANNEL
+  --profile NAME               Build/publish one target profile. Can be repeated.
+  --profiles "A B C"           Build/publish space-separated profiles.
+  --remote USER@HOST           Builder/static host. Default: $REMOTE
+  --remote-work-dir PATH       Remote temporary work dir. Default: $REMOTE_WORK_DIR
+  --remote-root PATH           Static artifact root on remote. Default: $REMOTE_ROOT
+  --remote-log PATH            Remote build log path. Default: $REMOTE_LOG
+  --public-base-url URL        Public URL for remote root. Default: $PUBLIC_BASE_URL
+  --job-root PATH              Local job log/summary root. Default: $JOB_ROOT
+  --lock-dir PATH              Local lock directory. Default: ${LOCK_DIR:-$JOB_ROOT/.lock}
+  --skip-builder-prepare       Do not warm/pull builder images before build.
+  --rebuild-native-images      Rebuild native builder images during prepare.
+  --skip-publish               Build and stage on ISDN, but do not publish.
+  --keep-remote-stage          Keep the remote staged public tree for inspection.
+  --skip-self-tests            Skip local syntax checks before remote build.
+  --run-mix-test               Run local mix test before remote build.
+  --allow-dirty-source         Allow tracked changes in this source checkout.
+  --allow-dirty-license-repo   Allow tracked changes in the private license repo.
+  --dry-run                    Print the resolved job plan and exit.
+  -h, --help                   Show this help.
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --license-repo)
+      LICENSE_REPO="${2:?}"
+      shift 2
+      ;;
+    --client)
+      CLIENT="${2:?}"
+      shift 2
+      ;;
+    --commit)
+      COMMIT="${2:?}"
+      shift 2
+      ;;
+    --channel)
+      CHANNEL="${2:?}"
+      shift 2
+      ;;
+    --profile)
+      PROFILES+=("${2:?}")
+      shift 2
+      ;;
+    --profiles)
+      # shellcheck disable=SC2206
+      PROFILES+=(${2:?})
+      shift 2
+      ;;
+    --remote)
+      REMOTE="${2:?}"
+      shift 2
+      ;;
+    --remote-work-dir)
+      REMOTE_WORK_DIR="${2:?}"
+      shift 2
+      ;;
+    --remote-root)
+      REMOTE_ROOT="${2:?}"
+      shift 2
+      ;;
+    --remote-log)
+      REMOTE_LOG="${2:?}"
+      shift 2
+      ;;
+    --public-base-url)
+      PUBLIC_BASE_URL="${2%/}"
+      shift 2
+      ;;
+    --job-root)
+      JOB_ROOT="${2:?}"
+      shift 2
+      ;;
+    --lock-dir)
+      LOCK_DIR="${2:?}"
+      shift 2
+      ;;
+    --skip-builder-prepare)
+      SKIP_BUILDER_PREPARE=1
+      shift
+      ;;
+    --rebuild-native-images)
+      REBUILD_NATIVE_IMAGES=1
+      shift
+      ;;
+    --skip-publish)
+      SKIP_PUBLISH=1
+      shift
+      ;;
+    --keep-remote-stage)
+      KEEP_REMOTE_STAGE=1
+      shift
+      ;;
+    --skip-self-tests)
+      SKIP_SELF_TESTS=1
+      shift
+      ;;
+    --run-mix-test)
+      RUN_MIX_TEST=1
+      shift
+      ;;
+    --allow-dirty-source)
+      ALLOW_DIRTY_SOURCE=1
+      shift
+      ;;
+    --allow-dirty-license-repo)
+      ALLOW_DIRTY_LICENSE_REPO=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "${#PROFILES[@]}" -eq 0 ]]; then
+  PROFILES=("${DEFAULT_PROFILES[@]}")
+fi
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "missing required command: $1" >&2
+    exit 1
+  }
+}
+
+die() {
+  echo "run-trial-artifact-builder-job: $*" >&2
+  exit 1
+}
+
+require_absolute_path() {
+  local name="$1"
+  local path="$2"
+  case "$path" in
+    /*) ;;
+    *) die "$name must be absolute: $path" ;;
+  esac
+}
+
+repo_has_tracked_changes() {
+  local repo="$1"
+  ! git -C "$repo" diff --quiet --ignore-submodules -- ||
+    ! git -C "$repo" diff --cached --quiet --ignore-submodules --
+}
+
+write_summary() {
+  local status="$1"
+  local exit_code="$2"
+  local ended_at="$3"
+
+  STATUS="$status" \
+  EXIT_CODE="$exit_code" \
+  STARTED_AT="$STARTED_AT" \
+  ENDED_AT="$ended_at" \
+  JOB_ID="$JOB_ID" \
+  JOB_DIR="$JOB_DIR" \
+  JOB_LOG="$JOB_LOG" \
+  REMOTE_LOG="$REMOTE_LOG" \
+  SOURCE_REPO="$SOURCE_REPO" \
+  SOURCE_BRANCH="$SOURCE_BRANCH" \
+  COMMIT_SHA="$COMMIT_SHA" \
+  COMMIT_SHORT="$COMMIT_SHORT" \
+  CHANNEL="$CHANNEL" \
+  CLIENT="$CLIENT" \
+  PROFILE_LIST="${PROFILES[*]}" \
+  PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
+  SKIP_PUBLISH="$SKIP_PUBLISH" \
+  python3 - "$SUMMARY_JSON" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+profiles = [item for item in os.environ["PROFILE_LIST"].split(" ") if item]
+summary = {
+    "schema": "sesame-dvr-private-builder-job-v1",
+    "jobId": os.environ["JOB_ID"],
+    "status": os.environ["STATUS"],
+    "exitCode": int(os.environ["EXIT_CODE"]),
+    "startedAt": os.environ["STARTED_AT"],
+    "endedAt": os.environ["ENDED_AT"],
+    "source": {
+        "repo": os.environ["SOURCE_REPO"],
+        "branch": os.environ["SOURCE_BRANCH"] or None,
+        "commit": os.environ["COMMIT_SHA"],
+        "commitShort": os.environ["COMMIT_SHORT"],
+    },
+    "client": os.environ["CLIENT"],
+    "channel": os.environ["CHANNEL"],
+    "profiles": profiles,
+    "publish": {
+        "skipped": os.environ["SKIP_PUBLISH"] == "1",
+        "publicBaseUrl": os.environ["PUBLIC_BASE_URL"],
+        "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/trial/index.json",
+    },
+    "logs": {
+        "local": os.environ["JOB_LOG"],
+        "remote": os.environ["REMOTE_LOG"],
+    },
+    "jobDir": os.environ["JOB_DIR"],
+}
+Path(sys.argv[1]).write_text(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+PY
+}
+
+release_lock() {
+  if [[ -n "${LOCK_HELD:-}" && -d "$LOCK_DIR" ]]; then
+    rm -rf "$LOCK_DIR"
+  fi
+}
+
+finish() {
+  local rc=$?
+  local ended_at
+  trap - EXIT
+  set +e
+  ended_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  if [[ -n "${SUMMARY_JSON:-}" ]]; then
+    if [[ "$rc" -eq 0 ]]; then
+      write_summary "success" "$rc" "$ended_at"
+    else
+      write_summary "failed" "$rc" "$ended_at"
+    fi
+    echo "Job summary: $SUMMARY_JSON" >&2
+  fi
+  release_lock
+  exit "$rc"
+}
+
+need_cmd git
+need_cmd python3
+need_cmd bash
+need_cmd tee
+need_cmd ssh
+need_cmd tar
+
+LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
+CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
+[[ -f "$CLIENT_DIR/license.json" ]] || die "missing client license: $CLIENT_DIR/license.json"
+[[ -f "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem" ]] ||
+  die "missing license public key: $LICENSE_REPO/public/production/sesame-dvr-license-public.pem"
+
+require_absolute_path "--remote-work-dir" "$REMOTE_WORK_DIR"
+require_absolute_path "--remote-root" "$REMOTE_ROOT"
+require_absolute_path "--remote-log" "$REMOTE_LOG"
+case "$JOB_ROOT" in
+  /*) ;;
+  *) JOB_ROOT="$ROOT_DIR/$JOB_ROOT" ;;
+esac
+if [[ -z "$LOCK_DIR" ]]; then
+  LOCK_DIR="$JOB_ROOT/.lock"
+fi
+case "$LOCK_DIR" in
+  /*) ;;
+  *) LOCK_DIR="$ROOT_DIR/$LOCK_DIR" ;;
+esac
+
+COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse "$COMMIT^{commit}")"
+COMMIT_SHORT="$(git -C "$ROOT_DIR" rev-parse --short=12 "$COMMIT_SHA")"
+SOURCE_REPO="$(git -C "$ROOT_DIR" config --get remote.origin.url || true)"
+SOURCE_REPO="$(printf '%s' "$SOURCE_REPO" | sed -E 's#(https?://)[^/@]+@#\1#')"
+SOURCE_BRANCH="$(git -C "$ROOT_DIR" branch --show-current || true)"
+STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+JOB_ID="${JOB_ID:-$(date -u '+%Y%m%dT%H%M%SZ')-$COMMIT_SHORT-$CHANNEL}"
+JOB_DIR="$JOB_ROOT/$JOB_ID"
+JOB_LOG="$JOB_DIR/job.log"
+SUMMARY_JSON="$JOB_DIR/summary.json"
+
+if [[ "$ALLOW_DIRTY_SOURCE" != "1" ]] && repo_has_tracked_changes "$ROOT_DIR"; then
+  die "source checkout has tracked changes; commit/stash them or pass --allow-dirty-source"
+fi
+
+if [[ "$ALLOW_DIRTY_LICENSE_REPO" != "1" && -d "$LICENSE_REPO/.git" ]] &&
+  repo_has_tracked_changes "$LICENSE_REPO"; then
+  die "license repo has tracked changes; commit/stash them or pass --allow-dirty-license-repo"
+fi
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  JOB_DIR="$JOB_ROOT/$JOB_ID" \
+  JOB_LOG="$JOB_LOG" \
+  SUMMARY_JSON="$SUMMARY_JSON" \
+  STATUS="dry_run" \
+  EXIT_CODE="0" \
+  STARTED_AT="$STARTED_AT" \
+  ENDED_AT="$STARTED_AT" \
+  JOB_ID="$JOB_ID" \
+  REMOTE_LOG="$REMOTE_LOG" \
+  SOURCE_REPO="$SOURCE_REPO" \
+  SOURCE_BRANCH="$SOURCE_BRANCH" \
+  COMMIT_SHA="$COMMIT_SHA" \
+  COMMIT_SHORT="$COMMIT_SHORT" \
+  CHANNEL="$CHANNEL" \
+  CLIENT="$CLIENT" \
+  PROFILE_LIST="${PROFILES[*]}" \
+  PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
+  SKIP_PUBLISH="$SKIP_PUBLISH" \
+  python3 - <<'PY'
+import json
+import os
+
+profiles = [item for item in os.environ["PROFILE_LIST"].split(" ") if item]
+print(json.dumps({
+    "schema": "sesame-dvr-private-builder-job-plan-v1",
+    "jobId": os.environ["JOB_ID"],
+    "source": {
+        "repo": os.environ["SOURCE_REPO"],
+        "branch": os.environ["SOURCE_BRANCH"] or None,
+        "commit": os.environ["COMMIT_SHA"],
+        "commitShort": os.environ["COMMIT_SHORT"],
+    },
+    "client": os.environ["CLIENT"],
+    "channel": os.environ["CHANNEL"],
+    "profiles": profiles,
+    "publish": {
+        "skipped": os.environ["SKIP_PUBLISH"] == "1",
+        "publicBaseUrl": os.environ["PUBLIC_BASE_URL"],
+        "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/trial/index.json",
+    },
+    "logs": {
+        "local": os.environ["JOB_LOG"],
+        "remote": os.environ["REMOTE_LOG"],
+    },
+    "jobDir": os.environ["JOB_DIR"],
+    "summaryPath": os.environ["SUMMARY_JSON"],
+}, ensure_ascii=False, indent=2, sort_keys=True))
+PY
+  exit 0
+fi
+
+mkdir -p "$JOB_ROOT"
+if mkdir "$LOCK_DIR" 2>/dev/null; then
+  LOCK_HELD=1
+  printf '%s\n' "$$" > "$LOCK_DIR/pid"
+else
+  if [[ -f "$LOCK_DIR/pid" ]]; then
+    die "another builder job is running: lock=$LOCK_DIR pid=$(cat "$LOCK_DIR/pid")"
+  fi
+  die "another builder job is running: lock=$LOCK_DIR"
+fi
+
+mkdir -p "$JOB_DIR"
+: > "$JOB_LOG"
+trap finish EXIT
+exec > >(tee -a "$JOB_LOG") 2>&1
+
+echo "Sesame DVR private builder job"
+echo "job_id=$JOB_ID"
+echo "commit=$COMMIT_SHA"
+echo "channel=$CHANNEL"
+echo "client=$CLIENT"
+echo "profiles=${PROFILES[*]}"
+echo "job_log=$JOB_LOG"
+echo "remote=$REMOTE"
+echo "remote_log=$REMOTE_LOG"
+
+if [[ "$SKIP_SELF_TESTS" != "1" ]]; then
+  echo "Running local script syntax checks"
+  bash -n "$ROOT_DIR/scripts/build-protected-artifact.sh"
+  bash -n "$ROOT_DIR/scripts/publish-trial-artifact-matrix.sh"
+  bash -n "$ROOT_DIR/scripts/publish-trial-artifact-matrix-on-isdn.sh"
+  bash -n "$ROOT_DIR/scripts/prepare-isdn-trial-builder-images.sh"
+  bash -n "$ROOT_DIR/scripts/install-protected-artifact.sh"
+  bash -n "$ROOT_DIR/scripts/bootstrap-trial-install.sh"
+  bash -n "$ROOT_DIR/scripts/sesame-dvr-update.sh"
+  bash -n "$ROOT_DIR/scripts/sesame-dvr-license.sh"
+  bash -n "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh"
+  python3 -m py_compile "$ROOT_DIR/scripts/build-protected-deb-package.py"
+fi
+
+if [[ "$RUN_MIX_TEST" == "1" ]]; then
+  echo "Running mix test"
+  (cd "$ROOT_DIR" && mix test)
+fi
+
+publish_args=(
+  --license-repo "$LICENSE_REPO"
+  --client "$CLIENT"
+  --commit "$COMMIT_SHA"
+  --channel "$CHANNEL"
+  --remote "$REMOTE"
+  --remote-work-dir "$REMOTE_WORK_DIR"
+  --remote-root "$REMOTE_ROOT"
+  --remote-log "$REMOTE_LOG"
+  --public-base-url "$PUBLIC_BASE_URL"
+)
+
+for profile in "${PROFILES[@]}"; do
+  publish_args+=(--profile "$profile")
+done
+
+if [[ "$SKIP_BUILDER_PREPARE" == "1" ]]; then
+  publish_args+=(--skip-builder-prepare)
+fi
+if [[ "$REBUILD_NATIVE_IMAGES" == "1" ]]; then
+  publish_args+=(--rebuild-native-images)
+fi
+if [[ "$SKIP_PUBLISH" == "1" ]]; then
+  publish_args+=(--skip-publish)
+fi
+if [[ "$KEEP_REMOTE_STAGE" == "1" ]]; then
+  publish_args+=(--keep-remote-stage)
+fi
+
+echo "Starting ISDN matrix publisher"
+"$ROOT_DIR/scripts/publish-trial-artifact-matrix-on-isdn.sh" "${publish_args[@]}"
+
+echo "Private builder job completed"

@@ -460,6 +460,26 @@ Artifacts собираются как include-ERTS release, поэтому boots
 scripts/publish-trial-artifact-matrix.sh --client onvif.mlzone.ru --commit HEAD
 ```
 
+Для регулярного private CI/cron запуска использовать job wrapper:
+
+```bash
+scripts/run-trial-artifact-builder-job.sh \
+  --client onvif.mlzone.ru \
+  --commit origin/elexir-webrtc
+```
+
+Wrapper проверяет tracked clean state исходного checkout и private license
+repo, берёт lock от параллельного запуска, пишет локальный
+`_build/private-builder-jobs/<job-id>/job.log` и `summary.json`, затем вызывает
+ISDN publisher. Для rehearsal без публикации:
+
+```bash
+scripts/run-trial-artifact-builder-job.sh \
+  --commit origin/elexir-webrtc \
+  --skip-publish \
+  --keep-remote-stage
+```
+
 ### Legacy workaround: ручная no-ERTS сборка
 
 Этот путь больше не является штатным для `video-server.freedom1.ru`: вместо

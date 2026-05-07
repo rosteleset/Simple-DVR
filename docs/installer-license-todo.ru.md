@@ -480,6 +480,9 @@ fallback вместо protected NIF path.
     `$LICENSE_REPO/public/production/sesame-dvr-license-public.pem`, а
     `--require-license-public-key-id`/`--require-license-public-key-version`
     остаются дополнительными explicit constraints;
+  - [x] private builder job wrapper:
+    `scripts/run-trial-artifact-builder-job.sh` делает clean guards, lock,
+    local job log/summary и вызывает ISDN matrix publisher;
   - добавить опциональный upload в registry/bucket.
 - [x] Добавить target profile для `video-server.freedom1.ru`:
   - no-ERTS OTP/ERTS 28.1/16.1;
@@ -565,7 +568,9 @@ fallback вместо protected NIF path.
   - source commit/version metadata;
   - protected no-ERTS artifact metadata;
   - startup offline license verification code уже скомпилирован в release.
-- [ ] Перенести packer в CI/private builder job.
+- [x] Перенести packer в CI/private builder job:
+  `scripts/run-trial-artifact-builder-job.sh` можно запускать из cron/CI на
+  доверенной машине; сам build/publish остаётся на ISDN builder host.
 - [x] Вручную сформировать customer-specific package для текущих первых
   protected hosts:
   - precompiled release;
@@ -1466,7 +1471,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     channels;
   - [x] public license key id/version/public key policy check;
   - [x] dry-run build plan для проверки expensive build inputs;
-  - CI/private builder job или private builder image digest.
+  - [x] CI/private builder job;
+  - [ ] private builder image digest.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
 - [x] 11. Добавить checksum verification для artifacts.
 - [ ] 11a. Добавить optional signature verification для artifacts, если
