@@ -602,6 +602,40 @@ systemd_unit_property() {
   systemctl show "$service" -p "$property" --value 2>/dev/null | head -n 1 || true
 }
 
+systemd_unit_needs_repair() {
+  local service="$1"
+  local path="$2"
+  local fragment_path
+
+  if [[ "$WRITE_UNITS" == "yes" ]]; then
+    return 0
+  fi
+
+  fragment_path="$(systemd_unit_property "$service" "FragmentPath")"
+  [[ "$fragment_path" == "$path" && -f "$path" ]] || return 1
+  grep -Eq 'ExecStart=.*sesame_dvr start' "$path" || return 1
+
+  local required_lines=(
+    "Environment=SESAME_DVR_CONFIG_PATH=$CONFIG_PATH"
+    "Environment=SESAME_DVR_STATE_DIR=$STATE_DIR"
+    "Environment=SESAME_DVR_LICENSE_REQUIRED=true"
+    "Environment=SESAME_DVR_PROTECTED_RUNTIME=true"
+    "Environment=SESAME_DVR_VERSION_INFO_REQUIRED=true"
+    "Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json"
+    "Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service"
+    "EnvironmentFile=-$ENV_FILE"
+  )
+
+  local line
+  for line in "${required_lines[@]}"; do
+    if ! grep -Fxq "$line" "$path"; then
+      return 0
+    fi
+  done
+
+  return 1
+}
+
 adopt_existing_service_identity() {
   systemd_available || return 0
   service_exists "$PRIMARY_SERVICE" || return 0
@@ -2169,28 +2203,45 @@ maybe_write_systemd_units() {
 
   local wrote=0
   local primary_role="all"
+  local unit_path
   if [[ "${#SERVICES[@]}" -gt 1 ]]; then
     primary_role="dvr"
   fi
 
+  unit_path="/etc/systemd/system/$PRIMARY_SERVICE.service"
   if ! service_exists "$PRIMARY_SERVICE"; then
     if [[ "$WRITE_UNITS" == "yes" || "$WRITE_UNITS" == "auto" ]]; then
-      log "writing /etc/systemd/system/$PRIMARY_SERVICE.service"
-      write_unit_file "/etc/systemd/system/$PRIMARY_SERVICE.service" "$primary_role" "Sesame DVR"
+      log "writing $unit_path"
+      write_unit_file "$unit_path" "$primary_role" "Sesame DVR"
       wrote=1
     else
       die "missing systemd unit: $PRIMARY_SERVICE"
     fi
+  elif systemd_unit_needs_repair "$PRIMARY_SERVICE" "$unit_path"; then
+    log "repairing $unit_path"
+    if [[ -f "$unit_path" ]]; then
+      cp "$unit_path" "$unit_path.bak-$TS"
+    fi
+    write_unit_file "$unit_path" "$primary_role" "Sesame DVR"
+    wrote=1
   fi
 
+  unit_path="/etc/systemd/system/$ONVIF_SERVICE.service"
   if [[ "${#SERVICES[@]}" -gt 1 ]] && ! service_exists "$ONVIF_SERVICE"; then
     if [[ "$WRITE_UNITS" == "yes" || "$WRITE_UNITS" == "auto" ]]; then
-      log "writing /etc/systemd/system/$ONVIF_SERVICE.service"
-      write_unit_file "/etc/systemd/system/$ONVIF_SERVICE.service" "onvif" "Sesame DVR ONVIF runtime"
+      log "writing $unit_path"
+      write_unit_file "$unit_path" "onvif" "Sesame DVR ONVIF runtime"
       wrote=1
     else
       die "missing systemd unit: $ONVIF_SERVICE"
     fi
+  elif [[ "${#SERVICES[@]}" -gt 1 ]] && systemd_unit_needs_repair "$ONVIF_SERVICE" "$unit_path"; then
+    log "repairing $unit_path"
+    if [[ -f "$unit_path" ]]; then
+      cp "$unit_path" "$unit_path.bak-$TS"
+    fi
+    write_unit_file "$unit_path" "onvif" "Sesame DVR ONVIF runtime"
+    wrote=1
   fi
 
   if [[ "$wrote" == "1" ]]; then
