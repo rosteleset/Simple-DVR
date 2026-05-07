@@ -51,6 +51,7 @@ SKIP_SMOKE=0
 SKIP_START=0
 ALLOW_FFMPEG_CLI=0
 KEEP_BACKUP=0
+ROLLBACK_LICENSE_STATE=0
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 WORK_DIR=""
@@ -139,6 +140,7 @@ Options:
   --skip-smoke               Skip HTTP/process smoke checks.
   --allow-ffmpeg-cli         Do not fail smoke if ffmpeg CLI ingest processes are found.
   --keep-backup              Keep current install backup after successful smoke.
+  --rollback-license-state   On failed install, also restore previous license/lease files.
   -h, --help                 Show this help.
 USAGE
 }
@@ -419,6 +421,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --keep-backup)
       KEEP_BACKUP=1
+      shift
+      ;;
+    --rollback-license-state)
+      ROLLBACK_LICENSE_STATE=1
       shift
       ;;
     -h|--help)
@@ -2356,6 +2362,7 @@ update_manifest() {
   TMP_DIR="$TMP_DIR" \
   BACKUP_DIR="$BACKUP_DIR" \
   KEEP_BACKUP="$KEEP_BACKUP" \
+  ROLLBACK_LICENSE_STATE="$ROLLBACK_LICENSE_STATE" \
   REPAIR_MODE="$REPAIR_MODE" \
   SERVICE_LIST="${SERVICES[*]}" \
   ARTIFACT_PATH="$ARTIFACT_PATH" \
@@ -2410,6 +2417,7 @@ install.update(
             "status": os.environ["INSTALL_STATUS"],
             "logTail": smoke_lines[-200:],
         },
+        "rollbackLicenseState": os.environ["ROLLBACK_LICENSE_STATE"] == "1",
     }
 )
 
@@ -2444,9 +2452,13 @@ rollback_install() {
     cp -a "$BACKUP_DIR/opt-sesame-dvr" "$INSTALL_DIR"
   fi
 
-  restore_state_file "license.json" "$STATE_DIR/license.json"
-  restore_state_file "license-lease.json" "$STATE_DIR/license-lease.json"
-  restore_state_file "license-renewal.json" "$STATE_DIR/license-renewal.json"
+  if [[ "$ROLLBACK_LICENSE_STATE" == "1" ]]; then
+    restore_state_file "license.json" "$STATE_DIR/license.json"
+    restore_state_file "license-lease.json" "$STATE_DIR/license-lease.json"
+    restore_state_file "license-renewal.json" "$STATE_DIR/license-renewal.json"
+  else
+    log "leaving current license/lease state in place during artifact rollback"
+  fi
   restore_state_file "installed-anchor.json" "$STATE_DIR/installed-anchor.json"
   restore_state_file "current-anchor.json" "$STATE_DIR/current-anchor.json"
   restore_state_file "current_anchor.so" "$STATE_DIR/current_anchor.so"

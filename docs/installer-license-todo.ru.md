@@ -1302,11 +1302,13 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - повторно скачивает compatible anchor, если target artifact его требует;
   - сохраняет `config.json`, `license.json`, `license-lease.json`;
   - не трогает архив.
-- [ ] Rollback constraints:
-  - old main artifact должен получить old compatible anchor;
-  - lease/license не откатываются, кроме explicit support procedure;
-  - если rollback main требует старый anchor ABI, update tool запрашивает
-    соответствующий anchor у license server или использует staged previous.
+- [x] Rollback constraints:
+  - rollback installer'а возвращает old main artifact и old compatible anchor
+    symlink-и;
+  - lease/license не откатываются по умолчанию;
+  - для explicit support procedure есть `--rollback-license-state`;
+  - если rollback main требует старый anchor ABI, используется предыдущий
+    staged/current anchor symlink из backup.
 - [ ] Support multiple servers:
   - installer config profile: `video-server`, `rbt`, future customer nodes;
   - per-server paths: `/var/dvr/tmp`, state dir, dvr root;
@@ -1448,7 +1450,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 16e. Harden public installer до production-grade health/repair/error flow.
   - bootstrap печатает понятные activation errors с HTTP/error/message;
   - server-side installer поддерживает `--repair`;
-  - rollback восстанавливает config/env/license/installed-artifact metadata;
+  - rollback восстанавливает config/env/installed-artifact metadata, а
+    license/lease откатывает только через explicit `--rollback-license-state`;
   - smoke проверяет `/api/system/license` и fresh license/fingerprint journal
     errors.
 - [x] 17. Реализовать Rust `license_guard`, anchor loader и native capability

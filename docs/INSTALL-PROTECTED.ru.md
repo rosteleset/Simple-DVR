@@ -122,6 +122,9 @@ Updater:
 - если target требует новый per-instance anchor, запрашивает его у license
   server, предварительно обновляет lease при отсутствии/скором истечении,
   проверяет SHA256 и устанавливает вместе с artifact.
+- при rollback не откатывает `license.json`, `license-lease.json` и
+  `license-renewal.json`; для ручной support-процедуры есть installer flag
+  `--rollback-license-state`.
 
 ## Manual artifact install
 
