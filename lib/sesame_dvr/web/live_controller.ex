@@ -60,16 +60,18 @@ defmodule SesameDvr.Web.LiveController do
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
     playlist_entries = PlaylistEntries.build(config, camera_name, live_snapshot.entries)
 
-    playlist =
-      PlaylistBuilder.build_entries(
-        playlist_entries,
-        :live,
-        config.segment_duration,
-        media_sequence
-      )
+    case PlaylistBuilder.build_entries_checked(
+           playlist_entries,
+           :live,
+           config.segment_duration,
+           media_sequence
+         ) do
+      {:ok, playlist} ->
+        HLSSessionStore.track(conn, camera_name, "live-playlist")
+        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
 
-    HLSSessionStore.track(conn, camera_name, "live-playlist")
-
-    ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+      {:error, reason} ->
+        ControllerHelpers.send_license_error(conn, reason)
+    end
   end
 end

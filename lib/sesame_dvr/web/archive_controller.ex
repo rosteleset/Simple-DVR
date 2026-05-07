@@ -113,16 +113,14 @@ defmodule SesameDvr.Web.ArchiveController do
     selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
     playlist_entries = PlaylistEntries.build(config, camera_name, selected_entries)
 
-    playlist =
-      PlaylistBuilder.build_entries(
-        playlist_entries,
-        :vod,
-        config.segment_duration
-      )
+    case PlaylistBuilder.build_entries_checked(playlist_entries, :vod, config.segment_duration) do
+      {:ok, playlist} ->
+        HLSSessionStore.track(conn, camera_name, "archive-playlist")
+        ControllerHelpers.send_hls_playlist(conn, playlist)
 
-    HLSSessionStore.track(conn, camera_name, "archive-playlist")
-
-    ControllerHelpers.send_hls_playlist(conn, playlist)
+      {:error, reason} ->
+        ControllerHelpers.send_license_error(conn, reason)
+    end
   end
 
   defp do_export_mp4(conn, camera_name, from, duration) do

@@ -344,6 +344,8 @@ defmodule SesameDvr.Web.RouterTest do
   test "checks static auth on archive MP4 export and forwards query to internal playlist", %{
     camera_name: camera_name
   } do
+    configure_license_guard!(["protected", "archive"])
+
     :sys.replace_state(Store, fn config ->
       updated_cameras =
         Enum.map(config.cameras, fn

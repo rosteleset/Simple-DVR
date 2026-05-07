@@ -40,8 +40,12 @@ defmodule SesameDvr.Web.ControllerHelpers do
         |> send_resp(200, finalized)
 
       {:error, reason} ->
-        send_resp(conn, 403, "License blocked: #{license_error_code(reason)}")
+        send_license_error(conn, reason)
     end
+  end
+
+  def send_license_error(conn, reason, status \\ 403) do
+    send_resp(conn, status, "License blocked: #{license_error_code(reason)}")
   end
 
   def send_ranged_file(conn, path, size) when is_binary(path) and is_integer(size) do

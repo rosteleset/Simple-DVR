@@ -1,6 +1,7 @@
 defmodule SesameDvr.DVR.PlaylistBuilder do
   @moduledoc false
 
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Profiling
 
   def build(camera, segments, mode, segment_duration, media_sequence \\ 0) do
@@ -15,6 +16,36 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
   end
 
   def build_entries(entries, mode, segment_duration, media_sequence \\ 0) do
+    build_entries_profiled(entries, mode, media_sequence, fn ->
+      build_entries_elixir(entries, mode, segment_duration, media_sequence)
+    end)
+  end
+
+  def build_entries_checked(entries, mode, segment_duration, media_sequence \\ 0) do
+    build_entries_profiled(entries, mode, media_sequence, fn ->
+      case FFmpegIngest.hls_playlist_build_entries(
+             entries,
+             mode,
+             segment_duration,
+             media_sequence
+           ) do
+        {:ok, playlist} ->
+          {:ok, playlist}
+
+        {:error, reason} ->
+          if FFmpegIngest.license_error?(reason) do
+            {:error, reason}
+          else
+            {:ok, build_entries_elixir(entries, mode, segment_duration, media_sequence)}
+          end
+
+        :unavailable ->
+          {:ok, build_entries_elixir(entries, mode, segment_duration, media_sequence)}
+      end
+    end)
+  end
+
+  defp build_entries_profiled(entries, mode, media_sequence, fun) when is_function(fun, 0) do
     Profiling.span(
       "dvr.playlist_builder.build_entries",
       fn ->
@@ -24,19 +55,21 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
           mode: mode
         }
       end,
-      fn ->
-        IO.iodata_to_binary([
-          "#EXTM3U\n",
-          "#EXT-X-VERSION:7\n",
-          "#EXT-X-TARGETDURATION:",
-          target_duration(entries, segment_duration),
-          "\n",
-          mode_line(mode, media_sequence),
-          build_entry_lines(entries, segment_duration),
-          endlist_line(mode)
-        ])
-      end
+      fun
     )
+  end
+
+  defp build_entries_elixir(entries, mode, segment_duration, media_sequence) do
+    IO.iodata_to_binary([
+      "#EXTM3U\n",
+      "#EXT-X-VERSION:7\n",
+      "#EXT-X-TARGETDURATION:",
+      target_duration(entries, segment_duration),
+      "\n",
+      mode_line(mode, media_sequence),
+      build_entry_lines(entries, segment_duration),
+      endlist_line(mode)
+    ])
   end
 
   defp mode_line(:live, media_sequence),

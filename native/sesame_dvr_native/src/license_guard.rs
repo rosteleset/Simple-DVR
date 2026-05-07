@@ -153,6 +153,16 @@ pub fn require_any(features: &[&str]) -> Result<(), NativeLicenseError> {
     require_any_owned(&owned)
 }
 
+pub fn require_hls_playlist_if_loaded() -> Result<(), NativeLicenseError> {
+    let state = license_snapshot();
+
+    if state.loaded || state.anchor_required {
+        require_any(&["hls_playlist", "archive", "protected"])
+    } else {
+        Ok(())
+    }
+}
+
 pub fn require_limit_available(name: &str, used: usize) -> Result<(), NativeLicenseError> {
     require_loaded_valid_anchor()?;
 
@@ -228,9 +238,7 @@ pub fn segment_index_finalize_range_durations_us(
 pub fn hls_playlist_finalize(playlist: &str) -> Result<Option<String>, NativeLicenseError> {
     let state = license_snapshot();
 
-    if state.loaded || state.anchor_required {
-        require_any(&["hls_playlist", "archive", "protected"])?;
-    }
+    require_hls_playlist_if_loaded()?;
 
     if !state.anchor_required {
         return Ok(None);

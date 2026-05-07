@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod hls_playlist;
 mod license_guard;
 mod segment_index;
 mod webrtc_live;

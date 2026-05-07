@@ -1,5 +1,5 @@
 defmodule SesameDvr.DVR.PlaylistBuilderTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.DVR.PlaylistBuilder
 
@@ -55,6 +55,31 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:12"
     assert playlist =~ "#EXTINF:10.000,"
     assert playlist =~ "#EXTINF:10.400,"
+  end
+
+  test "checked build matches Elixir builder for media playlist entries" do
+    entries = [
+      %{
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
+        init_byterange: %{length: 1200, offset: 0},
+        segment_byterange: %{length: 8100, offset: 1200},
+        init_discontinuity_key: :self_initializing_fmp4,
+        duration: 4
+      },
+      %{
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461818000.fmp4",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461818000.fmp4",
+        init_byterange: %{length: 1190, offset: 0},
+        segment_byterange: %{length: 7900, offset: 1190},
+        init_discontinuity_key: :self_initializing_fmp4,
+        discontinuity: true,
+        duration: 4
+      }
+    ]
+
+    assert {:ok, checked} = PlaylistBuilder.build_entries_checked(entries, :vod, 4)
+    assert checked == PlaylistBuilder.build_entries(entries, :vod, 4)
   end
 
   test "emits byte-range map and media ranges for self-initializing fmp4 entries" do

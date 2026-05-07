@@ -245,6 +245,24 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> {:ok, playlist}
   end
 
+  def hls_playlist_build_entries(entries, mode, segment_duration, media_sequence)
+      when is_list(entries) and is_number(segment_duration) and is_integer(media_sequence) do
+    case nif_hls_playlist_build_entries(
+           entries,
+           to_string(mode),
+           segment_duration * 1.0,
+           media_sequence
+         ) do
+      {:ok, playlist} when is_binary(playlist) -> {:ok, playlist}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def start(opts) when is_map(opts) do
     nif_start(
       Map.fetch!(opts, :camera_name),
@@ -472,6 +490,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_anchor_clear, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_anchor_status, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_hls_playlist_finalize(_playlist), do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_hls_playlist_build_entries(_entries, _mode, _segment_duration, _media_sequence),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_start(
          _camera_name,

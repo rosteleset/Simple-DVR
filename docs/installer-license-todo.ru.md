@@ -372,9 +372,9 @@ fallback вместо protected NIF path.
   - NIF хранит effective license limits и применяет `maxStreams` через
     native active-ingest session counter в `nif_start`, так что protected
     ingest не зависит только от Elixir-side precheck;
-  - существующие SegmentIndex NIF functions и HLS playlist finalizer теперь тоже
-    проходят через native capability check (`segment_index`/`hls_playlist`,
-    compatibility `archive`/`protected`);
+  - существующие SegmentIndex NIF functions, HLS media playlist builder и
+    finalizer теперь тоже проходят через native capability check
+    (`segment_index`/`hls_playlist`, compatibility `archive`/`protected`);
   - добавлены NIF API `license_capabilities`, `anchor_load`, `anchor_status`,
     `anchor_clear`;
   - `anchor_load` проверяет SHA256 файла до перевода anchor state в valid;
@@ -1176,11 +1176,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - `nif_export_mp4` требует capability `mp4_export`;
   - protected build не использует CLI fallback при license/capability error.
 - [ ] `HLS playlist core`:
-  - live/archive playlist generation использует native core;
+  - [x] live/archive media playlist generation использует native checked core;
   - [x] native finalizer требует capability `hls_playlist`/`archive`, когда
     native license state загружен;
   - [x] playlist finalization использует anchor при `anchorRequired=true`;
-  - gap/discontinuity normalization использует native core/anchor;
+  - [x] gap/discontinuity line emission использует native core;
+  - gap/discontinuity duration normalization использует native core/anchor;
   - anchor вызывается batch на весь playlist/range, а не отдельно на каждую
     строку playlist;
   - protected build не должен иметь простой Elixir-only path, который можно
@@ -1487,9 +1488,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - anchor loader проверяет SHA256, exported ABI metadata и
     `anchorKeySha256`;
   - native capability checks подключены к FFmpeg ingest, WHEP, MP4/JPEG,
-    SegmentIndex, HLS playlist finalizer и native limits;
-  - HLS playlist core пока остается Elixir builder, но finalizer проходит через
-    native capability/anchor boundary.
+    SegmentIndex, HLS playlist builder/finalizer и native limits;
+  - HLS media playlist core подключён к native checked builder для live/archive
+    HTTP path; public Elixir builder оставлен как dev/internal fallback;
+  - HLS finalizer проходит через native capability/anchor boundary.
 - [x] 18. Реализовать anchor build service/API.
   - на license server добавлен `POST /v1/anchor/build`: проверяет активную
     license/fingerprint/build target, деривит per-instance anchor secret,
