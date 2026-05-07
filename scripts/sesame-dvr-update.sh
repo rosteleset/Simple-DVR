@@ -1220,10 +1220,6 @@ PY
 }
 
 request_anchor_if_needed() {
-  if [[ "$PREFLIGHT_ONLY" == "1" ]]; then
-    return 0
-  fi
-
   local plan_path="$UPDATE_PLAN_PATH"
   if [[ -z "$plan_path" ]]; then
     plan_path="$STATE_DIR/update/plan.json"

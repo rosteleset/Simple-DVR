@@ -1182,7 +1182,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - пропускает уже установленный `buildId`, если не передан `--force`;
   - запускает `install-protected-artifact.sh --repair`;
   - поддерживает `--preflight-only`.
-- [ ] `sesame-dvr-update` anchor-aware production command:
+- [x] `sesame-dvr-update` anchor-aware production command:
   - [x] static updater перед скачиванием тяжелого artifact проверяет текущий
     runtime `/api/system/license` и fail-closed, если API явно сообщает
     invalid/expired/missing license;
@@ -1194,12 +1194,13 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] запросить у license server новый anchor при missing/incompatible
     current anchor;
   - [x] скачать и проверить новый anchor по SHA256;
-  - скачать signed artifact;
-  - verify signature;
-  - atomic switch current release symlink;
-  - atomic switch current anchor symlink;
-  - restart service;
-  - rollback on failed health check.
+  - [x] `--preflight-only` также запрашивает staged anchor, чтобы проверить ту
+    же пару main artifact + anchor без переключения сервиса;
+  - [x] скачать artifact contract/tarball/sha256/manifest из registry;
+  - [x] проверить artifact checksum через protected installer;
+  - [x] artifact signature оставлен как optional future hardening;
+  - [x] switch current release, switch current anchor, restart service и rollback
+    on failed health check выполняет `install-protected-artifact.sh`.
 - [x] Runtime update check/status API:
   - `GET /api/system/update/status`;
   - `POST /api/system/update/check`;
@@ -1239,7 +1240,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - во время running state блокировать повторный запуск;
   - показывать `launcher.status`, `launcher.systemd`, `launcher.state` и
     `launcher.logTail` в настройках.
-- [ ] Update plan resolution:
+- [x] Update plan resolution:
   - [x] static updater строит `sesame-dvr-update-plan-v1` после загрузки
     target `artifact.json` и пишет его в
     `/var/lib/sesame-dvr/update/plan.json` и общий update status JSON;
@@ -1302,7 +1303,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - installer config profile: `video-server`, `rbt`, future customer nodes;
   - per-server paths: `/var/dvr/tmp`, state dir, dvr root;
   - protected/unprotected channel.
-- [ ] Health checks после install/update:
+- [x] Health checks после install/update:
   - [x] `/api/system/version`;
   - [x] `/api/system/status`;
   - [x] license status;
