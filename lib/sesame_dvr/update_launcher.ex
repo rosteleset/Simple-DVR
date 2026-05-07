@@ -131,7 +131,7 @@ defmodule SesameDvr.UpdateLauncher do
       File.close(file)
 
       data
-      |> to_string()
+      |> log_tail_data_to_string()
       |> String.split("\n")
       |> Enum.take(-@log_tail_lines)
       |> Enum.join("\n")
@@ -139,6 +139,9 @@ defmodule SesameDvr.UpdateLauncher do
       _other -> ""
     end
   end
+
+  defp log_tail_data_to_string(:eof), do: ""
+  defp log_tail_data_to_string(data) when is_binary(data), do: data
 
   defp systemd_status(unit, opts) do
     cond do

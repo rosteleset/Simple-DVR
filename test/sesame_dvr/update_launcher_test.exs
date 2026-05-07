@@ -59,6 +59,23 @@ defmodule SesameDvr.UpdateLauncherTest do
     assert status.launcher.logTail =~ "line 100"
   end
 
+  test "status hides empty update log instead of exposing eof" do
+    dir = tmp_dir()
+    log_path = Path.join(dir, "update.log")
+    File.write!(log_path, "")
+
+    status =
+      UpdateLauncher.status(
+        @opts ++
+          [
+            log_path: log_path,
+            systemd: %{loadState: "loaded", activeState: "inactive", result: "success"}
+          ]
+      )
+
+    assert status.launcher.logTail == ""
+  end
+
   test "start runs configured unit start command" do
     test_pid = self()
 

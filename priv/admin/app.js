@@ -924,7 +924,7 @@
 
   function systemUpdateBuildLabel(build) {
     if (!build) return "";
-    return [build.buildId, build.channel, systemUpdateTargetLabel(build.target)].filter(Boolean).join(" · ");
+    return [build.buildId, systemUpdateTargetLabel(build.target)].filter(Boolean).join(" · ");
   }
 
   function systemUpdateHostLabel(host) {
