@@ -168,7 +168,8 @@ fallback вместо protected NIF path.
 - для `video-server.freedom1.ru`, `rbt.sesameware.com` и `onvif.mlzone.ru` уже
   применяется
   protected artifact-only deploy:
-  - release ставится в `/opt/sesame-dvr`;
+  - release ставится в `/opt/sesame-dvr/releases/<build-id>`, active runtime
+    переключается через `/opt/sesame-dvr/current`;
   - config/license/state остаются в `/var/lib/sesame-dvr`;
   - исходники, `.git`, Mix/Cargo cache и private keys на сервер не копируются;
   - artifacts сохраняются в приватном license repo в
@@ -1040,7 +1041,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     anchor у license server;
   - [x] rollback installer'а откатывает common artifact и current anchor
     symlink-и согласованно;
-  - [ ] перейти от swap `/opt/sesame-dvr` к versioned atomic layout
+  - [x] перейти от swap `/opt/sesame-dvr` к versioned atomic layout
     `/opt/sesame-dvr/releases/<build-id>` + `current` symlink.
 - [ ] Acceptance criteria:
   - protected NIF без anchor не запускает critical capabilities;
@@ -1305,12 +1306,20 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 /var/lib/sesame-dvr/current_anchor.so -> /var/lib/sesame-dvr/anchors/<anchor-id>.so
 ```
 
+  - [x] installer ставит release в `/opt/sesame-dvr/releases/<build-id>` и
+    переключает `/opt/sesame-dvr/current`;
+  - [x] installer оставляет compatibility symlink `/opt/sesame-dvr/bin` для
+    старых unit-файлов, а новые unit-файлы пишутся на `current/bin`;
+  - [x] rollback восстанавливает предыдущий install root из backup, включая
+    legacy pre-versioned layout.
+
 - [ ] Transactional update flow:
-  - stage target main artifact в новый release dir;
+  - [x] stage target main artifact в новый release dir;
   - stage target anchor в anchors dir;
   - проверить подписи/checksum обоих artifacts;
   - [x] выполнить offline compatibility check main<->anchor в installer
     preflight;
+  - [x] переключить main release symlink `/opt/sesame-dvr/current`;
   - переключить оба symlink;
   - рестартовать service;
   - выполнить health checks;

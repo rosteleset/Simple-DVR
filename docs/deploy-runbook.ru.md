@@ -194,8 +194,9 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ```
 
 После успешного eval остановить текущие units, сделать backup release/state,
-распаковать artifact в целевой install dir, положить `license.json` в state dir
-и стартовать `sesame-dvr`/`sesame-dvr-onvif`:
+положить `license.json` в state dir, поставить release в versioned layout
+`/opt/sesame-dvr/releases/<build-id>` и переключить `/opt/sesame-dvr/current`,
+после чего стартовать `sesame-dvr`/`sesame-dvr-onvif`:
 
 ```bash
 ssh "$SERVER" '
@@ -214,9 +215,28 @@ ssh "$SERVER" '
   id -u sesame-dvr >/dev/null 2>&1 || \
     useradd --system --gid sesame-dvr --home-dir /var/lib/sesame-dvr --shell /usr/sbin/nologin sesame-dvr
 
-  rm -rf /opt/sesame-dvr
-  install -d -o root -g root -m 0755 /opt/sesame-dvr
-  tar -xzf "$REMOTE_TMP"/*.tar.gz -C /opt/sesame-dvr --strip-components=1
+  RELEASE_ID=$(python3 - "$REMOTE_TMP"/manifest.json <<'"'"'PY'"'"' 2>/dev/null || date -u +%Y%m%dT%H%M%SZ
+import json
+import re
+import sys
+from pathlib import Path
+
+doc = json.loads(Path(sys.argv[1]).read_text())
+raw = doc.get("buildId") or doc.get("sourceCommit") or ""
+release_id = re.sub(r"[^A-Za-z0-9_.-]", "-", raw).strip("-")
+print(release_id if release_id not in {"", ".", ".."} else "")
+PY
+)
+  if [ -z "$RELEASE_ID" ]; then
+    RELEASE_ID=$(date -u +%Y%m%dT%H%M%SZ)
+  fi
+  install -d -o root -g root -m 0755 /opt/sesame-dvr/releases
+  rm -rf "/opt/sesame-dvr/releases/$RELEASE_ID"
+  install -d -o root -g root -m 0755 "/opt/sesame-dvr/releases/$RELEASE_ID"
+  tar -xzf "$REMOTE_TMP"/*.tar.gz -C "/opt/sesame-dvr/releases/$RELEASE_ID" --strip-components=1
+  ln -sfn "releases/$RELEASE_ID" /opt/sesame-dvr/current
+  rm -rf /opt/sesame-dvr/bin
+  ln -sfn current/bin /opt/sesame-dvr/bin
 
   install -d -o sesame-dvr -g sesame-dvr -m 0750 /var/lib/sesame-dvr
   install -m 0640 -o sesame-dvr -g sesame-dvr "$REMOTE_TMP/license.json" /var/lib/sesame-dvr/license.json
@@ -225,7 +245,7 @@ ssh "$SERVER" '
 ```
 
 Создать `sesame-dvr.service` и `sesame-dvr-onvif.service` с `ExecStart` на
-`/opt/sesame-dvr/bin/sesame_dvr`. После запуска smoke-check должен проверить
+`/opt/sesame-dvr/current/bin/sesame_dvr`. После запуска smoke-check должен проверить
 license, version, NIF, API и отсутствие ingest CLI fallback.
 
 После успешного smoke-check обязательно убрать временные deploy-каталоги,
@@ -356,8 +376,9 @@ ffmpeg ingest processes по-прежнему считается smoke failure.
 
 Скрипт валидирует `artifact.json`, выполняет checksum verification, preflight
 `license/NIF/version/source commit` eval во временной директории, backup
-текущего release/license, переключение
-`/opt/sesame-dvr`, restart services, smoke-check, запись результата в
+текущего release/license, staging в
+`/opt/sesame-dvr/releases/<build-id>`, переключение
+`/opt/sesame-dvr/current`, restart services, smoke-check, запись результата в
 `manifest.json`/`/var/lib/sesame-dvr/installed-artifact-manifest.json`,
 сохранение `/var/lib/sesame-dvr/installed-artifact-contract.json` и cleanup
 `sesame-dvr-artifact-*`, `sesame-dvr-release-test-*`,
@@ -647,7 +668,7 @@ tar -tzf "$ARTIFACT" |
 
 ```bash
 sudo -n -u openclaw env SESAME_DVR_LICENSE_REQUIRED=false \
-  /opt/sesame-dvr/bin/sesame_dvr eval \
+  /opt/sesame-dvr/current/bin/sesame_dvr eval \
   'IO.puts(SesameDvr.HostFingerprint.fingerprint())'
 ```
 
@@ -677,7 +698,8 @@ mix sesame_dvr.license sign \
 - перенести config в `/var/lib/sesame-dvr/config.json`;
 - перенести state из `/var/lib/simple-dvr` в `/var/lib/sesame-dvr`;
 - положить license в `/var/lib/sesame-dvr/license.json`;
-- распаковать release в `/opt/sesame-dvr`;
+- поставить release в `/opt/sesame-dvr/releases/<build-id>` и переключить
+  `/opt/sesame-dvr/current`;
 - создать `/etc/systemd/system/sesame-dvr.service`;
 - переименовать nginx site file `simple-dvr.conf` в `sesame-dvr.conf`,
   проверить `nginx -t` и reload;
@@ -702,8 +724,8 @@ Environment=SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
 Environment=SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-ExecStart=/opt/sesame-dvr/bin/sesame_dvr start
-ExecStop=/opt/sesame-dvr/bin/sesame_dvr stop
+ExecStart=/opt/sesame-dvr/current/bin/sesame_dvr start
+ExecStop=/opt/sesame-dvr/current/bin/sesame_dvr stop
 ```
 
 ONVIF event JSONL по умолчанию хранится в `dvrRoot/onvif-events`, то есть на

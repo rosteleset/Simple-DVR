@@ -67,6 +67,9 @@ WORK_ANCHOR_METADATA=""
 WORK_ANCHOR_SO=""
 WORK_ARTIFACT_JSON=""
 WORK_MANIFEST=""
+INSTALLED_RELEASE_ID=""
+INSTALLED_RELEASE_DIR=""
+EXPECTED_BUILD_ID=""
 EXPECTED_SOURCE_COMMIT=""
 EXPECTED_NIF_SHA=""
 EXPECTED_TARGET_ARCH=""
@@ -954,6 +957,7 @@ prepare_workspace_permissions() {
 }
 
 load_artifact_contract() {
+  EXPECTED_BUILD_ID=""
   EXPECTED_SOURCE_COMMIT=""
   EXPECTED_NIF_SHA=""
 
@@ -1026,6 +1030,7 @@ if license_file.get("required", True) and not fingerprint_only:
 
 source = contract.get("source") or {}
 source_commit = source.get("commit") or ""
+build_id = contract.get("buildId") or ""
 
 nif_sha = ""
 for nif in ((contract.get("runtime") or {}).get("requiredNifs") or []):
@@ -1039,6 +1044,7 @@ smoke_allow_ffmpeg_cli = smoke.get("allowFfmpegCli")
 if smoke_allow_ffmpeg_cli is None:
     smoke_allow_ffmpeg_cli = smoke.get("allowFfmpegCliProcesses")
 
+print(f"build_id={build_id}")
 print(f"source_commit={source_commit}")
 print(f"nif_sha={nif_sha}")
 print(f"target_arch={target_arch or ''}")
@@ -1063,6 +1069,7 @@ try:
 except Exception:
     manifest = {}
 
+print(f"build_id={manifest.get('buildId') or ''}")
 print(f"source_commit={manifest.get('sourceCommit') or ''}")
 print(f"nif_sha={manifest.get('sesameDvrNativeSha256') or manifest.get('ffmpegIngestNifSha256') or ''}")
 PY
@@ -1075,6 +1082,9 @@ PY
     local key value
     while IFS='=' read -r key value; do
       case "$key" in
+        build_id)
+          EXPECTED_BUILD_ID="$value"
+          ;;
         source_commit)
           EXPECTED_SOURCE_COMMIT="$value"
           ;;
@@ -1106,6 +1116,9 @@ PY
     done <<< "$output"
   fi
 
+  if [[ -n "$EXPECTED_BUILD_ID" ]]; then
+    log "expected build id: $EXPECTED_BUILD_ID"
+  fi
   if [[ -n "$EXPECTED_SOURCE_COMMIT" ]]; then
     log "expected source commit: $EXPECTED_SOURCE_COMMIT"
   fi
@@ -1607,26 +1620,101 @@ stop_services() {
   done
 }
 
+runtime_install_dir() {
+  printf '%s/current\n' "$INSTALL_DIR"
+}
+
+release_install_id() {
+  local raw="${EXPECTED_BUILD_ID:-${EXPECTED_SOURCE_COMMIT:-$TS}}"
+  local id
+
+  id="$(printf '%s' "$raw" | tr -c 'A-Za-z0-9_.-' '-')"
+  while [[ "$id" == -* ]]; do
+    id="${id#-}"
+  done
+  while [[ "$id" == *- ]]; do
+    id="${id%-}"
+  done
+
+  if [[ -z "$id" || "$id" == "." || "$id" == ".." ]]; then
+    id="$TS"
+  fi
+
+  printf '%s\n' "$id"
+}
+
+legacy_install_layout() {
+  [[ -e "$INSTALL_DIR" ]] || return 1
+
+  if [[ -L "$INSTALL_DIR" || ! -d "$INSTALL_DIR" ]]; then
+    return 0
+  fi
+
+  if [[ -e "$INSTALL_DIR/current" || -d "$INSTALL_DIR/releases" ]]; then
+    return 1
+  fi
+
+  [[ -x "$INSTALL_DIR/bin/sesame_dvr" ]]
+}
+
 install_release_files() {
   local root
   root="$(release_root)"
 
-  local parent basename
+  local parent basename releases_dir release_id target_release_dir release_base
   parent="$(dirname "$INSTALL_DIR")"
   basename="$(basename "$INSTALL_DIR")"
-  NEW_INSTALL_DIR="$parent/.${basename}.new-$TS"
+  release_id="$(release_install_id)"
+  releases_dir="$INSTALL_DIR/releases"
+  target_release_dir="$releases_dir/$release_id"
+
+  if [[ -e "$target_release_dir" || -L "$target_release_dir" ]]; then
+    log "release $release_id already exists; installing a timestamped copy"
+    release_base="$release_id"
+    release_id="$release_base-$TS"
+    target_release_dir="$releases_dir/$release_id"
+    if [[ -e "$target_release_dir" || -L "$target_release_dir" ]]; then
+      release_id="$release_base-$TS-$$"
+      target_release_dir="$releases_dir/$release_id"
+    fi
+  fi
+
+  NEW_INSTALL_DIR="$releases_dir/.${release_id}.new-$TS"
   OLD_INSTALL_DIR="$parent/.${basename}.old-$TS"
+  INSTALLED_RELEASE_ID="$release_id"
+  INSTALLED_RELEASE_DIR="$target_release_dir"
 
   install -d -m 0755 "$parent"
   rm -rf "$NEW_INSTALL_DIR" "$OLD_INSTALL_DIR"
+
+  if legacy_install_layout; then
+    log "migrating legacy install layout at $INSTALL_DIR to versioned releases"
+    mv "$INSTALL_DIR" "$OLD_INSTALL_DIR"
+  fi
+
+  install -d -o root -g root -m 0755 "$INSTALL_DIR"
+  install -d -o root -g root -m 0755 "$releases_dir"
   install -d -o root -g root -m 0755 "$NEW_INSTALL_DIR"
   cp -a "$root/." "$NEW_INSTALL_DIR/"
 
   SWITCH_STARTED=1
-  if [[ -e "$INSTALL_DIR" ]]; then
-    mv "$INSTALL_DIR" "$OLD_INSTALL_DIR"
+
+  if [[ -e "$target_release_dir" || -L "$target_release_dir" ]]; then
+    die "target release already exists after collision handling: $target_release_dir"
   fi
-  mv "$NEW_INSTALL_DIR" "$INSTALL_DIR"
+
+  mv "$NEW_INSTALL_DIR" "$target_release_dir"
+
+  if [[ -e "$INSTALL_DIR/current" && ! -L "$INSTALL_DIR/current" ]]; then
+    rm -rf "$INSTALL_DIR/current"
+  fi
+
+  ln -sfn "releases/$release_id" "$INSTALL_DIR/current"
+  rm -rf "$INSTALL_DIR/bin"
+  ln -sfn "current/bin" "$INSTALL_DIR/bin"
+  chown -h root:root "$INSTALL_DIR/current" "$INSTALL_DIR/bin" 2>/dev/null || true
+
+  log "installed release $release_id at $target_release_dir"
 }
 
 install_anchor_files() {
@@ -1704,9 +1792,11 @@ write_unit_file() {
   local path="$1"
   local role="$2"
   local description="$3"
+  local runtime_dir
   local runtime_url=""
   local onvif_port_line=""
   local port_line="Environment=PORT=$PORT"
+  runtime_dir="$(runtime_install_dir)"
 
   if [[ "$role" == "dvr" ]]; then
     runtime_url="Environment=SESAME_DVR_ONVIF_RUNTIME_URL=http://127.0.0.1:$ONVIF_PORT"
@@ -1726,7 +1816,7 @@ Wants=network-online.target
 Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_GROUP
-WorkingDirectory=$INSTALL_DIR
+WorkingDirectory=$runtime_dir
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 $port_line
 Environment=TMPDIR=$TMP_DIR
@@ -1744,8 +1834,8 @@ Environment=SESAME_DVR_UPDATE_LOG_PATH=$STATE_DIR/update/update.log
 Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 EnvironmentFile=-$ENV_FILE
-ExecStart=$INSTALL_DIR/bin/sesame_dvr start
-ExecStop=$INSTALL_DIR/bin/sesame_dvr stop
+ExecStart=$runtime_dir/bin/sesame_dvr start
+ExecStop=$runtime_dir/bin/sesame_dvr stop
 Restart=always
 RestartSec=3
 
@@ -2417,6 +2507,9 @@ update_manifest() {
   INSTALLED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
   INSTALLER_VERSION="$INSTALLER_VERSION" \
   INSTALL_DIR="$INSTALL_DIR" \
+  RUNTIME_INSTALL_DIR="$(runtime_install_dir)" \
+  INSTALLED_RELEASE_ID="$INSTALLED_RELEASE_ID" \
+  INSTALLED_RELEASE_DIR="$INSTALLED_RELEASE_DIR" \
   STATE_DIR="$STATE_DIR" \
   CONFIG_PATH="$CONFIG_PATH" \
   TMP_DIR="$TMP_DIR" \
@@ -2458,6 +2551,10 @@ install.update(
         "rollbackStatus": os.environ["ROLLBACK_STATUS"],
         "installedAt": os.environ["INSTALLED_AT"],
         "installedBy": socket.gethostname(),
+        "layout": "versioned",
+        "releaseId": os.environ["INSTALLED_RELEASE_ID"] or None,
+        "releaseRoot": os.environ["RUNTIME_INSTALL_DIR"],
+        "releasePath": os.environ["INSTALLED_RELEASE_DIR"] or None,
         "installDir": os.environ["INSTALL_DIR"],
         "stateDir": os.environ["STATE_DIR"],
         "configPath": os.environ["CONFIG_PATH"],
@@ -2504,12 +2601,14 @@ rollback_install() {
   fi
 
   rm -rf "$NEW_INSTALL_DIR"
-  if [[ -e "$OLD_INSTALL_DIR" ]]; then
-    rm -rf "$INSTALL_DIR"
-    mv "$OLD_INSTALL_DIR" "$INSTALL_DIR"
-  elif [[ -e "$BACKUP_DIR/opt-sesame-dvr" ]]; then
+  if [[ -e "$BACKUP_DIR/opt-sesame-dvr" ]]; then
     rm -rf "$INSTALL_DIR"
     cp -a "$BACKUP_DIR/opt-sesame-dvr" "$INSTALL_DIR"
+  elif [[ -e "$OLD_INSTALL_DIR" ]]; then
+    rm -rf "$INSTALL_DIR"
+    mv "$OLD_INSTALL_DIR" "$INSTALL_DIR"
+  else
+    rm -rf "$INSTALL_DIR"
   fi
 
   if [[ "$ROLLBACK_LICENSE_STATE" == "1" ]]; then

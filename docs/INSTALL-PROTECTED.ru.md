@@ -36,7 +36,8 @@ Bootstrap installer:
 - если artifact/license response требует per-instance anchor, запрашивает
   `/v1/anchor/build`, скачивает `license_anchor.so`, проверяет SHA256 и
   сохраняет anchor metadata;
-- ставит release в `/opt/sesame-dvr`;
+- ставит release в `/opt/sesame-dvr/releases/<build-id>` и переключает
+  `/opt/sesame-dvr/current`;
 - создает/обновляет systemd units;
 - устанавливает helpers:
   `/usr/local/sbin/sesame-dvr-update`,
@@ -152,7 +153,7 @@ sudo bash install-protected-artifact.sh \
 Если в `artifact.json` `runtime.anchor.required=true`, installer не продолжит
 установку без пары `anchor.json` + `license_anchor.so`. На preflight installer
 загружает staged anchor через NIF из target release и проверяет SHA256,
-`anchorKeySha256` и ABI до переключения `/opt/sesame-dvr`; для required anchor
+`anchorKeySha256` и ABI до переключения `/opt/sesame-dvr/current`; для required anchor
 metadata без `anchorKeySha256`/`abiVersion` отклоняется. После старта service
 `LicenseGuard` повторно загружает installed anchor в runtime NIF state, а smoke
 проверяет это через `/api/system/license`. Anchor сохраняется в:
@@ -228,7 +229,9 @@ sudo tar -C / -czf /root/sesame-dvr-state-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.
 Дальше запускается protected install/update. Целевые paths для protected flow:
 
 ```text
-/opt/sesame-dvr                         release
+/opt/sesame-dvr                         install root
+/opt/sesame-dvr/current                 active release symlink
+/opt/sesame-dvr/releases/<build-id>     installed release
 /var/lib/sesame-dvr/config.json         config
 /var/lib/sesame-dvr/license.json        offline license
 /var/lib/sesame-dvr/license-lease.json  online lease
