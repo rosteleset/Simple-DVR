@@ -251,7 +251,7 @@ require_unsafe_installer_flag() {
 apply_install_profile() {
   local profile="$1"
   case "$profile" in
-    standard|trial|protected|rbt|rosintek)
+    standard|protected|rbt|rosintek)
       INSTALL_DIR="/opt/sesame-dvr"
       STATE_DIR="/var/lib/sesame-dvr"
       TMP_DIR="/var/dvr/tmp"

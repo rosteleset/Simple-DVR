@@ -65,7 +65,7 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
             contract = {
                 "schema": "sesame-dvr-artifact-v1",
                 "buildId": "abc123-20260506T120000Z",
-                "channel": "trial",
+                "channel": "protected",
                 "files": {
                     "artifact": {
                         "path": artifact.name,
@@ -140,7 +140,7 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
             self.assertIn("./usr/lib/tmpfiles.d/sesame-dvr.conf", names)
             self.assertIn("./etc/default/sesame-dvr", names)
             self.assertIn("./usr/sbin/sesame-dvr-update", names)
-            self.assertIn('"activation": "trial-license-server"', packaged_contract)
+            self.assertIn('"activation": "license-server"', packaged_contract)
             self.assertNotIn("must-not-be-packaged", packaged_contract)
 
 

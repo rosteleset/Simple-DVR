@@ -10,7 +10,7 @@ defmodule SesameDvr.UpdateLauncherTest do
         "version" => "24.04",
         "arch" => "amd64",
         "profile" => "ubuntu24-amd64",
-        "channel" => "trial",
+        "channel" => "protected",
         "buildId" => "build-new",
         "artifactJsonUrl" => "https://example.test/artifact.json"
       }
@@ -21,7 +21,7 @@ defmodule SesameDvr.UpdateLauncherTest do
     index: @index,
     os_release: %{"ID" => "ubuntu", "VERSION_ID" => "24.04", "PRETTY_NAME" => "Ubuntu 24.04 LTS"},
     arch: "amd64",
-    version_info: %{buildId: "build-current", channel: "trial"}
+    version_info: %{buildId: "build-current", channel: "protected"}
   ]
 
   test "status includes configured launcher state and log tail" do

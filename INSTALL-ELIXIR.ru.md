@@ -1,7 +1,7 @@
 # Установка и запуск
 
 Этот документ описывает запуск и production-сборку из исходников. Для
-клиентского trial/protected install используйте source-less bootstrap flow из
+клиентского protected install используйте source-less bootstrap flow из
 [docs/INSTALL-PROTECTED.ru.md](docs/INSTALL-PROTECTED.ru.md): он скачивает
 готовый protected artifact, ставит его в `/opt/sesame-dvr/releases/<build-id>`
 и переключает `/opt/sesame-dvr/current`, без Git/Mix/Cargo на сервере клиента.

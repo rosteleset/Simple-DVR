@@ -1,34 +1,43 @@
 # SesameDVR protected install
 
-Документ описывает текущий production/trial flow без исходников на сервере
+Документ описывает текущий protected production flow без исходников на сервере
 клиента. Сервер клиента получает только protected release artifact, signed
 `license.json`, online `license-lease.json`, systemd units и support helpers.
 
-## One-line trial install
+## One-line customer install
 
 Оператор на сервере клиента запускает одну команду с выданным activation key:
+
+```bash
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protected-install.sh \
+  | sudo bash -s -- --license-key '<customer-activation-key>' --server-name "$(hostname -f)"
+```
+
+Для типового клиента можно добавить профиль установки:
+
+```bash
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protected-install.sh \
+  | sudo bash -s -- --license-key '<customer-activation-key>' --install-profile rbt
+```
+
+По умолчанию bootstrap работает в `customer` mode: берёт публичный
+`protected/index.json`, требует `artifact.channel=protected` и активирует ключ
+через `/v1/activate`.
+
+Для trial-лицензии используйте trial-wrapper. Он использует тот же protected
+artifact index, но принудительно включает `--activation-mode trial` и вызывает
+`/v1/trials/activate`:
 
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- --license-key '<trial-key>' --server-name "$(hostname -f)"
 ```
 
-Для типового клиента можно добавить профиль установки:
-
-```bash
-curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
-  | sudo bash -s -- --license-key '<trial-key>' --install-profile rbt
-```
-
-По умолчанию bootstrap работает в `trial` mode: берёт публичный
-`trial/index.json`, требует `artifact.channel=trial` и активирует ключ через
-`/v1/trials/activate`.
-
 Для customer-specific ключа и отдельного artifact registry используйте
 policy discovery:
 
 ```bash
-curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protected-install.sh \
   | sudo bash -s -- \
       --license-key '<customer-activation-key>' \
       --require-bootstrap-policy \
@@ -41,14 +50,14 @@ policy на license server, а затем активирует лицензию.
 можно по-прежнему передать `--activation-mode`, `--artifact-index-url` и
 `--artifact-channel` явно.
 
-Поддержанные профили: `standard`/`trial`/`protected`, `rbt`/`rosintek`,
+Поддержанные профили: `standard`/`protected`, `rbt`/`rosintek`,
 `video-server`, `onvif`.
 
 Bootstrap installer:
 
 - определяет OS/arch;
 - ставит runtime dependencies для Debian/Ubuntu;
-- скачивает matching protected artifact из public trial index;
+- скачивает matching protected artifact из public protected index;
 - собирает host fingerprint через protected release eval, без Mix/Cargo;
 - активирует license key на license server;
 - сохраняет `/var/lib/sesame-dvr/license.json`;
@@ -71,7 +80,7 @@ Bootstrap installer:
 Публичный artifact index:
 
 ```text
-https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json
+https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json
 ```
 
 По умолчанию bootstrap/updater берут backward-compatible `tar.gz` package из
@@ -83,8 +92,8 @@ sudo sesame-dvr-update --artifact-package-format tar.zst --preflight-only
 
 Versioned registry также публикует `.deb` packages. Это package format для
 операторских/CI сценариев, где license уже доставляется отдельно; one-line
-trial install по-прежнему должен идти через bootstrap installer.
-В `trial/index.json` у каждого package есть `packageUrl`, `checksumUrl`,
+customer/trial install по-прежнему должен идти через bootstrap installer.
+В `protected/index.json` у каждого package есть `packageUrl`, `checksumUrl`,
 `sha256` и `bytes`; старые поля `artifactJsonUrl`/`artifactSha256` сохранены
 для совместимости bootstrap/updater flow.
 
@@ -125,7 +134,7 @@ sudo sesame-dvr-license fingerprint --raw
 
 ## Update
 
-Проверить и применить последнюю подходящую trial сборку:
+Проверить и применить последнюю подходящую protected сборку:
 
 ```bash
 sudo sesame-dvr-update
@@ -291,7 +300,7 @@ sudo sesame-dvr-update --preflight-only
 ## Troubleshooting
 
 `unsupported OS`:
-сервер не попал в public trial matrix. Нужен отдельный artifact profile или
+сервер не попал в public protected matrix. Нужен отдельный artifact profile или
 явный `--artifact-json-url`.
 
 `license file is missing`:

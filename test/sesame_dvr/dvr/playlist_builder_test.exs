@@ -200,7 +200,7 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
       path,
       Jason.encode!(%{
         "buildId" => "build-protected-test",
-        "channel" => "trial",
+        "channel" => "protected",
         "protected" => true
       })
     )

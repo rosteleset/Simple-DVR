@@ -420,7 +420,7 @@ def sanitize_contract(contract: dict) -> dict:
     result["license"] = {
         "publicKey": license_meta.get("publicKey"),
         "schema": license_meta.get("schema"),
-        "activation": "trial-license-server",
+        "activation": "license-server",
     }
     return result
 

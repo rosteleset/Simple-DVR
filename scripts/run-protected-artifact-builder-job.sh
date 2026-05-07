@@ -6,9 +6,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
 CLIENT="${CLIENT:-onvif.mlzone.ru}"
 COMMIT="${COMMIT:-HEAD}"
-CHANNEL="${CHANNEL:-trial}"
+CHANNEL="${CHANNEL:-protected}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
-REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-build}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-build}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
@@ -38,7 +38,7 @@ usage() {
 Usage:
   $0 [options]
 
-Run the private trial artifact builder job. This wrapper is intended for a
+Run the private protected artifact builder job. This wrapper is intended for a
 trusted CI/cron host: it takes a clean source commit, locks concurrent runs,
 captures a local job log/summary, and delegates the build/publish work to ISDN.
 
@@ -189,7 +189,7 @@ need_cmd() {
 }
 
 die() {
-  echo "run-trial-artifact-builder-job: $*" >&2
+  echo "run-protected-artifact-builder-job: $*" >&2
   exit 1
 }
 
@@ -257,7 +257,7 @@ summary = {
     "publish": {
         "skipped": os.environ["SKIP_PUBLISH"] == "1",
         "publicBaseUrl": os.environ["PUBLIC_BASE_URL"],
-        "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/trial/index.json",
+        "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/protected/index.json",
     },
     "builderImages": {
         "requiredLockPath": os.environ["REQUIRE_DIGEST_LOCK_PATH"] or None,
@@ -387,7 +387,7 @@ print(json.dumps({
     "publish": {
         "skipped": os.environ["SKIP_PUBLISH"] == "1",
         "publicBaseUrl": os.environ["PUBLIC_BASE_URL"],
-        "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/trial/index.json",
+        "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/protected/index.json",
     },
     "builderImages": {
         "requiredLockPath": os.environ["REQUIRE_DIGEST_LOCK_PATH"] or None,
@@ -432,12 +432,14 @@ echo "remote_log=$REMOTE_LOG"
 if [[ "$SKIP_SELF_TESTS" != "1" ]]; then
   echo "Running local script syntax checks"
   bash -n "$ROOT_DIR/scripts/build-protected-artifact.sh"
-  bash -n "$ROOT_DIR/scripts/publish-trial-artifact-matrix.sh"
-  bash -n "$ROOT_DIR/scripts/publish-trial-artifact-matrix-on-isdn.sh"
-  bash -n "$ROOT_DIR/scripts/prepare-isdn-trial-builder-images.sh"
+  bash -n "$ROOT_DIR/scripts/publish-protected-artifact-matrix.sh"
+  bash -n "$ROOT_DIR/scripts/publish-protected-artifact-matrix-on-isdn.sh"
+  bash -n "$ROOT_DIR/scripts/prepare-isdn-protected-builder-images.sh"
   bash -n "$ROOT_DIR/scripts/install-protected-artifact.sh"
+  bash -n "$ROOT_DIR/scripts/bootstrap-protected-install.sh"
   bash -n "$ROOT_DIR/scripts/bootstrap-trial-install.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-update.sh"
+  bash -n "$ROOT_DIR/scripts/sesame-dvr-repair.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-license.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh"
   python3 -m py_compile "$ROOT_DIR/scripts/build-protected-deb-package.py"
@@ -481,6 +483,6 @@ if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
 fi
 
 echo "Starting ISDN matrix publisher"
-"$ROOT_DIR/scripts/publish-trial-artifact-matrix-on-isdn.sh" "${publish_args[@]}"
+"$ROOT_DIR/scripts/publish-protected-artifact-matrix-on-isdn.sh" "${publish_args[@]}"
 
 echo "Private builder job completed"

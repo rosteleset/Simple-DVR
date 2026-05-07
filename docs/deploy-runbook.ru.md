@@ -425,10 +425,10 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
   | sudo bash -s -- --license-key SDVR-TRIAL-...
 ```
 
-Для customer-specific registry используйте тот же bootstrap в customer mode:
+Для customer-specific registry используйте protected bootstrap в customer mode:
 
 ```bash
-curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protected-install.sh \
   | sudo bash -s -- \
       --license-key SDVR-CUSTOMER-... \
       --require-bootstrap-policy
@@ -442,7 +442,7 @@ sudo /usr/local/sbin/sesame-dvr-update --preflight-only
 ```
 
 Wrapper выбирает matching artifact из того же public
-`trial/index.json`, пропускает уже установленный `buildId`, если не передан
+`protected/index.json`, пропускает уже установленный `buildId`, если не передан
 `--force`, и вызывает `install-protected-artifact.sh --repair`, сохраняя
 `config.json`, `license.json`, `license-lease.json` и renewal state.
 
@@ -453,8 +453,8 @@ https://license.sesameware.com/sesame-dvr-license/
 https://license.sesameware.com/sesame-dvr-artifacts/
 ```
 
-Trial artifacts публикуются в
-`https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json`.
+Protected artifacts публикуются в
+`https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json`.
 Штатная матрица: Ubuntu 22.04/24.04, Debian 12/13, `amd64`.
 `arm64` profiles поддерживаются, но собираются только явным `--profile`/
 `--profiles`, чтобы обычный publish не уходил в медленный QEMU/cross-build без
@@ -466,13 +466,13 @@ Artifacts собираются как include-ERTS release, поэтому boots
 Матрицу собрать и опубликовать можно так:
 
 ```bash
-scripts/publish-trial-artifact-matrix.sh --client onvif.mlzone.ru --commit HEAD
+scripts/publish-protected-artifact-matrix.sh --client onvif.mlzone.ru --commit HEAD
 ```
 
 Для регулярного private CI/cron запуска использовать job wrapper:
 
 ```bash
-scripts/run-trial-artifact-builder-job.sh \
+scripts/run-protected-artifact-builder-job.sh \
   --client onvif.mlzone.ru \
   --commit origin/elexir-webrtc
 ```
@@ -485,15 +485,15 @@ lock `.../builders/builder-images.lock.json` с image id/repo digest/platform
 для каждого profile. После утверждения lock можно включить strict mode:
 
 ```bash
-scripts/run-trial-artifact-builder-job.sh \
+scripts/run-protected-artifact-builder-job.sh \
   --commit origin/elexir-webrtc \
-  --require-digest-lock /opt/sesame-dvr-trial-build/builders/builder-images.lock.json
+  --require-digest-lock /opt/sesame-dvr-protected-build/builders/builder-images.lock.json
 ```
 
 Для rehearsal без публикации:
 
 ```bash
-scripts/run-trial-artifact-builder-job.sh \
+scripts/run-protected-artifact-builder-job.sh \
   --commit origin/elexir-webrtc \
   --skip-publish \
   --keep-remote-stage

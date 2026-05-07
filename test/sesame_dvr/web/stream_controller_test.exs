@@ -1039,7 +1039,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
       path,
       Jason.encode!(%{
         "buildId" => "build-protected-test",
-        "channel" => "trial",
+        "channel" => "protected",
         "protected" => true
       })
     )

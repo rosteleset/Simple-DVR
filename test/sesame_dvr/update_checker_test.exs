@@ -13,7 +13,7 @@ defmodule SesameDvr.UpdateCheckerTest do
     buildId: "build-current",
     commit: "abc123",
     commitSha: "abc123456",
-    channel: "trial",
+    channel: "protected",
     protected: true,
     target: %{os: "linux", arch: "amd64", distribution: "Ubuntu 24.04 LTS"}
   }
@@ -86,14 +86,14 @@ defmodule SesameDvr.UpdateCheckerTest do
 
   defp index(build_id) do
     %{
-      "schema" => "sesame-dvr-trial-artifact-index-v1",
+      "schema" => "sesame-dvr-protected-artifact-index-v1",
       "artifacts" => [
         %{
           "os" => "ubuntu",
           "version" => "24.04",
           "arch" => "amd64",
           "profile" => "ubuntu24-amd64",
-          "channel" => "trial",
+          "channel" => "protected",
           "buildId" => build_id,
           "sourceCommit" => "abc123456",
           "artifactJsonUrl" => "https://example.test/artifact.json",

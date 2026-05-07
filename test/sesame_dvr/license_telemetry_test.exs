@@ -10,7 +10,7 @@ defmodule SesameDvr.LicenseTelemetryTest do
         version_info: %{
           appVersion: "0.1.0",
           buildId: "build-test",
-          channel: "trial",
+          channel: "protected",
           protected: true,
           target: %{os: "linux", arch: "amd64"}
         },

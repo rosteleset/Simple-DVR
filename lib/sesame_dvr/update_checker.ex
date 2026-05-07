@@ -3,7 +3,7 @@ defmodule SesameDvr.UpdateChecker do
 
   alias SesameDvr.Version
 
-  @default_index_url "https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json"
+  @default_index_url "https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json"
   @default_timeout_ms 15_000
 
   def status(opts \\ []) do

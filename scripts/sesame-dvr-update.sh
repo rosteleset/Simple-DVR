@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_NAME="$(basename "$0")"
 UPDATER_VERSION="1"
 
-ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
+ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json}"
 ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
@@ -58,7 +58,7 @@ usage() {
 Usage:
   $SCRIPT_NAME [options]
 
-Download the latest matching Sesame DVR artifact from the public trial index and
+Download the latest matching Sesame DVR artifact from the public protected index and
 run the protected artifact installer in repair/update mode.
 
 Options:
@@ -191,7 +191,7 @@ require_arg() {
 apply_install_profile() {
   local profile="$1"
   case "$profile" in
-    standard|trial|protected|rbt|rosintek)
+    standard|protected|rbt|rosintek)
       INSTALL_DIR="/opt/sesame-dvr"
       STATE_DIR="/var/lib/sesame-dvr"
       TMP_DIR="/var/dvr/tmp"
@@ -370,7 +370,7 @@ host_arch() {
   case "$arch" in
     x86_64|amd64) printf '%s\n' "amd64" ;;
     aarch64|arm64) printf '%s\n' "arm64" ;;
-    *) die "unsupported architecture $arch; no public trial artifact is available" ;;
+    *) die "unsupported architecture $arch; no public protected artifact is available" ;;
   esac
 }
 
@@ -1206,7 +1206,7 @@ artifact = {key: value for key, value in artifact.items() if value not in (None,
 request = {
     "licenseId": payload.get("licenseId"),
     "fingerprint": os.environ["FINGERPRINT"],
-    "buildChannel": contract.get("channel") or "trial",
+    "buildChannel": contract.get("channel") or "protected",
     "buildId": contract.get("buildId"),
     "artifact": artifact,
 }
@@ -1385,7 +1385,7 @@ artifact = {key: value for key, value in artifact.items() if value not in (None,
 request = {
     "licenseId": payload.get("licenseId"),
     "fingerprint": os.environ["FINGERPRINT"],
-    "buildChannel": contract.get("channel") or "trial",
+    "buildChannel": contract.get("channel") or "protected",
     "buildId": contract.get("buildId"),
     "artifact": artifact,
 }

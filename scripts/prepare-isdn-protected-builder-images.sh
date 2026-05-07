@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
-REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-builders}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-builders}"
 DIGEST_LOCK_PATH="${DIGEST_LOCK_PATH:-}"
 REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
 RESET_CACHE=0
@@ -32,7 +32,7 @@ Options:
   --digest-lock PATH        Remote builder image audit JSON. Default: <remote-work-dir>/builder-images.lock.json
   --require-digest-lock PATH
                             Fail if prepared image identities differ from this remote lock JSON.
-  --profile NAME            Prepare one trial profile. Can be repeated.
+  --profile NAME            Prepare one protected artifact profile. Can be repeated.
   --profiles "A B C"        Prepare the given space-separated profiles.
   --reset-cache             Remove BEAM build/deps/cache volumes before warming.
   --install-binfmt          Install arm64 binfmt on the remote host when needed.
@@ -166,7 +166,7 @@ log() {
 }
 
 die() {
-  echo "prepare-isdn-trial-builder-images: $*" >&2
+  echo "prepare-isdn-protected-builder-images: $*" >&2
   exit 1
 }
 
@@ -551,8 +551,8 @@ done
 
 write_image_lock
 verify_required_image_lock
-log "prepared ${#profiles[@]} trial builder profile(s)"
+log "prepared ${#profiles[@]} protected builder profile(s)"
 REMOTE_SCRIPT
 
-echo "Prepared trial builder images on $REMOTE" >&2
+echo "Prepared protected builder images on $REMOTE" >&2
 echo "Remote builder image lock: $REMOTE:$DIGEST_LOCK_PATH" >&2

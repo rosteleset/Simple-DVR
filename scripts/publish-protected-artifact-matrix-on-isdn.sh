@@ -6,9 +6,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
 CLIENT="${CLIENT:-onvif.mlzone.ru}"
 COMMIT="${COMMIT:-HEAD}"
-CHANNEL="${CHANNEL:-trial}"
+CHANNEL="${CHANNEL:-protected}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
-REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-build}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-build}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
@@ -31,7 +31,7 @@ usage() {
 Usage:
   $0 [options]
 
-Build the trial artifact matrix on ISDN and publish it from the same host.
+Build the protected artifact matrix on ISDN and publish it from the same host.
 
 Options:
   --license-repo PATH       Local SesameDVR-License-Keys path. Default: $LICENSE_REPO
@@ -254,7 +254,7 @@ if [[ "$SKIP_BUILDER_PREPARE" != "1" ]]; then
   if [[ "$REBUILD_NATIVE_IMAGES" == "1" ]]; then
     prepare_args+=(--rebuild-native-images)
   fi
-  "$ROOT_DIR/scripts/prepare-isdn-trial-builder-images.sh" "${prepare_args[@]}"
+  "$ROOT_DIR/scripts/prepare-isdn-protected-builder-images.sh" "${prepare_args[@]}"
 fi
 
 UPLOAD_DIR="$REMOTE_WORK_DIR/upload"
@@ -268,7 +268,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$TMP_DIR" -czf - \
   "$(basename "$LICENSE_INPUT")" |
   ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; tar -xzf - -C $UPLOAD_Q"
 
-echo "Running trial artifact matrix build on $REMOTE" >&2
+echo "Running protected artifact matrix build on $REMOTE" >&2
 set +e
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
   "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") bash -s" <<'REMOTE_SCRIPT'
@@ -283,7 +283,7 @@ log() {
 }
 
 die() {
-  echo "publish-trial-artifact-matrix-on-isdn: $*" >&2
+  echo "publish-protected-artifact-matrix-on-isdn: $*" >&2
   exit 1
 }
 
@@ -336,16 +336,18 @@ log "unpacking license input"
 tar -xzf "$LICENSE_INPUT" -C "$LICENSE_DIR"
 
 bash -n "$SOURCE_DIR/scripts/build-protected-artifact.sh"
-bash -n "$SOURCE_DIR/scripts/publish-trial-artifact-matrix.sh"
+bash -n "$SOURCE_DIR/scripts/publish-protected-artifact-matrix.sh"
 bash -n "$SOURCE_DIR/scripts/install-protected-artifact.sh"
+bash -n "$SOURCE_DIR/scripts/bootstrap-protected-install.sh"
 bash -n "$SOURCE_DIR/scripts/bootstrap-trial-install.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-update.sh"
+bash -n "$SOURCE_DIR/scripts/sesame-dvr-repair.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-license.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
 python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
 log "building profiles: $PROFILE_LIST"
-"$SOURCE_DIR/scripts/publish-trial-artifact-matrix.sh" \
+"$SOURCE_DIR/scripts/publish-protected-artifact-matrix.sh" \
   --license-repo "$LICENSE_DIR" \
   --client "$CLIENT" \
   --commit "$COMMIT_SHA" \
@@ -363,8 +365,8 @@ fi
 
 log "publishing staged artifacts to $REMOTE_ROOT"
 install -d -m 0755 "$REMOTE_ROOT"
-if [[ -d "$STAGE_DIR/trial" ]]; then
-  find "$STAGE_DIR/trial" -type d -name latest -print |
+if [[ -d "$STAGE_DIR/protected" ]]; then
+  find "$STAGE_DIR/protected" -type d -name latest -print |
     while IFS= read -r latest_dir; do
       rel="${latest_dir#$STAGE_DIR/}"
       rm -rf "$REMOTE_ROOT/$rel"
@@ -375,13 +377,15 @@ chown -R root:root "$REMOTE_ROOT"
 find "$REMOTE_ROOT" -type d -exec chmod 0755 {} +
 find "$REMOTE_ROOT" -type f -exec chmod 0644 {} +
 chmod 0755 \
+  "$REMOTE_ROOT/bootstrap-protected-install.sh" \
   "$REMOTE_ROOT/bootstrap-trial-install.sh" \
   "$REMOTE_ROOT/install-protected-artifact.sh" \
   "$REMOTE_ROOT/sesame-dvr-update.sh" \
+  "$REMOTE_ROOT/sesame-dvr-repair.sh" \
   "$REMOTE_ROOT/sesame-dvr-license.sh" \
   "$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh"
 
-log "published trial artifact index: $PUBLIC_BASE_URL/trial/index.json"
+log "published protected artifact index: $PUBLIC_BASE_URL/protected/index.json"
 REMOTE_SCRIPT
 remote_rc=$?
 set -e
@@ -393,5 +397,5 @@ if [[ "$remote_rc" -ne 0 ]]; then
   exit "$remote_rc"
 fi
 
-echo "Published trial artifact matrix from $REMOTE" >&2
-echo "Public index: $PUBLIC_BASE_URL/trial/index.json"
+echo "Published protected artifact matrix from $REMOTE" >&2
+echo "Public index: $PUBLIC_BASE_URL/protected/index.json"

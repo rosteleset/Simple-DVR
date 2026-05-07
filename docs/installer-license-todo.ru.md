@@ -5,7 +5,7 @@
 artifact constraints, runtime `LicenseGuard`, signed lease verifier, blocked
 runtime state, deploy `onvif.mlzone.ru`, protected deploy
 `video-server.freedom1.ru` через artifact-only installer, public trial license
-server, trial artifact matrix на `isdn.sesameware.com` и runtime/admin update
+server, protected artifact matrix на `isdn.sesameware.com` и runtime/admin update
 flow MVP.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
@@ -33,7 +33,7 @@ fallback вместо protected NIF path.
   `customerId`, `features`, `limits`, `keyId` и optional artifact constraints:
   channel/build id/source commit/protected flag/target OS/arch.
 - Public trial MVP использует общий include-ERTS protected artifact matrix в
-  channel `trial`; license server привязывает trial license к host fingerprint
+  channel `protected`; license server привязывает trial license к host fingerprint
   на этапе установки. Общий artifact не пересобирается под каждый trial host.
 - Online license server выдает короткоживущий signed `license-lease.json`.
   Базовая политика lease: `validUntil = issuedAt + 72h`; default renewal
@@ -65,7 +65,7 @@ fallback вместо protected NIF path.
   - `video-server`/`otp281-ffmpeg58`: no-ERTS release под серверный
     OTP/ERTS 28.1/16.1 и свежий Linux `x86-64` NIF, собранный в отдельном
     Debian bullseye/FFmpeg `libavformat58` Docker builder.
-  - trial matrix default profiles: Ubuntu 22.04, Ubuntu 24.04, Debian 12,
+  - protected matrix default profiles: Ubuntu 22.04, Ubuntu 24.04, Debian 12,
     Debian 13 для `amd64`; эти artifacts собираются как include-ERTS releases,
     чтобы клиентскому серверу не требовался установленный Erlang/OTP;
     `arm64` поддерживается profile-ами, но собирается только по явному
@@ -255,14 +255,14 @@ fallback вместо protected NIF path.
     подписанной HttpOnly session cookie, таблица activations/licenses, detail
     panel, audit panel, actions
     active/suspended/revoked;
-- опубликован первый static trial artifact bucket:
+- опубликован первый static protected artifact bucket:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
-  - `trial/index.json` штатно содержит 4 artifacts: Ubuntu 22.04/24.04 и
+  - `protected/index.json` штатно содержит 4 artifacts: Ubuntu 22.04/24.04 и
     Debian 12/13 для `amd64`; `arm64` artifacts собираются и публикуются
     отдельно по явному запросу;
-  - index schema v2 сохраняет backward-compatible `artifactJsonUrl` на
+  - protected index schema сохраняет backward-compatible `artifactJsonUrl` на
     `latest/artifact.json`, но дополнительно публикует versioned registry path
-    `trial/<os>-<version>/<arch>/<build-id>/`;
+    `protected/<os>-<version>/<arch>/<build-id>/`;
   - public package names приведены к release-style формату
     `sesame-dvr_<build>_<target>_<arch>_protected.tar.gz`;
   - если на builder host есть `zstd`, рядом публикуется optional
@@ -274,16 +274,16 @@ fallback вместо protected NIF path.
     `packageUrl`, `checksumUrl`, `sha256`, `bytes`;
   - текущая матрица собрана от source commit
     `ab34df8bbe9854cd3fec58043d739e1eaeb4436f`;
-  - рядом опубликованы `bootstrap-trial-install.sh` и
-    `install-protected-artifact.sh`;
+  - рядом опубликованы `bootstrap-protected-install.sh`,
+    `bootstrap-trial-install.sh` и `install-protected-artifact.sh`;
   - public artifacts sanitized: без customer `license.json`, fingerprint,
     AppleDouble/macOS metadata и private keys;
-- есть `scripts/publish-trial-artifact-matrix.sh`:
+- есть `scripts/publish-protected-artifact-matrix.sh`:
   - собирает matrix artifacts через `scripts/build-protected-artifact.sh`;
   - staging tree формирует под layout
-    `trial/<os>-<version>/<arch>/latest/` и versioned
-    `trial/<os>-<version>/<arch>/<build-id>/`;
-  - генерирует public `trial/index.json`;
+    `protected/<os>-<version>/<arch>/latest/` и versioned
+    `protected/<os>-<version>/<arch>/<build-id>/`;
+  - генерирует public `protected/index.json`;
   - добавляет package metadata для `tar.gz` и optional `tar.zst`;
   - поддерживает публикацию bootstrap/server-side installer scripts вместе с
     artifacts.
@@ -291,9 +291,9 @@ fallback вместо protected NIF path.
   - доступ к клиентскому серверу выполнялся напрямую с рабочей машины, без SSH
     jump через `isdn`;
   - текущий server был забэкаплен перед установкой;
-  - trial artifact `ubuntu24-amd64` был скачан публичным bootstrap installer;
+  - protected artifact `ubuntu24-amd64` был скачан публичным bootstrap installer;
   - существующий `config.json`/stream settings сохранены;
-  - smoke прошёл: service active, protected trial build, valid trial license,
+  - smoke прошёл: service active, protected build, valid trial license,
     API/streams доступны, архив пишет новые segments;
   - временные bootstrap dirs и trial key очищены после установки.
 - fingerprint hardening:
@@ -339,7 +339,7 @@ fallback вместо protected NIF path.
     admin portal.
 - runtime/admin update flow MVP:
   - `GET /api/system/update/status` и `POST /api/system/update/check`
-    выбирают latest artifact из public trial index под host OS/version/arch;
+    выбирают latest artifact из public protected index под host OS/version/arch;
   - `POST /api/system/update/start` запускает update через минимальный
     privileged systemd one-shot launcher без shell interpolation;
   - `/usr/local/sbin/sesame-dvr-repair` выбирает установленный `buildId` из
@@ -394,7 +394,7 @@ fallback вместо protected NIF path.
   - если runtime metadata содержит `anchor.required=true`, native capability
     checks fail-closed с `anchor_required`, пока anchor не загружен и не
     прошёл checksum check;
-  - текущие trial/customer artifacts имеют `anchor.required=false`, поэтому
+  - текущие protected/customer artifacts имеют `anchor.required=false`, поэтому
     поведение действующих установок не меняется.
 
 Ближайший практический долг:
@@ -494,10 +494,10 @@ fallback вместо protected NIF path.
     `--require-license-public-key-id`/`--require-license-public-key-version`
     остаются дополнительными explicit constraints;
   - [x] private builder job wrapper:
-    `scripts/run-trial-artifact-builder-job.sh` делает clean guards, lock,
+    `scripts/run-protected-artifact-builder-job.sh` делает clean guards, lock,
     local job log/summary и вызывает ISDN matrix publisher;
   - [x] builder image identity audit:
-    `scripts/prepare-isdn-trial-builder-images.sh` пишет
+    `scripts/prepare-isdn-protected-builder-images.sh` пишет
     `builder-images.lock.json` с image id/repo digest/platform для каждого
     profile;
   - [x] strict builder image identity enforcement через
@@ -523,22 +523,22 @@ fallback вместо protected NIF path.
     `ERL_CRASH_DUMP=/dev/null`;
   - diagnostic dump остаётся только explicit operator override во временный
     закрытый путь.
-- [x] Ввести первый static download bucket для trial artifacts:
+- [x] Ввести первый static download bucket для protected artifacts:
   - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
-  - public `trial/index.json` для выбора artifact по OS/version/arch;
+  - public `protected/index.json` для выбора artifact по OS/version/arch;
   - sanitized `artifact.json`/`manifest.json` без customer license/fingerprint;
   - bootstrap и server-side installer публикуются рядом с artifacts.
-- [x] Собрать и опубликовать первую trial artifact matrix:
+- [x] Собрать и опубликовать первую protected artifact matrix:
   - Ubuntu 22.04 LTS `amd64`;
   - Ubuntu 24.04 LTS `amd64`;
   - Debian 12 bookworm `amd64`;
   - Debian 13 trixie `amd64`;
   - `arm64` profiles есть, но временно не входят в default matrix до появления
     реальных клиентов на этой архитектуре;
-  - все artifacts include-ERTS, protected, channel `trial`;
+  - все artifacts include-ERTS, protected, channel `protected`;
   - public index verified: tarball SHA/size checks match.
-- [x] Добавить public `sesame-dvr-update` MVP для trial/static artifacts:
-  - wrapper скачивает matching artifact из `trial/index.json`;
+- [x] Добавить public `sesame-dvr-update` MVP для protected/static artifacts:
+  - wrapper скачивает matching artifact из `protected/index.json`;
   - скачивает свежий `install-protected-artifact.sh`;
   - сравнивает selected `buildId` с установленным
     `/var/lib/sesame-dvr/installed-artifact-contract.json`;
@@ -588,7 +588,7 @@ fallback вместо protected NIF path.
   - protected no-ERTS artifact metadata;
   - startup offline license verification code уже скомпилирован в release.
 - [x] Перенести packer в CI/private builder job:
-  `scripts/run-trial-artifact-builder-job.sh` можно запускать из cron/CI на
+  `scripts/run-protected-artifact-builder-job.sh` можно запускать из cron/CI на
   доверенной машине; сам build/publish остаётся на ISDN builder host.
 - [x] Вручную сформировать customer-specific package для текущих первых
   protected hosts:
@@ -635,15 +635,16 @@ fallback вместо protected NIF path.
   - не запускает сборку на целевом сервере.
 - [x] Добавить public 60-day trial bootstrap wrapper для первого
   self-service потока:
-  - `scripts/bootstrap-trial-install.sh`;
+  - `scripts/bootstrap-trial-install.sh` поверх общего
+    `scripts/bootstrap-protected-install.sh`;
   - считает fingerprint без исходников/Mix/Cargo;
   - активирует signed trial `license.json` через
     `https://isdn.sesameware.com/sesame-dvr-license/`;
   - скачивает installer + artifact metadata/tarball из
     `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
-  - выбирает artifact по `trial/index.json` для Ubuntu/Debian `amd64`
+  - выбирает artifact по `protected/index.json` для Ubuntu/Debian `amd64`
     default matrix; `arm64` можно добавить публикацией явных profiles;
-  - штатные trial artifacts собираются как include-ERTS release;
+  - штатные protected artifacts собираются как include-ERTS release;
   - вызывает server-side install/update primitive без сборки.
 - [x] Прогнать public trial bootstrap на `rbt.rosintek.net` как первый
   clean-machine acceptance test:
@@ -680,7 +681,7 @@ fallback вместо protected NIF path.
 
 ## Phase 1: installer без сборки на сервере клиента
 
-- [x] Сделать public trial bootstrap installer для MVP:
+- [x] Сделать public trial bootstrap wrapper для MVP:
 
 ```bash
 curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
@@ -1243,7 +1244,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     enable primary service, restart/check active when license already exists;
   - package includes update/license/support helpers under `/usr/sbin`;
   - package intentionally does not embed customer license or activation key.
-- [x] `sesame-dvr-update` MVP для текущего static trial flow:
+- [x] `sesame-dvr-update` MVP для текущего static protected flow:
   - выбирает artifact из public index по OS/version/arch;
   - скачивает artifact contract/tarball/checksum/manifest и installer;
   - пропускает уже установленный `buildId`, если не передан `--force`;
@@ -1390,7 +1391,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     staged/current anchor symlink из backup.
 - [x] Support multiple servers:
   - installer/update/bootstrap поддерживают `--install-profile`:
-    `standard`/`trial`/`protected`, `rbt`/`rosintek`, `video-server`, `onvif`;
+    `standard`/`protected`, `rbt`/`rosintek`, `video-server`, `onvif`;
   - profile задаёт per-server defaults для `/var/dvr/tmp`, state dir, dvr root,
     install dir и service names;
   - ручные CLI overrides остаются доступными и применяются в порядке аргументов.
@@ -1435,7 +1436,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     `scripts/sesame-dvr-license.sh fingerprint`;
   - [x] bootstrap trial install ставит helper как
     `/usr/local/sbin/sesame-dvr-license`;
-  - [x] trial artifact registry публикует helper/support scripts рядом с
+  - [x] protected artifact registry публикует helper/support scripts рядом с
     bootstrap, installer, updater и repair helper;
   - [x] standalone safe support bundle script:
     `scripts/sesame-dvr-support-diagnostics.sh`;
@@ -1526,7 +1527,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 16g. Расширить admin portal: trial key generation, install command copy,
   disabled activation keys.
 - [x] 16h. Добавить runtime/statistics telemetry ingest и отображение в portal.
-- [x] 16b. Собрать и опубликовать public trial artifact matrix на `isdn`.
+- [x] 16b. Собрать и опубликовать public protected artifact matrix на `isdn`.
 - [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
 - [x] 16d. Сделать operator flow/runbook для trial keys.

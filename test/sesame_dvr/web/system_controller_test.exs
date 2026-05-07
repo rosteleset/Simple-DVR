@@ -372,7 +372,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
           "buildId" => "build-current",
           "commit" => "abc123",
           "commitSha" => "abc123456",
-          "channel" => "trial",
+          "channel" => "protected",
           "protected" => true,
           "target" => %{"os" => "linux", "arch" => "amd64", "distribution" => "Ubuntu 24.04 LTS"}
         })
@@ -394,14 +394,14 @@ defmodule SesameDvr.Web.SystemControllerTest do
       :sesame_dvr,
       :artifact_index_json,
       Jason.encode!(%{
-        "schema" => "sesame-dvr-trial-artifact-index-v1",
+        "schema" => "sesame-dvr-protected-artifact-index-v1",
         "artifacts" => [
           %{
             "os" => "ubuntu",
             "version" => "24.04",
             "arch" => "amd64",
             "profile" => "ubuntu24-amd64",
-            "channel" => "trial",
+            "channel" => "protected",
             "buildId" => "build-new",
             "artifactJsonUrl" => "https://example.test/artifact.json"
           }
@@ -456,7 +456,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
             "version" => "24.04",
             "arch" => "amd64",
             "profile" => "ubuntu24-amd64",
-            "channel" => "trial",
+            "channel" => "protected",
             "buildId" => "build-new",
             "artifactJsonUrl" => "https://example.test/artifact.json"
           }

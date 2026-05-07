@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
 CLIENT="${CLIENT:-onvif.mlzone.ru}"
 COMMIT="${COMMIT:-HEAD}"
-CHANNEL="${CHANNEL:-trial}"
+CHANNEL="${CHANNEL:-protected}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
@@ -127,7 +127,7 @@ if [[ -n "$REQUESTED_STAGE_DIR" ]]; then
   rm -rf "$STAGE_DIR"
   mkdir -p "$STAGE_DIR"
 else
-  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-trial-public.XXXXXX")"
+  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-protected-public.XXXXXX")"
 fi
 INDEX_ITEMS="$STAGE_DIR/.index-items.jsonl"
 BUILT_DIRS=()
@@ -157,7 +157,7 @@ profile_target() {
       printf '%s\t%s\t%s\n' "debian" "13" "${profile##*-}"
       ;;
     *)
-      echo "Unsupported trial profile: $profile" >&2
+      echo "Unsupported protected artifact profile: $profile" >&2
       exit 2
       ;;
   esac
@@ -298,8 +298,8 @@ target_slug = f"{safe_part(os_id)}-{os_version_slug}"
 package_base = f"sesame-dvr_{package_version}_{safe_part(os_id)}{os_version_slug}_{safe_part(arch)}_protected"
 tar_gz_name = package_base + ".tar.gz"
 
-latest_rel = f"trial/{target_slug}/{arch}/latest"
-versioned_rel = f"trial/{target_slug}/{arch}/{package_version}"
+latest_rel = f"protected/{target_slug}/{arch}/latest"
+versioned_rel = f"protected/{target_slug}/{arch}/{package_version}"
 latest_dir = stage_dir / latest_rel
 versioned_dir = stage_dir / versioned_rel
 latest_url = f"{public_base_url}/{latest_rel}"
@@ -315,7 +315,7 @@ def sanitized_contract(format_name, package_name, sha256, bytes_count):
     result["license"] = {
         "publicKey": public_key,
         "schema": license_meta.get("schema"),
-        "activation": "trial-license-server",
+        "activation": "license-server",
     }
     result_files = result.setdefault("files", {})
     result_files["artifact"] = {
@@ -360,7 +360,7 @@ def write_package(directory, package_name, package_path, format_name, sha256, by
     (directory / "README.md").write_text(
         "\n".join(
             [
-                "# SesameDVR trial artifact",
+                "# SesameDVR protected artifact",
                 "",
                 f"Profile: {profile}",
                 f"Build ID: {build_id}",
@@ -508,12 +508,13 @@ with open(index_items, "a", encoding="utf-8") as handle:
 PY
 
   if [[ "$profile" == "ubuntu24-amd64" ]]; then
-    mkdir -p "$STAGE_DIR/trial/linux-amd64/latest"
-    cp -a "$STAGE_DIR/trial/${os_id}-${version_id}/${arch}/latest/." "$STAGE_DIR/trial/linux-amd64/latest/"
+    mkdir -p "$STAGE_DIR/protected/linux-amd64/latest"
+    cp -a "$STAGE_DIR/protected/${os_id}-${version_id}/${arch}/latest/." "$STAGE_DIR/protected/linux-amd64/latest/"
   fi
 }
 
 finalize_index() {
+  install -m 0755 "$ROOT_DIR/scripts/bootstrap-protected-install.sh" "$STAGE_DIR/bootstrap-protected-install.sh"
   install -m 0755 "$ROOT_DIR/scripts/bootstrap-trial-install.sh" "$STAGE_DIR/bootstrap-trial-install.sh"
   install -m 0755 "$ROOT_DIR/scripts/install-protected-artifact.sh" "$STAGE_DIR/install-protected-artifact.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-update.sh" "$STAGE_DIR/sesame-dvr-update.sh"
@@ -521,7 +522,7 @@ finalize_index() {
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-license.sh" "$STAGE_DIR/sesame-dvr-license.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh" "$STAGE_DIR/sesame-dvr-support-diagnostics.sh"
 
-  python3 - "$INDEX_ITEMS" "$STAGE_DIR/trial/index.json" "$PUBLIC_BASE_URL" <<'PY'
+  python3 - "$INDEX_ITEMS" "$STAGE_DIR/protected/index.json" "$PUBLIC_BASE_URL" <<'PY'
 import datetime as dt
 import json
 import sys
@@ -535,10 +536,11 @@ if Path(items_path).exists():
 
 items.sort(key=lambda item: (item["os"], item["version"], item["arch"]))
 index = {
-    "schema": "sesame-dvr-trial-artifact-index-v2",
+    "schema": "sesame-dvr-protected-artifact-index-v1",
     "generatedAt": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     "installerUrl": f"{public_base_url}/install-protected-artifact.sh",
-    "bootstrapUrl": f"{public_base_url}/bootstrap-trial-install.sh",
+    "bootstrapUrl": f"{public_base_url}/bootstrap-protected-install.sh",
+    "trialBootstrapUrl": f"{public_base_url}/bootstrap-trial-install.sh",
     "updaterUrl": f"{public_base_url}/sesame-dvr-update.sh",
     "repairUrl": f"{public_base_url}/sesame-dvr-repair.sh",
     "licenseHelperUrl": f"{public_base_url}/sesame-dvr-license.sh",
@@ -561,8 +563,8 @@ upload_stage() {
       install -d -m 0755 '$REMOTE_ROOT'
       tmp=\$(mktemp -d /tmp/sesame-dvr-artifacts.XXXXXX)
       tar -xzf - -C \"\$tmp\"
-      if [ -d \"\$tmp/trial\" ]; then
-        find \"\$tmp/trial\" -type d -name latest -print |
+      if [ -d \"\$tmp/protected\" ]; then
+        find \"\$tmp/protected\" -type d -name latest -print |
           while IFS= read -r latest_dir; do
             rel=\${latest_dir#\"\$tmp\"/}
             rm -rf '$REMOTE_ROOT'/\"\$rel\"
@@ -574,6 +576,7 @@ upload_stage() {
       find '$REMOTE_ROOT' -type d -exec chmod 0755 {} +
       find '$REMOTE_ROOT' -type f -exec chmod 0644 {} +
       chmod 0755 \
+        '$REMOTE_ROOT/bootstrap-protected-install.sh' \
         '$REMOTE_ROOT/bootstrap-trial-install.sh' \
         '$REMOTE_ROOT/install-protected-artifact.sh' \
         '$REMOTE_ROOT/sesame-dvr-update.sh' \
@@ -594,8 +597,8 @@ done
 finalize_index
 upload_stage
 
-echo "Published trial artifact matrix:"
+echo "Published protected artifact matrix:"
 for artifact_dir in "${BUILT_DIRS[@]}"; do
   echo "  $artifact_dir"
 done
-echo "Public index: $PUBLIC_BASE_URL/trial/index.json"
+echo "Public index: $PUBLIC_BASE_URL/protected/index.json"
