@@ -24,10 +24,12 @@ protected-сборке работать fail-closed.
   missing metadata даёт 503, unsupported codec даёт 415.
 - License feature checks больше не разрешают protected capabilities, если
   валидная required-лицензия не содержит `features` или содержит пустой список.
+- Protected runtime больше не может молча потерять `server-version.json`: systemd
+  и installer preflight выставляют обязательный protected version metadata mode,
+  а artifact checker требует `priv/server-version.json` с `protected: true`.
 
 Основные оставшиеся кандидаты на удаление:
 
-- `Version.info()` fallback на git/runtime defaults для protected artifacts.
 - Dev secret fallback в `license_anchor.so`, который нельзя допускать в
   protected release build.
 - Мёртвый `FFmpegNifProducer.compatible?/2`, который всегда возвращает `true`,
@@ -39,7 +41,6 @@ protected-сборке работать fail-closed.
 
 | Механизм | Где | Текущее поведение | Предложение |
 | --- | --- | --- | --- |
-| `Version.info()` fallback для protected | `lib/sesame_dvr/version.ex` | Если `server-version.json` потерян или не читается, runtime падает назад на git/fallback info, где `protected` и `anchor.required` не выставлены. | Для protected artifacts metadata должна быть обязательной. Если expected protected/anchor build потерял version info, нужно fail-fast, а не становиться unprotected по умолчанию. |
 | `license_anchor.so` dev secret | `native/license_anchor/src/lib.rs` | Если secret не передан на build, anchor использует `development-anchor-secret`. | Для protected anchor build сделать build-time failure при пустом secret. Dev fallback оставить только для локальных тестов с явным dev profile. |
 | `FFmpegNifProducer.compatible?/2` | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex`, `lib/sesame_dvr/ingest/producer.ex` | `compatible?/2` всегда `true`, но `Producer.module/2` всё ещё выглядит так, будто может fallback-иться на CLI при несовместимости. | Удалить `compatible?/2` и ветку `else: FFmpegProducer`. Реальная проверка должна быть только native/license start check. |
 
@@ -89,6 +90,7 @@ protected-сборке работать fail-closed.
 | Unknown `authMode -> none` / playback catch-all allow | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/web/playback_auth.ex` | Unknown `authMode` теперь возвращает `:invalid_auth_mode`, а unknown runtime auth mode возвращает HTTP 403. |
 | WHEP video codec fallback в `h264` | `lib/sesame_dvr/web/whep_controller.ex` | WHEP требует текущий ffprobe/runtime video codec: `h264`/`avc1` -> `h264`, `hevc`/`h265` -> `h265`, missing metadata -> 503, unsupported codec -> 415. |
 | License features `nil`/`[] -> :ok` | `lib/sesame_dvr/license_guard.ex` | Required-лицензия без `features` или с пустым списком теперь получает `feature_disabled`; `not_required` сохранён только для dev/unprotected режима. |
+| `Version.info()` fallback для protected | `lib/sesame_dvr/version.ex`, `scripts/check-protected-artifact.py`, `scripts/install-protected-artifact.sh`, `scripts/build-protected-deb-package.py` | `SESAME_DVR_PROTECTED_RUNTIME=true` требует readable protected `server-version.json`; protected artifacts без такого файла теперь rejected до публикации/установки. |
 
 ## Отдельные cleanup-заметки
 
@@ -104,8 +106,7 @@ protected-сборке работать fail-closed.
 
 ## Рекомендуемый порядок удаления
 
-1. Усилить protected artifact detection: обязательный `server-version.json` для
-   protected/anchor builds, запрет dev anchor secret в protected build.
+1. Запретить dev anchor secret в protected build.
 2. Упростить ingest selector: убрать мёртвый `compatible?/2`, undocumented
    aliases и silent fallback на default для unknown producer.
 3. Провести одноразовую config migration и удалить typo/legacy config keys.

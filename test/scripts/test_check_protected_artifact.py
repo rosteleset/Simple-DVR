@@ -2,6 +2,7 @@
 
 import io
 import gzip
+import json
 import subprocess
 import struct
 import tarfile
@@ -12,6 +13,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER = ROOT / "scripts" / "check-protected-artifact.py"
+VERSION_MEMBER = "sesame_dvr/lib/sesame_dvr-0.1.0/priv/server-version.json"
+PROTECTED_VERSION = json.dumps(
+    {
+        "schema": "sesame-dvr-version-v1",
+        "protected": True,
+        "buildId": "test-build",
+        "anchor": {"required": False},
+    }
+)
 
 
 def fake_beam(chunks):
@@ -33,9 +43,11 @@ def write_artifact(path, members):
 
 
 class CheckProtectedArtifactTest(unittest.TestCase):
-    def run_checker(self, members):
+    def run_checker(self, members, include_version=True):
         with tempfile.TemporaryDirectory() as tmp:
             artifact = Path(tmp) / "artifact.tar.gz"
+            if include_version and VERSION_MEMBER not in members:
+                members = {**members, VERSION_MEMBER: PROTECTED_VERSION}
             write_artifact(artifact, members)
             return subprocess.run(
                 [str(CHECKER), str(artifact)],
@@ -57,6 +69,38 @@ class CheckProtectedArtifactTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("protected artifact check passed", result.stdout)
+
+    def test_rejects_artifact_without_protected_version_info(self):
+        result = self.run_checker(
+            {
+                "sesame_dvr/lib/sesame_dvr-0.1.0/ebin/Elixir.SesameDvr.beam": fake_beam(
+                    [("Code", b"ok")]
+                ),
+            },
+            include_version=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no protected version info", result.stderr)
+
+    def test_rejects_unprotected_version_info(self):
+        result = self.run_checker(
+            {
+                "sesame_dvr/lib/sesame_dvr-0.1.0/ebin/Elixir.SesameDvr.beam": fake_beam(
+                    [("Code", b"ok")]
+                ),
+                VERSION_MEMBER: json.dumps(
+                    {
+                        "schema": "sesame-dvr-version-v1",
+                        "protected": False,
+                        "anchor": {"required": False},
+                    }
+                ),
+            },
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("version info is not protected", result.stderr)
 
     def test_rejects_source_files(self):
         result = self.run_checker(

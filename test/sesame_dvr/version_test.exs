@@ -108,6 +108,49 @@ defmodule SesameDvr.VersionTest do
     assert Version.protected?() == false
   end
 
+  test "raises when version info is required but missing" do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_missing_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+    old_required = System.get_env("SESAME_DVR_VERSION_INFO_REQUIRED")
+
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+    System.put_env("SESAME_DVR_VERSION_INFO_REQUIRED", "true")
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      restore_env("SESAME_DVR_VERSION_INFO_REQUIRED", old_required)
+    end)
+
+    assert_raise RuntimeError, ~r/version info is required.*does not exist/, fn ->
+      Version.info()
+    end
+  end
+
+  test "protected runtime rejects unprotected version metadata" do
+    path = Path.join(System.tmp_dir!(), "sms_version_#{System.unique_integer([:positive])}.json")
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+    old_protected_runtime = System.get_env("SESAME_DVR_PROTECTED_RUNTIME")
+
+    File.write!(path, Jason.encode!(%{"buildId" => "dev-build", "protected" => false}))
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+    System.put_env("SESAME_DVR_PROTECTED_RUNTIME", "true")
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      restore_env("SESAME_DVR_PROTECTED_RUNTIME", old_protected_runtime)
+      File.rm(path)
+    end)
+
+    assert_raise RuntimeError, ~r/protected runtime requires protected version info/, fn ->
+      Version.info()
+    end
+  end
+
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
 end

@@ -175,6 +175,8 @@ Environment=SESAME_DVR_ROLE={role}
 Environment=SESAME_DVR_CONFIG_PATH={DEFAULT_STATE_DIR}/config.json
 Environment=SESAME_DVR_STATE_DIR={DEFAULT_STATE_DIR}
 Environment=SESAME_DVR_LICENSE_REQUIRED=true
+Environment=SESAME_DVR_PROTECTED_RUNTIME=true
+Environment=SESAME_DVR_VERSION_INFO_REQUIRED=true
 Environment=SESAME_DVR_LICENSE_PATH={DEFAULT_STATE_DIR}/license.json
 Environment=SESAME_DVR_UPDATE_UNIT=sesame-dvr-update.service
 Environment=SESAME_DVR_UPDATE_STATUS_PATH={DEFAULT_STATE_DIR}/update/status.json

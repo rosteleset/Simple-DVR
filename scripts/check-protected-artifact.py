@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import json
 import re
 import struct
 import sys
@@ -165,10 +166,33 @@ def protected_app_beam_re(app: str) -> re.Pattern[str]:
     return re.compile(rf"^sesame_dvr/lib/{escaped}-[^/]+/ebin/[^/]+\.beam$")
 
 
+def protected_app_version_re(app: str) -> re.Pattern[str]:
+    escaped = re.escape(app)
+    return re.compile(rf"^sesame_dvr/lib/{escaped}-[^/]+/priv/server-version\.json$")
+
+
+def validate_version_info(data: bytes, member_name: str) -> None:
+    try:
+        version = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        fail(f"invalid protected version info JSON in {member_name}: {exc}")
+
+    if not isinstance(version, dict):
+        fail(f"protected version info must be a JSON object: {member_name}")
+    if version.get("protected") is not True:
+        fail(f"protected artifact version info is not protected: {member_name}")
+
+    anchor = version.get("anchor")
+    if not isinstance(anchor, dict) or not isinstance(anchor.get("required"), bool):
+        fail(f"protected artifact version info is missing anchor.required: {member_name}")
+
+
 def main() -> None:
     args = parse_args()
     app_beam = protected_app_beam_re(args.protected_app)
+    version_info = protected_app_version_re(args.protected_app)
     checked_app_beams = 0
+    checked_version_info = False
 
     with tarfile.open(args.artifact, "r:gz") as tar:
         for member in tar:
@@ -178,6 +202,15 @@ def main() -> None:
             reason = source_leak_reason(member.name)
             if reason:
                 fail(f"artifact contains {reason}: {member.name}")
+
+            if member.isfile() and version_info.match(member.name):
+                extracted = tar.extractfile(member)
+                if extracted is None:
+                    fail(f"cannot read version info member: {member.name}")
+
+                validate_version_info(extracted.read(), member.name)
+                checked_version_info = True
+                continue
 
             if not member.isfile() or not app_beam.match(member.name):
                 continue
@@ -199,6 +232,8 @@ def main() -> None:
 
     if checked_app_beams == 0:
         fail(f"artifact contains no BEAM files for protected app {args.protected_app}")
+    if not checked_version_info:
+        fail(f"artifact contains no protected version info for app {args.protected_app}")
 
     print(f"protected artifact check passed: {checked_app_beams} app BEAM files checked")
 

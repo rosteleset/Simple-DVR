@@ -4,7 +4,17 @@ defmodule SesameDvr.Version do
   @version_file "server-version.json"
 
   def info do
-    file_info() || git_info() || fallback_info()
+    case file_info() do
+      {:ok, info} ->
+        require_protected_info!(info)
+
+      {:error, reason} ->
+        if version_info_required?() do
+          raise "Sesame DVR version info is required: #{format_file_info_error(reason)}"
+        else
+          git_info() || fallback_info()
+        end
+    end
   end
 
   def protected? do
@@ -16,21 +26,50 @@ defmodule SesameDvr.Version do
 
   def version_info_path do
     env_path("SESAME_DVR_VERSION_INFO_PATH") ||
-      env_path("SESAME_DVR_VERSION_INFO_PATH") ||
-      env_path("SESAME_DVR_VERSION_INFO_PATH") ||
       Application.get_env(:sesame_dvr, :version_info_path) ||
       priv_version_info_path()
   end
 
   defp file_info do
-    with path when is_binary(path) <- version_info_path(),
+    path = version_info_path()
+
+    with path when is_binary(path) <- path,
          {:ok, raw} <- File.read(path),
          {:ok, decoded} <- Jason.decode(raw),
          true <- is_map(decoded) do
-      normalize(decoded, "file")
+      {:ok, normalize(decoded, "file")}
     else
-      _other -> nil
+      {:error, %Jason.DecodeError{} = error} ->
+        {:error, {:invalid_json, path, error}}
+
+      {:error, reason} ->
+        {:error, {:read_failed, path, reason}}
+
+      false ->
+        {:error, {:invalid_document, path}}
+
+      _other ->
+        {:error, {:missing, path}}
     end
+  end
+
+  defp require_protected_info!(info) do
+    if protected_runtime_expected?() and not protected?(info) do
+      raise "Sesame DVR protected runtime requires protected version info at #{version_info_path()}"
+    end
+
+    info
+  end
+
+  defp version_info_required? do
+    protected_runtime_expected?() ||
+      env_bool("SESAME_DVR_VERSION_INFO_REQUIRED") ||
+      Application.get_env(:sesame_dvr, :version_info_required, false) == true
+  end
+
+  defp protected_runtime_expected? do
+    env_bool("SESAME_DVR_PROTECTED_RUNTIME") ||
+      Application.get_env(:sesame_dvr, :protected_runtime, false) == true
   end
 
   defp git_info do
@@ -126,6 +165,20 @@ defmodule SesameDvr.Version do
       value -> value
     end
   end
+
+  defp env_bool(name) do
+    case System.get_env(name) do
+      value when value in ["1", "true", "TRUE", "yes", "YES", "on", "ON"] -> true
+      _other -> false
+    end
+  end
+
+  defp format_file_info_error({:read_failed, path, :enoent}), do: "#{path} does not exist"
+  defp format_file_info_error({:read_failed, path, reason}), do: "#{path} read failed: #{reason}"
+  defp format_file_info_error({:invalid_json, path, _error}), do: "#{path} is not valid JSON"
+  defp format_file_info_error({:invalid_document, path}), do: "#{path} must contain a JSON object"
+  defp format_file_info_error({:missing, path}), do: "#{path} is missing"
+  defp format_file_info_error(reason), do: inspect(reason)
 
   defp git(args) do
     case System.find_executable("git") do
