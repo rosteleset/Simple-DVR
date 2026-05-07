@@ -27,11 +27,12 @@ protected-сборке работать fail-closed.
 - Protected runtime больше не может молча потерять `server-version.json`: systemd
   и installer preflight выставляют обязательный protected version metadata mode,
   а artifact checker требует `priv/server-version.json` с `protected: true`.
+- `license_anchor.so` protected build теперь fail-fast без
+  `SESAME_DVR_ANCHOR_SECRET_HEX`/`SESAME_DVR_ANCHOR_SECRET`; dev secret остаётся
+  только для прямых локальных dev/test cargo-сборок без protected flag.
 
 Основные оставшиеся кандидаты на удаление:
 
-- Dev secret fallback в `license_anchor.so`, который нельзя допускать в
-  protected release build.
 - Мёртвый `FFmpegNifProducer.compatible?/2`, который всегда возвращает `true`,
   но всё ещё оставляет видимость совместимости с CLI fallback.
 
@@ -41,7 +42,6 @@ protected-сборке работать fail-closed.
 
 | Механизм | Где | Текущее поведение | Предложение |
 | --- | --- | --- | --- |
-| `license_anchor.so` dev secret | `native/license_anchor/src/lib.rs` | Если secret не передан на build, anchor использует `development-anchor-secret`. | Для protected anchor build сделать build-time failure при пустом secret. Dev fallback оставить только для локальных тестов с явным dev profile. |
 | `FFmpegNifProducer.compatible?/2` | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex`, `lib/sesame_dvr/ingest/producer.ex` | `compatible?/2` всегда `true`, но `Producer.module/2` всё ещё выглядит так, будто может fallback-иться на CLI при несовместимости. | Удалить `compatible?/2` и ветку `else: FFmpegProducer`. Реальная проверка должна быть только native/license start check. |
 
 ### P1: удалить после миграции конфигов и installer
@@ -91,6 +91,7 @@ protected-сборке работать fail-closed.
 | WHEP video codec fallback в `h264` | `lib/sesame_dvr/web/whep_controller.ex` | WHEP требует текущий ffprobe/runtime video codec: `h264`/`avc1` -> `h264`, `hevc`/`h265` -> `h265`, missing metadata -> 503, unsupported codec -> 415. |
 | License features `nil`/`[] -> :ok` | `lib/sesame_dvr/license_guard.ex` | Required-лицензия без `features` или с пустым списком теперь получает `feature_disabled`; `not_required` сохранён только для dev/unprotected режима. |
 | `Version.info()` fallback для protected | `lib/sesame_dvr/version.ex`, `scripts/check-protected-artifact.py`, `scripts/install-protected-artifact.sh`, `scripts/build-protected-deb-package.py` | `SESAME_DVR_PROTECTED_RUNTIME=true` требует readable protected `server-version.json`; protected artifacts без такого файла теперь rejected до публикации/установки. |
+| `license_anchor.so` dev secret | `native/license_anchor/build.rs`, `scripts/build-license-anchor.sh` | Официальная release-сборка выставляет `SESAME_DVR_ANCHOR_PROTECTED_BUILD=true`; build script падает, если secret не передан. |
 
 ## Отдельные cleanup-заметки
 
@@ -106,12 +107,11 @@ protected-сборке работать fail-closed.
 
 ## Рекомендуемый порядок удаления
 
-1. Запретить dev anchor secret в protected build.
-2. Упростить ingest selector: убрать мёртвый `compatible?/2`, undocumented
+1. Упростить ingest selector: убрать мёртвый `compatible?/2`, undocumented
    aliases и silent fallback на default для unknown producer.
-3. Провести одноразовую config migration и удалить typo/legacy config keys.
-4. Решить отдельно, входит ли preview generation в protected surface. Если да,
+2. Провести одноразовую config migration и удалить typo/legacy config keys.
+3. Решить отдельно, входит ли preview generation в protected surface. Если да,
    закрыть preview CLI fallback в protected runtime.
-5. SegmentIndex Elixir fallback удалять только после того, как protected NIF
+4. SegmentIndex Elixir fallback удалять только после того, как protected NIF
    SegmentIndex core станет обязательным и будет покрыт тестами на corruption,
    watcher loss и rebuild/reconcile сценарии.
