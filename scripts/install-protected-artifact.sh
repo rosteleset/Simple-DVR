@@ -69,6 +69,11 @@ WORK_ARTIFACT_JSON=""
 WORK_MANIFEST=""
 INSTALLED_RELEASE_ID=""
 INSTALLED_RELEASE_DIR=""
+INSTALLED_ANCHOR_ID=""
+INSTALLED_ANCHOR_SO=""
+INSTALLED_ANCHOR_METADATA=""
+NEW_ANCHOR_SO=""
+NEW_ANCHOR_METADATA=""
 EXPECTED_BUILD_ID=""
 EXPECTED_SOURCE_COMMIT=""
 EXPECTED_NIF_SHA=""
@@ -1722,8 +1727,10 @@ install_anchor_files() {
     return 0
   fi
 
-  local anchor_id anchors_dir anchor_so_dest anchor_metadata_dest
-  anchor_id="$(
+  local anchor_id anchors_dir anchor_so_dest anchor_metadata_dest existing_sha
+  anchor_id="${EXPECTED_ANCHOR_ID:-}"
+  if [[ -z "$anchor_id" ]]; then
+    anchor_id="$(
     python3 - "$WORK_ANCHOR_METADATA" <<'PY'
 import json
 import re
@@ -1736,15 +1743,39 @@ if not isinstance(anchor_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{3,160}", 
     raise SystemExit("invalid anchorId")
 print(anchor_id)
 PY
-  )"
+    )"
+  fi
 
   anchors_dir="$STATE_DIR/anchors"
   anchor_so_dest="$anchors_dir/$anchor_id.so"
   anchor_metadata_dest="$anchors_dir/$anchor_id.json"
+  NEW_ANCHOR_SO="$anchors_dir/.$anchor_id.so.new-$TS"
+  NEW_ANCHOR_METADATA="$anchors_dir/.$anchor_id.json.new-$TS"
+  INSTALLED_ANCHOR_ID="$anchor_id"
+  INSTALLED_ANCHOR_SO="$anchor_so_dest"
+  INSTALLED_ANCHOR_METADATA="$anchor_metadata_dest"
 
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$anchors_dir"
-  install -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_ANCHOR_SO" "$anchor_so_dest"
-  install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_ANCHOR_METADATA" "$anchor_metadata_dest"
+  rm -f "$NEW_ANCHOR_SO" "$NEW_ANCHOR_METADATA"
+  install -m 0750 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_ANCHOR_SO" "$NEW_ANCHOR_SO"
+  install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_ANCHOR_METADATA" "$NEW_ANCHOR_METADATA"
+
+  if [[ -e "$anchor_so_dest" ]]; then
+    existing_sha="$(sha256sum "$anchor_so_dest" | awk '{print $1}')"
+    if [[ -n "$EXPECTED_ANCHOR_SHA" && "$existing_sha" != "$EXPECTED_ANCHOR_SHA" ]]; then
+      die "existing license anchor sha256 mismatch for $anchor_so_dest: expected $EXPECTED_ANCHOR_SHA actual $existing_sha"
+    fi
+    rm -f "$NEW_ANCHOR_SO"
+  else
+    mv "$NEW_ANCHOR_SO" "$anchor_so_dest"
+  fi
+
+  mv -f "$NEW_ANCHOR_METADATA" "$anchor_metadata_dest"
+  NEW_ANCHOR_SO=""
+  NEW_ANCHOR_METADATA=""
+  chown "$SERVICE_USER:$SERVICE_GROUP" "$anchor_so_dest" "$anchor_metadata_dest" 2>/dev/null || true
+  chmod 0750 "$anchor_so_dest" 2>/dev/null || true
+  chmod 0640 "$anchor_metadata_dest" 2>/dev/null || true
 
   ln -sfn "anchors/$anchor_id.so" "$STATE_DIR/current_anchor.so"
   ln -sfn "anchors/$anchor_id.so" "$STATE_DIR/license_anchor.so"
@@ -2510,6 +2541,9 @@ update_manifest() {
   RUNTIME_INSTALL_DIR="$(runtime_install_dir)" \
   INSTALLED_RELEASE_ID="$INSTALLED_RELEASE_ID" \
   INSTALLED_RELEASE_DIR="$INSTALLED_RELEASE_DIR" \
+  INSTALLED_ANCHOR_ID="$INSTALLED_ANCHOR_ID" \
+  INSTALLED_ANCHOR_SO="$INSTALLED_ANCHOR_SO" \
+  INSTALLED_ANCHOR_METADATA="$INSTALLED_ANCHOR_METADATA" \
   STATE_DIR="$STATE_DIR" \
   CONFIG_PATH="$CONFIG_PATH" \
   TMP_DIR="$TMP_DIR" \
@@ -2555,6 +2589,15 @@ install.update(
         "releaseId": os.environ["INSTALLED_RELEASE_ID"] or None,
         "releaseRoot": os.environ["RUNTIME_INSTALL_DIR"],
         "releasePath": os.environ["INSTALLED_RELEASE_DIR"] or None,
+        "anchor": (
+            {
+                "id": os.environ["INSTALLED_ANCHOR_ID"],
+                "path": os.environ["INSTALLED_ANCHOR_SO"] or None,
+                "metadataPath": os.environ["INSTALLED_ANCHOR_METADATA"] or None,
+            }
+            if os.environ["INSTALLED_ANCHOR_ID"]
+            else None
+        ),
         "installDir": os.environ["INSTALL_DIR"],
         "stateDir": os.environ["STATE_DIR"],
         "configPath": os.environ["CONFIG_PATH"],
@@ -2600,7 +2643,7 @@ rollback_install() {
     done
   fi
 
-  rm -rf "$NEW_INSTALL_DIR"
+  rm -rf "$NEW_INSTALL_DIR" "$NEW_ANCHOR_SO" "$NEW_ANCHOR_METADATA"
   if [[ -e "$BACKUP_DIR/opt-sesame-dvr" ]]; then
     rm -rf "$INSTALL_DIR"
     cp -a "$BACKUP_DIR/opt-sesame-dvr" "$INSTALL_DIR"

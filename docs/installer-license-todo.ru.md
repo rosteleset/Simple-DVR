@@ -1297,7 +1297,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     старым anchor, но использует новые функции при наличии;
   - `breaking-main-anchor-pair`: обновлять только pair
     `main artifact + per-instance anchor`.
-- [ ] Atomic layout:
+- [x] Atomic layout:
 
 ```text
 /opt/sesame-dvr/releases/<build-id>/
@@ -1315,16 +1315,19 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 
 - [ ] Transactional update flow:
   - [x] stage target main artifact в новый release dir;
-  - stage target anchor в anchors dir;
-  - проверить подписи/checksum обоих artifacts;
+  - [x] stage target anchor в anchors dir;
+  - [x] проверить checksum main artifact и anchor
+    (`sha256.txt` + `anchor.sha256`);
+  - [ ] optional signature verification для artifacts, если позже вернём
+    signing hardening;
   - [x] выполнить offline compatibility check main<->anchor в installer
     preflight;
   - [x] переключить main release symlink `/opt/sesame-dvr/current`;
-  - переключить оба symlink;
-  - рестартовать service;
-  - выполнить health checks;
-  - commit: оставить новые symlink;
-  - rollback: вернуть старый main symlink и старый anchor symlink.
+  - [x] переключить оба symlink;
+  - [x] рестартовать service;
+  - [x] выполнить health checks;
+  - [x] commit: оставить новые symlink;
+  - [x] rollback: вернуть старый main symlink и старый anchor symlink.
 - [x] License server для обновлений:
   - по `activationId/licenseId + buildId + arch + anchorAbi` выдаёт
     совместимый anchor;
