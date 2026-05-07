@@ -1496,8 +1496,17 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] 22. Провести production A/B SegmentIndex native vs Elixir.
   - [x] Добавить repeatable runner `scripts/segment-index-backend-compare.sh`
     для synthetic A/B и compatibility summary.
-  - [ ] Запустить runner/profile на production-like сервере с реальным CPU/RSS
-    baseline.
+  - [x] Запустить synthetic runner на production-like сервере:
+    `rbt.rosintek.net`, Ubuntu 24.04 x86_64, 10000 segments, 200 iterations.
+    Compatibility совпала (`totalCount`, `ranges`, `entriesArray`).
+    Initial refresh: `4402 ms` Elixir -> `497 ms` native. `ranges` p99:
+    `15968 us` -> `11653 us`. Process memory after benchmark:
+    `4.7 MB` -> `2.1 MB`. `live_entries`/`entries_in_range` в этом synthetic
+    steady-state не ускорились, поэтому pure native core полезен для bulk
+    refresh/range/memory, но не закрывает основной per-segment runtime CPU.
+  - [ ] Снять live-service CPU/RSS baseline на production workload:
+    BEAM reductions/sec, `SegmentIndex` reductions/sec, `beam.smp` OS CPU,
+    RSS, archive latency p95/p99, no NIF crash/rollback за soak window.
 - [ ] 23. Разделить SegmentIndex native core на common NIF + functional anchor
   boundary, пока с dev/test anchor.
 - [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,

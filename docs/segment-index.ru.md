@@ -707,6 +707,22 @@ scripts/segment-index-backend-compare.sh \
 пишет `elixir.json`, `native.json`, `summary.json` и падает, если базовая
 совместимость counts/ranges не совпала.
 
+Production-like synthetic A/B 2026-05-07 на `rbt.rosintek.net` (Ubuntu 24.04
+x86_64, 10000 segments, 200 iterations) показал:
+
+- compatibility: `totalCount`, `ranges`, `entriesArray` совпали;
+- initial refresh: `4402 ms` Elixir -> `497 ms` native;
+- `ranges` p99: `15968 us` Elixir -> `11653 us` native;
+- process memory after benchmark: `4.7 MB` Elixir -> `2.1 MB` native;
+- `live_entries` p99 и `entries_in_range` p99 в этом synthetic steady-state
+  стали медленнее примерно в `1.65x` и `1.08x` соответственно.
+
+Вывод: текущий common NIF core даёт хороший bulk refresh/range/RSS эффект и
+сохраняет совместимость, но не является финальным CPU-решением для live
+per-segment runtime path. Следующий большой шаг должен переносить больше
+состояния/батчей в native resource или уменьшать число per-segment
+GenServer/message операций.
+
 ## Native Core
 
 `RangeBuilder.from_entries/2` использует common NIF

@@ -1,6 +1,6 @@
 # TODO: оптимизация CPU Sesame DVR
 
-Дата актуализации: 2026-05-02.
+Дата актуализации: 2026-05-07.
 
 Этот документ оставлен как текущий список CPU follow-up после очистки
 production runtime. Исторические заметки по удаленным ingest/backend
@@ -138,13 +138,18 @@ production runtime. Исторические заметки по удаленн�
   (`onvif-events/<device>/<YYYY-MM-DD>.jsonl`) или SQLite/PostgreSQL индекс по
   `(device_id, unix_ms)` для `list/timeline`.
 - `SegmentIndex` native fast path добавлен в `sesame_dvr_native`:
-  `scan_hour_entries`, `segment_entry_from_path` и `RangeBuilder.from_entries`
-  могут выполняться через dirty NIF с fallback на Elixir
-  (`SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir` отключает, legacy
-  `SESAME_DVR_SEGMENT_INDEX_NATIVE=0` тоже поддерживается). Production A/B на
-  `5d56937930cc` показал, что этот перенос сам по себе почти не снизил CPU:
-  главный steady-state cost оказался в per-segment GenServer/message path 900
-  `SegmentIndex` процессов, а не в scan/parse/range batch-операциях.
+  `scan_hour_entries`, `segment_entry_from_path`, timestamp/path parsing и
+  `RangeBuilder.from_entries` могут выполняться через dirty NIF с fallback на
+  Elixir (`SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir` отключает, legacy
+  `SESAME_DVR_SEGMENT_INDEX_NATIVE=0` тоже поддерживается). Synthetic A/B
+  2026-05-07 на `rbt.rosintek.net` показал, что compatibility совпала, initial
+  refresh ускорился `4402 ms -> 497 ms`, `ranges` p99 улучшился
+  `15968 us -> 11653 us`, memory after benchmark снизилась `4.7 MB -> 2.1 MB`.
+  Но `live_entries`/`entries_in_range` в steady-state synthetic profile не
+  ускорились. Вывод: common native core полезен для bulk refresh/range/RSS, но
+  главный live-runtime cost всё ещё находится в per-segment GenServer/message
+  path множества `SegmentIndex` процессов, а не только в pure parse/range
+  batch-операциях.
 - следующий BEAM-кандидат после native scan/ranges: снизить число и стоимость
   сообщений/timers в hot path. Direct apply без очереди проверен и ухудшил
   профиль; configurable apply coalescing delay тоже проверен и не подтвердился.
