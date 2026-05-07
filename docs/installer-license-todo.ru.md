@@ -1081,7 +1081,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - common NIF держит resource/state, bulk data structures и public NIF API;
   - anchor отвечает за небольшой, но значимый кусок normalization/range glue;
   - без anchor native core не должен проходить compatibility tests.
-- [ ] Сначала перенести pure functions:
+- [x] Сначала перенести pure functions:
   - [x] `DVR.Timestamps.parse_segment_filename/1` через common NIF без
     license guard;
   - [x] `DVR.StorageLayout.segment_entry_from_relative/1` через common NIF без
@@ -1490,7 +1490,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - installer сохраняет anchor в state/runtime path и откатывает symlink-и при
     rollback.
 - [x] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
-- [ ] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
+- [x] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
 - [ ] 21. Подключить native backend под feature flag и сравнить с Elixir output.
 - [ ] 22. Провести production A/B SegmentIndex native vs Elixir.
 - [ ] 23. Разделить SegmentIndex native core на common NIF + functional anchor
