@@ -104,6 +104,23 @@ pub unsafe extern "C" fn sesame_anchor_segment_index_finalize_range_durations_us
     count
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn sesame_anchor_hls_playlist_tag_write(
+    playlist_ptr: *const c_uchar,
+    playlist_len: usize,
+    out_ptr: *mut c_uchar,
+    out_len: usize,
+) -> usize {
+    let playlist = if playlist_ptr.is_null() || playlist_len == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(playlist_ptr, playlist_len)
+    };
+
+    let tag = hls_playlist_anchor_tag(playlist);
+    write_buffer(tag.as_bytes(), out_ptr, out_len)
+}
+
 fn finalize_range_duration_us(range_from_unix: i64, range_end_unix_us: i64) -> u64 {
     let start_us = i128::from(range_from_unix) * 1_000_000;
     let end_us = i128::from(range_end_unix_us);
@@ -114,6 +131,30 @@ fn finalize_range_duration_us(range_from_unix: i64, range_end_unix_us: i64) -> u
 
     let duration_us = end_us - start_us;
     duration_us.min(i128::from(u64::MAX)) as u64
+}
+
+fn hls_playlist_anchor_tag(playlist: &[u8]) -> String {
+    let secret = anchor_secret_bytes();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("HMAC accepts any key length");
+
+    mac.update(b"hls-playlist-finalize-v1");
+    mac.update(&[0]);
+    mac.update(FINGERPRINT_SHA256.as_bytes());
+    mac.update(&[0]);
+    mac.update(ACTIVATION_ID.as_bytes());
+    mac.update(&[0]);
+    mac.update(LICENSE_ID.as_bytes());
+    mac.update(&[0]);
+    mac.update(BUILD_ID.as_bytes());
+    mac.update(&[0]);
+    mac.update(BUILD_CHANNEL.as_bytes());
+    mac.update(&[0]);
+    mac.update(playlist);
+
+    format!(
+        "# sesame-dvr-anchor:{}\n",
+        hex_encode(&mac.finalize().into_bytes())
+    )
 }
 
 fn anchor_challenge_response(challenge: &[u8]) -> String {
@@ -335,6 +376,34 @@ mod tests {
 
         assert_eq!(written, 2);
         assert_eq!(durations, [4_500_000, 12_250_000]);
+    }
+
+    #[test]
+    fn hls_playlist_tag_is_written_in_one_call() {
+        let playlist = b"#EXTM3U\n#EXT-X-VERSION:7\n";
+        let required = unsafe {
+            sesame_anchor_hls_playlist_tag_write(
+                playlist.as_ptr(),
+                playlist.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+
+        let mut buffer = vec![0_u8; required];
+        let written = unsafe {
+            sesame_anchor_hls_playlist_tag_write(
+                playlist.as_ptr(),
+                playlist.len(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+            )
+        };
+
+        assert_eq!(written, required);
+        let tag = String::from_utf8(buffer).unwrap();
+        assert!(tag.starts_with("# sesame-dvr-anchor:"));
+        assert!(tag.ends_with('\n'));
     }
 
     fn challenge_response_for(challenge: &[u8]) -> String {

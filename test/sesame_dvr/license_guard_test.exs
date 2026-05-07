@@ -548,6 +548,9 @@ defmodule SesameDvr.LicenseGuardTest do
       assert FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0) ==
                {:error, "anchor_required"}
 
+      playlist = "#EXTM3U\n#EXT-X-VERSION:7\n"
+      assert FFmpegIngest.hls_playlist_finalize(playlist) == {:error, "anchor_required"}
+
       assert :ok = FFmpegIngest.anchor_load(anchor_path, anchor_sha, anchor_key_sha)
 
       assert %{
@@ -555,12 +558,17 @@ defmodule SesameDvr.LicenseGuardTest do
                valid: true,
                functions: %{
                  segmentIndexRangeBoundary: true,
-                 segmentIndexRangeBatchBoundary: true
+                 segmentIndexRangeBatchBoundary: true,
+                 hlsPlaylistFinalize: true
                }
              } = FFmpegIngest.anchor_status()
 
       assert FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0) ==
                {:ok, [%{from: 0, duration: 40}]}
+
+      assert {:ok, finalized_playlist} = FFmpegIngest.hls_playlist_finalize(playlist)
+      assert String.starts_with?(finalized_playlist, playlist)
+      assert finalized_playlist =~ "# sesame-dvr-anchor:"
     else
       assert FFmpegIngest.anchor_status().valid == false
     end

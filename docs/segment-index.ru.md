@@ -754,3 +754,10 @@ Guarded `segment_index_ranges_from_entries` теперь отличается о
 `range.end_us`, anchor возвращает массив duration-us одним FFI вызовом. Common
 `*_core_*` API намеренно остаются без license guard, чтобы dev/test fallback и
 synthetic A/B могли сравнивать чистую CPU-часть с Elixir.
+
+HLS playlist protected path теперь тоже имеет anchor boundary, но вне
+`SegmentIndex`: перед отправкой live/archive master/media playlist web layer
+вызывает common NIF `hls_playlist_finalize`. Если runtime license требует
+anchor, common NIF вызывает anchor export `sesame_anchor_hls_playlist_tag_write`
+и добавляет per-instance HMAC comment к playlist. При `anchor.required=false`
+playlist остаётся byte-for-byte прежним.

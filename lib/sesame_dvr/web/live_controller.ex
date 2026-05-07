@@ -52,10 +52,7 @@ defmodule SesameDvr.Web.LiveController do
   defp send_master_playlist(conn, camera_name, playlist) do
     HLSSessionStore.track(conn, camera_name, "live-master-playlist")
 
-    conn
-    |> put_resp_content_type("application/vnd.apple.mpegurl")
-    |> put_resp_header("cache-control", "no-cache")
-    |> send_resp(200, playlist)
+    ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
   end
 
   defp send_media_playlist(conn, config, camera_name) do
@@ -73,9 +70,6 @@ defmodule SesameDvr.Web.LiveController do
 
     HLSSessionStore.track(conn, camera_name, "live-playlist")
 
-    conn
-    |> put_resp_content_type("application/vnd.apple.mpegurl")
-    |> put_resp_header("cache-control", "no-cache")
-    |> send_resp(200, playlist)
+    ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
   end
 end

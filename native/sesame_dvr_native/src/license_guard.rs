@@ -100,11 +100,14 @@ type AnchorMetadataJsonWriteFn = unsafe extern "C" fn(*mut c_uchar, usize) -> us
 type AnchorSegmentIndexFinalizeRangeDurationUsFn = unsafe extern "C" fn(i64, i64) -> u64;
 type AnchorSegmentIndexFinalizeRangeDurationsUsFn =
     unsafe extern "C" fn(*const i64, *const i64, *mut u64, usize) -> usize;
+type AnchorHlsPlaylistTagWriteFn =
+    unsafe extern "C" fn(*const c_uchar, usize, *mut c_uchar, usize) -> usize;
 
 struct NativeAnchorRuntime {
     _library: Library,
     segment_index_finalize_range_duration_us: Option<AnchorSegmentIndexFinalizeRangeDurationUsFn>,
     segment_index_finalize_range_durations_us: Option<AnchorSegmentIndexFinalizeRangeDurationsUsFn>,
+    hls_playlist_tag_write: Option<AnchorHlsPlaylistTagWriteFn>,
 }
 
 #[derive(Clone)]
@@ -220,6 +223,68 @@ pub fn segment_index_finalize_range_durations_us(
             "anchor_segment_index_range_batch_failed".to_string(),
         ))
     }
+}
+
+pub fn hls_playlist_finalize(playlist: &str) -> Result<Option<String>, NativeLicenseError> {
+    if !license_snapshot().anchor_required {
+        return Ok(None);
+    }
+
+    require_any(&["hls_playlist", "archive", "protected"])?;
+
+    let tag_fn = match NATIVE_ANCHOR_RUNTIME.lock() {
+        Ok(runtime) => runtime
+            .as_ref()
+            .and_then(|runtime| runtime.hls_playlist_tag_write),
+        Err(_) => {
+            return Err(NativeLicenseError::Invalid(
+                "anchor_runtime_lock_poisoned".to_string(),
+            ))
+        }
+    };
+
+    let Some(tag_fn) = tag_fn else {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_missing_symbol:sesame_anchor_hls_playlist_tag_write".to_string(),
+        ));
+    };
+
+    let playlist_bytes = playlist.as_bytes();
+    let required = unsafe {
+        tag_fn(
+            playlist_bytes.as_ptr(),
+            playlist_bytes.len(),
+            ptr::null_mut(),
+            0,
+        )
+    };
+
+    if required == 0 || required > MAX_ANCHOR_METADATA_BYTES {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_hls_playlist_tag_size_invalid".to_string(),
+        ));
+    }
+
+    let mut tag = vec![0_u8; required];
+    let written = unsafe {
+        tag_fn(
+            playlist_bytes.as_ptr(),
+            playlist_bytes.len(),
+            tag.as_mut_ptr(),
+            tag.len(),
+        )
+    };
+
+    if written != required {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_hls_playlist_tag_write_failed".to_string(),
+        ));
+    }
+
+    let tag = String::from_utf8(tag)
+        .map_err(|_| NativeLicenseError::Invalid("anchor_hls_playlist_tag_not_utf8".to_string()))?;
+
+    Ok(Some(append_playlist_tag(playlist, &tag)))
 }
 
 fn require_any_owned(features: &[String]) -> Result<(), NativeLicenseError> {
@@ -369,6 +434,47 @@ fn anchor_has_segment_index_range_batch_boundary() -> bool {
         .is_some()
 }
 
+fn anchor_has_hls_playlist_finalize() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.hls_playlist_tag_write)
+        })
+        .is_some()
+}
+
+fn append_playlist_tag(playlist: &str, tag: &str) -> String {
+    const ENDLIST_TAG: &str = "#EXT-X-ENDLIST";
+
+    if let Some(endlist_at) = playlist.rfind(ENDLIST_TAG) {
+        let (prefix, suffix) = playlist.split_at(endlist_at);
+        let mut finalized = String::with_capacity(playlist.len() + tag.len() + 1);
+
+        finalized.push_str(prefix);
+
+        if !finalized.ends_with('\n') {
+            finalized.push('\n');
+        }
+
+        finalized.push_str(tag);
+        finalized.push_str(suffix);
+        return finalized;
+    }
+
+    let mut finalized = String::with_capacity(playlist.len() + tag.len() + 1);
+    finalized.push_str(playlist);
+
+    if !finalized.ends_with('\n') {
+        finalized.push('\n');
+    }
+
+    finalized.push_str(tag);
+    finalized
+}
+
 fn normalize_feature_names(features: Vec<String>) -> Vec<String> {
     let mut normalized = Vec::new();
 
@@ -471,6 +577,13 @@ fn load_anchor_runtime(
             .map(|symbol| *symbol)
     };
 
+    let hls_playlist_tag_write = unsafe {
+        library
+            .get::<AnchorHlsPlaylistTagWriteFn>(b"sesame_anchor_hls_playlist_tag_write\0")
+            .ok()
+            .map(|symbol| *symbol)
+    };
+
     let metadata =
         decode_anchor_metadata_json(&metadata_json, abi_version, expected_anchor_key_sha256)?;
 
@@ -480,6 +593,7 @@ fn load_anchor_runtime(
             _library: library,
             segment_index_finalize_range_duration_us,
             segment_index_finalize_range_durations_us,
+            hls_playlist_tag_write,
         },
     ))
 }
@@ -1626,6 +1740,7 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         "segmentIndexRangeBatchBoundary",
         anchor_has_segment_index_range_batch_boundary(),
     )?;
+    let functions = functions.map_put("hlsPlaylistFinalize", anchor_has_hls_playlist_finalize())?;
 
     Term::map_new(env)
         .map_put("loaded", state.loaded)?
@@ -1639,6 +1754,15 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("developmentKey", state.development_key)?
         .map_put("functions", functions)?
         .map_put("metadataJson", state.metadata_json)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_hls_playlist_finalize<'a>(env: Env<'a>, playlist: String) -> NifResult<Term<'a>> {
+    match hls_playlist_finalize(&playlist) {
+        Ok(Some(finalized)) => Ok((atoms::ok(), finalized).encode(env)),
+        Ok(None) => Ok((atoms::ok(), playlist).encode(env)),
+        Err(error) => Ok((atoms::error(), error_term(env, error)).encode(env)),
+    }
 }
 
 #[cfg(test)]
@@ -1845,6 +1969,14 @@ mod tests {
             decode_anchor_metadata_json(&raw, ANCHOR_ABI_VERSION, Some(anchor_key)).unwrap_err(),
             "anchor_development_key"
         );
+    }
+
+    #[test]
+    fn hls_playlist_anchor_tag_is_inserted_before_endlist() {
+        let playlist = "#EXTM3U\n#EXTINF:4.000,\nsegment.m4s\n#EXT-X-ENDLIST";
+        let finalized = append_playlist_tag(playlist, "# sesame-dvr-anchor:test\n");
+
+        assert!(finalized.contains("segment.m4s\n# sesame-dvr-anchor:test\n#EXT-X-ENDLIST"));
     }
 
     struct SignedLicenseFixture {

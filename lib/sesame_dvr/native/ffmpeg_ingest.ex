@@ -233,6 +233,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{loaded: false, valid: false, reason: "nif_not_loaded"}
   end
 
+  def hls_playlist_finalize(playlist) when is_binary(playlist) do
+    case nif_hls_playlist_finalize(playlist) do
+      {:ok, finalized} when is_binary(finalized) -> {:ok, finalized}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> {:ok, playlist}
+  catch
+    :exit, _reason -> {:ok, playlist}
+  end
+
   def start(opts) when is_map(opts) do
     nif_start(
       Map.fetch!(opts, :camera_name),
@@ -459,6 +471,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_anchor_clear, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_anchor_status, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_hls_playlist_finalize(_playlist), do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_start(
          _camera_name,
@@ -678,12 +691,17 @@ defmodule SesameDvr.Native.FFmpegIngest do
     %{
       segmentIndexRangeBoundary: get_stat(functions, "segmentIndexRangeBoundary") == true,
       segmentIndexRangeBatchBoundary:
-        get_stat(functions, "segmentIndexRangeBatchBoundary") == true
+        get_stat(functions, "segmentIndexRangeBatchBoundary") == true,
+      hlsPlaylistFinalize: get_stat(functions, "hlsPlaylistFinalize") == true
     }
   end
 
   defp decode_anchor_functions(_functions) do
-    %{segmentIndexRangeBoundary: false, segmentIndexRangeBatchBoundary: false}
+    %{
+      segmentIndexRangeBoundary: false,
+      segmentIndexRangeBatchBoundary: false,
+      hlsPlaylistFinalize: false
+    }
   end
 
   defp get_any_path(value, keys) do

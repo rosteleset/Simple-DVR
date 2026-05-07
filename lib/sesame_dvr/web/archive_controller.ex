@@ -106,9 +106,7 @@ defmodule SesameDvr.Web.ArchiveController do
   defp send_master_playlist(conn, camera_name, playlist) do
     HLSSessionStore.track(conn, camera_name, "archive-master-playlist")
 
-    conn
-    |> put_resp_content_type("application/vnd.apple.mpegurl")
-    |> send_resp(200, playlist)
+    ControllerHelpers.send_hls_playlist(conn, playlist)
   end
 
   defp send_media_playlist(conn, config, camera_name, start_unix, end_unix) do
@@ -124,9 +122,7 @@ defmodule SesameDvr.Web.ArchiveController do
 
     HLSSessionStore.track(conn, camera_name, "archive-playlist")
 
-    conn
-    |> put_resp_content_type("application/vnd.apple.mpegurl")
-    |> send_resp(200, playlist)
+    ControllerHelpers.send_hls_playlist(conn, playlist)
   end
 
   defp do_export_mp4(conn, camera_name, from, duration) do

@@ -41,6 +41,7 @@ required_symbols=(
   sesame_anchor_challenge_response_write
   sesame_anchor_segment_index_finalize_range_duration_us
   sesame_anchor_segment_index_finalize_range_durations_us
+  sesame_anchor_hls_playlist_tag_write
 )
 
 usage() {

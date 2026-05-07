@@ -988,8 +988,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - `anchor_init(build_id, fingerprint, license, lease)`;
   - `anchor_capabilities()`;
   - `segment_index_normalize_entries_batch(...)`;
-  - `segment_index_finalize_ranges_batch(...)`;
-  - `hls_playlist_finalize_batch(...)`;
+  - [x] `segment_index_finalize_ranges_batch(...)`;
+  - [x] `hls_playlist_finalize_batch(...)`;
   - `ingest_timestamp_plan(...)`;
   - `codec_sample_plan(...)`.
 - [ ] Handshake:
@@ -1016,10 +1016,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - для hot ingest лучше получать session plan и использовать его локально.
 - [ ] Hot path budget:
   - `derive_runtime_plan_key`: per stream/session/export start, low risk;
-  - `hls_playlist_finalize_batch`: per playlist response, low/medium risk;
+  - [x] `hls_playlist_finalize_batch`: per playlist response, low/medium risk;
   - `segment_index_normalize_entries_batch`: per segment batch, medium risk;
-  - `segment_index_finalize_ranges_batch`: per range request/hour batch, medium
-    risk;
+  - [x] `segment_index_finalize_ranges_batch`: per range request/hour batch,
+    medium risk;
   - RTP timestamp unwrap или codec adaptation per packet/sample не переносить в
     anchor на первом этапе.
 - [x] Installer сохраняет anchor:
@@ -1522,7 +1522,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     normalization; common core остается без license guard.
   - [x] Range boundary переведён на batch ABI через
     `sesame_anchor_segment_index_finalize_range_durations_us`.
-  - [ ] Следующий шаг: batch ABI для list/playlist finalization и затем перенос
+  - [x] HLS playlist boundary добавлен: common NIF вызывает anchor export
+    `sesame_anchor_hls_playlist_tag_write` и добавляет per-instance HMAC comment
+    к live/archive master/media playlist только при `anchorRequired=true`.
+  - [ ] Следующий шаг: batch ABI для list finalization и затем перенос
     `entries_in_range`/playlist boundary в native resource.
 - [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.

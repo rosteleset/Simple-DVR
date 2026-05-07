@@ -5,6 +5,7 @@ defmodule SesameDvr.Web.ControllerHelpers do
 
   alias SesameDvr.Config.Store
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Native.FFmpegIngest
 
   def fetch_camera(camera_name) do
     config = Store.get()
@@ -27,6 +28,19 @@ defmodule SesameDvr.Web.ControllerHelpers do
     case LicenseGuard.require_any_feature(features) do
       :ok -> {:ok, conn}
       {:error, reason} -> {:error, conn, 403, "License blocked: #{license_error_code(reason)}"}
+    end
+  end
+
+  def send_hls_playlist(conn, playlist, opts \\ []) when is_binary(playlist) do
+    case FFmpegIngest.hls_playlist_finalize(playlist) do
+      {:ok, finalized} ->
+        conn
+        |> put_resp_content_type("application/vnd.apple.mpegurl")
+        |> maybe_no_cache(opts)
+        |> send_resp(200, finalized)
+
+      {:error, reason} ->
+        send_resp(conn, 403, "License blocked: #{license_error_code(reason)}")
     end
   end
 
@@ -69,6 +83,14 @@ defmodule SesameDvr.Web.ControllerHelpers do
   end
 
   defp parse_range_header(_other, _size), do: :invalid
+
+  defp maybe_no_cache(conn, opts) do
+    if Keyword.get(opts, :no_cache, false) do
+      put_resp_header(conn, "cache-control", "no-cache")
+    else
+      conn
+    end
+  end
 
   defp build_range("", "", _size), do: :invalid
 
