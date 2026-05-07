@@ -63,8 +63,9 @@ Options:
   --no-install-updater          Do not install update/repair helpers.
   --no-install-support-tools    Do not install /usr/local/sbin/sesame-dvr-license
                                 and sesame-dvr-support-diagnostics.
-  --tmp-dir PATH                Default: /var/dvr/tmp.
-  --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
+	  --tmp-dir PATH                Default: /var/dvr/tmp.
+	  --install-profile NAME        Apply installer defaults: standard, rbt, video-server, onvif.
+	  --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
   --no-install-system-deps      Do not install system packages.
   --allow-unsupported-os        Continue host precheck on unsupported OS.
   --keep-work-dir               Keep downloaded files for debugging.
@@ -127,6 +128,19 @@ append_installer_arg() {
   if [[ "$#" -gt 1 ]]; then
     INSTALLER_ARGS+=("$2")
   fi
+}
+
+apply_install_profile() {
+  local profile="$1"
+  case "$profile" in
+    standard|trial|protected|rbt|rosintek|video-server|video-server.freedom1.ru|onvif|onvif.mlzone.ru)
+      TMP_DIR="/var/dvr/tmp"
+      append_installer_arg "--install-profile" "$profile"
+      ;;
+    *)
+      die "unsupported install profile: $profile"
+      ;;
+  esac
 }
 
 while [[ $# -gt 0 ]]; do
@@ -205,6 +219,11 @@ while [[ $# -gt 0 ]]; do
     --tmp-dir)
       require_arg "$1" "${2:-}"
       TMP_DIR="$2"
+      shift 2
+      ;;
+    --install-profile|--profile)
+      require_arg "$1" "${2:-}"
+      apply_install_profile "$2"
       shift 2
       ;;
     --install-system-deps)

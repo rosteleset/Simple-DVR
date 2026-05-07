@@ -114,8 +114,9 @@ Options:
   --purge-state              With --uninstall: remove <state-dir>.
   --purge-archives           With --uninstall: remove <dvr-root>/segments.
 
-  --install-dir <path>       Default: /opt/sesame-dvr.
-  --state-dir <path>         Default: /var/lib/sesame-dvr.
+	  --install-dir <path>       Default: /opt/sesame-dvr.
+	  --install-profile <name>   Apply path/service defaults: standard, rbt, video-server, onvif.
+	  --state-dir <path>         Default: /var/lib/sesame-dvr.
   --config-path <path>       Default: <state-dir>/config.json.
   --env-file <path>          Default: <state-dir>/sesame-dvr.env.
   --tmp-dir <path>           Default: /var/dvr/tmp.
@@ -219,6 +220,42 @@ require_arg() {
   fi
 }
 
+apply_install_profile() {
+  local profile="$1"
+  case "$profile" in
+    standard|trial|protected|rbt|rosintek)
+      INSTALL_DIR="/opt/sesame-dvr"
+      STATE_DIR="/var/lib/sesame-dvr"
+      TMP_DIR="/var/dvr/tmp"
+      DVR_ROOT="/var/dvr"
+      PRIMARY_SERVICE="sesame-dvr"
+      ONVIF_SERVICE="sesame-dvr-onvif"
+      ONVIF_MODE="auto"
+      ;;
+    video-server|video-server.freedom1.ru)
+      INSTALL_DIR="/opt/sesame-dvr"
+      STATE_DIR="/var/lib/sesame-dvr"
+      TMP_DIR="/var/dvr/tmp"
+      DVR_ROOT="/var/dvr"
+      PRIMARY_SERVICE="sesame-dvr"
+      ONVIF_SERVICE="sesame-dvr-onvif"
+      ONVIF_MODE="no"
+      ;;
+    onvif|onvif.mlzone.ru)
+      INSTALL_DIR="/opt/sesame-dvr"
+      STATE_DIR="/var/lib/sesame-dvr"
+      TMP_DIR="/var/dvr/tmp"
+      DVR_ROOT="/var/dvr"
+      PRIMARY_SERVICE="sesame-dvr"
+      ONVIF_SERVICE="sesame-dvr-onvif"
+      ONVIF_MODE="yes"
+      ;;
+    *)
+      die "unsupported install profile: $profile"
+      ;;
+  esac
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --artifact-dir)
@@ -312,6 +349,11 @@ while [[ $# -gt 0 ]]; do
     --install-dir)
       require_arg "$1" "${2:-}"
       INSTALL_DIR="$2"
+      shift 2
+      ;;
+    --install-profile|--profile)
+      require_arg "$1" "${2:-}"
+      apply_install_profile "$2"
       shift 2
       ;;
     --state-dir)

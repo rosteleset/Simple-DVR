@@ -19,6 +19,7 @@ Options:
 
 All other options are passed through to sesame-dvr-update. Useful examples:
   $SCRIPT_NAME --preflight-only
+  $SCRIPT_NAME --install-profile rbt
   $SCRIPT_NAME --artifact-package-format tar.zst
   $SCRIPT_NAME --artifact-json-url URL
 USAGE

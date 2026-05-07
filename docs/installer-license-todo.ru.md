@@ -1309,10 +1309,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - для explicit support procedure есть `--rollback-license-state`;
   - если rollback main требует старый anchor ABI, используется предыдущий
     staged/current anchor symlink из backup.
-- [ ] Support multiple servers:
-  - installer config profile: `video-server`, `rbt`, future customer nodes;
-  - per-server paths: `/var/dvr/tmp`, state dir, dvr root;
-  - protected/unprotected channel.
+- [x] Support multiple servers:
+  - installer/update/bootstrap поддерживают `--install-profile`:
+    `standard`/`trial`/`protected`, `rbt`/`rosintek`, `video-server`, `onvif`;
+  - profile задаёт per-server defaults для `/var/dvr/tmp`, state dir, dvr root,
+    install dir и service names;
+  - ручные CLI overrides остаются доступными и применяются в порядке аргументов.
 - [x] Health checks после install/update:
   - [x] `/api/system/version`;
   - [x] `/api/system/status`;

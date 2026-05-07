@@ -13,6 +13,16 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   | sudo bash -s -- --license-key '<trial-or-customer-key>' --server-name "$(hostname -f)"
 ```
 
+Для типового клиента можно добавить профиль установки:
+
+```bash
+curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+  | sudo bash -s -- --license-key '<trial-or-customer-key>' --install-profile rbt
+```
+
+Поддержанные профили: `standard`/`trial`/`protected`, `rbt`/`rosintek`,
+`video-server`, `onvif`.
+
 Bootstrap installer:
 
 - определяет OS/arch;

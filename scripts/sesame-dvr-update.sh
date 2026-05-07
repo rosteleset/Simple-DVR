@@ -62,6 +62,7 @@ Options:
   --installer-url URL           Default: $INSTALLER_URL
   --license-server-url URL      Default: $LICENSE_SERVER_URL
   --update-plan-path PATH       Default: <state-dir>/update/plan.json.
+  --install-profile NAME        Apply path/service defaults: standard, rbt, video-server, onvif.
   --install-dir PATH            Default: $INSTALL_DIR
   --state-dir PATH              Default: $STATE_DIR
   --tmp-dir PATH                Default: $TMP_DIR
@@ -182,6 +183,37 @@ require_arg() {
   fi
 }
 
+apply_install_profile() {
+  local profile="$1"
+  case "$profile" in
+    standard|trial|protected|rbt|rosintek)
+      INSTALL_DIR="/opt/sesame-dvr"
+      STATE_DIR="/var/lib/sesame-dvr"
+      TMP_DIR="/var/dvr/tmp"
+      SERVICE="sesame-dvr"
+      PORT="3000"
+      ;;
+    video-server|video-server.freedom1.ru)
+      INSTALL_DIR="/opt/sesame-dvr"
+      STATE_DIR="/var/lib/sesame-dvr"
+      TMP_DIR="/var/dvr/tmp"
+      SERVICE="sesame-dvr"
+      PORT="3000"
+      ;;
+    onvif|onvif.mlzone.ru)
+      INSTALL_DIR="/opt/sesame-dvr"
+      STATE_DIR="/var/lib/sesame-dvr"
+      TMP_DIR="/var/dvr/tmp"
+      SERVICE="sesame-dvr"
+      PORT="3000"
+      ;;
+    *)
+      die "unsupported install profile: $profile"
+      ;;
+  esac
+  INSTALLER_ARGS+=("--install-profile" "$profile")
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --artifact-index-url)
@@ -215,6 +247,11 @@ while [[ $# -gt 0 ]]; do
     --update-plan-path)
       require_arg "$1" "${2:-}"
       UPDATE_PLAN_PATH="$2"
+      shift 2
+      ;;
+    --install-profile|--profile)
+      require_arg "$1" "${2:-}"
+      apply_install_profile "$2"
       shift 2
       ;;
     --install-dir)
