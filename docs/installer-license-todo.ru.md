@@ -779,7 +779,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - `validUntil`;
   - `buildChannel`;
   - `keyId`.
-- [ ] Future lease server fields:
+- [x] Future lease server fields:
   - `activationId`;
   - `serverTime`;
   - `minVersion`;
