@@ -962,7 +962,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     `scripts/build-license-anchor-linux-amd64.sh`;
   - [x] зафиксировать deterministic build flags для выбранного target:
     `CARGO_INCREMENTAL=0`, fixed fallback `SOURCE_DATE_EPOCH`, release
-    codegen-units=1, strip symbols, panic=abort и path remap.
+    codegen-units=1, strip symbols, panic=abort, path remap и stable
+    install-name/SONAME;
+  - [x] добавить optional reproducibility checker:
+    `scripts/check-license-anchor-reproducible.sh` строит anchor дважды из
+    чистых Cargo target dirs и сравнивает SHA256 outputs.
 - [ ] Anchor вшивает:
   - allowed fingerprint hash;
   - activation id;

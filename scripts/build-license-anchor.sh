@@ -196,6 +196,15 @@ export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
 
 append_rustflag "--remap-path-prefix=$ROOT_DIR=/sesame-dvr"
 append_rustflag "--remap-path-prefix=$ANCHOR_DIR=/sesame-dvr/native/license_anchor"
+append_rustflag "--remap-path-prefix=$TARGET_DIR=/sesame-dvr/target"
+case "$(uname -s)" in
+  Darwin)
+    append_rustflag "-Clink-arg=-Wl,-install_name,@rpath/license_anchor.dylib"
+    ;;
+  Linux)
+    append_rustflag "-Clink-arg=-Wl,-soname,license_anchor.so"
+    ;;
+esac
 export RUSTFLAGS
 
 "${CARGO:-cargo}" "${args[@]}"
