@@ -1412,10 +1412,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     anchor metadata and anchor `.so` file/sha256 summary;
   - [x] best-effort redaction for RTSP/HTTP URL credentials and bearer tokens.
 - [ ] Update existing docs:
-  - `README.ru.md`;
-  - `INSTALL-ELIXIR.ru.md`;
-  - `docs/deploy-runbook.ru.md`;
-  - `docs/performance-optimization-todo.ru.md` после старта
+  - [x] `README.ru.md`;
+  - [x] `INSTALL-ELIXIR.ru.md`;
+  - [x] `docs/deploy-runbook.ru.md`;
+  - [ ] `docs/performance-optimization-todo.ru.md` после старта
     `SegmentIndex` NIF work.
 
 ## Suggested implementation order

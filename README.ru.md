@@ -27,7 +27,35 @@
 
 ## Быстрый старт
 
-1. Установите Elixir/Erlang и media tools. Production-детали описаны в [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
+### Public trial / protected install
+
+Для внешнего trial/protected развёртывания не нужен Git checkout, Mix, Cargo
+или локальная сборка на сервере клиента. Сервер получает signed trial license
+через license server, скачивает подходящий protected artifact из public matrix
+и ставит его в versioned layout:
+
+```bash
+curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
+  --license SDVR-XXXX-XXXX \
+  --dvr-root /var/dvr \
+  --tmp-dir /var/dvr/tmp
+```
+
+Runtime layout:
+
+```text
+/opt/sesame-dvr/current -> /opt/sesame-dvr/releases/<build-id>
+/var/lib/sesame-dvr/config.json
+/var/lib/sesame-dvr/license.json
+/var/lib/sesame-dvr/license-lease.json
+/var/dvr/segments
+```
+
+Детали: [docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md).
+
+### Локальный запуск из исходников
+
+1. Установите Elixir/Erlang и media tools. Source/dev детали описаны в [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
 
 2. Скопируйте шаблон конфига:
 
@@ -357,10 +385,11 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 ## Deploy на rbt
 
 `rbt.sesameware.com` сейчас разворачивается как protected artifact-only install:
-release лежит в `/opt/sesame-dvr`, config/license/state в
+active release переключается через `/opt/sesame-dvr/current`, версии лежат в
+`/opt/sesame-dvr/releases/<build-id>`, config/license/state остаются в
 `/var/lib/sesame-dvr`, private key на сервер не копируется, исходники и build
-cache на сервер не ставятся. Подробный runbook со спецификой exact OTP/no-ERTS
-и Linux x86-64 NIF находится в
+cache на сервер не ставятся. Подробный runbook со спецификой exact OTP/no-ERTS,
+Linux x86-64 NIF и public trial/protected flow находится в
 [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).
 
 План интеграции управления потоками из RBT через механизмы кастомизации:

@@ -1,5 +1,11 @@
 # Установка и запуск
 
+Этот документ описывает запуск и production-сборку из исходников. Для
+клиентского trial/protected install используйте source-less bootstrap flow из
+[docs/INSTALL-PROTECTED.ru.md](docs/INSTALL-PROTECTED.ru.md): он скачивает
+готовый protected artifact, ставит его в `/opt/sesame-dvr/releases/<build-id>`
+и переключает `/opt/sesame-dvr/current`, без Git/Mix/Cargo на сервере клиента.
+
 ## Что это
 
 Sesame DVR — Elixir-сервис, который использует:
@@ -447,9 +453,11 @@ mix sesame_dvr.license verify --path license.json --fingerprint <fingerprint>
 `rbt.sesameware.com` сейчас ставится как protected artifact-only install.
 Практические server-specific детали поддерживаются в
 [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md): unit `sesame-dvr`,
-release в `/opt/sesame-dvr`, config/license/state в `/var/lib/sesame-dvr`,
-build только вне RBT, private key на сервер не копируется, SRS удалён, а
-`/:camera/whep/` в nginx проксируется в Sesame DVR `127.0.0.1:3000`.
+active release через `/opt/sesame-dvr/current`, версии в
+`/opt/sesame-dvr/releases/<build-id>`, config/license/state в
+`/var/lib/sesame-dvr`, build только вне RBT, private key на сервер не
+копируется, SRS удалён, а `/:camera/whep/` в nginx проксируется в Sesame DVR
+`127.0.0.1:3000`.
 
 `scripts/deploy-rbt-unprotected.sh` оставлен только как явно согласованный
 временный throwaway-путь для внутренней диагностики.
