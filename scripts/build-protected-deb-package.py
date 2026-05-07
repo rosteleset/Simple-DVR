@@ -30,6 +30,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--target-label", help="Target label used in package description")
     parser.add_argument("--license-server-url", default="https://isdn.sesameware.com/sesame-dvr-license")
     parser.add_argument("--updater", help="Path to sesame-dvr-update script")
+    parser.add_argument("--repair-helper", help="Path to sesame-dvr-repair script")
     parser.add_argument("--license-helper", help="Path to sesame-dvr-license script")
     parser.add_argument("--support-diagnostics", help="Path to sesame-dvr-support-diagnostics script")
     parser.add_argument("--maintainer", default="SesameWare <support@sesameware.com>")
@@ -458,6 +459,7 @@ Description: Protected Sesame DVR server
 def package_scripts(args: argparse.Namespace) -> list[tuple[Path, str]]:
     mapping = [
         (args.updater, "./usr/sbin/sesame-dvr-update"),
+        (args.repair_helper, "./usr/sbin/sesame-dvr-repair"),
         (args.license_helper, "./usr/sbin/sesame-dvr-license"),
         (args.support_diagnostics, "./usr/sbin/sesame-dvr-support-diagnostics"),
     ]

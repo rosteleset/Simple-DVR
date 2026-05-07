@@ -10,6 +10,7 @@ ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
 UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-update.sh}"
+REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-repair.sh}"
 LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
 SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-support-diagnostics.sh}"
 LICENSE_KEY="${SESAME_DVR_TRIAL_KEY:-}"
@@ -56,9 +57,10 @@ Options:
   --artifact-package-format FMT Prefer package format from index: tar.gz or tar.zst.
   --installer-url URL           Default: $INSTALLER_URL
   --updater-url URL             Default: $UPDATER_URL
+  --repair-url URL              Default: $REPAIR_URL
   --license-helper-url URL      Default: $LICENSE_HELPER_URL
   --support-diagnostics-url URL Default: $SUPPORT_DIAGNOSTICS_URL
-  --no-install-updater          Do not install /usr/local/sbin/sesame-dvr-update.
+  --no-install-updater          Do not install update/repair helpers.
   --no-install-support-tools    Do not install /usr/local/sbin/sesame-dvr-license
                                 and sesame-dvr-support-diagnostics.
   --tmp-dir PATH                Default: /var/dvr/tmp.
@@ -175,6 +177,11 @@ while [[ $# -gt 0 ]]; do
     --updater-url)
       require_arg "$1" "${2:-}"
       UPDATER_URL="$2"
+      shift 2
+      ;;
+    --repair-url)
+      require_arg "$1" "${2:-}"
+      REPAIR_URL="$2"
       shift 2
       ;;
     --license-helper-url)
@@ -1107,6 +1114,17 @@ install_updater() {
     return 0
   fi
   log "installed /usr/local/sbin/sesame-dvr-update"
+
+  local repair_path="$WORK_DIR/sesame-dvr-repair.sh"
+  if ! download_file "$REPAIR_URL" "$repair_path"; then
+    warn "repair helper download failed; skipping /usr/local/sbin/sesame-dvr-repair"
+    return 0
+  fi
+  if ! install -m 0755 "$repair_path" /usr/local/sbin/sesame-dvr-repair; then
+    warn "repair helper install failed; skipping /usr/local/sbin/sesame-dvr-repair"
+    return 0
+  fi
+  log "installed /usr/local/sbin/sesame-dvr-repair"
 }
 
 install_support_tool() {

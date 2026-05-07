@@ -21,6 +21,7 @@ PORT="${PORT:-3000}"
 ALLOW_UNSUPPORTED_OS=0
 PREFLIGHT_ONLY=0
 FORCE=0
+REPAIR_CURRENT=0
 KEEP_WORK_DIR=0
 SKIP_SMOKE=0
 SKIP_LICENSE_PRECHECK=0
@@ -69,6 +70,7 @@ Options:
   --wait-seconds SECONDS        Default: $WAIT_SECONDS
   --preflight-only              Verify the selected artifact without switching.
   --force                       Reinstall even if the selected build is already installed.
+  --repair-current              Select the currently installed build from the index.
   --allow-unsupported-os        Continue host precheck on unsupported OS.
   --skip-license-precheck       Do not query current runtime license before update.
   --skip-smoke                  Pass through to install-protected-artifact.sh.
@@ -259,6 +261,11 @@ while [[ $# -gt 0 ]]; do
       FORCE=1
       shift
       ;;
+    --repair-current)
+      REPAIR_CURRENT=1
+      FORCE=1
+      shift
+      ;;
     --allow-unsupported-os)
       ALLOW_UNSUPPORTED_OS=1
       shift
@@ -380,19 +387,24 @@ resolve_artifact_json_url() {
   fi
 
   local index_path="$WORK_DIR/artifact-index.json"
-  local arch os_id version_id
+  local arch os_id version_id desired_build_id
   arch="$(host_arch)"
   read_os_release
+  desired_build_id=""
+  if [[ "$REPAIR_CURRENT" == "1" ]]; then
+    desired_build_id="$(installed_build_id)"
+    [[ -n "$desired_build_id" ]] || die "--repair-current requires $STATE_DIR/installed-artifact-contract.json with buildId"
+  fi
 
   download_file "$ARTIFACT_INDEX_URL" "$index_path"
   local selected
   selected="$(
-    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" <<'PY'
+    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" "$desired_build_id" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-index_path, os_id, version_id, arch, preferred_format = sys.argv[1:6]
+index_path, os_id, version_id, arch, preferred_format, desired_build_id = sys.argv[1:7]
 try:
     index = json.loads(Path(index_path).read_text())
 except Exception as exc:
@@ -424,6 +436,7 @@ def match(item):
         item.get("os") == os_id
         and norm_version(item.get("version")) == norm_version(version_id)
         and item.get("arch") == arch
+        and (not desired_build_id or item.get("buildId") == desired_build_id)
         and package_url(item)
     )
 
@@ -441,8 +454,9 @@ else:
     )
     available = ", ".join(available_items)
     package_hint = f" packageFormat={preferred_format}" if preferred_format else ""
+    build_hint = f" buildId={desired_build_id}" if desired_build_id else ""
     raise SystemExit(
-        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}; available: {available}"
+        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}{build_hint}; available: {available}"
     )
 PY
   )"

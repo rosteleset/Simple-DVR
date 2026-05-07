@@ -30,6 +30,7 @@ Bootstrap installer:
 - создает/обновляет systemd units;
 - устанавливает helpers:
   `/usr/local/sbin/sesame-dvr-update`,
+  `/usr/local/sbin/sesame-dvr-repair`,
   `/usr/local/sbin/sesame-dvr-license`,
   `/usr/local/sbin/sesame-dvr-support-diagnostics`.
 
@@ -102,10 +103,11 @@ sudo sesame-dvr-update
 sudo sesame-dvr-update --preflight-only
 ```
 
-Переустановить тот же build:
+Переустановить тот же build из artifact index и заново получить совместимый
+anchor, если он требуется:
 
 ```bash
-sudo sesame-dvr-update --force
+sudo sesame-dvr-repair
 ```
 
 Updater:

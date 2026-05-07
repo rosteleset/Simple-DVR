@@ -448,6 +448,8 @@ if deb_builder.is_file() and str(artifact_path).endswith(".tar.gz"):
             target.get("distribution") or f"{os_id} {version_id} {arch}",
             "--updater",
             str(root_dir / "scripts" / "sesame-dvr-update.sh"),
+            "--repair-helper",
+            str(root_dir / "scripts" / "sesame-dvr-repair.sh"),
             "--license-helper",
             str(root_dir / "scripts" / "sesame-dvr-license.sh"),
             "--support-diagnostics",
@@ -515,6 +517,7 @@ finalize_index() {
   install -m 0755 "$ROOT_DIR/scripts/bootstrap-trial-install.sh" "$STAGE_DIR/bootstrap-trial-install.sh"
   install -m 0755 "$ROOT_DIR/scripts/install-protected-artifact.sh" "$STAGE_DIR/install-protected-artifact.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-update.sh" "$STAGE_DIR/sesame-dvr-update.sh"
+  install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-repair.sh" "$STAGE_DIR/sesame-dvr-repair.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-license.sh" "$STAGE_DIR/sesame-dvr-license.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh" "$STAGE_DIR/sesame-dvr-support-diagnostics.sh"
 
@@ -537,6 +540,7 @@ index = {
     "installerUrl": f"{public_base_url}/install-protected-artifact.sh",
     "bootstrapUrl": f"{public_base_url}/bootstrap-trial-install.sh",
     "updaterUrl": f"{public_base_url}/sesame-dvr-update.sh",
+    "repairUrl": f"{public_base_url}/sesame-dvr-repair.sh",
     "licenseHelperUrl": f"{public_base_url}/sesame-dvr-license.sh",
     "supportDiagnosticsUrl": f"{public_base_url}/sesame-dvr-support-diagnostics.sh",
     "artifacts": items,
@@ -573,6 +577,7 @@ upload_stage() {
         '$REMOTE_ROOT/bootstrap-trial-install.sh' \
         '$REMOTE_ROOT/install-protected-artifact.sh' \
         '$REMOTE_ROOT/sesame-dvr-update.sh' \
+        '$REMOTE_ROOT/sesame-dvr-repair.sh' \
         '$REMOTE_ROOT/sesame-dvr-license.sh' \
         '$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh'
     "

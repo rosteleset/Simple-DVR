@@ -342,6 +342,8 @@ fallback вместо protected NIF path.
     выбирают latest artifact из public trial index под host OS/version/arch;
   - `POST /api/system/update/start` запускает update через минимальный
     privileged systemd one-shot launcher без shell interpolation;
+  - `/usr/local/sbin/sesame-dvr-repair` выбирает установленный `buildId` из
+    artifact index и переустанавливает его через updater `--repair-current`;
   - installer ставит `/usr/local/sbin/sesame-dvr-update`, root runner,
     one-shot unit, sudoers policy и status/log paths;
   - admin UI показывает dismissible banner при доступной версии, кнопки
@@ -1289,9 +1291,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - умеет повторно выдать тот же anchor для repair;
   - не выдаёт anchor для revoked/expired/suspended license;
   - возвращает понятную ошибку, если artifact требует новый license plan.
-- [ ] `sesame-dvr repair`:
-  - переустанавливает current main artifact;
-  - повторно скачивает current compatible anchor;
+- [x] `sesame-dvr repair`:
+  - отдельный helper `scripts/sesame-dvr-repair.sh`;
+  - updater поддерживает `--repair-current`: выбирает установленный `buildId` из
+    artifact index и не превращает repair в upgrade на latest;
+  - переустанавливает current main artifact через `--force`;
+  - повторно скачивает compatible anchor, если target artifact его требует;
   - сохраняет `config.json`, `license.json`, `license-lease.json`;
   - не трогает архив.
 - [ ] Rollback constraints:
@@ -1345,7 +1350,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] bootstrap trial install ставит helper как
     `/usr/local/sbin/sesame-dvr-license`;
   - [x] trial artifact registry публикует helper/support scripts рядом с
-    bootstrap, installer и updater;
+    bootstrap, installer, updater и repair helper;
   - [x] standalone safe support bundle script:
     `scripts/sesame-dvr-support-diagnostics.sh`;
   - [x] bootstrap trial install ставит bundle helper как
