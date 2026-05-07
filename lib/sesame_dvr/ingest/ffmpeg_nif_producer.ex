@@ -21,10 +21,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   @impl true
   def log_source, do: "ffmpeg_nif"
 
-  def compatible?(%Camera{} = camera), do: compatible?(%Config{}, camera)
-
-  def compatible?(%Config{}, %Camera{}), do: true
-
   @impl true
   def start(%Config{} = config, %Camera{} = camera, start_unix) when is_integer(start_unix) do
     with :ok <- LicenseGuard.require_any_feature(["ffmpeg_nif", "ffmpeg_ingest"]),

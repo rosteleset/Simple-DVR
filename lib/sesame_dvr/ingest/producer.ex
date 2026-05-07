@@ -18,9 +18,7 @@ defmodule SesameDvr.Ingest.Producer do
   def module(%Config{} = config, %Camera{} = camera) do
     case ProducerSelector.effective_name(config, camera) do
       "ffmpeg_nif" ->
-        if FFmpegNifProducer.compatible?(config, camera),
-          do: FFmpegNifProducer,
-          else: FFmpegProducer
+        FFmpegNifProducer
 
       "ffmpeg" ->
         if Version.protected?(), do: FFmpegNifProducer, else: FFmpegProducer
