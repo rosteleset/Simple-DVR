@@ -41,6 +41,20 @@ defmodule SesameDvr.Native.SegmentIndex do
 
   def entry_from_path(_camera_path, _full_path), do: :error
 
+  def entry_from_relative(relative) when is_binary(relative) do
+    with true <- enabled?(),
+         {:ok, entry} <- FFmpegIngest.segment_index_core_entry_from_relative(relative) do
+      {:ok, entry}
+    else
+      false -> :error
+      :ignore -> :ignore
+      {:error, _reason} -> :error
+      _other -> :error
+    end
+  end
+
+  def entry_from_relative(_relative), do: :error
+
   def ranges_from_entries(entries, segment_duration)
       when is_list(entries) and is_number(segment_duration) do
     with true <- enabled?(),

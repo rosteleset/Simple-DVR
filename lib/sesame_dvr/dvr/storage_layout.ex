@@ -2,6 +2,7 @@ defmodule SesameDvr.DVR.StorageLayout do
   @moduledoc false
 
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
 
   @hls_fmp4_day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
   @hour_dir_regex ~r/^\d{2}$/
@@ -50,6 +51,16 @@ defmodule SesameDvr.DVR.StorageLayout do
   def segment_entry_from_path(_camera_path, _full_path), do: :ignore
 
   def segment_entry_from_relative(relative) when is_binary(relative) do
+    case NativeSegmentIndex.entry_from_relative(relative) do
+      {:ok, entry} -> {:ok, entry}
+      :ignore -> :ignore
+      :error -> segment_entry_from_relative_elixir(relative)
+    end
+  end
+
+  def segment_entry_from_relative(_relative), do: :ignore
+
+  defp segment_entry_from_relative_elixir(relative) do
     case Path.split(relative) do
       [day_name, hour_name, filename] ->
         hls_fmp4_m4s_entry(relative, day_name, hour_name, filename)
@@ -61,8 +72,6 @@ defmodule SesameDvr.DVR.StorageLayout do
         :ignore
     end
   end
-
-  def segment_entry_from_relative(_relative), do: :ignore
 
   def hour_key_from_relative(relative) when is_binary(relative) do
     case segment_entry_from_relative(relative) do

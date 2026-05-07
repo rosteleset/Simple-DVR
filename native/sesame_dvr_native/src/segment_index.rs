@@ -91,6 +91,17 @@ fn nif_segment_index_entry_from_path<'a>(
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_core_entry_from_relative<'a>(
+    env: Env<'a>,
+    relative: String,
+) -> NifResult<Term<'a>> {
+    match parse_relative_entry(&relative, None) {
+        Some(entry) => ok_tuple(env, entry_term(env, &entry)?),
+        None => Ok(atoms::ignore().encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
 fn nif_segment_index_ranges_from_entries<'a>(
     env: Env<'a>,
     entries: Vec<Term<'a>>,
@@ -250,7 +261,7 @@ fn archive_fmp4_entry(
     day: &str,
     hour_name: &str,
     filename: &str,
-    full_path: Option<&Path>,
+    _full_path: Option<&Path>,
 ) -> Option<SegmentEntry> {
     if !year_dir(year) || !month_day_dir(month) || !month_day_dir(day) || !hour_dir(hour_name) {
         return None;
@@ -273,11 +284,7 @@ fn archive_fmp4_entry(
         hour_key: format!("{}/{}/{}/{}", year, month, day, hour_name),
     };
 
-    if archive_entry_valid(&entry, full_path) {
-        Some(entry)
-    } else {
-        None
-    }
+    Some(entry)
 }
 
 fn archive_entry_valid(entry: &SegmentEntry, full_path: Option<&Path>) -> bool {
@@ -760,6 +767,21 @@ mod tests {
         assert!(parse_compact_segment_filename("20260504_120102.m4s").is_some());
         assert!(parse_compact_segment_filename("prefix-20260504_120102.m4s").is_some());
         assert_eq!(parse_compact_segment_filename("20260504_250102.m4s"), None);
+    }
+
+    #[test]
+    fn parses_relative_entries_without_file_io() {
+        let hls = parse_relative_entry("2026-05-04/12/20260504_120102.m4s", None).unwrap();
+        assert_eq!(hls.layout, SegmentLayout::HlsFmp4M4s);
+        assert_eq!(hls.relative, "2026-05-04/12/20260504_120102.m4s");
+        assert_eq!(hls.hour_key, "2026-05-04/12");
+
+        let archive = parse_relative_entry("2026/05/04/12/1777896062123.fmp4", None).unwrap();
+        assert_eq!(archive.layout, SegmentLayout::ArchiveFmp4);
+        assert_eq!(archive.relative, "2026/05/04/12/1777896062123.fmp4");
+        assert_eq!(archive.unix, 1_777_896_062);
+        assert_eq!(archive.unix_ms, Some(1_777_896_062_123));
+        assert_eq!(archive.hour_key, "2026/05/04/12");
     }
 
     #[test]

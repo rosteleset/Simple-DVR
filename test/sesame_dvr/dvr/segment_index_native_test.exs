@@ -52,4 +52,36 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert true
     end
   end
+
+  test "native core relative entry parser does not require loaded license guard" do
+    if SegmentIndex.enabled?() do
+      on_exit(fn ->
+        if Process.whereis(SesameDvr.LicenseGuard) do
+          SesameDvr.LicenseGuard.refresh()
+        end
+      end)
+
+      if FFmpegIngest.license_api_available?() do
+        assert :ok = FFmpegIngest.license_clear()
+      end
+
+      unix_ms = 1_777_896_062_123
+
+      assert {:ok, hls} =
+               SegmentIndex.entry_from_relative("2026-05-04/12/20260504_120102.m4s")
+
+      assert hls.layout == :hls_fmp4_m4s
+      assert hls.hour_key == "2026-05-04/12"
+
+      assert {:ok, archive} =
+               SegmentIndex.entry_from_relative("2026/05/04/12/#{unix_ms}.fmp4")
+
+      assert archive.layout == :archive_fmp4
+      assert archive.unix == div(unix_ms, 1_000)
+      assert archive.unix_ms == unix_ms
+      assert archive.hour_key == "2026/05/04/12"
+    else
+      assert true
+    end
+  end
 end

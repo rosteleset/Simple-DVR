@@ -698,3 +698,8 @@ mix run --no-start scripts/segment-index-benchmark.exs \
 он не читает диск, не зависит от lease/anchor и остаётся сравнимым с Elixir
 fallback. Старый guarded `segment_index_ranges_from_entries` сохранён для
 native capability/license tests.
+
+`StorageLayout.segment_entry_from_relative/1` использует common NIF
+`segment_index_core_entry_from_relative` для pure path parsing. Файловая
+валидация archive `.fmp4` остаётся только в `segment_entry_from_path` и
+hour-scan paths, где она действительно нужна.
