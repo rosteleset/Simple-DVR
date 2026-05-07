@@ -226,11 +226,15 @@ pub fn segment_index_finalize_range_durations_us(
 }
 
 pub fn hls_playlist_finalize(playlist: &str) -> Result<Option<String>, NativeLicenseError> {
-    if !license_snapshot().anchor_required {
-        return Ok(None);
+    let state = license_snapshot();
+
+    if state.loaded || state.anchor_required {
+        require_any(&["hls_playlist", "archive", "protected"])?;
     }
 
-    require_any(&["hls_playlist", "archive", "protected"])?;
+    if !state.anchor_required {
+        return Ok(None);
+    }
 
     let tag_fn = match NATIVE_ANCHOR_RUNTIME.lock() {
         Ok(runtime) => runtime

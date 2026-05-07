@@ -354,6 +354,35 @@ defmodule SesameDvr.LicenseGuardTest do
     end
   end
 
+  test "native HLS playlist finalizer enforces loaded license capabilities" do
+    playlist = "#EXTM3U\n#EXT-X-VERSION:7\n"
+
+    if FFmpegIngest.license_api_available?() do
+      on_exit(fn -> FFmpegIngest.license_clear() end)
+
+      assert :ok =
+               FFmpegIngest.license_load(%{
+                 effective: %{valid: true},
+                 license: %{licenseId: "lic-webrtc", features: ["webrtc"]},
+                 version: %{anchor: %{required: false}}
+               })
+
+      assert FFmpegIngest.hls_playlist_finalize(playlist) ==
+               {:error, {:feature_disabled, ["hls_playlist", "archive", "protected"]}}
+
+      assert :ok =
+               FFmpegIngest.license_load(%{
+                 effective: %{valid: true},
+                 license: %{licenseId: "lic-hls", features: ["hls_playlist"]},
+                 version: %{anchor: %{required: false}}
+               })
+
+      assert FFmpegIngest.hls_playlist_finalize(playlist) == {:ok, playlist}
+    else
+      assert FFmpegIngest.hls_playlist_finalize(playlist) == {:ok, playlist}
+    end
+  end
+
   test "native guard loads anchor metadata and pins anchor key sha256" do
     if FFmpegIngest.anchor_api_available?() and System.find_executable("cargo") do
       on_exit(fn -> FFmpegIngest.anchor_clear() end)

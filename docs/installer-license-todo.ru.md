@@ -372,9 +372,9 @@ fallback вместо protected NIF path.
   - NIF хранит effective license limits и применяет `maxStreams` через
     native active-ingest session counter в `nif_start`, так что protected
     ingest не зависит только от Elixir-side precheck;
-  - существующие SegmentIndex NIF functions теперь тоже проходят через
-    native capability check (`segment_index`, compatibility `archive`/
-    `protected`);
+  - существующие SegmentIndex NIF functions и HLS playlist finalizer теперь тоже
+    проходят через native capability check (`segment_index`/`hls_playlist`,
+    compatibility `archive`/`protected`);
   - добавлены NIF API `license_capabilities`, `anchor_load`, `anchor_status`,
     `anchor_clear`;
   - `anchor_load` проверяет SHA256 файла до перевода anchor state в valid;
@@ -1177,8 +1177,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - protected build не использует CLI fallback при license/capability error.
 - [ ] `HLS playlist core`:
   - live/archive playlist generation использует native core;
-  - native core требует capability `hls_playlist`;
-  - playlist finalization/gap/discontinuity normalization использует anchor;
+  - [x] native finalizer требует capability `hls_playlist`/`archive`, когда
+    native license state загружен;
+  - [x] playlist finalization использует anchor при `anchorRequired=true`;
+  - gap/discontinuity normalization использует native core/anchor;
   - anchor вызывается batch на весь playlist/range, а не отдельно на каждую
     строку playlist;
   - protected build не должен иметь простой Elixir-only path, который можно
@@ -1485,8 +1487,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - anchor loader проверяет SHA256, exported ABI metadata и
     `anchorKeySha256`;
   - native capability checks подключены к FFmpeg ingest, WHEP, MP4/JPEG,
-    SegmentIndex и native limits;
-  - HLS playlist пока остается Elixir/API gate, без отдельного native path.
+    SegmentIndex, HLS playlist finalizer и native limits;
+  - HLS playlist core пока остается Elixir builder, но finalizer проходит через
+    native capability/anchor boundary.
 - [x] 18. Реализовать anchor build service/API.
   - на license server добавлен `POST /v1/anchor/build`: проверяет активную
     license/fingerprint/build target, деривит per-instance anchor secret,
