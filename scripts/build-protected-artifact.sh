@@ -30,6 +30,7 @@ NIF_CACHE_PREFIX="${NIF_CACHE_PREFIX:-}"
 ALLOW_FFMPEG_CLI_SMOKE=0
 REQUIRE_LICENSE_PUBLIC_KEY_ID="${REQUIRE_LICENSE_PUBLIC_KEY_ID:-}"
 REQUIRE_LICENSE_PUBLIC_KEY_VERSION="${REQUIRE_LICENSE_PUBLIC_KEY_VERSION:-}"
+ALLOW_MISSING_LICENSE_PUBLIC_KEY_POLICY=0
 
 usage() {
   cat <<USAGE
@@ -80,6 +81,9 @@ Policy options:
   --require-license-public-key-id ID Require compiled public key id.
   --require-license-public-key-version VERSION
                                       Require compiled public key version.
+  --allow-missing-license-public-key-policy
+                                      Allow build without license repo production
+                                      public key policy file. Dev/internal only.
 USAGE
 }
 
@@ -188,6 +192,10 @@ while [[ $# -gt 0 ]]; do
     --require-license-public-key-version)
       REQUIRE_LICENSE_PUBLIC_KEY_VERSION="${2:?}"
       shift 2
+      ;;
+    --allow-missing-license-public-key-policy)
+      ALLOW_MISSING_LICENSE_PUBLIC_KEY_POLICY=1
+      shift
       ;;
     -h|--help)
       usage
@@ -370,6 +378,47 @@ sha256_file() {
   fi
 }
 
+resolve_license_public_key_policy() {
+  local actual_sha="$1"
+  local actual_source="$2"
+  local policy_path="$LICENSE_REPO/public/production/sesame-dvr-license-public.pem"
+  local expected_sha=""
+
+  LICENSE_PUBLIC_KEY_POLICY_PATH=""
+  LICENSE_PUBLIC_KEY_POLICY_SHA=""
+
+  if [[ -f "$policy_path" ]]; then
+    expected_sha="$(sha256_file "$policy_path")"
+    LICENSE_PUBLIC_KEY_POLICY_PATH="$policy_path"
+    LICENSE_PUBLIC_KEY_POLICY_SHA="$expected_sha"
+
+    if [[ "$actual_sha" != "$expected_sha" ]]; then
+      echo "License public key policy mismatch:" >&2
+      echo "  compiled: $actual_source" >&2
+      echo "  compiled sha256: $actual_sha" >&2
+      echo "  policy: $policy_path" >&2
+      echo "  policy sha256: $expected_sha" >&2
+      exit 1
+    fi
+  elif [[ "$ALLOW_MISSING_LICENSE_PUBLIC_KEY_POLICY" != "1" ]]; then
+    echo "Missing license public key policy file: $policy_path" >&2
+    echo "Pass --allow-missing-license-public-key-policy only for dev/internal builds." >&2
+    exit 1
+  fi
+
+  LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${actual_sha:0:16}}"
+  LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
+
+  if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_ID" && "$LICENSE_PUBLIC_KEY_ID" != "$REQUIRE_LICENSE_PUBLIC_KEY_ID" ]]; then
+    echo "License public key id mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_ID, got $LICENSE_PUBLIC_KEY_ID" >&2
+    exit 1
+  fi
+  if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" && "$LICENSE_PUBLIC_KEY_VERSION" != "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" ]]; then
+    echo "License public key version mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_VERSION, got $LICENSE_PUBLIC_KEY_VERSION" >&2
+    exit 1
+  fi
+}
+
 latest_client_artifact() {
   find "$ARTIFACTS_ROOT" -mindepth 2 -maxdepth 2 -type f -name 'sesame-dvr-*.tar.gz' 2>/dev/null |
     sort |
@@ -411,17 +460,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
     echo "Missing priv/license/sesame-dvr-license-public.pem in $COMMIT_SHA" >&2
     exit 1
   fi
-  LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${LICENSE_PUBLIC_KEY_SHA:0:16}}"
-  LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
-
-  if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_ID" && "$LICENSE_PUBLIC_KEY_ID" != "$REQUIRE_LICENSE_PUBLIC_KEY_ID" ]]; then
-    echo "License public key id mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_ID, got $LICENSE_PUBLIC_KEY_ID" >&2
-    exit 1
-  fi
-  if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" && "$LICENSE_PUBLIC_KEY_VERSION" != "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" ]]; then
-    echo "License public key version mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_VERSION, got $LICENSE_PUBLIC_KEY_VERSION" >&2
-    exit 1
-  fi
+  resolve_license_public_key_policy \
+    "$LICENSE_PUBLIC_KEY_SHA" \
+    "$COMMIT_SHA:priv/license/sesame-dvr-license-public.pem"
 
   DRY_RUN_NIF_ARTIFACT="$NIF_ARTIFACT"
   if [[ "$NIF_MODE" == "reuse" ]]; then
@@ -473,6 +514,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
   LICENSE_PUBLIC_KEY_ID="$LICENSE_PUBLIC_KEY_ID" \
   LICENSE_PUBLIC_KEY_VERSION="$LICENSE_PUBLIC_KEY_VERSION" \
   LICENSE_PUBLIC_KEY_SHA="$LICENSE_PUBLIC_KEY_SHA" \
+  LICENSE_PUBLIC_KEY_POLICY_PATH="$LICENSE_PUBLIC_KEY_POLICY_PATH" \
+  LICENSE_PUBLIC_KEY_POLICY_SHA="$LICENSE_PUBLIC_KEY_POLICY_SHA" \
   python3 - <<'PY'
 import json
 import os
@@ -535,6 +578,8 @@ plan = {
             "id": os.environ["LICENSE_PUBLIC_KEY_ID"],
             "version": os.environ["LICENSE_PUBLIC_KEY_VERSION"],
             "sha256": os.environ["LICENSE_PUBLIC_KEY_SHA"],
+            "policyPath": os.environ["LICENSE_PUBLIC_KEY_POLICY_PATH"],
+            "policySha256": os.environ["LICENSE_PUBLIC_KEY_POLICY_SHA"],
         },
     },
     "actions": [
@@ -705,30 +750,16 @@ mkdir -p "$SRC_DIR" "$NIF_TMP" "$ARTIFACT_DIR"
 
 git -C "$ROOT_DIR" archive --format=tar "$COMMIT_SHA" | tar -xf - -C "$SRC_DIR"
 
-if [[ -f "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem" ]]; then
-  cmp -s \
-    "$SRC_DIR/priv/license/sesame-dvr-license-public.pem" \
-    "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem"
-fi
-
 LICENSE_PUBLIC_KEY_SHA="$(sha256_file "$SRC_DIR/priv/license/sesame-dvr-license-public.pem")"
-LICENSE_PUBLIC_KEY_ID="${LICENSE_PUBLIC_KEY_ID:-sha256:${LICENSE_PUBLIC_KEY_SHA:0:16}}"
-LICENSE_PUBLIC_KEY_VERSION="${LICENSE_PUBLIC_KEY_VERSION:-production}"
+resolve_license_public_key_policy \
+  "$LICENSE_PUBLIC_KEY_SHA" \
+  "$SRC_DIR/priv/license/sesame-dvr-license-public.pem"
 NIF_ABI="${NIF_ABI:-sesame_dvr_native:v1}"
 ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-false}"
 ANCHOR_REQUIRED_ID="${ANCHOR_REQUIRED_ID:-}"
 ANCHOR_REQUIRED_ABI="${ANCHOR_REQUIRED_ABI:-}"
 ANCHOR_MIN_VERSION="${ANCHOR_MIN_VERSION:-}"
 ANCHOR_MAX_VERSION="${ANCHOR_MAX_VERSION:-}"
-
-if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_ID" && "$LICENSE_PUBLIC_KEY_ID" != "$REQUIRE_LICENSE_PUBLIC_KEY_ID" ]]; then
-  echo "License public key id mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_ID, got $LICENSE_PUBLIC_KEY_ID" >&2
-  exit 1
-fi
-if [[ -n "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" && "$LICENSE_PUBLIC_KEY_VERSION" != "$REQUIRE_LICENSE_PUBLIC_KEY_VERSION" ]]; then
-  echo "License public key version mismatch: expected $REQUIRE_LICENSE_PUBLIC_KEY_VERSION, got $LICENSE_PUBLIC_KEY_VERSION" >&2
-  exit 1
-fi
 
 NIF_BUILT_ON=""
 REUSED_NIF_ARTIFACT=""

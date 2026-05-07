@@ -475,10 +475,12 @@ fallback вместо protected NIF path.
     перестанет быть strictly protected-only;
   - [x] добавить dry-run mode: `build-protected-artifact.sh --dry-run`
     печатает JSON build plan без Docker/artifact writes;
-  - public license key id/version policy check уже есть как explicit
-    `--require-license-public-key-id` и
-    `--require-license-public-key-version`; следующий шаг — зафиксировать
-    policy в CI/profile defaults;
+  - [x] public license key policy check применяется и в real build, и в
+    `--dry-run`: packer по умолчанию сверяет compiled
+    `priv/license/sesame-dvr-license-public.pem` с
+    `$LICENSE_REPO/public/production/sesame-dvr-license-public.pem`, а
+    `--require-license-public-key-id`/`--require-license-public-key-version`
+    остаются дополнительными explicit constraints;
   - добавить опциональный upload в registry/bucket.
 - [x] Добавить target profile для `video-server.freedom1.ru`:
   - no-ERTS OTP/ERTS 28.1/16.1;
@@ -523,7 +525,7 @@ fallback вместо protected NIF path.
   - поддерживает `--preflight-only`, `--force`, `--keep-work-dir`;
   - bootstrap installer ставит wrapper в `/usr/local/sbin/sesame-dvr-update`;
   - public index содержит `updaterUrl`.
-- [ ] Довести artifact registry до release-grade формата:
+- [x] Довести artifact registry до release-grade формата:
   - [x] versioned registry path рядом с backward-compatible `latest`;
   - [x] release-style package names для public tarball;
   - [x] optional `sesame-dvr_<version>_<target>_<arch>_protected.tar.zst`;
@@ -533,7 +535,7 @@ fallback вместо protected NIF path.
   - [x] checksum file per package;
   - [x] uniform package metadata: `packageUrl`, `checksumUrl`, `sha256`,
     `bytes`;
-  - optional detached signature.
+  - optional detached signature оставлена как future hardening, не blocker.
 - [ ] Optional hardening: подписывать artifacts release-signing key, отдельным
   от license-signing key.
 - [x] Installer проверяет checksum до установки.
@@ -922,7 +924,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - [x] `webrtc_whep` с compatibility alias `webrtc`;
   - [x] `mp4_export`;
   - [x] `segment_index` с compatibility aliases `archive`/`protected`;
-  - [ ] `hls_playlist`;
+  - [x] `hls_playlist`;
   - [x] `jpeg_preview`.
 - [x] Добавить tests для подписи/expiry/fingerprint/features на Rust side:
   - valid signed payload accepted;
@@ -1424,8 +1426,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] 9. Harden packer до production-grade:
   - protected/unprotected mode flags, если нужен общий packer для обоих
     channels;
-  - public license key id/version policy check;
-  - dry-run build plan для проверки expensive build inputs;
+  - [x] public license key id/version/public key policy check;
+  - [x] dry-run build plan для проверки expensive build inputs;
   - CI/private builder job или private builder image digest.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
 - [x] 11. Добавить checksum verification для artifacts.
