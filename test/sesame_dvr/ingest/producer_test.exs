@@ -37,13 +37,14 @@ defmodule SesameDvr.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
-  test "protected runtime ignores global ffmpeg override" do
+  test "protected runtime rejects global ffmpeg override" do
     with_protected_version(fn ->
       config = %Config{ingest_producer: "ffmpeg"}
       camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
 
-      assert Producer.module(config, camera) == FFmpegNifProducer
-      assert Producer.name(config, camera) == "ffmpeg_nif"
+      assert_raise ArgumentError, ~r/ffmpeg ingest producer is not supported/, fn ->
+        Producer.module(config, camera)
+      end
     end)
   end
 
@@ -63,13 +64,33 @@ defmodule SesameDvr.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
-  test "protected runtime ignores per-camera ffmpeg override" do
+  test "protected runtime rejects per-camera ffmpeg override" do
     with_protected_version(fn ->
       config = %Config{ingest_producer: "ffmpeg_nif"}
       camera = %Camera{name: "cam1", source: "rtsp://example.invalid", ingest_producer: "ffmpeg"}
 
-      assert Producer.module(config, camera) == FFmpegNifProducer
-      assert Producer.name(config, camera) == "ffmpeg_nif"
+      assert_raise ArgumentError, ~r/ffmpeg ingest producer is not supported/, fn ->
+        Producer.module(config, camera)
+      end
+    end)
+  end
+
+  test "protected runtime validates unsupported ffmpeg settings in config" do
+    with_protected_version(fn ->
+      assert Producer.validate_config(%Config{ingest_producer: "ffmpeg"}) ==
+               {:error, {:protected_ingest_producer_unsupported, ["global ingestProducer"]}}
+
+      config = %Config{
+        ingest_producer: "ffmpeg_nif",
+        cameras: [
+          %Camera{name: "cam1", source: "rtsp://example.invalid", ingest_producer: "ffmpeg"}
+        ]
+      }
+
+      assert Producer.validate_config(config) ==
+               {:error, {:protected_ingest_producer_unsupported, ["camera cam1 ingestProducer"]}}
+
+      assert Producer.validate_config(%Config{ingest_producer: "ffmpeg_nif"}) == :ok
     end)
   end
 

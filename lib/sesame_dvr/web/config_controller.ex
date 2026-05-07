@@ -115,6 +115,13 @@ defmodule SesameDvr.Web.ConfigController do
     })
   end
 
+  defp send_error(conn, {:protected_ingest_producer_unsupported, locations}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "protected_ingest_producer_unsupported",
+      locations: locations
+    })
+  end
+
   defp send_error(conn, {:body_read_failed, reason}) do
     ControllerHelpers.send_json(conn, 400, %{error: "body_read_failed", reason: inspect(reason)})
   end

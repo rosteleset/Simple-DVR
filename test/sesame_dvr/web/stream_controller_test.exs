@@ -721,6 +721,24 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert is_list(persisted["cameras"])
   end
 
+  test "rejects CLI ingest producer in protected runtime" do
+    with_protected_version(fn ->
+      update_conn =
+        conn(:patch, "/api/config", Jason.encode!(%{"ingestProducer" => "ffmpeg"}))
+        |> put_json_content_type()
+        |> Router.call([])
+
+      assert update_conn.status == 422
+
+      assert %{
+               "error" => "protected_ingest_producer_unsupported",
+               "locations" => ["global ingestProducer"]
+             } = Jason.decode!(update_conn.resp_body)
+
+      assert Store.get().ingest_producer == "ffmpeg_nif"
+    end)
+  end
+
   test "stores admin ui password hash and allows cookie login", %{config_path: config_path} do
     Application.put_env(:sesame_dvr, :management_token, "secret")
     Application.put_env(:sesame_dvr, :management_allow_remote, true)
@@ -948,6 +966,34 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp with_protected_version(fun) when is_function(fun, 0) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_stream_api_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "buildId" => "build-protected-test",
+        "channel" => "trial",
+        "protected" => true
+      })
+    )
+
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+
+    try do
+      fun.()
+    after
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end
+  end
 
   defp with_runtime_proxy(url, fun) do
     old_role_env_new = System.get_env("SESAME_DVR_ROLE")

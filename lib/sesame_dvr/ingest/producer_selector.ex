@@ -5,13 +5,21 @@ defmodule SesameDvr.Ingest.ProducerSelector do
   alias SesameDvr.Config.Camera
 
   def effective_name(%Config{} = config, %Camera{} = camera) do
-    case requested_name(config, camera) do
+    case camera_name(config, camera) do
       "ffmpeg" ->
         "ffmpeg"
 
       "ffmpeg_nif" ->
         "ffmpeg_nif"
     end
+  end
+
+  def global_name(%Config{} = config) do
+    normalize(config.ingest_producer, "ffmpeg_nif")
+  end
+
+  def camera_name(%Config{} = config, %Camera{} = camera) do
+    requested_name(config, camera)
   end
 
   defp requested_name(%Config{} = config, %Camera{} = camera) do

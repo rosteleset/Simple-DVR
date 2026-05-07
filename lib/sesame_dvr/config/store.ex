@@ -6,6 +6,7 @@ defmodule SesameDvr.Config.Store do
   alias SesameDvr.Config
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Writer
+  alias SesameDvr.Ingest.Producer
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ManagementToken
 
@@ -87,7 +88,9 @@ defmodule SesameDvr.Config.Store do
 
   @impl true
   def init(_state) do
-    {:ok, indexed_config(Loader.load!())}
+    config = Loader.load!()
+    Producer.validate_config!(config)
+    {:ok, indexed_config(config)}
   end
 
   @impl true
@@ -98,7 +101,9 @@ defmodule SesameDvr.Config.Store do
 
   @impl true
   def handle_call(:reload, _from, state) do
-    state = indexed_config(Loader.load!())
+    config = Loader.load!()
+    Producer.validate_config!(config)
+    state = indexed_config(config)
     {:reply, {:ok, public_config(state)}, state}
   rescue
     error -> {:reply, {:error, error}, state}
@@ -577,9 +582,15 @@ defmodule SesameDvr.Config.Store do
   defp persist_and_reply(%Config{} = next_config, reply, previous_state) do
     next_config = public_config(next_config)
 
-    case Writer.write(next_config) do
-      :ok -> {:reply, reply, indexed_config(next_config)}
-      {:error, reason} -> {:reply, {:error, {:persist_failed, reason}}, previous_state}
+    with :ok <- Producer.validate_config(next_config),
+         :ok <- Writer.write(next_config) do
+      {:reply, reply, indexed_config(next_config)}
+    else
+      {:error, {:protected_ingest_producer_unsupported, _locations} = reason} ->
+        {:reply, {:error, reason}, previous_state}
+
+      {:error, reason} ->
+        {:reply, {:error, {:persist_failed, reason}}, previous_state}
     end
   end
 

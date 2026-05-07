@@ -34,6 +34,8 @@ protected-сборке работать fail-closed.
   selector-level CLI fallback, а protected fail-closed остаётся в `start/3`.
 - Undocumented ingest aliases `ffmpegcli`/`ffmpegnif` и unknown producer больше
   не нормализуются молча в default: loader/selector возвращают явную ошибку.
+- Protected runtime больше не подменяет явный `ingestProducer: "ffmpeg"` на
+  NIF: такой config rejected при startup/reload/update с понятной ошибкой.
 
 Основные оставшиеся кандидаты на удаление:
 
@@ -45,7 +47,6 @@ protected-сборке работать fail-closed.
 
 | Механизм | Где | Текущее поведение | Предложение |
 | --- | --- | --- | --- |
-| Protected silently maps `ingestProducer: "ffmpeg"` to NIF | `lib/sesame_dvr/ingest/producer.ex` | В protected runtime явный `ffmpeg` всё равно запускает `FFmpegNifProducer`. | Лучше сделать config warning/error при protected install: CLI ingest не поддерживается в protected. Это прозрачнее, чем молча менять semantics. |
 | Legacy bundled `ffmpegInputArgs` migration | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старый bundle `["-bsf:v", "dump_extra", ...]` переносится из input args в output args. | Прогнать `mix sesame_dvr.config migrate --check/--path ...` на production configs, затем удалить loader fallback. |
 | `retensionDays` / `eventsRetensionDays` typo fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/streams.ex`, `lib/sesame_dvr/config/migrator.ex` | Старые typo keys читаются как `retentionDays` / `eventsRetentionDays`. | Прогнать config migration и удалить после подтверждения, что writer переписал все конфиги правильными ключами. |
 | `eventsPollIntervalMs` fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старое имя читается как `eventsPullIntervalMs`. | Удалить вместе с остальными typo/legacy config keys после миграции. |
@@ -90,6 +91,7 @@ protected-сборке работать fail-closed.
 | `license_anchor.so` dev secret | `native/license_anchor/build.rs`, `scripts/build-license-anchor.sh` | Официальная release-сборка выставляет `SESAME_DVR_ANCHOR_PROTECTED_BUILD=true`; build script падает, если secret не передан. |
 | `FFmpegNifProducer.compatible?/2` | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex`, `lib/sesame_dvr/ingest/producer.ex` | Мёртвый `compatible?/2` удалён; `ffmpeg_nif` больше не выглядит как selector-level fallback на CLI. |
 | Undocumented ingest aliases | `lib/sesame_dvr/ingest/producer_selector.ex`, `lib/sesame_dvr/config/loader.ex` | Оставлены `ffmpeg`, `ffmpeg_nif` и документированный `ffmpeg_cli` alias; `ffmpegcli`/`ffmpegnif`/unknown producer теперь invalid config/runtime selector error. |
+| Protected `ingestProducer: "ffmpeg"` -> NIF | `lib/sesame_dvr/ingest/producer.ex`, `lib/sesame_dvr/config/store.ex` | Protected runtime больше не меняет semantics молча: explicit CLI ingest rejected при startup/reload/update, unprotected/dev режим сохраняет `ffmpeg`. |
 
 ## Отдельные cleanup-заметки
 

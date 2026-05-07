@@ -368,6 +368,9 @@ fallback вместо protected NIF path.
   - мигрирует старые `rtsp`, `retensionDays`/`eventsRetensionDays`,
     `eventsPollIntervalMs` и legacy bundled `ffmpegInputArgs`, а также
     вычищает уже неиспользуемые SRS/RTMP/membrane keys через writer schema.
+- protected runtime больше не подменяет `ingestProducer: "ffmpeg"` на NIF:
+  explicit CLI ingest rejected при config startup/reload/update, а
+  unprotected/dev режим продолжает поддерживать `ffmpeg`.
 - native license/anchor guard foundation:
   - NIF держит internal license state и capability checks для protected native
     paths в отдельном Rust-модуле `license_guard`;
@@ -1608,3 +1611,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     canonical writer schema;
   - [x] `--check` подходит для audit/CI перед удалением fallback keys;
   - [x] `--dry-run` показывает итоговый JSON без записи.
+- [x] 27. Убрать silent protected mapping `ingestProducer: "ffmpeg"` -> NIF.
+  - [x] protected startup/reload/update rejected explicit CLI ingest;
+  - [x] direct selector call в protected runtime тоже fail-closed с ошибкой;
+  - [x] unprotected/dev `ffmpeg` path сохранён.
