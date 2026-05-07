@@ -1166,11 +1166,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - errors должны быть понятными: `license_required`, `license_expired`,
     `license_lease_expired`, `feature_disabled`, `max_streams_exceeded`.
 - [ ] `WebRTC WHEP`:
-  - `nif_webrtc_whep_offer` требует capability `webrtc_whep`;
+  - [x] `nif_webrtc_whep_offer` требует capability `webrtc_whep`
+    или compatibility alias `webrtc`;
   - codec sample adaptation для WebRTC должен зависеть от anchor plan;
   - anchor plan создаётся при session/track setup или keyframe boundary, а не
     на каждый broadcast sample;
-  - session creation refused без valid native license state;
+  - [x] session creation refused без valid native license state;
   - close/list sessions можно оставить доступными для cleanup/status.
 - [ ] `MP4 export`:
   - [x] `nif_export_mp4` требует capability `mp4_export`;
@@ -1538,6 +1539,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   `HLS playlist core` native capability checks.
   - [x] protected ingest path принудительно выбирает `ffmpeg_nif` и fail-closed
     при missing native ingest вместо CLI fallback;
+  - [x] native WHEP offer закрыт native capability check
+    `webrtc_whep`/`webrtc`;
   - [x] protected MP4 export fail-closed при license/capability/native error
     вместо CLI `ffmpeg` fallback;
   - [x] HLS media playlist builder/finalizer закрыты native capability check;

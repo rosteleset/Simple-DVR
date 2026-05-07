@@ -390,6 +390,29 @@ defmodule SesameDvr.LicenseGuardTest do
     end
   end
 
+  test "native WHEP and MP4 export enforce loaded license capabilities" do
+    if FFmpegIngest.license_api_available?() do
+      on_exit(fn -> FFmpegIngest.license_clear() end)
+
+      assert :ok =
+               FFmpegIngest.license_load(%{
+                 effective: %{valid: true},
+                 license: %{licenseId: "lic-protected", features: ["protected"]},
+                 version: %{anchor: %{required: false}}
+               })
+
+      assert FFmpegIngest.webrtc_whep_offer("cam1", "bad-offer") ==
+               {:error, "feature_disabled:webrtc_whep,webrtc"}
+
+      assert FFmpegIngest.export_mp4(
+               "http://127.0.0.1:1/missing.m3u8",
+               Path.join(System.tmp_dir!(), "sms_blocked_export.mp4")
+             ) == {:error, {:feature_disabled, ["mp4_export", "archive"]}}
+    else
+      assert {:error, _reason} = FFmpegIngest.webrtc_whep_offer("cam1", "bad-offer")
+    end
+  end
+
   test "native guard loads anchor metadata and pins anchor key sha256" do
     if FFmpegIngest.anchor_api_available?() and System.find_executable("cargo") do
       on_exit(fn -> FFmpegIngest.anchor_clear() end)
