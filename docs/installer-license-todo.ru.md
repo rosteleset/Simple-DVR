@@ -1285,12 +1285,15 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - выполнить health checks;
   - commit: оставить новые symlink;
   - rollback: вернуть старый main symlink и старый anchor symlink.
-- [ ] License server для обновлений:
-  - по `activationId + buildId + arch + anchorAbi` выдаёт совместимый anchor;
-  - хранит историю выданных anchor builds;
-  - умеет повторно выдать тот же anchor для repair;
+- [x] License server для обновлений:
+  - по `activationId/licenseId + buildId + arch + anchorAbi` выдаёт
+    совместимый anchor;
+  - хранит историю выданных anchor builds в activation audit как
+    `anchor_build`/`anchor_reuse`;
+  - умеет повторно выдать тот же anchor для repair из filesystem cache;
   - не выдаёт anchor для revoked/expired/suspended license;
-  - возвращает понятную ошибку, если artifact требует новый license plan.
+  - возвращает понятную ошибку, если artifact требует новый license plan или
+    unsupported target.
 - [x] `sesame-dvr repair`:
   - отдельный helper `scripts/sesame-dvr-repair.sh`;
   - updater поддерживает `--repair-current`: выбирает установленный `buildId` из
