@@ -1258,13 +1258,16 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] installer выполняет offline ABI compatibility check main artifact <->
     anchor: staged anchor загружается через NIF из target release до
     переключения release.
-- [ ] Anchor update classes:
-  - bootstrap customer-specific full build: обновлять весь signed package под
-    fingerprint заказчика, без отдельного anchor lifecycle;
-  - patch внутри anchor без ABI change: можно заменить только anchor;
-  - backward-compatible ABI: новый main artifact может работать со старым
-    anchor, но использует новые функции при наличии;
-  - breaking ABI: обновлять только pair `main artifact + per-instance anchor`.
+- [x] Anchor update classes:
+  - updater пишет `anchor.updateClass`/`decision.updateClass` в
+    `/var/lib/sesame-dvr/update/plan.json`;
+  - `customer-specific-full-build`: обновлять весь package под fingerprint
+    заказчика, без отдельного anchor lifecycle;
+  - `anchor-patch-same-abi`: можно заменить только anchor;
+  - `backward-compatible-anchor-abi`: новый main artifact может работать со
+    старым anchor, но использует новые функции при наличии;
+  - `breaking-main-anchor-pair`: обновлять только pair
+    `main artifact + per-instance anchor`.
 - [ ] Atomic layout:
 
 ```text

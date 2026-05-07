@@ -956,6 +956,31 @@ def anchor_plan(target_anchor, current_anchor):
     }
 
 
+def anchor_update_class(anchor):
+    target_anchor = anchor.get("target") if isinstance(anchor.get("target"), dict) else {}
+    current_anchor = anchor.get("current") if isinstance(anchor.get("current"), dict) else None
+    if not anchor.get("required"):
+        return "customer-specific-full-build"
+    if anchor.get("action") == "keep_current":
+        return "keep-current-anchor"
+    if current_anchor is None:
+        return "initial-anchor"
+
+    target_abi = anchor_value(target_anchor, "requiredAbi", "abi", "abiVersion")
+    current_abi = anchor_value(current_anchor, "abi", "anchorAbi", "abiVersion", "requiredAbi")
+    if target_abi not in (None, "") and current_abi not in (None, "") and str(target_abi) != str(current_abi):
+        return "breaking-main-anchor-pair"
+
+    current_version = anchor_value(current_anchor, "version", "anchorVersion")
+    if target_anchor.get("minVersion") or target_anchor.get("maxVersion") or current_version:
+        return "anchor-patch-same-abi"
+
+    if target_abi not in (None, ""):
+        return "backward-compatible-anchor-abi"
+
+    return "anchor-refresh"
+
+
 target_contract = read_json(target_contract_path) or {}
 current_contract = read_json(current_contract_path) or {}
 current_manifest = read_json(current_manifest_path) or {}
@@ -968,6 +993,7 @@ target["artifactJsonUrl"] = artifact_json_url
 
 target_anchor = ((target.get("runtime") or {}).get("anchor") or {})
 anchor = anchor_plan(target_anchor, current_anchor)
+anchor["updateClass"] = anchor_update_class(anchor)
 package_mode = "common-artifact-plus-anchor" if anchor["required"] else "customer-specific-full-build"
 
 current_build_id = current.get("buildId")
@@ -1021,6 +1047,7 @@ plan = {
     "decision": {
         "action": decision_action,
         "reason": decision_reason,
+        "updateClass": anchor.get("updateClass"),
         "sameBuild": same_build,
         "force": force,
         "preflightOnly": preflight,
