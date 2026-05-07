@@ -295,6 +295,28 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "feature_disabled"
   end
 
+  test "maps native WHEP license rejection to a license response", %{camera_name: camera_name} do
+    configure_license_guard!(["protected", "webrtc"])
+    old_offer_fun = Application.fetch_env(:sesame_dvr, :webrtc_whep_offer_fun)
+
+    Application.put_env(:sesame_dvr, :webrtc_whep_offer_fun, fn ^camera_name,
+                                                                "bad",
+                                                                _video_codec,
+                                                                _audio_codec ->
+      {:error, "feature_disabled:webrtc_whep,webrtc"}
+    end)
+
+    on_exit(fn -> restore_app_env(:webrtc_whep_offer_fun, old_offer_fun) end)
+
+    conn =
+      conn(:post, "/#{camera_name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert conn.status == 403
+    assert conn.resp_body == "License blocked: feature_disabled"
+  end
+
   test "valid lease feature override allows archive playlist but blocks WHEP", %{
     camera_name: camera_name
   } do
@@ -948,4 +970,7 @@ defmodule SesameDvr.Web.RouterTest do
     public_key = License.public_key_from_private(private_key)
     {private_key, public_key}
   end
+
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
 end

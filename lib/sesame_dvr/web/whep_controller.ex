@@ -18,12 +18,7 @@ defmodule SesameDvr.Web.WhepController do
              {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["webrtc", "webrtc_whep"]),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, answer} <-
-               FFmpegIngest.webrtc_whep_offer(
-                 camera.name,
-                 body,
-                 webrtc_video_codec(camera),
-                 webrtc_audio_codec(camera)
-               ) do
+               webrtc_whep_offer(camera, body) do
           WebRTCSessionStore.track(conn, camera.name, answer.session_id)
 
           conn
@@ -97,6 +92,9 @@ defmodule SesameDvr.Web.WhepController do
 
   defp send_error(conn, reason) do
     cond do
+      FFmpegIngest.license_error?(reason) ->
+        ControllerHelpers.send_license_error(conn, reason)
+
       native_unavailable?(reason) ->
         send_resp(conn, 503, "Native WebRTC is not available")
 
@@ -119,6 +117,21 @@ defmodule SesameDvr.Web.WhepController do
 
   defp offer_error?(reason) when is_binary(reason), do: String.contains?(reason, "offer")
   defp offer_error?(_reason), do: false
+
+  defp webrtc_whep_offer(camera, body) do
+    case Application.get_env(:sesame_dvr, :webrtc_whep_offer_fun) do
+      fun when is_function(fun, 4) ->
+        fun.(camera.name, body, webrtc_video_codec(camera), webrtc_audio_codec(camera))
+
+      _other ->
+        FFmpegIngest.webrtc_whep_offer(
+          camera.name,
+          body,
+          webrtc_video_codec(camera),
+          webrtc_audio_codec(camera)
+        )
+    end
+  end
 
   defp webrtc_video_codec(camera) do
     case FFprobeStore.summary_current(camera) do

@@ -1168,6 +1168,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] `WebRTC WHEP`:
   - [x] `nif_webrtc_whep_offer` требует capability `webrtc_whep`
     или compatibility alias `webrtc`;
+  - [x] native license/capability refusal мапится в HTTP 403 `License blocked`,
+    а не в generic WHEP 503;
   - codec sample adaptation для WebRTC должен зависеть от anchor plan;
   - anchor plan создаётся при session/track setup или keyframe boundary, а не
     на каждый broadcast sample;

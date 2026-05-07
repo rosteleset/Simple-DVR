@@ -133,12 +133,14 @@ defmodule SesameDvr.Web.ControllerHelpers do
 
   defp license_error_code({:feature_disabled, _feature}), do: "feature_disabled"
   defp license_error_code(:max_streams_exceeded), do: "max_streams_exceeded"
+  defp license_error_code("license_not_loaded"), do: "license_required"
   defp license_error_code("missing_license"), do: "license_required"
   defp license_error_code(:missing_license), do: "license_required"
   defp license_error_code("expired"), do: "license_expired"
   defp license_error_code(:expired), do: "license_expired"
   defp license_error_code("lease_expired"), do: "lease_expired"
   defp license_error_code(:lease_expired), do: "lease_expired"
+  defp license_error_code("feature_disabled:" <> _features), do: "feature_disabled"
   defp license_error_code(reason) when is_binary(reason), do: reason
   defp license_error_code(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp license_error_code(reason), do: inspect(reason)
