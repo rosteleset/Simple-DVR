@@ -84,4 +84,27 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert true
     end
   end
+
+  test "native core segment filename parser does not require loaded license guard" do
+    if SegmentIndex.enabled?() do
+      on_exit(fn ->
+        if Process.whereis(SesameDvr.LicenseGuard) do
+          SesameDvr.LicenseGuard.refresh()
+        end
+      end)
+
+      if FFmpegIngest.license_api_available?() do
+        assert :ok = FFmpegIngest.license_clear()
+      end
+
+      assert SegmentIndex.parse_segment_filename("1777896062123.fmp4") ==
+               {:ok, 1_777_896_062}
+
+      assert {:ok, unix} = SegmentIndex.parse_segment_filename("20260504_120102.m4s")
+      assert is_integer(unix)
+      assert SegmentIndex.parse_segment_filename("bad.txt") == {:error, :bad_filename}
+    else
+      assert true
+    end
+  end
 end

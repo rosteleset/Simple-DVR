@@ -1082,7 +1082,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - anchor отвечает за небольшой, но значимый кусок normalization/range glue;
   - без anchor native core не должен проходить compatibility tests.
 - [ ] Сначала перенести pure functions:
-  - `DVR.Timestamps`;
+  - [x] `DVR.Timestamps.parse_segment_filename/1` через common NIF без
+    license guard;
   - [x] `DVR.StorageLayout.segment_entry_from_relative/1` через common NIF без
     license guard;
   - [x] `DVR.RangeBuilder.from_entries/2` через common NIF без license guard;

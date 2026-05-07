@@ -55,6 +55,20 @@ defmodule SesameDvr.Native.SegmentIndex do
 
   def entry_from_relative(_relative), do: :error
 
+  def parse_segment_filename(filename) when is_binary(filename) do
+    with true <- enabled?(),
+         {:ok, unix} <- FFmpegIngest.segment_index_core_parse_segment_filename(filename) do
+      {:ok, unix}
+    else
+      false -> :error
+      {:error, :bad_filename} -> {:error, :bad_filename}
+      {:error, _reason} -> :error
+      _other -> :error
+    end
+  end
+
+  def parse_segment_filename(_filename), do: :error
+
   def ranges_from_entries(entries, segment_duration)
       when is_list(entries) and is_number(segment_duration) do
     with true <- enabled?(),

@@ -703,3 +703,8 @@ native capability/license tests.
 `segment_index_core_entry_from_relative` для pure path parsing. Файловая
 валидация archive `.fmp4` остаётся только в `segment_entry_from_path` и
 hour-scan paths, где она действительно нужна.
+
+`Timestamps.parse_segment_filename/1` использует common NIF
+`segment_index_core_parse_segment_filename` для `.m4s`/`.fmp4` имён сегментов.
+`parse_request_time/1` остаётся в Elixir, потому что это не SegmentIndex hot
+path.

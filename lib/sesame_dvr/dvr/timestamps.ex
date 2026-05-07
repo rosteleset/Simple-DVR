@@ -1,9 +1,19 @@
 defmodule SesameDvr.DVR.Timestamps do
   @moduledoc false
 
+  alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
+
   @unix_epoch :calendar.datetime_to_gregorian_seconds({{1970, 1, 1}, {0, 0, 0}})
 
   def parse_segment_filename(filename) do
+    case NativeSegmentIndex.parse_segment_filename(filename) do
+      {:ok, unix} -> {:ok, unix}
+      {:error, :bad_filename} -> {:error, :bad_filename}
+      :error -> parse_segment_filename_elixir(filename)
+    end
+  end
+
+  defp parse_segment_filename_elixir(filename) do
     case Regex.run(~r/^(\d+)\.fmp4$/i, filename, capture: :all_but_first) do
       [unix_ms] ->
         case Integer.parse(unix_ms) do

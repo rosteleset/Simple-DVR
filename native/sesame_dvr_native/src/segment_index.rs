@@ -19,7 +19,8 @@ mod atoms {
         duration,
         from,
         hls_fmp4_m4s,
-        archive_fmp4
+        archive_fmp4,
+        bad_filename
     }
 }
 
@@ -98,6 +99,17 @@ fn nif_segment_index_core_entry_from_relative<'a>(
     match parse_relative_entry(&relative, None) {
         Some(entry) => ok_tuple(env, entry_term(env, &entry)?),
         None => Ok(atoms::ignore().encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_core_parse_segment_filename<'a>(
+    env: Env<'a>,
+    filename: String,
+) -> NifResult<Term<'a>> {
+    match parse_segment_filename(&filename) {
+        Some(unix) => ok_tuple(env, unix.encode(env)),
+        None => Ok((atoms::error(), atoms::bad_filename()).encode(env)),
     }
 }
 
@@ -318,6 +330,12 @@ fn month_day_dir(value: &str) -> bool {
 
 fn filename_lower_ends_with(filename: &str, suffix: &str) -> bool {
     filename.to_ascii_lowercase().ends_with(suffix)
+}
+
+fn parse_segment_filename(filename: &str) -> Option<i64> {
+    archive_fmp4_unix_ms(filename)
+        .map(|unix_ms| unix_ms / 1_000)
+        .or_else(|| parse_compact_segment_filename(filename))
 }
 
 fn parse_compact_segment_filename(filename: &str) -> Option<i64> {
@@ -767,6 +785,16 @@ mod tests {
         assert!(parse_compact_segment_filename("20260504_120102.m4s").is_some());
         assert!(parse_compact_segment_filename("prefix-20260504_120102.m4s").is_some());
         assert_eq!(parse_compact_segment_filename("20260504_250102.m4s"), None);
+    }
+
+    #[test]
+    fn parses_segment_filename_variants() {
+        assert_eq!(
+            parse_segment_filename("1777896062123.fmp4"),
+            Some(1_777_896_062)
+        );
+        assert!(parse_segment_filename("20260504_120102.m4s").is_some());
+        assert_eq!(parse_segment_filename("bad.txt"), None);
     }
 
     #[test]
