@@ -647,8 +647,11 @@ fallback вместо protected NIF path.
   - запускать health checks;
   - [x] bootstrap поддерживает `--activation-mode customer`, выбор
     `/v1/activate`, `--artifact-channel` и `--license-activation`;
-  - [ ] связать customer activation key с разрешенным artifact registry/index на
-    license server, чтобы клиенту не нужно было знать служебные URL.
+  - [x] license server хранит customer artifact policy в activation key,
+    генерирует готовую install-команду и отклоняет активацию с чужим artifact
+    channel;
+  - [ ] добавить bootstrap policy discovery endpoint, чтобы install-команда не
+    раскрывала service URL registry/index.
 - [ ] Обновления в bootstrap-схеме:
   - при изменении protected code пересобирать весь protected package под тот же
     fingerprint;
@@ -705,7 +708,9 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - проверить anchor health/status;
   - [x] поддержать customer-specific activation endpoint и artifact contract
     pins в bootstrap;
-  - [ ] закрыть download policy на стороне license server.
+  - [x] закрыть artifact channel policy на стороне license server;
+  - [ ] закрыть artifact URL/policy discovery без передачи registry URL в
+    install command.
 - [x] Добавить repair mode для artifact installer:
   - repair переустанавливает artifact и сохраняет `config.json`,
     `license.json`, `license-lease.json`;
