@@ -256,18 +256,45 @@ defmodule SesameDvr do
   end
 
   def segment_index_native? do
+    segment_index_backend() == :native
+  end
+
+  def segment_index_backend do
+    normalize_segment_index_backend(env_path("SESAME_DVR_SEGMENT_INDEX_BACKEND")) ||
+      normalize_segment_index_backend(Application.get_env(:sesame_dvr, :segment_index_backend)) ||
+      legacy_segment_index_backend()
+  end
+
+  defp legacy_segment_index_backend do
     case env_bool("SESAME_DVR_SEGMENT_INDEX_NATIVE") do
       nil ->
-        Application.get_env(
-          :sesame_dvr,
-          :segment_index_native,
-          @default_segment_index_native
-        )
+        if Application.get_env(:sesame_dvr, :segment_index_native, @default_segment_index_native) do
+          :native
+        else
+          :elixir
+        end
 
       value ->
-        value
+        if value, do: :native, else: :elixir
     end
   end
+
+  defp normalize_segment_index_backend(nil), do: nil
+  defp normalize_segment_index_backend(:native), do: :native
+  defp normalize_segment_index_backend(:elixir), do: :elixir
+  defp normalize_segment_index_backend(true), do: :native
+  defp normalize_segment_index_backend(false), do: :elixir
+
+  defp normalize_segment_index_backend(value) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "native" -> :native
+      "elixir" -> :elixir
+      "beam" -> :elixir
+      _other -> nil
+    end
+  end
+
+  defp normalize_segment_index_backend(_value), do: nil
 
   def management_allow_remote? do
     case env_bool("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE") do

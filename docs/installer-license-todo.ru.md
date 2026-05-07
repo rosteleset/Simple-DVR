@@ -1133,9 +1133,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - archive playlist equal;
   - gaps/ranges equal;
   - deletion/replacement scenarios.
-- [ ] Сделать production A/B flag:
+- [x] Сделать production A/B flag:
   - `SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir|native`;
   - для protected target default `native`;
+  - legacy `SESAME_DVR_SEGMENT_INDEX_NATIVE=0|1` сохранён как fallback;
   - убрать/закрыть fallback после стабилизации.
 - [ ] Acceptance criteria:
   - `SegmentIndex` reductions/sec падает минимум на 50%;
@@ -1491,7 +1492,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     rollback.
 - [x] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
 - [x] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
-- [ ] 21. Подключить native backend под feature flag и сравнить с Elixir output.
+- [x] 21. Подключить native backend под feature flag и сравнить с Elixir output.
 - [ ] 22. Провести production A/B SegmentIndex native vs Elixir.
 - [ ] 23. Разделить SegmentIndex native core на common NIF + functional anchor
   boundary, пока с dev/test anchor.

@@ -596,9 +596,12 @@ reductions за выбранный интервал.
 Управляется переменной:
 
 ```bash
-SESAME_DVR_SEGMENT_INDEX_NATIVE=1   # default
-SESAME_DVR_SEGMENT_INDEX_NATIVE=0   # принудительный fallback на Elixir
+SESAME_DVR_SEGMENT_INDEX_BACKEND=native   # default
+SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir   # принудительный fallback на Elixir
 ```
+
+Legacy `SESAME_DVR_SEGMENT_INDEX_NATIVE=0|1` всё ещё поддерживается, если
+`SESAME_DVR_SEGMENT_INDEX_BACKEND` не задан.
 
 Native path сейчас покрывает:
 

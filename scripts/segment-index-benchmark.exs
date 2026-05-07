@@ -253,6 +253,7 @@ defmodule SesameDvr.SegmentIndexBenchmark do
   defp capture_previous_state(previous_app_env) do
     %{
       store: :sys.get_state(Store),
+      segment_index_backend: Application.get_env(:sesame_dvr, :segment_index_backend),
       segment_index_native: Application.get_env(:sesame_dvr, :segment_index_native),
       segment_index_refresh_ms: Application.get_env(:sesame_dvr, :segment_index_refresh_ms),
       segment_index_full_refresh_ms:
@@ -269,8 +270,8 @@ defmodule SesameDvr.SegmentIndexBenchmark do
 
   defp configure_runtime(opts, root, camera) do
     case opts[:backend] do
-      "elixir" -> Application.put_env(:sesame_dvr, :segment_index_native, false)
-      "native" -> Application.put_env(:sesame_dvr, :segment_index_native, true)
+      "elixir" -> Application.put_env(:sesame_dvr, :segment_index_backend, :elixir)
+      "native" -> Application.put_env(:sesame_dvr, :segment_index_backend, :native)
       "configured" -> :ok
     end
 
@@ -291,6 +292,7 @@ defmodule SesameDvr.SegmentIndexBenchmark do
   end
 
   defp restore_previous_state(previous) do
+    restore_env(:segment_index_backend, previous.segment_index_backend)
     restore_env(:segment_index_native, previous.segment_index_native)
     restore_env(:segment_index_refresh_ms, previous.segment_index_refresh_ms)
     restore_env(:segment_index_full_refresh_ms, previous.segment_index_full_refresh_ms)

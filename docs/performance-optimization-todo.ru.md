@@ -140,7 +140,8 @@ production runtime. Исторические заметки по удаленн�
 - `SegmentIndex` native fast path добавлен в `sesame_dvr_native`:
   `scan_hour_entries`, `segment_entry_from_path` и `RangeBuilder.from_entries`
   могут выполняться через dirty NIF с fallback на Elixir
-  (`SESAME_DVR_SEGMENT_INDEX_NATIVE=0` отключает). Production A/B на
+  (`SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir` отключает, legacy
+  `SESAME_DVR_SEGMENT_INDEX_NATIVE=0` тоже поддерживается). Production A/B на
   `5d56937930cc` показал, что этот перенос сам по себе почти не снизил CPU:
   главный steady-state cost оказался в per-segment GenServer/message path 900
   `SegmentIndex` процессов, а не в scan/parse/range batch-операциях.
