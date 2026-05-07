@@ -1173,8 +1173,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - session creation refused без valid native license state;
   - close/list sessions можно оставить доступными для cleanup/status.
 - [ ] `MP4 export`:
-  - `nif_export_mp4` требует capability `mp4_export`;
-  - protected build не использует CLI fallback при license/capability error.
+  - [x] `nif_export_mp4` требует capability `mp4_export`;
+  - [x] protected build не использует CLI fallback при license/capability/native error;
+  - dev/unprotected runtime сохраняет CLI fallback для отладки и локальных
+    окружений без native export.
 - [ ] `HLS playlist core`:
   - [x] live/archive media playlist generation использует native checked core;
   - [x] native finalizer требует capability `hls_playlist`/`archive`, когда
@@ -1536,6 +1538,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   `HLS playlist core` native capability checks.
   - [x] protected ingest path принудительно выбирает `ffmpeg_nif` и fail-closed
     при missing native ingest вместо CLI fallback;
+  - [x] protected MP4 export fail-closed при license/capability/native error
+    вместо CLI `ffmpeg` fallback;
   - [x] HLS media playlist builder/finalizer закрыты native capability check;
   - [x] protected HLS web path fail-closed при missing/error native builder.
 - [ ] 25. Убрать protected CLI/source-build bypass paths из официального

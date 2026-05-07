@@ -6,6 +6,7 @@ defmodule SesameDvr.Archive.Export do
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Version
 
   def create(camera_name, from, duration, base_url, query_string \\ nil) do
     EventLogStore.append(:info, "Archive MP4 export started: #{camera_name}", %{
@@ -25,31 +26,48 @@ defmodule SesameDvr.Archive.Export do
         {:ok, tmp_file}
 
       {:error, nif_reason} ->
-        if FFmpegIngest.license_error?(nif_reason) do
-          Logger.warning("archive export blocked by license: #{inspect(nif_reason)}")
+        cond do
+          FFmpegIngest.license_error?(nif_reason) ->
+            fail_closed_export(camera_name, tmp_file, nif_reason, "blocked by license")
 
-          EventLogStore.append(:error, "Archive MP4 export blocked by license: #{camera_name}", %{
-            source: "archive_export",
-            event: "archive_export_failed",
-            camera: camera_name,
-            reason: inspect(nif_reason)
-          })
+          Version.protected?() ->
+            fail_closed_export(
+              camera_name,
+              tmp_file,
+              nif_reason,
+              "failed in protected runtime"
+            )
 
-          _ = File.rm(tmp_file)
-          {:error, nif_reason}
-        else
-          Logger.warning(
-            "archive export ffmpeg_nif failed, falling back to CLI: #{inspect(nif_reason)}"
-          )
+          true ->
+            Logger.warning(
+              "archive export ffmpeg_nif failed, falling back to CLI: #{inspect(nif_reason)}"
+            )
 
-          _ = File.rm(tmp_file)
-          export_with_cli(camera_name, from, duration, playlist_url, tmp_file, nif_reason)
+            _ = File.rm(tmp_file)
+            export_with_cli(camera_name, from, duration, playlist_url, tmp_file, nif_reason)
         end
     end
   end
 
   defp export_with_nif(playlist_url, tmp_file) do
-    FFmpegIngest.export_mp4(playlist_url, tmp_file)
+    case Application.get_env(:sesame_dvr, :archive_export_nif_fun) do
+      fun when is_function(fun, 2) -> fun.(playlist_url, tmp_file)
+      _other -> FFmpegIngest.export_mp4(playlist_url, tmp_file)
+    end
+  end
+
+  defp fail_closed_export(camera_name, tmp_file, nif_reason, message) do
+    Logger.warning("archive export #{message}: #{inspect(nif_reason)}")
+
+    EventLogStore.append(:error, "Archive MP4 export #{message}: #{camera_name}", %{
+      source: "archive_export",
+      event: "archive_export_failed",
+      camera: camera_name,
+      reason: inspect(nif_reason)
+    })
+
+    _ = File.rm(tmp_file)
+    {:error, nif_reason}
   end
 
   defp export_with_cli(camera_name, from, duration, playlist_url, tmp_file, fallback_reason) do
