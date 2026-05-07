@@ -758,13 +758,21 @@ Environment=SESAME_DVR_CONFIG_PATH=/var/lib/sesame-dvr/config.json
 Environment=SESAME_DVR_STATE_DIR=/var/lib/sesame-dvr
 Environment=SESAME_DVR_LICENSE_REQUIRED=true
 Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
-Environment=SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true
-Environment=SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
-Environment=SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+EnvironmentFile=-/var/lib/sesame-dvr/sesame-dvr.env
 ExecStart=/opt/sesame-dvr/current/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/current/bin/sesame_dvr stop
+```
+
+RBT-specific remote-management settings и site-specific tuning держать в
+`/var/lib/sesame-dvr/sesame-dvr.env`, а не в unit-файле, чтобы protected
+installer/update мог безопасно переписывать managed systemd unit:
+
+```bash
+SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true
+SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
+SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 ```
 
 ONVIF event JSONL по умолчанию хранится в `dvrRoot/onvif-events`, то есть на

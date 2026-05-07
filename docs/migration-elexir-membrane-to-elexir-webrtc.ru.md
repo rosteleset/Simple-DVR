@@ -169,7 +169,14 @@ mix release --overwrite
 [Service]
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 Environment=TMPDIR=/var/dvr/tmp
-Environment=SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
+EnvironmentFile=-/var/lib/sesame-dvr/sesame-dvr.env
+```
+
+Site-specific tuning держать в `/var/lib/sesame-dvr/sesame-dvr.env`, а не в
+managed unit/drop-in, чтобы installer/update не терял локальные настройки:
+
+```bash
+SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 ```
 
 Проверьте, что service user может писать в state dir:

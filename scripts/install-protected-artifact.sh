@@ -567,6 +567,77 @@ path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 PY
 }
 
+migrate_unit_env_to_env_file() {
+  local unit_path="$1"
+  [[ -f "$unit_path" ]] || return 0
+
+  need_cmd python3
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$(dirname "$ENV_FILE")"
+
+  local migrated
+  migrated="$(
+    python3 - "$unit_path" "$ENV_FILE" <<'PY'
+import shlex
+import sys
+from pathlib import Path
+
+unit_path = Path(sys.argv[1])
+env_path = Path(sys.argv[2])
+wanted = {
+    "SESAME_DVR_MANAGEMENT_ALLOW_REMOTE",
+    "SESAME_DVR_MANAGEMENT_TOKEN",
+}
+wanted_prefixes = (
+    "SESAME_DVR_SEGMENT_INDEX_",
+)
+
+env_lines = []
+if env_path.exists():
+    env_lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+existing = set()
+for line in env_lines:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or "=" not in stripped:
+        continue
+    existing.add(stripped.split("=", 1)[0])
+
+migrated = []
+for raw in unit_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    stripped = raw.strip()
+    if not stripped.startswith("Environment="):
+        continue
+    payload = stripped.split("=", 1)[1].strip()
+    try:
+        assignments = shlex.split(payload, posix=True)
+    except ValueError:
+        assignments = payload.split()
+
+    for assignment in assignments:
+        if "=" not in assignment:
+            continue
+        key, value = assignment.split("=", 1)
+        if key not in wanted and not any(key.startswith(prefix) for prefix in wanted_prefixes):
+            continue
+        if key in existing:
+            continue
+        env_lines.append(f"{key}={shlex.quote(value)}")
+        existing.add(key)
+        migrated.append(key)
+
+if migrated:
+    env_path.write_text("\n".join(env_lines).rstrip() + "\n", encoding="utf-8")
+    print("\n".join(migrated))
+PY
+  )"
+
+  if [[ -n "$migrated" ]]; then
+    log "migrated unit environment keys to $ENV_FILE: $(printf '%s' "$migrated" | tr '\n' ' ')"
+    chown "$SERVICE_USER:$SERVICE_GROUP" "$ENV_FILE" 2>/dev/null || true
+    chmod 0640 "$ENV_FILE"
+  fi
+}
+
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
 }
@@ -2220,6 +2291,7 @@ maybe_write_systemd_units() {
   elif systemd_unit_needs_repair "$PRIMARY_SERVICE" "$unit_path"; then
     log "repairing $unit_path"
     if [[ -f "$unit_path" ]]; then
+      migrate_unit_env_to_env_file "$unit_path"
       cp "$unit_path" "$unit_path.bak-$TS"
     fi
     write_unit_file "$unit_path" "$primary_role" "Sesame DVR"
@@ -2238,6 +2310,7 @@ maybe_write_systemd_units() {
   elif [[ "${#SERVICES[@]}" -gt 1 ]] && systemd_unit_needs_repair "$ONVIF_SERVICE" "$unit_path"; then
     log "repairing $unit_path"
     if [[ -f "$unit_path" ]]; then
+      migrate_unit_env_to_env_file "$unit_path"
       cp "$unit_path" "$unit_path.bak-$TS"
     fi
     write_unit_file "$unit_path" "onvif" "Sesame DVR ONVIF runtime"
