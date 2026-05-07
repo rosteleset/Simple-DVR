@@ -1132,16 +1132,24 @@ Path(sys.argv[2]).write_text(fingerprint.strip() + "\n")
 PY
 }
 
-ensure_lease_for_anchor() {
+ensure_lease_for_target() {
   local renew_action
   renew_action="$(
-    python3 - "$STATE_DIR/license-lease.json" <<'PY'
+    python3 - "$STATE_DIR/license-lease.json" "$ARTIFACT_DIR/artifact.json" <<'PY'
 import sys
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
 path = Path(sys.argv[1])
+contract_path = Path(sys.argv[2])
+try:
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+except Exception:
+    contract = {}
+
+target_channel = contract.get("channel") or "protected"
+
 if not path.exists():
     print("renew")
     raise SystemExit(0)
@@ -1153,6 +1161,14 @@ except Exception:
     raise SystemExit(0)
 
 payload = doc.get("payload") if isinstance(doc.get("payload"), dict) else doc
+if not isinstance(payload, dict):
+    print("renew")
+    raise SystemExit(0)
+
+if payload.get("buildChannel") != target_channel:
+    print("renew")
+    raise SystemExit(0)
+
 valid_until = payload.get("validUntil") if isinstance(payload, dict) else None
 try:
     expires = datetime.fromisoformat(str(valid_until).replace("Z", "+00:00"))
@@ -1169,14 +1185,16 @@ PY
   )"
 
   if [[ "$renew_action" == "skip" ]]; then
-    log "current license lease is fresh enough for anchor request"
+    log "current license lease matches target artifact and is fresh enough"
     return 0
   fi
 
   local license
   license="$(license_path)"
   [[ -f "$license" ]] || die "license file is missing: $license"
-  [[ -f "$WORK_DIR/fingerprint.txt" ]] || die "fingerprint is missing before lease renewal"
+  if [[ ! -f "$WORK_DIR/fingerprint.txt" ]]; then
+    collect_fingerprint_for_anchor
+  fi
 
   FINGERPRINT="$(cat "$WORK_DIR/fingerprint.txt")" \
   ARTIFACT_JSON_URL="$ARTIFACT_JSON_URL" \
@@ -1217,8 +1235,8 @@ if not request.get("licenseId"):
 request_path.write_text(json.dumps(request, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
 PY
 
-  write_update_stage "resolving" "Renewing license lease before anchor request"
-  log "renewing license lease before anchor request"
+  write_update_stage "resolving" "Renewing license lease for target artifact"
+  log "renewing license lease for target artifact"
   local http_code
   http_code="$(
     curl -sS \
@@ -1351,7 +1369,7 @@ PY
   fi
 
   collect_fingerprint_for_anchor
-  ensure_lease_for_anchor
+  ensure_lease_for_target
 
   local license
   license="$(license_path)"
@@ -1532,6 +1550,9 @@ main() {
   write_update_stage "downloading" "Downloading selected artifact"
   download_artifact_package
   maybe_skip_same_build
+  if [[ "$PREFLIGHT_ONLY" != "1" ]]; then
+    ensure_lease_for_target
+  fi
   request_anchor_if_needed
   run_installer
   write_update_stage "success" "Update completed" "0"
