@@ -71,6 +71,40 @@ pub extern "C" fn sesame_anchor_segment_index_finalize_range_duration_us(
     range_from_unix: i64,
     range_end_unix_us: i64,
 ) -> u64 {
+    finalize_range_duration_us(range_from_unix, range_end_unix_us)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sesame_anchor_segment_index_finalize_range_durations_us(
+    range_from_unix_ptr: *const i64,
+    range_end_unix_us_ptr: *const i64,
+    out_duration_us_ptr: *mut u64,
+    count: usize,
+) -> usize {
+    if count == 0 {
+        return 0;
+    }
+
+    if range_from_unix_ptr.is_null()
+        || range_end_unix_us_ptr.is_null()
+        || out_duration_us_ptr.is_null()
+    {
+        return 0;
+    }
+
+    let range_from_unix = slice::from_raw_parts(range_from_unix_ptr, count);
+    let range_end_unix_us = slice::from_raw_parts(range_end_unix_us_ptr, count);
+    let out_duration_us = slice::from_raw_parts_mut(out_duration_us_ptr, count);
+
+    for index in 0..count {
+        out_duration_us[index] =
+            finalize_range_duration_us(range_from_unix[index], range_end_unix_us[index]);
+    }
+
+    count
+}
+
+fn finalize_range_duration_us(range_from_unix: i64, range_end_unix_us: i64) -> u64 {
     let start_us = i128::from(range_from_unix) * 1_000_000;
     let end_us = i128::from(range_end_unix_us);
 
@@ -282,6 +316,25 @@ mod tests {
             sesame_anchor_segment_index_finalize_range_duration_us(from, from * 1_000_000 - 1),
             0
         );
+    }
+
+    #[test]
+    fn segment_index_range_durations_are_finalized_in_one_batch() {
+        let starts = [100_i64, 200_i64];
+        let ends = [104_500_000_i64, 212_250_000_i64];
+        let mut durations = [0_u64; 2];
+
+        let written = unsafe {
+            sesame_anchor_segment_index_finalize_range_durations_us(
+                starts.as_ptr(),
+                ends.as_ptr(),
+                durations.as_mut_ptr(),
+                durations.len(),
+            )
+        };
+
+        assert_eq!(written, 2);
+        assert_eq!(durations, [4_500_000, 12_250_000]);
     }
 
     fn challenge_response_for(challenge: &[u8]) -> String {

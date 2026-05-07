@@ -748,8 +748,9 @@ path.
 
 Guarded `segment_index_ranges_from_entries` теперь отличается от common
 `segment_index_core_ranges_from_entries`: после common range build он
-финализирует duration каждого range через загруженный license anchor export
-`sesame_anchor_segment_index_finalize_range_duration_us`, если runtime license
-требует anchor. Это первый functional anchor boundary для `SegmentIndex`.
-Common `*_core_*` API намеренно остаются без license guard, чтобы dev/test
-fallback и synthetic A/B могли сравнивать чистую CPU-часть с Elixir.
+финализирует duration ranges через загруженный license anchor export
+`sesame_anchor_segment_index_finalize_range_durations_us`, если runtime license
+требует anchor. Это batch boundary: native передаёт массивы `range.from` и
+`range.end_us`, anchor возвращает массив duration-us одним FFI вызовом. Common
+`*_core_*` API намеренно остаются без license guard, чтобы dev/test fallback и
+synthetic A/B могли сравнивать чистую CPU-часть с Elixir.

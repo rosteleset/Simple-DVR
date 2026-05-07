@@ -1083,8 +1083,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - без anchor native core не должен проходить compatibility tests;
   - [x] первый functional boundary добавлен: guarded `SegmentIndex` range path
     финализирует duration через anchor export
-    `sesame_anchor_segment_index_finalize_range_duration_us`, common
-    `*_core_*` path остается unguarded для dev/benchmark fallback.
+    `sesame_anchor_segment_index_finalize_range_durations_us`, common
+    `*_core_*` path остается unguarded для dev/benchmark fallback;
+  - [x] range boundary переведён на batch ABI: один anchor call на пачку
+    ranges, не per-entry и не per-range.
 - [x] Сначала перенести pure functions:
   - [x] `DVR.Timestamps.parse_segment_filename/1` через common NIF без
     license guard;
@@ -1101,9 +1103,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] SegmentIndex anchor вызовы делать batch-oriented:
   - не вызывать anchor отдельно на каждый entry при массовом архивном запросе;
   - batch normalize для `pending_segment_paths`;
-  - batch finalize для `entries_in_range`/`ranges`;
-  - текущий первый boundary вызывается per-range, не per-entry; перед переносом
-    live/archive playlists в protected native path нужен batch ABI для ranges;
+  - [x] batch finalize для guarded `ranges`;
+  - [ ] batch finalize для `entries_in_range`/playlist boundaries после переноса
+    этих paths в native resource;
   - измерить overhead batch boundary отдельно от основного native core.
 - [ ] Ввести Rust compact entry representation:
   - start unix;
@@ -1518,7 +1520,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] Первый boundary: protected guarded range API требует загруженный anchor
     при `anchorRequired=true` и вызывает anchor-функцию final duration
     normalization; common core остается без license guard.
-  - [ ] Следующий шаг: batch ABI для range/list finalization и затем перенос
+  - [x] Range boundary переведён на batch ABI через
+    `sesame_anchor_segment_index_finalize_range_durations_us`.
+  - [ ] Следующий шаг: batch ABI для list/playlist finalization и затем перенос
     `entries_in_range`/playlist boundary в native resource.
 - [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.

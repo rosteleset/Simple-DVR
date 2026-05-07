@@ -676,11 +676,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp decode_anchor_functions(functions) when is_map(functions) do
     %{
-      segmentIndexRangeBoundary: get_stat(functions, "segmentIndexRangeBoundary") == true
+      segmentIndexRangeBoundary: get_stat(functions, "segmentIndexRangeBoundary") == true,
+      segmentIndexRangeBatchBoundary:
+        get_stat(functions, "segmentIndexRangeBatchBoundary") == true
     }
   end
 
-  defp decode_anchor_functions(_functions), do: %{segmentIndexRangeBoundary: false}
+  defp decode_anchor_functions(_functions) do
+    %{segmentIndexRangeBoundary: false, segmentIndexRangeBatchBoundary: false}
+  end
 
   defp get_any_path(value, keys) do
     Enum.reduce_while(keys, value, fn key, acc ->

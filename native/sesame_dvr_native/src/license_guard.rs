@@ -98,10 +98,13 @@ struct AnchorMetadata {
 type AnchorAbiVersionFn = unsafe extern "C" fn() -> u32;
 type AnchorMetadataJsonWriteFn = unsafe extern "C" fn(*mut c_uchar, usize) -> usize;
 type AnchorSegmentIndexFinalizeRangeDurationUsFn = unsafe extern "C" fn(i64, i64) -> u64;
+type AnchorSegmentIndexFinalizeRangeDurationsUsFn =
+    unsafe extern "C" fn(*const i64, *const i64, *mut u64, usize) -> usize;
 
 struct NativeAnchorRuntime {
     _library: Library,
     segment_index_finalize_range_duration_us: Option<AnchorSegmentIndexFinalizeRangeDurationUsFn>,
+    segment_index_finalize_range_durations_us: Option<AnchorSegmentIndexFinalizeRangeDurationsUsFn>,
 }
 
 #[derive(Clone)]
@@ -162,20 +165,30 @@ pub fn require_limit_available(name: &str, used: usize) -> Result<(), NativeLice
     }
 }
 
-pub fn segment_index_finalize_range_duration_us(
-    range_from_unix: i64,
-    range_end_unix_us: i64,
-) -> Result<Option<u64>, NativeLicenseError> {
+pub fn segment_index_finalize_range_durations_us(
+    range_from_unix: &[i64],
+    range_end_unix_us: &[i64],
+) -> Result<Option<Vec<u64>>, NativeLicenseError> {
     if !license_snapshot().anchor_required {
         return Ok(None);
     }
 
     require_loaded_valid_anchor()?;
 
+    if range_from_unix.len() != range_end_unix_us.len() {
+        return Err(NativeLicenseError::Invalid(
+            "segment_index_range_batch_size_mismatch".to_string(),
+        ));
+    }
+
+    if range_from_unix.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+
     let finalize_fn = match NATIVE_ANCHOR_RUNTIME.lock() {
         Ok(runtime) => runtime
             .as_ref()
-            .and_then(|runtime| runtime.segment_index_finalize_range_duration_us),
+            .and_then(|runtime| runtime.segment_index_finalize_range_durations_us),
         Err(_) => {
             return Err(NativeLicenseError::Invalid(
                 "anchor_runtime_lock_poisoned".to_string(),
@@ -185,14 +198,28 @@ pub fn segment_index_finalize_range_duration_us(
 
     let Some(finalize_fn) = finalize_fn else {
         return Err(NativeLicenseError::Invalid(
-            "anchor_missing_symbol:sesame_anchor_segment_index_finalize_range_duration_us"
+            "anchor_missing_symbol:sesame_anchor_segment_index_finalize_range_durations_us"
                 .to_string(),
         ));
     };
 
-    Ok(Some(unsafe {
-        finalize_fn(range_from_unix, range_end_unix_us)
-    }))
+    let mut durations = vec![0_u64; range_from_unix.len()];
+    let written = unsafe {
+        finalize_fn(
+            range_from_unix.as_ptr(),
+            range_end_unix_us.as_ptr(),
+            durations.as_mut_ptr(),
+            durations.len(),
+        )
+    };
+
+    if written == durations.len() {
+        Ok(Some(durations))
+    } else {
+        Err(NativeLicenseError::Invalid(
+            "anchor_segment_index_range_batch_failed".to_string(),
+        ))
+    }
 }
 
 fn require_any_owned(features: &[String]) -> Result<(), NativeLicenseError> {
@@ -330,6 +357,18 @@ fn anchor_has_segment_index_range_boundary() -> bool {
         .is_some()
 }
 
+fn anchor_has_segment_index_range_batch_boundary() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.segment_index_finalize_range_durations_us)
+        })
+        .is_some()
+}
+
 fn normalize_feature_names(features: Vec<String>) -> Vec<String> {
     let mut normalized = Vec::new();
 
@@ -423,6 +462,15 @@ fn load_anchor_runtime(
             .map(|symbol| *symbol)
     };
 
+    let segment_index_finalize_range_durations_us = unsafe {
+        library
+            .get::<AnchorSegmentIndexFinalizeRangeDurationsUsFn>(
+                b"sesame_anchor_segment_index_finalize_range_durations_us\0",
+            )
+            .ok()
+            .map(|symbol| *symbol)
+    };
+
     let metadata =
         decode_anchor_metadata_json(&metadata_json, abi_version, expected_anchor_key_sha256)?;
 
@@ -431,6 +479,7 @@ fn load_anchor_runtime(
         NativeAnchorRuntime {
             _library: library,
             segment_index_finalize_range_duration_us,
+            segment_index_finalize_range_durations_us,
         },
     ))
 }
@@ -1572,6 +1621,10 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let functions = Term::map_new(env).map_put(
         "segmentIndexRangeBoundary",
         anchor_has_segment_index_range_boundary(),
+    )?;
+    let functions = functions.map_put(
+        "segmentIndexRangeBatchBoundary",
+        anchor_has_segment_index_range_batch_boundary(),
     )?;
 
     Term::map_new(env)

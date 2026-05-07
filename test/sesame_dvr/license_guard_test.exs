@@ -553,7 +553,10 @@ defmodule SesameDvr.LicenseGuardTest do
       assert %{
                loaded: true,
                valid: true,
-               functions: %{segmentIndexRangeBoundary: true}
+               functions: %{
+                 segmentIndexRangeBoundary: true,
+                 segmentIndexRangeBatchBoundary: true
+               }
              } = FFmpegIngest.anchor_status()
 
       assert FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0) ==

@@ -182,12 +182,27 @@ fn segment_index_license_error<'a>(env: Env<'a>) -> Option<Term<'a>> {
 fn finalize_ranges_with_anchor(
     ranges: &mut [SegmentRange],
 ) -> Result<(), license_guard::NativeLicenseError> {
-    for range in ranges {
-        let end_unix_us = range_end_unix_us(range)?;
+    if ranges.is_empty() {
+        return Ok(());
+    }
 
-        if let Some(duration_us) =
-            license_guard::segment_index_finalize_range_duration_us(range.from, end_unix_us)?
-        {
+    let range_from_unix = ranges.iter().map(|range| range.from).collect::<Vec<_>>();
+    let range_end_unix_us = ranges
+        .iter()
+        .map(range_end_unix_us)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if let Some(durations_us) = license_guard::segment_index_finalize_range_durations_us(
+        &range_from_unix,
+        &range_end_unix_us,
+    )? {
+        if durations_us.len() != ranges.len() {
+            return Err(license_guard::NativeLicenseError::Invalid(
+                "segment_index_range_batch_size_mismatch".to_string(),
+            ));
+        }
+
+        for (range, duration_us) in ranges.iter_mut().zip(durations_us.into_iter()) {
             range.duration = duration_us as f64 / MICROS_PER_SECOND;
         }
     }
