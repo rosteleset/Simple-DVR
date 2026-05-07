@@ -2022,35 +2022,47 @@
     const summary = stream.ffprobeSummary || null;
     const specs = [];
     const runningWithUptime = stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0;
+    const archiveProblem = streamArchiveProblem(stream);
     if (!runningWithUptime) specs.push(producerTagSpec(stream));
-    const archiveProblem = archiveProblemTagSpec(stream);
-    if (archiveProblem) specs.push(archiveProblem);
+    const archiveProblemTag = archiveProblemTagSpec(stream);
+    if (archiveProblemTag) specs.push(archiveProblemTag);
     if (runningWithUptime) {
       specs.push({
         label: `${effectiveIngestProducer(stream)} ${formatDurationSeconds(stream.ffmpegUptimeSeconds)}`,
-        status: "good",
+        status: archiveProblem ? "warn" : "good",
         filter: streamProducerTagFilter(stream),
-        title: stream.ffmpegStartedAtUnix ? `started ${formatDateTime(stream.ffmpegStartedAtUnix)}` : ""
+        title: producerRuntimeTitle(stream, archiveProblem)
       });
     }
     const onvifTag = onvifTagSpec(stream);
     if (onvifTag) specs.push(onvifTag);
     if (summary && summary.status === "ok") {
+      const probeStatus = archiveProblem ? "warn" : "media";
+      const probeSuffix = archiveProblem ? ` ${tr("cached", "cached")}` : "";
+      const probeTitle = ffprobeTagTitle(summary, archiveProblem);
       if (summary.videoCodec) {
         specs.push({
-          label: `V ${summary.videoCodec}`,
-          status: "media",
-          filter: `video:${normalizeCodec(summary.videoCodec)}`
+          label: `V ${summary.videoCodec}${probeSuffix}`,
+          status: probeStatus,
+          filter: `video:${normalizeCodec(summary.videoCodec)}`,
+          title: probeTitle
         });
       }
       if (summary.audioCodec) {
         specs.push({
-          label: `A ${summary.audioCodec}`,
-          status: "media",
-          filter: `audio:${normalizeCodec(summary.audioCodec)}`
+          label: `A ${summary.audioCodec}${probeSuffix}`,
+          status: probeStatus,
+          filter: `audio:${normalizeCodec(summary.audioCodec)}`,
+          title: probeTitle
         });
       }
-      if (summary.bitRate) specs.push({ label: formatProbeBitrate(summary.bitRate), status: "media" });
+      if (summary.bitRate) {
+        specs.push({
+          label: `${formatProbeBitrate(summary.bitRate)}${probeSuffix}`,
+          status: probeStatus,
+          title: probeTitle
+        });
+      }
     } else if (summary && summary.status === "error") {
       specs.push({
         label: "ffprobe error",
@@ -2104,8 +2116,8 @@
   }
 
   function archiveProblemTagSpec(stream) {
-    const status = stream.archiveStatus || null;
-    if (!stream.runtimeDesired || !status || status.writing) return null;
+    const status = streamArchiveProblem(stream);
+    if (!status) return null;
     return {
       label: archiveProblemLabel(status.reason),
       status: "bad",
@@ -2127,6 +2139,43 @@
       default:
         return tr("archiveProblemArchiveMissing", "archive нет");
     }
+  }
+
+  function streamMediaFresh(stream) {
+    if (!stream || !stream.runtimeDesired) return false;
+    const status = stream.archiveStatus || null;
+    if (!status) return Boolean(stream.running);
+    return status.writing === true;
+  }
+
+  function streamArchiveProblem(stream) {
+    const status = stream && stream.archiveStatus ? stream.archiveStatus : null;
+    if (!stream || !stream.runtimeDesired || !status || status.writing) return null;
+    return status;
+  }
+
+  function archiveProblemTitle(status) {
+    if (!status) return "";
+    const label = archiveProblemLabel(status.reason);
+    return status.message ? `${label}: ${status.message}` : label;
+  }
+
+  function producerRuntimeTitle(stream, archiveProblem) {
+    const parts = [];
+    if (stream.ffmpegStartedAtUnix) parts.push(`started ${formatDateTime(stream.ffmpegStartedAtUnix)}`);
+    if (archiveProblem) parts.push(archiveProblemTitle(archiveProblem));
+    return parts.join(". ");
+  }
+
+  function ffprobeTagTitle(summary, archiveProblem) {
+    const parts = [];
+    if (summary && summary.timestamp) {
+      parts.push(`ffprobe ${formatIsoDateTime(summary.timestamp)}`);
+    }
+    if (archiveProblem) {
+      parts.push(`${tr("cachedFfprobeBecauseArchiveStale", "cached ffprobe data; media is not fresh")}: ${archiveProblemTitle(archiveProblem)}`);
+    }
+    return parts.join(". ");
   }
 
   function streamTag(spec) {
@@ -2160,6 +2209,7 @@
     const audioCodec = webRtcAudioCodec(summary && summary.audioCodec);
     const hasWebRtcVideoCodec = webRtcCodecAvailable(videoCodec);
     const hasWebRtcAudioCodec = webRtcAudioAvailable(audioCodec);
+    const archiveProblem = streamArchiveProblem(stream);
     if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
       const title = hevcCodec(videoCodec)
         ? "HEVC WebRTC требует браузер с video/H265 или video/HEVC в RTCRtpReceiver capabilities"
@@ -2173,6 +2223,14 @@
       };
     }
     if (hasWebRtcVideoCodec) {
+      if (archiveProblem) {
+        return {
+          label: hevcCodec(videoCodec) ? "WebRTC HEVC cached" : "WebRTC cached",
+          status: "warn",
+          filter: "webrtc:cached",
+          title: `${tr("webrtcCodecReadyButMediaStale", "WebRTC codec is compatible, but live media is not fresh")}: ${archiveProblemTitle(archiveProblem)}`
+        };
+      }
       return {
         label: hevcCodec(videoCodec) ? "WebRTC HEVC" : "WebRTC ready",
         status: "good",
@@ -2567,7 +2625,7 @@
   function setButtons(stream) {
     const hasSelection = Boolean(stream);
     const liveAvailable = livePlaybackAvailable(stream);
-    const webRtcReady = webRtcAvailable(stream);
+    const webRtcReady = webRtcCodecReady(stream);
     els.startStream.disabled = !hasSelection;
     els.stopStream.disabled = !hasSelection;
     els.restartStream.disabled = !hasSelection;
@@ -2577,7 +2635,7 @@
     if (els.openStreamOnvif) els.openStreamOnvif.disabled = !hasSelection;
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
     els.overlayPlayLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
-    const liveTitle = hasSelection && !liveAvailable ? tr("liveUnavailableIngestStopped", "Live недоступен: ingest producer не запущен") : "";
+    const liveTitle = hasSelection && !liveAvailable ? liveUnavailableTitle(stream) : "";
     els.playLiveWebrtc.title =
       hasSelection && !liveAvailable
         ? liveTitle
@@ -2593,16 +2651,31 @@
   }
 
   function livePlaybackAvailable(stream) {
-    return Boolean(stream && stream.running);
+    return Boolean(stream && stream.running && streamMediaFresh(stream));
   }
 
-  function webRtcAvailable(stream) {
+  function webRtcCodecReady(stream) {
     const summary = stream && stream.ffprobeSummary ? stream.ffprobeSummary : null;
     const videoCodec = normalizeCodec(summary && summary.videoCodec);
     return webRtcCodecAvailable(videoCodec);
   }
 
+  function webRtcAvailable(stream) {
+    return Boolean(livePlaybackAvailable(stream) && webRtcCodecReady(stream));
+  }
+
+  function liveUnavailableTitle(stream) {
+    if (!stream) return "";
+    if (!stream.running) return tr("liveUnavailableIngestStopped", "Live недоступен: ingest producer не запущен");
+    const archiveProblem = streamArchiveProblem(stream);
+    if (archiveProblem) {
+      return `${tr("liveUnavailableMediaStale", "Live недоступен: источник не отдаёт свежие media packets")}: ${archiveProblemTitle(archiveProblem)}`;
+    }
+    return tr("liveUnavailableMediaNotReady", "Live недоступен: свежие media segments ещё не готовы");
+  }
+
   function dotClass(stream) {
+    if (stream.running && streamArchiveProblem(stream)) return "is-waiting";
     if (stream.running) return "is-running";
     if (stream.restarting) return "is-waiting";
     return "is-stopped";
@@ -3240,9 +3313,9 @@
   async function playWebrtc() {
     const stream = requireStream();
     if (!livePlaybackAvailable(stream)) {
-      throw new Error("Live WebRTC недоступен: ingest producer не запущен");
+      throw new Error(liveUnavailableTitle(stream) || "Live WebRTC недоступен");
     }
-    if (!webRtcAvailable(stream)) {
+    if (!webRtcCodecReady(stream)) {
       throw new Error("WebRTC недоступен: нужен H.264/AVC или HEVC/H.265 с поддержкой браузера");
     }
     const url = whepUrl(stream);
