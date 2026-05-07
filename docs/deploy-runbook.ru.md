@@ -430,10 +430,8 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 ```bash
 curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- \
-      --activation-mode customer \
       --license-key SDVR-CUSTOMER-... \
-      --artifact-index-url '<customer-artifact-index-url>' \
-      --artifact-channel '<expected-channel>'
+      --require-bootstrap-policy
 ```
 
 После установки bootstrap кладёт update wrapper:

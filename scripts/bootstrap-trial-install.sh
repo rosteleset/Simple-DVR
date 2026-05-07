@@ -16,6 +16,7 @@ SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://isdn.sesa
 ACTIVATION_MODE="${SESAME_DVR_ACTIVATION_MODE:-trial}"
 EXPECTED_ARTIFACT_CHANNEL="${SESAME_DVR_ARTIFACT_CHANNEL:-}"
 EXPECTED_LICENSE_ACTIVATION="${SESAME_DVR_LICENSE_ACTIVATION:-}"
+BOOTSTRAP_POLICY_URL="${SESAME_DVR_BOOTSTRAP_POLICY_URL:-}"
 LICENSE_KEY="${SESAME_DVR_LICENSE_KEY:-${SESAME_DVR_TRIAL_KEY:-}}"
 LICENSE_KEY_FILE=""
 SERVER_NAME=""
@@ -25,7 +26,18 @@ INSTALL_SYSTEM_DEPS=auto
 ALLOW_UNSUPPORTED_OS=0
 INSTALL_UPDATER=1
 INSTALL_SUPPORT_TOOLS=1
+BOOTSTRAP_POLICY_REQUIRED=0
+BOOTSTRAP_POLICY_DISABLED=0
 INSTALLER_ARGS=()
+
+ACTIVATION_MODE_EXPLICIT=0
+ARTIFACT_INDEX_URL_EXPLICIT=0
+EXPECTED_ARTIFACT_CHANNEL_EXPLICIT=0
+EXPECTED_LICENSE_ACTIVATION_EXPLICIT=0
+[[ -n "${SESAME_DVR_ACTIVATION_MODE:-}" ]] && ACTIVATION_MODE_EXPLICIT=1
+[[ -n "${SESAME_DVR_ARTIFACT_INDEX_URL:-}" ]] && ARTIFACT_INDEX_URL_EXPLICIT=1
+[[ -n "${SESAME_DVR_ARTIFACT_CHANNEL:-}" ]] && EXPECTED_ARTIFACT_CHANNEL_EXPLICIT=1
+[[ -n "${SESAME_DVR_LICENSE_ACTIVATION:-}" ]] && EXPECTED_LICENSE_ACTIVATION_EXPLICIT=1
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 WORK_DIR=""
@@ -54,6 +66,9 @@ Options:
   --license-key KEY             Trial/activation key.
   --license-key-file PATH       Read trial/activation key from file.
   --activation-mode MODE        trial or customer. Default: $ACTIVATION_MODE.
+  --require-bootstrap-policy    Fail if license server policy discovery fails.
+  --no-bootstrap-policy         Skip license server policy discovery.
+  --bootstrap-policy-url URL    Default: <license-server-url>/v1/bootstrap/policy
   --server-name NAME            Optional label stored in the issued license.
   --license-server-url URL      Default: $LICENSE_SERVER_URL
   --artifact-index-url URL      Default: $ARTIFACT_INDEX_URL
@@ -104,9 +119,7 @@ Example:
     | sudo bash -s -- --license-key SDVR-TRIAL-...
 
   curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \\
-    | sudo bash -s -- --activation-mode customer --license-key SDVR-CUSTOMER-... \\
-        --artifact-index-url https://example.invalid/sesame-dvr-artifacts/customer/index.json \\
-        --artifact-channel customer
+    | sudo bash -s -- --license-key SDVR-CUSTOMER-... --require-bootstrap-policy
 USAGE
 }
 
@@ -169,6 +182,20 @@ while [[ $# -gt 0 ]]; do
         trial|customer) ACTIVATION_MODE="$2" ;;
         *) die "--activation-mode must be trial or customer" ;;
       esac
+      ACTIVATION_MODE_EXPLICIT=1
+      shift 2
+      ;;
+    --require-bootstrap-policy)
+      BOOTSTRAP_POLICY_REQUIRED=1
+      shift
+      ;;
+    --no-bootstrap-policy)
+      BOOTSTRAP_POLICY_DISABLED=1
+      shift
+      ;;
+    --bootstrap-policy-url)
+      require_arg "$1" "${2:-}"
+      BOOTSTRAP_POLICY_URL="$2"
       shift 2
       ;;
     --server-name)
@@ -184,6 +211,7 @@ while [[ $# -gt 0 ]]; do
     --artifact-index-url)
       require_arg "$1" "${2:-}"
       ARTIFACT_INDEX_URL="$2"
+      ARTIFACT_INDEX_URL_EXPLICIT=1
       shift 2
       ;;
     --artifact-json-url)
@@ -194,11 +222,13 @@ while [[ $# -gt 0 ]]; do
     --artifact-channel)
       require_arg "$1" "${2:-}"
       EXPECTED_ARTIFACT_CHANNEL="$2"
+      EXPECTED_ARTIFACT_CHANNEL_EXPLICIT=1
       shift 2
       ;;
     --license-activation)
       require_arg "$1" "${2:-}"
       EXPECTED_LICENSE_ACTIVATION="$2"
+      EXPECTED_LICENSE_ACTIVATION_EXPLICIT=1
       shift 2
       ;;
     --artifact-package-format)
@@ -464,6 +494,125 @@ prepare_workspace() {
 
   install -d -m 0700 "$WORK_DIR"
   install -d -m 0755 "$ARTIFACT_DIR"
+}
+
+discover_bootstrap_policy() {
+  if [[ "$BOOTSTRAP_POLICY_DISABLED" == "1" ]]; then
+    return 0
+  fi
+  if [[ "$BOOTSTRAP_POLICY_REQUIRED" != "1" && -z "$BOOTSTRAP_POLICY_URL" ]]; then
+    return 0
+  fi
+
+  local policy_url="${BOOTSTRAP_POLICY_URL:-$LICENSE_SERVER_URL/v1/bootstrap/policy}"
+  local policy_request="$WORK_DIR/bootstrap-policy-request.json"
+  local policy_response="$WORK_DIR/bootstrap-policy-response.json"
+
+  LICENSE_KEY="$LICENSE_KEY" \
+  BOOTSTRAP_VERSION="$BOOTSTRAP_VERSION" \
+  python3 - "$policy_request" <<'PY'
+import json
+import os
+import platform
+import socket
+import sys
+from pathlib import Path
+
+request = {
+    "licenseKey": os.environ["LICENSE_KEY"],
+    "serverName": socket.gethostname(),
+    "installer": {
+        "name": "sesame-dvr-bootstrap-install",
+        "version": int(os.environ["BOOTSTRAP_VERSION"]),
+        "os": platform.platform(),
+        "machine": platform.machine(),
+    },
+}
+Path(sys.argv[1]).write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+PY
+
+  local http_code
+  http_code="$(
+    curl -sS \
+      -w '%{http_code}' \
+      -o "$policy_response" \
+      --connect-timeout 10 \
+      --max-time 60 \
+      --retry 1 \
+      -H "Content-Type: application/json" \
+      --data-binary @"$policy_request" \
+      "$policy_url" || true
+  )"
+  rm -f "$policy_request"
+
+  case "$http_code" in
+    2??)
+      ;;
+    *)
+      if [[ "$BOOTSTRAP_POLICY_REQUIRED" == "1" ]]; then
+        python3 - "$policy_response" "$http_code" <<'PY' >&2
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+http_code = sys.argv[2]
+try:
+    body = json.loads(path.read_text(encoding="utf-8"))
+except Exception:
+    body = {}
+message = body.get("message") or path.read_text(errors="replace").strip()[:500] if path.exists() else ""
+print(f"bootstrap policy discovery failed: http={http_code} error={body.get('error') or 'request_failed'} message={message or ''}")
+PY
+        die "bootstrap policy discovery failed"
+      fi
+      warn "bootstrap policy discovery failed; continuing with command/default artifact settings"
+      return 0
+      ;;
+  esac
+
+  local key value
+  while IFS=$'\t' read -r key value; do
+    [[ -n "$key" ]] || continue
+    case "$key" in
+      activationMode)
+        if [[ "$ACTIVATION_MODE_EXPLICIT" != "1" ]]; then
+          ACTIVATION_MODE="$value"
+        fi
+        ;;
+      artifactIndexUrl)
+        if [[ "$ARTIFACT_INDEX_URL_EXPLICIT" != "1" ]]; then
+          ARTIFACT_INDEX_URL="$value"
+        fi
+        ;;
+      artifactChannel)
+        if [[ "$EXPECTED_ARTIFACT_CHANNEL_EXPLICIT" != "1" ]]; then
+          EXPECTED_ARTIFACT_CHANNEL="$value"
+        fi
+        ;;
+      licenseActivation)
+        if [[ "$EXPECTED_LICENSE_ACTIVATION_EXPLICIT" != "1" ]]; then
+          EXPECTED_LICENSE_ACTIVATION="$value"
+        fi
+        ;;
+    esac
+  done < <(
+    python3 - "$policy_response" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+response = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if response.get("ok") is not True:
+    raise SystemExit(f"bootstrap policy response is not ok: {response}")
+for key in ["activationMode", "artifactIndexUrl", "artifactChannel", "licenseActivation"]:
+    value = response.get(key)
+    if isinstance(value, str) and value.strip():
+        print(f"{key}\t{value.strip()}")
+PY
+  )
+
+  log "loaded bootstrap policy mode=$ACTIVATION_MODE channel=${EXPECTED_ARTIFACT_CHANNEL:-default}"
 }
 
 download_file() {
@@ -1230,12 +1379,13 @@ install_support_tools() {
 
 main() {
   check_root
-  normalize_activation_defaults
   load_license_key
-  check_target_host
   install_bootstrap_deps
-  install_system_deps
   prepare_workspace
+  discover_bootstrap_policy
+  normalize_activation_defaults
+  check_target_host
+  install_system_deps
   resolve_artifact_json_url
   download_installer
   download_artifact_package

@@ -650,7 +650,7 @@ fallback вместо protected NIF path.
   - [x] license server хранит customer artifact policy в activation key,
     генерирует готовую install-команду и отклоняет активацию с чужим artifact
     channel;
-  - [ ] добавить bootstrap policy discovery endpoint, чтобы install-команда не
+  - [x] добавить bootstrap policy discovery endpoint, чтобы install-команда не
     раскрывала service URL registry/index.
 - [ ] Обновления в bootstrap-схеме:
   - при изменении protected code пересобирать весь protected package под тот же
@@ -709,7 +709,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - [x] поддержать customer-specific activation endpoint и artifact contract
     pins в bootstrap;
   - [x] закрыть artifact channel policy на стороне license server;
-  - [ ] закрыть artifact URL/policy discovery без передачи registry URL в
+  - [x] закрыть artifact URL/policy discovery без передачи registry URL в
     install command.
 - [x] Добавить repair mode для artifact installer:
   - repair переустанавливает artifact и сохраняет `config.json`,

@@ -25,21 +25,21 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 `/v1/trials/activate`.
 
 Для customer-specific ключа и отдельного artifact registry используйте
-`customer` mode:
+policy discovery:
 
 ```bash
 curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- \
-      --activation-mode customer \
       --license-key '<customer-activation-key>' \
-      --artifact-index-url '<customer-artifact-index-url>' \
-      --artifact-channel '<expected-channel>' \
+      --require-bootstrap-policy \
       --server-name "$(hostname -f)"
 ```
 
-В `customer` mode bootstrap вызывает `/v1/activate`. Проверку
-`--artifact-channel` можно опустить только для операторского теста с явно
-выбранным `--artifact-json-url`.
+В этом режиме bootstrap сначала вызывает `/v1/bootstrap/policy`, получает
+`activationMode`, artifact index, expected channel и license activation из
+policy на license server, а затем активирует лицензию. Для операторского теста
+можно по-прежнему передать `--activation-mode`, `--artifact-index-url` и
+`--artifact-channel` явно.
 
 Поддержанные профили: `standard`/`trial`/`protected`, `rbt`/`rosintek`,
 `video-server`, `onvif`.
