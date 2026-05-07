@@ -371,6 +371,9 @@ fallback вместо protected NIF path.
 - protected runtime больше не подменяет `ingestProducer: "ffmpeg"` на NIF:
   explicit CLI ingest rejected при config startup/reload/update, а
   unprotected/dev режим продолжает поддерживать `ffmpeg`.
+- HLS master playlist больше не строит guessed HEVC `hvc1...` из ffprobe
+  metadata: для HEVC нужен `hvcC` из init segment, иначе live/archive request
+  падает обратно на media playlist без потенциально неверного `CODECS`.
 - native license/anchor guard foundation:
   - NIF держит internal license state и capability checks для protected native
     paths в отдельном Rust-модуле `license_guard`;
@@ -1615,3 +1618,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] protected startup/reload/update rejected explicit CLI ingest;
   - [x] direct selector call в protected runtime тоже fail-closed с ошибкой;
   - [x] unprotected/dev `ffmpeg` path сохранён.
+- [x] 28. Убрать guessed HEVC codec string из HLS master playlist.
+  - [x] `hvc1...` берётся только из `hvcC` init segment metadata;
+  - [x] при missing/invalid `hvcC` master playlist не строится;
+  - [x] live/archive controllers сохраняют media playlist fallback.

@@ -36,6 +36,9 @@ protected-сборке работать fail-closed.
   не нормализуются молча в default: loader/selector возвращают явную ошибку.
 - Protected runtime больше не подменяет явный `ingestProducer: "ffmpeg"` на
   NIF: такой config rejected при startup/reload/update с понятной ошибкой.
+- HLS master playlist больше не угадывает HEVC `hvc1...` из ffprobe: если
+  `hvcC` нельзя прочитать из init segment, master playlist не строится, а
+  controller отдаёт media playlist.
 
 Основные оставшиеся кандидаты на удаление:
 
@@ -59,7 +62,6 @@ protected-сборке работать fail-closed.
 | --- | --- | --- | --- |
 | Preview NIF -> CLI fallback | `lib/sesame_dvr/previews/generator.ex` | Если `export_jpeg` падает не по license error или native недоступен, preview уходит в CLI `ffmpeg`. | Если preview должен входить в protected surface, закрыть CLI fallback в protected. Если preview остаётся best-effort/debug, оставить. |
 | SegmentIndex native -> Elixir fallback | `lib/sesame_dvr/native/segment_index.ex`, `lib/sesame_dvr/dvr/range_builder.ex` | Native core errors возвращают `:error`, caller строит ranges через Elixir. | Для текущей архитектуры оставить. После выноса SegmentIndex core в protected NIF сделать Elixir fallback только dev/unprotected. |
-| HLS HEVC codec string guessing | `lib/sesame_dvr/web/hls_master_playlist.ex` | Если codec string не удалось извлечь из init segment, код строит guessed `hvc1...` из ffprobe fields. | Лучше вернуть `:error` для master playlist и позволить клиенту использовать media playlist fallback. Неправильный `hvc1` хуже отсутствующего master playlist. |
 | Native license guard optional anchor paths | `native/sesame_dvr_native/src/license_guard.rs` | Для unprotected/dev `anchor_required=false` разрешает `Ok(None)` в batch-oriented anchor hooks. | Это правильный dev fallback. Для protected важно гарантировать, что `anchor_required` невозможно потерять через version metadata fallback. |
 
 ### P2: можно оставить
@@ -92,6 +94,7 @@ protected-сборке работать fail-closed.
 | `FFmpegNifProducer.compatible?/2` | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex`, `lib/sesame_dvr/ingest/producer.ex` | Мёртвый `compatible?/2` удалён; `ffmpeg_nif` больше не выглядит как selector-level fallback на CLI. |
 | Undocumented ingest aliases | `lib/sesame_dvr/ingest/producer_selector.ex`, `lib/sesame_dvr/config/loader.ex` | Оставлены `ffmpeg`, `ffmpeg_nif` и документированный `ffmpeg_cli` alias; `ffmpegcli`/`ffmpegnif`/unknown producer теперь invalid config/runtime selector error. |
 | Protected `ingestProducer: "ffmpeg"` -> NIF | `lib/sesame_dvr/ingest/producer.ex`, `lib/sesame_dvr/config/store.ex` | Protected runtime больше не меняет semantics молча: explicit CLI ingest rejected при startup/reload/update, unprotected/dev режим сохраняет `ffmpeg`. |
+| HLS HEVC codec string guessing | `lib/sesame_dvr/web/hls_master_playlist.ex` | HEVC master playlist строится только по настоящему `hvcC` из init segment; если metadata нет, request падает обратно на media playlist без guessed `CODECS`. |
 
 ## Отдельные cleanup-заметки
 

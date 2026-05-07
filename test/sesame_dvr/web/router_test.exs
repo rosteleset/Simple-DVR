@@ -96,9 +96,11 @@ defmodule SesameDvr.Web.RouterTest do
   test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",
        %{
          camera: camera,
-         camera_name: camera_name
+         camera_name: camera_name,
+         segments_root: segments_root
        } do
     put_current_ffprobe(camera)
+    write_hvcc_init(segments_root, camera_name)
 
     conn =
       conn(:get, "/#{camera_name}/index.fmp4.m3u8?token=secret-token")
@@ -110,7 +112,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "BANDWIDTH=3128000"
     assert conn.resp_body =~ "RESOLUTION=1920x1080"
     assert conn.resp_body =~ "FRAME-RATE=25.000"
-    assert conn.resp_body =~ ~s(CODECS="hvc1.1.6.L123.B0,mp4a.40.2")
+    assert conn.resp_body =~ ~s(CODECS="hvc1.1.2.H150.90,mp4a.40.2")
     assert conn.resp_body =~ "/#{camera_name}/index.fmp4.m3u8?media=1&token=secret-token"
     refute conn.resp_body =~ "#EXT-X-MAP"
 
@@ -657,9 +659,11 @@ defmodule SesameDvr.Web.RouterTest do
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",
        %{
          camera: camera,
-         camera_name: camera_name
+         camera_name: camera_name,
+         segments_root: segments_root
        } do
     put_current_ffprobe(camera)
+    write_hvcc_init(segments_root, camera_name)
     {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
 
     conn =
@@ -668,7 +672,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body =~ "#EXT-X-STREAM-INF:"
-    assert conn.resp_body =~ ~s(CODECS="hvc1.1.6.L123.B0,mp4a.40.2")
+    assert conn.resp_body =~ ~s(CODECS="hvc1.1.2.H150.90,mp4a.40.2")
 
     assert conn.resp_body =~
              "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?media=1&token=secret-token"
@@ -816,6 +820,32 @@ defmodule SesameDvr.Web.RouterTest do
       source: camera.source,
       error: "test ffprobe cache miss throttle"
     })
+  end
+
+  defp write_hvcc_init(segments_root, camera_name) do
+    path = Path.join([segments_root, camera_name, "init.mp4"])
+
+    File.write!(path, [
+      "prefix",
+      <<0, 0, 0, 17>>,
+      "hvcC",
+      <<
+        1,
+        0x21,
+        0x40,
+        0x00,
+        0x00,
+        0x00,
+        0x90,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        150
+      >>,
+      "suffix"
+    ])
   end
 
   defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do

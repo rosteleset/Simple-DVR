@@ -115,25 +115,14 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
 
   defp video_codec_string(%Camera{} = camera, stream, opts) do
     case stream |> Map.get("codec_name") |> normalize_codec() do
-      codec when codec in ["hevc", "h265"] -> {:ok, hevc_codec_string(camera, stream, opts)}
+      codec when codec in ["hevc", "h265"] -> hevc_codec_string(camera, opts)
       codec when codec in ["h264", "avc"] -> {:ok, h264_codec_string(stream)}
       _other -> :error
     end
   end
 
-  defp hevc_codec_string(%Camera{} = camera, stream, opts) do
-    case hevc_codec_string_from_init(camera, opts) do
-      {:ok, codec} -> codec
-      :error -> fallback_hevc_codec_string(stream)
-    end
-  end
-
-  defp fallback_hevc_codec_string(stream) do
-    profile = stream |> Map.get("profile") |> to_string() |> String.downcase()
-    {profile_idc, compatibility} = hevc_profile(profile)
-    level = parse_int(Map.get(stream, "level")) || 123
-
-    "hvc1.#{profile_idc}.#{compatibility}.L#{level}.B0"
+  defp hevc_codec_string(%Camera{} = camera, opts) do
+    hevc_codec_string_from_init(camera, opts)
   end
 
   defp hevc_codec_string_from_init(%Camera{name: camera_name}, opts)
@@ -206,14 +195,6 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
     Enum.reduce(0..31, 0, fn bit, acc ->
       acc ||| (value >>> bit &&& 1) <<< (31 - bit)
     end)
-  end
-
-  defp hevc_profile(profile) do
-    cond do
-      String.contains?(profile, "main 10") -> {2, 4}
-      String.contains?(profile, "rext") -> {4, 4}
-      true -> {1, 6}
-    end
   end
 
   defp h264_codec_string(stream) do

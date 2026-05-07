@@ -58,6 +58,13 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
     assert playlist =~ ~s(CODECS="hvc1.1.2.H150.90,mp4a.40.2")
   end
 
+  test "returns error for HEVC when current init segment has no hvcC", %{camera: camera} do
+    put_hevc_metadata(camera)
+
+    assert HLSMasterPlaylist.build(camera, "/#{camera.name}/index.fmp4.m3u8?media=1") ==
+             :error
+  end
+
   test "does not retry ffprobe after failed cache", %{camera: camera} do
     put_ffprobe_error(camera)
 
