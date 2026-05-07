@@ -66,6 +66,22 @@ pub unsafe extern "C" fn sesame_anchor_challenge_response_write(
     write_buffer(response.as_bytes(), out_ptr, out_len)
 }
 
+#[no_mangle]
+pub extern "C" fn sesame_anchor_segment_index_finalize_range_duration_us(
+    range_from_unix: i64,
+    range_end_unix_us: i64,
+) -> u64 {
+    let start_us = i128::from(range_from_unix) * 1_000_000;
+    let end_us = i128::from(range_end_unix_us);
+
+    if end_us <= start_us {
+        return 0;
+    }
+
+    let duration_us = end_us - start_us;
+    duration_us.min(i128::from(u64::MAX)) as u64
+}
+
 fn anchor_challenge_response(challenge: &[u8]) -> String {
     let secret = anchor_secret_bytes();
     let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("HMAC accepts any key length");
@@ -251,6 +267,21 @@ mod tests {
         let expected = test_hmac_sha256(&anchor_secret_bytes(), &challenge_message(challenge));
 
         assert_eq!(challenge_response_for(challenge), expected);
+    }
+
+    #[test]
+    fn segment_index_range_duration_is_finalized_in_anchor() {
+        let from = 1_777_896_000;
+        let end_us = 1_777_896_034_250_000;
+
+        assert_eq!(
+            sesame_anchor_segment_index_finalize_range_duration_us(from, end_us),
+            34_250_000
+        );
+        assert_eq!(
+            sesame_anchor_segment_index_finalize_range_duration_us(from, from * 1_000_000 - 1),
+            0
+        );
     }
 
     fn challenge_response_for(challenge: &[u8]) -> String {

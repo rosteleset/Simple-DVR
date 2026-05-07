@@ -669,9 +669,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
       handshake: blank_to_nil(get_stat(status, "handshake")),
       anchorKeySha256: blank_to_nil(get_stat(status, "anchorKeySha256")),
       developmentKey: get_stat(status, "developmentKey") == true,
+      functions: decode_anchor_functions(get_stat(status, "functions")),
       metadataJson: blank_to_nil(get_stat(status, "metadataJson"))
     }
   end
+
+  defp decode_anchor_functions(functions) when is_map(functions) do
+    %{
+      segmentIndexRangeBoundary: get_stat(functions, "segmentIndexRangeBoundary") == true
+    }
+  end
+
+  defp decode_anchor_functions(_functions), do: %{segmentIndexRangeBoundary: false}
 
   defp get_any_path(value, keys) do
     Enum.reduce_while(keys, value, fn key, acc ->

@@ -6,6 +6,9 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+const MICROS_PER_SECOND: f64 = 1_000_000.0;
+const MICROS_PER_SECOND_I128: i128 = 1_000_000;
+
 mod atoms {
     rustler::atoms! {
         ok,
@@ -135,7 +138,7 @@ fn nif_segment_index_ranges_from_entries<'a>(
         return Ok(error);
     }
 
-    ranges_from_entry_terms(env, entries, segment_duration)
+    ranges_from_entry_terms(env, entries, segment_duration, true)
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -144,20 +147,28 @@ fn nif_segment_index_core_ranges_from_entries<'a>(
     entries: Vec<Term<'a>>,
     segment_duration: f64,
 ) -> NifResult<Term<'a>> {
-    ranges_from_entry_terms(env, entries, segment_duration)
+    ranges_from_entry_terms(env, entries, segment_duration, false)
 }
 
 fn ranges_from_entry_terms<'a>(
     env: Env<'a>,
     entries: Vec<Term<'a>>,
     segment_duration: f64,
+    use_anchor_boundary: bool,
 ) -> NifResult<Term<'a>> {
     let decoded = entries
         .into_iter()
         .map(range_entry_from_term)
         .collect::<NifResult<Vec<_>>>()?;
 
-    let ranges = ranges_from_entries(&decoded, segment_duration);
+    let mut ranges = ranges_from_entries(&decoded, segment_duration);
+
+    if use_anchor_boundary {
+        if let Err(error) = finalize_ranges_with_anchor(&mut ranges) {
+            return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+        }
+    }
+
     ok_tuple(env, encode_ranges(env, &ranges)?)
 }
 
@@ -166,6 +177,46 @@ fn segment_index_license_error<'a>(env: Env<'a>) -> Option<Term<'a>> {
         Ok(()) => None,
         Err(error) => Some((atoms::error(), license_guard::error_term(env, error)).encode(env)),
     }
+}
+
+fn finalize_ranges_with_anchor(
+    ranges: &mut [SegmentRange],
+) -> Result<(), license_guard::NativeLicenseError> {
+    for range in ranges {
+        let end_unix_us = range_end_unix_us(range)?;
+
+        if let Some(duration_us) =
+            license_guard::segment_index_finalize_range_duration_us(range.from, end_unix_us)?
+        {
+            range.duration = duration_us as f64 / MICROS_PER_SECOND;
+        }
+    }
+
+    Ok(())
+}
+
+fn range_end_unix_us(range: &SegmentRange) -> Result<i64, license_guard::NativeLicenseError> {
+    let duration_us = range.duration * MICROS_PER_SECOND;
+
+    if !duration_us.is_finite() || duration_us < 0.0 {
+        return Err(license_guard::NativeLicenseError::Invalid(
+            "segment_index_range_duration_invalid".to_string(),
+        ));
+    }
+
+    let start_us = i128::from(range.from)
+        .checked_mul(MICROS_PER_SECOND_I128)
+        .ok_or_else(|| {
+            license_guard::NativeLicenseError::Invalid(
+                "segment_index_range_start_overflow".to_string(),
+            )
+        })?;
+
+    let end_us = start_us + duration_us.round() as i128;
+
+    i64::try_from(end_us).map_err(|_| {
+        license_guard::NativeLicenseError::Invalid("segment_index_range_end_overflow".to_string())
+    })
 }
 
 fn ok_tuple<'a>(env: Env<'a>, value: Term<'a>) -> NifResult<Term<'a>> {

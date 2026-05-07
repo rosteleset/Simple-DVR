@@ -39,6 +39,7 @@ required_symbols=(
   sesame_anchor_abi_version
   sesame_anchor_metadata_json_write
   sesame_anchor_challenge_response_write
+  sesame_anchor_segment_index_finalize_range_duration_us
 )
 
 usage() {

@@ -1080,7 +1080,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] Разделить SegmentIndex native core на common NIF и functional anchor part:
   - common NIF держит resource/state, bulk data structures и public NIF API;
   - anchor отвечает за небольшой, но значимый кусок normalization/range glue;
-  - без anchor native core не должен проходить compatibility tests.
+  - без anchor native core не должен проходить compatibility tests;
+  - [x] первый functional boundary добавлен: guarded `SegmentIndex` range path
+    финализирует duration через anchor export
+    `sesame_anchor_segment_index_finalize_range_duration_us`, common
+    `*_core_*` path остается unguarded для dev/benchmark fallback.
 - [x] Сначала перенести pure functions:
   - [x] `DVR.Timestamps.parse_segment_filename/1` через common NIF без
     license guard;
@@ -1089,15 +1093,17 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] `DVR.RangeBuilder.from_entries/2` через common NIF без license guard;
   - [x] hot path `apply_segment_path`: `segment_entry_from_path` через common
     NIF без license guard, guarded API оставлен для capability tests.
-- [ ] Выбрать первые anchor-owned функции для SegmentIndex:
+- [x] Выбрать первый anchor-owned boundary для SegmentIndex:
   - segment path normalization policy;
   - compact entry pack/unpack salt/version;
   - duration inference edge rules;
-  - final range boundary normalization.
+  - [x] final range boundary normalization для guarded range API.
 - [ ] SegmentIndex anchor вызовы делать batch-oriented:
   - не вызывать anchor отдельно на каждый entry при массовом архивном запросе;
   - batch normalize для `pending_segment_paths`;
   - batch finalize для `entries_in_range`/`ranges`;
+  - текущий первый boundary вызывается per-range, не per-entry; перед переносом
+    live/archive playlists в protected native path нужен batch ABI для ranges;
   - измерить overhead batch boundary отдельно от основного native core.
 - [ ] Ввести Rust compact entry representation:
   - start unix;
@@ -1509,6 +1515,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     RSS, archive latency p95/p99, no NIF crash/rollback за soak window.
 - [ ] 23. Разделить SegmentIndex native core на common NIF + functional anchor
   boundary, пока с dev/test anchor.
+  - [x] Первый boundary: protected guarded range API требует загруженный anchor
+    при `anchorRequired=true` и вызывает anchor-функцию final duration
+    normalization; common core остается без license guard.
+  - [ ] Следующий шаг: batch ABI для range/list finalization и затем перенос
+    `entries_in_range`/playlist boundary в native resource.
 - [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.
 - [ ] 25. Убрать protected CLI/source-build bypass paths из официального

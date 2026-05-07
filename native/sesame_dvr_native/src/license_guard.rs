@@ -97,6 +97,12 @@ struct AnchorMetadata {
 
 type AnchorAbiVersionFn = unsafe extern "C" fn() -> u32;
 type AnchorMetadataJsonWriteFn = unsafe extern "C" fn(*mut c_uchar, usize) -> usize;
+type AnchorSegmentIndexFinalizeRangeDurationUsFn = unsafe extern "C" fn(i64, i64) -> u64;
+
+struct NativeAnchorRuntime {
+    _library: Library,
+    segment_index_finalize_range_duration_us: Option<AnchorSegmentIndexFinalizeRangeDurationUsFn>,
+}
 
 #[derive(Clone)]
 struct NativePublicKeyEntry {
@@ -129,6 +135,8 @@ static NATIVE_LICENSE_STATE: Lazy<Mutex<NativeLicenseState>> =
     Lazy::new(|| Mutex::new(NativeLicenseState::default()));
 static NATIVE_ANCHOR_STATE: Lazy<Mutex<NativeAnchorState>> =
     Lazy::new(|| Mutex::new(NativeAnchorState::default()));
+static NATIVE_ANCHOR_RUNTIME: Lazy<Mutex<Option<NativeAnchorRuntime>>> =
+    Lazy::new(|| Mutex::new(None));
 
 pub fn require_any(features: &[&str]) -> Result<(), NativeLicenseError> {
     let owned = features
@@ -152,6 +160,39 @@ pub fn require_limit_available(name: &str, used: usize) -> Result<(), NativeLice
     } else {
         Ok(())
     }
+}
+
+pub fn segment_index_finalize_range_duration_us(
+    range_from_unix: i64,
+    range_end_unix_us: i64,
+) -> Result<Option<u64>, NativeLicenseError> {
+    if !license_snapshot().anchor_required {
+        return Ok(None);
+    }
+
+    require_loaded_valid_anchor()?;
+
+    let finalize_fn = match NATIVE_ANCHOR_RUNTIME.lock() {
+        Ok(runtime) => runtime
+            .as_ref()
+            .and_then(|runtime| runtime.segment_index_finalize_range_duration_us),
+        Err(_) => {
+            return Err(NativeLicenseError::Invalid(
+                "anchor_runtime_lock_poisoned".to_string(),
+            ))
+        }
+    };
+
+    let Some(finalize_fn) = finalize_fn else {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_missing_symbol:sesame_anchor_segment_index_finalize_range_duration_us"
+                .to_string(),
+        ));
+    };
+
+    Ok(Some(unsafe {
+        finalize_fn(range_from_unix, range_end_unix_us)
+    }))
 }
 
 fn require_any_owned(features: &[String]) -> Result<(), NativeLicenseError> {
@@ -277,6 +318,18 @@ fn anchor_snapshot() -> NativeAnchorState {
         })
 }
 
+fn anchor_has_segment_index_range_boundary() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.segment_index_finalize_range_duration_us)
+        })
+        .is_some()
+}
+
 fn normalize_feature_names(features: Vec<String>) -> Vec<String> {
     let mut normalized = Vec::new();
 
@@ -321,10 +374,10 @@ fn anchor_error_state(
     }
 }
 
-fn load_anchor_metadata(
+fn load_anchor_runtime(
     path: &str,
     expected_anchor_key_sha256: Option<&str>,
-) -> Result<AnchorMetadata, String> {
+) -> Result<(AnchorMetadata, NativeAnchorRuntime), String> {
     let library =
         unsafe { Library::new(path) }.map_err(|error| format!("anchor_open_failed:{error}"))?;
 
@@ -361,7 +414,25 @@ fn load_anchor_metadata(
         String::from_utf8(buffer).map_err(|_| "anchor_metadata_not_utf8".to_string())?
     };
 
-    decode_anchor_metadata_json(&metadata_json, abi_version, expected_anchor_key_sha256)
+    let segment_index_finalize_range_duration_us = unsafe {
+        library
+            .get::<AnchorSegmentIndexFinalizeRangeDurationUsFn>(
+                b"sesame_anchor_segment_index_finalize_range_duration_us\0",
+            )
+            .ok()
+            .map(|symbol| *symbol)
+    };
+
+    let metadata =
+        decode_anchor_metadata_json(&metadata_json, abi_version, expected_anchor_key_sha256)?;
+
+    Ok((
+        metadata,
+        NativeAnchorRuntime {
+            _library: library,
+            segment_index_finalize_range_duration_us,
+        },
+    ))
 }
 
 fn decode_anchor_metadata_json(
@@ -422,6 +493,16 @@ fn store_anchor_state(state: NativeAnchorState) -> Result<(), &'static str> {
             Ok(())
         }
         Err(_) => Err("anchor_state_lock_poisoned"),
+    }
+}
+
+fn store_anchor_runtime(runtime: Option<NativeAnchorRuntime>) -> Result<(), &'static str> {
+    match NATIVE_ANCHOR_RUNTIME.lock() {
+        Ok(mut guard) => {
+            *guard = runtime;
+            Ok(())
+        }
+        Err(_) => Err("anchor_runtime_lock_poisoned"),
     }
 }
 
@@ -1372,6 +1453,7 @@ fn anchor_load_impl<'a>(
     let path = match non_empty_value(&path) {
         Some(path) => path,
         None => {
+            let _ = store_anchor_runtime(None);
             let _ = store_anchor_state(anchor_error_state(
                 false,
                 String::new(),
@@ -1386,6 +1468,7 @@ fn anchor_load_impl<'a>(
         Ok(bytes) => bytes,
         Err(error) => {
             let reason = format!("anchor_read_failed:{error}");
+            let _ = store_anchor_runtime(None);
             let _ = store_anchor_state(anchor_error_state(
                 false,
                 path,
@@ -1402,6 +1485,7 @@ fn anchor_load_impl<'a>(
     if let Some(expected_sha256) = expected_sha256 {
         if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
             let reason = "anchor_sha256_mismatch".to_string();
+            let _ = store_anchor_runtime(None);
             let _ = store_anchor_state(anchor_error_state(
                 true,
                 path,
@@ -1412,13 +1496,14 @@ fn anchor_load_impl<'a>(
         }
     }
 
-    let metadata = if require_metadata {
-        match load_anchor_metadata(
+    let (metadata, runtime) = if require_metadata {
+        match load_anchor_runtime(
             &path,
             non_empty_value(&expected_anchor_key_sha256).as_deref(),
         ) {
-            Ok(metadata) => Some(metadata),
+            Ok((metadata, runtime)) => (Some(metadata), Some(runtime)),
             Err(reason) => {
+                let _ = store_anchor_runtime(None);
                 let _ = store_anchor_state(anchor_error_state(
                     true,
                     path,
@@ -1429,8 +1514,18 @@ fn anchor_load_impl<'a>(
             }
         }
     } else {
-        None
+        (None, None)
     };
+
+    if let Err(reason) = store_anchor_runtime(runtime) {
+        let _ = store_anchor_state(anchor_error_state(
+            true,
+            path,
+            actual_sha256,
+            reason.to_string(),
+        ));
+        return Ok((atoms::error(), reason).encode(env));
+    }
 
     match store_anchor_state(NativeAnchorState {
         loaded: true,
@@ -1463,6 +1558,8 @@ fn anchor_load_impl<'a>(
 
 #[rustler::nif]
 fn nif_anchor_clear<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let _ = store_anchor_runtime(None);
+
     match store_anchor_state(NativeAnchorState::default()) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
@@ -1472,6 +1569,10 @@ fn nif_anchor_clear<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 #[rustler::nif]
 fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let state = anchor_snapshot();
+    let functions = Term::map_new(env).map_put(
+        "segmentIndexRangeBoundary",
+        anchor_has_segment_index_range_boundary(),
+    )?;
 
     Term::map_new(env)
         .map_put("loaded", state.loaded)?
@@ -1483,6 +1584,7 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("handshake", state.handshake)?
         .map_put("anchorKeySha256", state.anchor_key_sha256)?
         .map_put("developmentKey", state.development_key)?
+        .map_put("functions", functions)?
         .map_put("metadataJson", state.metadata_json)
 }
 

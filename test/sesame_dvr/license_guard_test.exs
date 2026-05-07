@@ -493,6 +493,76 @@ defmodule SesameDvr.LicenseGuardTest do
     end
   end
 
+  test "protected SegmentIndex range path uses loaded functional anchor boundary" do
+    if FFmpegIngest.license_api_available?() and FFmpegIngest.anchor_api_available?() and
+         System.find_executable("cargo") do
+      on_exit(fn ->
+        FFmpegIngest.anchor_clear()
+        FFmpegIngest.license_clear()
+      end)
+
+      secret_hex = "00112233445566778899aabbccddeeff"
+      anchor_key_sha = secret_hex |> decode_hex!() |> sha256_hex()
+
+      out_dir =
+        Path.join(
+          System.tmp_dir!(),
+          "sms_segment_index_anchor_#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(out_dir) end)
+
+      {output, 0} =
+        System.cmd(
+          Path.expand("../../scripts/build-license-anchor.sh", __DIR__),
+          [
+            "--fingerprint-sha256",
+            String.duplicate("c", 64),
+            "--activation-id",
+            "act-test",
+            "--license-id",
+            "lic-test",
+            "--build-id",
+            "build-test",
+            "--build-channel",
+            "trial",
+            "--secret-hex",
+            secret_hex,
+            "--out-dir",
+            out_dir
+          ],
+          stderr_to_stdout: true
+        )
+
+      anchor_path = output |> String.split("\n", trim: true) |> List.last()
+      anchor_sha = File.read!(anchor_path) |> sha256_hex()
+      entries = [%{unix: 0}, %{unix: 10}, %{unix: 20}, %{unix: 30}]
+
+      assert :ok =
+               FFmpegIngest.license_load(%{
+                 effective: %{valid: true},
+                 license: %{licenseId: "lic-test", features: ["protected"]},
+                 version: %{anchor: %{required: true}}
+               })
+
+      assert FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0) ==
+               {:error, "anchor_required"}
+
+      assert :ok = FFmpegIngest.anchor_load(anchor_path, anchor_sha, anchor_key_sha)
+
+      assert %{
+               loaded: true,
+               valid: true,
+               functions: %{segmentIndexRangeBoundary: true}
+             } = FFmpegIngest.anchor_status()
+
+      assert FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0) ==
+               {:ok, [%{from: 0, duration: 40}]}
+    else
+      assert FFmpegIngest.anchor_status().valid == false
+    end
+  end
+
   test "native guard rejects tampered signed license payload" do
     {private_key, public_key} = rsa_key_pair()
 
