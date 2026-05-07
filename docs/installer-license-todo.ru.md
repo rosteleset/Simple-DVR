@@ -361,6 +361,13 @@ fallback вместо protected NIF path.
   - systemd one-shot path проверен на уже актуальном build: updater возвращает
     `skipped` с `buildId/detail/exitCode/finishedAt`, а root runner больше не
     перезаписывает этот детальный terminal status общим `success`.
+- добавлена config migration command `mix sesame_dvr.config migrate`:
+  - читает текущий/указанный config существующим loader-ом;
+  - переписывает JSON через canonical `Config.Writer`;
+  - поддерживает `--dry-run`, `--check`, `--path` и `--out`;
+  - мигрирует старые `rtsp`, `retensionDays`/`eventsRetensionDays`,
+    `eventsPollIntervalMs` и legacy bundled `ffmpegInputArgs`, а также
+    вычищает уже неиспользуемые SRS/RTMP/membrane keys через writer schema.
 - native license/anchor guard foundation:
   - NIF держит internal license state и capability checks для protected native
     paths в отдельном Rust-модуле `license_guard`;
@@ -1574,7 +1581,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     к live/archive master/media playlist только при `anchorRequired=true`.
   - [ ] Следующий шаг: batch ABI для list finalization и затем перенос
     `entries_in_range`/playlist boundary в native resource.
-- [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
+- [x] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.
   - [x] protected ingest path принудительно выбирает `ffmpeg_nif` и fail-closed
     при missing native ingest вместо CLI fallback;
@@ -1595,3 +1602,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     явного support/debug env;
   - [x] legacy source-build `deploy-rbt-unprotected.sh` выключен по умолчанию
     и требует `SESAME_DVR_ENABLE_UNPROTECTED_RBT_DEPLOY=1`.
+- [x] 26. Добавить одноразовую config migration command перед удалением
+  legacy config fallbacks.
+  - [x] `mix sesame_dvr.config migrate --path ...` переписывает config через
+    canonical writer schema;
+  - [x] `--check` подходит для audit/CI перед удалением fallback keys;
+  - [x] `--dry-run` показывает итоговый JSON без записи.

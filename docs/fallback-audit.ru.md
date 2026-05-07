@@ -46,10 +46,10 @@ protected-сборке работать fail-closed.
 | Механизм | Где | Текущее поведение | Предложение |
 | --- | --- | --- | --- |
 | Protected silently maps `ingestProducer: "ffmpeg"` to NIF | `lib/sesame_dvr/ingest/producer.ex` | В protected runtime явный `ffmpeg` всё равно запускает `FFmpegNifProducer`. | Лучше сделать config warning/error при protected install: CLI ingest не поддерживается в protected. Это прозрачнее, чем молча менять semantics. |
-| Legacy bundled `ffmpegInputArgs` migration | `lib/sesame_dvr/config/loader.ex` | Старый bundle `["-bsf:v", "dump_extra", ...]` переносится из input args в output args. | Удалить после одноразовой миграции всех production configs через writer. |
-| `retensionDays` / `eventsRetensionDays` typo fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/streams.ex` | Старые typo keys читаются как `retentionDays` / `eventsRetentionDays`. | Удалить после подтверждения, что writer переписал все конфиги правильными ключами. |
-| `eventsPollIntervalMs` fallback | `lib/sesame_dvr/config/loader.ex` | Старое имя читается как `eventsPullIntervalMs`. | Удалить вместе с остальными typo/legacy config keys после миграции. |
-| `source || rtsp` | `lib/sesame_dvr/config/loader.ex` | Старое поле `rtsp` используется как fallback для `source`. | Удалить после миграции configs на `source`. |
+| Legacy bundled `ffmpegInputArgs` migration | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старый bundle `["-bsf:v", "dump_extra", ...]` переносится из input args в output args. | Прогнать `mix sesame_dvr.config migrate --check/--path ...` на production configs, затем удалить loader fallback. |
+| `retensionDays` / `eventsRetensionDays` typo fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/streams.ex`, `lib/sesame_dvr/config/migrator.ex` | Старые typo keys читаются как `retentionDays` / `eventsRetentionDays`. | Прогнать config migration и удалить после подтверждения, что writer переписал все конфиги правильными ключами. |
+| `eventsPollIntervalMs` fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старое имя читается как `eventsPullIntervalMs`. | Удалить вместе с остальными typo/legacy config keys после миграции. |
+| `source || rtsp` | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старое поле `rtsp` используется как fallback для `source`. | Удалить после миграции configs на `source`. |
 | Ignored SRS/RTMP config keys | `lib/sesame_dvr/config/store.ex` | Legacy SRS keys принимаются и игнорируются при update. | Сейчас оставить, потому что это снижает риск при старых configs. Удалять только после полной миграции и документации rollback. |
 
 ### P1: protected/runtime hardening
@@ -102,7 +102,8 @@ protected-сборке работать fail-closed.
 
 ## Рекомендуемый порядок удаления
 
-1. Провести одноразовую config migration и удалить typo/legacy config keys.
+1. Прогнать `mix sesame_dvr.config migrate --check`/`migrate` на production
+   configs и удалить typo/legacy config keys.
 2. Решить отдельно, входит ли preview generation в protected surface. Если да,
    закрыть preview CLI fallback в protected runtime.
 3. SegmentIndex Elixir fallback удалять только после того, как protected NIF
