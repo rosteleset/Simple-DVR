@@ -13,7 +13,10 @@ UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://isdn.sesameware.com/sesame-dvr-ar
 REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-repair.sh}"
 LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
 SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-support-diagnostics.sh}"
-LICENSE_KEY="${SESAME_DVR_TRIAL_KEY:-}"
+ACTIVATION_MODE="${SESAME_DVR_ACTIVATION_MODE:-trial}"
+EXPECTED_ARTIFACT_CHANNEL="${SESAME_DVR_ARTIFACT_CHANNEL:-}"
+EXPECTED_LICENSE_ACTIVATION="${SESAME_DVR_LICENSE_ACTIVATION:-}"
+LICENSE_KEY="${SESAME_DVR_LICENSE_KEY:-${SESAME_DVR_TRIAL_KEY:-}}"
 LICENSE_KEY_FILE=""
 SERVER_NAME=""
 TMP_DIR="/var/dvr/tmp"
@@ -50,10 +53,13 @@ Usage:
 Options:
   --license-key KEY             Trial/activation key.
   --license-key-file PATH       Read trial/activation key from file.
+  --activation-mode MODE        trial or customer. Default: $ACTIVATION_MODE.
   --server-name NAME            Optional label stored in the issued license.
   --license-server-url URL      Default: $LICENSE_SERVER_URL
   --artifact-index-url URL      Default: $ARTIFACT_INDEX_URL
   --artifact-json-url URL       Override automatic OS/arch artifact selection.
+  --artifact-channel CHANNEL    Require artifact channel.
+  --license-activation NAME     Require artifact license.activation.
   --artifact-package-format FMT Prefer package format from index: tar.gz or tar.zst.
   --installer-url URL           Default: $INSTALLER_URL
   --updater-url URL             Default: $UPDATER_URL
@@ -63,9 +69,9 @@ Options:
   --no-install-updater          Do not install update/repair helpers.
   --no-install-support-tools    Do not install /usr/local/sbin/sesame-dvr-license
                                 and sesame-dvr-support-diagnostics.
-	  --tmp-dir PATH                Default: /var/dvr/tmp.
-	  --install-profile NAME        Apply installer defaults: standard, rbt, video-server, onvif.
-	  --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
+  --tmp-dir PATH                Default: /var/dvr/tmp.
+  --install-profile NAME        Apply installer defaults: standard, rbt, video-server, onvif.
+  --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
   --no-install-system-deps      Do not install system packages.
   --allow-unsupported-os        Continue host precheck on unsupported OS.
   --keep-work-dir               Keep downloaded files for debugging.
@@ -96,6 +102,11 @@ Pass-through installer options:
 Example:
   curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \\
     | sudo bash -s -- --license-key SDVR-TRIAL-...
+
+  curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \\
+    | sudo bash -s -- --activation-mode customer --license-key SDVR-CUSTOMER-... \\
+        --artifact-index-url https://example.invalid/sesame-dvr-artifacts/customer/index.json \\
+        --artifact-channel customer
 USAGE
 }
 
@@ -152,6 +163,14 @@ while [[ $# -gt 0 ]]; do
       LICENSE_KEY_FILE="$2"
       shift 2
       ;;
+    --activation-mode)
+      require_arg "$1" "${2:-}"
+      case "$2" in
+        trial|customer) ACTIVATION_MODE="$2" ;;
+        *) die "--activation-mode must be trial or customer" ;;
+      esac
+      shift 2
+      ;;
     --server-name)
       require_arg "$1" "${2:-}"
       SERVER_NAME="$2"
@@ -170,6 +189,16 @@ while [[ $# -gt 0 ]]; do
     --artifact-json-url)
       require_arg "$1" "${2:-}"
       ARTIFACT_JSON_URL="$2"
+      shift 2
+      ;;
+    --artifact-channel)
+      require_arg "$1" "${2:-}"
+      EXPECTED_ARTIFACT_CHANNEL="$2"
+      shift 2
+      ;;
+    --license-activation)
+      require_arg "$1" "${2:-}"
+      EXPECTED_LICENSE_ACTIVATION="$2"
       shift 2
       ;;
     --artifact-package-format)
@@ -259,6 +288,18 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+normalize_activation_defaults() {
+  case "$ACTIVATION_MODE" in
+    trial|customer) ;;
+    *) die "--activation-mode must be trial or customer" ;;
+  esac
+
+  if [[ "$ACTIVATION_MODE" == "trial" ]]; then
+    EXPECTED_ARTIFACT_CHANNEL="${EXPECTED_ARTIFACT_CHANNEL:-trial}"
+    EXPECTED_LICENSE_ACTIVATION="${EXPECTED_LICENSE_ACTIVATION:-trial-license-server}"
+  fi
+}
+
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
 }
@@ -306,7 +347,7 @@ check_target_host() {
   arch="$(host_arch)"
   case "$arch" in
     amd64|arm64) ;;
-    *) die "unsupported architecture $arch; no public trial artifact is available" ;;
+    *) die "unsupported architecture $arch; no public artifact is available" ;;
   esac
 
   read_os_release
@@ -321,7 +362,7 @@ check_target_host() {
       if [[ -n "$ARTIFACT_JSON_URL" ]]; then
         warn "unsupported OS ${os_id:-unknown} ${version_id:-unknown}; continuing with explicit artifact"
       else
-        die "unsupported OS ${os_id:-unknown} ${version_id:-unknown}; no public trial artifact is available. Pass --artifact-json-url for a custom artifact or --allow-unsupported-os to override host precheck."
+        die "unsupported OS ${os_id:-unknown} ${version_id:-unknown}; no public artifact is available. Pass --artifact-json-url for a custom artifact or --allow-unsupported-os to override host precheck."
       fi
       ;;
   esac
@@ -574,9 +615,12 @@ validate_artifact_contract() {
   arch="$(host_arch)"
   read_os_release
 
+  EXPECTED_ARTIFACT_CHANNEL="$EXPECTED_ARTIFACT_CHANNEL" \
+  EXPECTED_LICENSE_ACTIVATION="$EXPECTED_LICENSE_ACTIVATION" \
   python3 - "$ARTIFACT_DIR/artifact.json" "$ARTIFACT_DIR" "$arch" "${os_id:-}" "${version_id:-}" "$ALLOW_UNSUPPORTED_OS" <<'PY'
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -623,13 +667,16 @@ if contract.get("schema") != "sesame-dvr-artifact-v1":
     fail(f"unsupported artifact schema {contract.get('schema')!r}")
 if contract.get("protected") is not True or contract.get("mode") != "protected":
     fail("artifact is not a protected build")
-if contract.get("channel") != "trial":
-    fail(f"artifact channel is {contract.get('channel')!r}, expected 'trial'")
+
+expected_channel = os.environ.get("EXPECTED_ARTIFACT_CHANNEL") or ""
+if expected_channel and contract.get("channel") != expected_channel:
+    fail(f"artifact channel is {contract.get('channel')!r}, expected {expected_channel!r}")
 
 license_meta = contract.get("license") or {}
 activation = license_meta.get("activation")
-if activation and activation != "trial-license-server":
-    fail(f"artifact license activation is {activation!r}, expected 'trial-license-server'")
+expected_activation = os.environ.get("EXPECTED_LICENSE_ACTIVATION") or ""
+if expected_activation and activation and activation != expected_activation:
+    fail(f"artifact license activation is {activation!r}, expected {expected_activation!r}")
 
 target = contract.get("target") or {}
 target_os = target.get("os")
@@ -739,10 +786,17 @@ activate_license() {
   local fingerprint
   fingerprint="$(cat "$WORK_DIR/fingerprint.txt")"
 
+  local activation_endpoint
+  activation_endpoint="$LICENSE_SERVER_URL/v1/trials/activate"
+  if [[ "$ACTIVATION_MODE" == "customer" ]]; then
+    activation_endpoint="$LICENSE_SERVER_URL/v1/activate"
+  fi
+
   LICENSE_KEY="$LICENSE_KEY" \
   FINGERPRINT="$fingerprint" \
   SERVER_NAME="$SERVER_NAME" \
   BOOTSTRAP_VERSION="$BOOTSTRAP_VERSION" \
+  ACTIVATION_MODE="$ACTIVATION_MODE" \
   ARTIFACT_JSON_URL="$ARTIFACT_JSON_URL" \
   ARTIFACT_DIR="$ARTIFACT_DIR" \
   python3 - "$ACTIVATION_REQUEST" <<'PY'
@@ -765,9 +819,11 @@ request = {
     "fingerprint": os.environ["FINGERPRINT"],
     "fingerprintSnapshot": json.load(open(os.path.join(os.path.dirname(sys.argv[1]), "fingerprint-snapshot.json"), encoding="utf-8")),
     "serverName": server_name,
+    "activationMode": os.environ["ACTIVATION_MODE"],
     "installer": {
-        "name": "sesame-dvr-bootstrap-trial-install",
+        "name": "sesame-dvr-bootstrap-install",
         "version": int(os.environ["BOOTSTRAP_VERSION"]),
+        "activationMode": os.environ["ACTIVATION_MODE"],
         "os": platform.platform(),
         "machine": platform.machine(),
     },
@@ -867,7 +923,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as handle:
     json.dump(request, handle, ensure_ascii=False)
 PY
 
-  log "activating trial license"
+  log "activating license mode=$ACTIVATION_MODE"
   local http_code
   http_code="$(
     curl -sS \
@@ -878,7 +934,7 @@ PY
       --retry 2 \
       -H "Content-Type: application/json" \
       --data-binary @"$ACTIVATION_REQUEST" \
-      "$LICENSE_SERVER_URL/v1/trials/activate" || true
+      "$activation_endpoint" || true
   )"
   rm -f "$ACTIVATION_REQUEST"
 
@@ -905,7 +961,7 @@ if not message and path.exists():
 message = message or ""
 print(f"license activation failed: http={http_code} error={error} message={message}")
 PY
-      die "license activation failed; check the trial key, activation limit, and license server URL"
+      die "license activation failed; check the activation key, activation limit, and license server URL"
       ;;
   esac
 
@@ -1174,6 +1230,7 @@ install_support_tools() {
 
 main() {
   check_root
+  normalize_activation_defaults
   load_license_key
   check_target_host
   install_bootstrap_deps
@@ -1190,7 +1247,7 @@ main() {
   install_updater
   install_support_tools
 
-  log "trial install completed successfully"
+  log "$ACTIVATION_MODE install completed successfully"
 }
 
 main "$@"

@@ -36,7 +36,7 @@
 
 ```bash
 curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
-  --license SDVR-XXXX-XXXX \
+  --license-key SDVR-XXXX-XXXX \
   --dvr-root /var/dvr \
   --tmp-dir /var/dvr/tmp
 ```

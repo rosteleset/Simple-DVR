@@ -425,6 +425,17 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   | sudo bash -s -- --license-key SDVR-TRIAL-...
 ```
 
+Для customer-specific registry используйте тот же bootstrap в customer mode:
+
+```bash
+curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+  | sudo bash -s -- \
+      --activation-mode customer \
+      --license-key SDVR-CUSTOMER-... \
+      --artifact-index-url '<customer-artifact-index-url>' \
+      --artifact-channel '<expected-channel>'
+```
+
 После установки bootstrap кладёт update wrapper:
 
 ```bash

@@ -645,7 +645,10 @@ fallback вместо protected NIF path.
   - проверять optional signature;
   - сохранять `config.json` отдельно от package;
   - запускать health checks;
-  - добавить customer-specific activation/download policy поверх trial flow.
+  - [x] bootstrap поддерживает `--activation-mode customer`, выбор
+    `/v1/activate`, `--artifact-channel` и `--license-activation`;
+  - [ ] связать customer activation key с разрешенным artifact registry/index на
+    license server, чтобы клиенту не нужно было знать служебные URL.
 - [ ] Обновления в bootstrap-схеме:
   - при изменении protected code пересобирать весь protected package под тот же
     fingerprint;
@@ -665,7 +668,7 @@ fallback вместо protected NIF path.
 
 ```bash
 curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
-  --license SDVR-XXXX-XXXX \
+  --license-key SDVR-XXXX-XXXX \
   --dvr-root /var/dvr \
   --tmp-dir /var/dvr/tmp
 ```
@@ -695,10 +698,14 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - ставить unprotected artifact по protected URL.
 - [ ] Production installer responsibilities после MVP:
   - проверить artifact signature, если signing включен;
-  - сохранить `/var/lib/sesame-dvr/license-lease.json`;
-  - скачать и проверить персональный `license_anchor.so`;
+  - [x] сохранить `/var/lib/sesame-dvr/license-lease.json`, если server выдал
+    lease;
+  - [x] скачать и проверить персональный `license_anchor.so`, если artifact
+    требует anchor;
   - проверить anchor health/status;
-  - поддержать customer-specific activation/download policy поверх trial flow.
+  - [x] поддержать customer-specific activation endpoint и artifact contract
+    pins в bootstrap;
+  - [ ] закрыть download policy на стороне license server.
 - [x] Добавить repair mode для artifact installer:
   - repair переустанавливает artifact и сохраняет `config.json`,
     `license.json`, `license-lease.json`;

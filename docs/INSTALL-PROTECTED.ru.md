@@ -10,15 +10,36 @@
 
 ```bash
 curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
-  | sudo bash -s -- --license-key '<trial-or-customer-key>' --server-name "$(hostname -f)"
+  | sudo bash -s -- --license-key '<trial-key>' --server-name "$(hostname -f)"
 ```
 
 Для типового клиента можно добавить профиль установки:
 
 ```bash
 curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
-  | sudo bash -s -- --license-key '<trial-or-customer-key>' --install-profile rbt
+  | sudo bash -s -- --license-key '<trial-key>' --install-profile rbt
 ```
+
+По умолчанию bootstrap работает в `trial` mode: берёт публичный
+`trial/index.json`, требует `artifact.channel=trial` и активирует ключ через
+`/v1/trials/activate`.
+
+Для customer-specific ключа и отдельного artifact registry используйте
+`customer` mode:
+
+```bash
+curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+  | sudo bash -s -- \
+      --activation-mode customer \
+      --license-key '<customer-activation-key>' \
+      --artifact-index-url '<customer-artifact-index-url>' \
+      --artifact-channel '<expected-channel>' \
+      --server-name "$(hostname -f)"
+```
+
+В `customer` mode bootstrap вызывает `/v1/activate`. Проверку
+`--artifact-channel` можно опустить только для операторского теста с явно
+выбранным `--artifact-json-url`.
 
 Поддержанные профили: `standard`/`trial`/`protected`, `rbt`/`rosintek`,
 `video-server`, `onvif`.
