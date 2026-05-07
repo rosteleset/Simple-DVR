@@ -82,6 +82,43 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     assert checked == PlaylistBuilder.build_entries(entries, :vod, 4)
   end
 
+  test "checked build falls back to Elixir only for unprotected runtime" do
+    entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
+    native_builder = fn _entries, _mode, _segment_duration, _media_sequence -> :unavailable end
+
+    assert {:ok, checked} =
+             PlaylistBuilder.build_entries_checked(entries, :vod, 4, 0,
+               native_builder: native_builder
+             )
+
+    assert checked == PlaylistBuilder.build_entries(entries, :vod, 4)
+  end
+
+  test "checked build fails closed when protected runtime has no native builder" do
+    with_protected_version(fn ->
+      entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
+      native_builder = fn _entries, _mode, _segment_duration, _media_sequence -> :unavailable end
+
+      assert PlaylistBuilder.build_entries_checked(entries, :vod, 4, 0,
+               native_builder: native_builder
+             ) == {:error, "hls_playlist_native_unavailable"}
+    end)
+  end
+
+  test "checked build does not hide native errors in protected runtime" do
+    with_protected_version(fn ->
+      entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
+
+      native_builder = fn _entries, _mode, _segment_duration, _media_sequence ->
+        {:error, "hls_playlist_native_bad_entry"}
+      end
+
+      assert PlaylistBuilder.build_entries_checked(entries, :vod, 4, 0,
+               native_builder: native_builder
+             ) == {:error, "hls_playlist_native_bad_entry"}
+    end)
+  end
+
   test "emits byte-range map and media ranges for self-initializing fmp4 entries" do
     playlist =
       PlaylistBuilder.build_entries(
@@ -149,4 +186,35 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
 
     assert playlist =~ ~r/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP/
   end
+
+  defp with_protected_version(fun) when is_function(fun, 0) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_playlist_builder_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "buildId" => "build-protected-test",
+        "channel" => "trial",
+        "protected" => true
+      })
+    )
+
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+
+    try do
+      fun.()
+    after
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
 end

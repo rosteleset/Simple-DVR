@@ -3,6 +3,7 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
 
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Profiling
+  alias SesameDvr.Version
 
   def build(camera, segments, mode, segment_duration, media_sequence \\ 0) do
     init_uri = "/dvr/#{camera}/init.mp4"
@@ -21,9 +22,22 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
     end)
   end
 
-  def build_entries_checked(entries, mode, segment_duration, media_sequence \\ 0) do
+  def build_entries_checked(entries, mode, segment_duration) do
+    build_entries_checked(entries, mode, segment_duration, 0, [])
+  end
+
+  def build_entries_checked(entries, mode, segment_duration, media_sequence)
+      when is_integer(media_sequence) do
+    build_entries_checked(entries, mode, segment_duration, media_sequence, [])
+  end
+
+  def build_entries_checked(entries, mode, segment_duration, media_sequence, opts)
+      when is_integer(media_sequence) and is_list(opts) do
     build_entries_profiled(entries, mode, media_sequence, fn ->
-      case FFmpegIngest.hls_playlist_build_entries(
+      native_builder =
+        Keyword.get(opts, :native_builder, &FFmpegIngest.hls_playlist_build_entries/4)
+
+      case native_builder.(
              entries,
              mode,
              segment_duration,
@@ -33,14 +47,22 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
           {:ok, playlist}
 
         {:error, reason} ->
-          if FFmpegIngest.license_error?(reason) do
-            {:error, reason}
-          else
-            {:ok, build_entries_elixir(entries, mode, segment_duration, media_sequence)}
-          end
+          hls_playlist_native_fallback_or_error(
+            reason,
+            entries,
+            mode,
+            segment_duration,
+            media_sequence
+          )
 
         :unavailable ->
-          {:ok, build_entries_elixir(entries, mode, segment_duration, media_sequence)}
+          hls_playlist_native_fallback_or_error(
+            "hls_playlist_native_unavailable",
+            entries,
+            mode,
+            segment_duration,
+            media_sequence
+          )
       end
     end)
   end
@@ -70,6 +92,24 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
       build_entry_lines(entries, segment_duration),
       endlist_line(mode)
     ])
+  end
+
+  defp hls_playlist_native_fallback_or_error(
+         reason,
+         entries,
+         mode,
+         segment_duration,
+         media_sequence
+       ) do
+    if FFmpegIngest.license_error?(reason) or protected_runtime?() do
+      {:error, reason}
+    else
+      {:ok, build_entries_elixir(entries, mode, segment_duration, media_sequence)}
+    end
+  end
+
+  defp protected_runtime? do
+    match?(%{protected: true}, Version.info())
   end
 
   defp mode_line(:live, media_sequence),

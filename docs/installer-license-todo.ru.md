@@ -397,8 +397,7 @@ fallback вместо protected NIF path.
 - release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
 - optional signature verification для artifacts;
 - per-instance `license_anchor.so`;
-- native protected capability checks для `ffmpeg_nif`, WHEP, MP4 export и HLS
-  playlist;
+- runtime plan/anchor-owned logic для `ffmpeg_nif`, WHEP и MP4 export;
 - `.deb`, anchor-aware `sesame-dvr-update`, `sesame-dvr repair` и
   production-grade transactional update для common artifact + anchor.
 
@@ -1184,8 +1183,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - gap/discontinuity duration normalization использует native core/anchor;
   - anchor вызывается batch на весь playlist/range, а не отдельно на каждую
     строку playlist;
-  - protected build не должен иметь простой Elixir-only path, который можно
-    включить config flag'ом.
+  - [x] protected build не имеет простого Elixir-only fallback при missing/error
+    native HLS builder; fallback остаётся только для dev/unprotected runtime.
 - [ ] `JPEG preview`:
   - опционально защищать capability `jpeg_preview`;
   - низкий priority, потому что preview не основная ценность продукта.
@@ -1534,5 +1533,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     `entries_in_range`/playlist boundary в native resource.
 - [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.
+  - [x] HLS media playlist builder/finalizer закрыты native capability check;
+  - [x] protected HLS web path fail-closed при missing/error native builder.
 - [ ] 25. Убрать protected CLI/source-build bypass paths из официального
   production channel.
