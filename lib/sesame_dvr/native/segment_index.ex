@@ -29,7 +29,7 @@ defmodule SesameDvr.Native.SegmentIndex do
   def entry_from_path(camera_path, full_path)
       when is_binary(camera_path) and is_binary(full_path) do
     with true <- enabled?(),
-         {:ok, entry} <- FFmpegIngest.segment_index_entry_from_path(camera_path, full_path) do
+         {:ok, entry} <- FFmpegIngest.segment_index_core_entry_from_path(camera_path, full_path) do
       {:ok, entry}
     else
       false -> :error

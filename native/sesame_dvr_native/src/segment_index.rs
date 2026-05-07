@@ -91,6 +91,18 @@ fn nif_segment_index_entry_from_path<'a>(
     }
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_segment_index_core_entry_from_path<'a>(
+    env: Env<'a>,
+    camera_path: String,
+    full_path: String,
+) -> NifResult<Term<'a>> {
+    match entry_from_path(Path::new(&camera_path), Path::new(&full_path)) {
+        Some(entry) => ok_tuple(env, entry_term(env, &entry)?),
+        None => Ok(atoms::ignore().encode(env)),
+    }
+}
+
 #[rustler::nif(schedule = "DirtyCpu")]
 fn nif_segment_index_core_entry_from_relative<'a>(
     env: Env<'a>,

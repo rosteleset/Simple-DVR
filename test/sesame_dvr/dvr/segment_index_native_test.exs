@@ -107,4 +107,43 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert true
     end
   end
+
+  test "native core path parser does not require loaded license guard" do
+    if SegmentIndex.enabled?() do
+      on_exit(fn ->
+        if Process.whereis(SesameDvr.LicenseGuard) do
+          SesameDvr.LicenseGuard.refresh()
+        end
+      end)
+
+      if FFmpegIngest.license_api_available?() do
+        assert :ok = FFmpegIngest.license_clear()
+      end
+
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "segment_index_core_path_#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(root) end)
+
+      camera_path = Path.join(root, "cam1")
+      full_path = Path.join(camera_path, "2026-05-04/12/20260504_120102.m4s")
+
+      File.mkdir_p!(Path.dirname(full_path))
+      File.write!(full_path, "segment")
+
+      assert {:ok, entry} = SegmentIndex.entry_from_path(camera_path, full_path)
+      assert entry.layout == :hls_fmp4_m4s
+      assert entry.relative == "2026-05-04/12/20260504_120102.m4s"
+
+      if FFmpegIngest.license_api_available?() do
+        assert {:error, _reason} =
+                 FFmpegIngest.segment_index_entry_from_path(camera_path, full_path)
+      end
+    else
+      assert true
+    end
+  end
 end

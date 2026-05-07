@@ -291,6 +291,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, reason -> {:error, reason}
   end
 
+  def segment_index_core_entry_from_path(camera_path, full_path)
+      when is_binary(camera_path) and is_binary(full_path) do
+    nif_segment_index_core_entry_from_path(camera_path, full_path)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def segment_index_core_entry_from_relative(relative) when is_binary(relative) do
     nif_segment_index_core_entry_from_relative(relative)
   rescue
@@ -474,6 +483,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_segment_index_entry_from_path(_camera_path, _full_path),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_core_entry_from_path(_camera_path, _full_path),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_segment_index_core_entry_from_relative(_relative),

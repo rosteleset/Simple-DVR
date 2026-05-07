@@ -708,3 +708,8 @@ hour-scan paths, где она действительно нужна.
 `segment_index_core_parse_segment_filename` для `.m4s`/`.fmp4` имён сегментов.
 `parse_request_time/1` остаётся в Elixir, потому что это не SegmentIndex hot
 path.
+
+`SegmentIndex.apply_segment_path` идёт через common NIF
+`segment_index_core_entry_from_path`: path normalization и file validation для
+одиночного сегмента больше не проходят через license guard. Guarded
+`segment_index_entry_from_path` сохранён для native capability/license tests.
