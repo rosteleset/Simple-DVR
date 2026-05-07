@@ -111,6 +111,19 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "rejects unknown playback auth mode" do
+    assert {:error, {:invalid_camera, 0, :invalid_auth_mode}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1",
+                   "source" => "rtsp://example.invalid",
+                   "authMode" => "surprise"
+                 }
+               ]
+             })
+  end
+
   test "loads source and legacy rtsp fields" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 

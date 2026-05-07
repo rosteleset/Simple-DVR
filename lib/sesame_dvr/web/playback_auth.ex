@@ -38,7 +38,7 @@ defmodule SesameDvr.Web.PlaybackAuth do
     end
   end
 
-  def authorize(%Plug.Conn{} = conn, _camera, _proto, _dvr), do: {:ok, conn}
+  def authorize(%Plug.Conn{} = conn, _camera, _proto, _dvr), do: {:error, conn, 403, "Forbidden"}
 
   def auth_backend_params(%Plug.Conn{} = conn, %Camera{} = camera, proto, dvr) do
     conn = Plug.Conn.fetch_query_params(conn)

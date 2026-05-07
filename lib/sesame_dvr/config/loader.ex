@@ -94,7 +94,8 @@ defmodule SesameDvr.Config.Loader do
         {:error, :missing_source}
 
       true ->
-        with {:ok, retention_days} <- retention_days_value(raw) do
+        with {:ok, retention_days} <- retention_days_value(raw),
+             {:ok, auth_mode} <- auth_mode_value(raw) do
           {ffmpeg_input_args, ffmpeg_args} =
             normalize_ffmpeg_args(
               string_list_value(raw, "ffmpegInputArgs"),
@@ -111,7 +112,7 @@ defmodule SesameDvr.Config.Loader do
              ffmpeg_input_args: ffmpeg_input_args,
              ffmpeg_args: ffmpeg_args,
              ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
-             auth_mode: auth_mode_value(raw),
+             auth_mode: auth_mode,
              auth_token: optional_string(raw, "authToken")
            }}
         end
@@ -329,14 +330,16 @@ defmodule SesameDvr.Config.Loader do
     |> normalize_auth_mode()
   end
 
-  defp normalize_auth_mode(nil), do: "none"
+  defp normalize_auth_mode(nil), do: {:ok, "none"}
 
   defp normalize_auth_mode(value) do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
-      "static" -> "static"
-      "authbackend" -> "authBackend"
-      "backend" -> "authBackend"
-      _other -> "none"
+      "" -> {:ok, "none"}
+      "none" -> {:ok, "none"}
+      "static" -> {:ok, "static"}
+      "authbackend" -> {:ok, "authBackend"}
+      "backend" -> {:ok, "authBackend"}
+      _other -> {:error, :invalid_auth_mode}
     end
   end
 

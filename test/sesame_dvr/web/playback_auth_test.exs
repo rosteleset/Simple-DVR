@@ -35,4 +35,11 @@ defmodule SesameDvr.Web.PlaybackAuthTest do
     assert params["host"] == "video.example.test"
     assert params["session_id"] =~ ~r/^[a-f0-9-]{36}$/
   end
+
+  test "rejects unknown playback auth mode" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid", auth_mode: "unexpected"}
+    conn = conn(:get, "/cam1/live.m3u8")
+
+    assert {:error, ^conn, 403, "Forbidden"} = PlaybackAuth.authorize(conn, camera, "hls", false)
+  end
 end
