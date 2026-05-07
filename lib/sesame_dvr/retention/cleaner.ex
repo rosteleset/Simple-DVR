@@ -6,6 +6,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
+  alias SesameDvr.LicenseGuard
 
   @day_ms 24 * 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
@@ -17,8 +18,10 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   def cleanup(dvr_root, cameras, now_ms) when is_integer(now_ms) do
+    retention_days_limit = LicenseGuard.retention_days_limit()
+
     Enum.each(cameras, fn
-      %Camera{} = camera -> cleanup_camera(dvr_root, camera, now_ms)
+      %Camera{} = camera -> cleanup_camera(dvr_root, camera, now_ms, retention_days_limit)
       _other -> :ok
     end)
 
@@ -30,23 +33,34 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   def cleanup_previews(previews_root, cameras, now_ms) when is_integer(now_ms) do
+    retention_days_limit = LicenseGuard.retention_days_limit()
+
     Enum.each(cameras, fn
-      %Camera{} = camera -> cleanup_preview_camera(previews_root, camera, now_ms)
-      _other -> :ok
+      %Camera{} = camera ->
+        cleanup_preview_camera(previews_root, camera, now_ms, retention_days_limit)
+
+      _other ->
+        :ok
     end)
 
     :ok
   end
 
-  defp cleanup_camera(_dvr_root, %Camera{retention_days: retention_days}, _now_ms)
-       when not is_number(retention_days) or retention_days < 0 do
-    :ok
+  defp cleanup_camera(dvr_root, %Camera{} = camera, now_ms, retention_days_limit) do
+    case effective_retention_days(camera.retention_days, retention_days_limit) do
+      retention_days when is_number(retention_days) ->
+        cleanup_camera_with_retention(dvr_root, camera, now_ms, retention_days)
+
+      nil ->
+        :ok
+    end
   end
 
-  defp cleanup_camera(
+  defp cleanup_camera_with_retention(
          dvr_root,
-         %Camera{name: camera_name, retention_days: retention_days},
-         now_ms
+         %Camera{name: camera_name},
+         now_ms,
+         retention_days
        ) do
     base_dir = Path.join(dvr_root, camera_name)
     retention_ms = trunc(retention_days * @day_ms)
@@ -74,15 +88,21 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp cleanup_preview_camera(_previews_root, %Camera{retention_days: retention_days}, _now_ms)
-       when not is_number(retention_days) or retention_days < 0 do
-    :ok
+  defp cleanup_preview_camera(previews_root, %Camera{} = camera, now_ms, retention_days_limit) do
+    case effective_retention_days(camera.retention_days, retention_days_limit) do
+      retention_days when is_number(retention_days) ->
+        cleanup_preview_camera_with_retention(previews_root, camera, now_ms, retention_days)
+
+      nil ->
+        :ok
+    end
   end
 
-  defp cleanup_preview_camera(
+  defp cleanup_preview_camera_with_retention(
          previews_root,
-         %Camera{name: camera_name, retention_days: retention_days},
-         now_ms
+         %Camera{name: camera_name},
+         now_ms,
+         retention_days
        ) do
     base_dir = Path.join(previews_root, camera_name)
     retention_ms = trunc(retention_days * @day_ms)
@@ -120,6 +140,24 @@ defmodule SesameDvr.Retention.Cleaner do
       )
     end
   end
+
+  defp effective_retention_days(configured_days, license_limit_days) do
+    cond do
+      valid_retention_days?(configured_days) and valid_retention_days?(license_limit_days) ->
+        min(configured_days, license_limit_days)
+
+      valid_retention_days?(license_limit_days) ->
+        license_limit_days
+
+      valid_retention_days?(configured_days) ->
+        configured_days
+
+      true ->
+        nil
+    end
+  end
+
+  defp valid_retention_days?(days), do: is_number(days) and days >= 0
 
   defp cleanup_archive_hour(%{hour_key: hour_key, path: hour_path}, retention_ms, now_ms, result) do
     case StorageLayout.hour_end_ms(hour_key) do

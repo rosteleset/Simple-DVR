@@ -106,9 +106,25 @@ defmodule SesameDvr.LicenseGuardTest do
     assert LicenseGuard.limit("maxStreams", nil, pid) == 4
     assert LicenseGuard.limit(:missing, 9, pid) == 9
     assert LicenseGuard.require_limit_available("maxStreams", 3, pid) == :ok
+    assert LicenseGuard.retention_days_limit(pid) == nil
 
     assert LicenseGuard.require_limit_available("maxStreams", 4, pid) ==
              {:error, :max_streams_exceeded}
+  end
+
+  test "parses retentionDays license limit as days" do
+    {private_key, public_key} = rsa_key_pair()
+
+    path =
+      write_license_document(
+        valid_document(private_key, %{
+          "limits" => %{"maxStreams" => 4, "retentionDays" => "6h"}
+        })
+      )
+
+    {:ok, pid} = start_guard(path, public_key, "host-fp")
+
+    assert LicenseGuard.retention_days_limit(pid) == 0.25
   end
 
   test "denies feature checks when a valid required license omits features" do

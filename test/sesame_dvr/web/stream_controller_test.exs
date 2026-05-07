@@ -13,6 +13,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
+  alias SesameDvr.LicenseGuard
   alias SesameDvr.Web.ManagementToken
   alias SesameDvr.Web.Router
 
@@ -656,6 +657,46 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert reason =~ "invalid_retention_days"
   end
 
+  test "rejects stream retention above license limit", %{camera: camera} do
+    with_license_retention_limit(7)
+
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => "too_deep_archive",
+          "source" => "rtsp://example.invalid/stream",
+          "enabled" => false,
+          "retentionDays" => 10
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+
+    assert %{
+             "error" => "retention_days_exceeds_license_limit",
+             "retentionDays" => 10,
+             "limit" => 7
+           } = Jason.decode!(conn.resp_body)
+
+    update_conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{"retentionDays" => 10})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 422
+
+    assert %{"error" => "retention_days_exceeds_license_limit"} =
+             Jason.decode!(update_conn.resp_body)
+  end
+
   test "reads and updates global admin config", %{config_path: config_path} do
     show_conn = conn(:get, "/api/config") |> Router.call([])
 
@@ -1120,6 +1161,31 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     {port, task}
   end
+
+  defp with_license_retention_limit(limit) do
+    old_state = :sys.get_state(LicenseGuard)
+    cancel_guard_timer(old_state.timer)
+
+    fake_status = %{
+      status: "valid",
+      valid: true,
+      license: %{limits: %{"retentionDays" => limit}},
+      lease: %{valid: false, status: "not_configured"},
+      effective: %{valid: true, reason: nil}
+    }
+
+    :sys.replace_state(LicenseGuard, fn state ->
+      %{state | status: fake_status, refresh_interval_ms: 0, timer: nil}
+    end)
+
+    on_exit(fn ->
+      :sys.replace_state(LicenseGuard, fn _state -> %{old_state | timer: nil} end)
+      LicenseGuard.refresh()
+    end)
+  end
+
+  defp cancel_guard_timer(timer) when is_reference(timer), do: Process.cancel_timer(timer)
+  defp cancel_guard_timer(_timer), do: :ok
 
   defp legacy_key(suffix), do: "ems" <> "Lite" <> suffix
 

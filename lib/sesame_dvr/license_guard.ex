@@ -3,6 +3,7 @@ defmodule SesameDvr.LicenseGuard do
 
   use GenServer
 
+  alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.License
   alias SesameDvr.LicenseLease
   alias SesameDvr.LicenseRenewal
@@ -76,6 +77,12 @@ defmodule SesameDvr.LicenseGuard do
     current = status(server)
     limits = license_limits(current) || %{}
     Map.get(limits, to_string(name), Map.get(limits, name, default))
+  end
+
+  def retention_days_limit(server \\ __MODULE__) do
+    "retentionDays"
+    |> limit(nil, server)
+    |> normalize_retention_days_limit()
   end
 
   def require_limit_available(name, used, server \\ __MODULE__)
@@ -580,6 +587,13 @@ defmodule SesameDvr.LicenseGuard do
       {limit, ""} when used >= limit -> {:error, :max_streams_exceeded}
       {_limit, ""} -> :ok
       _other -> :ok
+    end
+  end
+
+  defp normalize_retention_days_limit(value) do
+    case RetentionDuration.parse(value) do
+      {:ok, days} when is_number(days) and days >= 0 -> days
+      _other -> nil
     end
   end
 

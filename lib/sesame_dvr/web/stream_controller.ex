@@ -176,6 +176,15 @@ defmodule SesameDvr.Web.StreamController do
     ControllerHelpers.send_json(conn, 422, %{error: "invalid_stream", reason: inspect(reason)})
   end
 
+  defp send_error(conn, {:retention_days_exceeds_license_limit, retention_days, limit}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "retention_days_exceeds_license_limit",
+      message: "retentionDays exceeds license limit",
+      retentionDays: retention_days,
+      limit: limit
+    })
+  end
+
   defp send_error(conn, :invalid_json) do
     ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
   end

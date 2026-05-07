@@ -12,6 +12,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.Producer
+  alias SesameDvr.LicenseGuard
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Onvif
   alias SesameDvr.Streams.BulkJobStore
@@ -137,6 +138,7 @@ defmodule SesameDvr.Streams do
   def add(raw_camera) when is_map(raw_camera) do
     with {:ok, camera} <- build_camera(raw_camera),
          :ok <- validate_camera_name(camera.name),
+         :ok <- validate_retention_days_limit(camera.retention_days),
          {:ok, camera} <- Store.add_camera(camera),
          :ok <- Manager.ensure_started(camera) do
       EventLogStore.append(:info, "Stream added: #{camera.name}", %{
@@ -155,6 +157,7 @@ defmodule SesameDvr.Streams do
          {:ok, merged} <- merge_camera(existing, raw_patch, name),
          {:ok, camera} <- build_camera(merged),
          :ok <- validate_camera_name(camera.name),
+         :ok <- validate_retention_days_limit(camera.retention_days),
          restart_ingest = ingest_restart_required?(existing, camera),
          {:ok, camera} <- Store.update_camera(camera),
          :ok <- maybe_restart_ingest(camera, restart_ingest) do
@@ -718,4 +721,17 @@ defmodule SesameDvr.Streams do
       true -> :ok
     end
   end
+
+  defp validate_retention_days_limit(retention_days)
+       when is_number(retention_days) and retention_days >= 0 do
+    case LicenseGuard.retention_days_limit() do
+      limit when is_number(limit) and retention_days > limit ->
+        {:error, {:retention_days_exceeds_license_limit, retention_days, limit}}
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp validate_retention_days_limit(_retention_days), do: :ok
 end

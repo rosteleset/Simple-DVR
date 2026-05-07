@@ -3,6 +3,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
   alias SesameDvr.Config.Camera
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
 
   setup do
@@ -20,6 +21,46 @@ defmodule SesameDvr.Retention.CleanerTest do
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", retention_days: 0.125}
     now = ~N[2026-04-27 12:30:00]
     now_ms = unix_ms!(now)
+
+    expired = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
+    retained = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
+
+    Cleaner.cleanup(dvr_root, [camera], now_ms)
+
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+  end
+
+  test "caps archive cleanup by license retention limit", %{dvr_root: dvr_root} do
+    with_license_retention_limit(0.125)
+
+    camera = %Camera{
+      name: "licensed-cap",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 10
+    }
+
+    now_ms = unix_ms!(~N[2026-04-27 12:30:00])
+
+    expired = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
+    retained = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
+
+    Cleaner.cleanup(dvr_root, [camera], now_ms)
+
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+  end
+
+  test "uses license retention when stream retention is unset", %{dvr_root: dvr_root} do
+    with_license_retention_limit(0.125)
+
+    camera = %Camera{
+      name: "licensed-default",
+      source: "rtsp://example.invalid/stream",
+      retention_days: nil
+    }
+
+    now_ms = unix_ms!(~N[2026-04-27 12:30:00])
 
     expired = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
     retained = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
@@ -186,4 +227,29 @@ defmodule SesameDvr.Retention.CleanerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp with_license_retention_limit(limit) do
+    old_state = :sys.get_state(LicenseGuard)
+    cancel_guard_timer(old_state.timer)
+
+    fake_status = %{
+      status: "valid",
+      valid: true,
+      license: %{limits: %{"retentionDays" => limit}},
+      lease: %{valid: false, status: "not_configured"},
+      effective: %{valid: true, reason: nil}
+    }
+
+    :sys.replace_state(LicenseGuard, fn state ->
+      %{state | status: fake_status, refresh_interval_ms: 0, timer: nil}
+    end)
+
+    on_exit(fn ->
+      :sys.replace_state(LicenseGuard, fn _state -> %{old_state | timer: nil} end)
+      LicenseGuard.refresh()
+    end)
+  end
+
+  defp cancel_guard_timer(timer) when is_reference(timer), do: Process.cancel_timer(timer)
+  defp cancel_guard_timer(_timer), do: :ok
 end
