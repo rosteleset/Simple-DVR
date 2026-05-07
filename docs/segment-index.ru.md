@@ -664,3 +664,29 @@ mix test test/sesame_dvr/dvr/segment_index_test.exs
 
 Для изменений в playlist/archive path дополнительно нужны router/archive tests,
 потому что `SegmentIndex.entries_in_range/3` напрямую влияет на HLS responses.
+
+## Benchmark Harness
+
+Для локального baseline перед переносом hot functions в NIF есть synthetic
+harness:
+
+```bash
+mix run --no-start scripts/segment-index-benchmark.exs \
+  --segments 10000 \
+  --iterations 200 \
+  --json-out /tmp/segment-index-benchmark.json
+```
+
+Он создаёт временный `dvrRoot` с HLS/fMP4-like `.m4s` archive fixture,
+стартует один `SegmentIndex` и пишет JSON с:
+
+- временем генерации fixture;
+- временем initial refresh;
+- p50/p95/p99 для `live_entries`, `entries_in_range`, `ranges`;
+- process reductions delta на каждую группу запросов;
+- memory/heap snapshot и размером `entries_array`.
+
+Опция `--backend elixir|native|configured` позволяет сравнивать текущий backend
+с forced Elixir/native path. По умолчанию временный root удаляется; для
+разбора fixture можно добавить `--keep-root`. Если передан `--root`, он должен
+указывать на новую или пустую директорию и автоматически не удаляется.

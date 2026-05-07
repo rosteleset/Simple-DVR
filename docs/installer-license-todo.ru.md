@@ -1061,6 +1061,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - p95/p99 latency `live_entries` и `entries_in_range`;
   - RSS before/after;
   - размер snapshot и время save/load.
+- [x] Добавить synthetic fixtures + benchmark harness:
+  - `scripts/segment-index-benchmark.exs`;
+  - генерирует tmp archive fixture без production данных;
+  - меряет initial refresh, `live_entries`, `entries_in_range`, `ranges`,
+    process reductions и memory;
+  - запускается через `mix run --no-start scripts/segment-index-benchmark.exs`.
 - [ ] Выделить pure core boundary:
   - timestamp parsing;
   - storage layout recognition;
@@ -1480,7 +1486,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     artifact, проверяют SHA256 и передают installer'у;
   - installer сохраняет anchor в state/runtime path и откатывает symlink-и при
     rollback.
-- [ ] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
+- [x] 19. Создать fixtures и benchmark harness для `SegmentIndex`.
 - [ ] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
 - [ ] 21. Подключить native backend под feature flag и сравнить с Elixir output.
 - [ ] 22. Провести production A/B SegmentIndex native vs Elixir.
