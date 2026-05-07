@@ -1084,7 +1084,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] Сначала перенести pure functions:
   - `DVR.Timestamps`;
   - `DVR.StorageLayout.segment_entry_from_relative/1`;
-  - `DVR.RangeBuilder`;
+  - [x] `DVR.RangeBuilder.from_entries/2` через common NIF без license guard;
   - hot path `apply_segment_path`.
 - [ ] Выбрать первые anchor-owned функции для SegmentIndex:
   - segment path normalization policy;

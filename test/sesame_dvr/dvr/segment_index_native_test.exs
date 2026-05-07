@@ -1,7 +1,8 @@
 defmodule SesameDvr.DVR.SegmentIndexNativeTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Native.SegmentIndex
 
   test "native scan parses HLS fMP4 hour entries when NIF is available" do
@@ -22,6 +23,31 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert entry.relative == Path.join(hour_key, filename)
       assert entry.hour_key == hour_key
       assert {:ok, entry.unix} == Timestamps.parse_segment_filename(filename)
+    else
+      assert true
+    end
+  end
+
+  test "native core range builder does not require loaded license guard" do
+    if SegmentIndex.enabled?() do
+      on_exit(fn ->
+        if Process.whereis(SesameDvr.LicenseGuard) do
+          SesameDvr.LicenseGuard.refresh()
+        end
+      end)
+
+      if FFmpegIngest.license_api_available?() do
+        assert :ok = FFmpegIngest.license_clear()
+      end
+
+      entries = [%{unix: 0}, %{unix: 10}, %{unix: 20}, %{unix: 30}]
+
+      assert {:ok, [%{from: 0, duration: 40}]} =
+               SegmentIndex.ranges_from_entries(entries, 4.0)
+
+      if FFmpegIngest.license_api_available?() do
+        assert {:error, _reason} = FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0)
+      end
     else
       assert true
     end

@@ -690,3 +690,11 @@ mix run --no-start scripts/segment-index-benchmark.exs \
 с forced Elixir/native path. По умолчанию временный root удаляется; для
 разбора fixture можно добавить `--keep-root`. Если передан `--root`, он должен
 указывать на новую или пустую директорию и автоматически не удаляется.
+
+## Native Core
+
+`RangeBuilder.from_entries/2` использует common NIF
+`segment_index_core_ranges_from_entries` без license guard. Это pure CPU path:
+он не читает диск, не зависит от lease/anchor и остаётся сравнимым с Elixir
+fallback. Старый guarded `segment_index_ranges_from_entries` сохранён для
+native capability/license tests.

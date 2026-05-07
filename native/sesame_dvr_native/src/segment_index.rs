@@ -100,6 +100,23 @@ fn nif_segment_index_ranges_from_entries<'a>(
         return Ok(error);
     }
 
+    ranges_from_entry_terms(env, entries, segment_duration)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_core_ranges_from_entries<'a>(
+    env: Env<'a>,
+    entries: Vec<Term<'a>>,
+    segment_duration: f64,
+) -> NifResult<Term<'a>> {
+    ranges_from_entry_terms(env, entries, segment_duration)
+}
+
+fn ranges_from_entry_terms<'a>(
+    env: Env<'a>,
+    entries: Vec<Term<'a>>,
+    segment_duration: f64,
+) -> NifResult<Term<'a>> {
     let decoded = entries
         .into_iter()
         .map(range_entry_from_term)

@@ -300,6 +300,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, reason -> {:error, reason}
   end
 
+  def segment_index_core_ranges_from_entries(entries, segment_duration)
+      when is_list(entries) and is_number(segment_duration) do
+    nif_segment_index_core_ranges_from_entries(entries, segment_duration * 1.0)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def webrtc_whep_offer(camera_name, offer_sdp) do
     webrtc_whep_offer(camera_name, offer_sdp, "h264", "none")
   end
@@ -452,6 +461,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_segment_index_ranges_from_entries(_entries, _segment_duration),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_core_ranges_from_entries(_entries, _segment_duration),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_webrtc_whep_offer(_camera_name, _offer_sdp, _video_codec, _audio_codec),

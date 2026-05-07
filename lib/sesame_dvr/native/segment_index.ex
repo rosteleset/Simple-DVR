@@ -46,7 +46,7 @@ defmodule SesameDvr.Native.SegmentIndex do
     with true <- enabled?(),
          [_first | _rest] <- entries,
          {:ok, ranges} <-
-           FFmpegIngest.segment_index_ranges_from_entries(entries, segment_duration) do
+           FFmpegIngest.segment_index_core_ranges_from_entries(entries, segment_duration) do
       {:ok, ranges}
     else
       [] -> {:ok, nil}
