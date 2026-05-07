@@ -694,6 +694,19 @@ mix run --no-start scripts/segment-index-benchmark.exs \
 разбора fixture можно добавить `--keep-root`. Если передан `--root`, он должен
 указывать на новую или пустую директорию и автоматически не удаляется.
 
+Для повторяемого A/B запуска есть wrapper:
+
+```bash
+scripts/segment-index-backend-compare.sh \
+  --segments 10000 \
+  --iterations 200 \
+  --out-dir /tmp/segment-index-ab
+```
+
+Он запускает benchmark под `SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir|native`,
+пишет `elixir.json`, `native.json`, `summary.json` и падает, если базовая
+совместимость counts/ranges не совпала.
+
 ## Native Core
 
 `RangeBuilder.from_entries/2` использует common NIF

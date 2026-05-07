@@ -1494,6 +1494,10 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 20. Перенести pure `SegmentIndex` hot functions в Rust без license guard.
 - [x] 21. Подключить native backend под feature flag и сравнить с Elixir output.
 - [ ] 22. Провести production A/B SegmentIndex native vs Elixir.
+  - [x] Добавить repeatable runner `scripts/segment-index-backend-compare.sh`
+    для synthetic A/B и compatibility summary.
+  - [ ] Запустить runner/profile на production-like сервере с реальным CPU/RSS
+    baseline.
 - [ ] 23. Разделить SegmentIndex native core на common NIF + functional anchor
   boundary, пока с dev/test anchor.
 - [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
