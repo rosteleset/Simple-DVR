@@ -471,7 +471,9 @@ scripts/run-trial-artifact-builder-job.sh \
 Wrapper проверяет tracked clean state исходного checkout и private license
 repo, берёт lock от параллельного запуска, пишет локальный
 `_build/private-builder-jobs/<job-id>/job.log` и `summary.json`, затем вызывает
-ISDN publisher. Для rehearsal без публикации:
+ISDN publisher. Подготовка builder images дополнительно пишет remote audit
+lock `.../builders/builder-images.lock.json` с image id/repo digest/platform
+для каждого profile. Для rehearsal без публикации:
 
 ```bash
 scripts/run-trial-artifact-builder-job.sh \

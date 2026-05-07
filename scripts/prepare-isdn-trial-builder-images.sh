@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-builders}"
+DIGEST_LOCK_PATH="${DIGEST_LOCK_PATH:-}"
 RESET_CACHE=0
 INSTALL_BINFMT=auto
 SKIP_PULL=0
@@ -27,6 +28,7 @@ Usage:
 Options:
   --remote USER@HOST        Docker builder host. Default: $REMOTE
   --remote-work-dir PATH    Remote work dir. Default: $REMOTE_WORK_DIR
+  --digest-lock PATH        Remote builder image audit JSON. Default: <remote-work-dir>/builder-images.lock.json
   --profile NAME            Prepare one trial profile. Can be repeated.
   --profiles "A B C"        Prepare the given space-separated profiles.
   --reset-cache             Remove BEAM build/deps/cache volumes before warming.
@@ -47,6 +49,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --remote-work-dir)
       REMOTE_WORK_DIR="${2:?}"
+      shift 2
+      ;;
+    --digest-lock)
+      DIGEST_LOCK_PATH="${2:?}"
       shift 2
       ;;
     --profile)
@@ -115,6 +121,16 @@ case "$REMOTE_WORK_DIR" in
     exit 2
     ;;
 esac
+if [[ -z "$DIGEST_LOCK_PATH" ]]; then
+  DIGEST_LOCK_PATH="$REMOTE_WORK_DIR/builder-images.lock.json"
+fi
+case "$DIGEST_LOCK_PATH" in
+  /*) ;;
+  *)
+    echo "--digest-lock must be absolute" >&2
+    exit 2
+    ;;
+esac
 
 PROFILE_LIST="${PROFILES[*]}"
 
@@ -124,7 +140,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT_DIR" -czf - docker/builder |
   ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
 
 ssh "$REMOTE" \
-  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 CONTEXT="$REMOTE_WORK_DIR/context"
@@ -143,11 +159,13 @@ need_cmd() {
 }
 
 need_cmd docker
+need_cmd python3
 docker info >/dev/null
 
 host_arch="$(uname -m)"
 read -r -a profiles <<< "$PROFILE_LIST"
 BUILDX_BUILDER_NAME="${BUILDX_BUILDER_NAME:-sesame-dvr-isdn-builder}"
+IMAGE_LOCK_ITEMS="$REMOTE_WORK_DIR/.builder-images.lock.jsonl"
 
 profile_config() {
   local profile="$1"
@@ -359,8 +377,80 @@ validate_native_image_platform() {
   esac
 }
 
+append_image_lock_record() {
+  local profile="$1"
+  local role="$2"
+  local image="$3"
+  local expected_platform="$4"
+  local dockerfile="${5:-}"
+  local cache_prefix_value="${6:-}"
+  local inspect_json
+
+  inspect_json="$(docker image inspect "$image")"
+  INSPECT_JSON="$inspect_json" \
+    python3 - "$IMAGE_LOCK_ITEMS" "$profile" "$role" "$image" "$expected_platform" "$dockerfile" "$cache_prefix_value" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+items_path, profile, role, image, expected_platform, dockerfile, cache_prefix = sys.argv[1:8]
+docs = json.loads(os.environ["INSPECT_JSON"])
+if not docs:
+    raise SystemExit(f"docker image inspect returned no records for {image}")
+doc = docs[0]
+record = {
+    "profile": profile,
+    "role": role,
+    "image": image,
+    "expectedPlatform": expected_platform,
+    "imageId": doc.get("Id"),
+    "repoDigests": doc.get("RepoDigests") or [],
+    "created": doc.get("Created"),
+    "os": doc.get("Os"),
+    "architecture": doc.get("Architecture"),
+    "dockerfile": dockerfile or None,
+    "cachePrefix": cache_prefix or None,
+}
+with Path(items_path).open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+PY
+}
+
+write_image_lock() {
+  python3 - "$IMAGE_LOCK_ITEMS" "$DIGEST_LOCK_PATH" <<'PY'
+import json
+import os
+import socket
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+items_path = Path(sys.argv[1])
+lock_path = Path(sys.argv[2])
+images = []
+if items_path.exists():
+    for line in items_path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            images.append(json.loads(line))
+
+profiles = sorted({image["profile"] for image in images})
+lock = {
+    "schema": "sesame-dvr-builder-images-lock-v1",
+    "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "host": socket.gethostname(),
+    "profiles": profiles,
+    "images": images,
+}
+lock_path.parent.mkdir(parents=True, exist_ok=True)
+lock_path.write_text(json.dumps(lock, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+  log "wrote builder image lock: $DIGEST_LOCK_PATH"
+}
+
 ensure_arm64_binfmt
 ensure_buildx
+: > "$IMAGE_LOCK_ITEMS"
 
 for profile in "${profiles[@]}"; do
   profile_config "$profile"
@@ -380,9 +470,15 @@ for profile in "${profiles[@]}"; do
 
   warm_beam_image "$beam_image" "$platform" "$cache_prefix"
   build_native_image "$native_image" "$platform" "$native_dockerfile" "$native_cache_prefix"
+  append_image_lock_record "$profile" "beam" "$beam_image" "$platform" "" "$cache_prefix"
+  if [[ "$SKIP_NATIVE_BUILD" != "1" ]]; then
+    append_image_lock_record "$profile" "native" "$native_image" "$platform" "$native_dockerfile" "$native_cache_prefix"
+  fi
 done
 
+write_image_lock
 log "prepared ${#profiles[@]} trial builder profile(s)"
 REMOTE_SCRIPT
 
 echo "Prepared trial builder images on $REMOTE" >&2
+echo "Remote builder image lock: $REMOTE:$DIGEST_LOCK_PATH" >&2
