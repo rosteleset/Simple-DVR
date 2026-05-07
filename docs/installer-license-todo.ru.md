@@ -1547,7 +1547,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     вместо CLI `ffmpeg` fallback;
   - [x] HLS media playlist builder/finalizer закрыты native capability check;
   - [x] protected HLS web path fail-closed при missing/error native builder.
-- [ ] 25. Убрать protected CLI/source-build bypass paths из официального
+- [x] 25. Убрать protected CLI/source-build bypass paths из официального
   production channel.
   - [x] public bootstrap trial installer больше не прокидывает
     `--skip-smoke`, `--skip-checksum`, `--allow-ffmpeg-cli`;
