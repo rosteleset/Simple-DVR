@@ -12,6 +12,7 @@ REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-build}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts}"
+REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
 JOB_ROOT="${JOB_ROOT:-"$ROOT_DIR/_build/private-builder-jobs"}"
 LOCK_DIR="${LOCK_DIR:-}"
 SKIP_BUILDER_PREPARE=0
@@ -53,6 +54,7 @@ Options:
   --remote-root PATH           Static artifact root on remote. Default: $REMOTE_ROOT
   --remote-log PATH            Remote build log path. Default: $REMOTE_LOG
   --public-base-url URL        Public URL for remote root. Default: $PUBLIC_BASE_URL
+  --require-digest-lock PATH   Require prepared builder images to match this remote lock JSON.
   --job-root PATH              Local job log/summary root. Default: $JOB_ROOT
   --lock-dir PATH              Local lock directory. Default: ${LOCK_DIR:-$JOB_ROOT/.lock}
   --skip-builder-prepare       Do not warm/pull builder images before build.
@@ -113,6 +115,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --public-base-url)
       PUBLIC_BASE_URL="${2%/}"
+      shift 2
+      ;;
+    --require-digest-lock)
+      REQUIRE_DIGEST_LOCK_PATH="${2:?}"
       shift 2
       ;;
     --job-root)
@@ -223,6 +229,7 @@ write_summary() {
   CLIENT="$CLIENT" \
   PROFILE_LIST="${PROFILES[*]}" \
   PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
+  REQUIRE_DIGEST_LOCK_PATH="$REQUIRE_DIGEST_LOCK_PATH" \
   SKIP_PUBLISH="$SKIP_PUBLISH" \
   python3 - "$SUMMARY_JSON" <<'PY'
 import json
@@ -251,6 +258,9 @@ summary = {
         "skipped": os.environ["SKIP_PUBLISH"] == "1",
         "publicBaseUrl": os.environ["PUBLIC_BASE_URL"],
         "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/trial/index.json",
+    },
+    "builderImages": {
+        "requiredLockPath": os.environ["REQUIRE_DIGEST_LOCK_PATH"] or None,
     },
     "logs": {
         "local": os.environ["JOB_LOG"],
@@ -302,6 +312,9 @@ CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
 require_absolute_path "--remote-work-dir" "$REMOTE_WORK_DIR"
 require_absolute_path "--remote-root" "$REMOTE_ROOT"
 require_absolute_path "--remote-log" "$REMOTE_LOG"
+if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
+  require_absolute_path "--require-digest-lock" "$REQUIRE_DIGEST_LOCK_PATH"
+fi
 case "$JOB_ROOT" in
   /*) ;;
   *) JOB_ROOT="$ROOT_DIR/$JOB_ROOT" ;;
@@ -352,6 +365,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   CLIENT="$CLIENT" \
   PROFILE_LIST="${PROFILES[*]}" \
   PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
+  REQUIRE_DIGEST_LOCK_PATH="$REQUIRE_DIGEST_LOCK_PATH" \
   SKIP_PUBLISH="$SKIP_PUBLISH" \
   python3 - <<'PY'
 import json
@@ -374,6 +388,9 @@ print(json.dumps({
         "skipped": os.environ["SKIP_PUBLISH"] == "1",
         "publicBaseUrl": os.environ["PUBLIC_BASE_URL"],
         "indexUrl": f"{os.environ['PUBLIC_BASE_URL'].rstrip('/')}/trial/index.json",
+    },
+    "builderImages": {
+        "requiredLockPath": os.environ["REQUIRE_DIGEST_LOCK_PATH"] or None,
     },
     "logs": {
         "local": os.environ["JOB_LOG"],
@@ -458,6 +475,9 @@ if [[ "$SKIP_PUBLISH" == "1" ]]; then
 fi
 if [[ "$KEEP_REMOTE_STAGE" == "1" ]]; then
   publish_args+=(--keep-remote-stage)
+fi
+if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
+  publish_args+=(--require-digest-lock "$REQUIRE_DIGEST_LOCK_PATH")
 fi
 
 echo "Starting ISDN matrix publisher"

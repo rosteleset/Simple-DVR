@@ -473,7 +473,15 @@ repo, берёт lock от параллельного запуска, пишет
 `_build/private-builder-jobs/<job-id>/job.log` и `summary.json`, затем вызывает
 ISDN publisher. Подготовка builder images дополнительно пишет remote audit
 lock `.../builders/builder-images.lock.json` с image id/repo digest/platform
-для каждого profile. Для rehearsal без публикации:
+для каждого profile. После утверждения lock можно включить strict mode:
+
+```bash
+scripts/run-trial-artifact-builder-job.sh \
+  --commit origin/elexir-webrtc \
+  --require-digest-lock /opt/sesame-dvr-trial-build/builders/builder-images.lock.json
+```
+
+Для rehearsal без публикации:
 
 ```bash
 scripts/run-trial-artifact-builder-job.sh \

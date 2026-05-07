@@ -6,6 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-builders}"
 DIGEST_LOCK_PATH="${DIGEST_LOCK_PATH:-}"
+REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
 RESET_CACHE=0
 INSTALL_BINFMT=auto
 SKIP_PULL=0
@@ -29,6 +30,8 @@ Options:
   --remote USER@HOST        Docker builder host. Default: $REMOTE
   --remote-work-dir PATH    Remote work dir. Default: $REMOTE_WORK_DIR
   --digest-lock PATH        Remote builder image audit JSON. Default: <remote-work-dir>/builder-images.lock.json
+  --require-digest-lock PATH
+                            Fail if prepared image identities differ from this remote lock JSON.
   --profile NAME            Prepare one trial profile. Can be repeated.
   --profiles "A B C"        Prepare the given space-separated profiles.
   --reset-cache             Remove BEAM build/deps/cache volumes before warming.
@@ -53,6 +56,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --digest-lock)
       DIGEST_LOCK_PATH="${2:?}"
+      shift 2
+      ;;
+    --require-digest-lock)
+      REQUIRE_DIGEST_LOCK_PATH="${2:?}"
       shift 2
       ;;
     --profile)
@@ -131,6 +138,15 @@ case "$DIGEST_LOCK_PATH" in
     exit 2
     ;;
 esac
+if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
+  case "$REQUIRE_DIGEST_LOCK_PATH" in
+    /*) ;;
+    *)
+      echo "--require-digest-lock must be absolute" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 PROFILE_LIST="${PROFILES[*]}"
 
@@ -140,7 +156,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT_DIR" -czf - docker/builder |
   ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
 
 ssh "$REMOTE" \
-  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' REQUIRE_DIGEST_LOCK_PATH='$REQUIRE_DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 CONTEXT="$REMOTE_WORK_DIR/context"
@@ -448,6 +464,63 @@ PY
   log "wrote builder image lock: $DIGEST_LOCK_PATH"
 }
 
+verify_required_image_lock() {
+  [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]] || return 0
+  [[ -f "$REQUIRE_DIGEST_LOCK_PATH" ]] || die "required builder image lock is missing: $REQUIRE_DIGEST_LOCK_PATH"
+
+  python3 - "$IMAGE_LOCK_ITEMS" "$REQUIRE_DIGEST_LOCK_PATH" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+items_path = Path(sys.argv[1])
+required_path = Path(sys.argv[2])
+
+current = []
+for line in items_path.read_text(encoding="utf-8").splitlines():
+    if line.strip():
+        current.append(json.loads(line))
+
+required_doc = json.loads(required_path.read_text(encoding="utf-8"))
+required_images = required_doc.get("images") or []
+
+def key(record):
+    return (
+        record.get("profile"),
+        record.get("role"),
+        record.get("image"),
+        record.get("expectedPlatform"),
+    )
+
+required_by_key = {key(record): record for record in required_images}
+errors = []
+
+for record in current:
+    record_key = key(record)
+    expected = required_by_key.get(record_key)
+    label = "/".join(str(part) for part in record_key if part)
+    if expected is None:
+        errors.append(f"{label}: missing from required lock")
+        continue
+
+    if expected.get("imageId") != record.get("imageId"):
+        errors.append(
+            f"{label}: imageId mismatch expected={expected.get('imageId')} actual={record.get('imageId')}"
+        )
+
+    expected_digests = sorted(expected.get("repoDigests") or [])
+    actual_digests = sorted(record.get("repoDigests") or [])
+    if expected_digests and actual_digests and expected_digests != actual_digests:
+        errors.append(
+            f"{label}: repoDigests mismatch expected={expected_digests} actual={actual_digests}"
+        )
+
+if errors:
+    raise SystemExit("builder image lock verification failed:\n" + "\n".join(errors))
+PY
+  log "verified builder image identities against $REQUIRE_DIGEST_LOCK_PATH"
+}
+
 ensure_arm64_binfmt
 ensure_buildx
 : > "$IMAGE_LOCK_ITEMS"
@@ -477,6 +550,7 @@ for profile in "${profiles[@]}"; do
 done
 
 write_image_lock
+verify_required_image_lock
 log "prepared ${#profiles[@]} trial builder profile(s)"
 REMOTE_SCRIPT
 

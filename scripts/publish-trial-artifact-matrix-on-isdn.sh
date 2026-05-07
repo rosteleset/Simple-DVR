@@ -12,6 +12,7 @@ REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-trial-build}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts}"
+REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
 SKIP_BUILDER_PREPARE=0
 SKIP_PUBLISH=0
 KEEP_REMOTE_STAGE=0
@@ -44,6 +45,8 @@ Options:
   --remote-root PATH        Static artifact root on remote. Default: $REMOTE_ROOT
   --remote-log PATH         Remote build log path. Default: $REMOTE_LOG
   --public-base-url URL     Public URL for remote root. Default: $PUBLIC_BASE_URL
+  --require-digest-lock PATH
+                           Require prepared builder images to match this remote lock JSON.
   --skip-builder-prepare    Do not warm/pull builder images before build.
   --rebuild-native-images   Rebuild native builder images during prepare.
   --skip-publish            Build and stage on ISDN, but do not update remote root.
@@ -97,6 +100,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --public-base-url)
       PUBLIC_BASE_URL="${2%/}"
+      shift 2
+      ;;
+    --require-digest-lock)
+      REQUIRE_DIGEST_LOCK_PATH="${2:?}"
       shift 2
       ;;
     --skip-builder-prepare)
@@ -170,6 +177,15 @@ case "$REMOTE_LOG" in
     exit 2
     ;;
 esac
+if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
+  case "$REQUIRE_DIGEST_LOCK_PATH" in
+    /*) ;;
+    *)
+      echo "--require-digest-lock must be absolute" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
 CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
@@ -232,6 +248,9 @@ if [[ "$SKIP_BUILDER_PREPARE" != "1" ]]; then
     --profiles "$PROFILE_LIST"
     --skip-pull
   )
+  if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
+    prepare_args+=(--require-digest-lock "$REQUIRE_DIGEST_LOCK_PATH")
+  fi
   if [[ "$REBUILD_NATIVE_IMAGES" == "1" ]]; then
     prepare_args+=(--rebuild-native-images)
   fi

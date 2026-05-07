@@ -487,6 +487,8 @@ fallback вместо protected NIF path.
     `scripts/prepare-isdn-trial-builder-images.sh` пишет
     `builder-images.lock.json` с image id/repo digest/platform для каждого
     profile;
+  - [x] strict builder image identity enforcement через
+    `--require-digest-lock`;
   - добавить опциональный upload в registry/bucket.
 - [x] Добавить target profile для `video-server.freedom1.ru`:
   - no-ERTS OTP/ERTS 28.1/16.1;
@@ -1477,7 +1479,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] dry-run build plan для проверки expensive build inputs;
   - [x] CI/private builder job;
   - [x] private builder image digest audit;
-  - [ ] strict private builder image digest enforcement.
+  - [x] strict private builder image digest enforcement.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
 - [x] 11. Добавить checksum verification для artifacts.
 - [ ] 11a. Добавить optional signature verification для artifacts, если
