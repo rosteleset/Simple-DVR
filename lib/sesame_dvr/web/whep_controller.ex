@@ -90,6 +90,14 @@ defmodule SesameDvr.Web.WhepController do
     send_resp(conn, 400, "Body read failed: #{inspect(reason)}")
   end
 
+  defp send_error(conn, :codec_metadata_unavailable) do
+    send_resp(conn, 503, "WHEP codec metadata unavailable")
+  end
+
+  defp send_error(conn, {:unsupported_video_codec, codec}) do
+    send_resp(conn, 415, "Unsupported WHEP video codec: #{codec}")
+  end
+
   defp send_error(conn, reason) do
     cond do
       FFmpegIngest.license_error?(reason) ->
@@ -119,17 +127,16 @@ defmodule SesameDvr.Web.WhepController do
   defp offer_error?(_reason), do: false
 
   defp webrtc_whep_offer(camera, body) do
-    case Application.get_env(:sesame_dvr, :webrtc_whep_offer_fun) do
-      fun when is_function(fun, 4) ->
-        fun.(camera.name, body, webrtc_video_codec(camera), webrtc_audio_codec(camera))
+    with {:ok, video_codec} <- webrtc_video_codec(camera) do
+      audio_codec = webrtc_audio_codec(camera)
 
-      _other ->
-        FFmpegIngest.webrtc_whep_offer(
-          camera.name,
-          body,
-          webrtc_video_codec(camera),
-          webrtc_audio_codec(camera)
-        )
+      case Application.get_env(:sesame_dvr, :webrtc_whep_offer_fun) do
+        fun when is_function(fun, 4) ->
+          fun.(camera.name, body, video_codec, audio_codec)
+
+        _other ->
+          FFmpegIngest.webrtc_whep_offer(camera.name, body, video_codec, audio_codec)
+      end
     end
   end
 
@@ -137,14 +144,16 @@ defmodule SesameDvr.Web.WhepController do
     case FFprobeStore.summary_current(camera) do
       %{videoCodec: codec} when is_binary(codec) -> normalize_video_codec(codec)
       %{"videoCodec" => codec} when is_binary(codec) -> normalize_video_codec(codec)
-      _other -> "h264"
+      _other -> {:error, :codec_metadata_unavailable}
     end
   end
 
   defp normalize_video_codec(codec) do
     case codec |> String.trim() |> String.downcase() do
-      codec when codec in ["hevc", "h265", "hvc1", "hev1"] -> "h265"
-      _other -> "h264"
+      codec when codec in ["h264", "avc", "avc1"] -> {:ok, "h264"}
+      codec when codec in ["hevc", "h265", "hvc1", "hev1"] -> {:ok, "h265"}
+      "" -> {:error, :codec_metadata_unavailable}
+      other -> {:error, {:unsupported_video_codec, other}}
     end
   end
 

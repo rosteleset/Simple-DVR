@@ -20,10 +20,11 @@ protected-сборке работать fail-closed.
   license/native error в protected runtime.
 - Неизвестный `authMode` теперь rejected config validation error, а
   `PlaybackAuth` fail-closed для неизвестного runtime mode.
+- WHEP больше не угадывает `h264` при missing/unknown video codec metadata:
+  missing metadata даёт 503, unsupported codec даёт 415.
 
 Основные оставшиеся кандидаты на удаление:
 
-- WHEP video codec fallback в `h264`, когда codec неизвестен.
 - Feature fallback в license guard: `nil`/`[]` features сейчас означают "feature
   разрешена".
 - `Version.info()` fallback на git/runtime defaults для protected artifacts.
@@ -38,7 +39,6 @@ protected-сборке работать fail-closed.
 
 | Механизм | Где | Текущее поведение | Предложение |
 | --- | --- | --- | --- |
-| WHEP video codec fallback в `h264` | `lib/sesame_dvr/web/whep_controller.ex` | Если FFprobe metadata отсутствует или codec неизвестен, WHEP считает поток `h264`. | Вернуть ошибку `codec_metadata_unavailable` или `unsupported_video_codec`. Для video не guessing; audio `none` можно оставить, потому что audio optional. |
 | License features `nil`/`[] -> :ok` | `lib/sesame_dvr/license_guard.ex` | Лицензия без поля `features` или с пустым списком фактически разрешает любой feature check. | После миграции license schema сделать отсутствие `features` ошибкой для protected/license-v2. |
 | `Version.info()` fallback для protected | `lib/sesame_dvr/version.ex` | Если `server-version.json` потерян или не читается, runtime падает назад на git/fallback info, где `protected` и `anchor.required` не выставлены. | Для protected artifacts metadata должна быть обязательной. Если expected protected/anchor build потерял version info, нужно fail-fast, а не становиться unprotected по умолчанию. |
 | `license_anchor.so` dev secret | `native/license_anchor/src/lib.rs` | Если secret не передан на build, anchor использует `development-anchor-secret`. | Для protected anchor build сделать build-time failure при пустом secret. Dev fallback оставить только для локальных тестов с явным dev profile. |
@@ -88,6 +88,7 @@ protected-сборке работать fail-closed.
 | MP4 export NIF error -> CLI export | `lib/sesame_dvr/archive/export.ex` | License error и любой NIF error в protected runtime fail-closed. CLI fallback остаётся только для dev/unprotected. |
 | HLS media playlist NIF error -> Elixir builder | `lib/sesame_dvr/dvr/playlist_builder.ex` | License/native error в protected runtime возвращает ошибку. Elixir fallback остаётся только для dev/unprotected. |
 | Unknown `authMode -> none` / playback catch-all allow | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/web/playback_auth.ex` | Unknown `authMode` теперь возвращает `:invalid_auth_mode`, а unknown runtime auth mode возвращает HTTP 403. |
+| WHEP video codec fallback в `h264` | `lib/sesame_dvr/web/whep_controller.ex` | WHEP требует текущий ffprobe/runtime video codec: `h264`/`avc1` -> `h264`, `hevc`/`h265` -> `h265`, missing metadata -> 503, unsupported codec -> 415. |
 
 ## Отдельные cleanup-заметки
 
@@ -103,15 +104,14 @@ protected-сборке работать fail-closed.
 
 ## Рекомендуемый порядок удаления
 
-1. Закрыть security-sensitive места: WHEP unknown video codec.
-2. Усилить protected artifact detection: обязательный `server-version.json` для
+1. Усилить protected artifact detection: обязательный `server-version.json` для
    protected/anchor builds, запрет dev anchor secret в protected build.
-3. После миграции license schema убрать `features nil/[] -> allow`.
-4. Упростить ingest selector: убрать мёртвый `compatible?/2`, undocumented
+2. После миграции license schema убрать `features nil/[] -> allow`.
+3. Упростить ingest selector: убрать мёртвый `compatible?/2`, undocumented
    aliases и silent fallback на default для unknown producer.
-5. Провести одноразовую config migration и удалить typo/legacy config keys.
-6. Решить отдельно, входит ли preview generation в protected surface. Если да,
+4. Провести одноразовую config migration и удалить typo/legacy config keys.
+5. Решить отдельно, входит ли preview generation в protected surface. Если да,
    закрыть preview CLI fallback в protected runtime.
-7. SegmentIndex Elixir fallback удалять только после того, как protected NIF
+6. SegmentIndex Elixir fallback удалять только после того, как protected NIF
    SegmentIndex core станет обязательным и будет покрыт тестами на corruption,
    watcher loss и rebuild/reconcile сценарии.

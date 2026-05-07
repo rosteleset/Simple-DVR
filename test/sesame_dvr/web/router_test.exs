@@ -256,6 +256,34 @@ defmodule SesameDvr.Web.RouterTest do
     refute allowed_conn.resp_body =~ "SRS"
   end
 
+  test "WHEP fails closed when video codec metadata is unavailable", %{camera_name: camera_name} do
+    conn =
+      conn(:post, "/#{camera_name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert conn.status == 503
+    assert conn.resp_body == "WHEP codec metadata unavailable"
+  end
+
+  test "WHEP rejects unsupported video codec before native offer", %{camera: camera} do
+    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+      status: "ok",
+      streams: [
+        %{"codec_type" => "video", "codec_name" => "vp9"},
+        %{"codec_type" => "audio", "codec_name" => "aac"}
+      ]
+    })
+
+    conn =
+      conn(:post, "/#{camera.name}/whep/", "bad")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert conn.status == 415
+    assert conn.resp_body == "Unsupported WHEP video codec: vp9"
+  end
+
   test "license gate blocks WHEP and MP4 export after lease grace expires", %{
     camera_name: camera_name
   } do
@@ -295,8 +323,12 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "feature_disabled"
   end
 
-  test "maps native WHEP license rejection to a license response", %{camera_name: camera_name} do
+  test "maps native WHEP license rejection to a license response", %{
+    camera: camera,
+    camera_name: camera_name
+  } do
     configure_license_guard!(["protected", "webrtc"])
+    put_current_ffprobe(camera)
     old_offer_fun = Application.fetch_env(:sesame_dvr, :webrtc_whep_offer_fun)
 
     Application.put_env(:sesame_dvr, :webrtc_whep_offer_fun, fn ^camera_name,
