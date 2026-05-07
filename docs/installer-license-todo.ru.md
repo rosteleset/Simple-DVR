@@ -730,17 +730,19 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - `activationId`;
   - server time;
   - `renewalIntervalSeconds`, сейчас 21600, может меняться server-side.
-- [ ] Future activation/anchor response:
+- [x] Activation/anchor response:
   - [x] activation/lease/status responses license server отдают deterministic
     `anchor.anchorKeySha256`, `anchorId`, ABI/handshake и target metadata,
     когда настроен `anchor.masterSecretHex`;
-  - [ ] signed/download URL для персонального `license_anchor.so` или job id его
-    сборки.
-- [ ] Добавить anchor build endpoint:
+  - [x] installer/updater запрашивают сборку персонального `license_anchor.so`
+    через `/v1/anchor/build`, получают `downloadUrl`/`metadataUrl` и проверяют
+    checksum/pin перед установкой.
+- [x] Добавить anchor build endpoint:
   - `POST /v1/anchor/build`;
   - вход: activation id, fingerprint, artifact build id, target OS/arch;
-  - выход: signed anchor artifact metadata/download URL.
-- [ ] Anchor artifact metadata:
+  - выход: anchor artifact metadata + `downloadUrl`/`metadataUrl`;
+  - artifact signing оставлен как optional future hardening, не MVP-блокер.
+- [x] Anchor artifact metadata:
   - `anchorId`;
   - `activationId`;
   - `licenseId`;
@@ -749,7 +751,8 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - ABI version;
   - target OS/arch;
   - checksum;
-  - signature.
+  - size/download/metadata URLs;
+  - raw master/derived secrets не сохраняются и не отдаются клиенту.
 - [x] License payload v1 fields:
   - `schema`;
   - `licenseId`;
@@ -1331,7 +1334,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - extend expiration;
   - move activation to new host;
   - rotate signing key.
-- [ ] Support diagnostics:
+- [x] Support diagnostics:
   - [x] `sesame-dvr license status` через
     `scripts/sesame-dvr-license.sh status`;
   - [x] `sesame-dvr license renew` через
