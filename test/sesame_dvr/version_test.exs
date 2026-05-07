@@ -89,6 +89,23 @@ defmodule SesameDvr.VersionTest do
              generatedAt: "2026-04-30T12:35:00Z",
              source: "file"
            } = Version.info()
+
+    assert Version.protected?() == true
+  end
+
+  test "protected? is false without protected runtime metadata" do
+    path = Path.join(System.tmp_dir!(), "sms_version_#{System.unique_integer([:positive])}.json")
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+
+    File.write!(path, Jason.encode!(%{"buildId" => "dev-build", "protected" => false}))
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end)
+
+    assert Version.protected?() == false
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

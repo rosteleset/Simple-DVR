@@ -13,6 +13,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LogRedactor
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Version
 
   @impl true
   def name, do: "ffmpeg_nif"
@@ -29,8 +30,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     with :ok <- LicenseGuard.require_any_feature(["ffmpeg_nif", "ffmpeg_ingest"]),
          :ok <- require_stream_capacity(config) do
       cond do
-        not FFmpegIngest.available?() ->
-          start_ffmpeg_fallback(config, camera, start_unix)
+        not native_available?() ->
+          start_native_unavailable(config, camera, start_unix)
 
         true ->
           with producer_root = FileContract.producer_root(config, camera),
@@ -148,6 +149,25 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     with {:ok, handle} <- FFmpegProducer.start(config, camera, start_unix) do
       {:ok, %{producer: :ffmpeg, handle: handle}}
     end
+  end
+
+  defp start_native_unavailable(%Config{} = config, %Camera{} = camera, start_unix) do
+    if Version.protected?() do
+      {:error, :ffmpeg_nif_unavailable}
+    else
+      start_ffmpeg_fallback(config, camera, start_unix)
+    end
+  end
+
+  defp native_available? do
+    case Application.get_env(:sesame_dvr, :ffmpeg_ingest_available?) do
+      available? when is_function(available?, 0) -> available?.()
+      _other -> FFmpegIngest.available?()
+    end
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
   end
 
   defp require_stream_capacity(%Config{} = config) do

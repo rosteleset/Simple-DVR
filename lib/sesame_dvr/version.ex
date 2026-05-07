@@ -7,6 +7,13 @@ defmodule SesameDvr.Version do
     file_info() || git_info() || fallback_info()
   end
 
+  def protected? do
+    protected?(info())
+  end
+
+  def protected?(%{protected: true}), do: true
+  def protected?(_info), do: false
+
   def version_info_path do
     env_path("SESAME_DVR_VERSION_INFO_PATH") ||
       env_path("SESAME_DVR_VERSION_INFO_PATH") ||

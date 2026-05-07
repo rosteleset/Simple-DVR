@@ -109,7 +109,7 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
   end
 
   defp protected_runtime? do
-    match?(%{protected: true}, Version.info())
+    Version.protected?()
   end
 
   defp mode_line(:live, media_sequence),

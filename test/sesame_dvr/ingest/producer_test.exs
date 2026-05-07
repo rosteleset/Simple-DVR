@@ -1,5 +1,5 @@
 defmodule SesameDvr.Ingest.ProducerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
@@ -37,6 +37,16 @@ defmodule SesameDvr.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg"
   end
 
+  test "protected runtime ignores global ffmpeg override" do
+    with_protected_version(fn ->
+      config = %Config{ingest_producer: "ffmpeg"}
+      camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+
+      assert Producer.module(config, camera) == FFmpegNifProducer
+      assert Producer.name(config, camera) == "ffmpeg_nif"
+    end)
+  end
+
   test "selects ffmpeg with ffmpeg_cli global alias" do
     config = %Config{ingest_producer: "ffmpeg_cli"}
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
@@ -51,6 +61,16 @@ defmodule SesameDvr.Ingest.ProducerTest do
 
     assert Producer.module(config, camera) == FFmpegProducer
     assert Producer.name(config, camera) == "ffmpeg"
+  end
+
+  test "protected runtime ignores per-camera ffmpeg override" do
+    with_protected_version(fn ->
+      config = %Config{ingest_producer: "ffmpeg_nif"}
+      camera = %Camera{name: "cam1", source: "rtsp://example.invalid", ingest_producer: "ffmpeg"}
+
+      assert Producer.module(config, camera) == FFmpegNifProducer
+      assert Producer.name(config, camera) == "ffmpeg_nif"
+    end)
   end
 
   test "selects ffmpeg_nif when requested and compatible" do
@@ -151,4 +171,35 @@ defmodule SesameDvr.Ingest.ProducerTest do
     assert Producer.module(config, camera) == FFmpegProducer
     assert Producer.name(config, camera) == "ffmpeg"
   end
+
+  defp with_protected_version(fun) when is_function(fun, 0) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_producer_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "buildId" => "build-protected-test",
+        "channel" => "trial",
+        "protected" => true
+      })
+    )
+
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+
+    try do
+      fun.()
+    after
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
 end

@@ -52,6 +52,28 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerLicenseTest do
              {:error, :max_streams_exceeded}
   end
 
+  test "protected runtime does not fallback to CLI when native ingest is unavailable" do
+    configure_license_guard!(["protected", "ffmpeg_nif"])
+
+    with_protected_version(fn ->
+      with_native_available(false, fn ->
+        root =
+          Path.join(
+            System.tmp_dir!(),
+            "sms_ingest_protected_no_fallback_#{System.unique_integer([:positive])}"
+          )
+
+        on_exit(fn -> File.rm_rf(root) end)
+
+        config = %Config{dvr_root: root, cameras: []}
+        camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream"}
+
+        assert FFmpegNifProducer.start(config, camera, DateTime.to_unix(@now)) ==
+                 {:error, :ffmpeg_nif_unavailable}
+      end)
+    end)
+  end
+
   defp configure_license_guard!(features, opts \\ []) do
     old_state = :sys.get_state(LicenseGuard)
     {private_key, public_key} = rsa_key_pair()
@@ -194,4 +216,48 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerLicenseTest do
     public_key = License.public_key_from_private(private_key)
     {private_key, public_key}
   end
+
+  defp with_protected_version(fun) when is_function(fun, 0) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_ingest_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
+
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "buildId" => "build-protected-test",
+        "channel" => "trial",
+        "protected" => true
+      })
+    )
+
+    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
+
+    try do
+      fun.()
+    after
+      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
+      File.rm(path)
+    end
+  end
+
+  defp with_native_available(value, fun) when is_boolean(value) and is_function(fun, 0) do
+    old_available = Application.get_env(:sesame_dvr, :ffmpeg_ingest_available?)
+    Application.put_env(:sesame_dvr, :ffmpeg_ingest_available?, fn -> value end)
+
+    try do
+      fun.()
+    after
+      restore_app_env(:ffmpeg_ingest_available?, old_available)
+    end
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
+  defp restore_app_env(name, nil), do: Application.delete_env(:sesame_dvr, name)
+  defp restore_app_env(name, value), do: Application.put_env(:sesame_dvr, name, value)
 end

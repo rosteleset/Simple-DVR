@@ -1155,13 +1155,14 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 ## Phase 6: protected runtime functions через NIF license check
 
 - [ ] `ffmpeg_nif producer`:
-  - `nif_start` требует capability `ffmpeg_ingest`;
+  - [x] `nif_start` требует capability `ffmpeg_ingest`;
   - ingest session plan частично получается из anchor;
   - candidates для anchor-owned logic: timestamp normalization plan,
     codec/sample adaptation policy, HEVC parameter-set repair policy;
   - anchor не вызывается из per-packet `av_read_frame`/write loop; hot loop
     использует заранее вычисленный plan;
-  - protected build не fallback'ится на CLI `ffmpeg` при license error;
+  - [x] protected build не fallback'ится на CLI `ffmpeg` при license/native
+    unavailable error и игнорирует config override `ingestProducer=ffmpeg`;
   - errors должны быть понятными: `license_required`, `license_expired`,
     `license_lease_expired`, `feature_disabled`, `max_streams_exceeded`.
 - [ ] `WebRTC WHEP`:
@@ -1533,6 +1534,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     `entries_in_range`/playlist boundary в native resource.
 - [ ] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.
+  - [x] protected ingest path принудительно выбирает `ffmpeg_nif` и fail-closed
+    при missing native ingest вместо CLI fallback;
   - [x] HLS media playlist builder/finalizer закрыты native capability check;
   - [x] protected HLS web path fail-closed при missing/error native builder.
 - [ ] 25. Убрать protected CLI/source-build bypass paths из официального

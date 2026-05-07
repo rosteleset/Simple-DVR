@@ -6,6 +6,7 @@ defmodule SesameDvr.Ingest.Producer do
   alias SesameDvr.Ingest.FFmpegNifProducer
   alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.Ingest.ProducerSelector
+  alias SesameDvr.Version
 
   @callback name() :: String.t()
   @callback log_source() :: String.t()
@@ -22,10 +23,10 @@ defmodule SesameDvr.Ingest.Producer do
           else: FFmpegProducer
 
       "ffmpeg" ->
-        FFmpegProducer
+        if Version.protected?(), do: FFmpegNifProducer, else: FFmpegProducer
 
       _other ->
-        FFmpegProducer
+        if Version.protected?(), do: FFmpegNifProducer, else: FFmpegProducer
     end
   end
 
