@@ -29,7 +29,8 @@ defmodule SesameDvr.Config.Loader do
 
   defp build_config(%{} = raw) do
     with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])),
-         {:ok, onvif_devices} <- build_onvif_devices(Map.get(raw, "onvifDevices", [])) do
+         {:ok, onvif_devices} <- build_onvif_devices(Map.get(raw, "onvifDevices", [])),
+         {:ok, ingest_producer} <- ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif") do
       {:ok,
        %Config{
          dvr_root: string_value(raw, "dvrRoot", "/var/dvr"),
@@ -48,7 +49,7 @@ defmodule SesameDvr.Config.Loader do
          onvif_event_pull_interval_ms: integer_value(raw, "onvifEventPullIntervalMs", 10_000),
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
-         ingest_producer: ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
+         ingest_producer: ingest_producer,
          cleanup_interval_minutes: integer_value(raw, "cleanupIntervalMinutes", 5),
          archive_stale_restart_enabled: boolean_value(raw, "archiveStaleRestartEnabled", true),
          archive_stale_restart_after_seconds:
@@ -95,7 +96,8 @@ defmodule SesameDvr.Config.Loader do
 
       true ->
         with {:ok, retention_days} <- retention_days_value(raw),
-             {:ok, auth_mode} <- auth_mode_value(raw) do
+             {:ok, auth_mode} <- auth_mode_value(raw),
+             {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer") do
           {ffmpeg_input_args, ffmpeg_args} =
             normalize_ffmpeg_args(
               string_list_value(raw, "ffmpegInputArgs"),
@@ -111,7 +113,7 @@ defmodule SesameDvr.Config.Loader do
              disable_audio: Map.get(raw, "disableAudio", false) == true,
              ffmpeg_input_args: ffmpeg_input_args,
              ffmpeg_args: ffmpeg_args,
-             ingest_producer: optional_ingest_producer(raw, "ingestProducer"),
+             ingest_producer: ingest_producer,
              auth_mode: auth_mode,
              auth_token: optional_string(raw, "authToken")
            }}
@@ -355,17 +357,17 @@ defmodule SesameDvr.Config.Loader do
     |> normalize_optional_ingest_producer()
   end
 
-  defp normalize_optional_ingest_producer(nil), do: nil
+  defp normalize_optional_ingest_producer(nil), do: {:ok, nil}
   defp normalize_optional_ingest_producer(value), do: normalize_ingest_producer(value, nil)
 
-  defp normalize_ingest_producer(nil, default), do: default
+  defp normalize_ingest_producer(nil, default), do: {:ok, default}
 
-  defp normalize_ingest_producer(value, default) when is_binary(value) do
-    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
-      "ffmpeg" -> "ffmpeg"
-      "ffmpegcli" -> "ffmpeg"
-      "ffmpegnif" -> "ffmpeg_nif"
-      _other -> default
+  defp normalize_ingest_producer(value, _default) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s-]+/, "_") do
+      "ffmpeg" -> {:ok, "ffmpeg"}
+      "ffmpeg_cli" -> {:ok, "ffmpeg"}
+      "ffmpeg_nif" -> {:ok, "ffmpeg_nif"}
+      _other -> {:error, :invalid_ingest_producer}
     end
   end
 

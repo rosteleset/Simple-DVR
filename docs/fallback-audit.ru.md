@@ -32,10 +32,12 @@ protected-сборке работать fail-closed.
   только для прямых локальных dev/test cargo-сборок без protected flag.
 - `FFmpegNifProducer.compatible?/2` удалён: явный `ffmpeg_nif` больше не имеет
   selector-level CLI fallback, а protected fail-closed остаётся в `start/3`.
+- Undocumented ingest aliases `ffmpegcli`/`ffmpegnif` и unknown producer больше
+  не нормализуются молча в default: loader/selector возвращают явную ошибку.
 
 Основные оставшиеся кандидаты на удаление:
 
-- Undocumented ingest aliases и legacy config fallbacks после миграции конфигов.
+- Legacy config fallbacks после миграции конфигов.
 
 ## Приоритеты
 
@@ -43,7 +45,6 @@ protected-сборке работать fail-closed.
 
 | Механизм | Где | Текущее поведение | Предложение |
 | --- | --- | --- | --- |
-| Undocumented ingest aliases | `lib/sesame_dvr/ingest/producer_selector.ex`, `lib/sesame_dvr/config/loader.ex` | `ffmpegcli`, `ffmpegnif`, а также unknown producer silently normalized to default. | Оставить только документированные `ffmpeg`/`ffmpeg_nif` и, если нужно, `ffmpeg_cli`. Unknown producer должен быть config validation error. |
 | Protected silently maps `ingestProducer: "ffmpeg"` to NIF | `lib/sesame_dvr/ingest/producer.ex` | В protected runtime явный `ffmpeg` всё равно запускает `FFmpegNifProducer`. | Лучше сделать config warning/error при protected install: CLI ingest не поддерживается в protected. Это прозрачнее, чем молча менять semantics. |
 | Legacy bundled `ffmpegInputArgs` migration | `lib/sesame_dvr/config/loader.ex` | Старый bundle `["-bsf:v", "dump_extra", ...]` переносится из input args в output args. | Удалить после одноразовой миграции всех production configs через writer. |
 | `retensionDays` / `eventsRetensionDays` typo fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/streams.ex` | Старые typo keys читаются как `retentionDays` / `eventsRetentionDays`. | Удалить после подтверждения, что writer переписал все конфиги правильными ключами. |
@@ -88,6 +89,7 @@ protected-сборке работать fail-closed.
 | `Version.info()` fallback для protected | `lib/sesame_dvr/version.ex`, `scripts/check-protected-artifact.py`, `scripts/install-protected-artifact.sh`, `scripts/build-protected-deb-package.py` | `SESAME_DVR_PROTECTED_RUNTIME=true` требует readable protected `server-version.json`; protected artifacts без такого файла теперь rejected до публикации/установки. |
 | `license_anchor.so` dev secret | `native/license_anchor/build.rs`, `scripts/build-license-anchor.sh` | Официальная release-сборка выставляет `SESAME_DVR_ANCHOR_PROTECTED_BUILD=true`; build script падает, если secret не передан. |
 | `FFmpegNifProducer.compatible?/2` | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex`, `lib/sesame_dvr/ingest/producer.ex` | Мёртвый `compatible?/2` удалён; `ffmpeg_nif` больше не выглядит как selector-level fallback на CLI. |
+| Undocumented ingest aliases | `lib/sesame_dvr/ingest/producer_selector.ex`, `lib/sesame_dvr/config/loader.ex` | Оставлены `ffmpeg`, `ffmpeg_nif` и документированный `ffmpeg_cli` alias; `ffmpegcli`/`ffmpegnif`/unknown producer теперь invalid config/runtime selector error. |
 
 ## Отдельные cleanup-заметки
 
@@ -100,11 +102,9 @@ protected-сборке работать fail-closed.
 
 ## Рекомендуемый порядок удаления
 
-1. Упростить ingest selector: убрать undocumented aliases и silent fallback на
-   default для unknown producer.
-2. Провести одноразовую config migration и удалить typo/legacy config keys.
-3. Решить отдельно, входит ли preview generation в protected surface. Если да,
+1. Провести одноразовую config migration и удалить typo/legacy config keys.
+2. Решить отдельно, входит ли preview generation в protected surface. Если да,
    закрыть preview CLI fallback в protected runtime.
-4. SegmentIndex Elixir fallback удалять только после того, как protected NIF
+3. SegmentIndex Elixir fallback удалять только после того, как protected NIF
    SegmentIndex core станет обязательным и будет покрыт тестами на corruption,
    watcher loss и rebuild/reconcile сценарии.

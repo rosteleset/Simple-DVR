@@ -138,15 +138,16 @@ defmodule SesameDvr.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "normalizes removed membrane setting to ffmpeg_nif default" do
+  test "rejects removed membrane global setting" do
     config = %Config{ingest_producer: "membrane"}
     camera = %Camera{name: "file_cam", source: "/tmp/missing-input.mp4"}
 
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
+    assert_raise ArgumentError, ~r/invalid ingest producer/, fn ->
+      Producer.module(config, camera)
+    end
   end
 
-  test "normalizes removed membrane per-camera setting to ffmpeg_nif default" do
+  test "rejects removed membrane per-camera setting" do
     config = %Config{}
 
     camera = %Camera{
@@ -155,11 +156,12 @@ defmodule SesameDvr.Ingest.ProducerTest do
       ingest_producer: "membrane"
     }
 
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
+    assert_raise ArgumentError, ~r/invalid ingest producer/, fn ->
+      Producer.module(config, camera)
+    end
   end
 
-  test "normalizes invalid per-camera setting through supported global setting" do
+  test "rejects invalid per-camera setting instead of falling back to global setting" do
     config = %Config{ingest_producer: "ffmpeg"}
 
     camera = %Camera{
@@ -168,8 +170,9 @@ defmodule SesameDvr.Ingest.ProducerTest do
       ingest_producer: "membrane"
     }
 
-    assert Producer.module(config, camera) == FFmpegProducer
-    assert Producer.name(config, camera) == "ffmpeg"
+    assert_raise ArgumentError, ~r/invalid ingest producer/, fn ->
+      Producer.module(config, camera)
+    end
   end
 
   defp with_protected_version(fun) when is_function(fun, 0) do

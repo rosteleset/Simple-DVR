@@ -21,14 +21,12 @@ defmodule SesameDvr.Ingest.ProducerSelector do
     end
   end
 
-  defp normalize(value, default) when is_binary(value) do
-    case value |> String.trim() |> String.downcase() do
+  defp normalize(value, _default) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s-]+/, "_") do
       "ffmpeg" -> "ffmpeg"
       "ffmpeg_cli" -> "ffmpeg"
-      "ffmpegcli" -> "ffmpeg"
       "ffmpeg_nif" -> "ffmpeg_nif"
-      "ffmpegnif" -> "ffmpeg_nif"
-      _other -> normalize(default, "ffmpeg_nif")
+      _other -> raise ArgumentError, "invalid ingest producer: #{inspect(value)}"
     end
   end
 

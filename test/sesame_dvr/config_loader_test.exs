@@ -138,7 +138,7 @@ defmodule SesameDvr.Config.LoaderTest do
         "onvifEventPullIntervalMs" => 7_000,
         "segmentDuration" => 6,
         "liveWindow" => 10,
-        "ingestProducer" => "membrane",
+        "ingestProducer" => "ffmpeg_nif",
         "interfaceLanguage" => "en",
         "rtmpPushEnabled" => false,
         "membraneStorage" => "blackhole",
@@ -281,6 +281,30 @@ defmodule SesameDvr.Config.LoaderTest do
     refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 2)), :rtmp_push_url)
 
     File.rm(path)
+  end
+
+  test "rejects unknown global ingest producer" do
+    assert {:error, :invalid_ingest_producer} =
+             Loader.from_map(%{
+               "ingestProducer" => "membrane",
+               "cameras" => []
+             })
+  end
+
+  test "rejects undocumented ingest producer aliases" do
+    assert {:error, :invalid_ingest_producer} =
+             Loader.from_map(%{"ingestProducer" => "ffmpegcli"})
+
+    assert {:error, {:invalid_camera, 0, :invalid_ingest_producer}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1",
+                   "source" => "rtsp://example.invalid",
+                   "ingestProducer" => "ffmpegnif"
+                 }
+               ]
+             })
   end
 
   test "migrates legacy ffmpegInputArgs to ffmpegArgs" do
