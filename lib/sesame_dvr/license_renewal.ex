@@ -35,7 +35,7 @@ defmodule SesameDvr.LicenseRenewal do
   end
 
   def renew_now(status_opts \\ [], lease_opts \\ [], opts \\ []) do
-    with {:ok, url} <- fetch_renewal_url(opts),
+    with {:ok, urls} <- fetch_renewal_urls(opts),
          offline = License.status(status_opts),
          true <- offline.valid == true || {:error, :offline_license_invalid},
          license = offline.license || %{},
@@ -48,25 +48,32 @@ defmodule SesameDvr.LicenseRenewal do
            required_string(version_value(version_info, :channel), :missing_build_channel),
          request <- renewal_request(license_id, fingerprint, build_channel, version_info, opts),
          now <- renewal_now(opts, status_opts),
-         :ok <- write_attempt_state(url, now, opts),
-         {:ok, response} <- post_json(url, request, opts),
-         {:ok, lease_document} <- response_lease(response),
          {:ok, public_key} <- renewal_public_key(opts, status_opts),
-         {:ok, _verified} <-
-           LicenseLease.verify_document(
-             lease_document,
+         {:ok, state} <-
+           renew_against_urls(
+             urls,
+             request,
              public_key,
-             fingerprint: fingerprint,
-             license_id: license_id,
-             key_id: key_id,
-             now: now,
-             version_info: version_info
-           ),
-         :ok <- write_lease_document(lease_path(lease_opts, opts), lease_document),
-         {:ok, state} <- write_success_state(url, response, lease_document, now, opts) do
-      Logger.info("Sesame DVR license lease renewed: license_id=#{license_id}")
+             fingerprint,
+             license_id,
+             key_id,
+             version_info,
+             now,
+             lease_path(lease_opts, opts),
+             opts
+           ) do
+      Logger.info(
+        "Sesame DVR license lease renewed: license_id=#{license_id} url=#{state["url"]}"
+      )
+
       {:ok, state}
     else
+      {:error, {:renewal_attempt_failed, url, reason}} ->
+        now = renewal_now(opts, status_opts)
+        _ = write_error_state(url, reason, now, opts)
+        Logger.warning("Sesame DVR license lease renewal failed: #{inspect(reason)}")
+        {:error, reason}
+
       {:error, reason} ->
         now = renewal_now(opts, status_opts)
         url = renewal_url(opts)
@@ -86,6 +93,7 @@ defmodule SesameDvr.LicenseRenewal do
     base = %{
       enabled: enabled?(opts),
       url: renewal_url(opts),
+      urls: renewal_urls(opts),
       path: path,
       configured: File.exists?(path),
       checkedAt: DateTime.to_iso8601(now),
@@ -184,6 +192,110 @@ defmodule SesameDvr.LicenseRenewal do
 
       _other ->
         httpc_post_json(url, request, opts)
+    end
+  end
+
+  defp renew_against_urls(
+         urls,
+         request,
+         public_key,
+         fingerprint,
+         license_id,
+         key_id,
+         version_info,
+         now,
+         lease_path,
+         opts
+       ) do
+    do_renew_against_urls(
+      urls,
+      nil,
+      request,
+      public_key,
+      fingerprint,
+      license_id,
+      key_id,
+      version_info,
+      now,
+      lease_path,
+      opts
+    )
+  end
+
+  defp do_renew_against_urls(
+         [],
+         last_error,
+         _request,
+         _public_key,
+         _fingerprint,
+         _license_id,
+         _key_id,
+         _version_info,
+         _now,
+         _lease_path,
+         _opts
+       ) do
+    {:error, last_error || :renewal_url_not_configured}
+  end
+
+  defp do_renew_against_urls(
+         [url | remaining],
+         _last_error,
+         request,
+         public_key,
+         fingerprint,
+         license_id,
+         key_id,
+         version_info,
+         now,
+         lease_path,
+         opts
+       ) do
+    result =
+      with :ok <- write_attempt_state(url, now, opts),
+           {:ok, response} <- post_json(url, request, opts),
+           {:ok, lease_document} <- response_lease(response),
+           {:ok, _verified} <-
+             LicenseLease.verify_document(
+               lease_document,
+               public_key,
+               fingerprint: fingerprint,
+               license_id: license_id,
+               key_id: key_id,
+               now: now,
+               version_info: version_info
+             ),
+           :ok <- write_lease_document(lease_path, lease_document),
+           {:ok, state} <- write_success_state(url, response, lease_document, now, opts) do
+        {:ok, state}
+      end
+
+    case result do
+      {:ok, state} ->
+        {:ok, state}
+
+      {:error, reason} ->
+        if remaining != [] and retryable_renewal_error?(reason) do
+          Logger.warning(
+            "Sesame DVR license lease renewal failed on #{url}, trying next URL: #{inspect(reason)}"
+          )
+
+          do_renew_against_urls(
+            remaining,
+            reason,
+            request,
+            public_key,
+            fingerprint,
+            license_id,
+            key_id,
+            version_info,
+            now,
+            lease_path,
+            opts
+          )
+        else
+          {:error, {:renewal_attempt_failed, url, reason}}
+        end
     end
   end
 
@@ -409,6 +521,16 @@ defmodule SesameDvr.LicenseRenewal do
 
   defp retryable_http_status?(_status), do: true
 
+  defp retryable_renewal_error?({:http_status, status, _detail}) do
+    retryable_http_status?(status)
+  end
+
+  defp retryable_renewal_error?({:http_error, _reason}), do: true
+  defp retryable_renewal_error?({:invalid_response_json, _message}), do: true
+  defp retryable_renewal_error?(:invalid_response), do: true
+  defp retryable_renewal_error?(:missing_lease), do: true
+  defp retryable_renewal_error?(_reason), do: false
+
   defp write_state(state, opts) do
     state =
       state
@@ -449,10 +571,10 @@ defmodule SesameDvr.LicenseRenewal do
     end
   end
 
-  defp fetch_renewal_url(opts) do
-    case renewal_url(opts) do
-      nil -> {:error, :renewal_url_not_configured}
-      url -> {:ok, url}
+  defp fetch_renewal_urls(opts) do
+    case renewal_urls(opts) do
+      [] -> {:error, :renewal_url_not_configured}
+      urls -> {:ok, urls}
     end
   end
 
@@ -462,35 +584,52 @@ defmodule SesameDvr.LicenseRenewal do
         false
 
       true ->
-        renewal_url(opts) != nil
+        renewal_urls(opts) != []
 
       nil ->
         Keyword.get(
           opts,
           :enabled,
           Application.get_env(:sesame_dvr, :license_lease_renew_enabled, true)
-        ) && renewal_url(opts) != nil
+        ) && renewal_urls(opts) != []
     end
   end
 
   defp renewal_url(opts) do
-    (Keyword.get(opts, :renew_url) ||
-       env_value("SESAME_DVR_LICENSE_LEASE_RENEW_URL") ||
-       Application.get_env(:sesame_dvr, :license_lease_renew_url) ||
-       renewal_url_from_server_url(opts))
-    |> normalize_blank()
+    renewal_urls(opts) |> List.first()
   end
 
-  defp renewal_url_from_server_url(opts) do
-    server_url =
-      Keyword.get(opts, :server_url) ||
+  defp renewal_urls(opts) do
+    [
+      Keyword.get(opts, :renew_urls),
+      env_value("SESAME_DVR_LICENSE_LEASE_RENEW_URLS"),
+      Application.get_env(:sesame_dvr, :license_lease_renew_urls),
+      Keyword.get(opts, :renew_url),
+      env_value("SESAME_DVR_LICENSE_LEASE_RENEW_URL"),
+      Application.get_env(:sesame_dvr, :license_lease_renew_url),
+      renewal_urls_from_server_urls(opts)
+    ]
+    |> Enum.reduce([], fn value, acc ->
+      case acc do
+        [] -> normalize_url_list(value)
+        urls -> urls
+      end
+    end)
+    |> dedupe_urls()
+  end
+
+  defp renewal_urls_from_server_urls(opts) do
+    value =
+      Keyword.get(opts, :server_urls) ||
+        env_value("SESAME_DVR_LICENSE_SERVER_URLS") ||
+        Application.get_env(:sesame_dvr, :license_server_urls) ||
+        Keyword.get(opts, :server_url) ||
         env_value("SESAME_DVR_LICENSE_SERVER_URL") ||
         Application.get_env(:sesame_dvr, :license_server_url)
 
-    case normalize_blank(server_url) do
-      nil -> nil
-      url -> String.trim_trailing(url, "/") <> "/v1/lease/renew"
-    end
+    value
+    |> normalize_url_list()
+    |> Enum.map(&(String.trim_trailing(&1, "/") <> "/v1/lease/renew"))
   end
 
   defp lease_path(lease_opts, opts) do
@@ -620,6 +759,33 @@ defmodule SesameDvr.LicenseRenewal do
   end
 
   defp normalize_blank(value), do: value
+
+  defp normalize_url_list(nil), do: []
+
+  defp normalize_url_list(values) when is_list(values) do
+    values
+    |> Enum.flat_map(&normalize_url_list/1)
+  end
+
+  defp normalize_url_list(value) when is_binary(value) do
+    value
+    |> String.split(~r/[\s,;]+/, trim: true)
+    |> Enum.map(&normalize_blank/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp normalize_url_list(value) do
+    case normalize_blank(value) do
+      nil -> []
+      url -> [url]
+    end
+  end
+
+  defp dedupe_urls(urls) do
+    Enum.reduce(urls, [], fn url, acc ->
+      if url in acc, do: acc, else: acc ++ [url]
+    end)
+  end
 
   defp env_bool(name) do
     case env_value(name) do

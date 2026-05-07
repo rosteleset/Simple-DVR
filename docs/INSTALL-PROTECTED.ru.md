@@ -9,14 +9,14 @@
 Оператор на сервере клиента запускает одну команду с выданным activation key:
 
 ```bash
-curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- --license-key '<trial-key>' --server-name "$(hostname -f)"
 ```
 
 Для типового клиента можно добавить профиль установки:
 
 ```bash
-curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- --license-key '<trial-key>' --install-profile rbt
 ```
 
@@ -28,7 +28,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 policy discovery:
 
 ```bash
-curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- \
       --license-key '<customer-activation-key>' \
       --require-bootstrap-policy \
@@ -54,6 +54,8 @@ Bootstrap installer:
 - сохраняет `/var/lib/sesame-dvr/license.json`;
 - сохраняет online lease в `/var/lib/sesame-dvr/license-lease.json`, если
   license server его выдал;
+- настраивает runtime lease renewal через primary
+  `license.sesameware.com` и reserve `license-2.sesameware.com`;
 - если artifact/license response требует per-instance anchor, запрашивает
   `/v1/anchor/build`, скачивает `license_anchor.so`, проверяет SHA256 и
   сохраняет anchor metadata;
@@ -69,7 +71,7 @@ Bootstrap installer:
 Публичный artifact index:
 
 ```text
-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json
+https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json
 ```
 
 По умолчанию bootstrap/updater берут backward-compatible `tar.gz` package из
@@ -168,7 +170,7 @@ sudo bash install-protected-artifact.sh \
   --license /path/to/license.json \
   --anchor-metadata /path/to/anchor.json \
   --anchor-so /path/to/license_anchor.so \
-  --license-server-url https://isdn.sesameware.com/sesame-dvr-license
+  --license-server-url https://license.sesameware.com/sesame-dvr-license
 ```
 
 Если в `artifact.json` `runtime.anchor.required=true`, installer не продолжит
@@ -298,14 +300,14 @@ sudo sesame-dvr-update --preflight-only
 
 `license lease expired`:
 запустить `sudo sesame-dvr-license renew`; если не помогает, проверить доступ
-к `https://isdn.sesameware.com/sesame-dvr-license`.
+к `https://license.sesameware.com/sesame-dvr-license`.
 
 `artifact target arch does not match host arch`:
 artifact выбран не под этот `uname -m`; проверить public index и updater plan.
 
 `license anchor build failed`:
 проверить доступ к license server, статус license/activation и наличие builder
-config на `isdn.sesameware.com`.
+config на `license.sesameware.com`.
 
 `systemd is not available`:
 для chroot/container install использовать `--skip-start`, затем создать service

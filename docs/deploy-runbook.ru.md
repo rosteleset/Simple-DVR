@@ -421,14 +421,14 @@ OS/arch и вызывает
 `install-protected-artifact.sh`:
 
 ```bash
-curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- --license-key SDVR-TRIAL-...
 ```
 
 Для customer-specific registry используйте тот же bootstrap в customer mode:
 
 ```bash
-curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- \
       --license-key SDVR-CUSTOMER-... \
       --require-bootstrap-policy
@@ -449,12 +449,12 @@ Wrapper выбирает matching artifact из того же public
 Публичные endpoints:
 
 ```text
-https://isdn.sesameware.com/sesame-dvr-license/
-https://isdn.sesameware.com/sesame-dvr-artifacts/
+https://license.sesameware.com/sesame-dvr-license/
+https://license.sesameware.com/sesame-dvr-artifacts/
 ```
 
 Trial artifacts публикуются в
-`https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json`.
+`https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json`.
 Штатная матрица: Ubuntu 22.04/24.04, Debian 12/13, `amd64`.
 `arm64` profiles поддерживаются, но собираются только явным `--profile`/
 `--profiles`, чтобы обычный publish не уходил в медленный QEMU/cross-build без

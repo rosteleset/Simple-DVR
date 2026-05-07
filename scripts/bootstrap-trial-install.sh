@@ -4,15 +4,23 @@ set -euo pipefail
 SCRIPT_NAME="$(basename "$0")"
 BOOTSTRAP_VERSION="3"
 
-LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com/sesame-dvr-license}"
-ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
+LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://license.sesameware.com/sesame-dvr-license}"
+LICENSE_SERVER_URLS="${SESAME_DVR_LICENSE_SERVER_URLS:-}"
+if [[ -z "$LICENSE_SERVER_URLS" ]]; then
+  if [[ -n "${SESAME_DVR_LICENSE_SERVER_URL:-}" ]]; then
+    LICENSE_SERVER_URLS="$LICENSE_SERVER_URL"
+  else
+    LICENSE_SERVER_URLS="$LICENSE_SERVER_URL,https://license-2.sesameware.com/sesame-dvr-license"
+  fi
+fi
+ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
 ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
-INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
-UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-update.sh}"
-REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-repair.sh}"
-LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
-SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/sesame-dvr-support-diagnostics.sh}"
+INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
+UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-update.sh}"
+REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-repair.sh}"
+LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
+SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-support-diagnostics.sh}"
 ACTIVATION_MODE="${SESAME_DVR_ACTIVATION_MODE:-trial}"
 EXPECTED_ARTIFACT_CHANNEL="${SESAME_DVR_ARTIFACT_CHANNEL:-}"
 EXPECTED_LICENSE_ACTIVATION="${SESAME_DVR_LICENSE_ACTIVATION:-}"
@@ -70,7 +78,8 @@ Options:
   --no-bootstrap-policy         Skip license server policy discovery.
   --bootstrap-policy-url URL    Default: <license-server-url>/v1/bootstrap/policy
   --server-name NAME            Optional label stored in the issued license.
-  --license-server-url URL      Default: $LICENSE_SERVER_URL
+  --license-server-url URL      Primary server for activation/anchor. Default: $LICENSE_SERVER_URL
+  --license-server-urls URLS    Runtime lease renewal servers. Default: $LICENSE_SERVER_URLS
   --artifact-index-url URL      Default: $ARTIFACT_INDEX_URL
   --artifact-json-url URL       Override automatic OS/arch artifact selection.
   --artifact-channel CHANNEL    Require artifact channel.
@@ -115,10 +124,10 @@ Pass-through installer options:
   -h, --help                    Show this help.
 
 Example:
-  curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \\
+  curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \\
     | sudo bash -s -- --license-key SDVR-TRIAL-...
 
-  curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \\
+  curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \\
     | sudo bash -s -- --license-key SDVR-CUSTOMER-... --require-bootstrap-policy
 USAGE
 }
@@ -206,6 +215,14 @@ while [[ $# -gt 0 ]]; do
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
+      if [[ -z "${SESAME_DVR_LICENSE_SERVER_URLS:-}" ]]; then
+        LICENSE_SERVER_URLS="$LICENSE_SERVER_URL"
+      fi
+      shift 2
+      ;;
+    --license-server-urls)
+      require_arg "$1" "${2:-}"
+      LICENSE_SERVER_URLS="$2"
       shift 2
       ;;
     --artifact-index-url)
@@ -1114,9 +1131,10 @@ PY
       ;;
   esac
 
-  python3 - "$ACTIVATION_RESPONSE" "$ARTIFACT_DIR/license.json" "$ARTIFACT_DIR/license-lease.json" "$ARTIFACT_DIR/license-renewal.json" "$LICENSE_SERVER_URL" <<'PY'
+  python3 - "$ACTIVATION_RESPONSE" "$ARTIFACT_DIR/license.json" "$ARTIFACT_DIR/license-lease.json" "$ARTIFACT_DIR/license-renewal.json" "$LICENSE_SERVER_URL" "$LICENSE_SERVER_URLS" <<'PY'
 import datetime as dt
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -1137,10 +1155,14 @@ if isinstance(lease_doc, dict):
     payload = lease_doc.get("payload") or {}
     issued_at = response.get("serverTime") or payload.get("issuedAt")
     interval = response.get("renewalIntervalSeconds")
+    urls = [url.rstrip("/") + "/v1/lease/renew" for url in re.split(r"[\s,;]+", sys.argv[6].strip()) if url.strip()]
+    if not urls:
+        urls = [sys.argv[5].rstrip("/") + "/v1/lease/renew"]
     state = {
         "schema": "sesame-dvr-license-renewal-state-v1",
         "status": "ok",
-        "url": sys.argv[5].rstrip("/") + "/v1/lease/renew",
+        "url": urls[0],
+        "urls": urls,
         "lastAttemptAt": issued_at,
         "lastSuccessAt": issued_at,
         "leaseValidUntil": payload.get("validUntil"),
@@ -1317,6 +1339,7 @@ run_installer() {
     --artifact-dir "$ARTIFACT_DIR" \
     --tmp-dir "$TMP_DIR" \
     --license-server-url "$LICENSE_SERVER_URL" \
+    --license-server-urls "$LICENSE_SERVER_URLS" \
     "${INSTALLER_ARGS[@]}"
 }
 

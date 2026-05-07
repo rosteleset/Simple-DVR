@@ -35,7 +35,7 @@
 и ставит его в versioned layout:
 
 ```bash
-curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
   --license-key SDVR-XXXX-XXXX \
   --dvr-root /var/dvr \
   --tmp-dir /var/dvr/tmp

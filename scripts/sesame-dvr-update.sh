@@ -4,11 +4,19 @@ set -euo pipefail
 SCRIPT_NAME="$(basename "$0")"
 UPDATER_VERSION="1"
 
-ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
+ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://license.sesameware.com/sesame-dvr-artifacts/trial/index.json}"
 ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
-INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://isdn.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
-LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://isdn.sesameware.com/sesame-dvr-license}"
+INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
+LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://license.sesameware.com/sesame-dvr-license}"
+LICENSE_SERVER_URLS="${SESAME_DVR_LICENSE_SERVER_URLS:-}"
+if [[ -z "$LICENSE_SERVER_URLS" ]]; then
+  if [[ -n "${SESAME_DVR_LICENSE_SERVER_URL:-}" ]]; then
+    LICENSE_SERVER_URLS="$LICENSE_SERVER_URL"
+  else
+    LICENSE_SERVER_URLS="$LICENSE_SERVER_URL,https://license-2.sesameware.com/sesame-dvr-license"
+  fi
+fi
 UPDATE_STATUS_PATH="${SESAME_DVR_UPDATE_STATUS_PATH:-}"
 UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-}"
 UPDATE_PLAN_PATH="${SESAME_DVR_UPDATE_PLAN_PATH:-}"
@@ -58,7 +66,8 @@ Options:
   --artifact-json-url URL       Override automatic OS/arch artifact selection.
   --artifact-package-format FMT Prefer package format from index: tar.gz or tar.zst.
   --installer-url URL           Default: $INSTALLER_URL
-  --license-server-url URL      Default: $LICENSE_SERVER_URL
+  --license-server-url URL      Primary server for anchor/build checks. Default: $LICENSE_SERVER_URL
+  --license-server-urls URLS    Runtime lease renewal servers. Default: $LICENSE_SERVER_URLS
   --update-plan-path PATH       Default: <state-dir>/update/plan.json.
   --install-profile NAME        Apply path/service defaults: standard, rbt, video-server, onvif.
   --install-dir PATH            Default: $INSTALL_DIR
@@ -238,6 +247,14 @@ while [[ $# -gt 0 ]]; do
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
+      if [[ -z "${SESAME_DVR_LICENSE_SERVER_URLS:-}" ]]; then
+        LICENSE_SERVER_URLS="$LICENSE_SERVER_URL"
+      fi
+      shift 2
+      ;;
+    --license-server-urls)
+      require_arg "$1" "${2:-}"
+      LICENSE_SERVER_URLS="$2"
       shift 2
       ;;
     --update-plan-path)
@@ -1240,9 +1257,10 @@ PY
       ;;
   esac
 
-  python3 - "$LEASE_RENEW_RESPONSE" "$ARTIFACT_DIR/license-lease.json" "$ARTIFACT_DIR/license-renewal.json" "$LICENSE_SERVER_URL" <<'PY'
+  python3 - "$LEASE_RENEW_RESPONSE" "$ARTIFACT_DIR/license-lease.json" "$ARTIFACT_DIR/license-renewal.json" "$LICENSE_SERVER_URL" "$LICENSE_SERVER_URLS" <<'PY'
 import datetime as dt
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -1259,10 +1277,14 @@ Path(sys.argv[2]).write_text(json.dumps(lease_doc, ensure_ascii=False, indent=2,
 payload = lease_doc.get("payload") or {}
 issued_at = response.get("serverTime") or payload.get("issuedAt")
 interval = response.get("renewalIntervalSeconds")
+urls = [url.rstrip("/") + "/v1/lease/renew" for url in re.split(r"[\s,;]+", sys.argv[5].strip()) if url.strip()]
+if not urls:
+    urls = [sys.argv[4].rstrip("/") + "/v1/lease/renew"]
 state = {
     "schema": "sesame-dvr-license-renewal-state-v1",
     "status": "ok",
-    "url": sys.argv[4].rstrip("/") + "/v1/lease/renew",
+    "url": urls[0],
+    "urls": urls,
     "lastAttemptAt": issued_at,
     "lastSuccessAt": issued_at,
     "leaseValidUntil": payload.get("validUntil"),
@@ -1480,6 +1502,7 @@ run_installer() {
     --artifact-dir "$ARTIFACT_DIR" \
     --license "$license" \
     --license-server-url "$LICENSE_SERVER_URL" \
+    --license-server-urls "$LICENSE_SERVER_URLS" \
     "${INSTALLER_ARGS[@]}"
 }
 

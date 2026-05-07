@@ -28,7 +28,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out", required=True, help="Output .deb path")
     parser.add_argument("--package-version", help="Package version suffix/build id")
     parser.add_argument("--target-label", help="Target label used in package description")
-    parser.add_argument("--license-server-url", default="https://isdn.sesameware.com/sesame-dvr-license")
+    parser.add_argument("--license-server-url", default="https://license.sesameware.com/sesame-dvr-license")
     parser.add_argument("--updater", help="Path to sesame-dvr-update script")
     parser.add_argument("--repair-helper", help="Path to sesame-dvr-repair script")
     parser.add_argument("--license-helper", help="Path to sesame-dvr-license script")

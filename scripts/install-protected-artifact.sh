@@ -43,6 +43,7 @@ ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 MANAGEMENT_TOKEN=""
 LICENSE_SERVER_URL=""
+LICENSE_SERVER_URLS=""
 UPDATER_PATH="/usr/local/sbin/sesame-dvr-update"
 UPDATE_RUNNER_PATH="/usr/local/sbin/sesame-dvr-update-systemd-run"
 
@@ -143,7 +144,9 @@ Options:
   --onvif-port <port>        Local ONVIF runtime port. Default: 3001.
 
   --management-token <token> Token for smoke API calls.
-  --license-server-url <url> License server base URL for online lease renewal.
+  --license-server-url <url> Primary license server base URL.
+  --license-server-urls <urls>
+                            License server base URLs for online lease renewal.
   --updater-path <path>      Default: /usr/local/sbin/sesame-dvr-update.
   --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
   --skip-start               Install files but do not start services.
@@ -463,6 +466,11 @@ while [[ $# -gt 0 ]]; do
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
+      shift 2
+      ;;
+    --license-server-urls)
+      require_arg "$1" "${2:-}"
+      LICENSE_SERVER_URLS="$2"
       shift 2
       ;;
     --updater-path)
@@ -1811,6 +1819,10 @@ install_state_files() {
 
   if [[ -n "$LICENSE_SERVER_URL" ]]; then
     write_env_setting "SESAME_DVR_LICENSE_SERVER_URL" "$LICENSE_SERVER_URL"
+  fi
+
+  if [[ -n "$LICENSE_SERVER_URLS" ]]; then
+    write_env_setting "SESAME_DVR_LICENSE_SERVER_URLS" "$LICENSE_SERVER_URLS"
   fi
 
   if [[ -e "$CONFIG_PATH" ]]; then

@@ -862,6 +862,119 @@ defmodule SesameDvr.LicenseGuardTest do
     assert state["nextAttemptAt"] == "2026-04-28T12:15:00Z"
   end
 
+  test "tries reserve renewal URL after primary transport error" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+    lease_path = tmp_json_path("sms_license_renewed_lease")
+    state_path = tmp_json_path("sms_license_renewal_state")
+    parent = self()
+
+    http_client = fn url, _request, _opts ->
+      send(parent, {:renewal_url, url})
+
+      if url == "https://license.sesameware.com/sesame-dvr-license/v1/lease/renew" do
+        {:error, {:http_error, :timeout}}
+      else
+        lease =
+          valid_lease_document(private_key, %{
+            "issuedAt" => "2026-04-28T12:00:00Z",
+            "validUntil" => "2026-04-29T12:00:00Z"
+          })
+
+        {:ok,
+         %{
+           "ok" => true,
+           "lease" => lease,
+           "renewalIntervalSeconds" => 900
+         }}
+      end
+    end
+
+    assert LicenseRenewal.renew_now(
+             [
+               path: path,
+               required: true,
+               fingerprint: "host-fp",
+               now: @now,
+               public_key: public_key,
+               version_info: @version_info
+             ],
+             lease_opts(lease_path),
+             server_urls: [
+               "https://license.sesameware.com/sesame-dvr-license",
+               "https://license-2.sesameware.com/sesame-dvr-license"
+             ],
+             state_path: state_path,
+             http_client: http_client,
+             telemetry_payload: %{}
+           ) == {
+             :ok,
+             %{
+               "status" => "ok",
+               "url" => "https://license-2.sesameware.com/sesame-dvr-license/v1/lease/renew",
+               "lastAttemptAt" => "2026-04-28T12:00:00Z",
+               "lastSuccessAt" => "2026-04-28T12:00:00Z",
+               "nextAttemptAt" => "2026-04-28T12:15:00Z",
+               "leaseValidUntil" => "2026-04-29T12:00:00Z",
+               "renewalIntervalSeconds" => 900,
+               "failureCount" => 0,
+               "lastErrorAt" => nil,
+               "lastError" => nil
+             }
+           }
+
+    assert_receive {:renewal_url,
+                    "https://license.sesameware.com/sesame-dvr-license/v1/lease/renew"}
+
+    assert_receive {:renewal_url,
+                    "https://license-2.sesameware.com/sesame-dvr-license/v1/lease/renew"}
+  end
+
+  test "does not try reserve renewal URL after non-retryable primary rejection" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key))
+    lease_path = tmp_json_path("sms_license_renewed_lease")
+    state_path = tmp_json_path("sms_license_renewal_state")
+    parent = self()
+
+    http_client = fn url, _request, _opts ->
+      send(parent, {:renewal_url, url})
+      {:error, {:http_status, 403, %{"error" => "license_revoked"}}}
+    end
+
+    assert LicenseRenewal.renew_now(
+             [
+               path: path,
+               required: true,
+               fingerprint: "host-fp",
+               now: @now,
+               public_key: public_key,
+               version_info: @version_info
+             ],
+             lease_opts(lease_path),
+             renew_urls: [
+               "https://license.sesameware.com/sesame-dvr-license/v1/lease/renew",
+               "https://license-2.sesameware.com/sesame-dvr-license/v1/lease/renew"
+             ],
+             state_path: state_path,
+             http_client: http_client,
+             telemetry_payload: %{}
+           ) == {:error, {:http_status, 403, %{"error" => "license_revoked"}}}
+
+    assert_receive {:renewal_url,
+                    "https://license.sesameware.com/sesame-dvr-license/v1/lease/renew"}
+
+    refute_receive {:renewal_url,
+                    "https://license-2.sesameware.com/sesame-dvr-license/v1/lease/renew"},
+                   100
+
+    state = File.read!(state_path) |> Jason.decode!()
+    assert state["status"] == "error"
+    assert state["url"] == "https://license.sesameware.com/sesame-dvr-license/v1/lease/renew"
+    assert state["lastError"]["httpStatus"] == 403
+    assert state["lastError"]["retryable"] == false
+  end
+
   test "honors renewal interval previously returned by server" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))
