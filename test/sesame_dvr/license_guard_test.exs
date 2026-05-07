@@ -111,6 +111,40 @@ defmodule SesameDvr.LicenseGuardTest do
              {:error, :max_streams_exceeded}
   end
 
+  test "denies feature checks when a valid required license omits features" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key, %{"features" => :delete}))
+    {:ok, pid} = start_guard(path, public_key, "host-fp")
+
+    assert LicenseGuard.status(pid).effective.valid == true
+    assert LicenseGuard.require_feature("webrtc", pid) == {:error, {:feature_disabled, "webrtc"}}
+  end
+
+  test "denies feature checks when a valid required license has empty features" do
+    {private_key, public_key} = rsa_key_pair()
+    path = write_license_document(valid_document(private_key, %{"features" => []}))
+    {:ok, pid} = start_guard(path, public_key, "host-fp")
+
+    assert LicenseGuard.status(pid).effective.valid == true
+    assert LicenseGuard.require_feature("webrtc", pid) == {:error, {:feature_disabled, "webrtc"}}
+  end
+
+  test "allows feature checks when license is explicitly not required" do
+    {_private_key, public_key} = rsa_key_pair()
+    path = tmp_json_path("sms_not_required_license_guard")
+
+    {:ok, pid} =
+      start_guard(path, public_key, "host-fp",
+        status_opts: [
+          required: false,
+          version_info: %{@version_info | protected: false}
+        ]
+      )
+
+    assert LicenseGuard.status(pid).status == "not_required"
+    assert LicenseGuard.require_feature("webrtc", pid) == :ok
+  end
+
   test "reports valid signed lease" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))
@@ -935,6 +969,8 @@ defmodule SesameDvr.LicenseGuardTest do
   end
 
   defp start_guard(path, public_key, fingerprint, opts \\ []) do
+    {status_opts, opts} = Keyword.pop(opts, :status_opts, [])
+
     on_exit(fn ->
       if Process.whereis(LicenseGuard) do
         LicenseGuard.refresh()
@@ -946,38 +982,52 @@ defmodule SesameDvr.LicenseGuardTest do
     LicenseGuard.start_link(
       [
         name: nil,
-        status_opts: [
-          path: path,
-          required: true,
-          fingerprint: fingerprint,
-          now: @now,
-          public_key: public_key,
-          version_info: @version_info
-        ]
+        status_opts:
+          Keyword.merge(
+            [
+              path: path,
+              required: true,
+              fingerprint: fingerprint,
+              now: @now,
+              public_key: public_key,
+              version_info: @version_info
+            ],
+            status_opts
+          )
       ] ++ opts
     )
   end
 
-  defp valid_document(private_key) do
+  defp valid_document(private_key, overrides \\ %{}) do
     License.build_document(
-      %{
-        "schema" => "sesame-dvr-license-v2",
-        "licenseId" => "lic-test",
-        "customerId" => "customer-test",
-        "serverName" => "test-server",
-        "fingerprints" => ["host-fp"],
-        "issuedAt" => "2026-04-28T00:00:00Z",
-        "keyId" => "production-test",
-        "features" => ["protected", "webrtc"],
-        "limits" => %{"maxStreams" => 4},
-        "artifact" => %{
-          "channels" => ["bootstrap-customer-specific"],
-          "protected" => true,
-          "target" => %{"os" => "linux", "arch" => "amd64"}
-        }
-      },
+      apply_payload_overrides(
+        %{
+          "schema" => "sesame-dvr-license-v2",
+          "licenseId" => "lic-test",
+          "customerId" => "customer-test",
+          "serverName" => "test-server",
+          "fingerprints" => ["host-fp"],
+          "issuedAt" => "2026-04-28T00:00:00Z",
+          "keyId" => "production-test",
+          "features" => ["protected", "webrtc"],
+          "limits" => %{"maxStreams" => 4},
+          "artifact" => %{
+            "channels" => ["bootstrap-customer-specific"],
+            "protected" => true,
+            "target" => %{"os" => "linux", "arch" => "amd64"}
+          }
+        },
+        overrides
+      ),
       private_key
     )
+  end
+
+  defp apply_payload_overrides(payload, overrides) do
+    Enum.reduce(overrides, payload, fn
+      {key, :delete}, payload -> Map.delete(payload, key)
+      {key, value}, payload -> Map.put(payload, key, value)
+    end)
   end
 
   defp write_license_document(document) do

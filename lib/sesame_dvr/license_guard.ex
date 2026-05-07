@@ -68,7 +68,7 @@ defmodule SesameDvr.LicenseGuard do
 
     with :ok <- require_valid_status(current) do
       features = Enum.map(features, &to_string/1)
-      any_feature_allowed?(license_features(current), features)
+      any_feature_allowed?(current, license_features(current), features)
     end
   end
 
@@ -583,11 +583,18 @@ defmodule SesameDvr.LicenseGuard do
     end
   end
 
-  defp any_feature_allowed?(_current_features, []), do: :ok
-  defp any_feature_allowed?(nil, _features), do: :ok
-  defp any_feature_allowed?([], _features), do: :ok
+  defp any_feature_allowed?(_current, _current_features, []), do: :ok
 
-  defp any_feature_allowed?(current_features, features) when is_list(current_features) do
+  defp any_feature_allowed?(current, nil, features) do
+    missing_features_result(current, features)
+  end
+
+  defp any_feature_allowed?(current, [], features) do
+    missing_features_result(current, features)
+  end
+
+  defp any_feature_allowed?(_current, current_features, features)
+       when is_list(current_features) do
     if Enum.any?(features, &(&1 in current_features)) do
       :ok
     else
@@ -595,7 +602,7 @@ defmodule SesameDvr.LicenseGuard do
     end
   end
 
-  defp any_feature_allowed?(current_features, features) when is_map(current_features) do
+  defp any_feature_allowed?(_current, current_features, features) when is_map(current_features) do
     if Enum.any?(features, &feature_enabled?(current_features, &1)) do
       :ok
     else
@@ -603,7 +610,20 @@ defmodule SesameDvr.LicenseGuard do
     end
   end
 
-  defp any_feature_allowed?(_current_features, features), do: disabled_features_error(features)
+  defp any_feature_allowed?(_current, _current_features, features),
+    do: disabled_features_error(features)
+
+  defp missing_features_result(current, features) do
+    if license_not_required?(current) do
+      :ok
+    else
+      disabled_features_error(features)
+    end
+  end
+
+  defp license_not_required?(current) do
+    current[:status] == "not_required" or get_in(current, [:offline, :status]) == "not_required"
+  end
 
   defp disabled_features_error([feature]), do: {:error, {:feature_disabled, feature}}
   defp disabled_features_error(features), do: {:error, {:feature_disabled, features}}
