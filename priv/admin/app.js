@@ -105,7 +105,7 @@
     streamPageSize: loadStreamPageSize(),
     activePage: "main",
     activeTab: "monitor",
-    adminSession: { authenticated: false, passwordConfigured: false },
+    adminSession: { authenticated: false, passwordConfigured: false, passwordChangeRequired: false },
     serverConfig: null,
     serverVersion: null,
     licenseStatus: null,
@@ -192,6 +192,9 @@
     adminAuthOverlay: document.getElementById("admin-auth-overlay"),
     adminLoginForm: document.getElementById("admin-login-form"),
     adminLoginPassword: document.getElementById("admin-login-password"),
+    firstRunPasswordForm: document.getElementById("first-run-password-form"),
+    firstRunPasswordInput: document.getElementById("first-run-password-input"),
+    firstRunPasswordConfirm: document.getElementById("first-run-password-confirm"),
     adminPasswordForm: document.getElementById("admin-password-form"),
     adminPasswordStatus: document.getElementById("admin-password-status"),
     adminPasswordInput: document.getElementById("admin-password-input"),
@@ -580,23 +583,41 @@
     const data = await api("/api/admin/session");
     state.adminSession = {
       authenticated: data && data.authenticated === true,
-      passwordConfigured: data && data.passwordConfigured === true
+      passwordConfigured: data && data.passwordConfigured === true,
+      passwordChangeRequired: data && data.passwordChangeRequired === true
     };
     renderAdminSession();
   }
 
+  function adminDataUnlocked() {
+    const session = state.adminSession || {};
+    return (session.authenticated === true || session.passwordConfigured !== true) &&
+      session.passwordChangeRequired !== true;
+  }
+
   function renderAdminSession() {
     const session = state.adminSession || {};
-    const locked = session.passwordConfigured === true && session.authenticated !== true;
+    const loginRequired = session.passwordConfigured === true && session.authenticated !== true;
+    const passwordChangeRequired =
+      session.passwordChangeRequired === true && session.authenticated === true;
+    const locked = loginRequired || passwordChangeRequired;
 
     document.body.classList.toggle("admin-auth-locked", locked);
 
     if (els.adminAuthOverlay) {
       els.adminAuthOverlay.hidden = !locked;
     }
+    if (els.adminLoginForm) {
+      els.adminLoginForm.hidden = !loginRequired;
+    }
+    if (els.firstRunPasswordForm) {
+      els.firstRunPasswordForm.hidden = !passwordChangeRequired;
+    }
 
     if (els.adminPasswordStatus) {
-      els.adminPasswordStatus.textContent = session.passwordConfigured
+      els.adminPasswordStatus.textContent = session.passwordChangeRequired
+        ? tr("adminPasswordChangeRequired", "Требуется сменить стандартный пароль")
+        : session.passwordConfigured
         ? tr("adminPasswordConfigured", "Пароль админ-панели задан")
         : tr("adminPasswordNotConfigured", "Пароль админ-панели не задан");
     }
@@ -613,11 +634,13 @@
     await jsonApi("/api/admin/login", "POST", { password });
     els.adminLoginPassword.value = "";
     await loadAdminSession();
-    await loadServerVersion();
-    await loadLicenseStatus();
-    await loadUpdateStatus();
-    await loadServerConfig();
-    await loadStreams(true);
+    if (adminDataUnlocked()) {
+      await loadServerVersion();
+      await loadLicenseStatus();
+      await loadUpdateStatus();
+      await loadServerConfig();
+      await loadStreams(true);
+    }
     toast(tr("signedIn", "Вход выполнен"));
   }
 
@@ -952,7 +975,7 @@
     if (!systemUpdateRunning(state.updateStatus)) return;
 
     state.updateRefreshTimer = window.setTimeout(() => {
-      if (!document.hidden && (state.adminSession.authenticated || !state.adminSession.passwordConfigured)) {
+      if (!document.hidden && adminDataUnlocked()) {
         guarded(loadUpdateStatus);
       } else {
         scheduleUpdateStatusRefresh();
@@ -1235,15 +1258,39 @@
     const password = els.adminPasswordInput.value.trim();
     const confirm = els.adminPasswordConfirm.value.trim();
 
+    await saveAdminPasswordValue(password, confirm);
+    els.adminPasswordInput.value = "";
+    els.adminPasswordConfirm.value = "";
+  }
+
+  async function saveFirstRunAdminPassword(event) {
+    event.preventDefault();
+    const password = els.firstRunPasswordInput.value.trim();
+    const confirm = els.firstRunPasswordConfirm.value.trim();
+
+    await saveAdminPasswordValue(password, confirm);
+    els.firstRunPasswordInput.value = "";
+    els.firstRunPasswordConfirm.value = "";
+  }
+
+  async function saveAdminPasswordValue(password, confirm) {
     if (!password) throw new Error(tr("enterNewPassword", "Введите новый пароль"));
     if (password !== confirm) throw new Error(tr("passwordsDoNotMatch", "Пароли не совпадают"));
+    if (password === "admin") {
+      throw new Error(tr("defaultAdminPasswordRejected", "Новый пароль не должен быть admin"));
+    }
 
     const data = await jsonApi("/api/config", "PATCH", { adminUiPassword: password });
     state.serverConfig = data || {};
-    els.adminPasswordInput.value = "";
-    els.adminPasswordConfirm.value = "";
     renderServerConfig();
     await loadAdminSession();
+    if (adminDataUnlocked()) {
+      await loadServerVersion();
+      await loadLicenseStatus();
+      await loadUpdateStatus();
+      await loadServerConfig();
+      await loadStreams(true, { forceRender: true });
+    }
     toast(tr("adminPasswordSaved", "Пароль админ-панели сохранён"));
   }
 
@@ -6786,6 +6833,9 @@
     if (els.adminLoginForm) {
       els.adminLoginForm.addEventListener("submit", (event) => guarded(() => loginAdmin(event)));
     }
+    if (els.firstRunPasswordForm) {
+      els.firstRunPasswordForm.addEventListener("submit", (event) => guarded(() => saveFirstRunAdminPassword(event)));
+    }
     if (els.adminPasswordForm) {
       els.adminPasswordForm.addEventListener("submit", (event) => guarded(() => saveAdminPassword(event)));
     }
@@ -7288,7 +7338,7 @@
   switchTab(route.tab);
   guarded(async () => {
     await loadAdminSession();
-    if (state.adminSession.authenticated || !state.adminSession.passwordConfigured) {
+    if (adminDataUnlocked()) {
       await loadServerVersion();
       await loadLicenseStatus();
       await loadUpdateStatus();
@@ -7297,12 +7347,12 @@
     }
   });
   state.refreshTimer = window.setInterval(() => {
-    if (!document.hidden && (state.adminSession.authenticated || !state.adminSession.passwordConfigured)) {
+    if (!document.hidden && adminDataUnlocked()) {
       guarded(() => loadStreams(true));
     }
   }, ADMIN_REFRESH_MS);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && (state.adminSession.authenticated || !state.adminSession.passwordConfigured)) {
+    if (!document.hidden && adminDataUnlocked()) {
       guarded(loadUpdateStatus);
       guarded(() => loadStreams(true, { forceRender: true }));
     }

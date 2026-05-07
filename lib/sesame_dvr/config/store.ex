@@ -470,6 +470,16 @@ defmodule SesameDvr.Config.Store do
     end
   end
 
+  defp normalize_global_update("adminUiPassword", value) do
+    with {:ok, password} <- normalize_password(value),
+         false <- AdminPassword.default_password?(password) do
+      {:ok, password}
+    else
+      true -> {:error, :default_admin_password_forbidden}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp normalize_global_update(key, value) do
     cond do
       MapSet.member?(@string_global_keys, key) ->

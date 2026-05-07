@@ -19,11 +19,9 @@ defmodule SesameDvr.Web.AdminAuthController do
 
   def login(conn) do
     remote_allowed? = ManagementAuth.remote_allowed_request?(conn)
-    password_configured? = AdminPassword.password_configured?()
     password_hash = AdminPassword.password_hash()
 
     with true <- remote_allowed?,
-         true <- password_configured?,
          {:ok, %{"password" => password}, conn} <- read_json_object(conn),
          true <- AdminPassword.verify_password(password, password_hash) do
       conn
@@ -37,19 +35,15 @@ defmodule SesameDvr.Web.AdminAuthController do
       )
       |> ControllerHelpers.send_json(200, %{
         authenticated: true,
-        passwordConfigured: true
+        passwordConfigured: true,
+        passwordChangeRequired: AdminPassword.password_change_required?()
       })
     else
       false ->
-        cond do
-          not remote_allowed? ->
-            ControllerHelpers.send_json(conn, 403, %{error: "management_api_local_only"})
-
-          not password_configured? ->
-            ControllerHelpers.send_json(conn, 409, %{error: "admin_password_not_configured"})
-
-          true ->
-            ControllerHelpers.send_json(conn, 401, %{error: "admin_password_invalid"})
+        if remote_allowed? do
+          ControllerHelpers.send_json(conn, 401, %{error: "admin_password_invalid"})
+        else
+          ControllerHelpers.send_json(conn, 403, %{error: "management_api_local_only"})
         end
 
       {:ok, _body, conn} ->
@@ -66,7 +60,8 @@ defmodule SesameDvr.Web.AdminAuthController do
       |> delete_resp_cookie(AdminPassword.cookie_name(), path: "/")
       |> ControllerHelpers.send_json(200, %{
         authenticated: false,
-        passwordConfigured: AdminPassword.password_configured?()
+        passwordConfigured: AdminPassword.password_configured?(),
+        passwordChangeRequired: AdminPassword.password_change_required?()
       })
     else
       ControllerHelpers.send_json(conn, 403, %{error: "management_api_local_only"})
@@ -75,9 +70,18 @@ defmodule SesameDvr.Web.AdminAuthController do
 
   defp session_payload(conn) do
     %{
-      authenticated: ManagementAuth.authorized?(conn),
-      passwordConfigured: AdminPassword.password_configured?()
+      authenticated: session_authenticated?(conn),
+      passwordConfigured: AdminPassword.password_configured?(),
+      passwordChangeRequired: AdminPassword.password_change_required?()
     }
+  end
+
+  defp session_authenticated?(conn) do
+    if AdminPassword.password_change_required?() do
+      ManagementAuth.admin_session_or_token_authorized?(conn)
+    else
+      ManagementAuth.authorized?(conn)
+    end
   end
 
   defp read_json_object(conn) do

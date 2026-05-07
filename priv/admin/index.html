@@ -30,6 +30,19 @@
         </label>
         <button type="submit" data-i18n="signIn">Войти</button>
       </form>
+      <form class="admin-auth-card" id="first-run-password-form" hidden>
+        <h2 data-i18n="changeDefaultAdminPassword">Смените стандартный пароль</h2>
+        <p data-i18n="defaultAdminPasswordActive">Стандартный пароль admin активен. Задайте новый пароль перед работой с панелью.</p>
+        <label>
+          <span data-i18n="newPassword">Новый пароль</span>
+          <input id="first-run-password-input" type="password" autocomplete="new-password" required />
+        </label>
+        <label>
+          <span data-i18n="repeatPassword">Повторите пароль</span>
+          <input id="first-run-password-confirm" type="password" autocomplete="new-password" required />
+        </label>
+        <button type="submit" data-i18n="savePassword">Сохранить пароль</button>
+      </form>
     </div>
     <header class="topbar">
       <a class="brand" href="/admin" aria-label="SesameDVR">

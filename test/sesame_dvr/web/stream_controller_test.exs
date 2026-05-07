@@ -784,6 +784,65 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{"adminUiPasswordConfigured" => true} = Jason.decode!(config_conn.resp_body)
   end
 
+  test "fresh admin ui requires changing default admin password", %{config_path: config_path} do
+    session_conn = conn(:get, "/api/admin/session") |> Router.call([])
+
+    assert session_conn.status == 200
+
+    assert %{
+             "authenticated" => false,
+             "passwordConfigured" => true,
+             "passwordChangeRequired" => true
+           } = Jason.decode!(session_conn.resp_body)
+
+    login_conn =
+      conn(:post, "/api/admin/login", Jason.encode!(%{"password" => "admin"}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert login_conn.status == 200
+    assert get_resp_header(login_conn, "set-cookie") != []
+
+    logged_in_session_conn =
+      conn(:get, "/api/admin/session")
+      |> recycle_cookies(login_conn)
+      |> Router.call([])
+
+    assert %{
+             "authenticated" => true,
+             "passwordConfigured" => true,
+             "passwordChangeRequired" => true
+           } = Jason.decode!(logged_in_session_conn.resp_body)
+
+    rejected_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "admin"}))
+      |> put_json_content_type()
+      |> recycle_cookies(login_conn)
+      |> Router.call([])
+
+    assert rejected_conn.status == 422
+
+    assert %{"error" => "default_admin_password_forbidden"} =
+             Jason.decode!(rejected_conn.resp_body)
+
+    changed_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "new-admin-pass"}))
+      |> put_json_content_type()
+      |> recycle_cookies(login_conn)
+      |> Router.call([])
+
+    assert changed_conn.status == 200
+
+    assert %{
+             "adminUiPasswordConfigured" => true,
+             "adminUiPasswordChangeRequired" => false
+           } = Jason.decode!(changed_conn.resp_body)
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert is_binary(persisted["adminUiPasswordHash"])
+    refute persisted["adminUiPasswordHash"] == "new-admin-pass"
+  end
+
   test "rejects unknown global admin config fields" do
     conn =
       conn(:patch, "/api/config", Jason.encode!(%{"cameras" => []}))

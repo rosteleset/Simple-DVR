@@ -7,11 +7,17 @@ defmodule SesameDvr.Web.AdminPassword do
   @cookie_name "sesame_svr_admin_session"
   @cookie_max_age 30 * 24 * 60 * 60
   @session_marker "sesame-dvr-admin"
+  @default_password "admin"
+  @default_password_hash_key {__MODULE__, :default_password_hash}
 
   def cookie_name, do: @cookie_name
   def cookie_max_age, do: @cookie_max_age
 
   def password_hash do
+    configured_password_hash() || default_password_hash()
+  end
+
+  def configured_password_hash do
     case Process.whereis(SesameDvr.Config.Store) do
       pid when is_pid(pid) -> SesameDvr.Config.Store.get().admin_ui_password_hash
       _other -> nil
@@ -21,7 +27,29 @@ defmodule SesameDvr.Web.AdminPassword do
   end
 
   def password_configured? do
-    match?(value when is_binary(value) and value != "", password_hash())
+    true
+  end
+
+  def password_change_required? do
+    not match?(value when is_binary(value) and value != "", configured_password_hash())
+  end
+
+  def default_password?(password) when is_binary(password) do
+    secure_equal?(password, @default_password)
+  end
+
+  def default_password?(_password), do: false
+
+  defp default_password_hash do
+    case :persistent_term.get(@default_password_hash_key, nil) do
+      hash when is_binary(hash) and hash != "" ->
+        hash
+
+      _other ->
+        hash = hash_password(@default_password)
+        :persistent_term.put(@default_password_hash_key, hash)
+        hash
+    end
   end
 
   def hash_password(password) when is_binary(password) do

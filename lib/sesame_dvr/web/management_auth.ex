@@ -14,6 +14,11 @@ defmodule SesameDvr.Web.ManagementAuth do
       (admin_session_allowed?(conn) or token_allowed?(conn))
   end
 
+  def admin_session_or_token_authorized?(conn) do
+    remote_allowed_request?(conn) and
+      (admin_session_allowed?(conn) or explicit_token_allowed?(conn))
+  end
+
   def remote_allowed_request?(conn), do: remote_allowed?(conn)
 
   def call(%Plug.Conn{path_info: ["api", "admin", action]} = conn, _opts)
@@ -107,16 +112,28 @@ defmodule SesameDvr.Web.ManagementAuth do
   end
 
   defp token_allowed?(conn) do
+    explicit_token_allowed?(conn) or local_token_fallback_allowed?(conn)
+  end
+
+  defp explicit_token_allowed?(conn) do
     case configured_management_token_hash() do
       hash when is_binary(hash) and hash != "" ->
         provided_hashed_token_valid?(conn, hash)
 
       _other ->
         case SesameDvr.management_token() do
-          nil -> local_request?(conn)
-          "" -> local_request?(conn)
+          nil -> false
+          "" -> false
           token -> provided_token_valid?(conn, token)
         end
+    end
+  end
+
+  defp local_token_fallback_allowed?(conn) do
+    case {configured_management_token_hash(), SesameDvr.management_token()} do
+      {hash, _token} when is_binary(hash) and hash != "" -> false
+      {_hash, token} when is_binary(token) and token != "" -> false
+      _other -> local_request?(conn)
     end
   end
 

@@ -58,7 +58,8 @@ defmodule SesameDvr.Config.Writer do
     |> Map.delete("cameras")
     |> Map.delete("onvifDevices")
     |> Map.put("authBackendUrl", config.auth_backend_url)
-    |> Map.put("adminUiPasswordConfigured", is_binary(config.admin_ui_password_hash))
+    |> Map.put("adminUiPasswordConfigured", true)
+    |> Map.put("adminUiPasswordChangeRequired", not admin_password_configured?(config))
     |> Map.put("managementTokenConfigured", management_token_configured?(config))
     |> Map.put("managementTokenSource", management_token_source(config))
     |> Map.put("supportedInterfaceLanguages", Config.supported_interface_languages())
@@ -122,6 +123,13 @@ defmodule SesameDvr.Config.Writer do
       _other -> false
     end
   end
+
+  defp admin_password_configured?(%Config{admin_ui_password_hash: hash})
+       when is_binary(hash) and hash != "" do
+    true
+  end
+
+  defp admin_password_configured?(_config), do: false
 
   defp management_token_source(%Config{management_token_hash: hash})
        when is_binary(hash) and hash != "" do

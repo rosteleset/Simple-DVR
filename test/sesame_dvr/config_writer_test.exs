@@ -79,6 +79,8 @@ defmodule SesameDvr.Config.WriterTest do
 
     refute Map.has_key?(global, "onvifDevices")
     refute Map.has_key?(global, "managementTokenHash")
+    assert global["adminUiPasswordConfigured"] == true
+    assert global["adminUiPasswordChangeRequired"] == true
     assert global["managementTokenConfigured"] == true
     assert global["managementTokenSource"] == "config"
     refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))

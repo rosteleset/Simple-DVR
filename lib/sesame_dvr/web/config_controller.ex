@@ -108,6 +108,10 @@ defmodule SesameDvr.Web.ConfigController do
     ControllerHelpers.send_json(conn, 422, %{error: "invalid_global_config_value"})
   end
 
+  defp send_error(conn, :default_admin_password_forbidden) do
+    ControllerHelpers.send_json(conn, 422, %{error: "default_admin_password_forbidden"})
+  end
+
   defp send_error(conn, {:invalid_global_config, reason}) do
     ControllerHelpers.send_json(conn, 422, %{
       error: "invalid_global_config",

@@ -310,6 +310,10 @@ label {
   box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
 }
 
+.admin-auth-card[hidden] {
+  display: none;
+}
+
 .admin-auth-card h2,
 .admin-auth-card p {
   margin: 0;
