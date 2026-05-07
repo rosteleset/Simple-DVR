@@ -102,7 +102,8 @@ Options:
   --artifact-json <path>     Artifact contract. Default: artifact.json next to artifact.
   --manifest <path>          Manifest file. Default: manifest.json next to artifact.
   --sha256 <path>            sha256.txt file. Default: sha256.txt next to artifact.
-  --skip-checksum            Allow install without sha256.txt verification.
+  --skip-checksum            Support-only unsafe flag. Requires
+                             SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1.
 
   --fingerprint-only         Bootstrap mode: print host fingerprint from the artifact release and exit.
   --fingerprint-output PATH  Write fingerprint output to PATH.
@@ -138,8 +139,10 @@ Options:
   --updater-path <path>      Default: /usr/local/sbin/sesame-dvr-update.
   --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
   --skip-start               Install files but do not start services.
-  --skip-smoke               Skip HTTP/process smoke checks.
-  --allow-ffmpeg-cli         Do not fail smoke if ffmpeg CLI ingest processes are found.
+  --skip-smoke               Support-only unsafe flag. Requires
+                             SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1.
+  --allow-ffmpeg-cli         Support-only unsafe flag. Requires
+                             SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1.
   --keep-backup              Keep current install backup after successful smoke.
   --rollback-license-state   On failed install, also restore previous license/lease files.
   -h, --help                 Show this help.
@@ -217,6 +220,20 @@ require_arg() {
   local value="${2:-}"
   if [[ -z "$value" ]]; then
     die "$name requires a value"
+  fi
+}
+
+unsafe_installer_flags_allowed() {
+  case "${SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS:-0}" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+require_unsafe_installer_flag() {
+  local flag="$1"
+  if ! unsafe_installer_flags_allowed; then
+    die "$flag is disabled for official protected installs; set SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1 only for an explicit support/debug run"
   fi
 }
 
@@ -309,6 +326,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --skip-checksum)
+      require_unsafe_installer_flag "$1"
       SKIP_CHECKSUM=1
       shift
       ;;
@@ -454,10 +472,12 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --skip-smoke)
+      require_unsafe_installer_flag "$1"
       SKIP_SMOKE=1
       shift
       ;;
     --allow-ffmpeg-cli)
+      require_unsafe_installer_flag "$1"
       ALLOW_FFMPEG_CLI=1
       shift
       ;;
@@ -1070,7 +1090,11 @@ PY
           ;;
         smoke_allow_ffmpeg_cli)
           if [[ "$value" == "1" ]]; then
-            ALLOW_FFMPEG_CLI=1
+            if unsafe_installer_flags_allowed; then
+              ALLOW_FFMPEG_CLI=1
+            else
+              warn "ignoring artifact smoke allowFfmpegCli policy without SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1"
+            fi
           fi
           ;;
         anchor_required)
@@ -1885,12 +1909,6 @@ main() {
   fi
 
   local args=()
-  if truthy "${SESAME_DVR_UPDATE_ALLOW_FFMPEG_CLI:-0}"; then
-    args+=(--allow-ffmpeg-cli)
-  fi
-  if truthy "${SESAME_DVR_UPDATE_SKIP_SMOKE:-0}"; then
-    args+=(--skip-smoke)
-  fi
   if [[ -n "${SESAME_DVR_UPDATE_WAIT_SECONDS:-}" ]]; then
     args+=(--wait-seconds "$SESAME_DVR_UPDATE_WAIT_SECONDS")
   fi

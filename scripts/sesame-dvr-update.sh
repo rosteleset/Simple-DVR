@@ -23,9 +23,7 @@ PREFLIGHT_ONLY=0
 FORCE=0
 REPAIR_CURRENT=0
 KEEP_WORK_DIR=0
-SKIP_SMOKE=0
 SKIP_LICENSE_PRECHECK=0
-ALLOW_FFMPEG_CLI=0
 WAIT_SECONDS="60"
 INSTALLER_ARGS=()
 
@@ -74,8 +72,6 @@ Options:
   --repair-current              Select the currently installed build from the index.
   --allow-unsupported-os        Continue host precheck on unsupported OS.
   --skip-license-precheck       Do not query current runtime license before update.
-  --skip-smoke                  Pass through to install-protected-artifact.sh.
-  --allow-ffmpeg-cli            Pass through to install-protected-artifact.sh.
   --keep-work-dir               Keep downloaded files for debugging.
   -h, --help                    Show this help.
 USAGE
@@ -309,16 +305,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-license-precheck)
       SKIP_LICENSE_PRECHECK=1
-      shift
-      ;;
-    --skip-smoke)
-      SKIP_SMOKE=1
-      INSTALLER_ARGS+=("$1")
-      shift
-      ;;
-    --allow-ffmpeg-cli)
-      ALLOW_FFMPEG_CLI=1
-      INSTALLER_ARGS+=("$1")
       shift
       ;;
     --keep-work-dir)

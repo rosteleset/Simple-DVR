@@ -281,10 +281,11 @@ scripts/build-protected-artifact.sh \
 
 Профиль `video-server` сам собирает свежий Linux `x86-64`
 `sesame_dvr_native.so` в builder image
-`sesame-dvr-native-builder:bullseye-ffmpeg58` и пишет в `artifact.json`
-smoke-policy `install.smoke.allowFfmpegCli=true`, потому что на этом сервере
-допустимы отдельные потоки с явным CLI ffmpeg producer. Это предотвращает
-ложный rollback installer'а при успешном deploy.
+`sesame-dvr-native-builder:bullseye-ffmpeg58`. Smoke-policy
+`install.smoke.allowFfmpegCli=true` больше не включается в official flow; для
+разового support/debug build она требует
+`SESAME_DVR_ALLOW_UNSAFE_ARTIFACT_POLICY=1` и не должна использоваться для
+обычных protected/customer installs.
 
 Скрипт собирает artifact из clean `git archive` выбранного commit, пишет
 `priv/server-version.json` с commit/build/channel/protected/target/NIF/license
@@ -348,10 +349,10 @@ scripts/deploy-protected-artifact.sh \
 `/var/lib/sesame-dvr/sesame-dvr.env`, передать его через secret-channel и
 `--management-token`.
 
-Если `artifact.json` содержит `install.smoke.allowFfmpegCli=true`, installer
-не считает существующие CLI ffmpeg ingest processes ошибкой smoke-check. Это
-нужно для `video-server.freedom1.ru`, где отдельные потоки могут быть
-переведены на CLI producer осознанно.
+Если `artifact.json` содержит `install.smoke.allowFfmpegCli=true`, official
+installer игнорирует этот bypass без
+`SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1`. Для обычного deploy наличие CLI
+ffmpeg ingest processes по-прежнему считается smoke failure.
 
 Скрипт валидирует `artifact.json`, выполняет checksum verification, preflight
 `license/NIF/version/source commit` eval во временной директории, backup
@@ -559,7 +560,9 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 
 Для обычного deploy RBT больше не использовать `scripts/deploy-rbt-unprotected.sh`:
 он копирует исходники и собирает на сервере. Этот путь допустим только как
-явно согласованный временный throwaway-deploy.
+явно согласованный временный throwaway-deploy и теперь выключен по умолчанию;
+для lab-запуска нужно явно выставить
+`SESAME_DVR_ENABLE_UNPROTECTED_RBT_DEPLOY=1`.
 
 Рабочая схема protected deploy:
 

@@ -32,6 +32,21 @@ REQUIRE_LICENSE_PUBLIC_KEY_ID="${REQUIRE_LICENSE_PUBLIC_KEY_ID:-}"
 REQUIRE_LICENSE_PUBLIC_KEY_VERSION="${REQUIRE_LICENSE_PUBLIC_KEY_VERSION:-}"
 ALLOW_MISSING_LICENSE_PUBLIC_KEY_POLICY=0
 
+unsafe_artifact_policy_allowed() {
+  case "${SESAME_DVR_ALLOW_UNSAFE_ARTIFACT_POLICY:-0}" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+require_unsafe_artifact_policy() {
+  local flag="$1"
+  if ! unsafe_artifact_policy_allowed; then
+    echo "$flag is disabled for official protected artifacts; set SESAME_DVR_ALLOW_UNSAFE_ARTIFACT_POLICY=1 only for an explicit support/debug build" >&2
+    exit 2
+  fi
+}
+
 usage() {
   cat <<USAGE
 Usage:
@@ -78,6 +93,7 @@ NIF options:
 Policy options:
   --allow-ffmpeg-cli-smoke           Mark artifact smoke policy as allowing
                                       existing ffmpeg CLI ingest processes.
+                                      Requires SESAME_DVR_ALLOW_UNSAFE_ARTIFACT_POLICY=1.
   --require-license-public-key-id ID Require compiled public key id.
   --require-license-public-key-version VERSION
                                       Require compiled public key version.
@@ -182,6 +198,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --allow-ffmpeg-cli-smoke)
+      require_unsafe_artifact_policy "$1"
       ALLOW_FFMPEG_CLI_SMOKE=1
       shift
       ;;
@@ -325,7 +342,11 @@ case "$PROFILE" in
     TARGET_KERNEL="10.4"
     TARGET_STDLIB="7.1"
     if [[ "$PROFILE" == "video-server" ]]; then
-      ALLOW_FFMPEG_CLI_SMOKE=1
+      if unsafe_artifact_policy_allowed; then
+        ALLOW_FFMPEG_CLI_SMOKE=1
+      else
+        echo "warning: video-server ffmpeg CLI smoke policy disabled without SESAME_DVR_ALLOW_UNSAFE_ARTIFACT_POLICY=1" >&2
+      fi
     fi
     ;;
   *)

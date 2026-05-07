@@ -200,9 +200,8 @@ fallback вместо protected NIF path.
   - post-deploy smoke: `sesame-dvr` и `sesame-dvr-onvif` active,
     system version/streams/history/ONVIF subscriptions ok, license valid,
     `sesame_dvr_native.so` loaded;
-  - artifact contract содержит `install.smoke.allowFfmpegCli=true`, чтобы
-    штатные CLI ffmpeg producer streams на этом сервере не вызывали ложный
-    rollback installer'а;
+  - artifact contract больше не включает `install.smoke.allowFfmpegCli=true`
+    в official flow; такой smoke bypass теперь требует явный support/debug env;
 - `scripts/deploy-rbt-unprotected.sh` оставлен только как явно согласованный
   throwaway-path для внутреннего стенда. Обычный deploy RBT и customer/protected
   servers должен идти через artifact-only схему.
@@ -484,7 +483,8 @@ fallback вместо protected NIF path.
 - [x] Добавить target profile для `video-server.freedom1.ru`:
   - no-ERTS OTP/ERTS 28.1/16.1;
   - отдельный Linux amd64 NIF builder под FFmpeg ABI `libavformat58`;
-  - artifact smoke policy `allowFfmpegCli`;
+  - artifact smoke policy `allowFfmpegCli` оставлен только как gated
+    support/debug policy через `SESAME_DVR_ALLOW_UNSAFE_ARTIFACT_POLICY=1`;
   - deploy без ручной сборки на сервере клиента.
 - [x] Проверить production artifact глубже на наличие source/debug leaks:
   - в artifact не должно быть `.git`, `lib/**/*.ex`, `test/`, `native/src`;
@@ -1549,3 +1549,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] protected HLS web path fail-closed при missing/error native builder.
 - [ ] 25. Убрать protected CLI/source-build bypass paths из официального
   production channel.
+  - [x] public bootstrap trial installer больше не прокидывает
+    `--skip-smoke`, `--skip-checksum`, `--allow-ffmpeg-cli`;
+  - [x] updater больше не принимает/прокидывает smoke/CLI bypass flags;
+  - [x] direct protected installer принимает unsafe bypass flags только при
+    `SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1`;
+  - [x] artifact smoke policy `allowFfmpegCli` игнорируется installer'ом без
+    явного support/debug env;
+  - [x] legacy source-build `deploy-rbt-unprotected.sh` выключен по умолчанию
+    и требует `SESAME_DVR_ENABLE_UNPROTECTED_RBT_DEPLOY=1`.

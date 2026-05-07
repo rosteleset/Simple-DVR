@@ -328,8 +328,6 @@ def default_env(license_server_url: str) -> str:
 PORT=3000
 SESAME_DVR_LICENSE_SERVER_URL={license_server_url}
 # SESAME_DVR_MANAGEMENT_TOKEN=
-# SESAME_DVR_UPDATE_ALLOW_FFMPEG_CLI=0
-# SESAME_DVR_UPDATE_SKIP_SMOKE=0
 """
 
 

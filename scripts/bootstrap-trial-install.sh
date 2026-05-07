@@ -89,11 +89,8 @@ Pass-through installer options:
   --management-token TOKEN
   --wait-seconds SECONDS
   --skip-start
-  --skip-smoke
-  --allow-ffmpeg-cli
   --keep-backup
   --repair
-  --skip-checksum
   -h, --help                    Show this help.
 
 Example:
@@ -247,7 +244,7 @@ while [[ $# -gt 0 ]]; do
       append_installer_arg "$1" "$2"
       shift 2
       ;;
-    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--skip-start|--skip-smoke|--allow-ffmpeg-cli|--keep-backup|--repair|--skip-checksum)
+    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--skip-start|--keep-backup|--repair)
       append_installer_arg "$1"
       shift
       ;;

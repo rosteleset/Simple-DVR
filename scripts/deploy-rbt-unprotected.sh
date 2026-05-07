@@ -11,6 +11,15 @@ BUILD_TMP_DIR="${BUILD_TMP_DIR:-/var/dvr/tmp}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+if [[ "${SESAME_DVR_ENABLE_UNPROTECTED_RBT_DEPLOY:-0}" != "1" ]]; then
+  cat >&2 <<'EOF'
+deploy-rbt-unprotected.sh is an internal legacy source-build helper.
+It is disabled by default so it cannot be used as a protected production deploy path.
+Set SESAME_DVR_ENABLE_UNPROTECTED_RBT_DEPLOY=1 only for an explicitly approved lab run.
+EOF
+  exit 2
+fi
+
 echo "Deploying unprotected test build to ${RBT_HOST}:${REMOTE_DIR}"
 
 "$ROOT_DIR/scripts/write-version-info.sh"

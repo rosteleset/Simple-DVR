@@ -17,10 +17,7 @@ PORT=""
 ONVIF_PORT=""
 WAIT_SECONDS=""
 KEEP_BACKUP=0
-ALLOW_FFMPEG_CLI=0
-SKIP_SMOKE=0
 SKIP_START=0
-SKIP_CHECKSUM=0
 KEEP_REMOTE_ARTIFACT=0
 EXTRA_REMOTE_ARGS=()
 LOCAL_TAR_CREATE_FLAGS=()
@@ -50,10 +47,7 @@ Remote installer options:
   --onvif-port PORT          Pass through to remote installer.
   --wait-seconds SECONDS     Pass through to remote installer.
   --keep-backup              Pass through to remote installer.
-  --allow-ffmpeg-cli         Pass through to remote installer.
-  --skip-smoke               Pass through to remote installer.
   --skip-start               Pass through to remote installer.
-  --skip-checksum            Pass through to remote installer.
   --keep-remote-artifact     Keep uploaded remote artifact dir after success.
   --remote-arg ARG           Extra raw argument for remote installer. Can be repeated.
   -h, --help                 Show this help.
@@ -184,20 +178,8 @@ while [[ $# -gt 0 ]]; do
       KEEP_BACKUP=1
       shift
       ;;
-    --allow-ffmpeg-cli)
-      ALLOW_FFMPEG_CLI=1
-      shift
-      ;;
-    --skip-smoke)
-      SKIP_SMOKE=1
-      shift
-      ;;
     --skip-start)
       SKIP_START=1
-      shift
-      ;;
-    --skip-checksum)
-      SKIP_CHECKSUM=1
       shift
       ;;
     --keep-remote-artifact)
@@ -279,17 +261,8 @@ fi
 if [[ "$KEEP_BACKUP" == "1" ]]; then
   remote_installer_args+=(--keep-backup)
 fi
-if [[ "$ALLOW_FFMPEG_CLI" == "1" ]]; then
-  remote_installer_args+=(--allow-ffmpeg-cli)
-fi
-if [[ "$SKIP_SMOKE" == "1" ]]; then
-  remote_installer_args+=(--skip-smoke)
-fi
 if [[ "$SKIP_START" == "1" ]]; then
   remote_installer_args+=(--skip-start)
-fi
-if [[ "$SKIP_CHECKSUM" == "1" ]]; then
-  remote_installer_args+=(--skip-checksum)
 fi
 if [[ "${#EXTRA_REMOTE_ARGS[@]}" -gt 0 ]]; then
   remote_installer_args+=("${EXTRA_REMOTE_ARGS[@]}")
