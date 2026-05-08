@@ -364,8 +364,6 @@
     "effectiveTokenInEnvironment": "Effective token configurado en environment",
     "managementTokenConfigured": "Management token configurado",
     "managementTokenNotConfigured": "Management token no configurado",
-    "whepBaseSaved": "WHEP base URL guardada",
-    "whepBaseReset": "WHEP base URL restablecida",
     "archiveStaleRestart": "Reinicio por archivo desactualizado",
     "orphanArchiveScanStarted": "Cálculo de archivos huérfanos iniciado",
     "confirmDeleteOrphanArchives": "¿Eliminar archivos huérfanos y vistas previas de flujos que ya no están en config?",

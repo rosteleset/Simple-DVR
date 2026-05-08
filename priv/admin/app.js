@@ -1,7 +1,6 @@
 (() => {
   const ADMIN_REFRESH_MS = 10000;
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
-  const WHEP_BASE_KEY = "sesame-dvr-whep-base";
   const STREAM_PAGE_SIZE_KEY = "sesame-dvr-stream-page-size";
   const ONVIF_CAPABILITIES_EXPANDED_KEY = "sesame-dvr-onvif-capabilities-expanded";
   const UPDATE_BANNER_DISMISSED_KEY = "sesame-dvr-update-banner-dismissed-build";
@@ -208,9 +207,6 @@
     generatedManagementToken: document.getElementById("generated-management-token"),
     copyGeneratedManagementToken: document.getElementById("copy-generated-management-token"),
     clearToken: document.getElementById("clear-token"),
-    whepForm: document.getElementById("whep-form"),
-    whepBaseInput: document.getElementById("whep-base-input"),
-    clearWhepBase: document.getElementById("clear-whep-base"),
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
     orphanArchivesStatus: document.getElementById("orphan-archives-status"),
@@ -465,10 +461,6 @@
   function clearManagementToken() {
     sessionStorage.removeItem(MANAGEMENT_TOKEN_KEY);
     if (els.tokenInput) els.tokenInput.value = "";
-  }
-
-  function whepBase() {
-    return sessionStorage.getItem(WHEP_BASE_KEY) || "";
   }
 
   function applyQueryToken() {
@@ -3356,19 +3348,8 @@
   }
 
   function whepUrl(stream) {
-    const base = normalizedWhepBase();
     const path = `/${encodeURIComponent(stream.name)}/whep/`;
-    return withPlaybackAuth(base ? `${base}${path}` : path, stream);
-  }
-
-  function normalizedWhepBase() {
-    const value = whepBase().trim();
-    if (!value) return "";
-    try {
-      return new URL(value).origin;
-    } catch (_error) {
-      throw new Error("Некорректный WHEP base URL");
-    }
+    return withPlaybackAuth(path, stream);
   }
 
   function selectedWebRtcAudioCodec(stream) {
@@ -6901,7 +6882,6 @@
   function wireEvents() {
     applyQueryToken();
     els.tokenInput.value = token();
-    els.whepBaseInput.value = whepBase();
     document.addEventListener("sesame:i18n", renderLocalizedAdminState);
     if (els.adminLoginForm) {
       els.adminLoginForm.addEventListener("submit", (event) => guarded(() => loginAdmin(event)));
@@ -6953,24 +6933,6 @@
       await guarded(loadAdminSession);
       await guarded(loadServerConfig);
       await guarded(() => loadStreams(true));
-    });
-    els.whepForm.addEventListener("submit", (event) => guarded(() => {
-      event.preventDefault();
-      const value = els.whepBaseInput.value.trim();
-      if (value) {
-        new URL(value);
-        sessionStorage.setItem(WHEP_BASE_KEY, value);
-      } else {
-        sessionStorage.removeItem(WHEP_BASE_KEY);
-      }
-      toast(tr("whepBaseSaved", "WHEP base URL сохранён"));
-      renderApiLinksIfOpen(selectedStream());
-    }));
-    els.clearWhepBase.addEventListener("click", () => {
-      sessionStorage.removeItem(WHEP_BASE_KEY);
-      els.whepBaseInput.value = "";
-      toast(tr("whepBaseReset", "WHEP base URL сброшен"));
-      renderApiLinksIfOpen(selectedStream());
     });
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
     if (els.refreshOrphanArchives) {

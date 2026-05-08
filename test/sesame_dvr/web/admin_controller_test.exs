@@ -35,7 +35,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="update-check-now")
     assert conn.resp_body =~ ~s(id="update-start")
     assert conn.resp_body =~ "Обновления"
-    assert conn.resp_body =~ "WHEP base URL"
+    refute conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "Global config"
     assert conn.resp_body =~ ~s(data-i18n="interfaceLanguage")
@@ -249,7 +249,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert timeline_js_conn.resp_body =~ "data-timeline-window"
     assert timeline_js_conn.resp_body =~ "interval-timeline-selection"
     assert js_conn.resp_body =~ "api/streams"
-    assert js_conn.resp_body =~ "sesame-dvr-whep-base"
+    refute js_conn.resp_body =~ "sesame-dvr-whep-base"
     assert js_conn.resp_body =~ "applyQueryToken"
     assert js_conn.resp_body =~ "initialRoute"
     assert js_conn.resp_body =~ "updateAdminRoute"

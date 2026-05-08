@@ -191,8 +191,6 @@
     "effectiveTokenInEnvironment": "Effective token задан в environment",
     "managementTokenConfigured": "Management token задан",
     "managementTokenNotConfigured": "Management token не задан",
-    "whepBaseSaved": "WHEP base URL сохранён",
-    "whepBaseReset": "WHEP base URL сброшен",
     "orphanArchives": "Осиротевшие архивы",
     "calculateSize": "Посчитать размер",
     "deleteArchivesAndPreviews": "Удалить архивы и превью",

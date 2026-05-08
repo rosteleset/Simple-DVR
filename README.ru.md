@@ -239,7 +239,7 @@ Admin UI поддерживает прямые ссылки на выбранн�
 
 В Settings можно сгенерировать новый management token. Сервер возвращает новый token один раз, в `config.json` сохраняет только `managementTokenHash`, а панель кладёт новый token в `sessionStorage`. Если `managementTokenHash` присутствует, он становится effective source и старый `SESAME_DVR_MANAGEMENT_TOKEN` из environment больше не принимается; environment-token остаётся только bootstrap/fallback до первой ротации. Если rotated token потерян, удалите `managementTokenHash` из config вне приложения и перезапустите сервис, чтобы вернуться к environment-token.
 
-Если панель открыта через Elixir-порт `3000`, native WHEP доступен на том же origin. `WHEP base URL` нужен только когда панель должна явно обращаться к другому Sesame DVR/nginx origin.
+Native WHEP доступен на том же origin, с которого открыта панель, через endpoint `/:camera/whep/`.
 
 Тег `WebRTC ready`/`WebRTC HEVC` в списке потоков означает, что последняя metadata потока сообщает H.264/AVC или HEVC/H.265 video codec и браузер может попробовать native WHEP playback. Для HEVC сервер выбирает H.265 только если browser offer содержит `H265/90000` или `HEVC/90000`; для `pcm_alaw`/`pcm_mulaw` добавляется optional G.711 audio passthrough, если browser offer содержит `PCMA/8000` или `PCMU/8000`. Иначе остаётся fallback на HLS. Это не доказывает, что ICE/DTLS подключился или что браузер декодировал frames; при диагностике WebRTC playback разделяйте создание WHEP-сессии, ICE connection state и реальное воспроизведение в video element.
 

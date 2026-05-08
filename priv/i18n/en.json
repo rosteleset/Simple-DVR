@@ -191,8 +191,6 @@
     "effectiveTokenInEnvironment": "Effective token is set in environment",
     "managementTokenConfigured": "Management token is set",
     "managementTokenNotConfigured": "Management token is not set",
-    "whepBaseSaved": "WHEP base URL saved",
-    "whepBaseReset": "WHEP base URL reset",
     "orphanArchives": "Orphan archives",
     "calculateSize": "Calculate size",
     "deleteArchivesAndPreviews": "Delete archives and previews",
