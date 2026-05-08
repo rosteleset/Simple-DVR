@@ -1424,7 +1424,7 @@ PY
       -w '%{http_code}' \
       -o "$ANCHOR_BUILD_RESPONSE" \
       --connect-timeout 15 \
-      --max-time 900 \
+      --max-time 1800 \
       --retry 1 \
       -H "Content-Type: application/json" \
       --data-binary @"$ANCHOR_BUILD_REQUEST" \
