@@ -320,7 +320,8 @@ The model is: keep the RSA private key off the server and outside the main repos
 Where to store each artifact:
 
 - main `Sesame DVR` repository: only the public verification key in `priv/license/sesame-dvr-license-public.pem`; do not add private keys or issued license files here
-- private Gitap repository `SesameWare/SesameDVR-License-Keys`: production private key, production public key, server fingerprints, and issued `license.json` files
+- private Gitap repository `SesameWare/SesameDVR-License-Keys`: production private key and production public key only
+- license server database: issued license keys, activations, leases, and per-instance license metadata
 - Sesame DVR server: only its own `license.json` and systemd variables `SESAME_DVR_LICENSE_REQUIRED=true` / `SESAME_DVR_LICENSE_PATH=...`; do not copy the private key to the server
 
 Recommended private key-repo layout:
@@ -328,12 +329,11 @@ Recommended private key-repo layout:
 ```text
 private/production/sesame-dvr-license-private.pem
 public/production/sesame-dvr-license-public.pem
-clients/<server-name>/fingerprint.txt
-clients/<server-name>/license.json
-clients/<server-name>/public/
 ```
 
-Use `clients/<server-name>/public/` for customer/operator public keys if they are needed for access exchange, integrations, or future rotation. Do not store customer secret keys there.
+Older deployments may still have a `clients/<server-name>/...` tree in the
+private key repository. Current license issuance and artifact builds must not
+read from or write to that tree.
 
 Short workflow:
 
@@ -352,15 +352,17 @@ MIX_ENV=prod mix release
 /opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr eval \
   'IO.puts(Jason.encode!(SesameDvr.HostFingerprint.snapshot(), pretty: true))'
 
-# On the license issuing machine, sign license.json.
+# On the license issuing machine, sign license.json directly to a temporary output
+# when doing a manual/offline issue. Normal production issuance goes through the
+# license server admin panel and database.
 mix sesame_dvr.license sign \
   --fingerprint <fingerprint> \
   --private-key ../SesameDVR-License-Keys/private/production/sesame-dvr-license-private.pem \
   --server-name video-server-1 \
-  --out ../SesameDVR-License-Keys/clients/video-server-1/license.json
+  --out /tmp/sesame-dvr-license.json
 
 # On the server, install the license and enable mandatory verification.
-sudo install -m 0640 -o sesame-dvr -g sesame-dvr ../SesameDVR-License-Keys/clients/video-server-1/license.json /var/lib/sesame-dvr/license.json
+sudo install -m 0640 -o sesame-dvr -g sesame-dvr /tmp/sesame-dvr-license.json /var/lib/sesame-dvr/license.json
 sudo systemctl edit sesame-dvr
 ```
 

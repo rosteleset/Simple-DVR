@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-CLIENT="${CLIENT:-onvif.mlzone.ru}"
+CLIENT="${CLIENT:-artifact-builder}"
 LICENSE_JSON="${LICENSE_JSON:-}"
 LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
 FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
