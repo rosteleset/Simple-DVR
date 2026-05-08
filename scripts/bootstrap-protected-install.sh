@@ -34,6 +34,7 @@ INSTALL_SYSTEM_DEPS=auto
 ALLOW_UNSUPPORTED_OS=0
 INSTALL_UPDATER=1
 INSTALL_SUPPORT_TOOLS=1
+PUBLISH_SERVICE=0
 BOOTSTRAP_POLICY_REQUIRED=0
 BOOTSTRAP_POLICY_DISABLED=0
 INSTALLER_ARGS=()
@@ -117,6 +118,8 @@ Pass-through installer options:
   --onvif-port PORT
   --management-token TOKEN
   --publish-service
+  --publish-http-port PORT
+  --publish-server-name NAME
   --wait-seconds SECONDS
   --skip-start
   --keep-backup
@@ -311,12 +314,15 @@ while [[ $# -gt 0 ]]; do
       KEEP_WORK_DIR=1
       shift
       ;;
-    --install-dir|--state-dir|--config-path|--env-file|--dvr-root|--user|--group|--service|--onvif-service|--port|--onvif-port|--management-token|--wait-seconds)
+    --install-dir|--state-dir|--config-path|--env-file|--dvr-root|--user|--group|--service|--onvif-service|--port|--onvif-port|--management-token|--publish-http-port|--publish-server-name|--wait-seconds)
       require_arg "$1" "${2:-}"
       append_installer_arg "$1" "$2"
       shift 2
       ;;
     --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--publish-service|--skip-start|--keep-backup|--repair)
+      if [[ "$1" == "--publish-service" ]]; then
+        PUBLISH_SERVICE=1
+      fi
       append_installer_arg "$1"
       shift
       ;;
@@ -441,6 +447,9 @@ install_system_deps() {
   if ! command -v ffmpeg >/dev/null 2>&1; then
     missing+=("ffmpeg")
   fi
+  if [[ "$PUBLISH_SERVICE" == "1" ]] && ! command -v nginx >/dev/null 2>&1; then
+    missing+=("nginx")
+  fi
 
   if [[ "${#missing[@]}" -eq 0 ]]; then
     return 0
@@ -460,6 +469,9 @@ install_system_deps() {
     ca-certificates curl python3 tar gzip coreutils findutils file gawk procps
     ffmpeg
   )
+  if [[ "$PUBLISH_SERVICE" == "1" ]]; then
+    packages+=(nginx)
+  fi
   if [[ "$ARTIFACT_PACKAGE_FORMAT" == "tar.zst" ]]; then
     packages+=(zstd)
   fi

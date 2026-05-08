@@ -46,6 +46,8 @@ ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
+PUBLISH_HTTP_PORT="80"
+PUBLISH_SERVER_NAME="_"
 PUBLIC_MANAGEMENT_TOKEN=""
 LICENSE_SERVER_URL=""
 LICENSE_SERVER_URLS=""
@@ -160,9 +162,13 @@ Options:
   --onvif-port <port>        Local ONVIF runtime port. Default: 3001.
 
   --management-token <token> Token for smoke API calls.
-  --publish-service          Publish admin/API on the primary HTTP port by
-                             enabling remote management and persisting a
-                             generated or supplied management token.
+  --publish-service          Publish the service through nginx: /dvr/ is served
+                             from disk and all other paths proxy to 127.0.0.1:<port>.
+                             Also enables remote management with a generated or
+                             supplied management token.
+  --publish-http-port <port> Public nginx HTTP port for --publish-service.
+                             Default: 80.
+  --publish-server-name NAME nginx server_name for --publish-service. Default: _.
   --license-server-url <url> Primary license server base URL.
   --license-server-urls <urls>
                             License server base URLs for online lease renewal.
@@ -500,6 +506,16 @@ while [[ $# -gt 0 ]]; do
       PUBLISH_SERVICE=1
       shift
       ;;
+    --publish-http-port)
+      require_arg "$1" "${2:-}"
+      PUBLISH_HTTP_PORT="$2"
+      shift 2
+      ;;
+    --publish-server-name)
+      require_arg "$1" "${2:-}"
+      PUBLISH_SERVER_NAME="$2"
+      shift 2
+      ;;
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
@@ -636,10 +652,87 @@ maybe_open_public_firewall() {
     return 0
   fi
 
-  if ufw allow "$PORT/tcp" comment "Sesame DVR" >/dev/null 2>&1; then
-    log "opened local ufw firewall for TCP $PORT"
+  if ufw allow "$PUBLISH_HTTP_PORT/tcp" comment "Sesame DVR" >/dev/null 2>&1; then
+    log "opened local ufw firewall for TCP $PUBLISH_HTTP_PORT"
   else
-    warn "failed to open local ufw firewall for TCP $PORT; check firewall rules manually"
+    warn "failed to open local ufw firewall for TCP $PUBLISH_HTTP_PORT; check firewall rules manually"
+  fi
+}
+
+write_nginx_public_site() {
+  local site_path="$1"
+  local segments_dir="$DVR_ROOT/segments"
+
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DVR_ROOT" "$segments_dir"
+  chmod 0755 "$DVR_ROOT" "$segments_dir" 2>/dev/null || true
+
+  cat > "$site_path" <<EOF
+server {
+    listen $PUBLISH_HTTP_PORT;
+    server_name $PUBLISH_SERVER_NAME;
+
+    client_max_body_size 20m;
+
+    location /dvr/ {
+        alias $segments_dir/;
+        types {
+            application/vnd.apple.mpegurl m3u8;
+            video/mp4 mp4 m4s fmp4;
+        }
+        access_log off;
+        add_header Cache-Control no-cache always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if (\$request_method = OPTIONS) { return 204; }
+    }
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Connection "";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_pass http://127.0.0.1:$PORT;
+    }
+}
+EOF
+}
+
+configure_nginx_public_service() {
+  [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
+
+  need_cmd nginx
+  need_cmd systemctl
+
+  local sites_available="/etc/nginx/sites-available"
+  local sites_enabled="/etc/nginx/sites-enabled"
+  local site_path="$sites_available/sesame-dvr.conf"
+  local enabled_path="$sites_enabled/sesame-dvr.conf"
+
+  log "configuring nginx public Sesame DVR site on HTTP port $PUBLISH_HTTP_PORT"
+  install -d -m 0755 "$sites_available" "$sites_enabled"
+  write_nginx_public_site "$site_path"
+  ln -sfn "$site_path" "$enabled_path"
+
+  if [[ -L "$sites_enabled/default" ]]; then
+    local default_target
+    default_target="$(readlink "$sites_enabled/default" || true)"
+    if [[ "$default_target" == "$sites_available/default" || "$default_target" == "../sites-available/default" ]]; then
+      rm -f "$sites_enabled/default"
+      log "disabled default nginx site"
+    fi
+  fi
+
+  nginx -t
+  if systemctl is-active --quiet nginx; then
+    systemctl reload nginx
+  else
+    systemctl enable --now nginx
   fi
 }
 
@@ -664,10 +757,16 @@ print_public_service_info() {
   [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
 
   local host
+  local origin
   host="$(public_url_host)"
-  log "published Sesame DVR admin UI: http://$host:$PORT/admin?token=$PUBLIC_MANAGEMENT_TOKEN"
+  if [[ "$PUBLISH_HTTP_PORT" == "80" ]]; then
+    origin="http://$host"
+  else
+    origin="http://$host:$PUBLISH_HTTP_PORT"
+  fi
+  log "published Sesame DVR admin UI: $origin/admin?token=$PUBLIC_MANAGEMENT_TOKEN"
   log "published Sesame DVR management token is stored in $ENV_FILE"
-  warn "cloud/provider firewall or NAT must also allow inbound TCP $PORT"
+  warn "cloud/provider firewall or NAT must also allow inbound TCP $PUBLISH_HTTP_PORT"
 }
 
 migrate_unit_env_to_env_file() {
@@ -3374,6 +3473,7 @@ main() {
   maybe_write_systemd_units
   write_update_stage "restarting" "Restarting Sesame DVR services"
   start_services
+  configure_nginx_public_service
   maybe_open_public_firewall
   run_smoke
   update_manifest "success" "not_needed"

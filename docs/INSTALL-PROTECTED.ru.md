@@ -33,6 +33,21 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
   | sudo bash -s -- --license-key '<activation-key>' --server-name "$(hostname -f)"
 ```
 
+Если установщик должен сразу опубликовать сервис наружу, добавьте
+`--publish-service`. В этом режиме bootstrap ставит `nginx`, direct runtime
+остаётся за `127.0.0.1:3000`, а публичный HTTP endpoint обслуживает nginx:
+`/dvr/` отдаётся alias'ом из `/var/dvr/segments/`, остальные пути
+проксируются в Sesame DVR с `X-Forwarded-For` и `X-Real-IP`.
+Установщик также включает remote management, генерирует
+`SESAME_DVR_MANAGEMENT_TOKEN` и печатает ссылку `/admin?token=...` для первого
+входа. Если сервер находится за cloud firewall/NAT, входящий TCP-порт nginx
+нужно открыть там отдельно.
+
+```bash
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+  | sudo bash -s -- --license-key '<activation-key>' --publish-service
+```
+
 Для customer-specific ключа и отдельного artifact registry используйте
 policy discovery:
 

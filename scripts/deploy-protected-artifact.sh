@@ -14,6 +14,8 @@ ACTION=""
 ONVIF_MODE=""
 MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
+PUBLISH_HTTP_PORT=""
+PUBLISH_SERVER_NAME=""
 PORT=""
 ONVIF_PORT=""
 WAIT_SECONDS=""
@@ -45,6 +47,8 @@ Remote installer options:
   --no-onvif-service         Pass through to remote installer.
   --management-token TOKEN   Pass through to remote installer.
   --publish-service          Pass through to remote installer.
+  --publish-http-port PORT   Pass through to remote installer.
+  --publish-server-name NAME Pass through to remote installer.
   --port PORT                Pass through to remote installer.
   --onvif-port PORT          Pass through to remote installer.
   --wait-seconds SECONDS     Pass through to remote installer.
@@ -165,6 +169,16 @@ while [[ $# -gt 0 ]]; do
       PUBLISH_SERVICE=1
       shift
       ;;
+    --publish-http-port)
+      require_arg "$1" "${2:-}"
+      PUBLISH_HTTP_PORT="$2"
+      shift 2
+      ;;
+    --publish-server-name)
+      require_arg "$1" "${2:-}"
+      PUBLISH_SERVER_NAME="$2"
+      shift 2
+      ;;
     --port)
       require_arg "$1" "${2:-}"
       PORT="$2"
@@ -257,6 +271,12 @@ if [[ -n "$MANAGEMENT_TOKEN" ]]; then
 fi
 if [[ "$PUBLISH_SERVICE" == "1" ]]; then
   remote_installer_args+=(--publish-service)
+fi
+if [[ -n "$PUBLISH_HTTP_PORT" ]]; then
+  remote_installer_args+=(--publish-http-port "$PUBLISH_HTTP_PORT")
+fi
+if [[ -n "$PUBLISH_SERVER_NAME" ]]; then
+  remote_installer_args+=(--publish-server-name "$PUBLISH_SERVER_NAME")
 fi
 if [[ -n "$PORT" ]]; then
   remote_installer_args+=(--port "$PORT")
