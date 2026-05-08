@@ -32,6 +32,7 @@ activation_id=""
 license_id=""
 build_id=""
 build_channel=""
+policy_id="${SESAME_DVR_ANCHOR_POLICY_ID:-}"
 secret_hex="${SESAME_DVR_ANCHOR_SECRET_HEX:-}"
 release=1
 
@@ -39,6 +40,11 @@ required_symbols=(
   sesame_anchor_abi_version
   sesame_anchor_metadata_json_write
   sesame_anchor_challenge_response_write
+  sesame_anchor_capabilities_json_write
+  sesame_anchor_init_json_write
+  sesame_anchor_ingest_timestamp_plan_json_write
+  sesame_anchor_codec_sample_plan_json_write
+  sesame_anchor_segment_index_normalize_entry_durations_us
   sesame_anchor_segment_index_finalize_range_duration_us
   sesame_anchor_segment_index_finalize_range_durations_us
   sesame_anchor_hls_playlist_tag_write
@@ -46,7 +52,7 @@ required_symbols=(
 
 usage() {
   cat <<USAGE
-Usage: $0 --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL [--secret-hex HEX] [--out-dir DIR] [--debug]
+Usage: $0 --fingerprint-sha256 HEX --activation-id ID --license-id ID --build-id ID --build-channel CHANNEL [--policy-id ID] [--secret-hex HEX] [--out-dir DIR] [--debug]
 
 Build the per-instance Sesame DVR license anchor cdylib with compile-time
 instance constants. The secret is not written to logs or metadata; metadata
@@ -75,6 +81,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --build-channel)
       build_channel="${2:-}"
+      shift 2
+      ;;
+    --policy-id)
+      policy_id="${2:-}"
       shift 2
       ;;
     --secret-hex)
@@ -172,6 +182,10 @@ require_value "--secret-hex" "$secret_hex"
 require_hex "--fingerprint-sha256" "$fingerprint_sha256"
 require_hex "--secret-hex" "$secret_hex"
 
+if [[ -z "$policy_id" ]]; then
+  policy_id="$license_id:$activation_id:$build_id:$build_channel"
+fi
+
 mkdir -p "$OUT_DIR"
 
 args=(build --manifest-path "$ANCHOR_DIR/Cargo.toml")
@@ -187,6 +201,7 @@ export SESAME_DVR_ANCHOR_ACTIVATION_ID="$activation_id"
 export SESAME_DVR_ANCHOR_LICENSE_ID="$license_id"
 export SESAME_DVR_ANCHOR_BUILD_ID="$build_id"
 export SESAME_DVR_ANCHOR_BUILD_CHANNEL="$build_channel"
+export SESAME_DVR_ANCHOR_POLICY_ID="$policy_id"
 export SESAME_DVR_ANCHOR_SECRET_HEX="$secret_hex"
 if [[ "$release" == "1" ]]; then
   export SESAME_DVR_ANCHOR_PROTECTED_BUILD=true

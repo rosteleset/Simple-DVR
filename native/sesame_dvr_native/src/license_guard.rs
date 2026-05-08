@@ -14,6 +14,7 @@ use std::ffi::c_uchar;
 use std::fs;
 use std::ptr;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
@@ -28,6 +29,9 @@ mod atoms {
 
 const ANCHOR_ABI_VERSION: u32 = 1;
 const ANCHOR_SCHEMA: &str = "sesame-dvr-license-anchor-v1";
+const ANCHOR_INIT_SCHEMA: &str = "sesame-dvr-license-anchor-init-v1";
+const ANCHOR_INGEST_TIMESTAMP_PLAN_SCHEMA: &str = "sesame-dvr-anchor-ingest-timestamp-plan-v1";
+const ANCHOR_CODEC_SAMPLE_PLAN_SCHEMA: &str = "sesame-dvr-anchor-codec-sample-plan-v1";
 const MAX_ANCHOR_METADATA_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
@@ -39,6 +43,10 @@ struct NativeLicenseState {
     features: Vec<String>,
     limits: HashMap<String, i64>,
     anchor_required: bool,
+    fingerprint_sha256: String,
+    activation_id: String,
+    build_id: String,
+    build_channel: String,
 }
 
 impl Default for NativeLicenseState {
@@ -51,6 +59,10 @@ impl Default for NativeLicenseState {
             features: Vec::new(),
             limits: HashMap::new(),
             anchor_required: false,
+            fingerprint_sha256: String::new(),
+            activation_id: String::new(),
+            build_id: String::new(),
+            build_channel: String::new(),
         }
     }
 }
@@ -65,7 +77,21 @@ struct NativeAnchorState {
     abi_version: Option<u32>,
     handshake: String,
     anchor_key_sha256: String,
+    fingerprint_sha256: String,
+    activation_id: String,
+    license_id: String,
+    build_id: String,
+    build_channel: String,
+    policy_id: String,
     development_key: bool,
+    init_ok: bool,
+    init_reason: String,
+    init_plan_key: String,
+    init_json: String,
+    handshake_ok: bool,
+    handshake_reason: String,
+    handshake_challenge_sha256: String,
+    handshake_response_sha256: String,
     metadata_json: String,
 }
 
@@ -80,7 +106,21 @@ impl Default for NativeAnchorState {
             abi_version: None,
             handshake: String::new(),
             anchor_key_sha256: String::new(),
+            fingerprint_sha256: String::new(),
+            activation_id: String::new(),
+            license_id: String::new(),
+            build_id: String::new(),
+            build_channel: String::new(),
+            policy_id: String::new(),
             development_key: false,
+            init_ok: false,
+            init_reason: String::new(),
+            init_plan_key: String::new(),
+            init_json: String::new(),
+            handshake_ok: false,
+            handshake_reason: String::new(),
+            handshake_challenge_sha256: String::new(),
+            handshake_response_sha256: String::new(),
             metadata_json: String::new(),
         }
     }
@@ -91,23 +131,142 @@ struct AnchorMetadata {
     abi_version: u32,
     handshake: String,
     anchor_key_sha256: String,
+    fingerprint_sha256: String,
+    activation_id: String,
+    license_id: String,
+    build_id: String,
+    build_channel: String,
+    policy_id: String,
     development_key: bool,
     raw_json: String,
 }
 
+#[derive(Debug, Clone, Default)]
+struct AnchorInitState {
+    ok: bool,
+    reason: String,
+    plan_key: String,
+    raw_json: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct AnchorHandshakeState {
+    ok: bool,
+    reason: String,
+    challenge_sha256: String,
+    response_sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct IngestTimestampPlan {
+    pub plan_key: String,
+    pub anchor_backed: bool,
+    pub timestamp_normalize: bool,
+    pub rtp_wrap: bool,
+    pub monotonic_dts: bool,
+    pub pts_clamp: bool,
+}
+
+impl Default for IngestTimestampPlan {
+    fn default() -> Self {
+        Self {
+            plan_key: "default".to_string(),
+            anchor_backed: false,
+            timestamp_normalize: true,
+            rtp_wrap: true,
+            monotonic_dts: true,
+            pts_clamp: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WebrtcSamplePlan {
+    pub plan_key: String,
+    pub anchor_backed: bool,
+    pub write_video_samples: bool,
+    pub write_audio_samples: bool,
+    pub fallback_duration_ms: u64,
+}
+
+impl Default for WebrtcSamplePlan {
+    fn default() -> Self {
+        Self {
+            plan_key: "default".to_string(),
+            anchor_backed: false,
+            write_video_samples: true,
+            write_audio_samples: true,
+            fallback_duration_ms: 33,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct NativeRuntimePolicy {
+    fingerprint_sha256: String,
+    activation_id: String,
+    build_id: String,
+    build_channel: String,
+}
+
 type AnchorAbiVersionFn = unsafe extern "C" fn() -> u32;
 type AnchorMetadataJsonWriteFn = unsafe extern "C" fn(*mut c_uchar, usize) -> usize;
+type AnchorCapabilitiesJsonWriteFn = unsafe extern "C" fn(*mut c_uchar, usize) -> usize;
+type AnchorChallengeResponseWriteFn =
+    unsafe extern "C" fn(*const c_uchar, usize, *mut c_uchar, usize) -> usize;
+type AnchorInitJsonWriteFn = unsafe extern "C" fn(
+    *const c_uchar,
+    usize,
+    *const c_uchar,
+    usize,
+    *const c_uchar,
+    usize,
+    *const c_uchar,
+    usize,
+    *const c_uchar,
+    usize,
+    *mut c_uchar,
+    usize,
+) -> usize;
 type AnchorSegmentIndexFinalizeRangeDurationUsFn = unsafe extern "C" fn(i64, i64) -> u64;
 type AnchorSegmentIndexFinalizeRangeDurationsUsFn =
     unsafe extern "C" fn(*const i64, *const i64, *mut u64, usize) -> usize;
+type AnchorSegmentIndexNormalizeEntryDurationsUsFn =
+    unsafe extern "C" fn(*const i64, *const i64, *const u8, *mut u64, usize, u64) -> usize;
 type AnchorHlsPlaylistTagWriteFn =
     unsafe extern "C" fn(*const c_uchar, usize, *mut c_uchar, usize) -> usize;
+type AnchorIngestTimestampPlanJsonWriteFn = unsafe extern "C" fn(
+    *const c_uchar,
+    usize,
+    *const c_uchar,
+    usize,
+    u8,
+    *mut c_uchar,
+    usize,
+) -> usize;
+type AnchorCodecSamplePlanJsonWriteFn = unsafe extern "C" fn(
+    *const c_uchar,
+    usize,
+    *const c_uchar,
+    usize,
+    *const c_uchar,
+    usize,
+    *mut c_uchar,
+    usize,
+) -> usize;
 
 struct NativeAnchorRuntime {
     _library: Library,
+    challenge_response_write: Option<AnchorChallengeResponseWriteFn>,
+    init_json_write: Option<AnchorInitJsonWriteFn>,
+    capabilities_json_write: Option<AnchorCapabilitiesJsonWriteFn>,
     segment_index_finalize_range_duration_us: Option<AnchorSegmentIndexFinalizeRangeDurationUsFn>,
     segment_index_finalize_range_durations_us: Option<AnchorSegmentIndexFinalizeRangeDurationsUsFn>,
+    segment_index_normalize_entry_durations_us:
+        Option<AnchorSegmentIndexNormalizeEntryDurationsUsFn>,
     hls_playlist_tag_write: Option<AnchorHlsPlaylistTagWriteFn>,
+    ingest_timestamp_plan_json_write: Option<AnchorIngestTimestampPlanJsonWriteFn>,
+    codec_sample_plan_json_write: Option<AnchorCodecSamplePlanJsonWriteFn>,
 }
 
 #[derive(Clone)]
@@ -235,6 +394,67 @@ pub fn segment_index_finalize_range_durations_us(
     }
 }
 
+pub fn segment_index_normalize_entry_durations_us(
+    entry_unix: &[i64],
+    entry_duration_us: &[i64],
+    entry_exact: &[u8],
+    segment_duration_us: u64,
+) -> Result<Option<Vec<u64>>, NativeLicenseError> {
+    if !license_snapshot().anchor_required {
+        return Ok(None);
+    }
+
+    require_loaded_valid_anchor()?;
+
+    if entry_unix.len() != entry_duration_us.len() || entry_unix.len() != entry_exact.len() {
+        return Err(NativeLicenseError::Invalid(
+            "segment_index_normalize_batch_size_mismatch".to_string(),
+        ));
+    }
+
+    if entry_unix.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+
+    let normalize_fn = match NATIVE_ANCHOR_RUNTIME.lock() {
+        Ok(runtime) => runtime
+            .as_ref()
+            .and_then(|runtime| runtime.segment_index_normalize_entry_durations_us),
+        Err(_) => {
+            return Err(NativeLicenseError::Invalid(
+                "anchor_runtime_lock_poisoned".to_string(),
+            ))
+        }
+    };
+
+    let Some(normalize_fn) = normalize_fn else {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_missing_symbol:sesame_anchor_segment_index_normalize_entry_durations_us"
+                .to_string(),
+        ));
+    };
+
+    let mut durations = vec![0_u64; entry_unix.len()];
+    let written = unsafe {
+        normalize_fn(
+            entry_unix.as_ptr(),
+            entry_duration_us.as_ptr(),
+            entry_exact.as_ptr(),
+            durations.as_mut_ptr(),
+            durations.len(),
+            segment_duration_us,
+        )
+    };
+
+    if written == durations.len() {
+        Ok(Some(durations))
+    } else {
+        Err(NativeLicenseError::Invalid(
+            "anchor_segment_index_normalize_batch_failed".to_string(),
+        ))
+    }
+}
+
 pub fn hls_playlist_finalize(playlist: &str) -> Result<Option<String>, NativeLicenseError> {
     let state = license_snapshot();
 
@@ -297,6 +517,637 @@ pub fn hls_playlist_finalize(playlist: &str) -> Result<Option<String>, NativeLic
         .map_err(|_| NativeLicenseError::Invalid("anchor_hls_playlist_tag_not_utf8".to_string()))?;
 
     Ok(Some(append_playlist_tag(playlist, &tag)))
+}
+
+pub fn ingest_timestamp_plan(
+    camera_name: &str,
+    source: &str,
+    copy_audio: bool,
+) -> Result<Option<IngestTimestampPlan>, NativeLicenseError> {
+    let state = license_snapshot();
+
+    if !state.anchor_required {
+        return Ok(None);
+    }
+
+    require_loaded_valid_anchor()?;
+
+    let plan_fn = match NATIVE_ANCHOR_RUNTIME.lock() {
+        Ok(runtime) => runtime
+            .as_ref()
+            .and_then(|runtime| runtime.ingest_timestamp_plan_json_write),
+        Err(_) => {
+            return Err(NativeLicenseError::Invalid(
+                "anchor_runtime_lock_poisoned".to_string(),
+            ))
+        }
+    };
+
+    let Some(plan_fn) = plan_fn else {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_missing_symbol:sesame_anchor_ingest_timestamp_plan_json_write".to_string(),
+        ));
+    };
+
+    let camera_name_bytes = camera_name.as_bytes();
+    let source_bytes = source.as_bytes();
+    let copy_audio_flag = if copy_audio { 1 } else { 0 };
+    let required = unsafe {
+        plan_fn(
+            camera_name_bytes.as_ptr(),
+            camera_name_bytes.len(),
+            source_bytes.as_ptr(),
+            source_bytes.len(),
+            copy_audio_flag,
+            ptr::null_mut(),
+            0,
+        )
+    };
+
+    if required == 0 || required > MAX_ANCHOR_METADATA_BYTES {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_ingest_timestamp_plan_size_invalid".to_string(),
+        ));
+    }
+
+    let mut plan = vec![0_u8; required];
+    let written = unsafe {
+        plan_fn(
+            camera_name_bytes.as_ptr(),
+            camera_name_bytes.len(),
+            source_bytes.as_ptr(),
+            source_bytes.len(),
+            copy_audio_flag,
+            plan.as_mut_ptr(),
+            plan.len(),
+        )
+    };
+
+    if written != required {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_ingest_timestamp_plan_write_failed".to_string(),
+        ));
+    }
+
+    let plan_json = String::from_utf8(plan).map_err(|_| {
+        NativeLicenseError::Invalid("anchor_ingest_timestamp_plan_not_utf8".to_string())
+    })?;
+
+    decode_ingest_timestamp_plan_json(&plan_json).map(Some)
+}
+
+pub fn mp4_export_timestamp_plan(
+    input_url: &str,
+) -> Result<Option<IngestTimestampPlan>, NativeLicenseError> {
+    ingest_timestamp_plan("mp4_export", input_url, true)
+}
+
+pub fn webrtc_codec_sample_plan(
+    camera_name: &str,
+    video_codec: &str,
+    audio_codec: Option<&str>,
+) -> Result<Option<WebrtcSamplePlan>, NativeLicenseError> {
+    let state = license_snapshot();
+
+    if !state.anchor_required {
+        return Ok(None);
+    }
+
+    require_loaded_valid_anchor()?;
+
+    let plan_fn = match NATIVE_ANCHOR_RUNTIME.lock() {
+        Ok(runtime) => runtime
+            .as_ref()
+            .and_then(|runtime| runtime.codec_sample_plan_json_write),
+        Err(_) => {
+            return Err(NativeLicenseError::Invalid(
+                "anchor_runtime_lock_poisoned".to_string(),
+            ))
+        }
+    };
+
+    let Some(plan_fn) = plan_fn else {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_missing_symbol:sesame_anchor_codec_sample_plan_json_write".to_string(),
+        ));
+    };
+
+    let camera_name_bytes = camera_name.as_bytes();
+    let video_codec_bytes = video_codec.as_bytes();
+    let audio_codec = audio_codec.unwrap_or("");
+    let audio_codec_bytes = audio_codec.as_bytes();
+    let required = unsafe {
+        plan_fn(
+            camera_name_bytes.as_ptr(),
+            camera_name_bytes.len(),
+            video_codec_bytes.as_ptr(),
+            video_codec_bytes.len(),
+            audio_codec_bytes.as_ptr(),
+            audio_codec_bytes.len(),
+            ptr::null_mut(),
+            0,
+        )
+    };
+
+    if required == 0 || required > MAX_ANCHOR_METADATA_BYTES {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_codec_sample_plan_size_invalid".to_string(),
+        ));
+    }
+
+    let mut plan = vec![0_u8; required];
+    let written = unsafe {
+        plan_fn(
+            camera_name_bytes.as_ptr(),
+            camera_name_bytes.len(),
+            video_codec_bytes.as_ptr(),
+            video_codec_bytes.len(),
+            audio_codec_bytes.as_ptr(),
+            audio_codec_bytes.len(),
+            plan.as_mut_ptr(),
+            plan.len(),
+        )
+    };
+
+    if written != required {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_codec_sample_plan_write_failed".to_string(),
+        ));
+    }
+
+    let plan_json = String::from_utf8(plan).map_err(|_| {
+        NativeLicenseError::Invalid("anchor_codec_sample_plan_not_utf8".to_string())
+    })?;
+
+    decode_codec_sample_plan_json(&plan_json).map(Some)
+}
+
+fn anchor_capabilities_json() -> Option<String> {
+    let capabilities_fn = NATIVE_ANCHOR_RUNTIME.lock().ok().and_then(|runtime| {
+        runtime
+            .as_ref()
+            .and_then(|runtime| runtime.capabilities_json_write)
+    })?;
+
+    let required = unsafe { capabilities_fn(ptr::null_mut(), 0) };
+
+    if required == 0 || required > MAX_ANCHOR_METADATA_BYTES {
+        return None;
+    }
+
+    let mut buffer = vec![0_u8; required];
+    let written = unsafe { capabilities_fn(buffer.as_mut_ptr(), buffer.len()) };
+
+    if written != required {
+        return None;
+    }
+
+    String::from_utf8(buffer).ok()
+}
+
+fn anchor_challenge_response(
+    response_fn: AnchorChallengeResponseWriteFn,
+    challenge: &[u8],
+) -> Result<String, String> {
+    let required = unsafe { response_fn(challenge.as_ptr(), challenge.len(), ptr::null_mut(), 0) };
+
+    if required == 0 || required > 1024 {
+        return Err("anchor_handshake_response_size_invalid".to_string());
+    }
+
+    let mut buffer = vec![0_u8; required];
+    let written = unsafe {
+        response_fn(
+            challenge.as_ptr(),
+            challenge.len(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+        )
+    };
+
+    if written != required {
+        return Err("anchor_handshake_response_write_failed".to_string());
+    }
+
+    String::from_utf8(buffer).map_err(|_| "anchor_handshake_response_not_utf8".to_string())
+}
+
+fn anchor_handshake_state(
+    response_fn: AnchorChallengeResponseWriteFn,
+    metadata: &AnchorMetadata,
+) -> Result<AnchorHandshakeState, String> {
+    let challenge = anchor_handshake_challenge(
+        &metadata.anchor_key_sha256,
+        &metadata.fingerprint_sha256,
+        &metadata.activation_id,
+        &metadata.license_id,
+        &metadata.build_id,
+        &metadata.build_channel,
+        &metadata.policy_id,
+    );
+    validate_anchor_handshake_response(response_fn, &challenge)
+}
+
+fn anchor_handshake_state_from_anchor_state(
+    response_fn: AnchorChallengeResponseWriteFn,
+    state: &NativeAnchorState,
+) -> Result<AnchorHandshakeState, String> {
+    let challenge = anchor_handshake_challenge(
+        &state.anchor_key_sha256,
+        &state.fingerprint_sha256,
+        &state.activation_id,
+        &state.license_id,
+        &state.build_id,
+        &state.build_channel,
+        &state.policy_id,
+    );
+    validate_anchor_handshake_response(response_fn, &challenge)
+}
+
+fn validate_anchor_handshake_response(
+    response_fn: AnchorChallengeResponseWriteFn,
+    challenge: &[u8],
+) -> Result<AnchorHandshakeState, String> {
+    let mut other_challenge = challenge.to_vec();
+    other_challenge.push(1);
+
+    let response = anchor_challenge_response(response_fn, challenge)?;
+    let repeated = anchor_challenge_response(response_fn, challenge)?;
+
+    if response != repeated {
+        return Err("anchor_handshake_response_not_stable".to_string());
+    }
+
+    if !hex_sha256_text(&response) {
+        return Err("anchor_handshake_response_invalid".to_string());
+    }
+
+    let other_response = anchor_challenge_response(response_fn, &other_challenge)?;
+
+    if response == other_response {
+        return Err("anchor_handshake_challenge_ignored".to_string());
+    }
+
+    Ok(AnchorHandshakeState {
+        ok: true,
+        reason: String::new(),
+        challenge_sha256: sha256_hex(challenge),
+        response_sha256: sha256_hex(response.as_bytes()),
+    })
+}
+
+fn anchor_handshake_challenge(
+    anchor_key_sha256: &str,
+    fingerprint_sha256: &str,
+    activation_id: &str,
+    license_id: &str,
+    build_id: &str,
+    build_channel: &str,
+    policy_id: &str,
+) -> Vec<u8> {
+    let state = license_snapshot();
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default()
+        .to_le_bytes();
+    let mut digest = Sha256::new();
+
+    digest.update(b"anchor-handshake-v1");
+    digest.update([0]);
+    digest.update(anchor_key_sha256.as_bytes());
+    digest.update([0]);
+    digest.update(fingerprint_sha256.as_bytes());
+    digest.update([0]);
+    digest.update(activation_id.as_bytes());
+    digest.update([0]);
+    digest.update(license_id.as_bytes());
+    digest.update([0]);
+    digest.update(build_id.as_bytes());
+    digest.update([0]);
+    digest.update(build_channel.as_bytes());
+    digest.update([0]);
+    digest.update(policy_id.as_bytes());
+    digest.update([0]);
+    digest.update(state.fingerprint_sha256.as_bytes());
+    digest.update([0]);
+    digest.update(state.activation_id.as_bytes());
+    digest.update([0]);
+    digest.update(state.license_id.as_bytes());
+    digest.update([0]);
+    digest.update(state.build_id.as_bytes());
+    digest.update([0]);
+    digest.update(state.build_channel.as_bytes());
+    digest.update([0]);
+    digest.update(now_nanos);
+
+    digest.finalize().to_vec()
+}
+
+fn hex_sha256_text(value: &str) -> bool {
+    value.len() == 64 && value.as_bytes().iter().all(u8::is_ascii_hexdigit)
+}
+
+fn anchor_init_state(init_fn: AnchorInitJsonWriteFn) -> Result<AnchorInitState, String> {
+    let state = license_snapshot();
+    let fingerprint_sha256 = state.fingerprint_sha256;
+    let activation_id = state.activation_id;
+    let license_id = state.license_id;
+    let build_id = state.build_id;
+    let build_channel = state.build_channel;
+
+    let fingerprint_sha256 = fingerprint_sha256.as_bytes();
+    let activation_id = activation_id.as_bytes();
+    let license_id = license_id.as_bytes();
+    let build_id = build_id.as_bytes();
+    let build_channel = build_channel.as_bytes();
+
+    let required = unsafe {
+        init_fn(
+            fingerprint_sha256.as_ptr(),
+            fingerprint_sha256.len(),
+            activation_id.as_ptr(),
+            activation_id.len(),
+            license_id.as_ptr(),
+            license_id.len(),
+            build_id.as_ptr(),
+            build_id.len(),
+            build_channel.as_ptr(),
+            build_channel.len(),
+            ptr::null_mut(),
+            0,
+        )
+    };
+
+    if required == 0 || required > MAX_ANCHOR_METADATA_BYTES {
+        return Err("anchor_init_size_invalid".to_string());
+    }
+
+    let mut buffer = vec![0_u8; required];
+    let written = unsafe {
+        init_fn(
+            fingerprint_sha256.as_ptr(),
+            fingerprint_sha256.len(),
+            activation_id.as_ptr(),
+            activation_id.len(),
+            license_id.as_ptr(),
+            license_id.len(),
+            build_id.as_ptr(),
+            build_id.len(),
+            build_channel.as_ptr(),
+            build_channel.len(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+        )
+    };
+
+    if written != required {
+        return Err("anchor_init_write_failed".to_string());
+    }
+
+    let init_json = String::from_utf8(buffer).map_err(|_| "anchor_init_not_utf8".to_string())?;
+    decode_anchor_init_json(&init_json)
+}
+
+fn decode_anchor_init_json(init_json: &str) -> Result<AnchorInitState, String> {
+    let init = decode_json_document(init_json, "invalid_anchor_init_json")?;
+
+    match string_field(&init, "schema").as_deref() {
+        Some(ANCHOR_INIT_SCHEMA) => {}
+        _other => return Err("invalid_anchor_init_schema".to_string()),
+    }
+
+    let init_abi_version = value_field(&init, "abiVersion")
+        .and_then(integer_value)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| "missing_anchor_init_abi_version".to_string())?;
+
+    if init_abi_version != ANCHOR_ABI_VERSION {
+        return Err("anchor_init_abi_mismatch".to_string());
+    }
+
+    let ok = value_field(&init, "ok")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "missing_anchor_init_ok".to_string())?;
+    let reason = string_field(&init, "reason").unwrap_or_default();
+    let plan_key = string_field(&init, "planKey").unwrap_or_default();
+
+    if !ok {
+        return Err(non_empty_value(&reason).unwrap_or_else(|| "anchor_init_failed".to_string()));
+    }
+
+    if non_empty_value(&plan_key).is_none() {
+        return Err("anchor_init_plan_key_missing".to_string());
+    }
+
+    Ok(AnchorInitState {
+        ok,
+        reason,
+        plan_key,
+        raw_json: init_json.to_string(),
+    })
+}
+
+fn decode_ingest_timestamp_plan_json(
+    plan_json: &str,
+) -> Result<IngestTimestampPlan, NativeLicenseError> {
+    let plan = decode_json_document(plan_json, "invalid_anchor_ingest_timestamp_plan_json")
+        .map_err(NativeLicenseError::Invalid)?;
+
+    match string_field(&plan, "schema").as_deref() {
+        Some(ANCHOR_INGEST_TIMESTAMP_PLAN_SCHEMA) => {}
+        _other => {
+            return Err(NativeLicenseError::Invalid(
+                "invalid_anchor_ingest_timestamp_plan_schema".to_string(),
+            ))
+        }
+    }
+
+    let plan_abi_version = value_field(&plan, "abiVersion")
+        .and_then(integer_value)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| {
+            NativeLicenseError::Invalid(
+                "missing_anchor_ingest_timestamp_plan_abi_version".to_string(),
+            )
+        })?;
+
+    if plan_abi_version != ANCHOR_ABI_VERSION {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_ingest_timestamp_plan_abi_mismatch".to_string(),
+        ));
+    }
+
+    let ok = value_field(&plan, "ok")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            NativeLicenseError::Invalid("missing_anchor_ingest_timestamp_plan_ok".to_string())
+        })?;
+    let reason = string_field(&plan, "reason").unwrap_or_default();
+
+    if !ok {
+        return Err(NativeLicenseError::Invalid(
+            non_empty_value(&reason)
+                .unwrap_or_else(|| "anchor_ingest_timestamp_plan_failed".to_string()),
+        ));
+    }
+
+    let plan_key = string_field(&plan, "planKey")
+        .and_then(|value| non_empty_value(&value))
+        .ok_or_else(|| {
+            NativeLicenseError::Invalid("anchor_ingest_timestamp_plan_key_missing".to_string())
+        })?;
+
+    if !hex_64(&plan_key) {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_ingest_timestamp_plan_key_invalid".to_string(),
+        ));
+    }
+
+    Ok(IngestTimestampPlan {
+        plan_key,
+        anchor_backed: true,
+        timestamp_normalize: required_bool_field(&plan, "timestampNormalize")?,
+        rtp_wrap: required_bool_field(&plan, "rtpWrap")?,
+        monotonic_dts: required_bool_field(&plan, "monotonicDts")?,
+        pts_clamp: required_bool_field(&plan, "ptsClamp")?,
+    })
+}
+
+fn decode_codec_sample_plan_json(plan_json: &str) -> Result<WebrtcSamplePlan, NativeLicenseError> {
+    let plan = decode_json_document(plan_json, "invalid_anchor_codec_sample_plan_json")
+        .map_err(NativeLicenseError::Invalid)?;
+
+    match string_field(&plan, "schema").as_deref() {
+        Some(ANCHOR_CODEC_SAMPLE_PLAN_SCHEMA) => {}
+        _other => {
+            return Err(NativeLicenseError::Invalid(
+                "invalid_anchor_codec_sample_plan_schema".to_string(),
+            ))
+        }
+    }
+
+    let plan_abi_version = value_field(&plan, "abiVersion")
+        .and_then(integer_value)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| {
+            NativeLicenseError::Invalid("missing_anchor_codec_sample_plan_abi_version".to_string())
+        })?;
+
+    if plan_abi_version != ANCHOR_ABI_VERSION {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_codec_sample_plan_abi_mismatch".to_string(),
+        ));
+    }
+
+    let ok = value_field(&plan, "ok")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            NativeLicenseError::Invalid("missing_anchor_codec_sample_plan_ok".to_string())
+        })?;
+    let reason = string_field(&plan, "reason").unwrap_or_default();
+
+    if !ok {
+        return Err(NativeLicenseError::Invalid(
+            non_empty_value(&reason)
+                .unwrap_or_else(|| "anchor_codec_sample_plan_failed".to_string()),
+        ));
+    }
+
+    let plan_key = string_field(&plan, "planKey")
+        .and_then(|value| non_empty_value(&value))
+        .ok_or_else(|| {
+            NativeLicenseError::Invalid("anchor_codec_sample_plan_key_missing".to_string())
+        })?;
+
+    if !hex_64(&plan_key) {
+        return Err(NativeLicenseError::Invalid(
+            "anchor_codec_sample_plan_key_invalid".to_string(),
+        ));
+    }
+
+    let fallback_duration_ms = value_field(&plan, "fallbackDurationMs")
+        .and_then(integer_value)
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|value| (1..=1_000).contains(value))
+        .ok_or_else(|| {
+            NativeLicenseError::Invalid("anchor_codec_sample_plan_duration_invalid".to_string())
+        })?;
+
+    Ok(WebrtcSamplePlan {
+        plan_key,
+        anchor_backed: true,
+        write_video_samples: required_bool_field(&plan, "writeVideoSamples")?,
+        write_audio_samples: required_bool_field(&plan, "writeAudioSamples")?,
+        fallback_duration_ms,
+    })
+}
+
+fn required_bool_field(document: &Value, field: &str) -> Result<bool, NativeLicenseError> {
+    value_field(document, field)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| NativeLicenseError::Invalid(format!("missing_anchor_{field}")))
+}
+
+fn hex_64(value: &str) -> bool {
+    value.len() == 64 && value.as_bytes().iter().all(u8::is_ascii_hexdigit)
+}
+
+fn refresh_anchor_handshake() -> Result<AnchorHandshakeState, String> {
+    let response_fn = NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .map_err(|_| "anchor_runtime_lock_poisoned".to_string())?
+        .as_ref()
+        .and_then(|runtime| runtime.challenge_response_write)
+        .ok_or_else(|| {
+            "anchor_missing_symbol:sesame_anchor_challenge_response_write".to_string()
+        })?;
+    let state = anchor_snapshot();
+
+    if !state.loaded {
+        return Err("anchor_not_loaded".to_string());
+    }
+
+    if !state.valid {
+        return Err(non_empty_value(&state.reason).unwrap_or_else(|| "anchor_invalid".to_string()));
+    }
+
+    match anchor_handshake_state_from_anchor_state(response_fn, &state) {
+        Ok(handshake) => {
+            store_anchor_handshake_result(&handshake)?;
+            Ok(handshake)
+        }
+        Err(reason) => {
+            store_anchor_handshake_failure(&reason)?;
+            Err(reason)
+        }
+    }
+}
+
+fn store_anchor_handshake_result(handshake: &AnchorHandshakeState) -> Result<(), String> {
+    let mut guard = NATIVE_ANCHOR_STATE
+        .lock()
+        .map_err(|_| "anchor_state_lock_poisoned".to_string())?;
+
+    guard.handshake_ok = handshake.ok;
+    guard.handshake_reason = handshake.reason.clone();
+    guard.handshake_challenge_sha256 = handshake.challenge_sha256.clone();
+    guard.handshake_response_sha256 = handshake.response_sha256.clone();
+
+    Ok(())
+}
+
+fn store_anchor_handshake_failure(reason: &str) -> Result<(), String> {
+    let mut guard = NATIVE_ANCHOR_STATE
+        .lock()
+        .map_err(|_| "anchor_state_lock_poisoned".to_string())?;
+
+    guard.valid = false;
+    guard.reason = non_empty_value(reason).unwrap_or_else(|| "anchor_handshake_failed".to_string());
+    guard.handshake_ok = false;
+    guard.handshake_reason = guard.reason.clone();
+
+    Ok(())
 }
 
 fn require_any_owned(features: &[String]) -> Result<(), NativeLicenseError> {
@@ -401,6 +1252,10 @@ fn license_snapshot() -> NativeLicenseState {
             features: Vec::new(),
             limits: HashMap::new(),
             anchor_required: false,
+            fingerprint_sha256: String::new(),
+            activation_id: String::new(),
+            build_id: String::new(),
+            build_channel: String::new(),
         })
 }
 
@@ -417,9 +1272,43 @@ fn anchor_snapshot() -> NativeAnchorState {
             abi_version: None,
             handshake: String::new(),
             anchor_key_sha256: String::new(),
+            fingerprint_sha256: String::new(),
+            activation_id: String::new(),
+            license_id: String::new(),
+            build_id: String::new(),
+            build_channel: String::new(),
+            policy_id: String::new(),
             development_key: false,
+            init_ok: false,
+            init_reason: String::new(),
+            init_plan_key: String::new(),
+            init_json: String::new(),
+            handshake_ok: false,
+            handshake_reason: String::new(),
+            handshake_challenge_sha256: String::new(),
+            handshake_response_sha256: String::new(),
             metadata_json: String::new(),
         })
+}
+
+fn anchor_has_challenge_response() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.challenge_response_write)
+        })
+        .is_some()
+}
+
+fn anchor_has_init() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| runtime.as_ref().and_then(|runtime| runtime.init_json_write))
+        .is_some()
 }
 
 fn anchor_has_segment_index_range_boundary() -> bool {
@@ -446,6 +1335,18 @@ fn anchor_has_segment_index_range_batch_boundary() -> bool {
         .is_some()
 }
 
+fn anchor_has_segment_index_normalize_entries_boundary() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.segment_index_normalize_entry_durations_us)
+        })
+        .is_some()
+}
+
 fn anchor_has_hls_playlist_finalize() -> bool {
     NATIVE_ANCHOR_RUNTIME
         .lock()
@@ -454,6 +1355,42 @@ fn anchor_has_hls_playlist_finalize() -> bool {
             runtime
                 .as_ref()
                 .and_then(|runtime| runtime.hls_playlist_tag_write)
+        })
+        .is_some()
+}
+
+fn anchor_has_ingest_timestamp_plan() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.ingest_timestamp_plan_json_write)
+        })
+        .is_some()
+}
+
+fn anchor_has_codec_sample_plan() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.codec_sample_plan_json_write)
+        })
+        .is_some()
+}
+
+fn anchor_has_capabilities() -> bool {
+    NATIVE_ANCHOR_RUNTIME
+        .lock()
+        .ok()
+        .and_then(|runtime| {
+            runtime
+                .as_ref()
+                .and_then(|runtime| runtime.capabilities_json_write)
         })
         .is_some()
 }
@@ -526,7 +1463,21 @@ fn anchor_error_state(
         abi_version: None,
         handshake: String::new(),
         anchor_key_sha256: String::new(),
+        fingerprint_sha256: String::new(),
+        activation_id: String::new(),
+        license_id: String::new(),
+        build_id: String::new(),
+        build_channel: String::new(),
+        policy_id: String::new(),
         development_key: false,
+        init_ok: false,
+        init_reason: String::new(),
+        init_plan_key: String::new(),
+        init_json: String::new(),
+        handshake_ok: false,
+        handshake_reason: String::new(),
+        handshake_challenge_sha256: String::new(),
+        handshake_response_sha256: String::new(),
         metadata_json: String::new(),
     }
 }
@@ -534,7 +1485,15 @@ fn anchor_error_state(
 fn load_anchor_runtime(
     path: &str,
     expected_anchor_key_sha256: Option<&str>,
-) -> Result<(AnchorMetadata, NativeAnchorRuntime), String> {
+) -> Result<
+    (
+        AnchorMetadata,
+        NativeAnchorRuntime,
+        Option<AnchorInitState>,
+        Option<AnchorHandshakeState>,
+    ),
+    String,
+> {
     let library =
         unsafe { Library::new(path) }.map_err(|error| format!("anchor_open_failed:{error}"))?;
 
@@ -589,6 +1548,15 @@ fn load_anchor_runtime(
             .map(|symbol| *symbol)
     };
 
+    let segment_index_normalize_entry_durations_us = unsafe {
+        library
+            .get::<AnchorSegmentIndexNormalizeEntryDurationsUsFn>(
+                b"sesame_anchor_segment_index_normalize_entry_durations_us\0",
+            )
+            .ok()
+            .map(|symbol| *symbol)
+    };
+
     let hls_playlist_tag_write = unsafe {
         library
             .get::<AnchorHlsPlaylistTagWriteFn>(b"sesame_anchor_hls_playlist_tag_write\0")
@@ -596,17 +1564,67 @@ fn load_anchor_runtime(
             .map(|symbol| *symbol)
     };
 
+    let ingest_timestamp_plan_json_write = unsafe {
+        library
+            .get::<AnchorIngestTimestampPlanJsonWriteFn>(
+                b"sesame_anchor_ingest_timestamp_plan_json_write\0",
+            )
+            .ok()
+            .map(|symbol| *symbol)
+    };
+
+    let codec_sample_plan_json_write = unsafe {
+        library
+            .get::<AnchorCodecSamplePlanJsonWriteFn>(
+                b"sesame_anchor_codec_sample_plan_json_write\0",
+            )
+            .ok()
+            .map(|symbol| *symbol)
+    };
+
+    let init_json_write = unsafe {
+        library
+            .get::<AnchorInitJsonWriteFn>(b"sesame_anchor_init_json_write\0")
+            .ok()
+            .map(|symbol| *symbol)
+    };
+
+    let challenge_response_write = unsafe {
+        library
+            .get::<AnchorChallengeResponseWriteFn>(b"sesame_anchor_challenge_response_write\0")
+            .map_err(|_| "anchor_missing_symbol:sesame_anchor_challenge_response_write".to_string())
+            .map(|symbol| *symbol)?
+    };
+
     let metadata =
         decode_anchor_metadata_json(&metadata_json, abi_version, expected_anchor_key_sha256)?;
+    validate_anchor_policy(&metadata)?;
+    let init_state = init_json_write.map(anchor_init_state).transpose()?;
+    let handshake_state = Some(anchor_handshake_state(challenge_response_write, &metadata)?);
+
+    let capabilities_json_write = unsafe {
+        library
+            .get::<AnchorCapabilitiesJsonWriteFn>(b"sesame_anchor_capabilities_json_write\0")
+            .ok()
+            .map(|symbol| *symbol)
+    };
 
     Ok((
         metadata,
         NativeAnchorRuntime {
             _library: library,
+            challenge_response_write: Some(challenge_response_write),
+            init_json_write,
+            capabilities_json_write,
             segment_index_finalize_range_duration_us,
             segment_index_finalize_range_durations_us,
+            segment_index_normalize_entry_durations_us,
             hls_playlist_tag_write,
+            ingest_timestamp_plan_json_write,
+            codec_sample_plan_json_write,
         },
+        init_state,
+        handshake_state,
     ))
 }
 
@@ -636,6 +1654,12 @@ fn decode_anchor_metadata_json(
 
     let anchor_key_sha256 = string_field(&metadata, "anchorKeySha256")
         .ok_or_else(|| "missing_anchor_key_sha256".to_string())?;
+    let fingerprint_sha256 = string_field(&metadata, "fingerprintSha256").unwrap_or_default();
+    let activation_id = string_field(&metadata, "activationId").unwrap_or_default();
+    let license_id = string_field(&metadata, "licenseId").unwrap_or_default();
+    let build_id = string_field(&metadata, "buildId").unwrap_or_default();
+    let build_channel = string_field(&metadata, "buildChannel").unwrap_or_default();
+    let policy_id = string_field(&metadata, "policyId").unwrap_or_default();
 
     if let Some(expected) = expected_anchor_key_sha256.and_then(non_empty_value) {
         if !anchor_key_sha256.eq_ignore_ascii_case(&expected) {
@@ -654,11 +1678,82 @@ fn decode_anchor_metadata_json(
         abi_version: metadata_abi_version,
         handshake,
         anchor_key_sha256,
+        fingerprint_sha256,
+        activation_id,
+        license_id,
+        build_id,
+        build_channel,
+        policy_id,
         development_key: value_field(&metadata, "developmentKey")
             .map(json_truthy)
             .unwrap_or(false),
         raw_json: metadata_json.to_string(),
     })
+}
+
+fn validate_anchor_policy(metadata: &AnchorMetadata) -> Result<(), String> {
+    let state = license_snapshot();
+
+    if !state.loaded || !state.valid {
+        return Ok(());
+    }
+
+    validate_anchor_policy_field(
+        "anchor_fingerprint_mismatch",
+        &metadata.fingerprint_sha256,
+        &state.fingerprint_sha256,
+        true,
+    )?;
+    validate_anchor_policy_field(
+        "anchor_activation_id_mismatch",
+        &metadata.activation_id,
+        &state.activation_id,
+        false,
+    )?;
+    validate_anchor_policy_field(
+        "anchor_license_id_mismatch",
+        &metadata.license_id,
+        &state.license_id,
+        false,
+    )?;
+    validate_anchor_policy_field(
+        "anchor_build_id_mismatch",
+        &metadata.build_id,
+        &state.build_id,
+        false,
+    )?;
+    validate_anchor_policy_field(
+        "anchor_build_channel_mismatch",
+        &metadata.build_channel,
+        &state.build_channel,
+        false,
+    )
+}
+
+fn validate_anchor_policy_field(
+    reason: &str,
+    anchor_value: &str,
+    expected_value: &str,
+    case_insensitive: bool,
+) -> Result<(), String> {
+    let Some(anchor_value) = non_empty_value(anchor_value) else {
+        return Ok(());
+    };
+    let Some(expected_value) = non_empty_value(expected_value) else {
+        return Ok(());
+    };
+
+    let matches = if case_insensitive {
+        anchor_value.eq_ignore_ascii_case(&expected_value)
+    } else {
+        anchor_value == expected_value
+    };
+
+    if matches {
+        Ok(())
+    } else {
+        Err(reason.to_string())
+    }
 }
 
 fn store_anchor_state(state: NativeAnchorState) -> Result<(), &'static str> {
@@ -699,6 +1794,26 @@ fn build_license_state(
     limits: HashMap<String, i64>,
     anchor_required: bool,
 ) -> NativeLicenseState {
+    build_license_state_with_policy(
+        valid,
+        reason,
+        license_id,
+        features,
+        limits,
+        anchor_required,
+        NativeRuntimePolicy::default(),
+    )
+}
+
+fn build_license_state_with_policy(
+    valid: bool,
+    reason: String,
+    license_id: String,
+    features: Vec<String>,
+    limits: HashMap<String, i64>,
+    anchor_required: bool,
+    policy: NativeRuntimePolicy,
+) -> NativeLicenseState {
     NativeLicenseState {
         loaded: true,
         valid,
@@ -713,6 +1828,10 @@ fn build_license_state(
         features: normalize_feature_names(features),
         limits,
         anchor_required,
+        fingerprint_sha256: policy.fingerprint_sha256,
+        activation_id: policy.activation_id,
+        build_id: policy.build_id,
+        build_channel: policy.build_channel,
     }
 }
 
@@ -851,6 +1970,12 @@ fn evaluate_signed_license(
     let key_id = string_field(&signed_license.payload, "keyId");
     let offline_features = feature_names(value_field(&signed_license.payload, "features"));
     let offline_limits = limit_values(value_field(&signed_license.payload, "limits"));
+    let runtime_policy = NativeRuntimePolicy {
+        fingerprint_sha256: sha256_hex(fingerprint.as_bytes()),
+        activation_id: string_field(&signed_license.payload, "activationId").unwrap_or_default(),
+        build_id: version_string(&version, &["buildId"]).unwrap_or_default(),
+        build_channel: version_string(&version, &["channel"]).unwrap_or_default(),
+    };
 
     let lease = evaluate_lease(
         lease_json,
@@ -870,33 +1995,36 @@ fn evaluate_signed_license(
             features,
             limits,
             ..
-        }) => build_license_state(
+        }) => build_license_state_with_policy(
             true,
             String::new(),
             license_id,
             features.unwrap_or(offline_features),
             limits.unwrap_or(offline_limits),
             anchor_required,
+            runtime_policy,
         ),
         Ok(LeaseEvaluation {
             valid: false,
             reason,
             ..
-        }) => build_license_state(
+        }) => build_license_state_with_policy(
             false,
             reason,
             license_id,
             Vec::new(),
             HashMap::new(),
             anchor_required,
+            runtime_policy,
         ),
-        Err(reason) => build_license_state(
+        Err(reason) => build_license_state_with_policy(
             false,
             reason,
             license_id,
             Vec::new(),
             HashMap::new(),
             anchor_required,
+            runtime_policy,
         ),
     }
 }
@@ -1671,12 +2799,14 @@ fn anchor_load_impl<'a>(
         }
     }
 
-    let (metadata, runtime) = if require_metadata {
+    let (metadata, runtime, init_state, handshake_state) = if require_metadata {
         match load_anchor_runtime(
             &path,
             non_empty_value(&expected_anchor_key_sha256).as_deref(),
         ) {
-            Ok((metadata, runtime)) => (Some(metadata), Some(runtime)),
+            Ok((metadata, runtime, init_state, handshake_state)) => {
+                (Some(metadata), Some(runtime), init_state, handshake_state)
+            }
             Err(reason) => {
                 let _ = store_anchor_runtime(None);
                 let _ = store_anchor_state(anchor_error_state(
@@ -1689,7 +2819,7 @@ fn anchor_load_impl<'a>(
             }
         }
     } else {
-        (None, None)
+        (None, None, None, None)
     };
 
     if let Err(reason) = store_anchor_runtime(runtime) {
@@ -1717,10 +2847,63 @@ fn anchor_load_impl<'a>(
             .as_ref()
             .map(|metadata| metadata.anchor_key_sha256.clone())
             .unwrap_or_default(),
+        fingerprint_sha256: metadata
+            .as_ref()
+            .map(|metadata| metadata.fingerprint_sha256.clone())
+            .unwrap_or_default(),
+        activation_id: metadata
+            .as_ref()
+            .map(|metadata| metadata.activation_id.clone())
+            .unwrap_or_default(),
+        license_id: metadata
+            .as_ref()
+            .map(|metadata| metadata.license_id.clone())
+            .unwrap_or_default(),
+        build_id: metadata
+            .as_ref()
+            .map(|metadata| metadata.build_id.clone())
+            .unwrap_or_default(),
+        build_channel: metadata
+            .as_ref()
+            .map(|metadata| metadata.build_channel.clone())
+            .unwrap_or_default(),
+        policy_id: metadata
+            .as_ref()
+            .map(|metadata| metadata.policy_id.clone())
+            .unwrap_or_default(),
         development_key: metadata
             .as_ref()
             .map(|metadata| metadata.development_key)
             .unwrap_or(false),
+        init_ok: init_state.as_ref().map(|init| init.ok).unwrap_or(false),
+        init_reason: init_state
+            .as_ref()
+            .map(|init| init.reason.clone())
+            .unwrap_or_default(),
+        init_plan_key: init_state
+            .as_ref()
+            .map(|init| init.plan_key.clone())
+            .unwrap_or_default(),
+        init_json: init_state
+            .as_ref()
+            .map(|init| init.raw_json.clone())
+            .unwrap_or_default(),
+        handshake_ok: handshake_state
+            .as_ref()
+            .map(|handshake| handshake.ok)
+            .unwrap_or(false),
+        handshake_reason: handshake_state
+            .as_ref()
+            .map(|handshake| handshake.reason.clone())
+            .unwrap_or_default(),
+        handshake_challenge_sha256: handshake_state
+            .as_ref()
+            .map(|handshake| handshake.challenge_sha256.clone())
+            .unwrap_or_default(),
+        handshake_response_sha256: handshake_state
+            .as_ref()
+            .map(|handshake| handshake.response_sha256.clone())
+            .unwrap_or_default(),
         metadata_json: metadata
             .as_ref()
             .map(|metadata| metadata.raw_json.clone())
@@ -1742,6 +2925,14 @@ fn nif_anchor_clear<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 }
 
 #[rustler::nif]
+fn nif_anchor_refresh_handshake<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    match refresh_anchor_handshake() {
+        Ok(_) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif]
 fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let state = anchor_snapshot();
     let functions = Term::map_new(env).map_put(
@@ -1752,7 +2943,18 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         "segmentIndexRangeBatchBoundary",
         anchor_has_segment_index_range_batch_boundary(),
     )?;
+    let functions = functions.map_put(
+        "segmentIndexNormalizeEntriesBatch",
+        anchor_has_segment_index_normalize_entries_boundary(),
+    )?;
     let functions = functions.map_put("hlsPlaylistFinalize", anchor_has_hls_playlist_finalize())?;
+    let functions = functions.map_put("ingestTimestampPlan", anchor_has_ingest_timestamp_plan())?;
+    let functions = functions.map_put("codecSamplePlan", anchor_has_codec_sample_plan())?;
+    let functions =
+        functions.map_put("anchorChallengeResponse", anchor_has_challenge_response())?;
+    let functions = functions.map_put("anchorInit", anchor_has_init())?;
+    let functions = functions.map_put("anchorCapabilities", anchor_has_capabilities())?;
+    let capabilities_json = anchor_capabilities_json();
 
     Term::map_new(env)
         .map_put("loaded", state.loaded)?
@@ -1763,8 +2965,23 @@ fn nif_anchor_status<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("abiVersion", state.abi_version)?
         .map_put("handshake", state.handshake)?
         .map_put("anchorKeySha256", state.anchor_key_sha256)?
+        .map_put("fingerprintSha256", state.fingerprint_sha256)?
+        .map_put("activationId", state.activation_id)?
+        .map_put("licenseId", state.license_id)?
+        .map_put("buildId", state.build_id)?
+        .map_put("buildChannel", state.build_channel)?
+        .map_put("policyId", state.policy_id)?
         .map_put("developmentKey", state.development_key)?
+        .map_put("initOk", state.init_ok)?
+        .map_put("initReason", state.init_reason)?
+        .map_put("initPlanKey", state.init_plan_key)?
+        .map_put("initJson", state.init_json)?
+        .map_put("handshakeOk", state.handshake_ok)?
+        .map_put("handshakeReason", state.handshake_reason)?
+        .map_put("handshakeChallengeSha256", state.handshake_challenge_sha256)?
+        .map_put("handshakeResponseSha256", state.handshake_response_sha256)?
         .map_put("functions", functions)?
+        .map_put("capabilitiesJson", capabilities_json)?
         .map_put("metadataJson", state.metadata_json)
 }
 
@@ -1980,6 +3197,43 @@ mod tests {
         assert_eq!(
             decode_anchor_metadata_json(&raw, ANCHOR_ABI_VERSION, Some(anchor_key)).unwrap_err(),
             "anchor_development_key"
+        );
+    }
+
+    #[test]
+    fn anchor_init_json_requires_ok_plan_key() {
+        let plan_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let raw = json!({
+            "schema": ANCHOR_INIT_SCHEMA,
+            "abiVersion": ANCHOR_ABI_VERSION,
+            "ok": true,
+            "reason": null,
+            "planKey": plan_key
+        })
+        .to_string();
+
+        let init = decode_anchor_init_json(&raw).unwrap();
+
+        assert!(init.ok);
+        assert_eq!(init.plan_key, plan_key);
+        assert_eq!(init.reason, "");
+        assert_eq!(init.raw_json, raw);
+    }
+
+    #[test]
+    fn anchor_init_json_rejects_anchor_reason() {
+        let raw = json!({
+            "schema": ANCHOR_INIT_SCHEMA,
+            "abiVersion": ANCHOR_ABI_VERSION,
+            "ok": false,
+            "reason": "anchor_build_id_mismatch",
+            "planKey": "ignored"
+        })
+        .to_string();
+
+        assert_eq!(
+            decode_anchor_init_json(&raw).unwrap_err(),
+            "anchor_build_id_mismatch"
         );
     }
 

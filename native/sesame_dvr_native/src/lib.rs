@@ -53,6 +53,7 @@ struct IngestConfig {
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
+    timestamp_plan: license_guard::IngestTimestampPlan,
 }
 
 struct SharedState {
@@ -79,6 +80,9 @@ struct IngestStats {
     thread_name: String,
     native_thread_id: AtomicI64,
     copy_audio: bool,
+    timestamp_plan_key: String,
+    timestamp_anchor_backed: bool,
+    timestamp_normalize: bool,
     packets_total: AtomicU64,
     video_packets: AtomicU64,
     audio_packets: AtomicU64,
@@ -115,12 +119,20 @@ struct StreamMetadata {
 }
 
 impl IngestStats {
-    fn new(camera_name: String, thread_name: String, copy_audio: bool) -> Self {
+    fn new(
+        camera_name: String,
+        thread_name: String,
+        copy_audio: bool,
+        timestamp_plan: &license_guard::IngestTimestampPlan,
+    ) -> Self {
         Self {
             camera_name,
             thread_name,
             native_thread_id: AtomicI64::new(0),
             copy_audio,
+            timestamp_plan_key: timestamp_plan.plan_key.clone(),
+            timestamp_anchor_backed: timestamp_plan.anchor_backed,
+            timestamp_normalize: timestamp_plan.timestamp_normalize,
             packets_total: AtomicU64::new(0),
             video_packets: AtomicU64::new(0),
             audio_packets: AtomicU64::new(0),
@@ -335,6 +347,7 @@ fn release_ingest_session() {
 
 fn load(env: Env, _term: Term) -> bool {
     let _ = rustler::resource!(IngestResource, env);
+    segment_index::register_resources(env);
     true
 }
 
@@ -366,11 +379,20 @@ fn nif_start<'a>(
         return Err(Error::Term(Box::new(e.clone())));
     }
 
+    let camera_name = non_empty_value(&camera_name).unwrap_or_else(|| "unknown".to_string());
+    let timestamp_plan =
+        match license_guard::ingest_timestamp_plan(&camera_name, &source, copy_audio) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => license_guard::IngestTimestampPlan::default(),
+            Err(error) => {
+                return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env))
+            }
+        };
+
     if let Err(error) = reserve_ingest_session() {
         return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
     }
 
-    let camera_name = non_empty_value(&camera_name).unwrap_or_else(|| "unknown".to_string());
     let thread_name = ingest_thread_name(&camera_name);
 
     let config = IngestConfig {
@@ -386,13 +408,19 @@ fn nif_start<'a>(
         },
         rtsp_transport_tcp,
         copy_audio,
+        timestamp_plan,
     };
 
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
-        stats: IngestStats::new(camera_name, thread_name.clone(), config.copy_audio),
+        stats: IngestStats::new(
+            camera_name,
+            thread_name.clone(),
+            config.copy_audio,
+            &config.timestamp_plan,
+        ),
     });
 
     let thread_shared = Arc::clone(&shared);
@@ -461,8 +489,23 @@ fn nif_webrtc_whep_offer(
     };
 
     let audio_codec = webrtc_live::WebrtcAudioCodec::from_name(&audio_codec);
+    let sample_plan = match license_guard::webrtc_codec_sample_plan(
+        &camera_name,
+        codec.label(),
+        audio_codec.map(|codec| codec.label()),
+    ) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => license_guard::WebrtcSamplePlan::default(),
+        Err(error) => {
+            return Ok((
+                atoms::error(),
+                String::new(),
+                license_guard::error_string(error),
+            ))
+        }
+    };
 
-    match webrtc_live::whep_offer(camera_name, offer_sdp, codec, audio_codec) {
+    match webrtc_live::whep_offer(camera_name, offer_sdp, codec, audio_codec, sample_plan) {
         Ok(answer) => Ok((atoms::ok(), answer.session_id, answer.answer_sdp)),
         Err(reason) => Ok((atoms::error(), String::new(), reason)),
     }
@@ -475,7 +518,7 @@ fn nif_webrtc_close(session_id: String) -> Atom {
 }
 
 #[rustler::nif]
-fn nif_webrtc_sessions() -> Vec<(String, String, u64, u64, bool)> {
+fn nif_webrtc_sessions() -> Vec<(String, String, u64, u64, bool, String, bool)> {
     webrtc_live::list_sessions()
         .into_iter()
         .map(|session| {
@@ -485,6 +528,8 @@ fn nif_webrtc_sessions() -> Vec<(String, String, u64, u64, bool)> {
                 session.created_unix_ms,
                 session.age_ms,
                 session.closed,
+                session.sample_plan_key,
+                session.sample_plan_anchor_backed,
             )
         })
         .collect()
@@ -539,6 +584,9 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put("nativeThreadName", stats.thread_name.clone())?
         .map_put("copyAudio", stats.copy_audio)?
+        .map_put("timestampPlanKey", stats.timestamp_plan_key.clone())?
+        .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
+        .map_put("timestampNormalize", stats.timestamp_normalize)?
         .map_put("packetsTotal", stats.packets_total.load(Ordering::Relaxed))?
         .map_put("videoPackets", stats.video_packets.load(Ordering::Relaxed))?
         .map_put("audioPackets", stats.audio_packets.load(Ordering::Relaxed))?
@@ -646,7 +694,15 @@ fn nif_export_mp4<'a>(env: Env<'a>, input_url: String, output_path: String) -> N
         return Ok((atoms::error(), e.clone()).encode(env));
     }
 
-    match export_mp4(&input_url, &output_path) {
+    let timestamp_plan = match license_guard::mp4_export_timestamp_plan(&input_url) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => license_guard::IngestTimestampPlan::default(),
+        Err(error) => {
+            return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+        }
+    };
+
+    match export_mp4(&input_url, &output_path, &timestamp_plan) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
@@ -1102,6 +1158,7 @@ fn process_ingest_packet(
     {
         for packet in filter.filter_packet(packet)? {
             write_mapped_ingest_packet(
+                &config.timestamp_plan,
                 shared,
                 ist_index,
                 mapped as usize,
@@ -1118,6 +1175,7 @@ fn process_ingest_packet(
     }
 
     write_mapped_ingest_packet(
+        &config.timestamp_plan,
         shared,
         ist_index,
         mapped as usize,
@@ -1132,6 +1190,7 @@ fn process_ingest_packet(
 
 #[allow(clippy::too_many_arguments)]
 fn write_mapped_ingest_packet(
+    timestamp_plan: &license_guard::IngestTimestampPlan,
     shared: &SharedState,
     ist_index: usize,
     mapped: usize,
@@ -1156,7 +1215,7 @@ fn write_mapped_ingest_packet(
     );
     packet.set_position(-1);
     packet.set_stream(mapped);
-    normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped]);
+    normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped], timestamp_plan);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
@@ -1274,7 +1333,11 @@ fn sane_duration(duration: i64, estimated_duration: i64) -> i64 {
     }
 }
 
-fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
+fn export_mp4(
+    input_url: &str,
+    output_path: &str,
+    timestamp_plan: &license_guard::IngestTimestampPlan,
+) -> Result<(), String> {
     let mut input_options = Dictionary::new();
     input_options.set("fflags", "+genpts");
 
@@ -1354,7 +1417,11 @@ fn export_mp4(input_url: &str, output_path: &str) -> Result<(), String> {
         );
         packet.set_position(-1);
         packet.set_stream(mapped as usize);
-        normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped as usize]);
+        normalize_packet_timestamps(
+            &mut packet,
+            &mut timestamp_states[mapped as usize],
+            timestamp_plan,
+        );
 
         write_packet_with_next_duration(packet, &mut pending_packets[mapped as usize], &mut octx)?;
     }
@@ -1512,7 +1579,15 @@ fn encode_jpeg_frame(frame: &frame::Video, output_path: &str) -> Result<(), Stri
     }
 }
 
-fn normalize_packet_timestamps(packet: &mut ffmpeg::Packet, state: &mut TimestampState) {
+fn normalize_packet_timestamps(
+    packet: &mut ffmpeg::Packet,
+    state: &mut TimestampState,
+    plan: &license_guard::IngestTimestampPlan,
+) {
+    if !plan.timestamp_normalize {
+        return;
+    }
+
     // Match ffmpeg CLI muxing behavior for RTSP cameras that emit slightly
     // non-monotonic or near-wrap RTP timestamps; libavformat alone rejects
     // those packets in a NIF or passes oversized fMP4 timestamps to movenc.
@@ -1528,26 +1603,39 @@ fn normalize_packet_timestamps(packet: &mut ffmpeg::Packet, state: &mut Timestam
         packet.set_pts(Some(raw_dts));
     }
 
-    let unwrapped_dts = unwrap_dts(raw_dts, state);
+    let unwrapped_dts = if plan.rtp_wrap {
+        unwrap_dts(raw_dts, state)
+    } else {
+        state.last_raw_dts = Some(raw_dts);
+        raw_dts
+    };
     let base_dts = *state.base_dts.get_or_insert(unwrapped_dts);
     let mut dts = unwrapped_dts.saturating_sub(base_dts);
 
     let mut pts = packet
         .pts()
-        .map(|pts| unwrap_pts(pts, state.wrap_offset, unwrapped_dts))
+        .map(|pts| {
+            if plan.rtp_wrap {
+                unwrap_pts(pts, state.wrap_offset, unwrapped_dts)
+            } else {
+                pts
+            }
+        })
         .unwrap_or(unwrapped_dts)
         .saturating_sub(base_dts);
 
-    if let Some(previous_dts) = state.last_dts {
-        if dts <= previous_dts {
-            let adjusted_dts = previous_dts.saturating_add(1);
-            let delta = adjusted_dts.saturating_sub(dts);
-            dts = adjusted_dts;
-            pts = pts.saturating_add(delta);
+    if plan.monotonic_dts {
+        if let Some(previous_dts) = state.last_dts {
+            if dts <= previous_dts {
+                let adjusted_dts = previous_dts.saturating_add(1);
+                let delta = adjusted_dts.saturating_sub(dts);
+                dts = adjusted_dts;
+                pts = pts.saturating_add(delta);
+            }
         }
     }
 
-    if pts < dts {
+    if plan.pts_clamp && pts < dts {
         pts = dts;
     }
 

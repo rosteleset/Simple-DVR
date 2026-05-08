@@ -9,7 +9,15 @@ defmodule SesameDvr.DVR.Timestamps do
     case NativeSegmentIndex.parse_segment_filename(filename) do
       {:ok, unix} -> {:ok, unix}
       {:error, :bad_filename} -> {:error, :bad_filename}
-      :error -> parse_segment_filename_elixir(filename)
+      :error -> parse_segment_filename_fallback(filename)
+    end
+  end
+
+  defp parse_segment_filename_fallback(filename) do
+    if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      parse_segment_filename_elixir(filename)
+    else
+      {:error, :native_unavailable}
     end
   end
 

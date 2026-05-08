@@ -82,6 +82,30 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     assert checked == PlaylistBuilder.build_entries(entries, :vod, 4)
   end
 
+  test "checked build matches Elixir builder for live playlist entries" do
+    entries = [
+      %{
+        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.m4s",
+        init_uri: "/dvr/cam1/init.mp4",
+        duration: 3.96
+      },
+      %{
+        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161504.m4s",
+        init_uri: "/dvr/cam1/init.mp4",
+        duration: 4.04
+      },
+      %{
+        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161920.m4s",
+        init_uri: "/dvr/cam1/init-next.mp4",
+        discontinuity: true,
+        duration: 4.2
+      }
+    ]
+
+    assert {:ok, checked} = PlaylistBuilder.build_entries_checked(entries, :live, 4, 15)
+    assert checked == PlaylistBuilder.build_entries(entries, :live, 4, 15)
+  end
+
   test "checked build falls back to Elixir only for unprotected runtime" do
     entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
     native_builder = fn _entries, _mode, _segment_duration, _media_sequence -> :unavailable end

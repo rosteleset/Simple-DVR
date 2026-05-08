@@ -465,7 +465,12 @@ defmodule SesameDvr.LicenseGuardTest do
 
   test "native guard loads anchor metadata and pins anchor key sha256" do
     if FFmpegIngest.anchor_api_available?() and System.find_executable("cargo") do
-      on_exit(fn -> FFmpegIngest.anchor_clear() end)
+      FFmpegIngest.license_clear()
+
+      on_exit(fn ->
+        FFmpegIngest.anchor_clear()
+        FFmpegIngest.license_clear()
+      end)
 
       secret_hex = "0123456789abcdef0123456789abcdef"
       anchor_key_sha = secret_hex |> decode_hex!() |> sha256_hex()
@@ -489,6 +494,8 @@ defmodule SesameDvr.LicenseGuardTest do
             "build-test",
             "--build-channel",
             "protected",
+            "--policy-id",
+            "policy-test",
             "--secret-hex",
             secret_hex,
             "--out-dir",
@@ -513,8 +520,23 @@ defmodule SesameDvr.LicenseGuardTest do
                abiVersion: 1,
                handshake: "hmac-sha256-v1",
                anchorKeySha256: ^anchor_key_sha,
-               developmentKey: false
+               policyId: "policy-test",
+               developmentKey: false,
+               initOk: true,
+               initPlanKey: init_plan_key,
+               handshakeOk: true,
+               handshakeChallengeSha256: handshake_challenge_sha,
+               handshakeResponseSha256: handshake_response_sha,
+               functions: %{anchorChallengeResponse: true, anchorInit: true}
              } = FFmpegIngest.anchor_status()
+
+      assert byte_size(init_plan_key) == 64
+      assert byte_size(handshake_challenge_sha) == 64
+      assert byte_size(handshake_response_sha) == 64
+
+      assert :ok = FFmpegIngest.anchor_refresh_handshake()
+
+      assert %{loaded: true, valid: true, handshakeOk: true} = FFmpegIngest.anchor_status()
     else
       assert FFmpegIngest.anchor_status().valid == false
     end
@@ -528,6 +550,7 @@ defmodule SesameDvr.LicenseGuardTest do
       license_path = write_license_document(valid_document(private_key))
       secret_hex = "fedcba9876543210fedcba9876543210"
       anchor_key_sha = secret_hex |> decode_hex!() |> sha256_hex()
+      fingerprint_sha = sha256_hex("host-fp")
 
       out_dir =
         Path.join(
@@ -542,15 +565,15 @@ defmodule SesameDvr.LicenseGuardTest do
           Path.expand("../../scripts/build-license-anchor.sh", __DIR__),
           [
             "--fingerprint-sha256",
-            String.duplicate("b", 64),
+            fingerprint_sha,
             "--activation-id",
             "act-test",
             "--license-id",
             "lic-test",
             "--build-id",
-            "build-test",
+            Map.fetch!(@version_info, :buildId),
             "--build-channel",
-            "protected",
+            Map.fetch!(@version_info, :channel),
             "--secret-hex",
             secret_hex,
             "--out-dir",
@@ -589,14 +612,105 @@ defmodule SesameDvr.LicenseGuardTest do
                sha256: ^anchor_sha,
                abiVersion: 1,
                anchorKeySha256: ^anchor_key_sha,
+               fingerprintSha256: ^fingerprint_sha,
                expectedSha256: ^anchor_sha,
                expectedAnchorKeySha256: ^anchor_key_sha,
                expectedAbiVersion: "1",
-               anchorId: "anc-test"
+               anchorId: "anc-test",
+               initOk: true,
+               initPlanKey: init_plan_key,
+               initJson: init_json,
+               handshakeOk: true,
+               handshakeResponseSha256: handshake_response_sha
              } = status.anchor
 
-      assert %{loaded: true, valid: true, anchorKeySha256: ^anchor_key_sha} =
+      assert byte_size(init_plan_key) == 64
+      assert init_json =~ "sesame-dvr-license-anchor-init-v1"
+      assert byte_size(handshake_response_sha) == 64
+
+      assert %{
+               loaded: true,
+               valid: true,
+               anchorKeySha256: ^anchor_key_sha,
+               initOk: true,
+               handshakeOk: true,
+               functions: %{anchorChallengeResponse: true, anchorInit: true}
+             } =
                FFmpegIngest.anchor_status()
+
+      refreshed = LicenseGuard.refresh(pid)
+      assert refreshed.anchor.loaded == true
+      assert refreshed.anchor.valid == true
+      assert refreshed.anchor.handshakeOk == true
+    else
+      assert FFmpegIngest.anchor_status().valid == false
+    end
+  end
+
+  test "native guard rejects anchor built for a different fingerprint" do
+    if FFmpegIngest.anchor_api_available?() and System.find_executable("cargo") do
+      on_exit(fn -> FFmpegIngest.anchor_clear() end)
+
+      {private_key, public_key} = rsa_key_pair()
+      license_path = write_license_document(valid_document(private_key))
+      secret_hex = "102030405060708090a0b0c0d0e0f000"
+      anchor_key_sha = secret_hex |> decode_hex!() |> sha256_hex()
+
+      out_dir =
+        Path.join(
+          System.tmp_dir!(),
+          "sms_license_guard_anchor_mismatch_#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(out_dir) end)
+
+      {output, 0} =
+        System.cmd(
+          Path.expand("../../scripts/build-license-anchor.sh", __DIR__),
+          [
+            "--fingerprint-sha256",
+            String.duplicate("d", 64),
+            "--activation-id",
+            "act-test",
+            "--license-id",
+            "lic-test",
+            "--build-id",
+            Map.fetch!(@version_info, :buildId),
+            "--build-channel",
+            Map.fetch!(@version_info, :channel),
+            "--secret-hex",
+            secret_hex,
+            "--out-dir",
+            out_dir
+          ],
+          stderr_to_stdout: true
+        )
+
+      anchor_path = output |> String.split("\n", trim: true) |> List.last()
+      anchor_sha = File.read!(anchor_path) |> sha256_hex()
+      metadata_path = tmp_json_path("sms_license_guard_anchor_mismatch_metadata")
+
+      File.write!(
+        metadata_path,
+        Jason.encode!(%{
+          "anchorId" => "anc-mismatch",
+          "artifactStatus" => "ready",
+          "sha256" => anchor_sha,
+          "anchorKeySha256" => anchor_key_sha,
+          "abiVersion" => 1
+        })
+      )
+
+      {:ok, pid} =
+        start_guard(license_path, public_key, "host-fp",
+          anchor_opts: [path: anchor_path, metadata_path: metadata_path]
+        )
+
+      status = LicenseGuard.status(pid)
+
+      assert status.anchor.valid == false
+      assert status.anchor.reason == "anchor_fingerprint_mismatch"
+      assert FFmpegIngest.anchor_status().reason == "anchor_fingerprint_mismatch"
     else
       assert FFmpegIngest.anchor_status().valid == false
     end
@@ -668,9 +782,19 @@ defmodule SesameDvr.LicenseGuardTest do
                functions: %{
                  segmentIndexRangeBoundary: true,
                  segmentIndexRangeBatchBoundary: true,
-                 hlsPlaylistFinalize: true
-               }
+                 hlsPlaylistFinalize: true,
+                 anchorChallengeResponse: true,
+                 anchorInit: true,
+                 anchorCapabilities: true
+               },
+               initOk: true,
+               initPlanKey: init_plan_key,
+               handshakeOk: true,
+               capabilitiesJson: capabilities_json
              } = FFmpegIngest.anchor_status()
+
+      assert byte_size(init_plan_key) == 64
+      assert capabilities_json =~ "sesame-dvr-license-anchor-capabilities-v1"
 
       assert FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0) ==
                {:ok, [%{from: 0, duration: 40}]}
@@ -678,6 +802,68 @@ defmodule SesameDvr.LicenseGuardTest do
       assert {:ok, finalized_playlist} = FFmpegIngest.hls_playlist_finalize(playlist)
       assert String.starts_with?(finalized_playlist, playlist)
       assert finalized_playlist =~ "# sesame-dvr-anchor:"
+    else
+      assert FFmpegIngest.anchor_status().valid == false
+    end
+  end
+
+  test "stub anchor without functional algorithms breaks guarded native compatibility paths" do
+    if FFmpegIngest.license_api_available?() and FFmpegIngest.anchor_api_available?() and
+         host_rustc_path() do
+      on_exit(fn ->
+        FFmpegIngest.anchor_clear()
+        FFmpegIngest.license_clear()
+      end)
+
+      anchor_key_sha = sha256_hex("stub-anchor-key")
+
+      metadata_json =
+        Jason.encode!(%{
+          schema: "sesame-dvr-license-anchor-v1",
+          abiVersion: 1,
+          handshake: "stub-sha256-v1",
+          anchorKeySha256: anchor_key_sha,
+          licenseId: "lic-test"
+        })
+
+      out_dir =
+        Path.join(
+          System.tmp_dir!(),
+          "sms_stub_anchor_#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(out_dir) end)
+
+      {anchor_path, anchor_sha} = build_stub_anchor!(out_dir, metadata_json)
+
+      assert :ok =
+               FFmpegIngest.license_load(%{
+                 effective: %{valid: true},
+                 license: %{licenseId: "lic-test", features: ["protected"]},
+                 version: %{anchor: %{required: true}}
+               })
+
+      assert :ok = FFmpegIngest.anchor_load(anchor_path, anchor_sha, anchor_key_sha)
+
+      assert %{
+               loaded: true,
+               valid: true,
+               functions: %{
+                 anchorChallengeResponse: true,
+                 segmentIndexRangeBatchBoundary: false,
+                 segmentIndexNormalizeEntriesBatch: false,
+                 hlsPlaylistFinalize: false
+               }
+             } = FFmpegIngest.anchor_status()
+
+      entries = [%{unix: 0}, %{unix: 10}]
+
+      assert FFmpegIngest.segment_index_ranges_from_entries(entries, 4.0) ==
+               {:error,
+                "anchor_missing_symbol:sesame_anchor_segment_index_normalize_entry_durations_us"}
+
+      assert FFmpegIngest.hls_playlist_finalize("#EXTM3U\n#EXT-X-VERSION:7\n") ==
+               {:error, "anchor_missing_symbol:sesame_anchor_hls_playlist_tag_write"}
     else
       assert FFmpegIngest.anchor_status().valid == false
     end
@@ -946,6 +1132,93 @@ defmodule SesameDvr.LicenseGuardTest do
                     "https://license-2.sesameware.com/sesame-dvr-license/v1/lease/renew"}
   end
 
+  test "renews expired offline license when server returns replacement license" do
+    {private_key, public_key} = rsa_key_pair()
+
+    path =
+      write_license_document(
+        valid_document(private_key, %{
+          "customerId" => "trial",
+          "expiresAt" => "2026-04-27T00:00:00Z",
+          "limits" => %{"maxStreams" => 4}
+        })
+      )
+
+    replacement =
+      valid_document(private_key, %{
+        "customerId" => "customer-acme",
+        "expiresAt" => "2031-01-01T00:00:00Z",
+        "features" => ["protected", "webrtc", "onvif"],
+        "limits" => %{"maxStreams" => 64, "retentionDays" => 365}
+      })
+
+    lease =
+      valid_lease_document(private_key, %{
+        "features" => ["protected", "webrtc", "onvif"],
+        "limits" => %{"maxStreams" => 64, "retentionDays" => 365},
+        "issuedAt" => "2026-04-28T12:00:00Z",
+        "validUntil" => "2026-04-29T12:00:00Z"
+      })
+
+    lease_path = tmp_json_path("sms_license_replacement_lease")
+    state_path = tmp_json_path("sms_license_replacement_state")
+    parent = self()
+
+    http_client = fn url, request, _opts ->
+      send(parent, {:renewal_request, url, request})
+
+      {:ok,
+       %{
+         "ok" => true,
+         "lease" => lease,
+         "replacementLicense" => replacement,
+         "renewalIntervalSeconds" => 900
+       }}
+    end
+
+    assert {:ok, %{"status" => "ok", "leaseValidUntil" => "2026-04-29T12:00:00Z"}} =
+             LicenseRenewal.renew_now(
+               [
+                 path: path,
+                 required: true,
+                 fingerprint: "host-fp",
+                 now: @now,
+                 public_key: public_key,
+                 version_info: @version_info
+               ],
+               lease_opts(lease_path),
+               renew_url: "https://license.example.test/v1/lease/renew",
+               state_path: state_path,
+               http_client: http_client,
+               telemetry_payload: %{}
+             )
+
+    assert_receive {:renewal_request, "https://license.example.test/v1/lease/renew",
+                    %{
+                      "licenseId" => "lic-test",
+                      "fingerprint" => "host-fp",
+                      "buildChannel" => "bootstrap-customer-specific"
+                    }}
+
+    installed = File.read!(path) |> Jason.decode!()
+    assert installed["payload"]["customerId"] == "customer-acme"
+    assert installed["payload"]["expiresAt"] == "2031-01-01T00:00:00Z"
+    assert installed["payload"]["limits"] == %{"maxStreams" => 64, "retentionDays" => 365}
+
+    status =
+      License.status(
+        path: path,
+        required: true,
+        fingerprint: "host-fp",
+        now: @now,
+        public_key: public_key,
+        version_info: @version_info
+      )
+
+    assert status.valid == true
+    assert status.license.customerId == "customer-acme"
+  end
+
   test "does not try reserve renewal URL after non-retryable primary rejection" do
     {private_key, public_key} = rsa_key_pair()
     path = write_license_document(valid_document(private_key))
@@ -1198,6 +1471,105 @@ defmodule SesameDvr.LicenseGuardTest do
   defp decode_hex!(value), do: Base.decode16!(value, case: :mixed)
 
   defp sha256_hex(value), do: :crypto.hash(:sha256, value) |> Base.encode16(case: :lower)
+
+  defp build_stub_anchor!(out_dir, metadata_json) do
+    File.mkdir_p!(out_dir)
+    source_path = Path.join(out_dir, "stub_anchor.rs")
+    anchor_path = Path.join(out_dir, "license_anchor_stub.so")
+
+    File.write!(
+      source_path,
+      """
+      use std::fmt::Write;
+      use std::ptr;
+      use std::slice;
+
+      const METADATA: &str = r###"#{metadata_json}"###;
+
+      #[no_mangle]
+      pub extern "C" fn sesame_anchor_abi_version() -> u32 {
+          1
+      }
+
+      #[no_mangle]
+      pub unsafe extern "C" fn sesame_anchor_metadata_json_write(
+          out: *mut u8,
+          capacity: usize,
+      ) -> usize {
+          write_bytes(METADATA.as_bytes(), out, capacity)
+      }
+
+      #[no_mangle]
+      pub unsafe extern "C" fn sesame_anchor_challenge_response_write(
+          challenge_ptr: *const u8,
+          challenge_len: usize,
+          out: *mut u8,
+          capacity: usize,
+      ) -> usize {
+          let challenge = if challenge_ptr.is_null() || challenge_len == 0 {
+              &[]
+          } else {
+              slice::from_raw_parts(challenge_ptr, challenge_len)
+          };
+
+          let mut response = String::with_capacity(64);
+
+          for seed in 0..4_u64 {
+              let mut hash = 0xcbf29ce484222325_u64 ^ seed;
+
+              for byte in challenge {
+                  hash ^= *byte as u64;
+                  hash = hash.wrapping_mul(0x100000001b3);
+              }
+
+              write!(&mut response, "{:016x}", hash).unwrap();
+          }
+
+          write_bytes(response.as_bytes(), out, capacity)
+      }
+
+      unsafe fn write_bytes(bytes: &[u8], out: *mut u8, capacity: usize) -> usize {
+          if out.is_null() || capacity == 0 {
+              return bytes.len();
+          }
+
+          if capacity < bytes.len() {
+              return 0;
+          }
+
+          ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+          bytes.len()
+      }
+      """
+    )
+
+    {output, status} =
+      System.cmd(
+        host_rustc_path(),
+        ["--crate-type", "cdylib", "-O", source_path, "-o", anchor_path],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, output
+    {anchor_path, File.read!(anchor_path) |> sha256_hex()}
+  end
+
+  defp host_rustc_path do
+    cond do
+      darwin_arm64?() and File.exists?("/opt/homebrew/bin/rustc") ->
+        "/opt/homebrew/bin/rustc"
+
+      true ->
+        System.find_executable("rustc")
+    end
+  end
+
+  defp darwin_arm64? do
+    match?({:unix, :darwin}, :os.type()) and
+      match?({"arm64\n", 0}, System.cmd("uname", ["-m"], stderr_to_stdout: true))
+  rescue
+    _error -> false
+  end
 
   defp valid_lease_document(private_key, overrides \\ %{}) do
     payload =

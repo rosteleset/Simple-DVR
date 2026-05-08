@@ -707,6 +707,155 @@ scripts/segment-index-backend-compare.sh \
 пишет `elixir.json`, `native.json`, `summary.json` и падает, если базовая
 совместимость counts/ranges не совпала.
 
+Duration inference для `RangeBuilder.with_inferred_durations/2` тоже проходит
+через batch NIF. В protected runtime используется guarded path
+`segment_index_infer_entry_durations`, который при `anchorRequired=true`
+вызывает anchor export
+`sesame_anchor_segment_index_normalize_entry_durations_us` одним batch-вызовом.
+В unprotected/dev сохраняется common-core NIF и Elixir fallback.
+
+Live/archive media playlist для обычного HLS fMP4 `.m4s` path строится прямо
+из `SegmentIndex` native resource:
+
+- `SegmentIndex.live_playlist/2`;
+- `SegmentIndex.archive_playlist/3`;
+- NIF `segment_index_resource_live_playlist`;
+- NIF `segment_index_resource_archive_playlist`.
+
+Этот fast path выбирает entries из native resource, применяет batch duration
+inference/anchor normalization, резолвит `init_map.json` ranges и формирует HLS
+media playlist без промежуточного BEAM списка hydrated entries. Если выбранные
+entries содержат self-initializing archive `.fmp4`, NIF возвращает
+`:unsupported`, и web layer использует существующий Elixir fallback с
+byterange/MP4 probing только в unprotected/dev runtime. В protected runtime
+недоступный `SegmentIndex` native playlist считается fail-closed ошибкой:
+live/archive web path не собирает media playlist из hydrated Elixir entries,
+чтобы не обходить native-resource boundary.
+
+Для проверки уже запущенного сервиса есть management endpoint:
+
+```text
+GET /api/system/segment_index_profile?iterations=20&range_seconds=3600
+```
+
+Он выполняется внутри живой VM и поэтому видит реальные `SegmentIndex`
+процессы, `nativeResource` presence, process reductions delta и latency
+live/range/latest/ranges plus live/archive playlist generation. Для RBT и
+production-like стендов основной wrapper собирает evidence bundle:
+
+```bash
+SESAME_DVR_BASE_URL=https://rbt.sesameware.com:8443 \
+SESAME_DVR_MANAGEMENT_TOKEN=... \
+scripts/segment-index-production-evidence.sh \
+  --baseline /tmp/segment-index-live-before.json \
+  --out-dir /tmp/segment-index-production-evidence \
+  --soak-duration-seconds 86400 \
+  --soak-interval-seconds 300
+```
+
+Он пишет `manifest.json`, текущий `live-sample.json`, optional
+`live-soak/summary.json`, optional `anchor-overhead.json` и formal
+`live-acceptance.json`, если задан `--baseline`. Если вместе с baseline
+запущен soak, wrapper дополнительно пишет `live-soak-acceptance.json`, где
+candidate это `live-soak/summary.json`. Soak acceptance дополнительно требует,
+чтобы `observedDurationSeconds` был не меньше requested soak duration, а
+`completedRequestedWindow` был `true`, sample count был не меньше ожидаемого
+`ceil(duration/interval)`, а `versionValues` содержал ровно один build/version
+value без rollback/drift. Anchor overhead по умолчанию пропускается, потому что
+его надо снимать на production-like CPU; для acceptance его надо требовать явно
+через `--with-anchor-overhead`. Этот режим добавляет strict acceptance:
+production evidence bundle падает, если `withinNoise.ok != true`.
+Live API запросы в sample/soak runner-ах имеют bounded curl timeout
+(`--curl-connect-timeout`, `--curl-max-time`), поэтому один подвисший HTTP
+запрос превращается в failed sample, а не в бесконечно зависший 24h soak.
+
+Отдельный live sample можно собрать низкоуровневым wrapper-ом:
+
+```bash
+SESAME_DVR_BASE_URL=https://rbt.sesameware.com:8443 \
+SESAME_DVR_MANAGEMENT_TOKEN=... \
+scripts/segment-index-live-ab-sample.sh \
+  --iterations 40 \
+  --range-seconds 3600 \
+  --beam-duration-ms 5000 \
+  --out /tmp/segment-index-live-ab.json
+```
+
+Wrapper сохраняет в один JSON `segment_index_profile`, `beam_profile` и
+`system/status`, чтобы одним файлом закрывать production A/B/soak evidence.
+Для длительного окна есть soak wrapper:
+
+```bash
+SESAME_DVR_BASE_URL=https://rbt.sesameware.com:8443 \
+SESAME_DVR_MANAGEMENT_TOKEN=... \
+scripts/segment-index-live-soak.sh \
+  --duration-seconds 86400 \
+  --interval-seconds 300 \
+  --iterations 20 \
+  --out-dir /tmp/segment-index-live-soak
+```
+
+Он сохраняет отдельный sample на каждый interval и пишет `summary.json`.
+Exit code `2` означает failed samples/curl/API errors, `3` означает, что хотя
+бы в одном sample был `nativeResourceMissing > 0`. Такой отчёт нужен для
+закрытия production-like 24h no-crash/no-rollback evidence. Summary также
+содержит `requestedDurationSeconds`, `observedDurationSeconds` и
+`completedRequestedWindow`, чтобы acceptance мог отличить полный 24h soak от
+короткого smoke.
+
+Для A/B acceptance есть отдельный checker:
+
+```bash
+scripts/segment-index-live-ab-acceptance.py \
+  --baseline /tmp/segment-index-live-before.json \
+  --candidate /tmp/segment-index-live-after.json \
+  --out /tmp/segment-index-live-acceptance.json
+```
+
+Он принимает live sample JSON или live soak `summary.json` и проверяет:
+native resource present, no failures/errors, `entries_in_range` p99 не хуже
+baseline и SegmentIndex reductions drop не меньше 50%. Для soak summary можно
+добавить `--min-duration-seconds 86400`, чтобы проверить длительность окна.
+Для soak evidence также есть `--min-samples` и `--require-single-version`.
+Если reductions нет в одном из отчётов, можно явно добавить
+`--allow-missing-reductions`, но такой режим не закрывает CPU acceptance
+checkbox.
+
+Для проверки уже собранного evidence bundle без повторного запуска сервиса есть
+offline verifier:
+
+```bash
+scripts/segment-index-production-evidence-verify.py \
+  --bundle /tmp/segment-index-production-evidence \
+  --require-soak \
+  --min-duration-seconds 86400 \
+  --min-samples 288 \
+  --require-single-version \
+  --require-anchor-overhead \
+  --out /tmp/segment-index-production-evidence/verify.json
+```
+
+Он проверяет `manifest.json`, live sample, acceptance reports, soak duration /
+sample count / version stability и `anchor-overhead.json` с
+`withinNoise.ok == true`.
+
+Для anchor overhead используется:
+
+```bash
+scripts/segment-index-anchor-overhead.sh \
+  --entries 10000 \
+  --iterations 200 \
+  --require-within-noise \
+  --json-out /tmp/segment-index-anchor-overhead.json
+```
+
+Отчёт сравнивает common core, повторный common core и guarded anchor path. Поля
+`noise` и `withinNoise` показывают, находится ли guarded overhead внутри
+core/core noise envelope для конкретного host-а. Production acceptance по
+anchor overhead закрывать только отчётом с production-like CPU, где
+`withinNoise.ok == true`; с `--require-within-noise` нарушение этого условия
+даёт exit code `2`.
+
 Production-like synthetic A/B 2026-05-07 на `rbt.rosintek.net` (Ubuntu 24.04
 x86_64, 10000 segments, 200 iterations) показал:
 

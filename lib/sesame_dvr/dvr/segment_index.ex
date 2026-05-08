@@ -37,10 +37,21 @@ defmodule SesameDvr.DVR.SegmentIndex do
     GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
   end
 
+  def live_playlist(camera_name, window)
+      when is_binary(camera_name) and is_integer(window) and window >= 0 do
+    GenServer.call(Names.segment_index(camera_name), {:live_playlist, window})
+  end
+
   def entries_in_range(camera_name, from_unix, to_unix)
       when is_binary(camera_name) and is_integer(from_unix) and from_unix >= 0 and
              is_integer(to_unix) and to_unix >= 0 do
     GenServer.call(Names.segment_index(camera_name), {:entries_in_range, from_unix, to_unix})
+  end
+
+  def archive_playlist(camera_name, from_unix, to_unix)
+      when is_binary(camera_name) and is_integer(from_unix) and from_unix >= 0 and
+             is_integer(to_unix) and to_unix >= 0 do
+    GenServer.call(Names.segment_index(camera_name), {:archive_playlist, from_unix, to_unix})
   end
 
   def latest_entry(camera_name) when is_binary(camera_name) do
@@ -180,6 +191,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         recent_hour_entries_dirty: false,
         recent_hour_keys: [],
         entries_array: :array.new(),
+        native_resource: nil,
         pending_segment_paths: %{},
         segment_apply_scheduled: false,
         hour_metadata: %{},
@@ -216,13 +228,20 @@ defmodule SesameDvr.DVR.SegmentIndex do
         "dvr.segment_index.live_entries",
         %{camera: state.camera.name, total_count: state.total_count, window: window},
         fn ->
-          entries =
-            state.entries_array
-            |> take_last_entries(state.total_count, window)
-            |> hydrate_entries(state)
-
-          %{entries: entries, total_count: state.total_count}
+          live_entries_reply(state, window)
         end
+      )
+
+    {:reply, reply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_call({:live_playlist, window}, _from, state) do
+    reply =
+      Profiling.span(
+        "dvr.segment_index.live_playlist",
+        %{camera: state.camera.name, total_count: state.total_count, window: window},
+        fn -> live_playlist_reply(state, window) end
       )
 
     {:reply, reply, state, :hibernate}
@@ -239,11 +258,24 @@ defmodule SesameDvr.DVR.SegmentIndex do
           to_unix: to_unix,
           total_count: state.total_count
         },
-        fn ->
-          state.entries_array
-          |> entries_in_range(state.total_count, from_unix, to_unix)
-          |> hydrate_entries(state)
-        end
+        fn -> entries_in_range_reply(state, from_unix, to_unix) end
+      )
+
+    {:reply, reply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_call({:archive_playlist, from_unix, to_unix}, _from, state) do
+    reply =
+      Profiling.span(
+        "dvr.segment_index.archive_playlist",
+        %{
+          camera: state.camera.name,
+          from_unix: from_unix,
+          to_unix: to_unix,
+          total_count: state.total_count
+        },
+        fn -> archive_playlist_reply(state, from_unix, to_unix) end
       )
 
     {:reply, reply, state, :hibernate}
@@ -251,12 +283,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_call(:latest_entry, _from, state) do
-    {:reply, hydrate_entry(state.latest_entry, state), state, :hibernate}
+    {:reply, latest_entry_reply(state), state, :hibernate}
   end
 
   @impl true
   def handle_call(:ranges, _from, state) do
-    {:reply, state.ranges, state, :hibernate}
+    {:reply, ranges_reply(state), state, :hibernate}
   end
 
   @impl true
@@ -685,6 +717,104 @@ defmodule SesameDvr.DVR.SegmentIndex do
       :error ->
         state
     end
+  end
+
+  defp live_entries_reply(%{native_resource: resource} = state, window)
+       when not is_nil(resource) do
+    case NativeSegmentIndex.live_entries(resource, window) do
+      %{"entries" => entries, "totalCount" => total_count} when is_list(entries) ->
+        %{entries: hydrate_entries(entries, state), total_count: total_count}
+
+      _other ->
+        live_entries_reply_elixir(state, window)
+    end
+  end
+
+  defp live_entries_reply(state, window), do: live_entries_reply_elixir(state, window)
+
+  defp live_entries_reply_elixir(state, window) do
+    entries =
+      state.entries_array
+      |> take_last_entries(state.total_count, window)
+      |> hydrate_entries(state)
+
+    %{entries: entries, total_count: state.total_count}
+  end
+
+  defp live_playlist_reply(%{native_resource: resource} = state, window)
+       when not is_nil(resource) do
+    case NativeSegmentIndex.live_playlist(
+           resource,
+           state.camera.name,
+           init_ranges(state),
+           window,
+           state.segment_duration
+         ) do
+      {:ok, playlist} -> {:ok, playlist}
+      _other -> :error
+    end
+  end
+
+  defp live_playlist_reply(_state, _window), do: :error
+
+  defp entries_in_range_reply(%{native_resource: resource} = state, from_unix, to_unix)
+       when not is_nil(resource) do
+    case NativeSegmentIndex.entries_in_range(resource, from_unix, to_unix) do
+      {:ok, entries} when is_list(entries) -> hydrate_entries(entries, state)
+      _other -> entries_in_range_reply_elixir(state, from_unix, to_unix)
+    end
+  end
+
+  defp entries_in_range_reply(state, from_unix, to_unix) do
+    entries_in_range_reply_elixir(state, from_unix, to_unix)
+  end
+
+  defp entries_in_range_reply_elixir(state, from_unix, to_unix) do
+    state.entries_array
+    |> entries_in_range(state.total_count, from_unix, to_unix)
+    |> hydrate_entries(state)
+  end
+
+  defp archive_playlist_reply(%{native_resource: resource} = state, from_unix, to_unix)
+       when not is_nil(resource) do
+    case NativeSegmentIndex.archive_playlist(
+           resource,
+           state.camera.name,
+           init_ranges(state),
+           from_unix,
+           to_unix,
+           state.segment_duration
+         ) do
+      {:ok, playlist} -> {:ok, playlist}
+      _other -> :error
+    end
+  end
+
+  defp archive_playlist_reply(_state, _from_unix, _to_unix), do: :error
+
+  defp latest_entry_reply(%{native_resource: resource} = state) when not is_nil(resource) do
+    case NativeSegmentIndex.latest(resource) do
+      {:ok, nil} -> nil
+      {:ok, entry} -> hydrate_entry(entry, state)
+      _other -> hydrate_entry(state.latest_entry, state)
+    end
+  end
+
+  defp latest_entry_reply(state), do: hydrate_entry(state.latest_entry, state)
+
+  defp ranges_reply(%{native_resource: resource} = state) when not is_nil(resource) do
+    case NativeSegmentIndex.ranges(resource) do
+      {:ok, ranges} -> ranges
+      _other -> state.ranges
+    end
+  end
+
+  defp ranges_reply(state), do: state.ranges
+
+  defp init_ranges(state) do
+    state.dvr_root
+    |> InitMap.resolver(state.camera.name)
+    |> Map.get(:ranges, [])
   end
 
   defp start_reconciliation(state, reason) do
@@ -1149,6 +1279,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         latest_entry: latest_entry(historical_entries, recent_entries),
         ranges: merge_ranges(historical_ranges, recent_entries, state.segment_duration)
     }
+    |> maybe_rebuild_native_resource()
   end
 
   defp drop_entries_array_prefix(entries_array, _total_count, removed_count)
@@ -1746,6 +1877,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         ranges: combined.ranges,
         last_full_refresh_ms: data.last_full_refresh_ms
     }
+    |> maybe_rebuild_native_resource()
     |> persist_snapshot_async()
   end
 
@@ -1811,6 +1943,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         latest_entry: combined.latest_entry,
         ranges: combined.ranges
     }
+    |> maybe_rebuild_native_resource()
   end
 
   defp rebuild_from_entries(state, entries) do
@@ -1843,6 +1976,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         latest_entry: combined.latest_entry,
         ranges: combined.ranges
     }
+    |> maybe_rebuild_native_resource()
   end
 
   defp replace_hour_entries(state, hour_key, entries) do
@@ -2085,6 +2219,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           latest_entry: combined.latest_entry,
           ranges: combined.ranges
       }
+      |> maybe_rebuild_native_resource()
     end
   end
 
@@ -2112,15 +2247,16 @@ defmodule SesameDvr.DVR.SegmentIndex do
       state.total_count == 0 ->
         entry = entry_with_default_duration(entry, state.segment_duration)
 
-        {:ok,
-         %{
-           state
-           | recent_hour_entries_dirty: true,
-             entries_array: state.entries_array |> array_resize(1) |> array_set(0, entry),
-             total_count: 1,
-             latest_entry: entry,
-             ranges: RangeBuilder.from_entries([entry], state.segment_duration)
-         }}
+        next_state = %{
+          state
+          | recent_hour_entries_dirty: true,
+            entries_array: state.entries_array |> array_resize(1) |> array_set(0, entry),
+            total_count: 1,
+            latest_entry: entry,
+            ranges: RangeBuilder.from_entries([entry], state.segment_duration)
+        }
+
+        {:ok, maybe_upsert_native_entries(next_state, [entry])}
 
       is_nil(state.latest_entry) ->
         :fallback
@@ -2146,21 +2282,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
           |> array_set(state.total_count - 1, previous_entry)
           |> array_set(state.total_count, entry)
 
-        {:ok,
-         %{
-           state
-           | recent_hour_entries_dirty: true,
-             entries_array: entries_array,
-             total_count: state.total_count + 1,
-             latest_entry: entry,
-             ranges:
-               update_ranges_for_monotonic_append(
-                 state.ranges,
-                 previous_entry,
-                 entry,
-                 state.segment_duration
-               )
-         }}
+        next_state = %{
+          state
+          | recent_hour_entries_dirty: true,
+            entries_array: entries_array,
+            total_count: state.total_count + 1,
+            latest_entry: entry,
+            ranges:
+              update_ranges_for_monotonic_append(
+                state.ranges,
+                previous_entry,
+                entry,
+                state.segment_duration
+              )
+        }
+
+        {:ok, maybe_upsert_native_entries(next_state, [previous_entry, entry])}
     end
   end
 
@@ -2178,7 +2315,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
     case replace_recent_hour_entries_in_array(state, old_hour_entries, new_hour_entries) do
       {:ok, entries_array, total_count} ->
-        rebuild_recent_views(state, recent_hour_entries, entries_array, total_count)
+        state
+        |> rebuild_recent_views(recent_hour_entries, entries_array, total_count)
+        |> maybe_replace_native_hour_entries(hour_key, new_hour_entries)
 
       :fallback ->
         rebuild_recent_entries(
@@ -2344,6 +2483,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         latest_entry: combined.latest_entry,
         ranges: combined.ranges
     }
+    |> maybe_rebuild_native_resource()
   end
 
   defp sync_recent_hour_entries(%{recent_hour_entries_dirty: true} = state) do
@@ -2550,6 +2690,46 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp snapshot_flush_segments do
     max(SesameDvr.segment_index_snapshot_flush_segments(), 1)
+  end
+
+  defp maybe_rebuild_native_resource(state) do
+    if NativeSegmentIndex.enabled?() do
+      entries = entries_array_to_list(state.entries_array)
+
+      case NativeSegmentIndex.from_entries(
+             state.camera.name,
+             state.dvr_root,
+             state.segment_duration,
+             entries
+           ) do
+        {:ok, resource} -> %{state | native_resource: resource}
+        :error -> %{state | native_resource: nil}
+      end
+    else
+      %{state | native_resource: nil}
+    end
+  end
+
+  defp maybe_upsert_native_entries(%{native_resource: nil} = state, _entries), do: state
+
+  defp maybe_upsert_native_entries(%{native_resource: resource} = state, entries)
+       when is_list(entries) do
+    case NativeSegmentIndex.apply_entries(resource, entries) do
+      {:ok, _applied} -> state
+      :error -> maybe_rebuild_native_resource(state)
+    end
+  end
+
+  defp maybe_replace_native_hour_entries(%{native_resource: nil} = state, _hour_key, _entries) do
+    state
+  end
+
+  defp maybe_replace_native_hour_entries(%{native_resource: resource} = state, hour_key, entries)
+       when is_binary(hour_key) and is_list(entries) do
+    case NativeSegmentIndex.replace_hour_entries(resource, hour_key, entries) do
+      {:ok, _applied} -> state
+      :error -> maybe_rebuild_native_resource(state)
+    end
   end
 
   defp combine_entries_and_ranges(
@@ -3113,6 +3293,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         entries_array: :array.set(index, replacement, state.entries_array),
         latest_entry: latest_entry
     }
+    |> maybe_upsert_native_entries([replacement])
   end
 
   defp canonical_entries(entries) do

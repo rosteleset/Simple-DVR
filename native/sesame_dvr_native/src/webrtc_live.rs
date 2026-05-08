@@ -1,3 +1,4 @@
+use crate::license_guard::WebrtcSamplePlan;
 use bytes::Bytes;
 use interceptor::registry::Registry;
 use media::Sample;
@@ -93,7 +94,7 @@ impl WebrtcVideoCodec {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::H264 => "h264",
             Self::H265 => "h265",
@@ -123,6 +124,13 @@ impl WebrtcAudioCodec {
             Self::Pcmu => &["PCMU"],
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pcma => "pcma",
+            Self::Pcmu => "pcmu",
+        }
+    }
 }
 
 pub struct WhepAnswer {
@@ -136,6 +144,8 @@ pub struct WebrtcSessionSnapshot {
     pub created_unix_ms: u64,
     pub age_ms: u64,
     pub closed: bool,
+    pub sample_plan_key: String,
+    pub sample_plan_anchor_backed: bool,
 }
 
 struct WebrtcSession {
@@ -143,6 +153,7 @@ struct WebrtcSession {
     camera_name: String,
     video_codec: WebrtcVideoCodec,
     audio_codec: Option<WebrtcAudioCodec>,
+    sample_plan: WebrtcSamplePlan,
     pc: Arc<RTCPeerConnection>,
     video_sender: mpsc::Sender<WebrtcSample>,
     audio_sender: Option<mpsc::Sender<WebrtcSample>>,
@@ -162,10 +173,18 @@ pub fn whep_offer(
     offer_sdp: String,
     video_codec: WebrtcVideoCodec,
     audio_codec: Option<WebrtcAudioCodec>,
+    sample_plan: WebrtcSamplePlan,
 ) -> Result<WhepAnswer, String> {
     let runtime = WEBRTC_RUNTIME.as_ref().map_err(Clone::clone)?;
     runtime.block_on(async move {
-        create_whep_session(camera_name, offer_sdp, video_codec, audio_codec).await
+        create_whep_session(
+            camera_name,
+            offer_sdp,
+            video_codec,
+            audio_codec,
+            sample_plan,
+        )
+        .await
     })
 }
 
@@ -202,6 +221,8 @@ pub fn list_sessions() -> Vec<WebrtcSessionSnapshot> {
             created_unix_ms: session.created_unix_ms,
             age_ms: now_ms.saturating_sub(session.created_unix_ms),
             closed: session.closed.load(Ordering::Relaxed),
+            sample_plan_key: session.sample_plan.plan_key.clone(),
+            sample_plan_anchor_backed: session.sample_plan.anchor_backed,
         })
         .collect::<Vec<_>>();
 
@@ -308,6 +329,7 @@ async fn create_whep_session(
     offer_sdp: String,
     video_codec: WebrtcVideoCodec,
     audio_codec: Option<WebrtcAudioCodec>,
+    sample_plan: WebrtcSamplePlan,
 ) -> Result<WhepAnswer, String> {
     if !offer_supports_codec(&offer_sdp, video_codec) {
         return Err(format!(
@@ -411,6 +433,7 @@ async fn create_whep_session(
         camera_name: camera_name.clone(),
         video_codec,
         audio_codec,
+        sample_plan,
         pc: Arc::clone(&pc),
         video_sender,
         audio_sender,
@@ -419,10 +442,15 @@ async fn create_whep_session(
     });
 
     install_connection_cleanup(&pc, session_id.clone());
-    spawn_sample_writer(Arc::clone(&session), video_track, video_receiver);
+    spawn_sample_writer(
+        Arc::clone(&session),
+        video_track,
+        video_receiver,
+        SampleKind::Video,
+    );
 
     if let (Some(track), Some(receiver)) = (audio_track, audio_receiver) {
-        spawn_sample_writer(Arc::clone(&session), track, receiver);
+        spawn_sample_writer(Arc::clone(&session), track, receiver, SampleKind::Audio);
     }
 
     {
@@ -472,6 +500,12 @@ fn offer_supports_rtpmap(offer_sdp: &str, encoding_names: &[&str], expected_cloc
             .iter()
             .any(|expected| name.eq_ignore_ascii_case(expected))
     })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SampleKind {
+    Video,
+    Audio,
 }
 
 #[cfg(test)]
@@ -555,6 +589,7 @@ fn spawn_sample_writer(
     session: Arc<WebrtcSession>,
     track: Arc<TrackLocalStaticSample>,
     mut receiver: mpsc::Receiver<WebrtcSample>,
+    kind: SampleKind,
 ) {
     if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
         runtime.spawn(async move {
@@ -563,8 +598,17 @@ fn spawn_sample_writer(
                     break;
                 }
 
+                let write_samples = match kind {
+                    SampleKind::Video => session.sample_plan.write_video_samples,
+                    SampleKind::Audio => session.sample_plan.write_audio_samples,
+                };
+
+                if !write_samples {
+                    continue;
+                }
+
                 let duration = if sample.duration.is_zero() {
-                    Duration::from_millis(33)
+                    Duration::from_millis(session.sample_plan.fallback_duration_ms)
                 } else {
                     sample.duration
                 };

@@ -8,6 +8,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Retention.Cleaner
 
@@ -754,6 +755,48 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              SegmentIndex.entries_in_range(camera.name, 0, 9_999_999_999)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "builds HLS media playlists directly from native resource when available", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    if NativeSegmentIndex.enabled?() do
+      current_hour = local_hour_dir(0)
+      first_path = write_segment(dvr_root, camera.name, current_hour, 0)
+      second_path = write_segment(dvr_root, camera.name, current_hour, 4)
+      third_path = write_segment(dvr_root, camera.name, current_hour, 8)
+      {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_path))
+      {:ok, third_unix} = Timestamps.parse_segment_filename(Path.basename(third_path))
+
+      pid = start_supervised!({SegmentIndex, camera})
+      wait_for_total_count(camera.name, 3)
+
+      assert {:ok, archive_playlist} =
+               SegmentIndex.archive_playlist(camera.name, first_unix, third_unix)
+
+      assert archive_playlist =~ "#EXT-X-PLAYLIST-TYPE:VOD\n"
+      assert archive_playlist =~ "#EXT-X-MAP:URI=\"/dvr/#{camera.name}/init.mp4\""
+
+      assert archive_playlist =~
+               "/dvr/#{camera.name}/#{Path.relative_to(first_path, Path.join(dvr_root, camera.name))}"
+
+      assert archive_playlist =~
+               "/dvr/#{camera.name}/#{Path.relative_to(second_path, Path.join(dvr_root, camera.name))}"
+
+      assert archive_playlist =~
+               "/dvr/#{camera.name}/#{Path.relative_to(third_path, Path.join(dvr_root, camera.name))}"
+
+      assert String.ends_with?(archive_playlist, "#EXT-X-ENDLIST")
+
+      assert {:ok, live_playlist} = SegmentIndex.live_playlist(camera.name, 2)
+      assert live_playlist =~ "#EXT-X-MEDIA-SEQUENCE:1\n"
+      refute live_playlist =~ "#EXT-X-ENDLIST"
+
+      if Process.alive?(pid), do: GenServer.stop(pid)
+    else
+      assert true
+    end
   end
 
   test "indexes archive fMP4 self-initializing fmp4 segments", %{

@@ -644,6 +644,23 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_list(profile["byCameraStage"])
   end
 
+  test "serves SegmentIndex live profile" do
+    conn =
+      conn(:get, "/api/system/segment_index_profile?iterations=1&no_playlists=1")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("segmentIndexProfile")
+
+    assert profile["schema"] == "sesame-dvr-segment-index-live-profile-v1"
+    assert is_binary(profile["collectedAt"])
+    assert is_map(profile["summary"])
+    assert is_list(profile["cameras"])
+    assert profile["options"]["iterations"] == 1
+    assert profile["options"]["include_playlists"] == false
+  end
+
   test "BEAM reductions profile uses management auth" do
     Application.put_env(:sesame_dvr, :management_token, "secret-token")
 
@@ -726,6 +743,22 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     with_token =
       conn(:get, "/api/system/reconciliation_profile")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Router.call([])
+
+    assert with_token.status == 200
+  end
+
+  test "SegmentIndex live profile uses management auth" do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    without_token =
+      conn(:get, "/api/system/segment_index_profile?iterations=1") |> Router.call([])
+
+    assert without_token.status == 401
+
+    with_token =
+      conn(:get, "/api/system/segment_index_profile?iterations=1")
       |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
       |> Router.call([])
 

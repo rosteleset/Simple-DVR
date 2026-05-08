@@ -30,7 +30,7 @@
 ### Public protected install
 
 Для внешнего protected развёртывания не нужен Git checkout, Mix, Cargo
-или локальная сборка на сервере клиента. Сервер получает signed customer/trial license
+или локальная сборка на сервере клиента. Сервер получает signed host-bound license
 через license server, скачивает подходящий protected artifact из public matrix
 и ставит его в versioned layout:
 
@@ -389,7 +389,7 @@ active release переключается через `/opt/sesame-dvr/current`, 
 `/opt/sesame-dvr/releases/<build-id>`, config/license/state остаются в
 `/var/lib/sesame-dvr`, private key на сервер не копируется, исходники и build
 cache на сервер не ставятся. Подробный runbook со спецификой exact OTP/no-ERTS,
-Linux x86-64 NIF и public protected/trial activation flow находится в
+Linux x86-64 NIF и public protected activation flow находится в
 [docs/deploy-runbook.ru.md](docs/deploy-runbook.ru.md).
 
 План интеграции управления потоками из RBT через механизмы кастомизации:

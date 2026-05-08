@@ -11,33 +11,10 @@ die() {
 
 PASS_ARGS=()
 policy_requested=0
-explicit_activation_mode=""
 idx=1
 while [[ "$idx" -le "$#" ]]; do
   arg="${!idx}"
   case "$arg" in
-    --activation-mode)
-      next_idx=$((idx + 1))
-      [[ "$next_idx" -le "$#" ]] || die "--activation-mode requires a value"
-      value="${!next_idx}"
-      case "$value" in
-        trial|customer) ;;
-        *) die "--activation-mode must be trial or customer" ;;
-      esac
-      explicit_activation_mode="$value"
-      PASS_ARGS+=("$arg" "$value")
-      idx=$((idx + 2))
-      ;;
-    --activation-mode=*)
-      value="${arg#--activation-mode=}"
-      case "$value" in
-        trial|customer) ;;
-        *) die "--activation-mode must be trial or customer" ;;
-      esac
-      explicit_activation_mode="$value"
-      PASS_ARGS+=("$arg")
-      idx=$((idx + 1))
-      ;;
     --require-bootstrap-policy)
       policy_requested=1
       PASS_ARGS+=("$arg")
@@ -64,14 +41,11 @@ while [[ "$idx" -le "$#" ]]; do
 done
 
 USE_TRIAL_DEFAULTS=1
-if [[ "$policy_requested" == "1" || "$explicit_activation_mode" == "customer" ]]; then
+if [[ "$policy_requested" == "1" ]]; then
   USE_TRIAL_DEFAULTS=0
 fi
 
 PROTECTED_ARGS=("${PASS_ARGS[@]}")
-if [[ "$USE_TRIAL_DEFAULTS" == "1" && -z "$explicit_activation_mode" ]]; then
-  PROTECTED_ARGS=(--activation-mode trial "${PROTECTED_ARGS[@]}")
-fi
 
 script_source="${BASH_SOURCE[0]:-}"
 script_dir=""

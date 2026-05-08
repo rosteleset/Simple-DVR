@@ -12,6 +12,7 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Profiling
+  alias SesameDvr.Version
 
   @ffmpeg_executable_key {__MODULE__, :ffmpeg_executable}
   @preview_minute_key_regex ~r/^\d{8}_\d{4}$/
@@ -375,9 +376,9 @@ defmodule SesameDvr.Previews.Generator do
               :ok
 
             {:error, reason} ->
-              if FFmpegIngest.license_error?(reason) do
+              if FFmpegIngest.license_error?(reason) or protected_runtime?() do
                 Logger.debug(
-                  "preview ffmpeg_nif jpeg blocked by license for #{camera_name}: #{inspect(reason)}"
+                  "preview ffmpeg_nif jpeg blocked for #{camera_name}: #{inspect(reason)}"
                 )
 
                 _ = File.rm(preview_path)
@@ -394,8 +395,21 @@ defmodule SesameDvr.Previews.Generator do
         end
       )
     else
-      run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+      if protected_runtime?() do
+        Logger.debug(
+          "preview ffmpeg_nif jpeg unavailable in protected runtime for #{camera_name}"
+        )
+
+        _ = File.rm(preview_path)
+        :error
+      else
+        run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+      end
     end
+  end
+
+  defp protected_runtime? do
+    Version.protected?()
   end
 
   defp run_ffmpeg_args(camera_name, args, segment_path, preview_path) do

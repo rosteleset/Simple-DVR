@@ -110,6 +110,29 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   defp send_media_playlist(conn, config, camera_name, start_unix, end_unix) do
+    case SegmentIndex.archive_playlist(camera_name, start_unix, end_unix) do
+      {:ok, playlist} ->
+        HLSSessionStore.track(conn, camera_name, "archive-playlist")
+        ControllerHelpers.send_hls_playlist(conn, playlist)
+
+      :error ->
+        maybe_send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix)
+    end
+  end
+
+  defp maybe_send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix) do
+    if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix)
+    else
+      ControllerHelpers.send_license_error(
+        conn,
+        "segment_index_native_archive_playlist_unavailable",
+        500
+      )
+    end
+  end
+
+  defp send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix) do
     selected_entries = SegmentIndex.entries_in_range(camera_name, start_unix, end_unix)
     playlist_entries = PlaylistEntries.build(config, camera_name, selected_entries)
 

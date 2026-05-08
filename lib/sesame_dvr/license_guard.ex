@@ -177,7 +177,6 @@ defmodule SesameDvr.LicenseGuard do
         state.refresh_interval_ms,
         state.renewal_opts
       )
-      |> Map.put(:anchor, load_anchor(state.anchor_opts))
 
     _ =
       FFmpegIngest.license_load(status,
@@ -185,6 +184,7 @@ defmodule SesameDvr.LicenseGuard do
         lease_opts: state.lease_opts
       )
 
+    status = Map.put(status, :anchor, load_anchor(state.anchor_opts))
     status = Map.put(status, :native, native_guard_status())
 
     state
@@ -322,10 +322,8 @@ defmodule SesameDvr.LicenseGuard do
     expected_key = anchor_metadata_string(metadata, "anchorKeySha256")
     expected_abi = anchor_metadata_abi(metadata)
 
-    case FFmpegIngest.anchor_load(path, expected_sha, expected_key) do
-      :ok ->
-        status = FFmpegIngest.anchor_status()
-
+    case load_or_refresh_anchor(path, expected_sha, expected_key) do
+      {:ok, status} ->
         if expected_abi && to_string(status[:abiVersion]) != expected_abi do
           _ = FFmpegIngest.anchor_clear()
           {:error, "anchor_abi_mismatch"}
@@ -337,6 +335,42 @@ defmodule SesameDvr.LicenseGuard do
         {:error, normalize_anchor_reason(reason)}
     end
   end
+
+  defp load_or_refresh_anchor(path, expected_sha, expected_key) do
+    if loaded_anchor_matches?(FFmpegIngest.anchor_status(), path, expected_sha, expected_key) do
+      case FFmpegIngest.anchor_refresh_handshake() do
+        :ok -> {:ok, FFmpegIngest.anchor_status()}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      case FFmpegIngest.anchor_load(path, expected_sha, expected_key) do
+        :ok -> {:ok, FFmpegIngest.anchor_status()}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp loaded_anchor_matches?(
+         %{loaded: true, valid: true} = status,
+         path,
+         expected_sha,
+         expected_key
+       ) do
+    status[:path] == path and
+      blank_or_equal?(expected_sha, status[:sha256], true) and
+      blank_or_equal?(expected_key, status[:anchorKeySha256], true)
+  end
+
+  defp loaded_anchor_matches?(_status, _path, _expected_sha, _expected_key), do: false
+
+  defp blank_or_equal?(nil, _actual, _case_insensitive), do: true
+  defp blank_or_equal?("", _actual, _case_insensitive), do: true
+
+  defp blank_or_equal?(expected, actual, true) when is_binary(actual) do
+    String.downcase(expected) == String.downcase(actual)
+  end
+
+  defp blank_or_equal?(expected, actual, _case_insensitive), do: expected == actual
 
   defp read_anchor_metadata(nil), do: {:ok, %{}}
 

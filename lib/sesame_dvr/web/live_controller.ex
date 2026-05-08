@@ -56,6 +56,29 @@ defmodule SesameDvr.Web.LiveController do
   end
 
   defp send_media_playlist(conn, config, camera_name) do
+    case SegmentIndex.live_playlist(camera_name, config.live_window) do
+      {:ok, playlist} ->
+        HLSSessionStore.track(conn, camera_name, "live-playlist")
+        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+
+      :error ->
+        maybe_send_media_playlist_from_entries(conn, config, camera_name)
+    end
+  end
+
+  defp maybe_send_media_playlist_from_entries(conn, config, camera_name) do
+    if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      send_media_playlist_from_entries(conn, config, camera_name)
+    else
+      ControllerHelpers.send_license_error(
+        conn,
+        "segment_index_native_live_playlist_unavailable",
+        500
+      )
+    end
+  end
+
+  defp send_media_playlist_from_entries(conn, config, camera_name) do
     live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
     playlist_entries = PlaylistEntries.build(config, camera_name, live_snapshot.entries)

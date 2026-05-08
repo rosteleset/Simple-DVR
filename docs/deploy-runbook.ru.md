@@ -412,9 +412,9 @@ scripts/deploy-protected-artifact.sh \
 напрямую: `/usr/local/sbin/install-protected-artifact.sh --preflight-only
 --artifact-dir /var/dvr/tmp/<artifact-dir>`.
 
-### Trial self-service bootstrap
+### Evaluation self-service bootstrap
 
-Для публичного 60-day trial можно выдать trial activation key и одну команду.
+Для публичной 60-day evaluation можно выдать activation key и одну команду.
 Bootstrap installer сам считает host fingerprint, активирует signed
 `license.json` через license server, выбирает artifact из public index по
 OS/arch и вызывает
@@ -422,10 +422,10 @@ OS/arch и вызывает
 
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
-  | sudo bash -s -- --license-key SDVR-TRIAL-...
+  | sudo bash -s -- --license-key SDVR-...
 ```
 
-Для customer-specific registry используйте protected bootstrap в customer mode:
+Для customer-specific registry используйте protected bootstrap с policy discovery:
 
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protected-install.sh \
@@ -564,6 +564,7 @@ ssh "$SERVER" '
 
   curl -fsS "${H[@]}" http://127.0.0.1:3000/api/system/version | jq .version
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/system/history?range=1h" | jq "{range, samples:(.samples|length)}"
+  curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/system/segment_index_profile?iterations=5&no_playlists=1" | jq "{backend:.segmentIndexProfile.backend, summary:.segmentIndexProfile.summary}"
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=1" | jq "{total,page,pageSize}"
   curl -fsS "${H[@]}" "http://127.0.0.1:3000/api/onvif/events/subscriptions" | jq "{total,running,desired}"
 
@@ -805,6 +806,122 @@ scripts/rbt-smoke-check.sh
 `/dvr/.../init-*.mp4` и первый `.m4s`. В выводе по каждой камере должно быть
 `public_media=ok`; это ловит ошибку, когда nginx alias есть, но права на
 `/var/dvr/segments` дают внешний `403`.
+
+Для live SegmentIndex A/B evidence после deploy рекомендуемый путь - собрать
+единый evidence bundle:
+
+```bash
+SESAME_DVR_BASE_URL=https://rbt.sesameware.com:8443 \
+SESAME_DVR_MANAGEMENT_TOKEN=<management-token> \
+scripts/segment-index-production-evidence.sh \
+  --baseline /tmp/rbt-segment-index-live-ab-before.json \
+  --out-dir /tmp/rbt-segment-index-evidence-after \
+  --soak-duration-seconds 86400 \
+  --soak-interval-seconds 300
+```
+
+В `out-dir` будут `manifest.json`, `live-sample.json`, optional
+`live-soak/summary.json`, optional `anchor-overhead.json` и
+`live-acceptance.json`, если передан `--baseline`. Если одновременно задан
+`--baseline` и `--soak-duration-seconds`, bundle дополнительно пишет
+`live-soak-acceptance.json` по soak summary, а не только по single sample.
+Этот soak acceptance требует, чтобы `observedDurationSeconds` был не меньше
+заданного `--soak-duration-seconds`, `completedRequestedWindow` был `true`,
+sample count был не меньше ожидаемого `ceil(duration/interval)`, а
+`versionValues` содержал ровно один build/version value без rollback/drift.
+Live API запросы внутри bundle имеют bounded curl timeout
+(`--curl-connect-timeout`, `--curl-max-time`), чтобы 24h soak не зависал
+бесконечно на одном сетевом запросе и корректно писал failed sample/summary.
+Anchor overhead по умолчанию пропущен, потому что его надо снимать на
+production-like CPU, который сертифицируется; для такого host-а с toolchain
+запускать с `--with-anchor-overhead`. Этот режим также требует
+`withinNoise.ok == true` и возвращает ненулевой exit code, если guarded
+boundary виден поверх noise.
+
+Низкоуровневый live sample можно собрать отдельно:
+
+```bash
+SESAME_DVR_BASE_URL=https://rbt.sesameware.com:8443 \
+SESAME_DVR_MANAGEMENT_TOKEN=<management-token> \
+scripts/segment-index-live-ab-sample.sh \
+  --iterations 40 \
+  --range-seconds 3600 \
+  --beam-duration-ms 5000 \
+  --out /tmp/rbt-segment-index-live-ab.json
+```
+
+В отчёте смотреть `segmentIndexProfile.summary.nativeResourceMissing`,
+`segmentIndexProfile.summary.operationTotals.entries_in_range.p99Us`,
+`segmentIndexProfile.summary.operationTotals.archive_playlist`,
+`beamProfile.byComponentModule` и `system.memory`.
+
+Для формальной A/B acceptance проверки baseline/candidate reports:
+
+```bash
+scripts/segment-index-live-ab-acceptance.py \
+  --baseline /tmp/rbt-segment-index-live-ab-before.json \
+  --candidate /tmp/rbt-segment-index-live-ab-after.json \
+  --out /tmp/rbt-segment-index-live-ab-acceptance.json
+```
+
+По умолчанию checker требует:
+
+- `nativeResourceMissing == 0`;
+- no failures / no operation errors;
+- candidate `entries_in_range.p99Us` не хуже baseline;
+- SegmentIndex reductions меньше baseline минимум на 50%.
+
+Для production-like проверки anchor overhead на том же классе CPU:
+
+```bash
+scripts/segment-index-anchor-overhead.sh \
+  --entries 10000 \
+  --iterations 200 \
+  --require-within-noise \
+  --json-out /tmp/rbt-segment-index-anchor-overhead.json
+```
+
+В отчёте `withinNoise.ok` должен быть `true`. С `--require-within-noise` скрипт
+возвращает exit code `2`, если guarded anchor boundary виден поверх core/core
+шума этого host-а.
+
+Для длительного production-like soak на RBT можно запускать тот же live
+endpoint циклом отдельно, чтобы получить отдельные samples и summary:
+
+```bash
+SESAME_DVR_BASE_URL=https://rbt.sesameware.com:8443 \
+SESAME_DVR_MANAGEMENT_TOKEN=<management-token> \
+scripts/segment-index-live-soak.sh \
+  --duration-seconds 86400 \
+  --interval-seconds 300 \
+  --iterations 20 \
+  --range-seconds 3600 \
+  --beam-duration-ms 5000 \
+  --out-dir /tmp/rbt-segment-index-live-soak
+```
+
+`summary.json` должен иметь `failures: 0`, `nativeResourceMissingMax: 0`,
+`observedDurationSeconds >= 86400`, `completedRequestedWindow: true`, примерно
+`samples >= 288` при interval `300` и один стабильный `versionValues` entry.
+Любой ненулевой exit code считать blocker для закрытия SegmentIndex
+production soak.
+
+Перед закрытием чекбоксов по уже собранному bundle можно прогнать offline
+verifier:
+
+```bash
+scripts/segment-index-production-evidence-verify.py \
+  --bundle /tmp/rbt-segment-index-evidence-after \
+  --require-soak \
+  --min-duration-seconds 86400 \
+  --min-samples 288 \
+  --require-single-version \
+  --require-anchor-overhead \
+  --out /tmp/rbt-segment-index-evidence-after/verify.json
+```
+
+`verify.json` должен иметь `status: "ok"`. Ненулевой exit code означает, что
+bundle неполный или один из acceptance reports/anchor/soak checks не проходит.
 
 После deploy дополнительно проверить server-specific invariants:
 

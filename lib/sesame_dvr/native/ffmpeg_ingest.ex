@@ -222,6 +222,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
+  def anchor_refresh_handshake do
+    case nif_anchor_refresh_handshake() do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def anchor_status do
     case nif_anchor_status() do
       %{} = status -> decode_anchor_status(status)
@@ -364,6 +376,171 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, reason -> {:error, reason}
   end
 
+  def segment_index_infer_entry_durations(entries, segment_duration)
+      when is_list(entries) and is_number(segment_duration) do
+    nif_segment_index_infer_entry_durations(entries, segment_duration * 1.0)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_core_infer_entry_durations(entries, segment_duration)
+      when is_list(entries) and is_number(segment_duration) do
+    nif_segment_index_core_infer_entry_durations(entries, segment_duration * 1.0)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_new(camera_name, dvr_root, segment_duration)
+      when is_binary(camera_name) and is_binary(dvr_root) and is_number(segment_duration) do
+    nif_segment_index_resource_new(camera_name, dvr_root, segment_duration * 1.0)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_from_entries(camera_name, dvr_root, segment_duration, entries)
+      when is_binary(camera_name) and is_binary(dvr_root) and is_number(segment_duration) and
+             is_list(entries) do
+    nif_segment_index_resource_from_entries(
+      camera_name,
+      dvr_root,
+      segment_duration * 1.0,
+      entries
+    )
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_apply_relative_paths(resource, relative_paths)
+      when is_list(relative_paths) do
+    nif_segment_index_resource_apply_relative_paths(resource, relative_paths)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_apply_entries(resource, entries) when is_list(entries) do
+    nif_segment_index_resource_apply_entries(resource, entries)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_replace_hour(resource, hour_key, relative_paths)
+      when is_binary(hour_key) and is_list(relative_paths) do
+    nif_segment_index_resource_replace_hour(resource, hour_key, relative_paths)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_replace_hour_entries(resource, hour_key, entries)
+      when is_binary(hour_key) and is_list(entries) do
+    nif_segment_index_resource_replace_hour_entries(resource, hour_key, entries)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_live_entries(resource, window)
+      when is_integer(window) and window >= 0 do
+    nif_segment_index_resource_live_entries(resource, window)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_live_playlist(
+        resource,
+        camera_name,
+        init_ranges,
+        window,
+        segment_duration
+      )
+      when is_binary(camera_name) and is_list(init_ranges) and is_integer(window) and
+             window >= 0 and is_number(segment_duration) do
+    nif_segment_index_resource_live_playlist(
+      resource,
+      camera_name,
+      init_ranges,
+      window,
+      segment_duration * 1.0
+    )
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_entries_in_range(resource, from_unix, to_unix)
+      when is_integer(from_unix) and is_integer(to_unix) do
+    nif_segment_index_resource_entries_in_range(resource, from_unix, to_unix)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_archive_playlist(
+        resource,
+        camera_name,
+        init_ranges,
+        from_unix,
+        to_unix,
+        segment_duration
+      )
+      when is_binary(camera_name) and is_list(init_ranges) and is_integer(from_unix) and
+             is_integer(to_unix) and is_number(segment_duration) do
+    nif_segment_index_resource_archive_playlist(
+      resource,
+      camera_name,
+      init_ranges,
+      from_unix,
+      to_unix,
+      segment_duration * 1.0
+    )
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_ranges(resource) do
+    nif_segment_index_resource_ranges(resource)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_latest(resource) do
+    nif_segment_index_resource_latest(resource)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def segment_index_resource_snapshot(resource) do
+    nif_segment_index_resource_snapshot(resource)
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def webrtc_whep_offer(camera_name, offer_sdp) do
     webrtc_whep_offer(camera_name, offer_sdp, "h264", "none")
   end
@@ -488,6 +665,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_anchor_clear, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_anchor_refresh_handshake, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_anchor_status, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_hls_playlist_finalize(_playlist), do: :erlang.nif_error(:nif_not_loaded)
 
@@ -533,6 +711,64 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_segment_index_core_ranges_from_entries(_entries, _segment_duration),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_infer_entry_durations(_entries, _segment_duration),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_core_infer_entry_durations(_entries, _segment_duration),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_new(_camera_name, _dvr_root, _segment_duration),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_from_entries(
+         _camera_name,
+         _dvr_root,
+         _segment_duration,
+         _entries
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_apply_relative_paths(_resource, _relative_paths),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_apply_entries(_resource, _entries),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_replace_hour(_resource, _hour_key, _relative_paths),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_replace_hour_entries(_resource, _hour_key, _entries),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_live_entries(_resource, _window),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_live_playlist(
+         _resource,
+         _camera_name,
+         _init_ranges,
+         _window,
+         _segment_duration
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_entries_in_range(_resource, _from_unix, _to_unix),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_archive_playlist(
+         _resource,
+         _camera_name,
+         _init_ranges,
+         _from_unix,
+         _to_unix,
+         _segment_duration
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_segment_index_resource_ranges(_resource), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_segment_index_resource_latest(_resource), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_segment_index_resource_snapshot(_resource), do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_webrtc_whep_offer(_camera_name, _offer_sdp, _video_codec, _audio_codec),
     do: :erlang.nif_error(:nif_not_loaded)
@@ -702,8 +938,23 @@ defmodule SesameDvr.Native.FFmpegIngest do
       abiVersion: get_stat(status, "abiVersion"),
       handshake: blank_to_nil(get_stat(status, "handshake")),
       anchorKeySha256: blank_to_nil(get_stat(status, "anchorKeySha256")),
+      fingerprintSha256: blank_to_nil(get_stat(status, "fingerprintSha256")),
+      activationId: blank_to_nil(get_stat(status, "activationId")),
+      licenseId: blank_to_nil(get_stat(status, "licenseId")),
+      buildId: blank_to_nil(get_stat(status, "buildId")),
+      buildChannel: blank_to_nil(get_stat(status, "buildChannel")),
+      policyId: blank_to_nil(get_stat(status, "policyId")),
       developmentKey: get_stat(status, "developmentKey") == true,
+      initOk: get_stat(status, "initOk") == true,
+      initReason: blank_to_nil(get_stat(status, "initReason")),
+      initPlanKey: blank_to_nil(get_stat(status, "initPlanKey")),
+      initJson: blank_to_nil(get_stat(status, "initJson")),
+      handshakeOk: get_stat(status, "handshakeOk") == true,
+      handshakeReason: blank_to_nil(get_stat(status, "handshakeReason")),
+      handshakeChallengeSha256: blank_to_nil(get_stat(status, "handshakeChallengeSha256")),
+      handshakeResponseSha256: blank_to_nil(get_stat(status, "handshakeResponseSha256")),
       functions: decode_anchor_functions(get_stat(status, "functions")),
+      capabilitiesJson: blank_to_nil(get_stat(status, "capabilitiesJson")),
       metadataJson: blank_to_nil(get_stat(status, "metadataJson"))
     }
   end
@@ -713,7 +964,14 @@ defmodule SesameDvr.Native.FFmpegIngest do
       segmentIndexRangeBoundary: get_stat(functions, "segmentIndexRangeBoundary") == true,
       segmentIndexRangeBatchBoundary:
         get_stat(functions, "segmentIndexRangeBatchBoundary") == true,
-      hlsPlaylistFinalize: get_stat(functions, "hlsPlaylistFinalize") == true
+      segmentIndexNormalizeEntriesBatch:
+        get_stat(functions, "segmentIndexNormalizeEntriesBatch") == true,
+      hlsPlaylistFinalize: get_stat(functions, "hlsPlaylistFinalize") == true,
+      ingestTimestampPlan: get_stat(functions, "ingestTimestampPlan") == true,
+      codecSamplePlan: get_stat(functions, "codecSamplePlan") == true,
+      anchorChallengeResponse: get_stat(functions, "anchorChallengeResponse") == true,
+      anchorInit: get_stat(functions, "anchorInit") == true,
+      anchorCapabilities: get_stat(functions, "anchorCapabilities") == true
     }
   end
 
@@ -721,7 +979,13 @@ defmodule SesameDvr.Native.FFmpegIngest do
     %{
       segmentIndexRangeBoundary: false,
       segmentIndexRangeBatchBoundary: false,
-      hlsPlaylistFinalize: false
+      segmentIndexNormalizeEntriesBatch: false,
+      hlsPlaylistFinalize: false,
+      ingestTimestampPlan: false,
+      codecSamplePlan: false,
+      anchorChallengeResponse: false,
+      anchorInit: false,
+      anchorCapabilities: false
     }
   end
 
@@ -744,6 +1008,24 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp get_any(_value, _key), do: nil
 
+  defp decode_webrtc_session(
+         {id, camera_name, created_unix_ms, age_ms, closed, sample_plan_key,
+          sample_plan_anchor_backed}
+       )
+       when is_binary(id) and is_binary(camera_name) and is_integer(created_unix_ms) and
+              is_integer(age_ms) and is_boolean(closed) and is_binary(sample_plan_key) and
+              is_boolean(sample_plan_anchor_backed) do
+    %{
+      id: id,
+      stream: camera_name,
+      createdUnixMs: created_unix_ms,
+      ageMs: age_ms,
+      closed: closed,
+      samplePlanKey: blank_to_nil(sample_plan_key),
+      samplePlanAnchorBacked: sample_plan_anchor_backed
+    }
+  end
+
   defp decode_webrtc_session({id, camera_name, created_unix_ms, age_ms, closed})
        when is_binary(id) and is_binary(camera_name) and is_integer(created_unix_ms) and
               is_integer(age_ms) and is_boolean(closed) do
@@ -752,7 +1034,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
       stream: camera_name,
       createdUnixMs: created_unix_ms,
       ageMs: age_ms,
-      closed: closed
+      closed: closed,
+      samplePlanKey: nil,
+      samplePlanAnchorBacked: false
     }
   end
 
@@ -764,6 +1048,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
       nativeThreadId: positive_int(get_stat(stats, "nativeThreadId")),
       nativeThreadName: blank_to_nil(get_stat(stats, "nativeThreadName")),
       copyAudio: get_stat(stats, "copyAudio") == true,
+      timestampPlanKey: blank_to_nil(get_stat(stats, "timestampPlanKey")),
+      timestampAnchorBacked: get_stat(stats, "timestampAnchorBacked") == true,
+      timestampNormalize: get_stat(stats, "timestampNormalize") == true,
       packetsTotal: non_negative_int(get_stat(stats, "packetsTotal")),
       videoPackets: non_negative_int(get_stat(stats, "videoPackets")),
       audioPackets: non_negative_int(get_stat(stats, "audioPackets")),

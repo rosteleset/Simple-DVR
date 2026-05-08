@@ -551,6 +551,28 @@ for name, required in [("artifact", True), ("sha256", True), ("manifest", False)
     if path is None:
         continue
     print(f"{name}\t{urljoin(base_url, path)}\t{path}")
+
+artifact = files.get("artifact") or {}
+signature = artifact.get("signature")
+if not isinstance(signature, dict):
+    signature = files.get("artifactSignature")
+if isinstance(signature, dict):
+    path = signature.get("path")
+    if path:
+        candidate = Path(path)
+        if candidate.is_absolute() or ".." in candidate.parts or str(candidate) in {"", "."}:
+            raise SystemExit(f"unsafe artifact signature path: {path}")
+        print(f"artifactSignature\t{urljoin(base_url, candidate.as_posix())}\t{candidate.as_posix()}")
+
+release_signing = contract.get("releaseSigning") if isinstance(contract.get("releaseSigning"), dict) else {}
+public_key = release_signing.get("publicKey") if isinstance(release_signing.get("publicKey"), dict) else files.get("artifactSigningPublicKey")
+if isinstance(public_key, dict):
+    path = public_key.get("path")
+    if path:
+        candidate = Path(path)
+        if candidate.is_absolute() or ".." in candidate.parts or str(candidate) in {"", "."}:
+            raise SystemExit(f"unsafe release signing public key path: {path}")
+        print(f"releaseSigningPublicKey\t{urljoin(base_url, candidate.as_posix())}\t{candidate.as_posix()}")
 PY
 
   local name url path
@@ -567,6 +589,12 @@ PY
         if ! download_file "$url" "$ARTIFACT_DIR/$(basename "$path")"; then
           warn "optional manifest download failed"
         fi
+        ;;
+      artifactSignature)
+        download_file "$url" "$ARTIFACT_DIR/$(basename "$path")"
+        ;;
+      releaseSigningPublicKey)
+        download_file "$url" "$ARTIFACT_DIR/release-signing-public.pem"
         ;;
       *)
         die "unexpected artifact download entry: $name"

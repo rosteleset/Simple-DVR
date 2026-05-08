@@ -14,6 +14,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.License
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LicenseLease
+  alias SesameDvr.Names
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.Router
 
@@ -384,6 +385,41 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body =~ "#EXTM3U"
+  end
+
+  test "protected runtime does not use Elixir fallback for live playlist", %{
+    camera_name: camera_name
+  } do
+    configure_license_guard!(["protected", "hls_playlist"], lease: :none)
+
+    with_protected_version(fn ->
+      clear_segment_index_native_resource(camera_name)
+
+      conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+      assert conn.status == 500
+      assert conn.resp_body == "License blocked: segment_index_native_live_playlist_unavailable"
+    end)
+  end
+
+  test "protected runtime does not use Elixir fallback for archive playlist", %{
+    camera_name: camera_name
+  } do
+    configure_license_guard!(["protected", "hls_playlist"], lease: :none)
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    with_protected_version(fn ->
+      clear_segment_index_native_resource(camera_name)
+
+      conn =
+        conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?media=1")
+        |> Router.call([])
+
+      assert conn.status == 500
+
+      assert conn.resp_body ==
+               "License blocked: segment_index_native_archive_playlist_unavailable"
+    end)
   end
 
   test "license gate blocks HLS playlist when neither hls_playlist nor archive is enabled", %{
@@ -908,6 +944,32 @@ defmodule SesameDvr.Web.RouterTest do
     end)
 
     args_file
+  end
+
+  defp clear_segment_index_native_resource(camera_name) do
+    :sys.replace_state(Names.segment_index(camera_name), fn state ->
+      %{state | native_resource: nil}
+    end)
+  end
+
+  defp with_protected_version(fun) when is_function(fun, 0) do
+    old_version_info_path = Application.fetch_env(:sesame_dvr, :version_info_path)
+
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_router_version_#{System.unique_integer([:positive])}.json"
+      )
+
+    File.write!(path, Jason.encode!(@license_version))
+    Application.put_env(:sesame_dvr, :version_info_path, path)
+
+    try do
+      fun.()
+    after
+      restore_app_env(:version_info_path, old_version_info_path)
+      File.rm(path)
+    end
   end
 
   defp configure_license_guard!(features, opts \\ []) do

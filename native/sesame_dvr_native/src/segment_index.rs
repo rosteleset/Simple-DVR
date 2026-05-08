@@ -1,10 +1,11 @@
 use crate::license_guard;
-use rustler::{Encoder, Env, NifResult, Term};
+use rustler::{Atom, Encoder, Env, NifResult, ResourceArc, Term};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const MICROS_PER_SECOND: f64 = 1_000_000.0;
 const MICROS_PER_SECOND_I128: i128 = 1_000_000;
@@ -14,13 +15,19 @@ mod atoms {
         ok,
         error,
         ignore,
+        unsupported,
         layout,
         relative,
         unix,
         unix_ms,
         hour_key,
         duration,
+        duration_exact,
+        init_id,
+        flags,
         from,
+        to,
+        init,
         hls_fmp4_m4s,
         archive_fmp4,
         bad_filename
@@ -33,13 +40,30 @@ enum SegmentLayout {
     ArchiveFmp4,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct SegmentEntry {
     layout: SegmentLayout,
     relative: String,
     unix: i64,
     unix_ms: Option<i64>,
     hour_key: String,
+    duration: Option<f64>,
+    exact_duration: bool,
+    init_id: Option<u32>,
+    flags: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CompactSegmentEntry {
+    layout: SegmentLayout,
+    relative_id: u32,
+    unix: i64,
+    unix_ms: Option<i64>,
+    hour_key: String,
+    duration: Option<f64>,
+    exact_duration: bool,
+    init_id: Option<u32>,
+    flags: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,11 +80,140 @@ struct SegmentRange {
 }
 
 #[derive(Clone, Debug)]
+struct InitRange {
+    from: i64,
+    to: Option<i64>,
+    init: String,
+}
+
+#[derive(Clone, Debug)]
+struct NativePlaylistEntry {
+    segment_uri: String,
+    init_uri: String,
+    unix: i64,
+    duration: f64,
+    discontinuity: bool,
+}
+
+struct SegmentIndexResource {
+    state: Mutex<SegmentIndexResourceState>,
+}
+
+#[derive(Clone, Debug)]
+struct SegmentIndexResourceState {
+    camera_name: String,
+    dvr_root: String,
+    camera_path: String,
+    segment_duration: f64,
+    entries: Vec<CompactSegmentEntry>,
+    relative_paths: Vec<String>,
+    relative_path_ids: BTreeMap<String, u32>,
+    ranges: Vec<SegmentRange>,
+}
+
+impl SegmentIndexResourceState {
+    fn new(
+        camera_name: String,
+        dvr_root: String,
+        segment_duration: f64,
+        entries: Vec<SegmentEntry>,
+    ) -> Self {
+        let camera_path = Path::new(&dvr_root)
+            .join(&camera_name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut state = Self {
+            camera_name,
+            dvr_root,
+            camera_path,
+            segment_duration: segment_duration.max(1.0),
+            entries: Vec::new(),
+            relative_paths: Vec::new(),
+            relative_path_ids: BTreeMap::new(),
+            ranges: Vec::new(),
+        };
+
+        state.push_entries(entries);
+        rebuild_resource_state(&mut state);
+        state
+    }
+
+    fn push_entries(&mut self, entries: Vec<SegmentEntry>) {
+        for entry in entries {
+            self.push_entry(entry);
+        }
+    }
+
+    fn push_entry(&mut self, entry: SegmentEntry) {
+        let relative_id = self.intern_relative(entry.relative);
+
+        self.entries.push(CompactSegmentEntry {
+            layout: entry.layout,
+            relative_id,
+            unix: entry.unix,
+            unix_ms: entry.unix_ms,
+            hour_key: entry.hour_key,
+            duration: entry.duration,
+            exact_duration: entry.exact_duration,
+            init_id: entry.init_id,
+            flags: entry.flags,
+        });
+    }
+
+    fn intern_relative(&mut self, relative: String) -> u32 {
+        if let Some(id) = self.relative_path_ids.get(&relative).copied() {
+            return id;
+        }
+
+        let id = u32::try_from(self.relative_paths.len()).unwrap_or(u32::MAX);
+        self.relative_paths.push(relative.clone());
+        self.relative_path_ids.insert(relative, id);
+        id
+    }
+
+    fn segment_entry(&self, entry: &CompactSegmentEntry) -> Option<SegmentEntry> {
+        let relative = self.relative_paths.get(entry.relative_id as usize)?.clone();
+
+        Some(SegmentEntry {
+            layout: entry.layout.clone(),
+            relative,
+            unix: entry.unix,
+            unix_ms: entry.unix_ms,
+            hour_key: entry.hour_key.clone(),
+            duration: entry.duration,
+            exact_duration: entry.exact_duration,
+            init_id: entry.init_id,
+            flags: entry.flags,
+        })
+    }
+
+    fn segment_entries<'a>(
+        &'a self,
+        entries: impl IntoIterator<Item = &'a CompactSegmentEntry>,
+    ) -> Vec<SegmentEntry> {
+        entries
+            .into_iter()
+            .filter_map(|entry| self.segment_entry(entry))
+            .collect()
+    }
+}
+
+fn resource_from_state(state: SegmentIndexResourceState) -> ResourceArc<SegmentIndexResource> {
+    ResourceArc::new(SegmentIndexResource {
+        state: Mutex::new(state),
+    })
+}
+
+#[derive(Clone, Debug)]
 struct BoxInfo {
     box_type: [u8; 4],
     offset: u64,
     size: u64,
     header_size: u64,
+}
+
+pub fn register_resources(env: Env) {
+    let _ = rustler::resource!(SegmentIndexResource, env);
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -150,6 +303,350 @@ fn nif_segment_index_core_ranges_from_entries<'a>(
     ranges_from_entry_terms(env, entries, segment_duration, false)
 }
 
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_infer_entry_durations<'a>(
+    env: Env<'a>,
+    entries: Vec<Term<'a>>,
+    segment_duration: f64,
+) -> NifResult<Term<'a>> {
+    if let Some(error) = segment_index_license_error(env) {
+        return Ok(error);
+    }
+
+    inferred_entry_durations_term(env, entries, segment_duration, true)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_core_infer_entry_durations<'a>(
+    env: Env<'a>,
+    entries: Vec<Term<'a>>,
+    segment_duration: f64,
+) -> NifResult<Term<'a>> {
+    inferred_entry_durations_term(env, entries, segment_duration, false)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_new<'a>(
+    env: Env<'a>,
+    camera_name: String,
+    dvr_root: String,
+    segment_duration: f64,
+) -> NifResult<Term<'a>> {
+    let resource = resource_from_state(SegmentIndexResourceState::new(
+        camera_name,
+        dvr_root,
+        segment_duration,
+        Vec::new(),
+    ));
+
+    ok_tuple(env, resource.encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_from_entries<'a>(
+    env: Env<'a>,
+    camera_name: String,
+    dvr_root: String,
+    segment_duration: f64,
+    entries: Vec<Term<'a>>,
+) -> NifResult<Term<'a>> {
+    let entries = entries
+        .into_iter()
+        .map(segment_entry_from_term)
+        .collect::<NifResult<Vec<_>>>()?;
+    let resource = resource_from_state(SegmentIndexResourceState::new(
+        camera_name,
+        dvr_root,
+        segment_duration,
+        entries,
+    ));
+
+    ok_tuple(env, resource.encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_apply_relative_paths<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    relative_paths: Vec<String>,
+) -> NifResult<Term<'a>> {
+    let mut state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+    let parsed = relative_paths
+        .iter()
+        .filter_map(|relative| parse_relative_entry(relative, None))
+        .collect::<Vec<_>>();
+    let applied = parsed.len();
+
+    state.push_entries(parsed);
+    rebuild_resource_state(&mut state);
+
+    ok_tuple(env, applied.encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_apply_entries<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    entries: Vec<Term<'a>>,
+) -> NifResult<Term<'a>> {
+    let entries = entries
+        .into_iter()
+        .map(segment_entry_from_term)
+        .collect::<NifResult<Vec<_>>>()?;
+    let applied = entries.len();
+    let replacement_unix = entries.iter().map(|entry| entry.unix).collect::<Vec<_>>();
+
+    let mut state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+
+    state
+        .entries
+        .retain(|entry| !replacement_unix.contains(&entry.unix));
+    state.push_entries(entries);
+    rebuild_resource_state(&mut state);
+
+    ok_tuple(env, applied.encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_replace_hour<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    hour_key: String,
+    relative_paths: Vec<String>,
+) -> NifResult<Term<'a>> {
+    let mut state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+    let replacements = relative_paths
+        .iter()
+        .filter_map(|relative| parse_relative_entry(relative, None))
+        .filter(|entry| entry.hour_key == hour_key)
+        .collect::<Vec<_>>();
+    let applied = replacements.len();
+
+    state.entries.retain(|entry| entry.hour_key != hour_key);
+    state.push_entries(replacements);
+    rebuild_resource_state(&mut state);
+
+    ok_tuple(env, applied.encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_replace_hour_entries<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    hour_key: String,
+    entries: Vec<Term<'a>>,
+) -> NifResult<Term<'a>> {
+    let replacements = entries
+        .into_iter()
+        .map(segment_entry_from_term)
+        .collect::<NifResult<Vec<_>>>()?
+        .into_iter()
+        .filter(|entry| entry.hour_key == hour_key)
+        .collect::<Vec<_>>();
+    let applied = replacements.len();
+
+    let mut state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+
+    state.entries.retain(|entry| entry.hour_key != hour_key);
+    state.push_entries(replacements);
+    rebuild_resource_state(&mut state);
+
+    ok_tuple(env, applied.encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_live_entries<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    window: usize,
+) -> NifResult<Term<'a>> {
+    let state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+    let start = state.entries.len().saturating_sub(window);
+    let entries = state.segment_entries(state.entries[start..].iter());
+    let entries = encode_entries(env, &entries)?;
+
+    Ok(Term::map_new(env)
+        .map_put("entries", entries)?
+        .map_put("totalCount", state.entries.len())?)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_live_playlist<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    camera_name: String,
+    init_ranges: Vec<Term<'a>>,
+    window: usize,
+    segment_duration: f64,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_hls_playlist_if_loaded() {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    let init_ranges = decode_init_ranges(init_ranges)?;
+    let state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+
+    let start = state.entries.len().saturating_sub(window);
+    let selected = &state.entries[start..];
+    let media_sequence = (state.entries.len() - selected.len()) as i64;
+
+    match build_resource_playlist(
+        &state,
+        selected,
+        &camera_name,
+        &init_ranges,
+        "live",
+        segment_duration,
+        media_sequence,
+    ) {
+        Ok(playlist) => ok_tuple(env, playlist.encode(env)),
+        Err(ResourcePlaylistError::Unsupported) => Ok(atoms::unsupported().encode(env)),
+        Err(ResourcePlaylistError::License(error)) => {
+            Ok((atoms::error(), license_guard::error_term(env, error)).encode(env))
+        }
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_entries_in_range<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    from_unix: i64,
+    to_unix: i64,
+) -> NifResult<Term<'a>> {
+    let state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+    let start = lower_bound_entries(&state.entries, from_unix);
+    let end = upper_bound_entries(&state.entries, to_unix);
+    let entries = state.segment_entries(state.entries[start..end].iter());
+
+    ok_tuple(env, encode_entries(env, &entries)?)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_archive_playlist<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+    camera_name: String,
+    init_ranges: Vec<Term<'a>>,
+    from_unix: i64,
+    to_unix: i64,
+    segment_duration: f64,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_hls_playlist_if_loaded() {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    let init_ranges = decode_init_ranges(init_ranges)?;
+    let state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+
+    let start = lower_bound_entries(&state.entries, from_unix);
+    let end = upper_bound_entries(&state.entries, to_unix);
+
+    match build_resource_playlist(
+        &state,
+        &state.entries[start..end],
+        &camera_name,
+        &init_ranges,
+        "vod",
+        segment_duration,
+        0,
+    ) {
+        Ok(playlist) => ok_tuple(env, playlist.encode(env)),
+        Err(ResourcePlaylistError::Unsupported) => Ok(atoms::unsupported().encode(env)),
+        Err(ResourcePlaylistError::License(error)) => {
+            Ok((atoms::error(), license_guard::error_term(env, error)).encode(env))
+        }
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_ranges<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+) -> NifResult<Term<'a>> {
+    let state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+
+    ok_tuple(env, encode_ranges(env, &state.ranges)?)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_latest<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+) -> NifResult<Term<'a>> {
+    let state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+
+    match state
+        .entries
+        .last()
+        .and_then(|entry| state.segment_entry(entry))
+    {
+        Some(entry) => ok_tuple(env, entry_term(env, &entry)?),
+        None => ok_tuple(env, Option::<String>::None.encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_segment_index_resource_snapshot<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<SegmentIndexResource>,
+) -> NifResult<Term<'a>> {
+    let state = match resource.state.lock() {
+        Ok(state) => state,
+        Err(_) => return Ok((atoms::error(), "segment_index_resource_lock_poisoned").encode(env)),
+    };
+    let latest = match state
+        .entries
+        .last()
+        .and_then(|entry| state.segment_entry(entry))
+    {
+        Some(entry) => entry_term(env, &entry)?,
+        None => Option::<String>::None.encode(env),
+    };
+    let entries = state.segment_entries(state.entries.iter());
+
+    Ok(Term::map_new(env)
+        .map_put("cameraName", state.camera_name.clone())?
+        .map_put("dvrRoot", state.dvr_root.clone())?
+        .map_put("cameraPath", state.camera_path.clone())?
+        .map_put("segmentDuration", state.segment_duration)?
+        .map_put("totalCount", state.entries.len())?
+        .map_put("relativePathCount", state.relative_paths.len())?
+        .map_put("entries", encode_entries(env, &entries)?)?
+        .map_put("ranges", encode_ranges(env, &state.ranges)?)?
+        .map_put("latestEntry", latest)?)
+}
+
 fn ranges_from_entry_terms<'a>(
     env: Env<'a>,
     entries: Vec<Term<'a>>,
@@ -161,7 +658,16 @@ fn ranges_from_entry_terms<'a>(
         .map(range_entry_from_term)
         .collect::<NifResult<Vec<_>>>()?;
 
-    let mut ranges = ranges_from_entries(&decoded, segment_duration);
+    let mut ranges = if use_anchor_boundary {
+        match ranges_from_entries_with_anchor(&decoded, segment_duration) {
+            Ok(ranges) => ranges,
+            Err(error) => {
+                return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env))
+            }
+        }
+    } else {
+        ranges_from_entries(&decoded, segment_duration)
+    };
 
     if use_anchor_boundary {
         if let Err(error) = finalize_ranges_with_anchor(&mut ranges) {
@@ -170,6 +676,32 @@ fn ranges_from_entry_terms<'a>(
     }
 
     ok_tuple(env, encode_ranges(env, &ranges)?)
+}
+
+fn inferred_entry_durations_term<'a>(
+    env: Env<'a>,
+    entries: Vec<Term<'a>>,
+    segment_duration: f64,
+    use_anchor_boundary: bool,
+) -> NifResult<Term<'a>> {
+    let decoded = entries
+        .into_iter()
+        .map(range_entry_from_term)
+        .collect::<NifResult<Vec<_>>>()?;
+
+    let durations = if use_anchor_boundary {
+        match normalize_entry_durations_with_anchor(&decoded, segment_duration) {
+            Ok(Some(durations)) => durations,
+            Ok(None) => inferred_durations(&decoded, segment_duration),
+            Err(error) => {
+                return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env))
+            }
+        }
+    } else {
+        inferred_durations(&decoded, segment_duration)
+    };
+
+    ok_tuple(env, durations.encode(env))
 }
 
 fn segment_index_license_error<'a>(env: Env<'a>) -> Option<Term<'a>> {
@@ -236,6 +768,198 @@ fn range_end_unix_us(range: &SegmentRange) -> Result<i64, license_guard::NativeL
 
 fn ok_tuple<'a>(env: Env<'a>, value: Term<'a>) -> NifResult<Term<'a>> {
     Ok((atoms::ok(), value).encode(env))
+}
+
+enum ResourcePlaylistError {
+    Unsupported,
+    License(license_guard::NativeLicenseError),
+}
+
+fn build_resource_playlist(
+    state: &SegmentIndexResourceState,
+    entries: &[CompactSegmentEntry],
+    camera_name: &str,
+    init_ranges: &[InitRange],
+    mode: &str,
+    segment_duration: f64,
+    media_sequence: i64,
+) -> Result<String, ResourcePlaylistError> {
+    if entries
+        .iter()
+        .any(|entry| entry.layout != SegmentLayout::HlsFmp4M4s)
+    {
+        return Err(ResourcePlaylistError::Unsupported);
+    }
+
+    let range_entries = entries
+        .iter()
+        .map(|entry| RangeEntry {
+            unix: entry.unix,
+            duration: entry.duration,
+            exact_duration: entry.exact_duration,
+        })
+        .collect::<Vec<_>>();
+
+    let durations = normalize_entry_durations_with_anchor(&range_entries, segment_duration)
+        .map_err(ResourcePlaylistError::License)?
+        .unwrap_or_else(|| inferred_durations(&range_entries, segment_duration));
+
+    let playlist_entries = entries
+        .iter()
+        .zip(durations.iter().copied())
+        .map(|(entry, duration)| {
+            let relative = state
+                .relative_paths
+                .get(entry.relative_id as usize)
+                .ok_or(ResourcePlaylistError::Unsupported)?;
+
+            Ok(NativePlaylistEntry {
+                segment_uri: format!("/dvr/{camera_name}/{relative}"),
+                init_uri: format!(
+                    "/dvr/{camera_name}/{}",
+                    init_file_for_unix(init_ranges, entry.unix)
+                ),
+                unix: entry.unix,
+                duration: duration_value(duration, segment_duration),
+                discontinuity: false,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(build_native_playlist(
+        mark_native_playlist_discontinuities(playlist_entries, segment_duration),
+        mode,
+        segment_duration,
+        media_sequence,
+    ))
+}
+
+fn mark_native_playlist_discontinuities(
+    entries: Vec<NativePlaylistEntry>,
+    segment_duration: f64,
+) -> Vec<NativePlaylistEntry> {
+    let mut previous: Option<NativePlaylistEntry> = None;
+
+    entries
+        .into_iter()
+        .map(|mut entry| {
+            if let Some(previous_entry) = &previous {
+                entry.discontinuity = native_playlist_gap(previous_entry, &entry, segment_duration);
+            }
+
+            previous = Some(entry.clone());
+            entry
+        })
+        .collect()
+}
+
+fn native_playlist_gap(
+    previous: &NativePlaylistEntry,
+    current: &NativePlaylistEntry,
+    segment_duration: f64,
+) -> bool {
+    let previous_end = previous.unix as f64 + previous.duration;
+    let gap = current.unix as f64 - previous_end;
+    let allowed_gap = (current.duration.max(segment_duration.max(1.0)) * 0.5).max(2.0);
+
+    gap > allowed_gap
+}
+
+fn build_native_playlist(
+    entries: Vec<NativePlaylistEntry>,
+    mode: &str,
+    segment_duration: f64,
+    media_sequence: i64,
+) -> String {
+    let mut playlist = String::new();
+    playlist.push_str("#EXTM3U\n");
+    playlist.push_str("#EXT-X-VERSION:7\n");
+    playlist.push_str("#EXT-X-TARGETDURATION:");
+    playlist.push_str(&native_playlist_target_duration(&entries, segment_duration).to_string());
+    playlist.push('\n');
+
+    if mode == "live" {
+        playlist.push_str("#EXT-X-MEDIA-SEQUENCE:");
+        playlist.push_str(&media_sequence.to_string());
+        playlist.push('\n');
+    } else {
+        playlist.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
+    }
+
+    let mut previous_init_uri: Option<String> = None;
+
+    for (index, entry) in entries.iter().enumerate() {
+        let init_changed = previous_init_uri.as_deref() != Some(entry.init_uri.as_str());
+
+        if index > 0 && (entry.discontinuity || init_changed) {
+            playlist.push_str("#EXT-X-DISCONTINUITY\n");
+        }
+
+        if init_changed {
+            playlist.push_str("#EXT-X-MAP:URI=\"");
+            playlist.push_str(&entry.init_uri);
+            playlist.push_str("\"\n");
+        }
+
+        playlist.push_str("#EXTINF:");
+        playlist.push_str(&format!(
+            "{:.3}",
+            duration_value(entry.duration, segment_duration)
+        ));
+        playlist.push_str(",\n");
+        playlist.push_str(&entry.segment_uri);
+        playlist.push('\n');
+
+        previous_init_uri = Some(entry.init_uri.clone());
+    }
+
+    if mode != "live" {
+        playlist.push_str("#EXT-X-ENDLIST");
+    }
+
+    playlist
+}
+
+fn native_playlist_target_duration(entries: &[NativePlaylistEntry], segment_duration: f64) -> i64 {
+    let target = if entries.is_empty() {
+        segment_duration.max(1.0)
+    } else {
+        entries
+            .iter()
+            .map(|entry| duration_value(entry.duration, segment_duration))
+            .fold(0.0, f64::max)
+    };
+
+    target.ceil().max(1.0) as i64
+}
+
+fn duration_value(duration: f64, fallback: f64) -> f64 {
+    if duration.is_finite() && duration > 0.0 {
+        duration
+    } else {
+        fallback.max(1.0)
+    }
+}
+
+fn init_file_for_unix(init_ranges: &[InitRange], unix: i64) -> String {
+    init_ranges
+        .iter()
+        .find(|range| unix >= range.from && range.to.map(|to| unix <= to).unwrap_or(true))
+        .map(|range| range.init.clone())
+        .unwrap_or_else(|| "init.mp4".to_string())
+}
+
+fn decode_init_ranges(init_ranges: Vec<Term>) -> NifResult<Vec<InitRange>> {
+    init_ranges
+        .into_iter()
+        .map(|term| {
+            Ok(InitRange {
+                from: term.map_get(atoms::from())?.decode::<i64>()?,
+                to: optional_i64(term.map_get(atoms::to()).ok()),
+                init: term.map_get(atoms::init())?.decode::<String>()?,
+            })
+        })
+        .collect()
 }
 
 fn scan_hour_entries(camera_path: &str, hour_key: &str, hour_path: &Path) -> Vec<SegmentEntry> {
@@ -341,6 +1065,10 @@ fn hls_fmp4_m4s_entry(
         unix,
         unix_ms: None,
         hour_key: format!("{}/{}", day_name, hour_name),
+        duration: None,
+        exact_duration: false,
+        flags: 0,
+        init_id: None,
     })
 }
 
@@ -372,6 +1100,10 @@ fn archive_fmp4_entry(
         unix: unix_ms / 1_000,
         unix_ms: Some(unix_ms),
         hour_key: format!("{}/{}/{}/{}", year, month, day, hour_name),
+        duration: None,
+        exact_duration: false,
+        flags: 0,
+        init_id: None,
     };
 
     Some(entry)
@@ -651,6 +1383,67 @@ fn canonical_entries(entries: Vec<SegmentEntry>) -> Vec<SegmentEntry> {
     entries
 }
 
+fn rebuild_resource_state(state: &mut SegmentIndexResourceState) {
+    let expanded = state.segment_entries(state.entries.iter());
+    let canonical = canonical_entries(expanded);
+
+    state.entries.clear();
+    state.relative_paths.clear();
+    state.relative_path_ids.clear();
+    state.push_entries(canonical);
+    state.ranges = ranges_from_compact_entries(&state.entries, state.segment_duration);
+}
+
+fn ranges_from_compact_entries(
+    entries: &[CompactSegmentEntry],
+    segment_duration: f64,
+) -> Vec<SegmentRange> {
+    let range_entries = entries
+        .iter()
+        .map(|entry| RangeEntry {
+            unix: entry.unix,
+            duration: entry.duration,
+            exact_duration: entry.exact_duration,
+        })
+        .collect::<Vec<_>>();
+
+    ranges_from_entries(&range_entries, segment_duration)
+}
+
+fn lower_bound_entries(entries: &[CompactSegmentEntry], target_unix: i64) -> usize {
+    let mut left = 0;
+    let mut right = entries.len();
+
+    while left < right {
+        let mid = (left + right) / 2;
+
+        if entries[mid].unix < target_unix {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+
+    left
+}
+
+fn upper_bound_entries(entries: &[CompactSegmentEntry], target_unix: i64) -> usize {
+    let mut left = 0;
+    let mut right = entries.len();
+
+    while left < right {
+        let mid = (left + right) / 2;
+
+        if entries[mid].unix <= target_unix {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+
+    left
+}
+
 fn compare_entries(left: &SegmentEntry, right: &SegmentEntry) -> Ordering {
     left.unix
         .cmp(&right.unix)
@@ -670,11 +1463,19 @@ fn ranges_from_entries(entries: &[RangeEntry], segment_duration: f64) -> Vec<Seg
     }
 
     let durations = inferred_durations(entries, segment_duration);
+    ranges_from_entries_with_durations(entries, &durations, segment_duration)
+}
+
+fn ranges_from_entries_with_durations(
+    entries: &[RangeEntry],
+    durations: &[f64],
+    segment_duration: f64,
+) -> Vec<SegmentRange> {
     let mut ranges = Vec::<SegmentRange>::new();
     let mut current_start: Option<i64> = None;
     let mut current_end: Option<f64> = None;
 
-    for (entry, duration) in entries.iter().zip(durations.into_iter()) {
+    for (entry, duration) in entries.iter().zip(durations.iter().copied()) {
         let entry_start = entry.unix as f64;
         let entry_end = entry_start + duration;
 
@@ -709,6 +1510,61 @@ fn ranges_from_entries(entries: &[RangeEntry], segment_duration: f64) -> Vec<Seg
     }
 
     ranges
+}
+
+fn ranges_from_entries_with_anchor(
+    entries: &[RangeEntry],
+    segment_duration: f64,
+) -> Result<Vec<SegmentRange>, license_guard::NativeLicenseError> {
+    let Some(durations) = normalize_entry_durations_with_anchor(entries, segment_duration)? else {
+        return Ok(ranges_from_entries(entries, segment_duration));
+    };
+
+    Ok(ranges_from_entries_with_durations(
+        entries,
+        &durations,
+        segment_duration,
+    ))
+}
+
+fn normalize_entry_durations_with_anchor(
+    entries: &[RangeEntry],
+    segment_duration: f64,
+) -> Result<Option<Vec<f64>>, license_guard::NativeLicenseError> {
+    if entries.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+
+    let entry_unix = entries.iter().map(|entry| entry.unix).collect::<Vec<_>>();
+    let entry_duration_us = entries
+        .iter()
+        .map(|entry| match entry.duration {
+            Some(duration) if duration.is_finite() && duration > 0.0 => {
+                (duration * MICROS_PER_SECOND).round() as i64
+            }
+            _other => -1,
+        })
+        .collect::<Vec<_>>();
+    let entry_exact = entries
+        .iter()
+        .map(|entry| if entry.exact_duration { 1_u8 } else { 0_u8 })
+        .collect::<Vec<_>>();
+    let segment_duration_us = (segment_duration.max(1.0) * MICROS_PER_SECOND).round() as u64;
+
+    license_guard::segment_index_normalize_entry_durations_us(
+        &entry_unix,
+        &entry_duration_us,
+        &entry_exact,
+        segment_duration_us,
+    )
+    .map(|durations| {
+        durations.map(|durations| {
+            durations
+                .into_iter()
+                .map(|duration| duration as f64 / MICROS_PER_SECOND)
+                .collect()
+        })
+    })
 }
 
 fn inferred_durations(entries: &[RangeEntry], segment_duration: f64) -> Vec<f64> {
@@ -788,6 +1644,37 @@ fn range_entry_from_term(term: Term) -> NifResult<RangeEntry> {
     })
 }
 
+fn segment_entry_from_term(term: Term) -> NifResult<SegmentEntry> {
+    let layout_atom = term.map_get(atoms::layout())?.decode::<Atom>()?;
+    let relative = term.map_get(atoms::relative())?.decode::<String>()?;
+    let mut entry = parse_relative_entry(&relative, None).ok_or(rustler::Error::BadArg)?;
+
+    entry.layout = match layout_atom {
+        atom if atom == atoms::hls_fmp4_m4s() => SegmentLayout::HlsFmp4M4s,
+        atom if atom == atoms::archive_fmp4() => SegmentLayout::ArchiveFmp4,
+        _other => return Err(rustler::Error::BadArg),
+    };
+    entry.unix = term.map_get(atoms::unix())?.decode::<i64>()?;
+    entry.unix_ms = optional_i64(term.map_get(atoms::unix_ms()).ok());
+    entry.duration = optional_number(term.map_get(atoms::duration()).ok());
+    entry.exact_duration = term
+        .map_get(atoms::duration_exact())
+        .ok()
+        .and_then(|term| term.decode::<bool>().ok())
+        .unwrap_or(false);
+    entry.flags = optional_i64(term.map_get(atoms::flags()).ok())
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0);
+    entry.init_id = optional_i64(term.map_get(atoms::init_id()).ok())
+        .and_then(|value| u32::try_from(value).ok());
+
+    Ok(entry)
+}
+
+fn optional_i64(term: Option<Term>) -> Option<i64> {
+    term.and_then(|term| term.decode::<i64>().ok())
+}
+
 fn optional_exact_float(term: Option<Term>) -> Option<f64> {
     term.and_then(|term| {
         if term.decode::<i64>().is_ok() {
@@ -829,6 +1716,22 @@ fn entry_term<'a>(env: Env<'a>, entry: &SegmentEntry) -> NifResult<Term<'a>> {
 
     if let Some(unix_ms) = entry.unix_ms {
         term = term.map_put(atoms::unix_ms(), unix_ms)?;
+    }
+
+    if let Some(duration) = entry.duration {
+        term = term.map_put(atoms::duration(), duration)?;
+    }
+
+    if entry.exact_duration {
+        term = term.map_put(atoms::duration_exact(), true)?;
+    }
+
+    if entry.flags != 0 {
+        term = term.map_put(atoms::flags(), entry.flags)?;
+    }
+
+    if let Some(init_id) = entry.init_id {
+        term = term.map_put(atoms::init_id(), init_id)?;
     }
 
     Ok(term)

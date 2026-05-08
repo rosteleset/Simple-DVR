@@ -21,7 +21,7 @@ UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://license.sesameware.com/sesame-dvr
 REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-repair.sh}"
 LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
 SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-support-diagnostics.sh}"
-ACTIVATION_MODE="${SESAME_DVR_ACTIVATION_MODE:-customer}"
+OFFLINE_INSTALLER_URL="${SESAME_DVR_OFFLINE_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-offline-install.sh}"
 EXPECTED_ARTIFACT_CHANNEL="${SESAME_DVR_ARTIFACT_CHANNEL:-}"
 EXPECTED_LICENSE_ACTIVATION="${SESAME_DVR_LICENSE_ACTIVATION:-}"
 BOOTSTRAP_POLICY_URL="${SESAME_DVR_BOOTSTRAP_POLICY_URL:-}"
@@ -38,11 +38,9 @@ BOOTSTRAP_POLICY_REQUIRED=0
 BOOTSTRAP_POLICY_DISABLED=0
 INSTALLER_ARGS=()
 
-ACTIVATION_MODE_EXPLICIT=0
 ARTIFACT_INDEX_URL_EXPLICIT=0
 EXPECTED_ARTIFACT_CHANNEL_EXPLICIT=0
 EXPECTED_LICENSE_ACTIVATION_EXPLICIT=0
-[[ -n "${SESAME_DVR_ACTIVATION_MODE:-}" ]] && ACTIVATION_MODE_EXPLICIT=1
 [[ -n "${SESAME_DVR_ARTIFACT_INDEX_URL:-}" ]] && ARTIFACT_INDEX_URL_EXPLICIT=1
 [[ -n "${SESAME_DVR_ARTIFACT_CHANNEL:-}" ]] && EXPECTED_ARTIFACT_CHANNEL_EXPLICIT=1
 [[ -n "${SESAME_DVR_LICENSE_ACTIVATION:-}" ]] && EXPECTED_LICENSE_ACTIVATION_EXPLICIT=1
@@ -71,9 +69,8 @@ Usage:
   $SCRIPT_NAME --license-key-file <path> [options]
 
 Options:
-  --license-key KEY             Customer/trial activation key.
+  --license-key KEY             Activation key.
   --license-key-file PATH       Read activation key from file.
-  --activation-mode MODE        trial or customer. Default: $ACTIVATION_MODE.
   --require-bootstrap-policy    Fail if license server policy discovery fails.
   --no-bootstrap-policy         Skip license server policy discovery.
   --bootstrap-policy-url URL    Default: <license-server-url>/v1/bootstrap/policy
@@ -90,9 +87,11 @@ Options:
   --repair-url URL              Default: $REPAIR_URL
   --license-helper-url URL      Default: $LICENSE_HELPER_URL
   --support-diagnostics-url URL Default: $SUPPORT_DIAGNOSTICS_URL
+  --offline-installer-url URL   Default: $OFFLINE_INSTALLER_URL
   --no-install-updater          Do not install update/repair helpers.
   --no-install-support-tools    Do not install /usr/local/sbin/sesame-dvr-license
-                                and sesame-dvr-support-diagnostics.
+                                sesame-dvr-support-diagnostics, and
+                                sesame-dvr-offline-install.
   --tmp-dir PATH                Default: /var/dvr/tmp.
   --install-profile NAME        Apply installer defaults: standard, rbt, video-server, onvif.
   --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
@@ -185,15 +184,6 @@ while [[ $# -gt 0 ]]; do
       LICENSE_KEY_FILE="$2"
       shift 2
       ;;
-    --activation-mode)
-      require_arg "$1" "${2:-}"
-      case "$2" in
-        trial|customer) ACTIVATION_MODE="$2" ;;
-        *) die "--activation-mode must be trial or customer" ;;
-      esac
-      ACTIVATION_MODE_EXPLICIT=1
-      shift 2
-      ;;
     --require-bootstrap-policy)
       BOOTSTRAP_POLICY_REQUIRED=1
       shift
@@ -281,6 +271,11 @@ while [[ $# -gt 0 ]]; do
       SUPPORT_DIAGNOSTICS_URL="$2"
       shift 2
       ;;
+    --offline-installer-url)
+      require_arg "$1" "${2:-}"
+      OFFLINE_INSTALLER_URL="$2"
+      shift 2
+      ;;
     --no-install-updater)
       INSTALL_UPDATER=0
       shift
@@ -336,11 +331,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 normalize_activation_defaults() {
-  case "$ACTIVATION_MODE" in
-    trial|customer) ;;
-    *) die "--activation-mode must be trial or customer" ;;
-  esac
-
   EXPECTED_ARTIFACT_CHANNEL="${EXPECTED_ARTIFACT_CHANNEL:-protected}"
   EXPECTED_LICENSE_ACTIVATION="${EXPECTED_LICENSE_ACTIVATION:-license-server}"
 }
@@ -590,11 +580,6 @@ PY
   while IFS=$'\t' read -r key value; do
     [[ -n "$key" ]] || continue
     case "$key" in
-      activationMode)
-        if [[ "$ACTIVATION_MODE_EXPLICIT" != "1" ]]; then
-          ACTIVATION_MODE="$value"
-        fi
-        ;;
       artifactIndexUrl)
         if [[ "$ARTIFACT_INDEX_URL_EXPLICIT" != "1" ]]; then
           ARTIFACT_INDEX_URL="$value"
@@ -620,14 +605,14 @@ from pathlib import Path
 response = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 if response.get("ok") is not True:
     raise SystemExit(f"bootstrap policy response is not ok: {response}")
-for key in ["activationMode", "artifactIndexUrl", "artifactChannel", "licenseActivation"]:
+for key in ["artifactIndexUrl", "artifactChannel", "licenseActivation"]:
     value = response.get(key)
     if isinstance(value, str) and value.strip():
         print(f"{key}\t{value.strip()}")
 PY
   )
 
-  log "loaded bootstrap policy mode=$ACTIVATION_MODE channel=${EXPECTED_ARTIFACT_CHANNEL:-default}"
+  log "loaded bootstrap policy channel=${EXPECTED_ARTIFACT_CHANNEL:-default}"
 }
 
 download_file() {
@@ -750,6 +735,28 @@ for name, required in [("artifact", True), ("sha256", True), ("manifest", False)
     if path is None:
         continue
     print(f"{name}\t{urljoin(base_url, path)}\t{path}")
+
+artifact = files.get("artifact") or {}
+signature = artifact.get("signature")
+if not isinstance(signature, dict):
+    signature = files.get("artifactSignature")
+if isinstance(signature, dict):
+    path = signature.get("path")
+    if path:
+        candidate = Path(path)
+        if candidate.is_absolute() or ".." in candidate.parts or str(candidate) in {"", "."}:
+            raise SystemExit(f"unsafe artifact signature path: {path}")
+        print(f"artifactSignature\t{urljoin(base_url, candidate.as_posix())}\t{candidate.as_posix()}")
+
+release_signing = contract.get("releaseSigning") if isinstance(contract.get("releaseSigning"), dict) else {}
+public_key = release_signing.get("publicKey") if isinstance(release_signing.get("publicKey"), dict) else files.get("artifactSigningPublicKey")
+if isinstance(public_key, dict):
+    path = public_key.get("path")
+    if path:
+        candidate = Path(path)
+        if candidate.is_absolute() or ".." in candidate.parts or str(candidate) in {"", "."}:
+            raise SystemExit(f"unsafe release signing public key path: {path}")
+        print(f"releaseSigningPublicKey\t{urljoin(base_url, candidate.as_posix())}\t{candidate.as_posix()}")
 PY
 
   local name url path
@@ -766,6 +773,12 @@ PY
         if ! download_file "$url" "$ARTIFACT_DIR/$(basename "$path")"; then
           warn "optional manifest download failed"
         fi
+        ;;
+      artifactSignature)
+        download_file "$url" "$ARTIFACT_DIR/$(basename "$path")"
+        ;;
+      releaseSigningPublicKey)
+        download_file "$url" "$ARTIFACT_DIR/release-signing-public.pem"
         ;;
       *)
         die "unexpected artifact download entry: $name"
@@ -957,7 +970,6 @@ activate_license() {
   FINGERPRINT="$fingerprint" \
   SERVER_NAME="$SERVER_NAME" \
   BOOTSTRAP_VERSION="$BOOTSTRAP_VERSION" \
-  ACTIVATION_MODE="$ACTIVATION_MODE" \
   ARTIFACT_JSON_URL="$ARTIFACT_JSON_URL" \
   ARTIFACT_DIR="$ARTIFACT_DIR" \
   python3 - "$ACTIVATION_REQUEST" <<'PY'
@@ -980,11 +992,9 @@ request = {
     "fingerprint": os.environ["FINGERPRINT"],
     "fingerprintSnapshot": json.load(open(os.path.join(os.path.dirname(sys.argv[1]), "fingerprint-snapshot.json"), encoding="utf-8")),
     "serverName": server_name,
-    "activationMode": os.environ["ACTIVATION_MODE"],
     "installer": {
         "name": "sesame-dvr-bootstrap-install",
         "version": int(os.environ["BOOTSTRAP_VERSION"]),
-        "activationMode": os.environ["ACTIVATION_MODE"],
         "os": platform.platform(),
         "machine": platform.machine(),
     },
@@ -1084,7 +1094,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as handle:
     json.dump(request, handle, ensure_ascii=False)
 PY
 
-  log "activating license mode=$ACTIVATION_MODE"
+  log "activating license"
   local http_code
   http_code="$(
     curl -sS \
@@ -1393,6 +1403,10 @@ install_support_tools() {
     "$SUPPORT_DIAGNOSTICS_URL" \
     /usr/local/sbin/sesame-dvr-support-diagnostics \
     "sesame-dvr-support-diagnostics.sh"
+  install_support_tool \
+    "$OFFLINE_INSTALLER_URL" \
+    /usr/local/sbin/sesame-dvr-offline-install \
+    "sesame-dvr-offline-install.sh"
 }
 
 main() {
@@ -1415,7 +1429,7 @@ main() {
   install_updater
   install_support_tools
 
-  log "$ACTIVATION_MODE install completed successfully"
+  log "install completed successfully"
 }
 
 main "$@"

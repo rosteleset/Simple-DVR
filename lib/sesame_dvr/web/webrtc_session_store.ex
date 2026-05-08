@@ -80,6 +80,8 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
       ageMs: native_session.ageMs,
       ageSeconds: div(native_session.ageMs, 1000),
       closed: native_session.closed,
+      samplePlanKey: native_session.samplePlanKey,
+      samplePlanAnchorBacked: native_session.samplePlanAnchorBacked,
       lastPath: tracked && tracked.lastPath
     }
   end

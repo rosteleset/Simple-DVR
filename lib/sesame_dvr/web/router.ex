@@ -143,6 +143,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.reconciliation_profile(conn)
   end
 
+  get "/api/system/segment_index_profile" do
+    SystemController.segment_index_profile(conn)
+  end
+
   get "/api/config" do
     ConfigController.show(conn)
   end

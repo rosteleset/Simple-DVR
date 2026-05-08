@@ -6,7 +6,15 @@ defmodule SesameDvr.DVR.RangeBuilder do
   def from_entries(entries, segment_duration) do
     case SesameDvr.Native.SegmentIndex.ranges_from_entries(entries, segment_duration) do
       {:ok, ranges} -> ranges
-      :error -> from_entries_elixir(entries, segment_duration)
+      :error -> ranges_from_entries_fallback(entries, segment_duration)
+    end
+  end
+
+  defp ranges_from_entries_fallback(entries, segment_duration) do
+    if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      from_entries_elixir(entries, segment_duration)
+    else
+      raise "SegmentIndex native ranges unavailable in protected runtime"
     end
   end
 
@@ -57,6 +65,33 @@ defmodule SesameDvr.DVR.RangeBuilder do
   end
 
   def with_inferred_durations(entries, segment_duration) do
+    case SesameDvr.Native.SegmentIndex.infer_entry_durations(entries, segment_duration) do
+      {:ok, durations} when length(durations) == length(entries) ->
+        put_inferred_durations(entries, durations)
+
+      :error ->
+        with_inferred_durations_fallback(entries, segment_duration)
+
+      _other ->
+        with_inferred_durations_fallback(entries, segment_duration)
+    end
+  end
+
+  defp with_inferred_durations_fallback(entries, segment_duration) do
+    if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      with_inferred_durations_elixir(entries, segment_duration)
+    else
+      raise "SegmentIndex native duration inference unavailable in protected runtime"
+    end
+  end
+
+  defp put_inferred_durations(entries, durations) do
+    entries
+    |> Enum.zip(durations)
+    |> Enum.map(fn {entry, duration} -> Map.put(entry, :duration, duration) end)
+  end
+
+  defp with_inferred_durations_elixir(entries, segment_duration) do
     expected_duration = expected_duration(entries, segment_duration)
     next_entries = Enum.drop(entries, 1) ++ [nil]
 

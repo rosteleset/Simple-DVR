@@ -54,11 +54,19 @@ defmodule SesameDvr.DVR.StorageLayout do
     case NativeSegmentIndex.entry_from_relative(relative) do
       {:ok, entry} -> {:ok, entry}
       :ignore -> :ignore
-      :error -> segment_entry_from_relative_elixir(relative)
+      :error -> segment_entry_from_relative_fallback(relative)
     end
   end
 
   def segment_entry_from_relative(_relative), do: :ignore
+
+  defp segment_entry_from_relative_fallback(relative) do
+    if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      segment_entry_from_relative_elixir(relative)
+    else
+      {:error, :native_unavailable}
+    end
+  end
 
   defp segment_entry_from_relative_elixir(relative) do
     case Path.split(relative) do

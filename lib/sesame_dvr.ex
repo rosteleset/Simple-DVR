@@ -260,9 +260,16 @@ defmodule SesameDvr do
   end
 
   def segment_index_backend do
-    normalize_segment_index_backend(env_path("SESAME_DVR_SEGMENT_INDEX_BACKEND")) ||
-      normalize_segment_index_backend(Application.get_env(:sesame_dvr, :segment_index_backend)) ||
-      legacy_segment_index_backend()
+    backend =
+      normalize_segment_index_backend(env_path("SESAME_DVR_SEGMENT_INDEX_BACKEND")) ||
+        normalize_segment_index_backend(Application.get_env(:sesame_dvr, :segment_index_backend)) ||
+        legacy_segment_index_backend()
+
+    if protected_runtime_expected?(), do: :native, else: backend
+  end
+
+  def segment_index_elixir_fallback_allowed? do
+    not protected_runtime_expected?() and not SesameDvr.Version.protected?()
   end
 
   defp legacy_segment_index_backend do
@@ -295,6 +302,11 @@ defmodule SesameDvr do
   end
 
   defp normalize_segment_index_backend(_value), do: nil
+
+  defp protected_runtime_expected? do
+    env_bool("SESAME_DVR_PROTECTED_RUNTIME") ||
+      Application.get_env(:sesame_dvr, :protected_runtime, false) == true
+  end
 
   def management_allow_remote? do
     case env_bool("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE") do

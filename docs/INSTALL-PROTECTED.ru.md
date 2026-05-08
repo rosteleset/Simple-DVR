@@ -20,17 +20,17 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protect
   | sudo bash -s -- --license-key '<customer-activation-key>' --install-profile rbt
 ```
 
-По умолчанию bootstrap работает в `customer` mode: берёт публичный
-`protected/index.json`, требует `artifact.channel=protected` и активирует ключ
-через `/v1/activate`.
+По умолчанию bootstrap берёт публичный `protected/index.json`, требует
+`artifact.channel=protected` и активирует ключ через `/v1/activate`.
 
-Для trial-лицензии используйте trial-wrapper. Он использует тот же protected
-artifact index, но принудительно включает `--activation-mode trial` и вызывает
-`/v1/trials/activate`:
+Для публичного evaluation-offer можно использовать evaluation wrapper. Он
+использует тот же protected artifact index и те же правила активации, но задаёт
+evaluation defaults для artifact channel/license activation, если policy
+discovery не включён:
 
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
-  | sudo bash -s -- --license-key '<trial-key>' --server-name "$(hostname -f)"
+  | sudo bash -s -- --license-key '<activation-key>' --server-name "$(hostname -f)"
 ```
 
 Для customer-specific ключа и отдельного artifact registry используйте
@@ -45,10 +45,10 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protect
 ```
 
 В этом режиме bootstrap сначала вызывает `/v1/bootstrap/policy`, получает
-`activationMode`, artifact index, expected channel и license activation из
-policy на license server, а затем активирует лицензию. Для операторского теста
-можно по-прежнему передать `--activation-mode`, `--artifact-index-url` и
-`--artifact-channel` явно.
+artifact index, expected channel и license activation из policy на license
+server, а затем активирует лицензию. Для операторского теста можно явно
+передать `--artifact-index-url`, `--artifact-channel` и
+`--license-activation`.
 
 Поддержанные профили: `standard`/`protected`, `rbt`/`rosintek`,
 `video-server`, `onvif`.
@@ -75,7 +75,8 @@ Bootstrap installer:
   `/usr/local/sbin/sesame-dvr-update`,
   `/usr/local/sbin/sesame-dvr-repair`,
   `/usr/local/sbin/sesame-dvr-license`,
-  `/usr/local/sbin/sesame-dvr-support-diagnostics`.
+  `/usr/local/sbin/sesame-dvr-support-diagnostics`,
+  `/usr/local/sbin/sesame-dvr-offline-install`.
 
 Публичный artifact index:
 
@@ -92,16 +93,35 @@ sudo sesame-dvr-update --artifact-package-format tar.zst --preflight-only
 
 Versioned registry также публикует `.deb` packages. Это package format для
 операторских/CI сценариев, где license уже доставляется отдельно; one-line
-customer/trial install по-прежнему должен идти через bootstrap installer.
+one-line install по-прежнему должен идти через bootstrap installer.
 В `protected/index.json` у каждого package есть `packageUrl`, `checksumUrl`,
 `sha256` и `bytes`; старые поля `artifactJsonUrl`/`artifactSha256` сохранены
 для совместимости bootstrap/updater flow.
+
+Если artifact matrix опубликована с release-signing key, рядом с package
+публикуются detached signature `<package>.sig` и `release-signing-public.pem`.
+Bootstrap/updater скачивают их вместе с package, а `install-protected-artifact`
+проверяет подпись до распаковки. Для ручной строгой проверки используйте:
+
+```bash
+sudo bash install-protected-artifact.sh \
+  --artifact-dir /path/to/artifact-dir \
+  --require-artifact-signature
+```
+
+Публикация signed matrix на ISDN ожидает, что release-signing private key уже
+лежит на trusted builder host, и принимает remote absolute path:
+
+```bash
+scripts/run-protected-artifact-builder-job.sh \
+  --artifact-signing-key /var/lib/sesame-dvr-artifact-signing/release-signing.pem
+```
 
 Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`.
 `arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
 нет клиента на такой архитектуре.
 
-Операторские действия на license server: выдача trial key, revoke/suspend,
+Операторские действия на license server: выдача activation key, revoke/suspend,
 продление срока, перенос activation на новый host и signing key rotation
 описаны в [LICENSE-SERVER-RUNBOOK.ru.md](LICENSE-SERVER-RUNBOOK.ru.md).
 
@@ -214,6 +234,34 @@ sudo bash install-protected-artifact.sh \
   --preflight-only \
   --artifact-dir /path/to/artifact-dir
 ```
+
+## Offline Install
+
+Для закрытой сети подготовьте локальный bundle directory или tarball с
+`artifact.json`, package, `sha256.txt`, `license.json`, опциональным
+`license-lease.json`, опциональным `anchor.json` + `license_anchor.so` и, если
+release-signing включен, `<package>.sig` + `release-signing-public.pem`.
+
+Установка из каталога:
+
+```bash
+sudo sesame-dvr-offline-install \
+  --bundle-dir /mnt/sesame-dvr-offline/ubuntu24-amd64 \
+  --require-artifact-signature
+```
+
+Установка из архива:
+
+```bash
+sudo sesame-dvr-offline-install \
+  --bundle /mnt/sesame-dvr-offline/sesame-dvr-rbt-ubuntu24-amd64.tar.zst \
+  --require-artifact-signature
+```
+
+Offline wrapper не обращается к artifact/license server. Все остальные
+installer flags можно передать после `--bundle-dir`/`--bundle`, например
+`--preflight-only`, `--repair`, `--force`, `--skip-start` или локальный
+`--license-server-url` для будущего renewal после выхода сервера в сеть.
 
 Fingerprint-only bootstrap mode:
 

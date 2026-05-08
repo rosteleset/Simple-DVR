@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.Archive.Orphans
   alias SesameDvr.BeamProfiler
   alias SesameDvr.Config.Store
+  alias SesameDvr.DVR.SegmentIndexDiagnostics
   alias SesameDvr.EventLogStore
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
@@ -127,6 +128,26 @@ defmodule SesameDvr.Web.SystemController do
         ReconciliationProfiler.profile(
           duration_ms: parse_int(conn.query_params["duration_ms"]),
           limit: parse_int(conn.query_params["limit"])
+        )
+    })
+  end
+
+  def segment_index_profile(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      segmentIndexProfile:
+        SegmentIndexDiagnostics.profile(
+          iterations: parse_int(conn.query_params["iterations"]),
+          range_seconds:
+            parse_int(conn.query_params["range_seconds"]) ||
+              parse_int(conn.query_params["rangeSeconds"]),
+          camera_limit:
+            parse_int(conn.query_params["camera_limit"]) ||
+              parse_int(conn.query_params["cameraLimit"]),
+          include_playlists:
+            not (truthy?(conn.query_params["no_playlists"]) or
+                   truthy?(conn.query_params["noPlaylists"]))
         )
     })
   end

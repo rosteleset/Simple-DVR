@@ -14,6 +14,9 @@ ANCHOR_SO_PATH=""
 ARTIFACT_JSON_PATH=""
 MANIFEST_PATH=""
 SHA256_PATH=""
+ARTIFACT_SIGNATURE_PATH=""
+ARTIFACT_SIGNING_PUBLIC_KEY_PATH=""
+REQUIRE_ARTIFACT_SIGNATURE=0
 FINGERPRINT_ONLY=0
 FINGERPRINT_OUTPUT=""
 FINGERPRINT_FORMAT="json"
@@ -68,6 +71,8 @@ WORK_ANCHOR_METADATA=""
 WORK_ANCHOR_SO=""
 WORK_ARTIFACT_JSON=""
 WORK_MANIFEST=""
+WORK_ARTIFACT_SIGNATURE=""
+WORK_ARTIFACT_SIGNING_PUBLIC_KEY=""
 INSTALLED_RELEASE_ID=""
 INSTALLED_RELEASE_DIR=""
 INSTALLED_ANCHOR_ID=""
@@ -84,6 +89,7 @@ EXPECTED_ANCHOR_ID=""
 EXPECTED_ANCHOR_SHA=""
 EXPECTED_ANCHOR_KEY_SHA=""
 EXPECTED_ANCHOR_ABI=""
+EXPECTED_ARTIFACT_SIGNATURE_REQUIRED=0
 SMOKE_LOG=""
 SMOKE_JOURNAL_SINCE=""
 SWITCH_STARTED=0
@@ -111,6 +117,14 @@ Options:
   --artifact-json <path>     Artifact contract. Default: artifact.json next to artifact.
   --manifest <path>          Manifest file. Default: manifest.json next to artifact.
   --sha256 <path>            sha256.txt file. Default: sha256.txt next to artifact.
+  --artifact-signature <path>
+                            Optional detached signature for the artifact package.
+                            Default: <artifact>.sig or artifact.sig next to artifact.
+  --artifact-signing-public-key <path>
+                            Public key PEM used to verify artifact signature.
+                            Default: release-signing-public.pem next to artifact.
+  --require-artifact-signature
+                            Fail if artifact package signature/public key is missing.
   --skip-checksum            Support-only unsafe flag. Requires
                              SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1.
 
@@ -335,6 +349,20 @@ while [[ $# -gt 0 ]]; do
       require_arg "$1" "${2:-}"
       SHA256_PATH="$2"
       shift 2
+      ;;
+    --artifact-signature)
+      require_arg "$1" "${2:-}"
+      ARTIFACT_SIGNATURE_PATH="$2"
+      shift 2
+      ;;
+    --artifact-signing-public-key|--release-signing-public-key)
+      require_arg "$1" "${2:-}"
+      ARTIFACT_SIGNING_PUBLIC_KEY_PATH="$2"
+      shift 2
+      ;;
+    --require-artifact-signature)
+      REQUIRE_ARTIFACT_SIGNATURE=1
+      shift
       ;;
     --skip-checksum)
       require_unsafe_installer_flag "$1"
@@ -808,6 +836,39 @@ PY
   printf '%s\n' "${matches[0]}"
 }
 
+detect_artifact_signature_inputs() {
+  local dir="$1"
+  local artifact_basename
+  artifact_basename="$(basename "$ARTIFACT_PATH")"
+
+  if [[ -z "$ARTIFACT_SIGNATURE_PATH" ]]; then
+    local candidate
+    for candidate in \
+      "$dir/$artifact_basename.sig" \
+      "$dir/$artifact_basename.signature" \
+      "$dir/artifact.sig" \
+      "$dir/package.sig"; do
+      if [[ -f "$candidate" ]]; then
+        ARTIFACT_SIGNATURE_PATH="$candidate"
+        break
+      fi
+    done
+  fi
+
+  if [[ -z "$ARTIFACT_SIGNING_PUBLIC_KEY_PATH" ]]; then
+    local candidate
+    for candidate in \
+      "$dir/release-signing-public.pem" \
+      "$dir/artifact-signing-public.pem" \
+      "$dir/artifact-public.pem"; do
+      if [[ -f "$candidate" ]]; then
+        ARTIFACT_SIGNING_PUBLIC_KEY_PATH="$candidate"
+        break
+      fi
+    done
+  fi
+}
+
 resolve_inputs() {
   if [[ -z "$CONFIG_PATH" ]]; then
     CONFIG_PATH="$STATE_DIR/config.json"
@@ -848,7 +909,7 @@ resolve_inputs() {
     if [[ "$FINGERPRINT_ONLY" == "1" || "$PREFLIGHT_ONLY" == "1" || "$REPAIR_MODE" == "1" ]]; then
       die "--uninstall cannot be combined with --fingerprint-only, --preflight-only, or --repair"
     fi
-    if [[ -n "$ARTIFACT_DIR" || -n "$ARTIFACT_PATH" || -n "$LICENSE_PATH" || -n "$LICENSE_LEASE_PATH" || -n "$LICENSE_RENEWAL_STATE_PATH" || -n "$ANCHOR_METADATA_PATH" || -n "$ANCHOR_SO_PATH" || -n "$ARTIFACT_JSON_PATH" || -n "$MANIFEST_PATH" || -n "$SHA256_PATH" ]]; then
+    if [[ -n "$ARTIFACT_DIR" || -n "$ARTIFACT_PATH" || -n "$LICENSE_PATH" || -n "$LICENSE_LEASE_PATH" || -n "$LICENSE_RENEWAL_STATE_PATH" || -n "$ANCHOR_METADATA_PATH" || -n "$ANCHOR_SO_PATH" || -n "$ARTIFACT_JSON_PATH" || -n "$MANIFEST_PATH" || -n "$SHA256_PATH" || -n "$ARTIFACT_SIGNATURE_PATH" || -n "$ARTIFACT_SIGNING_PUBLIC_KEY_PATH" ]]; then
       die "--uninstall does not accept artifact, license, manifest, or checksum inputs"
     fi
     return 0
@@ -889,6 +950,7 @@ resolve_inputs() {
     if [[ -z "$SHA256_PATH" && -f "$ARTIFACT_DIR/sha256.txt" ]]; then
       SHA256_PATH="$ARTIFACT_DIR/sha256.txt"
     fi
+    detect_artifact_signature_inputs "$ARTIFACT_DIR"
   else
     ARTIFACT_PATH="$(abs_existing_file "$ARTIFACT_PATH")"
     local artifact_dirname
@@ -917,6 +979,7 @@ resolve_inputs() {
     if [[ -z "$SHA256_PATH" && -f "$artifact_dirname/sha256.txt" ]]; then
       SHA256_PATH="$artifact_dirname/sha256.txt"
     fi
+    detect_artifact_signature_inputs "$artifact_dirname"
   fi
 
   ARTIFACT_PATH="$(abs_existing_file "$ARTIFACT_PATH")"
@@ -967,6 +1030,12 @@ resolve_inputs() {
     SHA256_PATH="$(abs_existing_file "$SHA256_PATH")"
   elif [[ "$SKIP_CHECKSUM" != "1" ]]; then
     die "sha256.txt is required unless --skip-checksum is passed"
+  fi
+  if [[ -n "$ARTIFACT_SIGNATURE_PATH" ]]; then
+    ARTIFACT_SIGNATURE_PATH="$(abs_existing_file "$ARTIFACT_SIGNATURE_PATH")"
+  fi
+  if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY_PATH" ]]; then
+    ARTIFACT_SIGNING_PUBLIC_KEY_PATH="$(abs_existing_file "$ARTIFACT_SIGNING_PUBLIC_KEY_PATH")"
   fi
 }
 
@@ -1019,6 +1088,12 @@ prepare_workspace() {
   if [[ -n "$SHA256_PATH" ]]; then
     cp "$SHA256_PATH" "$WORK_DIR/sha256.txt"
   fi
+  if [[ -n "$ARTIFACT_SIGNATURE_PATH" ]]; then
+    cp "$ARTIFACT_SIGNATURE_PATH" "$WORK_DIR/$(basename "$ARTIFACT_SIGNATURE_PATH")"
+  fi
+  if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY_PATH" ]]; then
+    cp "$ARTIFACT_SIGNING_PUBLIC_KEY_PATH" "$WORK_DIR/release-signing-public.pem"
+  fi
   if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
     cp "$ARTIFACT_JSON_PATH" "$WORK_DIR/artifact.json"
   fi
@@ -1046,6 +1121,12 @@ prepare_workspace() {
   fi
   if [[ -n "$ARTIFACT_JSON_PATH" ]]; then
     WORK_ARTIFACT_JSON="$WORK_DIR/artifact.json"
+  fi
+  if [[ -n "$ARTIFACT_SIGNATURE_PATH" ]]; then
+    WORK_ARTIFACT_SIGNATURE="$WORK_DIR/$(basename "$ARTIFACT_SIGNATURE_PATH")"
+  fi
+  if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY_PATH" ]]; then
+    WORK_ARTIFACT_SIGNING_PUBLIC_KEY="$WORK_DIR/release-signing-public.pem"
   fi
   WORK_MANIFEST="$WORK_DIR/manifest.json"
   : > "$SMOKE_LOG"
@@ -1132,6 +1213,12 @@ if expected_sha:
 expected_bytes = artifact.get("bytes")
 if expected_bytes is not None and int(expected_bytes) != artifact_path.stat().st_size:
     fail(f"artifact size mismatch expected={expected_bytes} actual={artifact_path.stat().st_size}")
+
+signature = artifact.get("signature")
+if not isinstance(signature, dict):
+    signature = files.get("artifactSignature")
+if isinstance(signature, dict) and signature.get("required") is True:
+    print("signature_required=1")
 
 target = contract.get("target") or {}
 target_os = target.get("os")
@@ -1225,6 +1312,12 @@ PY
             fi
           fi
           ;;
+        signature_required)
+          if [[ "$value" == "1" ]]; then
+            EXPECTED_ARTIFACT_SIGNATURE_REQUIRED=1
+            REQUIRE_ARTIFACT_SIGNATURE=1
+          fi
+          ;;
         anchor_required)
           if [[ "$value" == "1" ]]; then
             EXPECTED_ANCHOR_REQUIRED=1
@@ -1248,6 +1341,9 @@ PY
     if [[ "$EXPECTED_TARGET_ARCH" != "$(host_arch)" ]]; then
       die "artifact target arch $EXPECTED_TARGET_ARCH does not match host arch $(host_arch)"
     fi
+  fi
+  if [[ "$EXPECTED_ARTIFACT_SIGNATURE_REQUIRED" == "1" ]]; then
+    log "artifact contract requires detached package signature verification"
   fi
 }
 
@@ -1378,6 +1474,47 @@ verify_checksum() {
 
   log "checking artifact checksum"
   (cd "$WORK_DIR" && sha256sum -c sha256.txt >&2)
+}
+
+public_key_is_ed25519() {
+  local key="$1"
+  openssl pkey -pubin -in "$key" -text -noout 2>/dev/null |
+    grep -Eiq 'ED25519|ED25519 Public-Key'
+}
+
+verify_artifact_signature() {
+  if [[ -z "$WORK_ARTIFACT_SIGNATURE" && -z "$WORK_ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
+    if [[ "$REQUIRE_ARTIFACT_SIGNATURE" == "1" ]]; then
+      die "artifact signature is required but signature/public key files are missing"
+    fi
+    return 0
+  fi
+
+  if [[ -z "$WORK_ARTIFACT_SIGNATURE" || ! -f "$WORK_ARTIFACT_SIGNATURE" ]]; then
+    die "artifact signature public key is configured but signature file is missing"
+  fi
+  if [[ -z "$WORK_ARTIFACT_SIGNING_PUBLIC_KEY" || ! -f "$WORK_ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
+    die "artifact signature is present but release-signing public key is missing"
+  fi
+
+  need_cmd openssl
+  log "checking artifact detached signature"
+
+  if public_key_is_ed25519 "$WORK_ARTIFACT_SIGNING_PUBLIC_KEY"; then
+    openssl pkeyutl \
+      -verify \
+      -rawin \
+      -pubin \
+      -inkey "$WORK_ARTIFACT_SIGNING_PUBLIC_KEY" \
+      -sigfile "$WORK_ARTIFACT_SIGNATURE" \
+      -in "$WORK_ARTIFACT" >/dev/null
+  else
+    openssl dgst \
+      -sha256 \
+      -verify "$WORK_ARTIFACT_SIGNING_PUBLIC_KEY" \
+      -signature "$WORK_ARTIFACT_SIGNATURE" \
+      "$WORK_ARTIFACT" >/dev/null
+  fi
 }
 
 artifact_archive_format() {
@@ -3048,6 +3185,7 @@ main() {
   load_artifact_contract
   validate_anchor_inputs
   verify_checksum
+  verify_artifact_signature
   need_artifact_decompressor
   check_archive_contents
   ensure_user_group
