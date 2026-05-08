@@ -317,6 +317,20 @@ release_lock() {
   fi
 }
 
+try_acquire_lock() {
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    LOCK_HELD=1
+    printf '%s\n' "$$" > "$LOCK_DIR/pid"
+    return 0
+  fi
+  return 1
+}
+
+lock_pid_running() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+
 finish() {
   local rc=$?
   local ended_at
@@ -472,14 +486,19 @@ PY
 fi
 
 mkdir -p "$JOB_ROOT"
-if mkdir "$LOCK_DIR" 2>/dev/null; then
-  LOCK_HELD=1
-  printf '%s\n' "$$" > "$LOCK_DIR/pid"
-else
+if ! try_acquire_lock; then
   if [[ -f "$LOCK_DIR/pid" ]]; then
-    die "another builder job is running: lock=$LOCK_DIR pid=$(cat "$LOCK_DIR/pid")"
+    existing_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ -n "$existing_pid" ]] && ! lock_pid_running "$existing_pid"; then
+      echo "Removing stale builder lock: lock=$LOCK_DIR pid=$existing_pid" >&2
+      rm -rf "$LOCK_DIR"
+      try_acquire_lock || die "another builder job is running: lock=$LOCK_DIR"
+    else
+      die "another builder job is running: lock=$LOCK_DIR pid=$existing_pid"
+    fi
+  else
+    die "another builder job is running: lock=$LOCK_DIR"
   fi
-  die "another builder job is running: lock=$LOCK_DIR"
 fi
 
 mkdir -p "$JOB_DIR"
