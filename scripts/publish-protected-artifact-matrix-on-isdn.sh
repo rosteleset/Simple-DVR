@@ -9,6 +9,7 @@ LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
 FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
+ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-true}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-build}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
@@ -169,6 +170,13 @@ done
 if [[ "${#PROFILES[@]}" -eq 0 ]]; then
   PROFILES=("${DEFAULT_PROFILES[@]}")
 fi
+case "$ANCHOR_REQUIRED" in
+  true|false) ;;
+  *)
+    echo "ANCHOR_REQUIRED must be true or false: $ANCHOR_REQUIRED" >&2
+    exit 2
+    ;;
+esac
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -357,7 +365,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$TMP_DIR" -czf - \
 echo "Running protected artifact matrix build on $REMOTE" >&2
 set +e
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") ARTIFACT_SIGNING_KEY=$(shell_quote "$ARTIFACT_SIGNING_KEY") ARTIFACT_SIGNING_PUBLIC_KEY=$(shell_quote "$ARTIFACT_SIGNING_PUBLIC_KEY") bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") ANCHOR_REQUIRED=$(shell_quote "$ANCHOR_REQUIRED") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") ARTIFACT_SIGNING_KEY=$(shell_quote "$ARTIFACT_SIGNING_KEY") ARTIFACT_SIGNING_PUBLIC_KEY=$(shell_quote "$ARTIFACT_SIGNING_PUBLIC_KEY") bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 install -d -m 0755 "$(dirname "$REMOTE_LOG")"
@@ -436,6 +444,7 @@ bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
 python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
 log "building profiles: $PROFILE_LIST"
+log "artifact anchor required: $ANCHOR_REQUIRED"
 publish_args=(
   --client "$CLIENT" \
   --license-json "$LICENSE_DIR/license.json" \
@@ -458,7 +467,7 @@ fi
 if [[ -n "${ARTIFACT_SIGNING_PUBLIC_KEY:-}" ]]; then
   publish_args+=(--artifact-signing-public-key "$ARTIFACT_SIGNING_PUBLIC_KEY")
 fi
-"$SOURCE_DIR/scripts/publish-protected-artifact-matrix.sh" "${publish_args[@]}"
+ANCHOR_REQUIRED="$ANCHOR_REQUIRED" "$SOURCE_DIR/scripts/publish-protected-artifact-matrix.sh" "${publish_args[@]}"
 
 if [[ "$SKIP_PUBLISH" == "1" ]]; then
   log "remote publish skipped; staged tree: $STAGE_DIR"

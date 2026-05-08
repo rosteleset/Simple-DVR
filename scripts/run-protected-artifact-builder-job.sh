@@ -9,6 +9,7 @@ LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
 FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
+ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-true}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-build}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
@@ -205,6 +206,13 @@ done
 if [[ "${#PROFILES[@]}" -eq 0 ]]; then
   PROFILES=("${DEFAULT_PROFILES[@]}")
 fi
+case "$ANCHOR_REQUIRED" in
+  true|false) ;;
+  *)
+    echo "ANCHOR_REQUIRED must be true or false: $ANCHOR_REQUIRED" >&2
+    exit 2
+    ;;
+esac
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -251,6 +259,7 @@ write_summary() {
   COMMIT_SHA="$COMMIT_SHA" \
   COMMIT_SHORT="$COMMIT_SHORT" \
   CHANNEL="$CHANNEL" \
+  ANCHOR_REQUIRED="$ANCHOR_REQUIRED" \
   CLIENT="$CLIENT" \
   PROFILE_LIST="${PROFILES[*]}" \
   PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
@@ -279,6 +288,7 @@ summary = {
     },
     "client": os.environ["CLIENT"],
     "channel": os.environ["CHANNEL"],
+    "anchorRequired": os.environ["ANCHOR_REQUIRED"] == "true",
     "profiles": profiles,
     "publish": {
         "skipped": os.environ["SKIP_PUBLISH"] == "1",
@@ -406,6 +416,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   COMMIT_SHA="$COMMIT_SHA" \
   COMMIT_SHORT="$COMMIT_SHORT" \
   CHANNEL="$CHANNEL" \
+  ANCHOR_REQUIRED="$ANCHOR_REQUIRED" \
   CLIENT="$CLIENT" \
   LICENSE_JSON="$LICENSE_JSON" \
   LICENSE_PUBLIC_KEY="$LICENSE_PUBLIC_KEY" \
@@ -436,6 +447,7 @@ print(json.dumps({
         "fingerprint": os.environ["FINGERPRINT_PATH"] or None,
     },
     "channel": os.environ["CHANNEL"],
+    "anchorRequired": os.environ["ANCHOR_REQUIRED"] == "true",
     "profiles": profiles,
     "publish": {
         "skipped": os.environ["SKIP_PUBLISH"] == "1",
@@ -479,6 +491,7 @@ echo "Sesame DVR private builder job"
 echo "job_id=$JOB_ID"
 echo "commit=$COMMIT_SHA"
 echo "channel=$CHANNEL"
+echo "anchor_required=$ANCHOR_REQUIRED"
 echo "client=$CLIENT"
 echo "license_json=$LICENSE_JSON"
 echo "license_public_key=$LICENSE_PUBLIC_KEY"
@@ -563,6 +576,6 @@ if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
 fi
 
 echo "Starting ISDN matrix publisher"
-"$ROOT_DIR/scripts/publish-protected-artifact-matrix-on-isdn.sh" "${publish_args[@]}"
+ANCHOR_REQUIRED="$ANCHOR_REQUIRED" "$ROOT_DIR/scripts/publish-protected-artifact-matrix-on-isdn.sh" "${publish_args[@]}"
 
 echo "Private builder job completed"

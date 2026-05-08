@@ -10,6 +10,7 @@ FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 ARTIFACT_ROOT="${ARTIFACT_ROOT:-"$ROOT_DIR/_build/protected-artifacts"}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
+ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-true}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
@@ -150,6 +151,13 @@ done
 if [[ "${#PROFILES[@]}" -eq 0 ]]; then
   PROFILES=("${DEFAULT_PROFILES[@]}")
 fi
+case "$ANCHOR_REQUIRED" in
+  true|false) ;;
+  *)
+    echo "ANCHOR_REQUIRED must be true or false: $ANCHOR_REQUIRED" >&2
+    exit 2
+    ;;
+esac
 
 abs_existing_file() {
   local path="$1"
@@ -282,7 +290,7 @@ build_profile() {
   if [[ -n "$FINGERPRINT_PATH" ]]; then
     build_args+=(--fingerprint "$FINGERPRINT_PATH")
   fi
-  "$ROOT_DIR/scripts/build-protected-artifact.sh" "${build_args[@]}" >&2
+  ANCHOR_REQUIRED="$ANCHOR_REQUIRED" "$ROOT_DIR/scripts/build-protected-artifact.sh" "${build_args[@]}" >&2
 
   local artifact_dir
   artifact_dir="$(
