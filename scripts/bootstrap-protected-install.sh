@@ -951,10 +951,7 @@ activate_license() {
   fingerprint="$(cat "$WORK_DIR/fingerprint.txt")"
 
   local activation_endpoint
-  activation_endpoint="$LICENSE_SERVER_URL/v1/trials/activate"
-  if [[ "$ACTIVATION_MODE" == "customer" ]]; then
-    activation_endpoint="$LICENSE_SERVER_URL/v1/activate"
-  fi
+  activation_endpoint="$LICENSE_SERVER_URL/v1/activate"
 
   LICENSE_KEY="$LICENSE_KEY" \
   FINGERPRINT="$fingerprint" \
