@@ -26,6 +26,10 @@ mode=lease-replica
 
 `license-2` должен обслуживать только `GET /health` и `POST /v1/lease/renew`.
 Activation/bootstrap/admin/artifact/anchor endpoints остаются только на primary.
+После конвертации trial activation в customer license на primary синхронизация
+на `license-2` должна переносить обновлённый `license_json`: lease renewal на
+реплике отдаёт `license` / `replacementLicense`, но сама реплика conversion не
+выполняет.
 
 Быстрая проверка:
 
