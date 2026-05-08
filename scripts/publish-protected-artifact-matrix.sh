@@ -832,6 +832,10 @@ upload_stage() {
       chown -R root:root '$REMOTE_ROOT'
       find '$REMOTE_ROOT' -type d -exec chmod 0755 {} +
       find '$REMOTE_ROOT' -type f -exec chmod 0644 {} +
+      if [ -d '$REMOTE_ROOT/anchors' ]; then
+        chown -R sesame-license:sesame-license '$REMOTE_ROOT/anchors'
+        chmod -R u+rwX,go+rX '$REMOTE_ROOT/anchors'
+      fi
       chmod 0755 \
         '$REMOTE_ROOT/bootstrap-protected-install.sh' \
         '$REMOTE_ROOT/bootstrap-trial-install.sh' \
