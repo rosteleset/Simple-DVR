@@ -13,6 +13,7 @@ REMOTE_INSTALLER="/usr/local/sbin/install-protected-artifact.sh"
 ACTION=""
 ONVIF_MODE=""
 MANAGEMENT_TOKEN=""
+PUBLISH_SERVICE=0
 PORT=""
 ONVIF_PORT=""
 WAIT_SECONDS=""
@@ -43,6 +44,7 @@ Remote installer options:
   --with-onvif-service       Pass through to remote installer.
   --no-onvif-service         Pass through to remote installer.
   --management-token TOKEN   Pass through to remote installer.
+  --publish-service          Pass through to remote installer.
   --port PORT                Pass through to remote installer.
   --onvif-port PORT          Pass through to remote installer.
   --wait-seconds SECONDS     Pass through to remote installer.
@@ -159,6 +161,10 @@ while [[ $# -gt 0 ]]; do
       MANAGEMENT_TOKEN="$2"
       shift 2
       ;;
+    --publish-service)
+      PUBLISH_SERVICE=1
+      shift
+      ;;
     --port)
       require_arg "$1" "${2:-}"
       PORT="$2"
@@ -248,6 +254,9 @@ esac
 
 if [[ -n "$MANAGEMENT_TOKEN" ]]; then
   remote_installer_args+=(--management-token "$MANAGEMENT_TOKEN")
+fi
+if [[ "$PUBLISH_SERVICE" == "1" ]]; then
+  remote_installer_args+=(--publish-service)
 fi
 if [[ -n "$PORT" ]]; then
   remote_installer_args+=(--port "$PORT")

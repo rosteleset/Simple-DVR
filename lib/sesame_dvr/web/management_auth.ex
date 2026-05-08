@@ -21,6 +21,10 @@ defmodule SesameDvr.Web.ManagementAuth do
 
   def remote_allowed_request?(conn), do: remote_allowed?(conn)
 
+  def default_password_login_allowed?(conn) do
+    local_request?(conn) or explicit_token_allowed?(conn)
+  end
+
   def call(%Plug.Conn{path_info: ["api", "admin", action]} = conn, _opts)
       when action in ["session", "login", "logout"] do
     if remote_allowed?(conn) do

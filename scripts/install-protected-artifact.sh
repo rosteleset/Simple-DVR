@@ -45,6 +45,8 @@ PORT="3000"
 ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 MANAGEMENT_TOKEN=""
+PUBLISH_SERVICE=0
+PUBLIC_MANAGEMENT_TOKEN=""
 LICENSE_SERVER_URL=""
 LICENSE_SERVER_URLS=""
 UPDATER_PATH="/usr/local/sbin/sesame-dvr-update"
@@ -158,6 +160,9 @@ Options:
   --onvif-port <port>        Local ONVIF runtime port. Default: 3001.
 
   --management-token <token> Token for smoke API calls.
+  --publish-service          Publish admin/API on the primary HTTP port by
+                             enabling remote management and persisting a
+                             generated or supplied management token.
   --license-server-url <url> Primary license server base URL.
   --license-server-urls <urls>
                             License server base URLs for online lease renewal.
@@ -491,6 +496,10 @@ while [[ $# -gt 0 ]]; do
       MANAGEMENT_TOKEN="$2"
       shift 2
       ;;
+    --publish-service)
+      PUBLISH_SERVICE=1
+      shift
+      ;;
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
@@ -593,6 +602,72 @@ if value:
 
 path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 PY
+}
+
+generate_management_token() {
+  need_cmd openssl
+  openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n'
+}
+
+configure_public_service_env() {
+  [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
+
+  write_env_setting "SESAME_DVR_MANAGEMENT_ALLOW_REMOTE" "true"
+
+  if [[ -n "$MANAGEMENT_TOKEN" ]]; then
+    PUBLIC_MANAGEMENT_TOKEN="$MANAGEMENT_TOKEN"
+  else
+    PUBLIC_MANAGEMENT_TOKEN="$(read_token_from_env_file "$ENV_FILE")"
+  fi
+
+  if [[ -z "$PUBLIC_MANAGEMENT_TOKEN" ]]; then
+    PUBLIC_MANAGEMENT_TOKEN="$(generate_management_token)"
+  fi
+
+  MANAGEMENT_TOKEN="$PUBLIC_MANAGEMENT_TOKEN"
+  write_env_setting "SESAME_DVR_MANAGEMENT_TOKEN" "$PUBLIC_MANAGEMENT_TOKEN"
+}
+
+maybe_open_public_firewall() {
+  [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
+  command -v ufw >/dev/null 2>&1 || return 0
+
+  if ! ufw status 2>/dev/null | grep -qi '^Status: active'; then
+    return 0
+  fi
+
+  if ufw allow "$PORT/tcp" comment "Sesame DVR" >/dev/null 2>&1; then
+    log "opened local ufw firewall for TCP $PORT"
+  else
+    warn "failed to open local ufw firewall for TCP $PORT; check firewall rules manually"
+  fi
+}
+
+public_url_host() {
+  local host=""
+
+  if command -v hostname >/dev/null 2>&1; then
+    host="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    if [[ -z "$host" ]]; then
+      host="$(hostname -f 2>/dev/null || true)"
+    fi
+  fi
+
+  if [[ -n "$host" ]]; then
+    printf '%s\n' "$host"
+  else
+    printf '<server-ip>\n'
+  fi
+}
+
+print_public_service_info() {
+  [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
+
+  local host
+  host="$(public_url_host)"
+  log "published Sesame DVR admin UI: http://$host:$PORT/admin?token=$PUBLIC_MANAGEMENT_TOKEN"
+  log "published Sesame DVR management token is stored in $ENV_FILE"
+  warn "cloud/provider firewall or NAT must also allow inbound TCP $PORT"
 }
 
 migrate_unit_env_to_env_file() {
@@ -2115,6 +2190,8 @@ install_state_files() {
     write_env_setting "SESAME_DVR_LICENSE_SERVER_URLS" "$LICENSE_SERVER_URLS"
   fi
 
+  configure_public_service_env
+
   if [[ -e "$CONFIG_PATH" ]]; then
     chown "$SERVICE_USER:$SERVICE_GROUP" "$CONFIG_PATH" 2>/dev/null || true
   fi
@@ -3297,10 +3374,12 @@ main() {
   maybe_write_systemd_units
   write_update_stage "restarting" "Restarting Sesame DVR services"
   start_services
+  maybe_open_public_firewall
   run_smoke
   update_manifest "success" "not_needed"
 
   log "installed Sesame DVR artifact successfully"
+  print_public_service_info
 }
 
 main "$@"

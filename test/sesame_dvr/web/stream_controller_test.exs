@@ -884,6 +884,32 @@ defmodule SesameDvr.Web.StreamControllerTest do
     refute persisted["adminUiPasswordHash"] == "new-admin-pass"
   end
 
+  test "remote fresh admin login with default password requires management token" do
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    denied_conn =
+      conn(:post, "/api/admin/login", Jason.encode!(%{"password" => "admin"}))
+      |> put_json_content_type()
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert denied_conn.status == 401
+
+    assert %{"error" => "management_token_required_for_default_admin_password"} =
+             Jason.decode!(denied_conn.resp_body)
+
+    allowed_conn =
+      conn(:post, "/api/admin/login", Jason.encode!(%{"password" => "admin"}))
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert allowed_conn.status == 200
+    assert get_resp_header(allowed_conn, "set-cookie") != []
+  end
+
   test "rejects unknown global admin config fields" do
     conn =
       conn(:patch, "/api/config", Jason.encode!(%{"cameras" => []}))

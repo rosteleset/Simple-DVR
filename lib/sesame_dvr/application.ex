@@ -88,7 +88,11 @@ defmodule SesameDvr.Application do
       {SesameDvr.Camera.RuntimeReconciler, []},
       {SesameDvr.Retention.Scheduler, []},
       {SesameDvr.Previews.Scheduler, []},
-      {Bandit, plug: {SesameDvr.Web.Router, []}, scheme: :http, port: SesameDvr.app_port()}
+      {Bandit,
+       plug: {SesameDvr.Web.Router, []},
+       scheme: :http,
+       ip: {0, 0, 0, 0},
+       port: SesameDvr.app_port()}
     ]
   end
 

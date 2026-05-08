@@ -116,6 +116,7 @@ Pass-through installer options:
   --port PORT
   --onvif-port PORT
   --management-token TOKEN
+  --publish-service
   --wait-seconds SECONDS
   --skip-start
   --keep-backup
@@ -315,7 +316,7 @@ while [[ $# -gt 0 ]]; do
       append_installer_arg "$1" "$2"
       shift 2
       ;;
-    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--skip-start|--keep-backup|--repair)
+    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--publish-service|--skip-start|--keep-backup|--repair)
       append_installer_arg "$1"
       shift
       ;;

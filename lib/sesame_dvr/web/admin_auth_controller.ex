@@ -19,9 +19,15 @@ defmodule SesameDvr.Web.AdminAuthController do
 
   def login(conn) do
     remote_allowed? = ManagementAuth.remote_allowed_request?(conn)
+
+    default_password_login_allowed? =
+      not AdminPassword.password_change_required?() or
+        ManagementAuth.default_password_login_allowed?(conn)
+
     password_hash = AdminPassword.password_hash()
 
     with true <- remote_allowed?,
+         true <- default_password_login_allowed?,
          {:ok, %{"password" => password}, conn} <- read_json_object(conn),
          true <- AdminPassword.verify_password(password, password_hash) do
       conn
@@ -40,10 +46,17 @@ defmodule SesameDvr.Web.AdminAuthController do
       })
     else
       false ->
-        if remote_allowed? do
-          ControllerHelpers.send_json(conn, 401, %{error: "admin_password_invalid"})
-        else
-          ControllerHelpers.send_json(conn, 403, %{error: "management_api_local_only"})
+        cond do
+          not remote_allowed? ->
+            ControllerHelpers.send_json(conn, 403, %{error: "management_api_local_only"})
+
+          not default_password_login_allowed? ->
+            ControllerHelpers.send_json(conn, 401, %{
+              error: "management_token_required_for_default_admin_password"
+            })
+
+          true ->
+            ControllerHelpers.send_json(conn, 401, %{error: "admin_password_invalid"})
         end
 
       {:ok, _body, conn} ->
