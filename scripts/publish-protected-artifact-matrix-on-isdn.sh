@@ -401,7 +401,9 @@ bash -n "$SOURCE_DIR/scripts/bootstrap-trial-install.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-update.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-repair.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-license.sh"
-bash -n "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh"
+if [[ -f "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
+  bash -n "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh"
+fi
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
 python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
@@ -450,8 +452,10 @@ chmod 0755 \
   "$REMOTE_ROOT/sesame-dvr-update.sh" \
   "$REMOTE_ROOT/sesame-dvr-repair.sh" \
   "$REMOTE_ROOT/sesame-dvr-license.sh" \
-  "$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh" \
-  "$REMOTE_ROOT/sesame-dvr-offline-install.sh"
+  "$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh"
+if [[ -f "$REMOTE_ROOT/sesame-dvr-offline-install.sh" ]]; then
+  chmod 0755 "$REMOTE_ROOT/sesame-dvr-offline-install.sh"
+fi
 
 log "published protected artifact index: $PUBLIC_BASE_URL/protected/index.json"
 REMOTE_SCRIPT

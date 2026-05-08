@@ -478,7 +478,9 @@ if [[ "$SKIP_SELF_TESTS" != "1" ]]; then
   bash -n "$ROOT_DIR/scripts/sesame-dvr-repair.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-license.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh"
-  bash -n "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh"
+  if [[ -f "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
+    bash -n "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh"
+  fi
   python3 -m py_compile "$ROOT_DIR/scripts/build-protected-deb-package.py"
 fi
 
