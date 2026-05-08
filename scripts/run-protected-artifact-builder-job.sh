@@ -312,8 +312,17 @@ PY
 }
 
 release_lock() {
-  if [[ -n "${LOCK_HELD:-}" && -d "$LOCK_DIR" ]]; then
-    rm -rf "$LOCK_DIR"
+  if [[ ! -d "$LOCK_DIR" ]]; then
+    return
+  fi
+  local lock_pid=""
+  local stale_lock=0
+  lock_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if [[ -n "$lock_pid" ]] && ! lock_pid_running "$lock_pid"; then
+    stale_lock=1
+  fi
+  if [[ -n "${LOCK_HELD:-}" || "$lock_pid" == "$$" || "$stale_lock" == "1" ]]; then
+    rm -rf "$LOCK_DIR" || echo "warning: failed to remove builder lock: $LOCK_DIR" >&2
   fi
 }
 
