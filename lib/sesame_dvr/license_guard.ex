@@ -11,6 +11,17 @@ defmodule SesameDvr.LicenseGuard do
   alias SesameDvr.Version
 
   @default_refresh_interval_ms 60_000
+  @required_anchor_functions [
+    "anchorCapabilities",
+    "anchorChallengeResponse",
+    "anchorInit",
+    "codecSamplePlan",
+    "hlsPlaylistFinalize",
+    "ingestTimestampPlan",
+    "segmentIndexNormalizeEntriesBatch",
+    "segmentIndexRangeBatchBoundary",
+    "segmentIndexRangeBoundary"
+  ]
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -283,6 +294,7 @@ defmodule SesameDvr.LicenseGuard do
         :anchorId,
         anchor_metadata_string(metadata, "anchorId") || anchor_metadata_string(metadata, "id")
       )
+      |> validate_required_anchor_functions(required)
     else
       {:missing, reason} ->
         _ = FFmpegIngest.anchor_clear()
@@ -455,6 +467,7 @@ defmodule SesameDvr.LicenseGuard do
 
   defp native_guard_status do
     license = FFmpegIngest.license_status()
+    anchor = FFmpegIngest.anchor_status()
 
     capabilities =
       case FFmpegIngest.license_capabilities() do
@@ -464,12 +477,61 @@ defmodule SesameDvr.LicenseGuard do
         {:error, reason} ->
           %{ok: false, features: [], reason: normalize_anchor_reason(reason)}
       end
+      |> validate_native_anchor_capabilities(license, anchor)
 
     %{
       available: FFmpegIngest.license_api_available?(),
       license: license,
       capabilities: capabilities
     }
+  end
+
+  defp validate_required_anchor_functions(status, true) when is_map(status) do
+    case missing_anchor_functions(status) do
+      [] ->
+        status
+
+      missing ->
+        status
+        |> Map.put(:valid, false)
+        |> Map.put(:reason, "anchor_missing_required_symbols:" <> Enum.join(missing, ","))
+    end
+  end
+
+  defp validate_required_anchor_functions(status, _required), do: status
+
+  defp validate_native_anchor_capabilities(capabilities, %{anchorRequired: true}, anchor)
+       when is_map(capabilities) do
+    case missing_anchor_functions(anchor) do
+      [] ->
+        capabilities
+
+      missing ->
+        %{
+          capabilities
+          | ok: false,
+            reason: "anchor_missing_required_symbols:" <> Enum.join(missing, ",")
+        }
+    end
+  end
+
+  defp validate_native_anchor_capabilities(capabilities, _license, _anchor), do: capabilities
+
+  defp missing_anchor_functions(%{} = status) do
+    functions =
+      case Map.get(status, :functions, Map.get(status, "functions")) do
+        %{} = functions -> functions
+        _other -> %{}
+      end
+
+    Enum.reject(@required_anchor_functions, &truthy_map_value?(functions, &1))
+  end
+
+  defp missing_anchor_functions(_status), do: @required_anchor_functions
+
+  defp truthy_map_value?(map, key) do
+    Map.get(map, key) == true or
+      Map.get(map, String.to_atom(key)) == true
   end
 
   defp env_value(name) do

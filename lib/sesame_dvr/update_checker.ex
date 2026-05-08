@@ -253,6 +253,7 @@ defmodule SesameDvr.UpdateChecker do
       loaded: map_value(status_anchor, :loaded),
       valid: map_value(status_anchor, :valid),
       reason: map_value(status_anchor, :reason),
+      functions: map_value(status_anchor, :functions),
       anchorId: map_value(status_anchor, :anchorId),
       metadataPath: map_value(status_anchor, :metadataPath),
       path: map_value(status_anchor, :path),
@@ -359,8 +360,31 @@ defmodule SesameDvr.UpdateChecker do
 
     map_value(anchor, :configured) == true and
       map_value(anchor, :loaded) == true and
-      map_value(anchor, :valid) == true
+      map_value(anchor, :valid) == true and
+      anchor_functions_ready?(anchor)
   end
+
+  defp anchor_functions_ready?(%{} = anchor) do
+    functions = map_value(anchor, :functions)
+
+    not is_map(functions) or
+      Enum.all?(
+        [
+          "anchorCapabilities",
+          "anchorChallengeResponse",
+          "anchorInit",
+          "codecSamplePlan",
+          "hlsPlaylistFinalize",
+          "ingestTimestampPlan",
+          "segmentIndexNormalizeEntriesBatch",
+          "segmentIndexRangeBatchBoundary",
+          "segmentIndexRangeBoundary"
+        ],
+        &(map_value(functions, &1) == true)
+      )
+  end
+
+  defp anchor_functions_ready?(_anchor), do: false
 
   defp anchor_required?(%{} = anchor) do
     case map_value(anchor, :required) do
@@ -535,6 +559,12 @@ defmodule SesameDvr.UpdateChecker do
 
   defp map_value(map, key) when is_map(map) and is_atom(key) do
     Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp map_value(map, key) when is_map(map) and is_binary(key) do
+    Map.get(map, key) || Map.get(map, String.to_existing_atom(key))
+  rescue
+    ArgumentError -> Map.get(map, key)
   end
 
   defp map_value(_map, _key), do: nil

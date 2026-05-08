@@ -2619,6 +2619,21 @@ license_id = license_doc.get("licenseId") or "unknown"
 expires_at = license_doc.get("expiresAt") or "unknown"
 anchor_expected = os.environ.get("ANCHOR_EXPECTED") == "1"
 native_present = isinstance(native, dict) and bool(native)
+required_anchor_functions = [
+    "anchorCapabilities",
+    "anchorChallengeResponse",
+    "anchorInit",
+    "codecSamplePlan",
+    "hlsPlaylistFinalize",
+    "ingestTimestampPlan",
+    "segmentIndexNormalizeEntriesBatch",
+    "segmentIndexRangeBatchBoundary",
+    "segmentIndexRangeBoundary",
+]
+anchor_functions = anchor.get("functions") if isinstance(anchor.get("functions"), dict) else {}
+missing_anchor_functions = [
+    name for name in required_anchor_functions if anchor_functions.get(name) is not True
+]
 print(f"license_status={status}")
 print(f"license_valid={valid}")
 print(f"license_effective_valid={effective_valid}")
@@ -2628,6 +2643,11 @@ print(f"license_anchor_configured={anchor.get('configured')}")
 print(f"license_anchor_loaded={anchor.get('loaded')}")
 print(f"license_anchor_valid={anchor.get('valid')}")
 print(f"license_anchor_reason={anchor.get('reason')}")
+if anchor_expected:
+    print(
+        "license_anchor_required_functions="
+        + ("ok" if not missing_anchor_functions else ",".join(missing_anchor_functions))
+    )
 print(f"native_license_loaded={native_license.get('loaded')}")
 print(f"native_license_valid={native_license.get('valid')}")
 print(f"native_license_reason={native_license.get('reason')}")
@@ -2636,6 +2656,8 @@ print(f"native_capabilities_reason={native_capabilities.get('reason')}")
 if status != "valid" or valid is not True or effective_valid is not True:
     raise SystemExit(1)
 if anchor_expected and (anchor.get("loaded") is not True or anchor.get("valid") is not True):
+    raise SystemExit(1)
+if anchor_expected and missing_anchor_functions:
     raise SystemExit(1)
 if native_present and (
     native_license.get("loaded") is not True
