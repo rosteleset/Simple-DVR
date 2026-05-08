@@ -1063,7 +1063,7 @@
       ["Customer", license.trusted ? license.customerId : ""],
       ["Server", license.trusted ? license.serverName : ""],
       ["Key", license.trusted ? license.keyId : ""],
-      ["Expires", license.trusted ? license.expiresAt : ""],
+      ["Expires", license.trusted ? formatOptionalIsoDateTime(license.expiresAt) : "", license.expiresAt],
       ["Features", license.trusted ? licenseFeatureLabel(license.features) : ""],
       [tr("maxStreams", "Max streams"), licenseLimitValue(limits, "maxStreams")],
       [tr("runningStreams", "Running streams"), licenseRunningStreamCount()],
@@ -1074,11 +1074,11 @@
       ["Artifact", license.trusted ? licenseArtifactLabel(license.artifactMatched) : ""],
       ["Lease", lease.status ? licenseStatusLabel(lease.status) : ""],
       ["Activation", lease.lease && lease.lease.activationId ? lease.lease.activationId : ""],
-      ["Lease until", lease.validUntil || ""],
-      ["Grace until", lease.graceUntil || ""],
+      ["Lease until", formatOptionalIsoDateTime(lease.validUntil), lease.validUntil],
+      ["Grace until", formatOptionalIsoDateTime(lease.graceUntil), lease.graceUntil],
       ["Renewal", renewal.status ? renewalStatusLabel(renewal.status) : ""],
-      ["Last renewal", renewal.lastSuccessAt || ""],
-      ["Next renewal", renewal.nextAttemptAt || ""],
+      ["Last renewal", formatOptionalIsoDateTime(renewal.lastSuccessAt), renewal.lastSuccessAt],
+      ["Next renewal", formatOptionalIsoDateTime(renewal.nextAttemptAt), renewal.nextAttemptAt],
       ["Renewal failures", renewal.failureCount ? renewal.failureCount : ""],
       ["Renewal error", renewalErrorLabel(renewal.lastError)],
       ["Error", status.error && status.error.message ? status.error.message : ""]
@@ -6791,6 +6791,10 @@
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value || "-";
     return date.toLocaleString(currentLocale());
+  }
+
+  function formatOptionalIsoDateTime(value) {
+    return value ? formatIsoDateTime(value) : "";
   }
 
   function timestampMs(value) {
