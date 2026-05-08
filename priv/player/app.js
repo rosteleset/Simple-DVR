@@ -581,9 +581,11 @@
   }
 
   function renderMotionSegments(span) {
+    const motionTimelineNow = nowUnix();
+
     for (const interval of state.motionIntervals) {
       const start = Math.max(interval.from, state.viewStart);
-      const end = Math.min(interval.to, state.viewEnd);
+      const end = Math.min(interval.to, state.viewEnd, motionTimelineNow);
       if (end <= start) continue;
 
       const segment = document.createElement(interval.state === "motion" ? "button" : "div");
@@ -591,7 +593,7 @@
       segment.className = `motion-event-bar is-${interval.state}`;
       segment.style.left = `${((start - state.viewStart) / span) * 100}%`;
       segment.style.width = `${Math.max(((end - start) / span) * 100, 0.15)}%`;
-      segment.title = motionIntervalTitle(interval);
+      segment.title = motionIntervalTitle(interval, start, end);
       segment.setAttribute("aria-label", segment.title);
 
       if (interval.state === "motion") {
@@ -613,14 +615,14 @@
     }
   }
 
-  function motionIntervalTitle(interval) {
+  function motionIntervalTitle(interval, visibleStart = interval.from, visibleEnd = interval.to) {
     const labels = {
       motion: "Движение",
       idle: "Нет движения",
       unavailable: "Нет данных ONVIF"
     };
     const device = interval.deviceName ? ` · ${interval.deviceName}` : "";
-    return `${labels[interval.state] || interval.state}${device}: ${formatDateTime(interval.from)} - ${formatDateTime(interval.to)}`;
+    return `${labels[interval.state] || interval.state}${device}: ${formatDateTime(visibleStart)} - ${formatDateTime(visibleEnd)}`;
   }
 
   function selectMotionInterval(interval) {
