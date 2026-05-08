@@ -723,7 +723,20 @@ systemd_unit_needs_repair() {
     "Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json"
     "Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service"
     "EnvironmentFile=-$ENV_FILE"
+    "LimitNOFILE=65535"
   )
+
+  if [[ "$service" == "$ONVIF_SERVICE" ]]; then
+    required_lines+=(
+      "Environment=RELEASE_NODE=sesame_dvr_onvif"
+      "Environment=RELEASE_TMP=$TMP_DIR/sesame-dvr-release-tmp-onvif"
+    )
+  else
+    required_lines+=(
+      "Environment=RELEASE_NODE=sesame_dvr"
+      "Environment=RELEASE_TMP=$TMP_DIR/sesame-dvr-release-tmp"
+    )
+  fi
 
   local line
   for line in "${required_lines[@]}"; do
@@ -1841,6 +1854,34 @@ restore_state_file() {
   fi
 }
 
+backup_systemd_unit() {
+  local service="$1"
+  local dest="$BACKUP_DIR/systemd/$service.service"
+  local source
+
+  install -d -m 0755 "$BACKUP_DIR/systemd"
+  rm -f "$dest" "$dest.missing"
+
+  source="$(systemd_unit_property "$service" "FragmentPath")"
+  if [[ -n "$source" && -f "$source" ]]; then
+    cp -a "$source" "$dest"
+  else
+    : > "$dest.missing"
+  fi
+}
+
+restore_systemd_unit() {
+  local service="$1"
+  local target="/etc/systemd/system/$service.service"
+  local source="$BACKUP_DIR/systemd/$service.service"
+
+  if [[ -e "$source" ]]; then
+    cp -a "$source" "$target"
+  elif [[ -e "$source.missing" ]]; then
+    rm -f "$target"
+  fi
+}
+
 backup_current_install() {
   log "creating backup at $BACKUP_DIR"
   if [[ -e "$INSTALL_DIR" ]]; then
@@ -1848,6 +1889,13 @@ backup_current_install() {
   fi
 
   install -d -m 0755 "$BACKUP_DIR/state"
+  if systemd_available; then
+    local service
+    for service in "${SERVICES[@]}"; do
+      backup_systemd_unit "$service"
+    done
+  fi
+
   backup_state_file "$STATE_DIR/license.json" "license.json"
   backup_state_file "$STATE_DIR/license-lease.json" "license-lease.json"
   backup_state_file "$STATE_DIR/license-renewal.json" "license-renewal.json"
@@ -1909,7 +1957,7 @@ legacy_install_layout() {
     return 0
   fi
 
-  if [[ -e "$INSTALL_DIR/current" || -d "$INSTALL_DIR/releases" ]]; then
+  if [[ -e "$INSTALL_DIR/current" ]]; then
     return 1
   fi
 
@@ -2085,6 +2133,8 @@ write_unit_file() {
   local runtime_url=""
   local onvif_port_line=""
   local port_line="Environment=PORT=$PORT"
+  local release_node="sesame_dvr"
+  local release_tmp="$TMP_DIR/sesame-dvr-release-tmp"
   runtime_dir="$(runtime_install_dir)"
 
   if [[ "$role" == "dvr" ]]; then
@@ -2093,6 +2143,8 @@ write_unit_file() {
   if [[ "$role" == "onvif" ]]; then
     port_line="# PORT is unused by the ONVIF-only runtime"
     onvif_port_line="Environment=SESAME_DVR_ONVIF_PORT=$ONVIF_PORT"
+    release_node="sesame_dvr_onvif"
+    release_tmp="$TMP_DIR/sesame-dvr-release-tmp-onvif"
   fi
 
   cat > "$path" <<UNIT
@@ -2109,7 +2161,8 @@ WorkingDirectory=$runtime_dir
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 $port_line
 Environment=TMPDIR=$TMP_DIR
-Environment=RELEASE_TMP=$TMP_DIR/sesame-dvr-release-tmp
+Environment=RELEASE_NODE=$release_node
+Environment=RELEASE_TMP=$release_tmp
 Environment=SESAME_DVR_ROLE=$role
 $runtime_url
 $onvif_port_line
@@ -2129,6 +2182,10 @@ ExecStart=$runtime_dir/bin/sesame_dvr start
 ExecStop=$runtime_dir/bin/sesame_dvr stop
 Restart=always
 RestartSec=3
+TimeoutStopSec=30
+KillSignal=SIGTERM
+SuccessExitStatus=143
+LimitNOFILE=65535
 
 [Install]
 WantedBy=multi-user.target
@@ -2973,6 +3030,11 @@ rollback_install() {
   restore_state_file "installed-artifact-contract.json" "$STATE_DIR/installed-artifact-contract.json"
 
   if [[ "$SKIP_START" != "1" && systemd_available ]]; then
+    local service
+    for service in "${SERVICES[@]}"; do
+      restore_systemd_unit "$service"
+    done
+    systemctl daemon-reload 2>/dev/null || true
     systemctl restart "${SERVICES[@]}" 2>/dev/null || true
   fi
 

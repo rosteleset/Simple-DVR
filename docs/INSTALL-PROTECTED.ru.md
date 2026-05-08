@@ -319,6 +319,14 @@ sudo tar -C / -czf /root/sesame-dvr-state-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.
 /var/dvr/tmp                            installer/update temp
 ```
 
+Systemd units для split runtime должны сохранять разные Erlang node names:
+`RELEASE_NODE=sesame_dvr` для `sesame-dvr` и
+`RELEASE_NODE=sesame_dvr_onvif` для `sesame-dvr-onvif`. Также обязателен
+`LimitNOFILE=65535` или выше. Если после rollback видно
+`status=203/EXEC` на `/opt/sesame-dvr/current/bin/sesame_dvr`, значит
+откат восстановил legacy install layout, но не вернул старый unit. Нужно
+восстановить unit backup или повторить install уже с исправленным installer.
+
 После успешного smoke source checkout, Mix/Cargo caches и временные install
 директории на сервере клиента не нужны.
 

@@ -150,11 +150,15 @@ def service_unit(role: str, description: str, port: str = "3000") -> str:
     runtime_url = ""
     onvif_port_line = ""
     port_line = f"Environment=PORT={port}"
+    release_node = "sesame_dvr"
+    release_tmp = f"{DEFAULT_TMP_DIR}/sesame-dvr-release-tmp"
     if role == "dvr":
         runtime_url = "Environment=SESAME_DVR_ONVIF_RUNTIME_URL=http://127.0.0.1:3001"
     if role == "onvif":
         port_line = "# PORT is unused by the ONVIF-only runtime"
         onvif_port_line = "Environment=SESAME_DVR_ONVIF_PORT=3001"
+        release_node = "sesame_dvr_onvif"
+        release_tmp = f"{DEFAULT_TMP_DIR}/sesame-dvr-release-tmp-onvif"
 
     return f"""[Unit]
 Description={description}
@@ -169,7 +173,8 @@ WorkingDirectory={DEFAULT_INSTALL_DIR}
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 {port_line}
 Environment=TMPDIR={DEFAULT_TMP_DIR}
-Environment=RELEASE_TMP={DEFAULT_TMP_DIR}/sesame-dvr-release-tmp
+Environment=RELEASE_NODE={release_node}
+Environment=RELEASE_TMP={release_tmp}
 Environment=SESAME_DVR_ROLE={role}
 {runtime_url}
 {onvif_port_line}
@@ -190,6 +195,10 @@ ExecStart={DEFAULT_INSTALL_DIR}/bin/sesame_dvr start
 ExecStop={DEFAULT_INSTALL_DIR}/bin/sesame_dvr stop
 Restart=always
 RestartSec=3
+TimeoutStopSec=30
+KillSignal=SIGTERM
+SuccessExitStatus=143
+LimitNOFILE=65535
 
 [Install]
 WantedBy=multi-user.target
@@ -553,7 +562,7 @@ def build_data_tar(
 
         generated_files = {
             "./etc/default/sesame-dvr": default_env(args.license_server_url),
-            "./lib/systemd/system/sesame-dvr.service": service_unit("all", "Sesame DVR"),
+            "./lib/systemd/system/sesame-dvr.service": service_unit("dvr", "Sesame DVR"),
             "./lib/systemd/system/sesame-dvr-onvif.service": service_unit("onvif", "Sesame DVR ONVIF runtime"),
             "./lib/systemd/system/sesame-dvr-update.service": update_service_unit(),
             "./usr/lib/tmpfiles.d/sesame-dvr.conf": tmpfiles_conf(),

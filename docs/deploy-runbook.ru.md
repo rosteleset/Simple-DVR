@@ -1014,6 +1014,15 @@ ssh <server> '
   `401`, хотя сервис исправен.
 - Запустил protected service без актуального public key/license: сервис упадёт
   на startup license check.
+- Переписал `sesame-dvr-onvif.service` без
+  `RELEASE_NODE=sesame_dvr_onvif`: второй BEAM-процесс будет падать с
+  `the name sesame_dvr@... seems to be in use`.
+- Потерял `LimitNOFILE=65535` в systemd unit: при массовом старте потоков
+  появятся `:emfile` и `Too many open files`.
+- После failed install/rollback сервис падает с `status=203/EXEC` на
+  `/opt/sesame-dvr/current/bin/sesame_dvr`: unit остался от versioned layout,
+  а install dir откатился в legacy layout. Восстановить systemd unit backup или
+  создать корректный `current` только как временную аварийную меру.
 - Оставил на сервере временные deploy-каталоги после успешного smoke-check:
   `sesame-dvr-artifact-*`, `sesame-dvr-release-test-*`, пустые
   `sesame-dvr-install-backup-*`/`sesame-dvr-migration-*`. После установки или
