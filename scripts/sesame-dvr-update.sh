@@ -940,7 +940,7 @@ def anchor_value(anchor, *names):
     return None
 
 
-def anchor_plan(target_anchor, current_anchor, current_anchor_file_ready):
+def anchor_plan(target_anchor, current_anchor, current_anchor_file_ready, target_build_id):
     target_anchor = target_anchor if isinstance(target_anchor, dict) else {}
     required = target_anchor.get("required") is True
     if not required:
@@ -979,6 +979,10 @@ def anchor_plan(target_anchor, current_anchor, current_anchor_file_ready):
     current_anchor["artifactReady"] = True
 
     checks = []
+    if target_build_id:
+        current_build_id = anchor_value(current_anchor, "buildId", "anchorBuildId")
+        checks.append(("buildId", current_build_id == target_build_id, current_build_id, target_build_id))
+
     required_id = target_anchor.get("requiredId")
     current_id = anchor_value(current_anchor, "anchorId", "id", "requiredId")
     if required_id:
@@ -1068,7 +1072,7 @@ target = contract_summary(target_contract, {})
 target["artifactJsonUrl"] = artifact_json_url
 
 target_anchor = ((target.get("runtime") or {}).get("anchor") or {})
-anchor = anchor_plan(target_anchor, current_anchor, current_anchor_file_ready)
+anchor = anchor_plan(target_anchor, current_anchor, current_anchor_file_ready, target.get("buildId"))
 anchor["updateClass"] = anchor_update_class(anchor)
 package_mode = "common-artifact-plus-anchor" if anchor["required"] else "customer-specific-full-build"
 
