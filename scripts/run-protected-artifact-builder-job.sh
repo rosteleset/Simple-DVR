@@ -344,6 +344,7 @@ finish() {
   local rc=$?
   local ended_at
   trap - EXIT
+  trap - TERM INT HUP
   set +e
   ended_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   if [[ -n "${SUMMARY_JSON:-}" ]]; then
@@ -513,6 +514,9 @@ fi
 mkdir -p "$JOB_DIR"
 : > "$JOB_LOG"
 trap finish EXIT
+trap 'echo "Received SIGTERM, stopping builder job" >&2; exit 143' TERM
+trap 'echo "Received SIGINT, stopping builder job" >&2; exit 130' INT
+trap 'echo "Received SIGHUP, stopping builder job" >&2; exit 129' HUP
 exec > >(tee -a "$JOB_LOG") 2>&1
 
 echo "Sesame DVR private builder job"
