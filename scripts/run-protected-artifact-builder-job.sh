@@ -3,8 +3,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
 CLIENT="${CLIENT:-onvif.mlzone.ru}"
+LICENSE_JSON="${LICENSE_JSON:-}"
+LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
+FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
@@ -25,7 +27,6 @@ REBUILD_NATIVE_IMAGES=0
 SKIP_SELF_TESTS=0
 RUN_MIX_TEST=0
 ALLOW_DIRTY_SOURCE=0
-ALLOW_DIRTY_LICENSE_REPO=0
 DRY_RUN=0
 
 DEFAULT_PROFILES=(
@@ -46,8 +47,10 @@ trusted CI/cron host: it takes a clean source commit, locks concurrent runs,
 captures a local job log/summary, and delegates the build/publish work to ISDN.
 
 Options:
-  --license-repo PATH          Default: $LICENSE_REPO
-  --client NAME                License repo client input. Default: $CLIENT
+  --client NAME                Customer/server label used in metadata. Default: $CLIENT
+  --license-json PATH          Signed license.json used as private build input.
+  --license-public-key PATH    Public key PEM expected to match compiled release key.
+  --fingerprint PATH           Optional fingerprint.txt copied into private artifact dir.
   --commit REV                 Source commit/revision to package. Default: $COMMIT
   --channel NAME               Artifact channel. Default: $CHANNEL
   --profile NAME               Build/publish one target profile. Can be repeated.
@@ -71,7 +74,6 @@ Options:
   --skip-self-tests            Skip local syntax checks before remote build.
   --run-mix-test               Run local mix test before remote build.
   --allow-dirty-source         Allow tracked changes in this source checkout.
-  --allow-dirty-license-repo   Allow tracked changes in the private license repo.
   --dry-run                    Print the resolved job plan and exit.
   -h, --help                   Show this help.
 USAGE
@@ -79,12 +81,20 @@ USAGE
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --license-repo)
-      LICENSE_REPO="${2:?}"
-      shift 2
-      ;;
     --client)
       CLIENT="${2:?}"
+      shift 2
+      ;;
+    --license-json)
+      LICENSE_JSON="${2:?}"
+      shift 2
+      ;;
+    --license-public-key)
+      LICENSE_PUBLIC_KEY="${2:?}"
+      shift 2
+      ;;
+    --fingerprint)
+      FINGERPRINT_PATH="${2:?}"
       shift 2
       ;;
     --commit)
@@ -174,10 +184,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --allow-dirty-source)
       ALLOW_DIRTY_SOURCE=1
-      shift
-      ;;
-    --allow-dirty-license-repo)
-      ALLOW_DIRTY_LICENSE_REPO=1
       shift
       ;;
     --dry-run)
@@ -326,11 +332,25 @@ need_cmd tee
 need_cmd ssh
 need_cmd tar
 
-LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
-CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
-[[ -f "$CLIENT_DIR/license.json" ]] || die "missing client license: $CLIENT_DIR/license.json"
-[[ -f "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem" ]] ||
-  die "missing license public key: $LICENSE_REPO/public/production/sesame-dvr-license-public.pem"
+abs_existing_file() {
+  local path="$1"
+  if [[ ! -f "$path" ]]; then
+    die "missing file: $path"
+  fi
+  printf '%s/%s\n' "$(cd "$(dirname "$path")" && pwd)" "$(basename "$path")"
+}
+
+if [[ -z "$LICENSE_JSON" ]]; then
+  die "--license-json is required"
+fi
+if [[ -z "$LICENSE_PUBLIC_KEY" ]]; then
+  die "--license-public-key is required"
+fi
+LICENSE_JSON="$(abs_existing_file "$LICENSE_JSON")"
+LICENSE_PUBLIC_KEY="$(abs_existing_file "$LICENSE_PUBLIC_KEY")"
+if [[ -n "$FINGERPRINT_PATH" ]]; then
+  FINGERPRINT_PATH="$(abs_existing_file "$FINGERPRINT_PATH")"
+fi
 
 require_absolute_path "--remote-work-dir" "$REMOTE_WORK_DIR"
 require_absolute_path "--remote-root" "$REMOTE_ROOT"
@@ -371,11 +391,6 @@ if [[ "$ALLOW_DIRTY_SOURCE" != "1" ]] && repo_has_tracked_changes "$ROOT_DIR"; t
   die "source checkout has tracked changes; commit/stash them or pass --allow-dirty-source"
 fi
 
-if [[ "$ALLOW_DIRTY_LICENSE_REPO" != "1" && -d "$LICENSE_REPO/.git" ]] &&
-  repo_has_tracked_changes "$LICENSE_REPO"; then
-  die "license repo has tracked changes; commit/stash them or pass --allow-dirty-license-repo"
-fi
-
 if [[ "$DRY_RUN" == "1" ]]; then
   JOB_DIR="$JOB_ROOT/$JOB_ID" \
   JOB_LOG="$JOB_LOG" \
@@ -392,6 +407,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
   COMMIT_SHORT="$COMMIT_SHORT" \
   CHANNEL="$CHANNEL" \
   CLIENT="$CLIENT" \
+  LICENSE_JSON="$LICENSE_JSON" \
+  LICENSE_PUBLIC_KEY="$LICENSE_PUBLIC_KEY" \
+  FINGERPRINT_PATH="$FINGERPRINT_PATH" \
   PROFILE_LIST="${PROFILES[*]}" \
   PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
   REQUIRE_DIGEST_LOCK_PATH="$REQUIRE_DIGEST_LOCK_PATH" \
@@ -412,6 +430,11 @@ print(json.dumps({
         "commitShort": os.environ["COMMIT_SHORT"],
     },
     "client": os.environ["CLIENT"],
+    "licenseInput": {
+        "licenseJson": os.environ["LICENSE_JSON"],
+        "licensePublicKey": os.environ["LICENSE_PUBLIC_KEY"],
+        "fingerprint": os.environ["FINGERPRINT_PATH"] or None,
+    },
     "channel": os.environ["CHANNEL"],
     "profiles": profiles,
     "publish": {
@@ -457,6 +480,11 @@ echo "job_id=$JOB_ID"
 echo "commit=$COMMIT_SHA"
 echo "channel=$CHANNEL"
 echo "client=$CLIENT"
+echo "license_json=$LICENSE_JSON"
+echo "license_public_key=$LICENSE_PUBLIC_KEY"
+if [[ -n "$FINGERPRINT_PATH" ]]; then
+  echo "fingerprint=$FINGERPRINT_PATH"
+fi
 echo "profiles=${PROFILES[*]}"
 echo "job_log=$JOB_LOG"
 echo "remote=$REMOTE"
@@ -490,8 +518,9 @@ if [[ "$RUN_MIX_TEST" == "1" ]]; then
 fi
 
 publish_args=(
-  --license-repo "$LICENSE_REPO"
   --client "$CLIENT"
+  --license-json "$LICENSE_JSON"
+  --license-public-key "$LICENSE_PUBLIC_KEY"
   --commit "$COMMIT_SHA"
   --channel "$CHANNEL"
   --remote "$REMOTE"
@@ -500,6 +529,9 @@ publish_args=(
   --remote-log "$REMOTE_LOG"
   --public-base-url "$PUBLIC_BASE_URL"
 )
+if [[ -n "$FINGERPRINT_PATH" ]]; then
+  publish_args+=(--fingerprint "$FINGERPRINT_PATH")
+fi
 if [[ -n "$SSH_CONFIG" ]]; then
   publish_args+=(--ssh-config "$SSH_CONFIG")
 fi

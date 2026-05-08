@@ -3,8 +3,10 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
 CLIENT="${CLIENT:-onvif.mlzone.ru}"
+LICENSE_JSON="${LICENSE_JSON:-}"
+LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
+FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
@@ -37,8 +39,10 @@ Usage:
 Build the protected artifact matrix on ISDN and publish it from the same host.
 
 Options:
-  --license-repo PATH       Local SesameDVR-License-Keys path. Default: $LICENSE_REPO
-  --client NAME             License repo client used as private build input. Default: $CLIENT
+  --client NAME             Customer/server label used in metadata. Default: $CLIENT
+  --license-json PATH       Signed license.json used as private build input.
+  --license-public-key PATH Public key PEM expected to match compiled release key.
+  --fingerprint PATH        Optional fingerprint.txt copied into private artifact dir.
   --commit REV              Source commit/revision to package. Default: $COMMIT
   --channel NAME            Artifact channel. Default: $CHANNEL
   --profile NAME            Build/publish one target profile. Can be repeated.
@@ -65,12 +69,20 @@ USAGE
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --license-repo)
-      LICENSE_REPO="${2:?}"
-      shift 2
-      ;;
     --client)
       CLIENT="${2:?}"
+      shift 2
+      ;;
+    --license-json)
+      LICENSE_JSON="${2:?}"
+      shift 2
+      ;;
+    --license-public-key)
+      LICENSE_PUBLIC_KEY="${2:?}"
+      shift 2
+      ;;
+    --fingerprint)
+      FINGERPRINT_PATH="${2:?}"
       shift 2
       ;;
     --commit)
@@ -238,17 +250,29 @@ if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
   esac
 fi
 
-LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
-CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
+abs_existing_file() {
+  local path="$1"
+  if [[ ! -f "$path" ]]; then
+    echo "missing file: $path" >&2
+    exit 2
+  fi
+  printf '%s/%s\n' "$(cd "$(dirname "$path")" && pwd)" "$(basename "$path")"
+}
 
-if [[ ! -f "$CLIENT_DIR/license.json" ]]; then
-  echo "missing client license: $CLIENT_DIR/license.json" >&2
-  exit 1
+if [[ -z "$LICENSE_JSON" ]]; then
+  echo "--license-json is required" >&2
+  usage >&2
+  exit 2
 fi
-
-if [[ ! -f "$LICENSE_REPO/public/production/sesame-dvr-license-public.pem" ]]; then
-  echo "missing license public key: $LICENSE_REPO/public/production/sesame-dvr-license-public.pem" >&2
-  exit 1
+if [[ -z "$LICENSE_PUBLIC_KEY" ]]; then
+  echo "--license-public-key is required" >&2
+  usage >&2
+  exit 2
+fi
+LICENSE_JSON="$(abs_existing_file "$LICENSE_JSON")"
+LICENSE_PUBLIC_KEY="$(abs_existing_file "$LICENSE_PUBLIC_KEY")"
+if [[ -n "$FINGERPRINT_PATH" ]]; then
+  FINGERPRINT_PATH="$(abs_existing_file "$FINGERPRINT_PATH")"
 fi
 
 COMMIT_SHA="$(git -C "$ROOT_DIR" rev-parse "$COMMIT^{commit}")"
@@ -285,16 +309,20 @@ echo "Creating source bundle for $COMMIT_SHA" >&2
 git -C "$ROOT_DIR" update-ref "$BUNDLE_REF" "$COMMIT_SHA"
 git -C "$ROOT_DIR" bundle create "$SOURCE_BUNDLE" "$BUNDLE_REF" >/dev/null
 
-license_files=(
-  public/production/sesame-dvr-license-public.pem
-  "clients/$CLIENT/license.json"
-)
-if [[ -f "$CLIENT_DIR/fingerprint.txt" ]]; then
-  license_files+=("clients/$CLIENT/fingerprint.txt")
-fi
-
 echo "Packing minimal license input for $CLIENT" >&2
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$LICENSE_REPO" -czf "$LICENSE_INPUT" "${license_files[@]}"
+cp "$LICENSE_JSON" "$TMP_DIR/license.json"
+cp "$LICENSE_PUBLIC_KEY" "$TMP_DIR/sesame-dvr-license-public.pem"
+if [[ -n "$FINGERPRINT_PATH" ]]; then
+  cp "$FINGERPRINT_PATH" "$TMP_DIR/fingerprint.txt"
+fi
+license_files=(
+  license.json
+  sesame-dvr-license-public.pem
+)
+if [[ -f "$TMP_DIR/fingerprint.txt" ]]; then
+  license_files+=(fingerprint.txt)
+fi
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$TMP_DIR" -czf "$LICENSE_INPUT" "${license_files[@]}"
 
 if [[ "$SKIP_BUILDER_PREPARE" != "1" ]]; then
   prepare_args=(
@@ -409,8 +437,10 @@ python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
 log "building profiles: $PROFILE_LIST"
 publish_args=(
-  --license-repo "$LICENSE_DIR" \
   --client "$CLIENT" \
+  --license-json "$LICENSE_DIR/license.json" \
+  --license-public-key "$LICENSE_DIR/sesame-dvr-license-public.pem" \
+  --artifact-root "$STAGE_DIR/.build-artifacts" \
   --commit "$COMMIT_SHA" \
   --channel "$CHANNEL" \
   --profiles "$PROFILE_LIST" \
@@ -419,6 +449,9 @@ publish_args=(
   --stage-dir "$STAGE_DIR" \
   --keep-stage
 )
+if [[ -f "$LICENSE_DIR/fingerprint.txt" ]]; then
+  publish_args+=(--fingerprint "$LICENSE_DIR/fingerprint.txt")
+fi
 if [[ -n "${ARTIFACT_SIGNING_KEY:-}" ]]; then
   publish_args+=(--artifact-signing-key "$ARTIFACT_SIGNING_KEY")
 fi

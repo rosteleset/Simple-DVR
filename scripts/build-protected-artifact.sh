@@ -4,7 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 CLIENT="${CLIENT:-}"
-LICENSE_REPO="${LICENSE_REPO:-"$ROOT_DIR/../SimpleDVR-License-Keys"}"
+LICENSE_JSON="${LICENSE_JSON:-}"
+LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
+FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
+ARTIFACT_ROOT="${ARTIFACT_ROOT:-"$ROOT_DIR/_build/protected-artifacts"}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-bootstrap-customer-specific}"
 BUILD_ID="${BUILD_ID:-}"
@@ -50,11 +53,14 @@ require_unsafe_artifact_policy() {
 usage() {
   cat <<USAGE
 Usage:
-  $0 --client <server-name> [options]
+  $0 --license-json <path> --license-public-key <path> [options]
 
 Options:
-  --client <name>                    Client directory under license repo.
-  --license-repo <path>              Path to SesameDVR-License-Keys.
+  --client <name>                    Optional customer/server label used in metadata.
+  --license-json <path>              Signed license.json used as private build input.
+  --license-public-key <path>        Public key PEM expected to match compiled release key.
+  --fingerprint <path>               Optional fingerprint.txt copied into private artifact dir.
+  --artifact-root <path>             Private artifact output root. Default: $ARTIFACT_ROOT.
   --commit <rev>                     Git commit/revision to package. Default: HEAD.
   --target-profile <name>            Target profile:
                                       ubuntu24-otp25 (default),
@@ -109,8 +115,20 @@ while [[ $# -gt 0 ]]; do
       CLIENT="${2:?}"
       shift 2
       ;;
-    --license-repo)
-      LICENSE_REPO="${2:?}"
+    --license-json)
+      LICENSE_JSON="${2:?}"
+      shift 2
+      ;;
+    --license-public-key)
+      LICENSE_PUBLIC_KEY="${2:?}"
+      shift 2
+      ;;
+    --fingerprint)
+      FINGERPRINT_PATH="${2:?}"
+      shift 2
+      ;;
+    --artifact-root)
+      ARTIFACT_ROOT="${2:?}"
       shift 2
       ;;
     --commit)
@@ -370,25 +388,60 @@ case "$TARGET_ARCH" in
 esac
 NIF_TARGET="linux-$TARGET_ARCH"
 
-if [[ -z "$CLIENT" ]]; then
-  echo "--client is required" >&2
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Missing required command: python3" >&2
+  exit 1
+fi
+
+abs_existing_file() {
+  local path="$1"
+  if [[ ! -f "$path" ]]; then
+    echo "Missing file: $path" >&2
+    exit 1
+  fi
+  printf '%s/%s\n' "$(cd "$(dirname "$path")" && pwd)" "$(basename "$path")"
+}
+
+if [[ -z "$LICENSE_JSON" ]]; then
+  echo "--license-json is required" >&2
+  usage >&2
+  exit 2
+fi
+if [[ -z "$LICENSE_PUBLIC_KEY" ]]; then
+  echo "--license-public-key is required" >&2
   usage >&2
   exit 2
 fi
 
-LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
-CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
-LICENSE_PATH="$CLIENT_DIR/license.json"
-FINGERPRINT_PATH="$CLIENT_DIR/fingerprint.txt"
-ARTIFACTS_ROOT="$CLIENT_DIR/artifacts"
-
-if [[ ! -f "$LICENSE_PATH" ]]; then
-  echo "Missing license: $LICENSE_PATH" >&2
-  exit 1
+LICENSE_PATH="$(abs_existing_file "$LICENSE_JSON")"
+LICENSE_PUBLIC_KEY_PATH="$(abs_existing_file "$LICENSE_PUBLIC_KEY")"
+if [[ -n "$FINGERPRINT_PATH" ]]; then
+  FINGERPRINT_PATH="$(abs_existing_file "$FINGERPRINT_PATH")"
 fi
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "Missing required command: python3" >&2
-  exit 1
+case "$ARTIFACT_ROOT" in
+  /*) ;;
+  *) ARTIFACT_ROOT="$ROOT_DIR/$ARTIFACT_ROOT" ;;
+esac
+ARTIFACTS_ROOT="$ARTIFACT_ROOT"
+
+if [[ -z "$CLIENT" ]]; then
+  CLIENT="$(
+    python3 - "$LICENSE_PATH" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+payload = doc.get("payload") if isinstance(doc, dict) else {}
+for key in ("customerId", "serverName", "licenseId"):
+    value = payload.get(key)
+    if isinstance(value, str) and value.strip():
+        print(value.strip())
+        break
+else:
+    print("unknown")
+PY
+  )"
 fi
 
 sha256_file() {
@@ -402,7 +455,7 @@ sha256_file() {
 resolve_license_public_key_policy() {
   local actual_sha="$1"
   local actual_source="$2"
-  local policy_path="$LICENSE_REPO/public/production/sesame-dvr-license-public.pem"
+  local policy_path="$LICENSE_PUBLIC_KEY_PATH"
   local expected_sha=""
 
   LICENSE_PUBLIC_KEY_POLICY_PATH=""
@@ -497,9 +550,10 @@ if [[ "$DRY_RUN" == "1" ]]; then
   fi
 
   CLIENT="$CLIENT" \
-  LICENSE_REPO="$LICENSE_REPO" \
   LICENSE_PATH="$LICENSE_PATH" \
+  LICENSE_PUBLIC_KEY_PATH="$LICENSE_PUBLIC_KEY_PATH" \
   FINGERPRINT_PATH="$FINGERPRINT_PATH" \
+  ARTIFACTS_ROOT="$ARTIFACTS_ROOT" \
   ARTIFACT_DIR="$ARTIFACT_DIR" \
   ARTIFACT_NAME="$ARTIFACT_NAME" \
   ARTIFACT_PATH="$ARTIFACT_PATH" \
@@ -548,9 +602,10 @@ plan = {
     "schema": "sesame-dvr-protected-artifact-build-plan-v1",
     "mode": "dry-run",
     "client": os.environ["CLIENT"],
-    "licenseRepo": os.environ["LICENSE_REPO"],
     "licensePath": os.environ["LICENSE_PATH"],
+    "licensePublicKeyPath": os.environ["LICENSE_PUBLIC_KEY_PATH"],
     "fingerprintPath": os.environ["FINGERPRINT_PATH"],
+    "artifactRoot": os.environ["ARTIFACTS_ROOT"],
     "source": {
         "repo": os.environ["SOURCE_REPO"],
         "branch": os.environ["SOURCE_BRANCH"],
