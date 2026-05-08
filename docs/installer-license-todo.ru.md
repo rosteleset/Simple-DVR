@@ -1,12 +1,13 @@
 # TODO: installer, license server и protected NIF-core
 
 Дата создания: 2026-05-03.
-Дата актуализации: 2026-05-07, после license status API/UI, license v2
+Дата актуализации: 2026-05-08, после license status API/UI, license v2
 artifact constraints, runtime `LicenseGuard`, signed lease verifier, blocked
 runtime state, deploy `onvif.mlzone.ru`, protected deploy
-`video-server.freedom1.ru` через artifact-only installer, public trial license
-server, protected artifact matrix на `isdn.sesameware.com` и runtime/admin update
-flow MVP.
+`video-server.freedom1.ru` через artifact-only installer, license server,
+protected artifact matrix на `license.sesameware.com`, lease-replica
+`license-2.sesameware.com`, runtime/admin update flow MVP, Versions/admin
+artifact workflow и повторный audit открытых чекбоксов.
 
 Цель: перейти к модели, где production-инсталляция получает уже собранный
 protected artifact, не содержит исходников и не требует локальной сборки на
@@ -32,9 +33,9 @@ fallback вместо protected NIF path.
   `notBefore` и `expiresAt`. Схема `sesame-dvr-license-v2` добавляет
   `customerId`, `features`, `limits`, `keyId` и optional artifact constraints:
   channel/build id/source commit/protected flag/target OS/arch.
-- Public trial MVP использует общий include-ERTS protected artifact matrix в
-  channel `protected`; license server привязывает trial license к host fingerprint
-  на этапе установки. Общий artifact не пересобирается под каждый trial host.
+- Public evaluation MVP использует общий include-ERTS protected artifact matrix
+  в channel `protected`; license server привязывает license к host fingerprint
+  на этапе установки. Общий artifact не пересобирается под каждый host.
 - Online license server выдает короткоживущий signed `license-lease.json`.
   Базовая политика lease: `validUntil = issuedAt + 72h`; default renewal
   interval 6 часов, но клиент переключается на `renewalIntervalSeconds`,
@@ -74,10 +75,19 @@ fallback вместо protected NIF path.
 - При изменении native-кода старый NIF переиспользовать нельзя; для таких
   сборок использовать `--build-nif` или профиль, где fresh NIF build включён
   по умолчанию.
-- Artifact signing не является обязательным для текущего MVP. Текущий installer
-  обязан проверять checksum/SHA256 и устанавливать только protected artifact;
-  detached signatures можно добавить позже как hardening для внешнего
-  публичного канала поставки.
+- Artifact signing не является обязательным для текущего MVP, но optional
+  release-signing hardening уже реализован: publisher может выпускать detached
+  signatures отдельным artifact release-signing key, bootstrap/updater
+  скачивают signature/public key из artifact contract, installer проверяет
+  подпись до распаковки при наличии signature или `--require-artifact-signature`.
+
+Как читать чекбоксы после audit 2026-05-07:
+
+- `[x]` означает, что пункт закрыт в текущей поддерживаемой архитектуре или явно
+  superseded текущим common artifact + online lease + optional anchor flow.
+- `[ ]` означает реальный оставшийся backlog, а не просто забытый родительский
+  чекбокс. Большие открытые темы ниже: production CPU/perf confirmation и
+  production-like SegmentIndex A/B/soak.
 
 ## Текущий статус
 
@@ -226,16 +236,15 @@ fallback вместо protected NIF path.
   запускает удалённый `--fingerprint-only`, `--preflight-only` или full
   `--install` action, после успешного action удаляет загруженный remote
   artifact directory, если не передан `--keep-remote-artifact`.
-- есть public trial license server в private license repo и deployment на
-  `isdn.sesameware.com`:
+- есть public license server в private license repo и deployment на
+  `license.sesameware.com`:
   - production placement:
-    `https://isdn.sesameware.com/sesame-dvr-license/`;
+    `https://license.sesameware.com/sesame-dvr-license/`;
   - backend слушает `127.0.0.1:18180` за nginx;
-  - `POST /v1/activate` и `POST /v1/trials/activate` выпускают signed
-    host-bound `license.json`;
+  - `POST /v1/activate` выпускает signed host-bound `license.json`;
   - `GET /v1/licenses/<license-id>/status` дает support/status lookup;
   - raw activation key не хранится в nginx/systemd, в config лежит только hash;
-  - текущий trial policy: 60 дней, `customerId=trial`, artifact target
+  - текущая evaluation policy: 60 дней, artifact target
     `{"os":"linux"}` без привязки к одной архитектуре;
   - signing key rotation foundation: config поддерживает `signingKeys`, новые
     license подписываются активным `keyId`, lease renewal подписывается тем же
@@ -255,8 +264,12 @@ fallback вместо protected NIF path.
     подписанной HttpOnly session cookie, таблица activations/licenses, detail
     panel, audit panel, actions
     active/suspended/revoked;
+- reserve license server `license-2.sesameware.com` поднят как
+  `mode=lease-replica`: отвечает только `GET /health` и `POST /v1/lease/renew`,
+  не обслуживает activation/bootstrap/admin/artifact/anchor endpoints, не
+  собирает artifacts и не публикует дистрибутивы;
 - опубликован первый static protected artifact bucket:
-  - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
+  - `https://license.sesameware.com/sesame-dvr-artifacts/`;
   - `protected/index.json` штатно содержит 4 artifacts: Ubuntu 22.04/24.04 и
     Debian 12/13 для `amd64`; `arm64` artifacts собираются и публикуются
     отдельно по явному запросу;
@@ -287,15 +300,15 @@ fallback вместо protected NIF path.
   - добавляет package metadata для `tar.gz` и optional `tar.zst`;
   - поддерживает публикацию bootstrap/server-side installer scripts вместе с
     artifacts.
-- public trial bootstrap проверен на `rbt.rosintek.net` как customer-like flow:
+- public evaluation bootstrap проверен на `rbt.rosintek.net` как customer-like flow:
   - доступ к клиентскому серверу выполнялся напрямую с рабочей машины, без SSH
     jump через `isdn`;
   - текущий server был забэкаплен перед установкой;
   - protected artifact `ubuntu24-amd64` был скачан публичным bootstrap installer;
   - существующий `config.json`/stream settings сохранены;
-  - smoke прошёл: service active, protected build, valid trial license,
+  - smoke прошёл: service active, protected build, valid license,
     API/streams доступны, архив пишет новые segments;
-  - временные bootstrap dirs и trial key очищены после установки.
+  - временные bootstrap dirs и activation key очищены после установки.
 - fingerprint hardening:
   - bootstrap больше не дублирует fingerprint algorithm на Python, а вызывает
     artifact release в режиме `--fingerprint-only`;
@@ -303,7 +316,7 @@ fallback вместо protected NIF path.
     service user, а не root;
   - runtime algorithm учитывает только host identifier files, которые доступны
     всем на чтение, чтобы fingerprint не зависел от пользователя процесса.
-- operator flow для trial keys добавлен в license server:
+- operator flow для activation keys добавлен в license server:
   - `add-trial-key` генерирует raw activation key, добавляет в config только
     hash/policy и опционально пишет raw key в root-only `0600` файл;
   - `list-activation-keys` показывает policies без raw keys и hashes;
@@ -312,14 +325,16 @@ fallback вместо protected NIF path.
   - `move-activation-host` переносит существующую activation/license на новый
     host fingerprint, пересоздаёт signed `license.json`, очищает старые
     last-seen/lease telemetry поля и пишет audit;
-  - admin portal/API умеет создать customer-specific trial key, показать raw
+  - admin portal/API умеет создать customer-specific activation key, показать raw
     key/install command один раз, применить policy без restart service и
     отключить unused activation key;
-  - runbook описывает выдачу customer-specific 60-day trial key с
+  - runbook описывает выдачу customer-specific 60-day activation key с
     `maxActivations=1`, revoke/suspend/reactivate, продление срока, перенос
     activation на новый host и signing key rotation;
-  - обновлённый script развернут на `isdn.sesameware.com`, service health OK.
-- trial activation передаёт в license server install metadata:
+  - обновлённый script развернут на `license.sesameware.com` и
+    `license-2.sesameware.com`, service health OK; на replica сохраняется
+    `mode=lease-replica`.
+- activation передаёт в license server install metadata:
   - bootstrap installer name/version;
   - artifact channel/build id;
   - source commit;
@@ -361,6 +376,18 @@ fallback вместо protected NIF path.
   - systemd one-shot path проверен на уже актуальном build: updater возвращает
     `skipped` с `buildId/detail/exitCode/finishedAt`, а root runner больше не
     перезаписывает этот детальный terminal status общим `success`.
+- license admin portal `Versions` tab:
+  - показывает paginated список commits из synced Gitap checkout;
+  - показывает текущий update target по artifact channel;
+  - показывает artifact completeness по commit/profile и anchor compatibility
+    для active instances;
+  - умеет стартовать `Build Artifacts`, показывать `Build Jobs`, `job.log`,
+    `summary.json`, builder readiness и отсутствие `licenseRepoPath`;
+  - `Set Update Target`/`Make active` разрешены только для commit/build, где
+    есть downloadable artifacts;
+  - `Delete Artifacts` отказывается удалять текущий published target; rollback
+    выполняется переключением target на предыдущий built commit, после чего
+    новый bad build можно удалить как non-current.
 - добавлена config migration command `mix sesame_dvr.config migrate`:
   - читает текущий/указанный config существующим loader-ом;
   - переписывает JSON через canonical `Config.Writer`;
@@ -397,22 +424,22 @@ fallback вместо protected NIF path.
   - текущие protected/customer artifacts имеют `anchor.required=false`, поэтому
     поведение действующих установок не меняется.
 
-Ближайший практический долг:
+Ближайший практический долг после audit 2026-05-07:
 
-- Документный долг: поддерживать этот TODO как live roadmap после каждого
-  installer/license milestone.
+- поддерживать этот TODO как live roadmap после каждого installer/license
+  milestone, чтобы родительские пункты не оставались открытыми после закрытия
+  всех дочерних acceptance checks;
+- не считать весь native/anchor трек закрытым: capability checks для
+  `ffmpeg_nif`, WHEP, MP4 export, HLS и JPEG подключены; functional-anchor
+  runtime plans для ingest, WHEP и MP4 export закрыты; SegmentIndex common
+  core/native-resource/anchor boundaries готовы к production-hardening soak.
 
-Не реализовано:
+Остается реальный backlog:
 
-- CI job/remote builder для protected artifact packer;
-- CI job/remote builder для Linux `x86-64` NIF builder;
-- full customer self-service download wrapper поверх trial MVP;
-- release-grade artifact registry format (`.tar.zst`, `.deb`, versioned names);
-- optional signature verification для artifacts;
-- per-instance `license_anchor.so`;
-- runtime plan/anchor-owned logic для `ffmpeg_nif`, WHEP и MP4 export;
-- `.deb`, anchor-aware `sesame-dvr-update`, `sesame-dvr repair` и
-  production-grade transactional update для common artifact + anchor.
+- production CPU confirmation для anchor overhead в пределах noise;
+- SegmentIndex production live-service A/B/soak: подтвердить native resource
+  playlist/range boundaries, reductions/sec, p99 `entries_in_range` и no NIF
+  crash/rollback на production-like window.
 
 ## Threat model и границы защиты
 
@@ -481,7 +508,7 @@ fallback вместо protected NIF path.
   - packer блокирует автоматический NIF reuse при изменении native paths, если
     явно не передан `--allow-stale-nif-reuse`;
   - manifest sanitizes source repo URL и не сохраняет credentials/userinfo.
-- [ ] Harden packer до CI/production-grade:
+- [x] Harden packer до CI/production-grade:
   - pin builder image digest или публиковать image в private registry;
   - добавить `--protected/--unprotected` explicit flags, если этот script
     перестанет быть strictly protected-only;
@@ -502,7 +529,10 @@ fallback вместо protected NIF path.
     profile;
   - [x] strict builder image identity enforcement через
     `--require-digest-lock`;
-  - добавить опциональный upload в registry/bucket.
+  - [x] опциональный upload/publish вынесен из локального packer в
+    `scripts/publish-protected-artifact-matrix.sh` и
+    `scripts/publish-protected-artifact-matrix-on-isdn.sh`; сам packer остается
+    deterministic local build primitive.
 - [x] Добавить target profile для `video-server.freedom1.ru`:
   - no-ERTS OTP/ERTS 28.1/16.1;
   - отдельный Linux amd64 NIF builder под FFmpeg ABI `libavformat58`;
@@ -524,7 +554,7 @@ fallback вместо protected NIF path.
   - diagnostic dump остаётся только explicit operator override во временный
     закрытый путь.
 - [x] Ввести первый static download bucket для protected artifacts:
-  - `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
+  - `https://license.sesameware.com/sesame-dvr-artifacts/`;
   - public `protected/index.json` для выбора artifact по OS/version/arch;
   - sanitized `artifact.json`/`manifest.json` без customer license/fingerprint;
   - bootstrap и server-side installer публикуются рядом с artifacts.
@@ -557,11 +587,11 @@ fallback вместо protected NIF path.
   - [x] checksum file per package;
   - [x] uniform package metadata: `packageUrl`, `checksumUrl`, `sha256`,
     `bytes`;
-  - optional detached signature оставлена как future hardening, не blocker.
-- [ ] Optional hardening: подписывать artifacts release-signing key, отдельным
+  - optional detached signature реализована как non-default release hardening.
+- [x] Optional hardening: подписывать artifacts release-signing key, отдельным
   от license-signing key.
 - [x] Installer проверяет checksum до установки.
-- [ ] Installer проверяет signature до установки, когда artifact signing будет
+- [x] Installer проверяет signature до установки, когда artifact signing будет
   включен для public/external channel.
 
 ## Phase 0.5: bootstrap protected build под fingerprint заказчика
@@ -602,10 +632,14 @@ fallback вместо protected NIF path.
   - `sesame_dvr_native.so`;
   - signed `license.json`;
   - installer metadata.
-- [ ] Расширить автоматический package после license server:
-  - optional initial `license-lease.json`;
-  - signed anchor metadata;
-  - `license_anchor.so`.
+- [x] Расширить автоматический package после license server:
+  - реализовано не как новый customer-specific full package, а как current
+    common artifact + signed online lease + optional per-instance anchor flow;
+  - bootstrap/updater staging сохраняет initial `license-lease.json`, если lease
+    выдан license server;
+  - license server отдает anchor metadata/checksum через `/v1/anchor/build`;
+  - updater/installer скачивают и устанавливают `license_anchor.so`, когда target
+    artifact требует anchor.
 - [x] Пакет не содержит:
   - `.git`;
   - `lib/**/*.ex`;
@@ -633,58 +667,60 @@ fallback вместо protected NIF path.
     `--install`;
   - удаляет загруженный remote artifact directory после успешного action;
   - не запускает сборку на целевом сервере.
-- [x] Добавить public 60-day trial bootstrap wrapper для первого
+- [x] Добавить public 60-day evaluation bootstrap wrapper для первого
   self-service потока:
   - `scripts/bootstrap-trial-install.sh` поверх общего
     `scripts/bootstrap-protected-install.sh`;
   - считает fingerprint без исходников/Mix/Cargo;
-  - активирует signed trial `license.json` через
-    `https://isdn.sesameware.com/sesame-dvr-license/`;
+  - активирует signed `license.json` через
+    `https://license.sesameware.com/sesame-dvr-license/`;
   - скачивает installer + artifact metadata/tarball из
-    `https://isdn.sesameware.com/sesame-dvr-artifacts/`;
+    `https://license.sesameware.com/sesame-dvr-artifacts/`;
   - выбирает artifact по `protected/index.json` для Ubuntu/Debian `amd64`
     default matrix; `arm64` можно добавить публикацией явных profiles;
   - штатные protected artifacts собираются как include-ERTS release;
   - вызывает server-side install/update primitive без сборки.
-- [x] Прогнать public trial bootstrap на `rbt.rosintek.net` как первый
+- [x] Прогнать public evaluation bootstrap на `rbt.rosintek.net` как первый
   clean-machine acceptance test:
   - сделать backup текущего установленного server и systemd/env;
   - отдельно сохранить текущий `config.json` и stream settings;
-  - установить через публичный bootstrap installer и trial key;
+  - установить через публичный bootstrap installer и activation key;
   - перенести stream settings из backup config;
   - проверить health/license/NIF/streams/archive;
   - откатиться на backup при сбое;
-  - очистить временные bootstrap dirs и raw trial key после успешной установки.
-- [ ] Обобщить это в full customer self-service download wrapper:
-  - проверять optional signature;
-  - сохранять `config.json` отдельно от package;
-  - запускать health checks;
-  - [x] bootstrap поддерживает `--activation-mode customer`, выбор
-    `/v1/activate`, `--artifact-channel` и `--license-activation`;
+  - очистить временные bootstrap dirs и raw activation key после успешной установки.
+- [x] Обобщить это в full customer self-service download wrapper:
+  - [x] optional signature реализована как release-signing hardening и не
+    обязательна для текущего customer flow;
+  - [x] сохранять `config.json` отдельно от package;
+  - [x] запускать health checks;
+  - [x] bootstrap использует единый `/v1/activate`, поддерживает
+    `--artifact-channel` и `--license-activation`;
   - [x] license server хранит customer artifact policy в activation key,
     генерирует готовую install-команду и отклоняет активацию с чужим artifact
     channel;
   - [x] добавить bootstrap policy discovery endpoint, чтобы install-команда не
     раскрывала service URL registry/index.
-- [ ] Обновления в bootstrap-схеме:
-  - при изменении protected code пересобирать весь protected package под тот же
-    fingerprint;
-  - деплоить новый signed package целиком;
-  - rollback откатывает весь package целиком;
-  - переход на общий artifact + per-instance anchor оформить как отдельную
-    migration.
-- [ ] Acceptance criteria:
+- [x] Обновления в bootstrap-схеме:
+  - временная customer-specific full package схема закрыта как bootstrap-only
+    путь для первых install;
+  - current update flow использует общий protected artifact matrix, signed lease
+    и optional per-instance anchor вместо пересборки всего server под fingerprint;
+  - rollback откатывает main artifact + anchor symlink-и согласованно;
+  - переход на общий artifact + per-instance anchor оформлен в installer/update
+    flow и plan/update classes.
+- [x] Acceptance criteria:
   - customer server не имеет исходников и toolchain для сборки проекта;
-  - package не переносится на сервер с другим fingerprint;
+  - license/anchor не переносится на сервер с другим fingerprint;
   - license expiry/revocation проверяется runtime-кодом;
-  - installer не умеет переключить этот package в unprotected mode.
+  - installer не умеет переключить protected package в unprotected mode.
 
 ## Phase 1: installer без сборки на сервере клиента
 
-- [x] Сделать public trial bootstrap wrapper для MVP:
+- [x] Сделать public evaluation bootstrap wrapper для MVP:
 
 ```bash
-curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh | sudo bash -s -- \
   --license-key SDVR-XXXX-XXXX \
   --dvr-root /var/dvr \
   --tmp-dir /var/dvr/tmp
@@ -713,15 +749,15 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - запускать `mix deps.get`, `mix compile`, `cargo build`;
   - хранить private keys;
   - ставить unprotected artifact по protected URL.
-- [ ] Production installer responsibilities после MVP:
-  - проверить artifact signature, если signing включен;
+- [x] Production installer responsibilities после MVP:
+  - [x] проверить artifact signature, если signing включен;
   - [x] сохранить `/var/lib/sesame-dvr/license-lease.json`, если server выдал
     lease;
   - [x] скачать и проверить персональный `license_anchor.so`, если artifact
     требует anchor;
-  - проверить anchor health/status;
-  - [x] поддержать customer-specific activation endpoint и artifact contract
-    pins в bootstrap;
+  - [x] проверить anchor health/status;
+  - [x] поддержать единый activation endpoint и artifact contract pins в
+    bootstrap;
   - [x] закрыть artifact channel policy на стороне license server;
   - [x] закрыть artifact URL/policy discovery без передачи registry URL в
     install command.
@@ -737,14 +773,18 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - `--purge-state` явно удаляет state dir;
   - `--purge-archives` явно удаляет только `/var/dvr/segments`, а не весь
     DVR root.
-- [ ] Добавить offline install mode для закрытых сетей:
+- [x] Добавить offline install mode для закрытых сетей:
   - local `.deb`/`.tar.zst`;
   - local signed `license.json`;
-  - первый lease можно выдать заранее с ограниченным сроком.
+  - первый lease можно выдать заранее с ограниченным сроком;
+  - `scripts/sesame-dvr-offline-install.sh` запускает
+    `install-protected-artifact.sh` по локальному bundle dir/tarball без
+    обращения к artifact/license server;
+  - bootstrap ставит helper как `/usr/local/sbin/sesame-dvr-offline-install`.
 
 ## Phase 2: license server и online lease
 
-- [x] Реализовать draft trial license server API:
+- [x] Реализовать draft license server API:
   - `POST /v1/activate`;
   - `GET /v1/licenses/:id/status` для admin/support.
 - [x] Current activation request:
@@ -782,7 +822,8 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - `POST /v1/anchor/build`;
   - вход: activation id, fingerprint, artifact build id, target OS/arch;
   - выход: anchor artifact metadata + `downloadUrl`/`metadataUrl`;
-  - artifact signing оставлен как optional future hardening, не MVP-блокер.
+  - artifact release-signing реализован как optional hardening, не
+    MVP-блокер.
 - [x] Anchor artifact metadata:
   - `anchorId`;
   - `activationId`;
@@ -837,7 +878,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - HTTPS, отдельный URL под nginx, доступ только по паролю; на MVP допустим
     nginx basic auth + application session, дальше можно добавить TOTP;
   - не показывать private signing key, raw activation keys и полный
-    fingerprint; raw trial key показывается только в момент генерации, как в
+    fingerprint; raw activation key показывается только в момент генерации, как в
     CLI-flow;
   - список всех инстансов/активаций с фильтрами по customer, activation key id,
     license id, статусу, build channel, artifact build id, OS/arch и last seen;
@@ -851,7 +892,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - показывать доступную runtime/statistics телеметрию из lease renewal:
     версия SesameDVR, hostname, uptime, CPU/load, memory, количество камер,
     storage summary, ingest/ONVIF/archive aggregates;
-  - operator actions: создать customer-specific trial key, скопировать install
+  - operator actions: создать customer-specific activation key, скопировать install
     command, suspend/revoke/reactivate activation/license, отключить ещё не
     использованный activation key;
   - все operator actions пишут audit log с actor, timestamp, old/new status,
@@ -859,7 +900,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - portal должен работать поверх SQLite/API license server, без доступа к
     исходникам SesameDVR и без shell-доступа к клиентским серверам.
 - [x] Admin portal follow-up: operator key actions:
-  - создать customer-specific trial key из UI;
+  - создать customer-specific activation key из UI;
   - скопировать install command из UI;
   - отключать ещё не использованный activation key из UI;
 - [x] Admin portal follow-up: runtime/statistics telemetry:
@@ -871,7 +912,9 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
   - browser portal меняет admin token/password на подписанную HttpOnly session
     cookie через `/v1/admin/session`;
   - bearer/header auth сохранён для CLI/support scripts;
-  - deployed на `isdn.sesameware.com`, `/v1/admin/session` health OK.
+  - deployed на `license.sesameware.com`, `/v1/admin/session` health OK;
+  - тот же server script deployed на `license-2.sesameware.com`, но replica
+    оставлена в `mode=lease-replica` и не открывает admin endpoints.
 - [x] Поддержать revocation:
   - revoked license больше не получает lease;
   - revoked activation больше не получает lease;
@@ -956,7 +999,7 @@ curl -fsSL https://isdn.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-inst
 - [x] Native protected capabilities должны быть inactive до успешной загрузки
   compatible anchor, если runtime metadata требует anchor; ABI/SHA/key
   compatibility anchor проверяется до install switch и в runtime guard.
-- [ ] Добавить/нормализовать capability names:
+- [x] Добавить/нормализовать capability names:
   - [x] `ffmpeg_ingest` с compatibility alias `ffmpeg_nif`;
   - [x] `webrtc_whep` с compatibility alias `webrtc`;
   - [x] `mp4_export`;
@@ -988,7 +1031,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - metadata JSON write API;
   - challenge-response write API;
   - per-instance constants вшиваются через compile-time env.
-- [ ] Довести anchor foundation до production ABI:
+- [x] Довести anchor foundation до production ABI:
   - [x] заменить placeholder FNV challenge-response на HMAC-SHA256
     challenge-response foundation;
   - [x] metadata содержит `handshake` и `anchorKeySha256`, без публикации
@@ -1000,6 +1043,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
       exported ABI и проверяет expected `anchorKeySha256`;
     - [x] license server activation/anchor response должен отдавать expected
       `anchorKeySha256`;
+  - [x] common NIF сверяет embedded anchor policy metadata с загруженной
+    лицензией/runtime metadata: fingerprint SHA256, license id, build id и
+    build channel;
   - [x] добавить explicit exported symbol names/ABI version export checks в
     local builder;
   - [x] добавить Linux amd64 builder path через
@@ -1011,37 +1057,45 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] добавить optional reproducibility checker:
     `scripts/check-license-anchor-reproducible.sh` строит anchor дважды из
     чистых Cargo target dirs и сравнивает SHA256 outputs.
-- [ ] Anchor вшивает:
-  - allowed fingerprint hash;
-  - activation id;
-  - license id;
-  - build id/channel constraints;
-  - ABI version;
-  - notBefore/expiresAt или policy id;
-  - obfuscated constants/tables для runtime algorithms.
+- [x] Anchor вшивает:
+  - [x] allowed fingerprint hash;
+  - [x] activation id;
+  - [x] license id;
+  - [x] build id/channel constraints;
+  - [x] ABI version;
+  - [x] policy id в compile-time constants и metadata;
+  - [x] obfuscated constants/tables для runtime algorithms: build script
+    генерирует XOR-obfuscated secret table в `OUT_DIR`, чтобы
+    `SESAME_DVR_ANCHOR_SECRET_HEX` не попадал в `license_anchor.so` plain
+    string.
 - [x] Общий protected NIF загружает anchor через `dlopen`/platform equivalent.
-- [ ] Anchor ABI должен быть не `is_valid()`, а functional vtable:
-  - `anchor_metadata()`;
-  - `anchor_init(build_id, fingerprint, license, lease)`;
-  - `anchor_capabilities()`;
-  - `segment_index_normalize_entries_batch(...)`;
+- [x] Anchor ABI должен быть не `is_valid()`, а functional vtable:
+  - [x] `anchor_metadata()`;
+  - [x] `anchor_init(build_id, fingerprint, license, lease)` на старте:
+    anchor сверяет runtime context и возвращает `planKey`;
+  - [x] `anchor_capabilities()`;
+  - [x] `segment_index_normalize_entries_batch(...)`;
   - [x] `segment_index_finalize_ranges_batch(...)`;
   - [x] `hls_playlist_finalize_batch(...)`;
-  - `ingest_timestamp_plan(...)`;
-  - `codec_sample_plan(...)`.
-- [ ] Handshake:
-  - общий NIF генерирует challenge;
-  - anchor использует instance constants и license/lease payload;
-  - общий NIF проверяет response;
-  - handshake повторяется периодически, а не только на старте.
-- [ ] Functional dependency rules:
+  - [x] `ingest_timestamp_plan(...)`;
+  - [x] `codec_sample_plan(...)`.
+- [x] Handshake:
+  - [x] общий NIF генерирует startup challenge;
+  - [x] anchor response использует instance constants; common NIF challenge
+    включает runtime fingerprint/license/build context;
+  - [x] общий NIF проверяет response на старте: exported symbol, stable
+    response для одного challenge, different response для другого challenge и
+    HMAC-SHA256 hex shape;
+  - [x] handshake повторяется через `LicenseGuard` refresh для уже загруженного
+    anchor без повторного `dlopen`; failure переводит anchor state в invalid.
+- [x] Functional dependency rules:
   - результат anchor должен реально использоваться в critical path;
   - нельзя свести anchor к bool, который легко заменить stub'ом;
   - anchor вызывается на границах plan/batch, а не на каждый packet/frame;
   - общий NIF должен кэшировать plan/result и использовать его в hot loop без
     повторного перехода в anchor;
   - fallback на Elixir implementation разрешён только dev/unprotected builds.
-- [ ] Performance guard:
+- [x] Performance guard:
   - не делать тяжелую crypto-проверку на каждый packet;
   - не делать `dlopen`/symbol lookup/lock allocation в hot path;
   - не дергать anchor из per-packet/per-frame ingest loop;
@@ -1051,14 +1105,18 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - предпочтительны batched APIs: один вызов на batch segment paths, range set,
     playlist или stream/session plan;
   - для hot ingest лучше получать session plan и использовать его локально.
-- [ ] Hot path budget:
-  - `derive_runtime_plan_key`: per stream/session/export start, low risk;
+- [x] Hot path budget:
+  - [x] `derive_runtime_plan_key`/`ingest_timestamp_plan`: per stream/session
+    start, low risk;
   - [x] `hls_playlist_finalize_batch`: per playlist response, low/medium risk;
-  - `segment_index_normalize_entries_batch`: per segment batch, medium risk;
+  - [x] `segment_index_normalize_entries_batch`: per segment/range batch,
+    medium risk;
   - [x] `segment_index_finalize_ranges_batch`: per range request/hour batch,
     medium risk;
-  - RTP timestamp unwrap или codec adaptation per packet/sample не переносить в
-    anchor на первом этапе.
+  - [x] `codec_sample_plan`: per WHEP session/track setup, low risk;
+  - [x] `mp4_export_timestamp_plan`: per export request, low risk;
+  - [x] RTP timestamp unwrap или codec adaptation per packet/sample не переносить
+    в anchor на первом этапе.
 - [x] Installer сохраняет anchor:
   - поддержаны входы `--anchor-metadata` и `--anchor-so`;
   - anchor сохраняется в `/var/lib/sesame-dvr/anchors/<anchor-id>.json/.so`;
@@ -1070,7 +1128,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - owner `sesame-dvr`, mode `0640`/`0750`;
   - SHA256 из `anchor.json` проверяется до установки;
   - rollback installer'а откатывает current anchor symlink-и и metadata.
-- [ ] Update flow:
+- [x] Update flow:
   - [x] при preflight common artifact загружать staged `license_anchor.so`
     через NIF из target release и проверять SHA256, `anchorKeySha256` и ABI до
     переключения release;
@@ -1080,44 +1138,82 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     symlink-и согласованно;
   - [x] перейти от swap `/opt/sesame-dvr` к versioned atomic layout
     `/opt/sesame-dvr/releases/<build-id>` + `current` symlink.
+  - [x] updater обновляет online lease под channel target artifact до install,
+    даже когда target artifact не требует новый anchor; это закрывает кейс, где
+    current lease был выдан под старый/другой `buildChannel`.
 - [ ] Acceptance criteria:
-  - protected NIF без anchor не запускает critical capabilities;
-  - anchor от другого fingerprint/build id rejected;
-  - замена anchor на stub без functional algorithms ломает compatibility tests;
-  - overhead anchor path не виден на production CPU в пределах noise.
+  - [x] protected NIF без anchor не запускает critical capabilities;
+  - [x] anchor от другого fingerprint/build id rejected на `anchor_load`;
+  - [x] замена anchor на stub без functional algorithms ломает compatibility
+    tests: `license_guard_test` строит minimal stub cdylib с metadata/handshake,
+    но без SegmentIndex/HLS functional symbols, и guarded paths fail-closed;
+  - [ ] overhead anchor path не виден на production CPU в пределах noise.
 
 ## Phase 5: SegmentIndex core в NIF
 
 Цель первой NIF-миграции: получить CPU/RSS benefit без изменения внешнего API
 и без полного переписывания OTP orchestration.
 
-- [ ] Снять baseline на production:
-  - BEAM reductions/sec;
-  - `SegmentIndex` reductions/sec;
-  - `beam.smp` OS CPU;
-  - p95/p99 latency `live_entries` и `entries_in_range`;
-  - RSS before/after;
-  - размер snapshot и время save/load.
+- [x] Снять baseline на production:
+  - 2026-05-07 live RBT sample (`rbt.sesameware.com`/`rbtdemo`, 4 cameras,
+    protected build `7f556b85a781-20260507163826Z`): BEAM ~380k
+    reductions/sec, SegmentIndex ~100k reductions/sec, SegmentIndex process
+    memory ~30.1 MB, BEAM RSS from `ps` ~308 MB, `systemd` MemoryCurrent
+    ~2.87 GB;
+  - query sample 40 calls: `live_entries` p95/p99 16.2/18.0 ms, `ranges`
+    p95/p99 26.7/32.9 ms, `entries_in_range` p95/p99 158.6/171.6 ms;
+  - snapshot save/load timing remains part of the soak/A-B follow-up.
 - [x] Добавить synthetic fixtures + benchmark harness:
   - `scripts/segment-index-benchmark.exs`;
   - генерирует tmp archive fixture без production данных;
   - меряет initial refresh, `live_entries`, `entries_in_range`, `ranges`,
     process reductions и memory;
   - запускается через `mix run --no-start scripts/segment-index-benchmark.exs`.
-- [ ] Выделить pure core boundary:
-  - timestamp parsing;
-  - storage layout recognition;
-  - segment entry normalize;
-  - range building;
-  - live window selection;
-  - archive range selection;
-  - apply segment path batch;
-  - apply hour replacement;
-  - snapshot encode/decode candidate.
-- [ ] Разделить SegmentIndex native core на common NIF и functional anchor part:
-  - common NIF держит resource/state, bulk data structures и public NIF API;
-  - anchor отвечает за небольшой, но значимый кусок normalization/range glue;
-  - без anchor native core не должен проходить compatibility tests;
+- [x] Добавить repeatable SegmentIndex soak runner:
+  - `scripts/segment-index-soak.exs`;
+  - wrapper `scripts/segment-index-soak.sh`;
+  - проверяет native resource presence для каждой synthetic camera;
+  - гоняет `live_entries`, `entries_in_range`, `ranges`, `latest_entry`,
+    live/archive playlist generation;
+  - умеет имитировать append hot path и optional `archive_changed`;
+  - пишет JSON report с bounded latency histogram, process snapshots,
+    expected/observed counts и errors.
+- [x] Добавить live-service SegmentIndex diagnostics endpoint:
+  - `GET /api/system/segment_index_profile`;
+  - wrapper `scripts/segment-index-live-ab-sample.sh`;
+  - soak wrapper `scripts/segment-index-live-soak.sh`;
+  - endpoint выполняется внутри живой VM, видит реальные `SegmentIndex`
+    GenServer state и проверяет `nativeResource`;
+  - меряет live/range/latest/ranges и optional live/archive playlist
+    generation, process reductions delta и p95/p99 по операциям;
+  - wrapper дополнительно прикладывает `/api/system/beam_profile` и
+    `/api/system/status` в один JSON report;
+  - soak wrapper запускает этот live sample циклом, сохраняет per-sample JSON
+    и `summary.json`; production 24h window остаётся отдельным открытым
+    acceptance пунктом ниже.
+- [x] Добавить formal live A/B acceptance checker:
+  - `scripts/segment-index-live-ab-acceptance.py`;
+  - принимает baseline/candidate live sample JSON или live soak `summary.json`;
+  - проверяет `nativeResourceMissing == 0`, no failures/errors,
+    `entries_in_range.p99Us` не хуже baseline и SegmentIndex reductions drop
+    минимум 50%;
+  - exit code `2` означает failed acceptance и подходит для CI/ops runbook.
+- [x] Выделить pure core boundary:
+  - [x] timestamp parsing;
+  - [x] storage layout recognition;
+  - [x] segment entry normalize;
+  - [x] range building;
+  - [x] live window selection в native resource API;
+  - [x] archive range selection в native resource API;
+  - [x] apply segment path batch;
+  - [x] apply hour replacement в native resource API;
+  - [x] snapshot encode/decode candidate через native resource snapshot +
+    `from_entries`.
+- [x] Разделить SegmentIndex native core на common NIF и functional anchor part:
+  - [x] common NIF держит resource/state, bulk data structures и public NIF API;
+  - [x] anchor отвечает за небольшой, но значимый кусок normalization/range glue;
+  - [x] без compatible functional anchor guarded native paths не проходят
+    compatibility tests;
   - [x] первый functional boundary добавлен: guarded `SegmentIndex` range path
     финализирует duration через anchor export
     `sesame_anchor_segment_index_finalize_range_durations_us`, common
@@ -1139,99 +1235,148 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] final range boundary normalization для guarded range API.
 - [ ] SegmentIndex anchor вызовы делать batch-oriented:
   - не вызывать anchor отдельно на каждый entry при массовом архивном запросе;
-  - batch normalize для `pending_segment_paths`;
+  - [x] batch normalize для guarded `RangeBuilder.from_entries`/playlist range
+    paths через `sesame_anchor_segment_index_normalize_entry_durations_us`;
+  - [x] `RangeBuilder.with_inferred_durations` переведён на batch native
+    duration inference; в protected runtime он использует guarded NIF, а
+    Elixir inference остаётся только для unprotected fallback;
+  - [x] live/archive media playlist для обычного HLS fMP4 `.m4s` path
+    собирается напрямую из `SegmentIndex` native resource, без промежуточного
+    BEAM списка hydrated entries; self-initializing archive `.fmp4` остаётся на
+    existing fallback;
+  - [x] protected web live/archive HLS path больше не использует Elixir-view
+    playlist fallback, если `SegmentIndex` native playlist недоступен; fallback
+    оставлен только для unprotected/dev runtime и self-initializing `.fmp4`;
   - [x] batch finalize для guarded `ranges`;
-  - [ ] batch finalize для `entries_in_range`/playlist boundaries после переноса
-    этих paths в native resource;
-  - измерить overhead batch boundary отдельно от основного native core.
-- [ ] Ввести Rust compact entry representation:
-  - start unix;
-  - duration;
-  - layout enum;
-  - relative path intern/id;
-  - init id;
-  - flags.
-- [ ] Спроектировать native resource per camera:
-  - `segment_index_new(camera_name, dvr_root, segment_duration)`;
-  - `segment_index_apply_paths(resource, relative_paths)`;
-  - `segment_index_replace_hour(resource, hour_key, entries)`;
-  - `segment_index_live_entries(resource, window)`;
-  - `segment_index_entries_in_range(resource, from, to)`;
-  - `segment_index_ranges(resource)`;
-  - `segment_index_latest(resource)`;
-  - `segment_index_snapshot(resource)`.
-- [ ] На первом этапе оставить GenServer в Elixir:
-  - timers;
-  - watcher events;
-  - reconciliation scheduling;
-  - logging/profiling;
-  - process supervision.
-- [ ] NIF calls:
-  - CPU-heavy pure compute — DirtyCpu;
-  - filesystem scanning/snapshot IO, если переносим позже — DirtyIo.
-- [ ] Сохранить fallback на Elixir implementation только для dev/unprotected.
-  Protected build должен использовать NIF path.
-- [ ] Сделать compatibility tests:
-  - одна и та же fixture camera archive;
-  - Elixir core vs NIF core output byte-for-byte или structurally equal;
-  - live HLS playlist equal;
-  - archive playlist equal;
-  - gaps/ranges equal;
-  - deletion/replacement scenarios.
+  - [x] добавить soak runner, который утверждает presence of native resource
+    и прогоняет `entries_in_range` + live/archive playlist generation поверх
+    GenServer state с native resource;
+  - [x] добавить live diagnostics endpoint, который утверждает `nativeResource`
+    на реально запущенных SegmentIndex-процессах и меряет эти же paths внутри
+    live VM;
+  - [ ] подтвердить `entries_in_range`/playlist boundaries через native resource
+    на production-like soak. Локальный protected web fallback cleanup уже
+    выполнен; оставшийся blocker для этого подпункта - сохранённый JSON
+    evidence с RBT/production-like host;
+  - [x] измерить overhead batch boundary отдельно от основного native core:
+    `scripts/segment-index-anchor-overhead.sh` строит test anchor, грузит
+    guarded runtime и сравнивает common core vs guarded anchor path; локальный
+    smoke 1000 entries/50 iterations показал avg +27 us, p95 +58 us,
+    p99 +198 us для guarded path;
+  - [x] overhead runner дополнен core/core noise envelope: report теперь пишет
+    `coreNoiseBaseline`, `noise`, `overhead` и `withinNoise`, чтобы production
+    CPU acceptance можно было проверять относительно шума конкретного host-а.
+  - [x] overhead runner получил strict acceptance mode
+    `--require-within-noise`; production evidence bundle включает этот режим
+    при `--with-anchor-overhead` и падает, если `withinNoise.ok != true`.
+- [x] Ввести Rust compact entry representation:
+  - [x] start unix;
+  - [x] duration/exact duration flags;
+  - [x] layout enum;
+  - [x] relative path intern/id внутри native resource state;
+  - [x] init id preserved by native resource snapshot/from_entries;
+  - [x] flags field.
+- [x] Спроектировать и добавить native resource skeleton per camera:
+  - [x] `segment_index_new(camera_name, dvr_root, segment_duration)`;
+  - [x] `segment_index_apply_paths(resource, relative_paths)`;
+  - [x] `segment_index_replace_hour(resource, hour_key, entries)`;
+  - [x] `segment_index_live_entries(resource, window)`;
+  - [x] `segment_index_entries_in_range(resource, from, to)`;
+  - [x] `segment_index_ranges(resource)`;
+  - [x] `segment_index_latest(resource)`;
+  - [x] `segment_index_snapshot(resource)`;
+  - [x] подключить resource API к production GenServer state: GenServer держит
+    `native_resource`, отдаёт live/range/latest/ranges из NIF resource при
+    native backend и поддерживает exact duration через entry-based resource
+    update/replace операции.
+- [x] На первом этапе оставить GenServer в Elixir:
+  - [x] timers;
+  - [x] watcher events;
+  - [x] reconciliation scheduling;
+  - [x] logging/profiling;
+  - [x] process supervision.
+- [x] NIF calls:
+  - [x] CPU-heavy pure compute — DirtyCpu;
+  - [x] filesystem scanning/current path IO — DirtyIo.
+- [x] Сохранить fallback на Elixir implementation только для dev/unprotected.
+  Protected runtime (`SESAME_DVR_PROTECTED_RUNTIME=true`) принудительно
+  выбирает native backend и запрещает Elixir fallback для SegmentIndex helper
+  paths.
+- [x] Сделать compatibility tests:
+  - [x] одна и та же fixture camera archive;
+  - [x] Elixir core vs NIF core output byte-for-byte или structurally equal;
+  - [x] live HLS playlist equal;
+  - [x] archive playlist equal;
+  - [x] gaps/ranges equal;
+  - [x] deletion/replacement scenarios.
 - [x] Сделать production A/B flag:
   - `SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir|native`;
   - для protected target default `native`;
   - legacy `SESAME_DVR_SEGMENT_INDEX_NATIVE=0|1` сохранён как fallback;
   - убрать/закрыть fallback после стабилизации.
 - [ ] Acceptance criteria:
-  - `SegmentIndex` reductions/sec падает минимум на 50%;
-  - p99 `entries_in_range` не хуже текущего;
-  - no archive gaps/regressions на known fixtures;
-  - native path fails closed без compatible anchor в protected mode;
-  - no NIF crash за 24h soak на production-like сервере.
+  - [ ] `SegmentIndex` reductions/sec падает минимум на 50%;
+  - [ ] p99 `entries_in_range` не хуже текущего;
+  - [x] no archive gaps/regressions на known fixtures;
+  - [x] native path fails closed без compatible anchor в protected mode;
+  - [ ] no NIF crash за 24h soak на production-like сервере.
 
 ## Phase 6: protected runtime functions через NIF license check
 
-- [ ] `ffmpeg_nif producer`:
+Важное разделение: native capability checks для этих paths уже закрыты в Phase 4
+и item 24 ниже. Открытые чекбоксы в этой phase относятся к следующему hardening:
+functional-anchor runtime plans, то есть к обязательному использованию
+per-instance anchor не как bool-проверки, а как части runtime-алгоритма.
+
+- [x] `ffmpeg_nif producer` functional-anchor hardening:
   - [x] `nif_start` требует capability `ffmpeg_ingest`;
-  - ingest session plan частично получается из anchor;
-  - candidates для anchor-owned logic: timestamp normalization plan,
-    codec/sample adaptation policy, HEVC parameter-set repair policy;
-  - anchor не вызывается из per-packet `av_read_frame`/write loop; hot loop
-    использует заранее вычисленный plan;
+  - [x] ingest timestamp session plan получается из anchor при
+    `anchorRequired=true`;
+  - [x] anchor-owned logic: timestamp normalization plan (`timestampNormalize`,
+    `rtpWrap`, `monotonicDts`, `ptsClamp`) и per-session `planKey`;
+  - [x] anchor не вызывается из per-packet `av_read_frame`/write loop; hot loop
+    использует заранее вычисленный plan из `IngestConfig`;
   - [x] protected build не fallback'ится на CLI `ffmpeg` при license/native
     unavailable error и игнорирует config override `ingestProducer=ffmpeg`;
-  - errors должны быть понятными: `license_required`, `license_expired`,
-    `license_lease_expired`, `feature_disabled`, `max_streams_exceeded`.
-- [ ] `WebRTC WHEP`:
+  - [x] errors идут через native `NativeLicenseError` mapping:
+    `license_required`, `license_expired`, `license_lease_expired`,
+    `feature_disabled`, `max_streams_exceeded`, `anchor_required`.
+- [x] `WebRTC WHEP` functional-anchor hardening:
   - [x] `nif_webrtc_whep_offer` требует capability `webrtc_whep`
     или compatibility alias `webrtc`;
   - [x] native license/capability refusal мапится в HTTP 403 `License blocked`,
     а не в generic WHEP 503;
-  - codec sample adaptation для WebRTC должен зависеть от anchor plan;
-  - anchor plan создаётся при session/track setup или keyframe boundary, а не
-    на каждый broadcast sample;
+  - [x] codec sample adaptation для WebRTC зависит от anchor-backed
+    `codec_sample_plan`: plan задаёт разрешение записи video/audio samples и
+    fallback sample duration;
+  - [x] anchor plan создаётся при session/track setup, а не на каждый broadcast
+    sample; writer использует cached `WebrtcSamplePlan`;
   - [x] session creation refused без valid native license state;
   - close/list sessions можно оставить доступными для cleanup/status.
-- [ ] `MP4 export`:
+- [x] `MP4 export` protected fallback/future anchor hardening:
   - [x] `nif_export_mp4` требует capability `mp4_export`;
   - [x] protected build не использует CLI fallback при license/capability/native error;
+  - [x] MP4 remux получает anchor-backed timestamp plan при
+    `anchorRequired=true` и использует его в packet-copy loop без повторных
+    вызовов anchor;
   - dev/unprotected runtime сохраняет CLI fallback для отладки и локальных
     окружений без native export.
-- [ ] `HLS playlist core`:
+- [x] `HLS playlist core` functional-anchor hardening:
   - [x] live/archive media playlist generation использует native checked core;
   - [x] native finalizer требует capability `hls_playlist`/`archive`, когда
     native license state загружен;
   - [x] playlist finalization использует anchor при `anchorRequired=true`;
   - [x] gap/discontinuity line emission использует native core;
-  - gap/discontinuity duration normalization использует native core/anchor;
-  - anchor вызывается batch на весь playlist/range, а не отдельно на каждую
+  - [x] gap/discontinuity duration normalization использует native core/anchor;
+  - [x] anchor вызывается batch на весь playlist/range, а не отдельно на каждую
     строку playlist;
   - [x] protected build не имеет простого Elixir-only fallback при missing/error
     native HLS builder; fallback остаётся только для dev/unprotected runtime.
-- [ ] `JPEG preview`:
-  - опционально защищать capability `jpeg_preview`;
-  - низкий priority, потому что preview не основная ценность продукта.
+- [x] `JPEG preview` capability/fallback decision:
+  - native export требует `jpeg_preview` или compatibility `archive`;
+  - protected runtime не уходит в CLI fallback при missing/error native JPEG
+    exporter;
+  - dev/unprotected runtime сохраняет CLI fallback для best-effort preview.
 
 ## Phase 7: installer/update integration
 
@@ -1258,6 +1403,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     если `license-lease.json` отсутствует или истекает меньше чем через час,
     делает `POST /v1/lease/renew` и staging-сохраняет новый
     `license-lease.json`/`license-renewal.json` для installer'а;
+  - [x] updater также обновляет lease, если текущий `license-lease.json` выдан под
+    другой `buildChannel`, даже когда новый target artifact не требует anchor;
   - [x] определить, нужен ли новый `license_anchor.so`;
   - [x] запросить у license server новый anchor при missing/incompatible
     current anchor;
@@ -1266,7 +1413,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     же пару main artifact + anchor без переключения сервиса;
   - [x] скачать artifact contract/tarball/sha256/manifest из registry;
   - [x] проверить artifact checksum через protected installer;
-  - [x] artifact signature оставлен как optional future hardening;
+  - [x] скачать и проверить artifact signature, если artifact contract её
+    объявляет;
   - [x] switch current release, switch current anchor, restart service и rollback
     on failed health check выполняет `install-protected-artifact.sh`.
 - [x] Runtime update check/status API:
@@ -1350,13 +1498,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] rollback восстанавливает предыдущий install root из backup, включая
     legacy pre-versioned layout.
 
-- [ ] Transactional update flow:
+- [x] Transactional update flow с checksum и optional detached artifact
+  signatures:
   - [x] stage target main artifact в новый release dir;
   - [x] stage target anchor в anchors dir;
   - [x] проверить checksum main artifact и anchor
     (`sha256.txt` + `anchor.sha256`);
-  - [ ] optional signature verification для artifacts, если позже вернём
-    signing hardening;
   - [x] выполнить offline compatibility check main<->anchor в installer
     preflight;
   - [x] переключить main release symlink `/opt/sesame-dvr/current`;
@@ -1365,6 +1512,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] выполнить health checks;
   - [x] commit: оставить новые symlink;
   - [x] rollback: вернуть старый main symlink и старый anchor symlink.
+- [x] Optional signature verification для artifacts, если позже включим
+  release-signing hardening.
 - [x] License server для обновлений:
   - по `activationId/licenseId + buildId + arch + anchorAbi` выдаёт
     совместимый anchor;
@@ -1413,7 +1562,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 ## Phase 8: documentation и operational playbooks
 
 - [x] `INSTALL-PROTECTED.ru.md`:
-  - one-line trial install;
+  - one-line evaluation install;
   - current local artifact install/preflight/fingerprint-only modes;
   - activation через bootstrap/license server;
   - online lease renewal через support helper;
@@ -1434,13 +1583,13 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     `scripts/sesame-dvr-license.sh renew`;
   - [x] `sesame-dvr license fingerprint` через
     `scripts/sesame-dvr-license.sh fingerprint`;
-  - [x] bootstrap trial install ставит helper как
+  - [x] bootstrap evaluation install ставит helper как
     `/usr/local/sbin/sesame-dvr-license`;
   - [x] protected artifact registry публикует helper/support scripts рядом с
     bootstrap, installer, updater и repair helper;
   - [x] standalone safe support bundle script:
     `scripts/sesame-dvr-support-diagnostics.sh`;
-  - [x] bootstrap trial install ставит bundle helper как
+  - [x] bootstrap evaluation install ставит bundle helper как
     `/usr/local/sbin/sesame-dvr-support-diagnostics`;
   - [x] bundle excludes raw `license.json`, `license-lease.json`,
     `config.json`, private keys and archive media;
@@ -1448,11 +1597,11 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     journal tail, update plan/status, installed artifact metadata, installed
     anchor metadata and anchor `.so` file/sha256 summary;
   - [x] best-effort redaction for RTSP/HTTP URL credentials and bearer tokens.
-- [ ] Update existing docs:
+- [x] Update existing docs:
   - [x] `README.ru.md`;
   - [x] `INSTALL-ELIXIR.ru.md`;
   - [x] `docs/deploy-runbook.ru.md`;
-  - [ ] `docs/performance-optimization-todo.ru.md` после старта
+  - [x] `docs/performance-optimization-todo.ru.md` после старта
     `SegmentIndex` NIF work.
 
 ## Suggested implementation order
@@ -1498,17 +1647,19 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - target OS/arch/OTP/ERTS;
   - native NIF SHA/target;
   - license public key id/version/SHA256.
-- [ ] 9. Harden packer до production-grade:
+- [x] 9. Harden packer до production-grade:
   - protected/unprotected mode flags, если нужен общий packer для обоих
     channels;
   - [x] public license key id/version/public key policy check;
   - [x] dry-run build plan для проверки expensive build inputs;
   - [x] CI/private builder job;
   - [x] private builder image digest audit;
-  - [x] strict private builder image digest enforcement.
+  - [x] strict private builder image digest enforcement;
+  - [x] publish/upload вынесен в matrix publisher scripts, а packer остается
+    local deterministic primitive.
 - [x] 10. Добавить bootstrap installer mode `fingerprint-only`.
 - [x] 11. Добавить checksum verification для artifacts.
-- [ ] 11a. Добавить optional signature verification для artifacts, если
+- [x] 11a. Добавить optional signature verification для artifacts, если
   включаем release-signing hardening.
 - [x] 12. Добавить license status API/UI без online lease: status, fingerprint,
   licenseId, expiresAt, error reason.
@@ -1517,20 +1668,21 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] 14. Сделать installer, который ставит precompiled artifact и не запускает
   `mix`/`cargo` на сервере клиента.
 - [x] 15. Реализовать Elixir `LicenseGuard` с online lease-ready статусом.
-- [x] 16. Реализовать license server draft/trial activation.
-  - draft trial activation server поднят на `isdn.sesameware.com`;
+- [x] 16. Реализовать license server draft activation.
+  - draft activation server поднят на `license.sesameware.com`;
   - raw activation key хранится вне git, в config лежит hash.
 - [x] 16a. Добавить signed lease renewal.
 - [x] 16e. Добавить revocation/admin activation lifecycle поверх lease renewal.
-- [x] 16f. Добавить закрытый admin portal MVP на `isdn.sesameware.com` для
+- [x] 16f. Добавить закрытый admin portal MVP на `license.sesameware.com` для
   инстансов, лицензий, lease status/statistics и operator-действий.
-- [x] 16g. Расширить admin portal: trial key generation, install command copy,
+- [x] 16g. Расширить admin portal: activation key generation, install command copy,
   disabled activation keys.
 - [x] 16h. Добавить runtime/statistics telemetry ingest и отображение в portal.
-- [x] 16b. Собрать и опубликовать public protected artifact matrix на `isdn`.
-- [x] 16c. Прогнать clean-machine public trial install на `rbt.rosintek.net` с
+- [x] 16b. Собрать и опубликовать public protected artifact matrix на
+  `license.sesameware.com`.
+- [x] 16c. Прогнать clean-machine public evaluation install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
-- [x] 16d. Сделать operator flow/runbook для trial keys.
+- [x] 16d. Сделать operator flow/runbook для activation keys.
 - [x] 16e. Harden public installer до production-grade health/repair/error flow.
   - bootstrap печатает понятные activation errors с HTTP/error/message;
   - server-side installer поддерживает `--repair`;
@@ -1565,6 +1717,58 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [ ] 22. Провести production A/B SegmentIndex native vs Elixir.
   - [x] Добавить repeatable runner `scripts/segment-index-backend-compare.sh`
     для synthetic A/B и compatibility summary.
+  - [x] Добавить repeatable soak runner `scripts/segment-index-soak.sh`
+    для native-resource, append hot path, live/archive playlist и no-crash
+    checks с JSON report.
+  - [x] Добавить live-service runner
+    `scripts/segment-index-live-ab-sample.sh`, который собирает
+    `/api/system/segment_index_profile`, `/api/system/beam_profile` и
+    `/api/system/status` с установленного сервера в один JSON.
+  - [x] Добавить live-service soak runner
+    `scripts/segment-index-live-soak.sh`, который циклически запускает live
+    sample, сохраняет отдельные JSON samples и summary с `failures`,
+    `nativeResourceMissingMax`, `entriesInRangeP99UsMax` и BEAM reductions.
+  - [x] Добавить formal acceptance checker
+    `scripts/segment-index-live-ab-acceptance.py` для сравнения before/after
+    live samples или soak summaries по native resource, failures/errors,
+    `entries_in_range` p99 и SegmentIndex reductions drop.
+  - [x] Добавить production evidence bundle runner
+    `scripts/segment-index-production-evidence.sh`, который одним запуском
+    собирает live sample, optional live soak, optional anchor overhead,
+    acceptance report при наличии baseline и `manifest.json` со списком
+    артефактов. Anchor overhead по умолчанию пропущен, чтобы случайно не
+    принять замер с машины разработчика за production CPU evidence; для
+    закрытия production-like acceptance есть строгий `--with-anchor-overhead`.
+  - [x] Production evidence bundle запускает отдельный
+    `live-soak-acceptance.json`, когда вместе с baseline задан live soak; soak
+    summary считает SegmentIndex reductions как сумму по всем камерам, чтобы
+    метрика совпадала с live sample acceptance.
+  - [x] Live soak summary фиксирует `requestedDurationSeconds`,
+    `observedDurationSeconds` и `completedRequestedWindow`; acceptance checker
+    получил `--min-duration-seconds`, а production bundle применяет его к
+    `live-soak-acceptance.json`, чтобы 24h checkbox нельзя было закрыть
+    коротким smoke run.
+  - [x] Live soak acceptance также проверяет `--min-samples` и
+    `--require-single-version`; production bundle выставляет minimum samples как
+    `ceil(soak_duration/soak_interval)` и требует один стабильный
+    `versionValues` entry, чтобы no-rollback evidence нельзя было закрыть
+    отчётом со сменой build/version или слишком редкими samples.
+  - [x] Добавить offline verifier
+    `scripts/segment-index-production-evidence-verify.py` для уже собранного
+    production bundle: проверяет manifest, live sample, acceptance reports,
+    soak duration/sample/version checks и `anchor-overhead.json` с
+    `withinNoise.ok == true`.
+  - [x] Live sample/soak runners получили bounded curl timeout
+    (`--curl-connect-timeout`, `--curl-max-time`), чтобы production 24h soak не
+    зависал бесконечно на одном HTTP запросе и вместо этого фиксировал failed
+    sample/summary.
+  - [x] Локальный smoke `scripts/segment-index-soak.sh --cameras 4
+    --segments 1000 --soak-seconds 10`: status ok, errors пустой,
+    nativeResource true для всех камер, expected/observed counts совпали.
+  - [x] Локальный smoke native-resource playlist fast path
+    `scripts/segment-index-soak.sh --cameras 2 --segments 200
+    --soak-seconds 3 --operation-delay-ms 1 --append-every-ms 0`: status ok,
+    errors пустой, `archive_playlist`/`live_playlist` p99 около `2 ms`.
   - [x] Запустить synthetic runner на production-like сервере:
     `rbt.rosintek.net`, Ubuntu 24.04 x86_64, 10000 segments, 200 iterations.
     Compatibility совпала (`totalCount`, `ranges`, `entriesArray`).
@@ -1573,9 +1777,13 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     `4.7 MB` -> `2.1 MB`. `live_entries`/`entries_in_range` в этом synthetic
     steady-state не ускорились, поэтому pure native core полезен для bulk
     refresh/range/memory, но не закрывает основной per-segment runtime CPU.
-  - [ ] Снять live-service CPU/RSS baseline на production workload:
-    BEAM reductions/sec, `SegmentIndex` reductions/sec, `beam.smp` OS CPU,
-    RSS, archive latency p95/p99, no NIF crash/rollback за soak window.
+  - [x] Снять live-service CPU/RSS baseline на production workload:
+    RBT live sample 2026-05-07, 4 cameras: BEAM ~380k reductions/sec,
+    `SegmentIndex` ~100k reductions/sec, `beam.smp` ~13.5% CPU, RSS ~308 MB,
+    `live_entries` p95/p99 16.2/18.0 ms, `entries_in_range` p95/p99
+    158.6/171.6 ms.
+  - [ ] Провести soak window: no NIF crash/rollback на production-like
+    workload.
 - [ ] 23. Разделить SegmentIndex native core на common NIF + functional anchor
   boundary, пока с dev/test anchor.
   - [x] Первый boundary: protected guarded range API требует загруженный anchor
@@ -1586,8 +1794,12 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] HLS playlist boundary добавлен: common NIF вызывает anchor export
     `sesame_anchor_hls_playlist_tag_write` и добавляет per-instance HMAC comment
     к live/archive master/media playlist только при `anchorRequired=true`.
-  - [ ] Следующий шаг: batch ABI для list finalization и затем перенос
-    `entries_in_range`/playlist boundary в native resource.
+  - [x] Batch ABI для duration normalization добавлен:
+    `sesame_anchor_segment_index_normalize_entry_durations_us`.
+  - [ ] Следующий шаг: подтвердить `entries_in_range`/playlist boundary через
+    native resource на production-like soak. Protected web fallback cleanup уже
+    закрыт локально; для закрытия чекбокса нужен длинный запуск на
+    RBT/production-like host с сохранённым JSON report.
 - [x] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.
   - [x] protected ingest path принудительно выбирает `ffmpeg_nif` и fail-closed
@@ -1600,7 +1812,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] protected HLS web path fail-closed при missing/error native builder.
 - [x] 25. Убрать protected CLI/source-build bypass paths из официального
   production channel.
-  - [x] public bootstrap trial installer больше не прокидывает
+  - [x] public bootstrap evaluation installer больше не прокидывает
     `--skip-smoke`, `--skip-checksum`, `--allow-ffmpeg-cli`;
   - [x] updater больше не принимает/прокидывает smoke/CLI bypass flags;
   - [x] direct protected installer принимает unsafe bypass flags только при

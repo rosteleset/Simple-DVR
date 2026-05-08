@@ -1,14 +1,14 @@
 # License server runbook
 
-Документ описывает штатные operator-действия на
-`isdn.sesameware.com` для SesameDVR trial/license server. Секреты, raw
-activation keys и admin tokens в git не сохраняются.
+Документ описывает штатные operator-действия на primary license server
+`license.sesameware.com` и reserve lease server `license-2.sesameware.com`.
+Секреты, raw activation keys и admin tokens в git не сохраняются.
 
 ## Production paths
 
 ```text
-https://isdn.sesameware.com/sesame-dvr-license/
-https://isdn.sesameware.com/sesame-dvr-license/admin
+https://license.sesameware.com/sesame-dvr-license/
+https://license.sesameware.com/sesame-dvr-license/admin
 /opt/sesame-dvr-license-server/sesame_license_server.py
 /etc/sesame-dvr-license-server/config.json
 /var/lib/sesame-dvr-license-server/license-server.db
@@ -16,10 +16,22 @@ https://isdn.sesameware.com/sesame-dvr-license/admin
 /var/www/sesame-dvr-artifacts
 ```
 
+Reserve server:
+
+```text
+https://license-2.sesameware.com/sesame-dvr-license/
+/home/openclaw/sesame-dvr-license-replica/config.json
+mode=lease-replica
+```
+
+`license-2` должен обслуживать только `GET /health` и `POST /v1/lease/renew`.
+Activation/bootstrap/admin/artifact/anchor endpoints остаются только на primary.
+
 Быстрая проверка:
 
 ```bash
-curl -fsS https://isdn.sesameware.com/sesame-dvr-license/health
+curl -fsS https://license.sesameware.com/sesame-dvr-license/health
+curl -fsS https://license-2.sesameware.com/sesame-dvr-license/health
 sudo systemctl is-active sesame-dvr-license-server
 sudo journalctl -u sesame-dvr-license-server -n 80 --no-pager
 ```
@@ -40,10 +52,10 @@ sudo sqlite3 /var/lib/sesame-dvr-license-server/license-server.db \
 Не править таблицы SQLite вручную: operator-команды пересоздают signed
 `license.json` и пишут audit.
 
-## Issue Trial Key
+## Issue Activation Key
 
 Предпочтительный путь: открыть portal
-`/sesame-dvr-license/admin`, создать customer-specific trial key, скопировать
+`/sesame-dvr-license/admin`, создать customer-specific activation key, скопировать
 готовую install command и передать её клиенту. Raw key показывается один раз.
 
 CLI fallback:
@@ -51,11 +63,11 @@ CLI fallback:
 ```bash
 sudo /opt/sesame-dvr-license-server/sesame_license_server.py add-trial-key \
   --config /etc/sesame-dvr-license-server/config.json \
-  --id trial-acme-20260506 \
+  --id eval-acme-20260506 \
   --customer-id acme \
   --trial-days 60 \
   --max-activations 1 \
-  --raw-key-output /root/sesame-dvr-trial-acme.key
+  --raw-key-output /root/sesame-dvr-activation-acme.key
 
 sudo systemctl restart sesame-dvr-license-server
 sudo systemctl is-active sesame-dvr-license-server
@@ -72,7 +84,7 @@ sudo systemctl is-active sesame-dvr-license-server
 sudo /opt/sesame-dvr-license-server/sesame_license_server.py \
   set-activation-status \
   --config /etc/sesame-dvr-license-server/config.json \
-  --license-id lic-trial-... \
+  --license-id lic-... \
   --status revoked \
   --reason 'customer requested stop' \
   --actor sbca
@@ -93,7 +105,7 @@ Unused activation key отключать из portal. После первой ac
 sudo /opt/sesame-dvr-license-server/sesame_license_server.py \
   set-license-expiration \
   --config /etc/sesame-dvr-license-server/config.json \
-  --license-id lic-trial-... \
+  --license-id lic-... \
   --expires-at 2026-09-01T00:00:00Z \
   --reason 'commercial extension' \
   --actor sbca
@@ -126,7 +138,7 @@ artifact без Git/Mix/Cargo на сервере клиента.
 sudo /opt/sesame-dvr-license-server/sesame_license_server.py \
   move-activation-host \
   --config /etc/sesame-dvr-license-server/config.json \
-  --license-id lic-trial-... \
+  --license-id lic-... \
   --fingerprint '<new host fingerprint>' \
   --server-name customer-new-host \
   --reason 'hardware replacement' \
@@ -148,7 +160,7 @@ activation key, чтобы скачать license для нового host. Ст
 
 /opt/sesame-dvr-license-server/sesame_license_server.py activation-audit \
   --config /etc/sesame-dvr-license-server/config.json \
-  --license-id lic-trial-... \
+  --license-id lic-... \
   --json
 ```
 
@@ -156,8 +168,26 @@ activation key, чтобы скачать license для нового host. Ст
 
 ```bash
 curl -fsS \
-  https://isdn.sesameware.com/sesame-dvr-license/v1/licenses/lic-trial-.../status
+  https://license.sesameware.com/sesame-dvr-license/v1/licenses/lic-.../status
 ```
+
+## Artifact Versions
+
+Use the primary admin portal `Versions` tab to control installer/update targets.
+
+1. Keep `/var/lib/sesame-dvr-license-server/repos/SesameDVR` synchronized from
+   Gitap.
+2. Configure `artifactRegistry.builder.licenseRepoPath` on the primary before
+   using `Build Artifacts`; without it the portal shows builder `Ready: no` and
+   blocks builds.
+3. Click `Build` for a commit or use `Build Artifacts` with `Source commit`.
+4. Watch `Build Jobs`; each job writes `summary.json` and `job.log` under
+   `/var/lib/sesame-dvr-license-server/artifact-builder-jobs`.
+5. Promote only after the commit shows `artifacts complete`.
+6. Roll back by promoting a previously built commit. Delete bad artifacts only
+   after they are no longer the current update target.
+
+Do not run artifact builds or target promotion on `license-2`; it is lease-only.
 
 ## Rotate Signing Key
 
