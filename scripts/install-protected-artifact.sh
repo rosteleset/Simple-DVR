@@ -48,6 +48,8 @@ MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
 PUBLISH_HTTP_PORT="80"
 PUBLISH_SERVER_NAME="_"
+PUBLISH_SERVER_NAME_EXPLICIT=0
+PUBLISH_NGINX_DEFAULT_SERVER=0
 PUBLIC_MANAGEMENT_TOKEN=""
 LICENSE_SERVER_URL=""
 LICENSE_SERVER_URLS=""
@@ -514,6 +516,7 @@ while [[ $# -gt 0 ]]; do
     --publish-server-name)
       require_arg "$1" "${2:-}"
       PUBLISH_SERVER_NAME="$2"
+      PUBLISH_SERVER_NAME_EXPLICIT=1
       shift 2
       ;;
     --license-server-url)
@@ -662,13 +665,19 @@ maybe_open_public_firewall() {
 write_nginx_public_site() {
   local site_path="$1"
   local segments_dir="$DVR_ROOT/segments"
+  local listen_line="listen $PUBLISH_HTTP_PORT;"
+
+  if [[ "$PUBLISH_NGINX_DEFAULT_SERVER" == "1" ]]; then
+    listen_line="listen $PUBLISH_HTTP_PORT default_server;"
+  fi
 
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DVR_ROOT" "$segments_dir"
   chmod 0755 "$DVR_ROOT" "$segments_dir" 2>/dev/null || true
 
   cat > "$site_path" <<EOF
+# Managed by Sesame DVR installer. Local edits may be overwritten by installer/update.
 server {
-    listen $PUBLISH_HTTP_PORT;
+    $listen_line
     server_name $PUBLISH_SERVER_NAME;
 
     client_max_body_size 20m;
@@ -703,6 +712,69 @@ server {
 EOF
 }
 
+nginx_custom_enabled_configs() {
+  local sites_enabled="$1"
+  local path name
+
+  if [[ -d "$sites_enabled" ]]; then
+    for path in "$sites_enabled"/*; do
+      [[ -e "$path" ]] || continue
+      name="$(basename "$path")"
+      case "$name" in
+        default|sesame-dvr.conf) continue ;;
+      esac
+      printf '%s\n' "$path"
+    done
+  fi
+
+  if [[ -d /etc/nginx/conf.d ]]; then
+    for path in /etc/nginx/conf.d/*.conf; do
+      [[ -e "$path" ]] || continue
+      printf '%s\n' "$path"
+    done
+  fi
+}
+
+nginx_site_is_sesame_managed() {
+  local site_path="$1"
+  [[ -f "$site_path" ]] || return 1
+
+  if grep -q "Managed by Sesame DVR installer" "$site_path"; then
+    return 0
+  fi
+
+  grep -q "proxy_pass http://127\\.0\\.0\\.1:" "$site_path" &&
+    grep -q "alias .*segments/" "$site_path"
+}
+
+restore_nginx_public_site() {
+  local site_path="$1"
+  local enabled_path="$2"
+  local site_backup="$3"
+  local had_site="$4"
+  local enabled_target="$5"
+  local had_enabled="$6"
+  local default_path="$7"
+  local default_target="$8"
+  local disabled_default="$9"
+
+  if [[ "$had_site" == "1" ]]; then
+    cp -a "$site_backup" "$site_path"
+  else
+    rm -f "$site_path"
+  fi
+
+  if [[ "$had_enabled" == "1" ]]; then
+    ln -sfn "$enabled_target" "$enabled_path"
+  else
+    rm -f "$enabled_path"
+  fi
+
+  if [[ "$disabled_default" == "1" ]]; then
+    ln -sfn "$default_target" "$default_path"
+  fi
+}
+
 configure_nginx_public_service() {
   [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
 
@@ -713,22 +785,83 @@ configure_nginx_public_service() {
   local sites_enabled="/etc/nginx/sites-enabled"
   local site_path="$sites_available/sesame-dvr.conf"
   local enabled_path="$sites_enabled/sesame-dvr.conf"
+  local custom_configs custom_summary
+
+  custom_configs="$(nginx_custom_enabled_configs "$sites_enabled" || true)"
+  if [[ -n "$custom_configs" && "$PUBLISH_SERVER_NAME_EXPLICIT" != "1" ]]; then
+    custom_summary="$(printf '%s' "$custom_configs" | tr '\n' ' ')"
+    die "nginx already has enabled custom config; refusing to install a catch-all Sesame DVR site. Pass --publish-server-name <domain> or configure nginx manually. Existing config: $custom_summary"
+  fi
+
+  if [[ -z "$custom_configs" && "$PUBLISH_SERVER_NAME_EXPLICIT" != "1" ]]; then
+    PUBLISH_NGINX_DEFAULT_SERVER=1
+  fi
 
   log "configuring nginx public Sesame DVR site on HTTP port $PUBLISH_HTTP_PORT"
   install -d -m 0755 "$sites_available" "$sites_enabled"
+
+  if [[ -e "$site_path" ]] && ! nginx_site_is_sesame_managed "$site_path"; then
+    die "nginx site already exists and is not installer-managed: $site_path"
+  fi
+  if [[ -e "$enabled_path" && ! -L "$enabled_path" ]]; then
+    die "nginx enabled site path exists and is not a symlink: $enabled_path"
+  fi
+  if [[ -L "$enabled_path" ]]; then
+    local enabled_resolved site_resolved
+    enabled_resolved="$(readlink -f "$enabled_path" 2>/dev/null || true)"
+    site_resolved="$(readlink -f "$site_path" 2>/dev/null || printf '%s\n' "$site_path")"
+    if [[ -z "$enabled_resolved" ]]; then
+      die "nginx enabled site symlink is broken: $enabled_path -> $(readlink "$enabled_path")"
+    fi
+    if [[ "$enabled_resolved" != "$site_resolved" ]]; then
+      die "nginx enabled site points elsewhere: $enabled_path -> $(readlink "$enabled_path")"
+    fi
+  fi
+
+  local site_backup=""
+  local had_site=0
+  local had_enabled=0
+  local enabled_target=""
+  local default_path="$sites_enabled/default"
+  local default_target=""
+  local disabled_default=0
+
+  if [[ -e "$site_path" ]]; then
+    had_site=1
+    site_backup="$(mktemp "${TMPDIR:-/tmp}/sesame-dvr-nginx-site.XXXXXX")"
+    cp -a "$site_path" "$site_backup"
+  fi
+  if [[ -L "$enabled_path" ]]; then
+    had_enabled=1
+    enabled_target="$(readlink "$enabled_path")"
+  fi
+
   write_nginx_public_site "$site_path"
   ln -sfn "$site_path" "$enabled_path"
 
-  if [[ -L "$sites_enabled/default" ]]; then
-    local default_target
-    default_target="$(readlink "$sites_enabled/default" || true)"
+  if [[ "$PUBLISH_NGINX_DEFAULT_SERVER" == "1" && -L "$default_path" ]]; then
+    default_target="$(readlink "$default_path" || true)"
     if [[ "$default_target" == "$sites_available/default" || "$default_target" == "../sites-available/default" ]]; then
-      rm -f "$sites_enabled/default"
+      rm -f "$default_path"
+      disabled_default=1
       log "disabled default nginx site"
     fi
   fi
 
-  nginx -t
+  if ! nginx -t; then
+    restore_nginx_public_site \
+      "$site_path" \
+      "$enabled_path" \
+      "$site_backup" \
+      "$had_site" \
+      "$enabled_target" \
+      "$had_enabled" \
+      "$default_path" \
+      "$default_target" \
+      "$disabled_default"
+    die "nginx config test failed; restored previous nginx Sesame DVR state"
+  fi
+
   if systemctl is-active --quiet nginx; then
     systemctl reload nginx
   else

@@ -43,6 +43,13 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
 входа. Если сервер находится за cloud firewall/NAT, входящий TCP-порт nginx
 нужно открыть там отдельно.
 
+На чистом Debian/Ubuntu с пакетным default site установщик берёт nginx default
+server на себя. Если nginx уже содержит пользовательские enabled-конфиги,
+установщик не ставит catch-all vhost и не перезаписывает чужие site-файлы:
+передайте явный `--publish-server-name <domain>` или настройте nginx вручную.
+Файл `/etc/nginx/sites-available/sesame-dvr.conf` перезаписывается только если
+он был создан Sesame DVR installer'ом.
+
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- --license-key '<activation-key>' --publish-service
