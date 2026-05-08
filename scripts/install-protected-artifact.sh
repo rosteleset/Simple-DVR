@@ -2327,7 +2327,10 @@ backup_state_file() {
   rm -f "$dest" "$dest.missing"
   if [[ -e "$source" ]]; then
     install -d -m 0755 "$(dirname "$dest")"
-    cp -a "$source" "$dest"
+    # License anchors are stored as relative symlinks into $STATE_DIR/anchors.
+    # Backups must contain the target contents, otherwise rollback sees a
+    # broken symlink and leaves the failed build anchor active.
+    cp -aL "$source" "$dest"
   else
     install -d -m 0755 "$(dirname "$dest")"
     : > "$dest.missing"

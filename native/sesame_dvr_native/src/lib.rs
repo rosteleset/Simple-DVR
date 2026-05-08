@@ -180,6 +180,7 @@ struct AVBitStreamFilterCompat {
 struct AVBSFContextCompat {
     av_class: *const libc::c_void,
     filter: *const AVBitStreamFilterCompat,
+    internal: *mut libc::c_void,
     priv_data: *mut libc::c_void,
     par_in: *mut ffi::AVCodecParameters,
     par_out: *mut ffi::AVCodecParameters,
