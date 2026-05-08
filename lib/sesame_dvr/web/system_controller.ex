@@ -37,6 +37,18 @@ defmodule SesameDvr.Web.SystemController do
 
   def renew_license(conn) do
     ControllerHelpers.send_json(conn, 200, %{license: LicenseGuard.renew_lease()})
+  catch
+    :exit, {:timeout, _call} ->
+      ControllerHelpers.send_json(conn, 504, %{
+        error: "license_renew_timeout",
+        message: "license renewal is still running or took too long"
+      })
+
+    :exit, reason ->
+      ControllerHelpers.send_json(conn, 503, %{
+        error: "license_renew_failed",
+        reason: inspect(reason)
+      })
   end
 
   def update_status(conn) do

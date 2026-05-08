@@ -11,6 +11,7 @@ defmodule SesameDvr.LicenseGuard do
   alias SesameDvr.Version
 
   @default_refresh_interval_ms 60_000
+  @renew_call_timeout_ms 60_000
   @required_anchor_functions [
     "anchorCapabilities",
     "anchorChallengeResponse",
@@ -47,10 +48,10 @@ defmodule SesameDvr.LicenseGuard do
     end
   end
 
-  def renew_lease(server \\ __MODULE__) do
+  def renew_lease(server \\ __MODULE__, timeout \\ @renew_call_timeout_ms) do
     case resolve_server(server) do
       nil -> LicenseRenewal.renew_now()
-      pid -> GenServer.call(pid, :renew_lease)
+      pid -> GenServer.call(pid, :renew_lease, timeout)
     end
   end
 
