@@ -484,9 +484,15 @@ if [[ -d "$STAGE_DIR/protected" ]]; then
     done
 fi
 cp -R "$STAGE_DIR"/. "$REMOTE_ROOT"/
-chown -R root:root "$REMOTE_ROOT"
-find "$REMOTE_ROOT" -type d -exec chmod 0755 {} +
-find "$REMOTE_ROOT" -type f -exec chmod 0644 {} +
+if getent group sesame-license >/dev/null 2>&1; then
+  chown -R root:sesame-license "$REMOTE_ROOT"
+  find "$REMOTE_ROOT" -type d -exec chmod 0775 {} +
+  find "$REMOTE_ROOT" -type f -exec chmod 0664 {} +
+else
+  chown -R root:root "$REMOTE_ROOT"
+  find "$REMOTE_ROOT" -type d -exec chmod 0755 {} +
+  find "$REMOTE_ROOT" -type f -exec chmod 0644 {} +
+fi
 if [[ -d "$REMOTE_ROOT/anchors" ]]; then
   chown -R sesame-license:sesame-license "$REMOTE_ROOT/anchors"
   chmod -R u+rwX,go+rX "$REMOTE_ROOT/anchors"
