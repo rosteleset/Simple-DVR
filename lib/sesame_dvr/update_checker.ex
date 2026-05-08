@@ -1,6 +1,7 @@
 defmodule SesameDvr.UpdateChecker do
   @moduledoc false
 
+  alias SesameDvr.LicenseGuard
   alias SesameDvr.Version
 
   @default_index_url "https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json"
@@ -9,6 +10,7 @@ defmodule SesameDvr.UpdateChecker do
   def status(opts \\ []) do
     now = DateTime.utc_now()
     version_info = Keyword.get_lazy(opts, :version_info, &Version.info/0)
+    license_status = license_status(opts)
     host = host_target(opts)
     index_url = index_url(opts)
 
@@ -16,8 +18,9 @@ defmodule SesameDvr.UpdateChecker do
       checkedAt: DateTime.to_iso8601(now),
       status: "unknown",
       available: false,
+      availableReason: nil,
       indexUrl: index_url,
-      current: current_summary(version_info),
+      current: current_summary(version_info, license_status),
       host: host,
       latest: nil,
       error: nil
@@ -25,12 +28,13 @@ defmodule SesameDvr.UpdateChecker do
 
     with {:ok, index} <- fetch_index(index_url, opts),
          {:ok, artifact} <- select_artifact(index, host) do
-      latest = artifact_summary(artifact)
+      latest = artifact_summary(artifact, fetch_artifact_contract(artifact, opts))
 
       %{
         base
-        | status: availability_status(version_info, latest),
-          available: update_available?(version_info, latest),
+        | status: availability_status(version_info, latest, license_status),
+          available: update_available?(version_info, latest, license_status),
+          availableReason: available_reason(version_info, latest, license_status),
           latest: latest
       }
     else
@@ -127,7 +131,7 @@ defmodule SesameDvr.UpdateChecker do
 
   defp version_equal?(left, right), do: string_value(left) == string_value(right)
 
-  defp current_summary(version_info) when is_map(version_info) do
+  defp current_summary(version_info, license_status) when is_map(version_info) do
     target = map_value(version_info, :target) || %{}
 
     %{
@@ -136,6 +140,7 @@ defmodule SesameDvr.UpdateChecker do
       commitSha: map_value(version_info, :commitSha),
       channel: map_value(version_info, :channel),
       protected: map_value(version_info, :protected),
+      anchor: current_anchor_summary(version_info, license_status),
       target: %{
         os: map_value(target, :os),
         arch: map_value(target, :arch),
@@ -144,9 +149,9 @@ defmodule SesameDvr.UpdateChecker do
     }
   end
 
-  defp current_summary(_version_info), do: current_summary(%{})
+  defp current_summary(_version_info, license_status), do: current_summary(%{}, license_status)
 
-  defp artifact_summary(%{} = artifact) do
+  defp artifact_summary(%{} = artifact, contract) do
     %{
       buildId: Map.get(artifact, "buildId"),
       channel: Map.get(artifact, "channel"),
@@ -156,6 +161,7 @@ defmodule SesameDvr.UpdateChecker do
       artifactJsonUrl: Map.get(artifact, "artifactJsonUrl"),
       artifactSha256: Map.get(artifact, "artifactSha256"),
       artifactBytes: Map.get(artifact, "artifactBytes"),
+      anchor: artifact_anchor_summary(artifact, contract),
       target: %{
         os: Map.get(artifact, "os"),
         version: Map.get(artifact, "version"),
@@ -165,7 +171,133 @@ defmodule SesameDvr.UpdateChecker do
     }
   end
 
-  defp update_available?(version_info, latest) do
+  defp fetch_artifact_contract(%{} = artifact, opts) do
+    cond do
+      Keyword.has_key?(opts, :artifact_contract) ->
+        normalize_optional_contract(Keyword.get(opts, :artifact_contract))
+
+      Keyword.has_key?(opts, :artifact_contract_json) ->
+        decode_optional_contract(Keyword.get(opts, :artifact_contract_json))
+
+      contract = Application.get_env(:sesame_dvr, :artifact_contract) ->
+        normalize_optional_contract(contract)
+
+      contract_json = Application.get_env(:sesame_dvr, :artifact_contract_json) ->
+        decode_optional_contract(contract_json)
+
+      fetch_artifact_contract?(opts) ->
+        artifact
+        |> Map.get("artifactJsonUrl")
+        |> fetch_artifact_contract_url(opts)
+
+      true ->
+        nil
+    end
+  end
+
+  defp fetch_artifact_contract(_artifact, _opts), do: nil
+
+  defp fetch_artifact_contract_url(url, opts) do
+    if blank?(url) do
+      nil
+    else
+      case http_get_json(url, opts) do
+        {:ok, %{} = contract} -> contract
+        _other -> nil
+      end
+    end
+  end
+
+  defp normalize_optional_contract(%{} = contract), do: contract
+  defp normalize_optional_contract(_other), do: nil
+
+  defp decode_optional_contract(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = contract} -> contract
+      _other -> nil
+    end
+  end
+
+  defp decode_optional_contract(_other), do: nil
+
+  defp fetch_artifact_contract?(opts) do
+    cond do
+      Keyword.has_key?(opts, :fetch_artifact_contract) ->
+        Keyword.get(opts, :fetch_artifact_contract) == true
+
+      Keyword.has_key?(opts, :http_get) ->
+        true
+
+      index_provided?(opts) ->
+        false
+
+      true ->
+        true
+    end
+  end
+
+  defp index_provided?(opts) do
+    Keyword.has_key?(opts, :index) or
+      Keyword.has_key?(opts, :index_json) or
+      not is_nil(Application.get_env(:sesame_dvr, :artifact_index)) or
+      not is_nil(Application.get_env(:sesame_dvr, :artifact_index_json))
+  end
+
+  defp current_anchor_summary(version_info, license_status) do
+    version_anchor = map_value(version_info || %{}, :anchor) || %{}
+    status_anchor = map_value(license_status || %{}, :anchor) || %{}
+
+    %{
+      required: anchor_required?(version_anchor) or anchor_required?(status_anchor),
+      configured: map_value(status_anchor, :configured),
+      loaded: map_value(status_anchor, :loaded),
+      valid: map_value(status_anchor, :valid),
+      reason: map_value(status_anchor, :reason),
+      anchorId: map_value(status_anchor, :anchorId),
+      metadataPath: map_value(status_anchor, :metadataPath),
+      path: map_value(status_anchor, :path),
+      expectedSha256: map_value(status_anchor, :expectedSha256)
+    }
+    |> compact_map()
+  end
+
+  defp artifact_anchor_summary(artifact, contract) do
+    anchor =
+      runtime_anchor(contract || %{}) ||
+        runtime_anchor(artifact || %{}) ||
+        map_value(artifact || %{}, :anchor) ||
+        %{}
+
+    summary =
+      %{
+        required: map_value(anchor, :required),
+        requiredId: map_value(anchor, :requiredId),
+        requiredAbi: map_value(anchor, :requiredAbi),
+        minVersion: map_value(anchor, :minVersion),
+        maxVersion: map_value(anchor, :maxVersion)
+      }
+      |> compact_map()
+
+    if map_size(summary) == 0, do: nil, else: summary
+  end
+
+  defp runtime_anchor(%{} = document) do
+    runtime = map_value(document, :runtime) || %{}
+
+    case map_value(runtime, :anchor) || map_value(document, :anchor) do
+      %{} = anchor -> anchor
+      _other -> nil
+    end
+  end
+
+  defp runtime_anchor(_document), do: nil
+
+  defp update_available?(version_info, latest, license_status) do
+    build_update_available?(version_info, latest) or
+      anchor_repair_available?(version_info, latest, license_status)
+  end
+
+  defp build_update_available?(version_info, latest) do
     current_build_id = map_value(version_info || %{}, :buildId)
     latest_build_id = latest[:buildId]
 
@@ -174,12 +306,20 @@ defmodule SesameDvr.UpdateChecker do
       current_build_id != latest_build_id
   end
 
-  defp availability_status(version_info, latest) do
+  defp available_reason(version_info, latest, license_status) do
+    cond do
+      build_update_available?(version_info, latest) -> "new_build"
+      anchor_repair_available?(version_info, latest, license_status) -> "anchor_required"
+      true -> nil
+    end
+  end
+
+  defp availability_status(version_info, latest, license_status) do
     current_build_id = map_value(version_info || %{}, :buildId)
     latest_build_id = latest[:buildId]
 
     cond do
-      update_available?(version_info, latest) ->
+      update_available?(version_info, latest, license_status) ->
         "available"
 
       is_binary(current_build_id) and current_build_id != "" and
@@ -193,6 +333,44 @@ defmodule SesameDvr.UpdateChecker do
         "unknown"
     end
   end
+
+  defp anchor_repair_available?(version_info, latest, license_status) do
+    same_build?(version_info, latest) and
+      target_anchor_required?(version_info, latest) and
+      not current_anchor_ready?(license_status)
+  end
+
+  defp same_build?(version_info, latest) do
+    current_build_id = map_value(version_info || %{}, :buildId)
+    latest_build_id = latest[:buildId]
+
+    is_binary(current_build_id) and current_build_id != "" and
+      is_binary(latest_build_id) and latest_build_id != "" and
+      current_build_id == latest_build_id
+  end
+
+  defp target_anchor_required?(version_info, latest) do
+    anchor_required?(latest[:anchor]) or
+      anchor_required?(map_value(version_info || %{}, :anchor))
+  end
+
+  defp current_anchor_ready?(license_status) do
+    anchor = map_value(license_status || %{}, :anchor) || %{}
+
+    map_value(anchor, :configured) == true and
+      map_value(anchor, :loaded) == true and
+      map_value(anchor, :valid) == true
+  end
+
+  defp anchor_required?(%{} = anchor) do
+    case map_value(anchor, :required) do
+      true -> true
+      "true" -> true
+      _other -> false
+    end
+  end
+
+  defp anchor_required?(_anchor), do: false
 
   defp host_target(opts) do
     os_release =
@@ -209,6 +387,21 @@ defmodule SesameDvr.UpdateChecker do
           Application.get_env(:sesame_dvr, :artifact_host_arch) ||
           host_arch()
     }
+  end
+
+  defp license_status(opts) do
+    cond do
+      Keyword.has_key?(opts, :license_status) ->
+        Keyword.get(opts, :license_status)
+
+      status = Application.get_env(:sesame_dvr, :license_status) ->
+        status
+
+      true ->
+        LicenseGuard.status()
+    end
+  rescue
+    _error -> nil
   end
 
   defp read_os_release do
@@ -342,6 +535,12 @@ defmodule SesameDvr.UpdateChecker do
 
   defp map_value(map, key) when is_map(map) and is_atom(key) do
     Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp map_value(_map, _key), do: nil
+
+  defp compact_map(map) when is_map(map) do
+    Map.reject(map, fn {_key, value} -> value in [nil, "", [], %{}] end)
   end
 
   defp env_value(name) do

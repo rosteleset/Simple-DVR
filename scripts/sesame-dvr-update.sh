@@ -758,6 +758,8 @@ resolve_update_plan() {
       "$STATE_DIR/installed-anchor.json" \
       "$STATE_DIR/current-anchor.json" \
       "$STATE_DIR/anchors/current.json" \
+      "$STATE_DIR/current_anchor.so" \
+      "$STATE_DIR/license_anchor.so" \
       "$UPDATE_PLAN_PATH" \
       "$UPDATE_STATUS_PATH" \
       "$ARTIFACT_JSON_URL" \
@@ -765,6 +767,7 @@ resolve_update_plan() {
       "$FORCE" \
       "$PREFLIGHT_ONLY" \
       "$UPDATER_VERSION" <<'PY'
+import hashlib
 import json
 import os
 import re
@@ -781,6 +784,8 @@ from pathlib import Path
     installed_anchor_path,
     current_anchor_path,
     anchors_current_path,
+    current_anchor_so_path,
+    license_anchor_so_path,
     plan_path,
     status_path,
     artifact_json_url,
@@ -788,7 +793,7 @@ from pathlib import Path
     force_raw,
     preflight_raw,
     updater_version,
-) = sys.argv[1:15]
+) = sys.argv[1:17]
 
 
 def read_json(path):
@@ -904,6 +909,27 @@ def read_current_anchor(paths):
     return None
 
 
+def anchor_file_ready(anchor, paths):
+    if not isinstance(anchor, dict):
+        return False
+    expected_sha = anchor_value(anchor, "sha256", "artifactSha256", "soSha256")
+    for path in paths:
+        if not path:
+            continue
+        candidate = Path(path)
+        if not candidate.exists():
+            continue
+        if not expected_sha:
+            return True
+        try:
+            actual_sha = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        except Exception:
+            continue
+        if actual_sha == expected_sha:
+            return True
+    return False
+
+
 def anchor_value(anchor, *names):
     if not isinstance(anchor, dict):
         return None
@@ -914,7 +940,7 @@ def anchor_value(anchor, *names):
     return None
 
 
-def anchor_plan(target_anchor, current_anchor):
+def anchor_plan(target_anchor, current_anchor, current_anchor_file_ready):
     target_anchor = target_anchor if isinstance(target_anchor, dict) else {}
     required = target_anchor.get("required") is True
     if not required:
@@ -936,6 +962,21 @@ def anchor_plan(target_anchor, current_anchor):
             "target": target_anchor,
             "current": None,
         }
+
+    if not current_anchor_file_ready:
+        current = dict(current_anchor)
+        current["artifactReady"] = False
+        return {
+            "required": True,
+            "compatible": False,
+            "action": "request_anchor",
+            "reason": "target artifact requires an anchor and current anchor binary is missing or has a checksum mismatch",
+            "target": target_anchor,
+            "current": current,
+        }
+
+    current_anchor = dict(current_anchor)
+    current_anchor["artifactReady"] = True
 
     checks = []
     required_id = target_anchor.get("requiredId")
@@ -1017,13 +1058,17 @@ current_contract = read_json(current_contract_path) or {}
 current_manifest = read_json(current_manifest_path) or {}
 lease_doc = read_json(lease_path) or {}
 current_anchor = read_current_anchor([installed_anchor_path, current_anchor_path, anchors_current_path])
+current_anchor_file_ready = anchor_file_ready(
+    current_anchor,
+    [current_anchor_so_path, license_anchor_so_path],
+)
 
 current = contract_summary(current_contract, current_manifest)
 target = contract_summary(target_contract, {})
 target["artifactJsonUrl"] = artifact_json_url
 
 target_anchor = ((target.get("runtime") or {}).get("anchor") or {})
-anchor = anchor_plan(target_anchor, current_anchor)
+anchor = anchor_plan(target_anchor, current_anchor, current_anchor_file_ready)
 anchor["updateClass"] = anchor_update_class(anchor)
 package_mode = "common-artifact-plus-anchor" if anchor["required"] else "customer-specific-full-build"
 
@@ -1118,6 +1163,10 @@ PY
 
 maybe_skip_same_build() {
   if [[ "$FORCE" == "1" || "$PREFLIGHT_ONLY" == "1" ]]; then
+    return 0
+  fi
+
+  if [[ "$UPDATE_ACTION" != "skip_same_build" ]]; then
     return 0
   fi
 

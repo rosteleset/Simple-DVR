@@ -56,6 +56,36 @@ defmodule SesameDvr.UpdateCheckerTest do
     assert status.latest.buildId == "build-new"
   end
 
+  test "reports available when same build now requires a missing anchor" do
+    status =
+      UpdateChecker.status(
+        index: index("build-current"),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: Map.put(@current_version, :anchor, %{required: true}),
+        license_status: %{
+          anchor: %{
+            required: true,
+            configured: false,
+            loaded: false,
+            valid: false,
+            reason: "missing_anchor"
+          }
+        },
+        http_get: fn "https://example.test/artifact.json" ->
+          {:ok, %{"runtime" => %{"anchor" => %{"required" => true, "requiredAbi" => "1"}}}}
+        end
+      )
+
+    assert status.status == "available"
+    assert status.available == true
+    assert status.availableReason == "anchor_required"
+    assert status.current.buildId == "build-current"
+    assert status.current.anchor.reason == "missing_anchor"
+    assert status.latest.buildId == "build-current"
+    assert status.latest.anchor.required == true
+  end
+
   test "reports unsupported host when index has no matching artifact" do
     status =
       UpdateChecker.status(

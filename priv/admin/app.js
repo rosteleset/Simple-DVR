@@ -763,6 +763,7 @@
       const summaryRows = [
         [tr("currentVersion", "Текущая версия"), systemUpdateBuildLabel(status.current)],
         [tr("availableVersion", "Доступная версия"), systemUpdateBuildLabel(status.latest)],
+        [tr("reason", "Причина"), systemUpdateAvailableReasonLabel(status.availableReason)],
         [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
         ["Launcher", systemUpdateLauncherLabel(launcher)],
         [tr("error", "Ошибка"), systemUpdateErrorLabel(status.error || launcher.startError)]
@@ -780,6 +781,7 @@
         [tr("status", "Статус"), systemUpdateStatusLabel(statusName)],
         [tr("currentVersion", "Текущая версия"), systemUpdateBuildLabel(status.current)],
         [tr("availableVersion", "Доступная версия"), systemUpdateBuildLabel(status.latest)],
+        [tr("reason", "Причина"), systemUpdateAvailableReasonLabel(status.availableReason)],
         [tr("host", "Хост"), systemUpdateHostLabel(status.host)],
         [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
         ["Launcher", systemUpdateLauncherLabel(launcher)],
@@ -815,16 +817,22 @@
     if (!visible) return;
 
     if (els.updateBannerTitle) {
-      els.updateBannerTitle.textContent = tr("newVersionAvailable", "Доступна новая версия");
+      els.updateBannerTitle.textContent = status.availableReason === "anchor_required"
+        ? tr("licenseAnchorRequired", "Требуется license anchor")
+        : tr("newVersionAvailable", "Доступна новая версия");
     }
     if (els.updateBannerText) {
       const currentBuildId = status.current && status.current.buildId
         ? status.current.buildId
         : tr("currentVersionShort", "текущая");
-      els.updateBannerText.textContent = tr("newVersionBannerText", "Сейчас {current}, доступна {latest}.", {
-        current: currentBuildId,
-        latest: latestBuildId
-      });
+      els.updateBannerText.textContent = status.availableReason === "anchor_required"
+        ? tr("licenseAnchorRequiredBannerText", "Сейчас {current}; для этой версии нужно установить персональный license anchor.", {
+          current: currentBuildId
+        })
+        : tr("newVersionBannerText", "Сейчас {current}, доступна {latest}.", {
+          current: currentBuildId,
+          latest: latestBuildId
+        });
     }
   }
 
@@ -871,6 +879,12 @@
     return tr("unknown", "неизвестно");
   }
 
+  function systemUpdateAvailableReasonLabel(reason) {
+    if (reason === "anchor_required") return tr("licenseAnchorRequiredShort", "нужен license anchor");
+    if (reason === "new_build") return "";
+    return "";
+  }
+
   function systemUpdateStatusClass(status) {
     if (status === "current" || status === "success" || status === "skipped") return "is-good";
     if (
@@ -889,6 +903,9 @@
   }
 
   function systemUpdateCheckToast(status) {
+    if (systemUpdateAvailable(status) && status.availableReason === "anchor_required") {
+      return tr("licenseAnchorRequired", "Требуется license anchor");
+    }
     if (systemUpdateAvailable(status)) return tr("newVersionAvailable", "Доступна новая версия");
     if (status && status.status === "current") return tr("installedCurrentVersion", "Установлена актуальная версия");
     if (status && status.status === "unsupported_host") {
