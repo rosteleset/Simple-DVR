@@ -30,7 +30,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert conn.status == 200
     assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
     assert conn.resp_body =~ "Sesame DVR Player"
-    assert conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
+    refute conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
     assert conn.resp_body =~ ~s(id="player-video")
     assert conn.resp_body =~ ~s(id="preview-canvas")
     assert conn.resp_body =~ ~s(id="timeline-selection")
@@ -88,7 +88,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".preview-canvas.is-visible"
     assert css_conn.resp_body =~ ".player-app:fullscreen"
     assert css_conn.resp_body =~ ".player-app.is-fullscreen-fallback"
-    assert css_conn.resp_body =~ ".player-copyright"
+    refute css_conn.resp_body =~ ".player-copyright"
   end
 
   test "serves ONVIF motion intervals for embed player timeline" do

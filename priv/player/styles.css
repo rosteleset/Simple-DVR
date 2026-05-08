@@ -270,18 +270,6 @@ video {
   box-shadow: 0 -18px 40px rgba(0, 0, 0, 0.34);
 }
 
-.player-copyright {
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1;
-  opacity: 0.82;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .player-app.is-fullscreen .stage {
   grid-row: 1 / -1;
 }
@@ -897,11 +885,6 @@ video {
 
   .controls {
     gap: 8px;
-  }
-
-  .player-copyright {
-    font-size: 10px;
-    text-align: center;
   }
 
   .timeline {
