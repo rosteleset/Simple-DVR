@@ -73,6 +73,7 @@
 
   const els = {
     app: document.getElementById("player-app"),
+    stage: document.querySelector(".stage"),
     video: document.getElementById("player-video"),
     previewCanvas: document.getElementById("preview-canvas"),
     cameraTitle: document.getElementById("camera-title"),
@@ -182,6 +183,7 @@
     [els.fullscreenButton, els.fullscreenOverlayButton].forEach((button) => {
       button?.addEventListener("click", () => guarded(toggleFullscreen));
     });
+    els.stage?.addEventListener("dblclick", handleStageDoubleClick);
     els.jumpButton.addEventListener("click", () => guarded(jumpToInputTime));
     els.jumpInput.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
@@ -1931,6 +1933,13 @@
   function handleVideoFullscreenEnd() {
     state.nativeVideoFullscreen = false;
     updateFullscreenButton();
+  }
+
+  function handleStageDoubleClick(event) {
+    if (event.target.closest("button, input, select, textarea, a, [role='button']")) return;
+
+    event.preventDefault();
+    guarded(toggleFullscreen);
   }
 
   async function toggleFullscreen() {
