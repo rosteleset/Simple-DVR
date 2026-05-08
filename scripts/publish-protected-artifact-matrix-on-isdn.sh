@@ -13,6 +13,9 @@ REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
 REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
+SSH_CONFIG="${SSH_CONFIG:-}"
+ARTIFACT_SIGNING_KEY="${SESAME_DVR_ARTIFACT_SIGNING_KEY:-}"
+ARTIFACT_SIGNING_PUBLIC_KEY="${SESAME_DVR_ARTIFACT_SIGNING_PUBLIC_KEY:-}"
 SKIP_BUILDER_PREPARE=0
 SKIP_PUBLISH=0
 KEEP_REMOTE_STAGE=0
@@ -41,12 +44,17 @@ Options:
   --profile NAME            Build/publish one target profile. Can be repeated.
   --profiles "A B C"        Build/publish the given space-separated profiles.
   --remote USER@HOST        Builder/static host. Default: $REMOTE
+  --ssh-config PATH         Local SSH config passed to ssh with -F.
   --remote-work-dir PATH    Remote temporary work dir. Default: $REMOTE_WORK_DIR
   --remote-root PATH        Static artifact root on remote. Default: $REMOTE_ROOT
   --remote-log PATH         Remote build log path. Default: $REMOTE_LOG
   --public-base-url URL     Public URL for remote root. Default: $PUBLIC_BASE_URL
   --require-digest-lock PATH
                            Require prepared builder images to match this remote lock JSON.
+  --artifact-signing-key PATH
+                           Remote absolute path to release-signing private key.
+  --artifact-signing-public-key PATH
+                           Remote absolute path to matching public key PEM.
   --skip-builder-prepare    Do not warm/pull builder images before build.
   --rebuild-native-images   Rebuild native builder images during prepare.
   --skip-publish            Build and stage on ISDN, but do not update remote root.
@@ -86,6 +94,10 @@ while [[ $# -gt 0 ]]; do
       REMOTE="${2:?}"
       shift 2
       ;;
+    --ssh-config)
+      SSH_CONFIG="${2:?}"
+      shift 2
+      ;;
     --remote-work-dir)
       REMOTE_WORK_DIR="${2:?}"
       shift 2
@@ -104,6 +116,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --require-digest-lock)
       REQUIRE_DIGEST_LOCK_PATH="${2:?}"
+      shift 2
+      ;;
+    --artifact-signing-key)
+      ARTIFACT_SIGNING_KEY="${2:?}"
+      shift 2
+      ;;
+    --artifact-signing-public-key)
+      ARTIFACT_SIGNING_PUBLIC_KEY="${2:?}"
       shift 2
       ;;
     --skip-builder-prepare)
@@ -186,6 +206,37 @@ if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
       ;;
   esac
 fi
+if [[ -n "$SSH_CONFIG" ]]; then
+  case "$SSH_CONFIG" in
+    /*) ;;
+    *)
+      echo "--ssh-config must be absolute" >&2
+      exit 2
+      ;;
+  esac
+  if [[ ! -f "$SSH_CONFIG" ]]; then
+    echo "--ssh-config file does not exist: $SSH_CONFIG" >&2
+    exit 2
+  fi
+fi
+if [[ -n "$ARTIFACT_SIGNING_KEY" ]]; then
+  case "$ARTIFACT_SIGNING_KEY" in
+    /*) ;;
+    *)
+      echo "--artifact-signing-key must be a remote absolute path" >&2
+      exit 2
+      ;;
+  esac
+fi
+if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
+  case "$ARTIFACT_SIGNING_PUBLIC_KEY" in
+    /*) ;;
+    *)
+      echo "--artifact-signing-public-key must be a remote absolute path" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 LICENSE_REPO="$(cd "$LICENSE_REPO" && pwd)"
 CLIENT_DIR="$LICENSE_REPO/clients/$CLIENT"
@@ -206,7 +257,11 @@ SOURCE_REPO="$(git -C "$ROOT_DIR" config --get remote.origin.url || true)"
 SOURCE_REPO="$(printf '%s' "$SOURCE_REPO" | sed -E 's#(https?://)[^/@]+@#\1#')"
 SOURCE_BRANCH="$(git -C "$ROOT_DIR" branch --show-current || true)"
 PROFILE_LIST="${PROFILES[*]}"
-SSH_OPTS=(-o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+SSH_OPTS=()
+if [[ -n "$SSH_CONFIG" ]]; then
+  SSH_OPTS+=(-F "$SSH_CONFIG")
+fi
+SSH_OPTS+=(-o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
 TMP_DIR=""
 BUNDLE_REF=""
@@ -248,6 +303,9 @@ if [[ "$SKIP_BUILDER_PREPARE" != "1" ]]; then
     --profiles "$PROFILE_LIST"
     --skip-pull
   )
+  if [[ -n "$SSH_CONFIG" ]]; then
+    prepare_args+=(--ssh-config "$SSH_CONFIG")
+  fi
   if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
     prepare_args+=(--require-digest-lock "$REQUIRE_DIGEST_LOCK_PATH")
   fi
@@ -271,7 +329,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$TMP_DIR" -czf - \
 echo "Running protected artifact matrix build on $REMOTE" >&2
 set +e
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") ARTIFACT_SIGNING_KEY=$(shell_quote "$ARTIFACT_SIGNING_KEY") ARTIFACT_SIGNING_PUBLIC_KEY=$(shell_quote "$ARTIFACT_SIGNING_PUBLIC_KEY") bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 install -d -m 0755 "$(dirname "$REMOTE_LOG")"
@@ -343,11 +401,12 @@ bash -n "$SOURCE_DIR/scripts/bootstrap-trial-install.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-update.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-repair.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-license.sh"
+bash -n "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
 python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
 log "building profiles: $PROFILE_LIST"
-"$SOURCE_DIR/scripts/publish-protected-artifact-matrix.sh" \
+publish_args=(
   --license-repo "$LICENSE_DIR" \
   --client "$CLIENT" \
   --commit "$COMMIT_SHA" \
@@ -357,6 +416,14 @@ log "building profiles: $PROFILE_LIST"
   --skip-upload \
   --stage-dir "$STAGE_DIR" \
   --keep-stage
+)
+if [[ -n "${ARTIFACT_SIGNING_KEY:-}" ]]; then
+  publish_args+=(--artifact-signing-key "$ARTIFACT_SIGNING_KEY")
+fi
+if [[ -n "${ARTIFACT_SIGNING_PUBLIC_KEY:-}" ]]; then
+  publish_args+=(--artifact-signing-public-key "$ARTIFACT_SIGNING_PUBLIC_KEY")
+fi
+"$SOURCE_DIR/scripts/publish-protected-artifact-matrix.sh" "${publish_args[@]}"
 
 if [[ "$SKIP_PUBLISH" == "1" ]]; then
   log "remote publish skipped; staged tree: $STAGE_DIR"
@@ -383,7 +450,8 @@ chmod 0755 \
   "$REMOTE_ROOT/sesame-dvr-update.sh" \
   "$REMOTE_ROOT/sesame-dvr-repair.sh" \
   "$REMOTE_ROOT/sesame-dvr-license.sh" \
-  "$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh"
+  "$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh" \
+  "$REMOTE_ROOT/sesame-dvr-offline-install.sh"
 
 log "published protected artifact index: $PUBLIC_BASE_URL/protected/index.json"
 REMOTE_SCRIPT

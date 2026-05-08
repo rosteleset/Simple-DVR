@@ -13,6 +13,9 @@ REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 REMOTE_LOG="${REMOTE_LOG:-$REMOTE_WORK_DIR/build.log}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
 REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
+SSH_CONFIG="${SSH_CONFIG:-}"
+ARTIFACT_SIGNING_KEY="${SESAME_DVR_ARTIFACT_SIGNING_KEY:-}"
+ARTIFACT_SIGNING_PUBLIC_KEY="${SESAME_DVR_ARTIFACT_SIGNING_PUBLIC_KEY:-}"
 JOB_ROOT="${JOB_ROOT:-"$ROOT_DIR/_build/private-builder-jobs"}"
 LOCK_DIR="${LOCK_DIR:-}"
 SKIP_BUILDER_PREPARE=0
@@ -50,11 +53,15 @@ Options:
   --profile NAME               Build/publish one target profile. Can be repeated.
   --profiles "A B C"           Build/publish space-separated profiles.
   --remote USER@HOST           Builder/static host. Default: $REMOTE
+  --ssh-config PATH            Local SSH config passed to ssh with -F.
   --remote-work-dir PATH       Remote temporary work dir. Default: $REMOTE_WORK_DIR
   --remote-root PATH           Static artifact root on remote. Default: $REMOTE_ROOT
   --remote-log PATH            Remote build log path. Default: $REMOTE_LOG
   --public-base-url URL        Public URL for remote root. Default: $PUBLIC_BASE_URL
   --require-digest-lock PATH   Require prepared builder images to match this remote lock JSON.
+  --artifact-signing-key PATH  Remote absolute path to release-signing private key.
+  --artifact-signing-public-key PATH
+                               Remote absolute path to matching public key PEM.
   --job-root PATH              Local job log/summary root. Default: $JOB_ROOT
   --lock-dir PATH              Local lock directory. Default: ${LOCK_DIR:-$JOB_ROOT/.lock}
   --skip-builder-prepare       Do not warm/pull builder images before build.
@@ -101,6 +108,10 @@ while [[ $# -gt 0 ]]; do
       REMOTE="${2:?}"
       shift 2
       ;;
+    --ssh-config)
+      SSH_CONFIG="${2:?}"
+      shift 2
+      ;;
     --remote-work-dir)
       REMOTE_WORK_DIR="${2:?}"
       shift 2
@@ -119,6 +130,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --require-digest-lock)
       REQUIRE_DIGEST_LOCK_PATH="${2:?}"
+      shift 2
+      ;;
+    --artifact-signing-key)
+      ARTIFACT_SIGNING_KEY="${2:?}"
+      shift 2
+      ;;
+    --artifact-signing-public-key)
+      ARTIFACT_SIGNING_PUBLIC_KEY="${2:?}"
       shift 2
       ;;
     --job-root)
@@ -230,6 +249,7 @@ write_summary() {
   PROFILE_LIST="${PROFILES[*]}" \
   PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
   REQUIRE_DIGEST_LOCK_PATH="$REQUIRE_DIGEST_LOCK_PATH" \
+  SSH_CONFIG="$SSH_CONFIG" \
   SKIP_PUBLISH="$SKIP_PUBLISH" \
   python3 - "$SUMMARY_JSON" <<'PY'
 import json
@@ -261,6 +281,9 @@ summary = {
     },
     "builderImages": {
         "requiredLockPath": os.environ["REQUIRE_DIGEST_LOCK_PATH"] or None,
+    },
+    "ssh": {
+        "configPath": os.environ["SSH_CONFIG"] or None,
     },
     "logs": {
         "local": os.environ["JOB_LOG"],
@@ -315,6 +338,12 @@ require_absolute_path "--remote-log" "$REMOTE_LOG"
 if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
   require_absolute_path "--require-digest-lock" "$REQUIRE_DIGEST_LOCK_PATH"
 fi
+if [[ -n "$SSH_CONFIG" ]]; then
+  require_absolute_path "--ssh-config" "$SSH_CONFIG"
+  if [[ ! -f "$SSH_CONFIG" ]]; then
+    die "--ssh-config file does not exist: $SSH_CONFIG"
+  fi
+fi
 case "$JOB_ROOT" in
   /*) ;;
   *) JOB_ROOT="$ROOT_DIR/$JOB_ROOT" ;;
@@ -366,6 +395,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   PROFILE_LIST="${PROFILES[*]}" \
   PUBLIC_BASE_URL="$PUBLIC_BASE_URL" \
   REQUIRE_DIGEST_LOCK_PATH="$REQUIRE_DIGEST_LOCK_PATH" \
+  SSH_CONFIG="$SSH_CONFIG" \
   SKIP_PUBLISH="$SKIP_PUBLISH" \
   python3 - <<'PY'
 import json
@@ -391,6 +421,9 @@ print(json.dumps({
     },
     "builderImages": {
         "requiredLockPath": os.environ["REQUIRE_DIGEST_LOCK_PATH"] or None,
+    },
+    "ssh": {
+        "configPath": os.environ["SSH_CONFIG"] or None,
     },
     "logs": {
         "local": os.environ["JOB_LOG"],
@@ -427,6 +460,9 @@ echo "client=$CLIENT"
 echo "profiles=${PROFILES[*]}"
 echo "job_log=$JOB_LOG"
 echo "remote=$REMOTE"
+if [[ -n "$SSH_CONFIG" ]]; then
+  echo "ssh_config=$SSH_CONFIG"
+fi
 echo "remote_log=$REMOTE_LOG"
 
 if [[ "$SKIP_SELF_TESTS" != "1" ]]; then
@@ -442,6 +478,7 @@ if [[ "$SKIP_SELF_TESTS" != "1" ]]; then
   bash -n "$ROOT_DIR/scripts/sesame-dvr-repair.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-license.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh"
+  bash -n "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh"
   python3 -m py_compile "$ROOT_DIR/scripts/build-protected-deb-package.py"
 fi
 
@@ -461,6 +498,9 @@ publish_args=(
   --remote-log "$REMOTE_LOG"
   --public-base-url "$PUBLIC_BASE_URL"
 )
+if [[ -n "$SSH_CONFIG" ]]; then
+  publish_args+=(--ssh-config "$SSH_CONFIG")
+fi
 
 for profile in "${PROFILES[@]}"; do
   publish_args+=(--profile "$profile")
@@ -480,6 +520,12 @@ if [[ "$KEEP_REMOTE_STAGE" == "1" ]]; then
 fi
 if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
   publish_args+=(--require-digest-lock "$REQUIRE_DIGEST_LOCK_PATH")
+fi
+if [[ -n "$ARTIFACT_SIGNING_KEY" ]]; then
+  publish_args+=(--artifact-signing-key "$ARTIFACT_SIGNING_KEY")
+fi
+if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
+  publish_args+=(--artifact-signing-public-key "$ARTIFACT_SIGNING_PUBLIC_KEY")
 fi
 
 echo "Starting ISDN matrix publisher"

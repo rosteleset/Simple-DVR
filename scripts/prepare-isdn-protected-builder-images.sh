@@ -7,6 +7,7 @@ REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-builders}"
 DIGEST_LOCK_PATH="${DIGEST_LOCK_PATH:-}"
 REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
+SSH_CONFIG="${SSH_CONFIG:-}"
 RESET_CACHE=0
 INSTALL_BINFMT=auto
 SKIP_PULL=0
@@ -28,6 +29,7 @@ Usage:
 
 Options:
   --remote USER@HOST        Docker builder host. Default: $REMOTE
+  --ssh-config PATH         Local SSH config passed to ssh with -F.
   --remote-work-dir PATH    Remote work dir. Default: $REMOTE_WORK_DIR
   --digest-lock PATH        Remote builder image audit JSON. Default: <remote-work-dir>/builder-images.lock.json
   --require-digest-lock PATH
@@ -48,6 +50,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --remote)
       REMOTE="${2:?}"
+      shift 2
+      ;;
+    --ssh-config)
+      SSH_CONFIG="${2:?}"
       shift 2
       ;;
     --remote-work-dir)
@@ -147,15 +153,33 @@ if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
       ;;
   esac
 fi
+if [[ -n "$SSH_CONFIG" ]]; then
+  case "$SSH_CONFIG" in
+    /*) ;;
+    *)
+      echo "--ssh-config must be absolute" >&2
+      exit 2
+      ;;
+  esac
+  if [[ ! -f "$SSH_CONFIG" ]]; then
+    echo "--ssh-config file does not exist: $SSH_CONFIG" >&2
+    exit 2
+  fi
+fi
 
 PROFILE_LIST="${PROFILES[*]}"
+SSH_OPTS=()
+if [[ -n "$SSH_CONFIG" ]]; then
+  SSH_OPTS+=(-F "$SSH_CONFIG")
+fi
+SSH_OPTS+=(-o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
 echo "Preparing Docker builder context on $REMOTE:$REMOTE_WORK_DIR" >&2
-ssh "$REMOTE" "set -euo pipefail; rm -rf '$REMOTE_WORK_DIR/context'; install -d -m 0755 '$REMOTE_WORK_DIR/context'"
+ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; rm -rf '$REMOTE_WORK_DIR/context'; install -d -m 0755 '$REMOTE_WORK_DIR/context'"
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT_DIR" -czf - docker/builder |
-  ssh "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
+  ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
 
-ssh "$REMOTE" \
+ssh "${SSH_OPTS[@]}" "$REMOTE" \
   "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' REQUIRE_DIGEST_LOCK_PATH='$REQUIRE_DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
