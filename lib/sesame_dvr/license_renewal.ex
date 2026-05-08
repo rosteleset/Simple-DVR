@@ -20,8 +20,11 @@ defmodule SesameDvr.LicenseRenewal do
       now = renewal_now(opts, status_opts)
 
       cond do
-        offline.valid != true ->
+        not renewable_offline?(offline) ->
           {:ok, :offline_invalid}
+
+        offline.valid != true ->
+          renew_now(status_opts, lease_opts, opts)
 
         renewal_due?(lease, now, opts) ->
           renew_now(status_opts, lease_opts, opts)
@@ -37,7 +40,7 @@ defmodule SesameDvr.LicenseRenewal do
   def renew_now(status_opts \\ [], lease_opts \\ [], opts \\ []) do
     with {:ok, urls} <- fetch_renewal_urls(opts),
          offline = License.status(status_opts),
-         true <- offline.valid == true || {:error, :offline_license_invalid},
+         true <- renewable_offline?(offline) || {:error, :offline_license_invalid},
          license = offline.license || %{},
          {:ok, license_id} <- required_string(Map.get(license, :licenseId), :missing_license_id),
          {:ok, key_id} <- required_string(Map.get(license, :keyId), :missing_key_id),
@@ -49,6 +52,8 @@ defmodule SesameDvr.LicenseRenewal do
          request <- renewal_request(license_id, fingerprint, build_channel, version_info, opts),
          now <- renewal_now(opts, status_opts),
          {:ok, public_key} <- renewal_public_key(opts, status_opts),
+         license_path <- Keyword.get(status_opts, :path) || License.license_path(),
+         replacement_required? <- offline.valid != true,
          {:ok, state} <-
            renew_against_urls(
              urls,
@@ -60,6 +65,8 @@ defmodule SesameDvr.LicenseRenewal do
              version_info,
              now,
              lease_path(lease_opts, opts),
+             license_path,
+             replacement_required?,
              opts
            ) do
       Logger.info(
@@ -128,6 +135,17 @@ defmodule SesameDvr.LicenseRenewal do
       _other -> %{base | status: "invalid_state"}
     end
   end
+
+  defp renewable_offline?(%{valid: true}), do: true
+
+  defp renewable_offline?(%{
+         license: %{trusted: true, fingerprintMatched: true} = license,
+         error: %{reason: "expired"}
+       }) do
+    Map.get(license, :artifactMatched) != false
+  end
+
+  defp renewable_offline?(_offline), do: false
 
   defp renewal_request(license_id, fingerprint, build_channel, version_info, opts) do
     request = %{
@@ -205,6 +223,8 @@ defmodule SesameDvr.LicenseRenewal do
          version_info,
          now,
          lease_path,
+         license_path,
+         replacement_required?,
          opts
        ) do
     do_renew_against_urls(
@@ -218,6 +238,8 @@ defmodule SesameDvr.LicenseRenewal do
       version_info,
       now,
       lease_path,
+      license_path,
+      replacement_required?,
       opts
     )
   end
@@ -233,6 +255,8 @@ defmodule SesameDvr.LicenseRenewal do
          _version_info,
          _now,
          _lease_path,
+         _license_path,
+         _replacement_required?,
          _opts
        ) do
     {:error, last_error || :renewal_url_not_configured}
@@ -249,6 +273,8 @@ defmodule SesameDvr.LicenseRenewal do
          version_info,
          now,
          lease_path,
+         license_path,
+         replacement_required?,
          opts
        ) do
     result =
@@ -264,6 +290,18 @@ defmodule SesameDvr.LicenseRenewal do
                key_id: key_id,
                now: now,
                version_info: version_info
+             ),
+           :ok <-
+             maybe_install_replacement_license(
+               response,
+               public_key,
+               fingerprint,
+               license_id,
+               key_id,
+               version_info,
+               now,
+               license_path,
+               replacement_required?
              ),
            :ok <- write_lease_document(lease_path, lease_document),
            {:ok, state} <- write_success_state(url, response, lease_document, now, opts) do
@@ -291,6 +329,8 @@ defmodule SesameDvr.LicenseRenewal do
             version_info,
             now,
             lease_path,
+            license_path,
+            replacement_required?,
             opts
           )
         else
@@ -375,6 +415,73 @@ defmodule SesameDvr.LicenseRenewal do
   defp response_lease(%{"lease" => %{} = lease}), do: {:ok, lease}
   defp response_lease(%{"licenseLease" => %{} = lease}), do: {:ok, lease}
   defp response_lease(_response), do: {:error, :missing_lease}
+
+  defp maybe_install_replacement_license(
+         response,
+         public_key,
+         fingerprint,
+         license_id,
+         key_id,
+         version_info,
+         now,
+         license_path,
+         replacement_required?
+       ) do
+    case response_replacement_license(response) do
+      {:ok, document} ->
+        install_replacement_license(
+          document,
+          public_key,
+          fingerprint,
+          license_id,
+          key_id,
+          version_info,
+          now,
+          license_path
+        )
+
+      :none when replacement_required? ->
+        {:error, :missing_replacement_license}
+
+      :none ->
+        :ok
+    end
+  end
+
+  defp response_replacement_license(%{"replacementLicense" => %{} = license}), do: {:ok, license}
+  defp response_replacement_license(%{"license" => %{} = license}), do: {:ok, license}
+  defp response_replacement_license(_response), do: :none
+
+  defp install_replacement_license(
+         document,
+         public_key,
+         fingerprint,
+         license_id,
+         key_id,
+         version_info,
+         now,
+         license_path
+       ) do
+    with {:ok, %{payload: payload}} <-
+           License.verify_document(document, public_key, fingerprint, now, version_info),
+         :ok <- verify_replacement_license_identity(payload, license_id, key_id),
+         :ok <- write_license_document_if_changed(license_path, document) do
+      :ok
+    end
+  end
+
+  defp verify_replacement_license_identity(payload, license_id, key_id) do
+    cond do
+      Map.get(payload, "licenseId") != license_id ->
+        {:error, :replacement_license_id_mismatch}
+
+      Map.get(payload, "keyId") != key_id ->
+        {:error, :replacement_key_id_mismatch}
+
+      true ->
+        :ok
+    end
+  end
 
   defp write_attempt_state(nil, _now, _opts), do: :ok
 
@@ -482,6 +589,30 @@ defmodule SesameDvr.LicenseRenewal do
     }
   end
 
+  defp error_summary(:missing_replacement_license) do
+    %{
+      "reason" => "missing_replacement_license",
+      "message" => "license server response did not contain a replacement license",
+      "retryable" => false
+    }
+  end
+
+  defp error_summary(:replacement_license_id_mismatch) do
+    %{
+      "reason" => "replacement_license_id_mismatch",
+      "message" => "license server returned a replacement license for another license id",
+      "retryable" => false
+    }
+  end
+
+  defp error_summary(:replacement_key_id_mismatch) do
+    %{
+      "reason" => "replacement_key_id_mismatch",
+      "message" => "license server returned a replacement license signed with another key id",
+      "retryable" => false
+    }
+  end
+
   defp error_summary(reason) when is_atom(reason) do
     %{
       "reason" => Atom.to_string(reason),
@@ -541,6 +672,15 @@ defmodule SesameDvr.LicenseRenewal do
   end
 
   defp write_lease_document(path, document), do: write_json_atomic(path, document)
+
+  defp write_license_document_if_changed(path, document) do
+    with {:ok, raw} <- File.read(path),
+         {:ok, ^document} <- Jason.decode(raw) do
+      :ok
+    else
+      _other -> write_json_atomic(path, document)
+    end
+  end
 
   defp write_json_atomic(path, value) do
     raw = Jason.encode!(value, pretty: true) <> "\n"
@@ -689,7 +829,10 @@ defmodule SesameDvr.LicenseRenewal do
   end
 
   defp renewal_public_key(opts, status_opts) do
-    case Keyword.get(opts, :public_key) || Keyword.get(status_opts, :public_key) do
+    case Keyword.get(opts, :public_keys) ||
+           Keyword.get(status_opts, :public_keys) ||
+           Keyword.get(opts, :public_key) ||
+           Keyword.get(status_opts, :public_key) do
       nil -> License.public_key()
       {:ok, public_key} -> {:ok, public_key}
       public_key -> {:ok, public_key}
@@ -705,6 +848,7 @@ defmodule SesameDvr.LicenseRenewal do
     |> put_if_missing(:key_id, Map.get(license, :keyId))
     |> put_if_missing(:now, Keyword.get(status_opts, :now))
     |> put_if_missing(:version_info, Keyword.get(status_opts, :version_info))
+    |> put_if_missing(:public_keys, Keyword.get(status_opts, :public_keys))
     |> put_if_missing(:public_key, Keyword.get(status_opts, :public_key))
   end
 
