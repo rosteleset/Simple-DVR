@@ -50,6 +50,10 @@ PUBLISH_HTTP_PORT="80"
 PUBLISH_SERVER_NAME="_"
 PUBLISH_SERVER_NAME_EXPLICIT=0
 PUBLISH_NGINX_DEFAULT_SERVER=0
+PUBLISH_ACME=0
+ACME_EMAIL=""
+ACME_STAGING=0
+ACME_WEBROOT="/var/www/sesame-dvr-acme"
 PUBLIC_MANAGEMENT_TOKEN=""
 LICENSE_SERVER_URL=""
 LICENSE_SERVER_URLS=""
@@ -171,6 +175,11 @@ Options:
   --publish-http-port <port> Public nginx HTTP port for --publish-service.
                              Default: 80.
   --publish-server-name NAME nginx server_name for --publish-service. Default: _.
+  --publish-acme             Issue and configure a Let's Encrypt certificate
+                             for --publish-server-name using certbot webroot.
+                             Requires --acme-email and HTTP port 80.
+  --acme-email EMAIL         Email passed to Let's Encrypt/certbot.
+  --acme-staging             Use Let's Encrypt staging ACME endpoint.
   --license-server-url <url> Primary license server base URL.
   --license-server-urls <urls>
                             License server base URLs for online lease renewal.
@@ -519,6 +528,22 @@ while [[ $# -gt 0 ]]; do
       PUBLISH_SERVER_NAME_EXPLICIT=1
       shift 2
       ;;
+    --publish-acme)
+      PUBLISH_SERVICE=1
+      PUBLISH_ACME=1
+      shift
+      ;;
+    --acme-email)
+      require_arg "$1" "${2:-}"
+      ACME_EMAIL="$2"
+      shift 2
+      ;;
+    --acme-staging)
+      PUBLISH_SERVICE=1
+      PUBLISH_ACME=1
+      ACME_STAGING=1
+      shift
+      ;;
     --license-server-url)
       require_arg "$1" "${2:-}"
       LICENSE_SERVER_URL="${2%/}"
@@ -647,6 +672,30 @@ configure_public_service_env() {
   write_env_setting "SESAME_DVR_MANAGEMENT_TOKEN" "$PUBLIC_MANAGEMENT_TOKEN"
 }
 
+validate_public_service_settings() {
+  [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
+
+  if [[ "$PUBLISH_ACME" != "1" ]]; then
+    return 0
+  fi
+
+  if [[ "$PUBLISH_SERVER_NAME_EXPLICIT" != "1" || "$PUBLISH_SERVER_NAME" == "_" ]]; then
+    die "--publish-acme requires --publish-server-name with a real DNS name"
+  fi
+  if [[ "$PUBLISH_HTTP_PORT" != "80" ]]; then
+    die "--publish-acme requires --publish-http-port 80 for HTTP-01 validation"
+  fi
+  if [[ -z "$ACME_EMAIL" ]]; then
+    die "--publish-acme requires --acme-email"
+  fi
+  if [[ ! "$PUBLISH_SERVER_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ || "$PUBLISH_SERVER_NAME" != *.* ]]; then
+    die "--publish-server-name must be a single DNS hostname for --publish-acme"
+  fi
+  if [[ "$PUBLISH_SERVER_NAME" == "localhost" || "$PUBLISH_SERVER_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    die "--publish-server-name must not be localhost or an IP address for --publish-acme"
+  fi
+}
+
 maybe_open_public_firewall() {
   [[ "$PUBLISH_SERVICE" == "1" ]] || return 0
   command -v ufw >/dev/null 2>&1 || return 0
@@ -660,18 +709,37 @@ maybe_open_public_firewall() {
   else
     warn "failed to open local ufw firewall for TCP $PUBLISH_HTTP_PORT; check firewall rules manually"
   fi
+
+  if [[ "$PUBLISH_ACME" == "1" ]]; then
+    if ufw allow 443/tcp comment "Sesame DVR HTTPS" >/dev/null 2>&1; then
+      log "opened local ufw firewall for TCP 443"
+    else
+      warn "failed to open local ufw firewall for TCP 443; check firewall rules manually"
+    fi
+  fi
 }
 
 write_nginx_public_site() {
   local site_path="$1"
   local segments_dir="$DVR_ROOT/segments"
   local listen_line="listen $PUBLISH_HTTP_PORT;"
+  local cert_dir="/etc/letsencrypt/live/$PUBLISH_SERVER_NAME"
+  local cert_file="$cert_dir/fullchain.pem"
+  local key_file="$cert_dir/privkey.pem"
+  local have_acme_cert=0
 
   if [[ "$PUBLISH_NGINX_DEFAULT_SERVER" == "1" ]]; then
     listen_line="listen $PUBLISH_HTTP_PORT default_server;"
   fi
+  if [[ "$PUBLISH_ACME" == "1" && -f "$cert_file" && -f "$key_file" ]]; then
+    have_acme_cert=1
+    PUBLISH_NGINX_DEFAULT_SERVER=0
+  fi
 
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DVR_ROOT" "$segments_dir"
+  if [[ "$PUBLISH_ACME" == "1" ]]; then
+    install -d -m 0755 "$ACME_WEBROOT"
+  fi
   chmod 0755 "$DVR_ROOT" "$segments_dir" 2>/dev/null || true
 
   cat > "$site_path" <<EOF
@@ -682,6 +750,36 @@ server {
 
     client_max_body_size 20m;
 
+    location ^~ /.well-known/acme-challenge/ {
+        root $ACME_WEBROOT;
+        default_type text/plain;
+        try_files \$uri =404;
+    }
+
+EOF
+
+  if [[ "$have_acme_cert" == "1" ]]; then
+    cat >> "$site_path" <<'EOF'
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+EOF
+    write_nginx_proxy_server_block "$site_path" "$segments_dir" "$cert_file" "$key_file"
+  else
+    write_nginx_proxy_locations "$site_path" "$segments_dir"
+    cat >> "$site_path" <<'EOF'
+}
+EOF
+  fi
+}
+
+write_nginx_proxy_locations() {
+  local site_path="$1"
+  local segments_dir="$2"
+
+  cat >> "$site_path" <<EOF
     location /dvr/ {
         alias $segments_dir/;
         types {
@@ -708,6 +806,28 @@ server {
         proxy_send_timeout 3600s;
         proxy_pass http://127.0.0.1:$PORT;
     }
+EOF
+}
+
+write_nginx_proxy_server_block() {
+  local site_path="$1"
+  local segments_dir="$2"
+  local cert_file="$3"
+  local key_file="$4"
+
+  cat >> "$site_path" <<EOF
+server {
+    listen 443 ssl;
+    server_name $PUBLISH_SERVER_NAME;
+
+    ssl_certificate $cert_file;
+    ssl_certificate_key $key_file;
+
+    client_max_body_size 20m;
+
+EOF
+  write_nginx_proxy_locations "$site_path" "$segments_dir"
+  cat >> "$site_path" <<'EOF'
 }
 EOF
 }
@@ -869,6 +989,64 @@ configure_nginx_public_service() {
   fi
 }
 
+install_acme_renewal_hook() {
+  local hook_dir="/etc/letsencrypt/renewal-hooks/deploy"
+  local hook_path="$hook_dir/sesame-dvr-reload-nginx.sh"
+
+  install -d -m 0755 "$hook_dir"
+  cat > "$hook_path" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
+  systemctl reload nginx
+else
+  nginx -s reload
+fi
+EOF
+  chmod 0755 "$hook_path"
+}
+
+configure_acme_certificate() {
+  [[ "$PUBLISH_ACME" == "1" ]] || return 0
+
+  need_cmd certbot
+  need_cmd nginx
+  need_cmd systemctl
+
+  install -d -m 0755 "$ACME_WEBROOT"
+  install_acme_renewal_hook
+
+  local certbot_args=(
+    certonly
+    --webroot
+    -w "$ACME_WEBROOT"
+    -d "$PUBLISH_SERVER_NAME"
+    --email "$ACME_EMAIL"
+    --agree-tos
+    --non-interactive
+    --keep-until-expiring
+  )
+  if [[ "$ACME_STAGING" == "1" ]]; then
+    certbot_args+=(--staging)
+  fi
+
+  log "requesting Let's Encrypt certificate for $PUBLISH_SERVER_NAME"
+  certbot "${certbot_args[@]}"
+
+  local site_path="/etc/nginx/sites-available/sesame-dvr.conf"
+  local backup
+  backup="$(mktemp "${TMPDIR:-/tmp}/sesame-dvr-nginx-acme.XXXXXX")"
+  cp -a "$site_path" "$backup"
+
+  write_nginx_public_site "$site_path"
+  if ! nginx -t; then
+    cp -a "$backup" "$site_path"
+    nginx -t >/dev/null 2>&1 || true
+    die "nginx HTTPS config test failed after ACME certificate issuance; restored HTTP config"
+  fi
+  systemctl reload nginx
+}
+
 public_url_host() {
   local host=""
 
@@ -891,15 +1069,24 @@ print_public_service_info() {
 
   local host
   local origin
-  host="$(public_url_host)"
-  if [[ "$PUBLISH_HTTP_PORT" == "80" ]]; then
-    origin="http://$host"
+  if [[ "$PUBLISH_ACME" == "1" ]]; then
+    host="$PUBLISH_SERVER_NAME"
+    origin="https://$host"
   else
-    origin="http://$host:$PUBLISH_HTTP_PORT"
+    host="$(public_url_host)"
+    if [[ "$PUBLISH_HTTP_PORT" == "80" ]]; then
+      origin="http://$host"
+    else
+      origin="http://$host:$PUBLISH_HTTP_PORT"
+    fi
   fi
   log "published Sesame DVR admin UI: $origin/admin?token=$PUBLIC_MANAGEMENT_TOKEN"
   log "published Sesame DVR management token is stored in $ENV_FILE"
-  warn "cloud/provider firewall or NAT must also allow inbound TCP $PUBLISH_HTTP_PORT"
+  if [[ "$PUBLISH_ACME" == "1" ]]; then
+    warn "cloud/provider firewall or NAT must also allow inbound TCP 80 and 443"
+  else
+    warn "cloud/provider firewall or NAT must also allow inbound TCP $PUBLISH_HTTP_PORT"
+  fi
 }
 
 migrate_unit_env_to_env_file() {
@@ -3561,6 +3748,7 @@ main() {
   resolve_inputs
   select_services
   adopt_existing_service_identity
+  validate_public_service_settings
 
   if [[ "$UNINSTALL_MODE" == "1" ]]; then
     run_uninstall
@@ -3608,6 +3796,7 @@ main() {
   start_services
   configure_nginx_public_service
   maybe_open_public_firewall
+  configure_acme_certificate
   run_smoke
   update_manifest "success" "not_needed"
 

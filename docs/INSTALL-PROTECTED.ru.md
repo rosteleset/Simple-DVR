@@ -55,6 +55,21 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
   | sudo bash -s -- --license-key '<activation-key>' --publish-service
 ```
 
+Для автоматической настройки HTTPS через Let's Encrypt добавьте
+`--publish-acme`, DNS-имя и email. DNS A/AAAA запись уже должна указывать на
+сервер, а входящие TCP `80` и `443` должны быть открыты на firewall/NAT. ACME
+работает только с реальным доменом, не с `_`, `localhost` или IP-адресом.
+
+```bash
+curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
+  | sudo bash -s -- \
+      --license-key '<activation-key>' \
+      --publish-service \
+      --publish-server-name dvr.example.com \
+      --publish-acme \
+      --acme-email admin@example.com
+```
+
 Для customer-specific ключа и отдельного artifact registry используйте
 policy discovery:
 

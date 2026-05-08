@@ -16,6 +16,9 @@ MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
 PUBLISH_HTTP_PORT=""
 PUBLISH_SERVER_NAME=""
+PUBLISH_ACME=0
+ACME_EMAIL=""
+ACME_STAGING=0
 PORT=""
 ONVIF_PORT=""
 WAIT_SECONDS=""
@@ -49,6 +52,9 @@ Remote installer options:
   --publish-service          Pass through to remote installer.
   --publish-http-port PORT   Pass through to remote installer.
   --publish-server-name NAME Pass through to remote installer.
+  --publish-acme             Pass through to remote installer.
+  --acme-email EMAIL         Pass through to remote installer.
+  --acme-staging             Pass through to remote installer.
   --port PORT                Pass through to remote installer.
   --onvif-port PORT          Pass through to remote installer.
   --wait-seconds SECONDS     Pass through to remote installer.
@@ -179,6 +185,21 @@ while [[ $# -gt 0 ]]; do
       PUBLISH_SERVER_NAME="$2"
       shift 2
       ;;
+    --publish-acme)
+      PUBLISH_SERVICE=1
+      PUBLISH_ACME=1
+      shift
+      ;;
+    --acme-email)
+      require_arg "$1" "${2:-}"
+      ACME_EMAIL="$2"
+      shift 2
+      ;;
+    --acme-staging)
+      PUBLISH_ACME=1
+      ACME_STAGING=1
+      shift
+      ;;
     --port)
       require_arg "$1" "${2:-}"
       PORT="$2"
@@ -277,6 +298,15 @@ if [[ -n "$PUBLISH_HTTP_PORT" ]]; then
 fi
 if [[ -n "$PUBLISH_SERVER_NAME" ]]; then
   remote_installer_args+=(--publish-server-name "$PUBLISH_SERVER_NAME")
+fi
+if [[ "$PUBLISH_ACME" == "1" ]]; then
+  remote_installer_args+=(--publish-acme)
+fi
+if [[ -n "$ACME_EMAIL" ]]; then
+  remote_installer_args+=(--acme-email "$ACME_EMAIL")
+fi
+if [[ "$ACME_STAGING" == "1" ]]; then
+  remote_installer_args+=(--acme-staging)
 fi
 if [[ -n "$PORT" ]]; then
   remote_installer_args+=(--port "$PORT")

@@ -35,6 +35,7 @@ ALLOW_UNSUPPORTED_OS=0
 INSTALL_UPDATER=1
 INSTALL_SUPPORT_TOOLS=1
 PUBLISH_SERVICE=0
+PUBLISH_ACME=0
 BOOTSTRAP_POLICY_REQUIRED=0
 BOOTSTRAP_POLICY_DISABLED=0
 INSTALLER_ARGS=()
@@ -120,6 +121,9 @@ Pass-through installer options:
   --publish-service
   --publish-http-port PORT
   --publish-server-name NAME
+  --publish-acme
+  --acme-email EMAIL
+  --acme-staging
   --wait-seconds SECONDS
   --skip-start
   --keep-backup
@@ -314,14 +318,18 @@ while [[ $# -gt 0 ]]; do
       KEEP_WORK_DIR=1
       shift
       ;;
-    --install-dir|--state-dir|--config-path|--env-file|--dvr-root|--user|--group|--service|--onvif-service|--port|--onvif-port|--management-token|--publish-http-port|--publish-server-name|--wait-seconds)
+    --install-dir|--state-dir|--config-path|--env-file|--dvr-root|--user|--group|--service|--onvif-service|--port|--onvif-port|--management-token|--publish-http-port|--publish-server-name|--acme-email|--wait-seconds)
       require_arg "$1" "${2:-}"
       append_installer_arg "$1" "$2"
       shift 2
       ;;
-    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--publish-service|--skip-start|--keep-backup|--repair)
+    --with-onvif-service|--no-onvif-service|--write-units|--no-write-units|--publish-service|--publish-acme|--acme-staging|--skip-start|--keep-backup|--repair)
       if [[ "$1" == "--publish-service" ]]; then
         PUBLISH_SERVICE=1
+      fi
+      if [[ "$1" == "--publish-acme" || "$1" == "--acme-staging" ]]; then
+        PUBLISH_SERVICE=1
+        PUBLISH_ACME=1
       fi
       append_installer_arg "$1"
       shift
@@ -450,6 +458,9 @@ install_system_deps() {
   if [[ "$PUBLISH_SERVICE" == "1" ]] && ! command -v nginx >/dev/null 2>&1; then
     missing+=("nginx")
   fi
+  if [[ "$PUBLISH_ACME" == "1" ]] && ! command -v certbot >/dev/null 2>&1; then
+    missing+=("certbot")
+  fi
 
   if [[ "${#missing[@]}" -eq 0 ]]; then
     return 0
@@ -471,6 +482,9 @@ install_system_deps() {
   )
   if [[ "$PUBLISH_SERVICE" == "1" ]]; then
     packages+=(nginx)
+  fi
+  if [[ "$PUBLISH_ACME" == "1" ]]; then
+    packages+=(certbot)
   fi
   if [[ "$ARTIFACT_PACKAGE_FORMAT" == "tar.zst" ]]; then
     packages+=(zstd)
