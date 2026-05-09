@@ -9,6 +9,7 @@ UPDATER_VERSION="1"
 ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json}"
 ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
+UPDATE_CHANNELS="${SESAME_DVR_UPDATE_CHANNELS:-}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
 LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://license.sesameware.com/sesame-dvr-license}"
 LICENSE_SERVER_URLS="${SESAME_DVR_LICENSE_SERVER_URLS:-}"
@@ -441,12 +442,12 @@ resolve_artifact_json_url() {
   download_file "$ARTIFACT_INDEX_URL" "$index_path"
   local selected
   selected="$(
-    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" "$desired_build_id" <<'PY'
+    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" "$desired_build_id" "$UPDATE_CHANNELS" "$STATE_DIR/license-lease.json" "$STATE_DIR/license.json" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-index_path, os_id, version_id, arch, preferred_format, desired_build_id = sys.argv[1:7]
+index_path, os_id, version_id, arch, preferred_format, desired_build_id, env_update_channels, lease_path, license_path = sys.argv[1:10]
 try:
     index = json.loads(Path(index_path).read_text())
 except Exception as exc:
@@ -473,32 +474,78 @@ def package_url(item):
         return None
     return item.get("artifactJsonUrl")
 
+def split_channels(value):
+    if not isinstance(value, str):
+        return []
+    return [item.strip() for item in value.replace("\n", ",").replace("\t", ",").replace(" ", ",").split(",") if item.strip()]
+
+def channels_from_document(path):
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    payload = doc.get("payload") if isinstance(doc, dict) and isinstance(doc.get("payload"), dict) else doc
+    if not isinstance(payload, dict):
+        return []
+    artifact = payload.get("artifact")
+    if not isinstance(artifact, dict):
+        return []
+    values = artifact.get("updateChannels")
+    if isinstance(values, list):
+        return [str(item).strip() for item in values if str(item).strip()]
+    value = artifact.get("updateChannel")
+    if isinstance(value, str):
+        return split_channels(value)
+    return []
+
+allowed_update_channels = (
+    split_channels(env_update_channels)
+    or channels_from_document(lease_path)
+    or channels_from_document(license_path)
+    or ["release"]
+)
+allowed_update_channels_set = set(allowed_update_channels)
+
+def update_channel(item):
+    value = item.get("updateChannel") or "release"
+    return str(value).strip() or "release"
+
+def update_channel_rank(item):
+    channel = update_channel(item)
+    try:
+        return allowed_update_channels.index(channel)
+    except ValueError:
+        return len(allowed_update_channels)
+
 def match(item):
     return (
         item.get("os") == os_id
         and norm_version(item.get("version")) == norm_version(version_id)
         and item.get("arch") == arch
+        and update_channel(item) in allowed_update_channels_set
         and (not desired_build_id or item.get("buildId") == desired_build_id)
         and package_url(item)
     )
 
-for item in artifacts:
-    if match(item):
-        print(f"{package_url(item)}\t{item.get('buildId') or ''}")
-        break
+matching = [item for item in artifacts if isinstance(item, dict) and match(item)]
+matching.sort(key=update_channel_rank)
+if matching:
+    item = matching[0]
+    print(f"{package_url(item)}\t{item.get('buildId') or ''}")
 else:
     available_items = sorted(
         {
             f"{item.get('os') or '?'} {item.get('version') or '?'} {item.get('arch') or '?'}"
             for item in artifacts
             if isinstance(item, dict)
+            and update_channel(item) in allowed_update_channels_set
         }
     )
     available = ", ".join(available_items)
     package_hint = f" packageFormat={preferred_format}" if preferred_format else ""
     build_hint = f" buildId={desired_build_id}" if desired_build_id else ""
     raise SystemExit(
-        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}{build_hint}; available: {available}"
+        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}{build_hint}; allowedUpdateChannels={','.join(allowed_update_channels)}; available: {available}"
     )
 PY
   )"
@@ -1296,6 +1343,7 @@ target = contract.get("target") if isinstance(contract.get("target"), dict) else
 artifact = {
     "artifactJsonUrl": os.environ["ARTIFACT_JSON_URL"],
     "channel": contract.get("channel"),
+    "updateChannel": contract.get("updateChannel"),
     "buildId": contract.get("buildId"),
     "release": contract.get("release"),
     "product": contract.get("product"),
@@ -1475,6 +1523,7 @@ target = contract.get("target") if isinstance(contract.get("target"), dict) else
 artifact = {
     "artifactJsonUrl": os.environ["ARTIFACT_JSON_URL"],
     "channel": contract.get("channel"),
+    "updateChannel": contract.get("updateChannel"),
     "buildId": contract.get("buildId"),
     "release": contract.get("release"),
     "product": contract.get("product"),

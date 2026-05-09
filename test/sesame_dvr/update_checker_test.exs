@@ -32,7 +32,7 @@ defmodule SesameDvr.UpdateCheckerTest do
     assert status.available == false
     assert status.current.buildId == "build-current"
     assert status.latest.buildId == "build-current"
-    assert status.latest.artifactJsonUrl == "https://example.test/artifact.json"
+    assert status.latest.artifactJsonUrl == "https://example.test/build-current/artifact.json"
 
     assert status.host == %{
              os: "ubuntu",
@@ -56,6 +56,53 @@ defmodule SesameDvr.UpdateCheckerTest do
     assert status.latest.buildId == "build-new"
   end
 
+  test "defaults to release update channel and hides devel artifacts" do
+    status =
+      UpdateChecker.status(
+        index:
+          index([
+            artifact("build-devel", update_channel: "devel"),
+            artifact("build-current", update_channel: "release")
+          ]),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version
+      )
+
+    assert status.status == "current"
+    assert status.current.allowedUpdateChannels == ["release"]
+    assert status.latest.buildId == "build-current"
+    assert status.latest.updateChannel == "release"
+  end
+
+  test "uses license update channel order to prefer selected devel artifacts" do
+    status =
+      UpdateChecker.status(
+        index:
+          index([
+            artifact("build-current", update_channel: "release"),
+            artifact("build-devel", update_channel: "devel")
+          ]),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version,
+        license_status: %{
+          lease: %{
+            lease: %{
+              artifact: %{
+                updateChannels: ["devel", "release"]
+              }
+            }
+          }
+        }
+      )
+
+    assert status.status == "available"
+    assert status.current.allowedUpdateChannels == ["devel", "release"]
+    assert status.latest.buildId == "build-devel"
+    assert status.latest.updateChannel == "devel"
+  end
+
   test "reports available when same build now requires a missing anchor" do
     status =
       UpdateChecker.status(
@@ -72,7 +119,7 @@ defmodule SesameDvr.UpdateCheckerTest do
             reason: "missing_anchor"
           }
         },
-        http_get: fn "https://example.test/artifact.json" ->
+        http_get: fn "https://example.test/build-current/artifact.json" ->
           {:ok, %{"runtime" => %{"anchor" => %{"required" => true, "requiredAbi" => "1"}}}}
         end
       )
@@ -106,7 +153,7 @@ defmodule SesameDvr.UpdateCheckerTest do
             }
           }
         },
-        http_get: fn "https://example.test/artifact.json" ->
+        http_get: fn "https://example.test/build-current/artifact.json" ->
           {:ok, %{"runtime" => %{"anchor" => %{"required" => true, "requiredAbi" => "1"}}}}
         end
       )
@@ -144,23 +191,36 @@ defmodule SesameDvr.UpdateCheckerTest do
              """)
   end
 
-  defp index(build_id) do
+  defp index(build_id) when is_binary(build_id), do: index([artifact(build_id)])
+
+  defp index(artifacts) when is_list(artifacts) do
     %{
       "schema" => "sesame-dvr-protected-artifact-index-v1",
-      "artifacts" => [
-        %{
-          "os" => "ubuntu",
-          "version" => "24.04",
-          "arch" => "amd64",
-          "profile" => "ubuntu24-amd64",
-          "channel" => "protected",
-          "buildId" => build_id,
-          "sourceCommit" => "abc123456",
-          "artifactJsonUrl" => "https://example.test/artifact.json",
-          "artifactSha256" => "sha256",
-          "artifactBytes" => 123
-        }
-      ]
+      "artifacts" => artifacts
     }
+  end
+
+  defp artifact(build_id, opts \\ []) do
+    update_channel = Keyword.get(opts, :update_channel)
+
+    %{
+      "os" => "ubuntu",
+      "version" => "24.04",
+      "arch" => "amd64",
+      "profile" => "ubuntu24-amd64",
+      "channel" => "protected",
+      "buildId" => build_id,
+      "sourceCommit" => "abc123456",
+      "artifactJsonUrl" => "https://example.test/#{build_id}/artifact.json",
+      "artifactSha256" => "sha256",
+      "artifactBytes" => 123
+    }
+    |> then(fn artifact ->
+      if update_channel do
+        Map.put(artifact, "updateChannel", update_channel)
+      else
+        artifact
+      end
+    end)
   end
 end

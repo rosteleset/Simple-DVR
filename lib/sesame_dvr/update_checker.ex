@@ -26,8 +26,10 @@ defmodule SesameDvr.UpdateChecker do
       error: nil
     }
 
+    allowed_update_channels = allowed_update_channels(license_status)
+
     with {:ok, index} <- fetch_index(index_url, opts),
-         {:ok, artifact} <- select_artifact(index, host) do
+         {:ok, artifact} <- select_artifact(index, host, allowed_update_channels) do
       latest = artifact_summary(artifact, fetch_artifact_contract(artifact, opts))
 
       %{
@@ -93,20 +95,28 @@ defmodule SesameDvr.UpdateChecker do
 
   defp decode_index(_other), do: {:error, :invalid_index}
 
-  defp select_artifact(index, host) do
+  defp select_artifact(index, host, allowed_update_channels) do
     artifacts = Map.get(index, "artifacts") || []
 
     cond do
       not is_list(artifacts) ->
         {:error, :invalid_index}
 
-      artifact = Enum.find(artifacts, &artifact_matches_host?(&1, host)) ->
+      artifact =
+          artifacts
+          |> Enum.filter(fn artifact ->
+            artifact_matches_host?(artifact, host) and
+                artifact_update_channel_allowed?(artifact, allowed_update_channels)
+          end)
+          |> Enum.sort_by(&artifact_update_channel_rank(&1, allowed_update_channels))
+          |> List.first() ->
         {:ok, artifact}
 
       true ->
         available =
           artifacts
           |> Enum.filter(&is_map/1)
+          |> Enum.filter(&artifact_update_channel_allowed?(&1, allowed_update_channels))
           |> Enum.map(fn artifact ->
             [Map.get(artifact, "os"), Map.get(artifact, "version"), Map.get(artifact, "arch")]
             |> Enum.reject(&blank?/1)
@@ -129,6 +139,30 @@ defmodule SesameDvr.UpdateChecker do
 
   defp artifact_matches_host?(_artifact, _host), do: false
 
+  defp artifact_update_channel_allowed?(%{} = artifact, allowed_update_channels) do
+    artifact_update_channel(artifact) in allowed_update_channels
+  end
+
+  defp artifact_update_channel_allowed?(_artifact, _allowed_update_channels), do: false
+
+  defp artifact_update_channel_rank(%{} = artifact, allowed_update_channels) do
+    channel = artifact_update_channel(artifact)
+
+    case Enum.find_index(allowed_update_channels, &(&1 == channel)) do
+      nil -> length(allowed_update_channels)
+      index -> index
+    end
+  end
+
+  defp artifact_update_channel(%{} = artifact) do
+    artifact
+    |> map_value(:updateChannel)
+    |> case do
+      value when is_binary(value) and value != "" -> value
+      _other -> "release"
+    end
+  end
+
   defp version_equal?(left, right), do: string_value(left) == string_value(right)
 
   defp current_summary(version_info, license_status) when is_map(version_info) do
@@ -139,7 +173,9 @@ defmodule SesameDvr.UpdateChecker do
       commit: map_value(version_info, :commit),
       commitSha: map_value(version_info, :commitSha),
       channel: map_value(version_info, :channel),
+      updateChannel: map_value(version_info, :updateChannel),
       protected: map_value(version_info, :protected),
+      allowedUpdateChannels: allowed_update_channels(license_status),
       anchor: current_anchor_summary(version_info, license_status),
       target: %{
         os: map_value(target, :os),
@@ -155,6 +191,7 @@ defmodule SesameDvr.UpdateChecker do
     %{
       buildId: Map.get(artifact, "buildId"),
       channel: Map.get(artifact, "channel"),
+      updateChannel: artifact_update_channel(artifact),
       profile: Map.get(artifact, "profile"),
       sourceCommit: Map.get(artifact, "sourceCommit"),
       sourceCommitDate: Map.get(artifact, "sourceCommitDate"),
@@ -426,6 +463,73 @@ defmodule SesameDvr.UpdateChecker do
     end
   rescue
     _error -> nil
+  end
+
+  defp allowed_update_channels(license_status) do
+    channels =
+      env_update_channels() ||
+        app_update_channels() ||
+        license_update_channels(license_status) ||
+        ["release"]
+
+    channels
+    |> Enum.map(&string_value/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+    |> case do
+      [] -> ["release"]
+      values -> values
+    end
+  end
+
+  defp env_update_channels do
+    case env_value("SESAME_DVR_UPDATE_CHANNELS") do
+      nil -> nil
+      value -> split_update_channels(value)
+    end
+  end
+
+  defp app_update_channels do
+    case Application.get_env(:sesame_dvr, :update_channels) do
+      value when is_list(value) -> value
+      value when is_binary(value) -> split_update_channels(value)
+      _other -> nil
+    end
+  end
+
+  defp license_update_channels(license_status) do
+    [
+      [:lease, :lease, :artifact, :updateChannels],
+      [:lease, :lease, :artifact, :updateChannel],
+      [:license, :artifactConstraints, :updateChannels],
+      [:license, :artifactConstraints, :updateChannel],
+      [:offline, :license, :artifactConstraints, :updateChannels],
+      [:offline, :license, :artifactConstraints, :updateChannel]
+    ]
+    |> Enum.find_value(&nested_update_channels(license_status, &1))
+  end
+
+  defp nested_update_channels(value, keys) do
+    channels =
+      Enum.reduce_while(keys, value, fn key, acc ->
+        case map_value(acc, key) do
+          nil -> {:halt, nil}
+          value -> {:cont, value}
+        end
+      end)
+
+    normalize_update_channels(channels)
+  end
+
+  defp normalize_update_channels(values) when is_list(values), do: values
+  defp normalize_update_channels(value) when is_binary(value), do: split_update_channels(value)
+  defp normalize_update_channels(_value), do: nil
+
+  defp split_update_channels(value) when is_binary(value) do
+    value
+    |> String.split([",", " ", "\n", "\t"], trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
   end
 
   defp read_os_release do

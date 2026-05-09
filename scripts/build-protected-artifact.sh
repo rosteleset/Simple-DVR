@@ -10,6 +10,7 @@ FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 ARTIFACT_ROOT="${ARTIFACT_ROOT:-"$ROOT_DIR/_build/protected-artifacts"}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-bootstrap-customer-specific}"
+UPDATE_CHANNEL="${UPDATE_CHANNEL:-release}"
 BUILD_ID="${BUILD_ID:-}"
 PROFILE="${PROFILE:-ubuntu24-otp25}"
 INCLUDE_ERTS="${INCLUDE_ERTS:-}"
@@ -74,6 +75,7 @@ Options:
                                       otp281-ffmpeg58,
                                       video-server.
   --channel <name>                   Artifact channel. Default: $CHANNEL.
+  --update-channel <name>            Update track written to artifact metadata. Default: $UPDATE_CHANNEL.
   --build-id <id>                    Artifact build id. Default: <commit>-<built-at>.
   --include-erts                     Build self-contained release with ERTS.
   --no-include-erts                  Build no-ERTS release.
@@ -141,6 +143,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --channel)
       CHANNEL="${2:?}"
+      shift 2
+      ;;
+    --update-channel)
+      UPDATE_CHANNEL="${2:?}"
       shift 2
       ;;
     --build-id)
@@ -515,6 +521,10 @@ fi
 
 if [[ ! "$CHANNEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "Invalid channel: $CHANNEL" >&2
+  exit 2
+fi
+if [[ ! "$UPDATE_CHANNEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid update channel: $UPDATE_CHANNEL" >&2
   exit 2
 fi
 if [[ ! "$BUILD_ID" =~ ^[A-Za-z0-9._:-]+$ ]]; then
@@ -934,6 +944,7 @@ SESAME_DVR_VERSION_BRANCH="$SOURCE_BRANCH" \
 SESAME_DVR_VERSION_GENERATED_AT="$BUILT_AT" \
 SESAME_DVR_VERSION_BUILD_ID="$BUILD_ID" \
 SESAME_DVR_VERSION_CHANNEL="$CHANNEL" \
+SESAME_DVR_VERSION_UPDATE_CHANNEL="$UPDATE_CHANNEL" \
 SESAME_DVR_VERSION_PROTECTED=true \
 SESAME_DVR_VERSION_TARGET_OS=linux \
 SESAME_DVR_VERSION_TARGET_ARCH="$TARGET_ARCH" \
@@ -1076,6 +1087,7 @@ NIF_CACHE_PREFIX="$NIF_CACHE_PREFIX" \
 NIF_BUILT_ON="$NIF_BUILT_ON" \
 REUSED_NIF_ARTIFACT="$REUSED_NIF_ARTIFACT" \
 ALLOW_FFMPEG_CLI_SMOKE="$ALLOW_FFMPEG_CLI_SMOKE" \
+UPDATE_CHANNEL="$UPDATE_CHANNEL" \
 TARGET_DISTRIBUTION="$TARGET_DISTRIBUTION" \
 TARGET_ARCH="$TARGET_ARCH" \
 TARGET_OTP="$TARGET_OTP" \
@@ -1154,6 +1166,7 @@ manifest = {
     "artifactJson": "artifact.json",
     "buildId": os.environ["BUILD_ID"],
     "channel": os.environ["CHANNEL"],
+    "updateChannel": os.environ["UPDATE_CHANNEL"],
     "artifactSha256": os.environ["ARTIFACT_SHA"],
     "artifactBytes": int(os.environ["ARTIFACT_BYTES"]),
     "sourceRepo": os.environ["SOURCE_REPO"],
@@ -1192,6 +1205,7 @@ artifact_contract = {
     "mode": "protected",
     "buildId": os.environ["BUILD_ID"],
     "channel": os.environ["CHANNEL"],
+    "updateChannel": os.environ["UPDATE_CHANNEL"],
     "protected": True,
     "builtAt": os.environ["BUILT_AT"],
     "files": {

@@ -820,6 +820,7 @@ defmodule SesameDvr.License do
 
         %{
           channels: string_list_value(artifact, "channels", "channel"),
+          updateChannels: string_list_value(artifact, "updateChannels", "updateChannel"),
           buildIds: string_list_value(artifact, "buildIds", "buildId"),
           commitShas: string_list_value(artifact, "commitShas", "commitSha"),
           protected: boolean_value(artifact, "protected"),

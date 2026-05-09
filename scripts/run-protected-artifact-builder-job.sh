@@ -9,6 +9,7 @@ LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
 FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
+UPDATE_CHANNEL="${UPDATE_CHANNEL:-release}"
 ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-true}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-build}"
@@ -54,6 +55,7 @@ Options:
   --fingerprint PATH           Optional fingerprint.txt copied into private artifact dir.
   --commit REV                 Source commit/revision to package. Default: $COMMIT
   --channel NAME               Artifact channel. Default: $CHANNEL
+  --update-channel NAME        Update track in public index. Default: $UPDATE_CHANNEL
   --profile NAME               Build/publish one target profile. Can be repeated.
   --profiles "A B C"           Build/publish space-separated profiles.
   --remote USER@HOST           Builder/static host. Default: $REMOTE
@@ -104,6 +106,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --channel)
       CHANNEL="${2:?}"
+      shift 2
+      ;;
+    --update-channel)
+      UPDATE_CHANNEL="${2:?}"
       shift 2
       ;;
     --profile)
@@ -213,6 +219,10 @@ case "$ANCHOR_REQUIRED" in
     exit 2
     ;;
 esac
+if [[ ! "$UPDATE_CHANNEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid update channel: $UPDATE_CHANNEL" >&2
+  exit 2
+fi
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -259,6 +269,7 @@ write_summary() {
   COMMIT_SHA="$COMMIT_SHA" \
   COMMIT_SHORT="$COMMIT_SHORT" \
   CHANNEL="$CHANNEL" \
+  UPDATE_CHANNEL="$UPDATE_CHANNEL" \
   ANCHOR_REQUIRED="$ANCHOR_REQUIRED" \
   CLIENT="$CLIENT" \
   PROFILE_LIST="${PROFILES[*]}" \
@@ -288,6 +299,7 @@ summary = {
     },
     "client": os.environ["CLIENT"],
     "channel": os.environ["CHANNEL"],
+    "updateChannel": os.environ["UPDATE_CHANNEL"],
     "anchorRequired": os.environ["ANCHOR_REQUIRED"] == "true",
     "profiles": profiles,
     "publish": {
@@ -441,6 +453,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   COMMIT_SHORT="$COMMIT_SHORT" \
   CHANNEL="$CHANNEL" \
   ANCHOR_REQUIRED="$ANCHOR_REQUIRED" \
+  UPDATE_CHANNEL="$UPDATE_CHANNEL" \
   CLIENT="$CLIENT" \
   LICENSE_JSON="$LICENSE_JSON" \
   LICENSE_PUBLIC_KEY="$LICENSE_PUBLIC_KEY" \
@@ -471,6 +484,7 @@ print(json.dumps({
         "fingerprint": os.environ["FINGERPRINT_PATH"] or None,
     },
     "channel": os.environ["CHANNEL"],
+    "updateChannel": os.environ["UPDATE_CHANNEL"],
     "anchorRequired": os.environ["ANCHOR_REQUIRED"] == "true",
     "profiles": profiles,
     "publish": {
@@ -523,6 +537,7 @@ echo "Sesame DVR private builder job"
 echo "job_id=$JOB_ID"
 echo "commit=$COMMIT_SHA"
 echo "channel=$CHANNEL"
+echo "update_channel=$UPDATE_CHANNEL"
 echo "anchor_required=$ANCHOR_REQUIRED"
 echo "client=$CLIENT"
 echo "license_json=$LICENSE_JSON"
@@ -568,6 +583,7 @@ publish_args=(
   --license-public-key "$LICENSE_PUBLIC_KEY"
   --commit "$COMMIT_SHA"
   --channel "$CHANNEL"
+  --update-channel "$UPDATE_CHANNEL"
   --remote "$REMOTE"
   --remote-work-dir "$REMOTE_WORK_DIR"
   --remote-root "$REMOTE_ROOT"

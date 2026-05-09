@@ -16,6 +16,7 @@ fi
 ARTIFACT_INDEX_URL="${SESAME_DVR_ARTIFACT_INDEX_URL:-https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json}"
 ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
+UPDATE_CHANNELS="${SESAME_DVR_UPDATE_CHANNELS:-release}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
 UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-update.sh}"
 REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-repair.sh}"
@@ -43,9 +44,11 @@ INSTALLER_ARGS=()
 ARTIFACT_INDEX_URL_EXPLICIT=0
 EXPECTED_ARTIFACT_CHANNEL_EXPLICIT=0
 EXPECTED_LICENSE_ACTIVATION_EXPLICIT=0
+UPDATE_CHANNELS_EXPLICIT=0
 [[ -n "${SESAME_DVR_ARTIFACT_INDEX_URL:-}" ]] && ARTIFACT_INDEX_URL_EXPLICIT=1
 [[ -n "${SESAME_DVR_ARTIFACT_CHANNEL:-}" ]] && EXPECTED_ARTIFACT_CHANNEL_EXPLICIT=1
 [[ -n "${SESAME_DVR_LICENSE_ACTIVATION:-}" ]] && EXPECTED_LICENSE_ACTIVATION_EXPLICIT=1
+[[ -n "${SESAME_DVR_UPDATE_CHANNELS:-}" ]] && UPDATE_CHANNELS_EXPLICIT=1
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 WORK_DIR=""
@@ -617,6 +620,11 @@ PY
           EXPECTED_ARTIFACT_CHANNEL="$value"
         fi
         ;;
+      artifactUpdateChannels)
+        if [[ "$UPDATE_CHANNELS_EXPLICIT" != "1" ]]; then
+          UPDATE_CHANNELS="$value"
+        fi
+        ;;
       licenseActivation)
         if [[ "$EXPECTED_LICENSE_ACTIVATION_EXPLICIT" != "1" ]]; then
           EXPECTED_LICENSE_ACTIVATION="$value"
@@ -636,6 +644,13 @@ for key in ["artifactIndexUrl", "artifactChannel", "licenseActivation"]:
     value = response.get(key)
     if isinstance(value, str) and value.strip():
         print(f"{key}\t{value.strip()}")
+update_channels = response.get("artifactUpdateChannels")
+if isinstance(update_channels, list):
+    value = ",".join(str(item).strip() for item in update_channels if str(item).strip())
+    if value:
+        print(f"artifactUpdateChannels\t{value}")
+elif isinstance(update_channels, str) and update_channels.strip():
+    print(f"artifactUpdateChannels\t{update_channels.strip()}")
 PY
   )
 
@@ -662,12 +677,12 @@ resolve_artifact_json_url() {
 
   download_file "$ARTIFACT_INDEX_URL" "$index_path"
   ARTIFACT_JSON_URL="$(
-    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" <<'PY'
+    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" "$UPDATE_CHANNELS" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-index_path, os_id, version_id, arch, preferred_format = sys.argv[1:6]
+index_path, os_id, version_id, arch, preferred_format, update_channels_arg = sys.argv[1:7]
 try:
     index = json.loads(Path(index_path).read_text())
 except Exception as exc:
@@ -694,30 +709,49 @@ def package_url(item):
         return None
     return item.get("artifactJsonUrl")
 
+def split_channels(value):
+    return [item.strip() for item in str(value or "").replace("\n", ",").replace("\t", ",").replace(" ", ",").split(",") if item.strip()]
+
+allowed_update_channels = split_channels(update_channels_arg) or ["release"]
+allowed_update_channels_set = set(allowed_update_channels)
+
+def update_channel(item):
+    value = item.get("updateChannel") or "release"
+    return str(value).strip() or "release"
+
+def update_channel_rank(item):
+    channel = update_channel(item)
+    try:
+        return allowed_update_channels.index(channel)
+    except ValueError:
+        return len(allowed_update_channels)
+
 def match(item):
     return (
         item.get("os") == os_id
         and norm_version(item.get("version")) == norm_version(version_id)
         and item.get("arch") == arch
+        and update_channel(item) in allowed_update_channels_set
         and package_url(item)
     )
 
-for item in artifacts:
-    if match(item):
-        print(package_url(item))
-        break
+matching = [item for item in artifacts if isinstance(item, dict) and match(item)]
+matching.sort(key=update_channel_rank)
+if matching:
+    print(package_url(matching[0]))
 else:
     available_items = sorted(
         {
             f"{item.get('os') or '?'} {item.get('version') or '?'} {item.get('arch') or '?'}"
             for item in artifacts
             if isinstance(item, dict)
+            and update_channel(item) in allowed_update_channels_set
         }
     )
     available = ", ".join(available_items)
     package_hint = f" packageFormat={preferred_format}" if preferred_format else ""
     raise SystemExit(
-        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}; available: {available}"
+        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}; allowedUpdateChannels={','.join(allowed_update_channels)}; available: {available}"
     )
 PY
   )"
@@ -1060,6 +1094,7 @@ artifact.update(compact_dict(contract, [
     "product",
     "release",
     "channel",
+    "updateChannel",
     "buildId",
     "builtAt",
     "mode",
@@ -1104,6 +1139,7 @@ sesame_dvr = {
     "product": artifact.get("product"),
     "buildId": artifact.get("buildId"),
     "channel": artifact.get("channel"),
+    "updateChannel": artifact.get("updateChannel"),
     "builtAt": artifact.get("builtAt"),
 }
 if source_snapshot.get("commit"):

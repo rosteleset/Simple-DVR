@@ -10,6 +10,7 @@ FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 ARTIFACT_ROOT="${ARTIFACT_ROOT:-"$ROOT_DIR/_build/protected-artifacts"}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
+UPDATE_CHANNEL="${UPDATE_CHANNEL:-release}"
 ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-true}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
@@ -42,6 +43,7 @@ Options:
   --artifact-root PATH      Private artifact output root. Default: $ARTIFACT_ROOT
   --commit REV              Source commit/revision to package. Default: $COMMIT
   --channel NAME            Artifact channel. Default: $CHANNEL
+  --update-channel NAME     Update track in public index. Default: $UPDATE_CHANNEL
   --profile NAME            Build/publish one target profile. Can be repeated.
   --profiles "A B C"        Build/publish the given space-separated profiles.
   --remote USER@HOST        Upload target. Default: $REMOTE
@@ -89,6 +91,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --channel)
       CHANNEL="${2:?}"
+      shift 2
+      ;;
+    --update-channel)
+      UPDATE_CHANNEL="${2:?}"
       shift 2
       ;;
     --profile)
@@ -158,6 +164,10 @@ case "$ANCHOR_REQUIRED" in
     exit 2
     ;;
 esac
+if [[ ! "$UPDATE_CHANNEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid update channel: $UPDATE_CHANNEL" >&2
+  exit 2
+fi
 
 abs_existing_file() {
   local path="$1"
@@ -284,6 +294,7 @@ build_profile() {
     --artifact-root "$ARTIFACTS_ROOT" \
     --commit "$COMMIT" \
     --channel "$CHANNEL" \
+    --update-channel "$UPDATE_CHANNEL" \
     --target-profile "$profile" \
     --build-nif
   )
@@ -324,7 +335,8 @@ stage_artifact() {
     "$PUBLIC_BASE_URL" \
     "$ROOT_DIR" \
     "$ARTIFACT_SIGNING_KEY" \
-    "$ARTIFACT_SIGNING_PUBLIC_KEY" <<'PY'
+    "$ARTIFACT_SIGNING_PUBLIC_KEY" \
+    "$UPDATE_CHANNEL" <<'PY'
 import copy
 import gzip
 import hashlib
@@ -335,7 +347,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-artifact_dir, stage_dir, index_items, profile, os_id, version_id, arch, public_base_url, root_dir, signing_key_arg, signing_public_key_arg = sys.argv[1:12]
+artifact_dir, stage_dir, index_items, profile, os_id, version_id, arch, public_base_url, root_dir, signing_key_arg, signing_public_key_arg, update_channel = sys.argv[1:13]
 artifact_dir = Path(artifact_dir)
 stage_dir = Path(stage_dir)
 index_items = Path(index_items)
@@ -619,7 +631,7 @@ packages = [
         artifact_bytes,
         f"{versioned_url}/{tar_gz_name}",
         f"{versioned_url}/sha256.txt",
-        f"{latest_url}/artifact.json",
+        f"{versioned_url}/artifact.json",
         f"{versioned_url}/artifact.json",
         f"{versioned_rel}/artifact.json",
         tar_gz_signature,
@@ -751,13 +763,14 @@ item = {
     "erts": target.get("erts"),
     "buildId": build_id,
     "channel": contract.get("channel"),
+    "updateChannel": update_channel,
     "sourceCommit": source_commit,
     "sourceCommitDate": source.get("commitDate"),
     "artifact": tar_gz_name,
     "artifactSha256": artifact_sha,
     "artifactBytes": int(artifact_bytes),
     "artifactFormat": "tar.gz",
-    "artifactJsonUrl": f"{latest_url}/artifact.json",
+    "artifactJsonUrl": f"{versioned_url}/artifact.json",
     "versionedArtifactJsonUrl": f"{versioned_url}/artifact.json",
     "registryPath": f"{versioned_rel}/artifact.json",
     "packages": packages,
@@ -785,19 +798,58 @@ finalize_index() {
     install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh" "$STAGE_DIR/sesame-dvr-offline-install.sh"
   fi
 
-  python3 - "$INDEX_ITEMS" "$STAGE_DIR/protected/index.json" "$PUBLIC_BASE_URL" "$STAGE_DIR/sesame-dvr-offline-install.sh" <<'PY'
+  python3 - "$INDEX_ITEMS" "$STAGE_DIR/protected/index.json" "$PUBLIC_BASE_URL" "$STAGE_DIR/sesame-dvr-offline-install.sh" "$UPDATE_CHANNEL" <<'PY'
 import datetime as dt
 import json
 import sys
 from pathlib import Path
+from urllib.request import urlopen
+from urllib.error import URLError
 
-items_path, out_path, public_base_url, offline_installer_path = sys.argv[1:5]
+items_path, out_path, public_base_url, offline_installer_path, update_channel = sys.argv[1:6]
 items = []
 if Path(items_path).exists():
     with open(items_path, encoding="utf-8") as handle:
         items = [json.loads(line) for line in handle if line.strip()]
 
-items.sort(key=lambda item: (item["os"], item["version"], item["arch"]))
+def normalized_update_channel(item):
+    return item.get("updateChannel") or "release"
+
+existing_items = []
+try:
+    with urlopen(f"{public_base_url}/protected/index.json", timeout=10) as response:
+        existing_index = json.loads(response.read().decode("utf-8"))
+    raw_existing_items = existing_index.get("artifacts") or []
+    if isinstance(raw_existing_items, list):
+        published_keys = {
+            (
+                item.get("updateChannel") or update_channel,
+                item.get("os"),
+                item.get("version"),
+                item.get("arch"),
+                item.get("profile"),
+            )
+            for item in items
+            if isinstance(item, dict)
+        }
+        for item in raw_existing_items:
+            if not isinstance(item, dict):
+                continue
+            item_channel = normalized_update_channel(item)
+            key = (
+                item_channel,
+                item.get("os"),
+                item.get("version"),
+                item.get("arch"),
+                item.get("profile"),
+            )
+            if item_channel != update_channel and key not in published_keys:
+                existing_items.append(item)
+except (OSError, URLError, TimeoutError, json.JSONDecodeError):
+    existing_items = []
+
+items = existing_items + items
+items.sort(key=lambda item: (item.get("updateChannel") != "release", item.get("updateChannel") or "release", item["os"], item["version"], item["arch"]))
 index = {
     "schema": "sesame-dvr-protected-artifact-index-v1",
     "generatedAt": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),

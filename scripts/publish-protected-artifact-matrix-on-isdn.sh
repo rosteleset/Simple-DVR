@@ -9,6 +9,7 @@ LICENSE_PUBLIC_KEY="${LICENSE_PUBLIC_KEY:-}"
 FINGERPRINT_PATH="${FINGERPRINT_PATH:-}"
 COMMIT="${COMMIT:-HEAD}"
 CHANNEL="${CHANNEL:-protected}"
+UPDATE_CHANNEL="${UPDATE_CHANNEL:-release}"
 ANCHOR_REQUIRED="${ANCHOR_REQUIRED:-true}"
 REMOTE="${REMOTE:-root@isdn.sesameware.com}"
 REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/opt/sesame-dvr-protected-build}"
@@ -46,6 +47,7 @@ Options:
   --fingerprint PATH        Optional fingerprint.txt copied into private artifact dir.
   --commit REV              Source commit/revision to package. Default: $COMMIT
   --channel NAME            Artifact channel. Default: $CHANNEL
+  --update-channel NAME     Update track in public index. Default: $UPDATE_CHANNEL
   --profile NAME            Build/publish one target profile. Can be repeated.
   --profiles "A B C"        Build/publish the given space-separated profiles.
   --remote USER@HOST        Builder/static host. Default: $REMOTE
@@ -92,6 +94,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --channel)
       CHANNEL="${2:?}"
+      shift 2
+      ;;
+    --update-channel)
+      UPDATE_CHANNEL="${2:?}"
       shift 2
       ;;
     --profile)
@@ -177,6 +183,10 @@ case "$ANCHOR_REQUIRED" in
     exit 2
     ;;
 esac
+if [[ ! "$UPDATE_CHANNEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid update channel: $UPDATE_CHANNEL" >&2
+  exit 2
+fi
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -444,6 +454,7 @@ bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
 python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
 log "building profiles: $PROFILE_LIST"
+log "artifact update channel: $UPDATE_CHANNEL"
 log "artifact anchor required: $ANCHOR_REQUIRED"
 publish_args=(
   --client "$CLIENT" \
@@ -452,6 +463,7 @@ publish_args=(
   --artifact-root "$STAGE_DIR/.build-artifacts" \
   --commit "$COMMIT_SHA" \
   --channel "$CHANNEL" \
+  --update-channel "$UPDATE_CHANNEL" \
   --profiles "$PROFILE_LIST" \
   --public-base-url "$PUBLIC_BASE_URL" \
   --skip-upload \

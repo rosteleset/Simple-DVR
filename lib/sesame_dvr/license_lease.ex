@@ -395,7 +395,8 @@ defmodule SesameDvr.LicenseLease do
       buildChannel: Map.get(payload, "buildChannel"),
       buildChannelMatched: build_channel_matched(payload, version_info),
       features: Map.get(payload, "features"),
-      limits: Map.get(payload, "limits")
+      limits: Map.get(payload, "limits"),
+      artifact: Map.get(payload, "artifact")
     }
   end
 

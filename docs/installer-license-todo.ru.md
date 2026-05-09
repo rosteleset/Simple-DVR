@@ -1523,6 +1523,16 @@ per-instance anchor не как bool-проверки, а как части runt
   - не выдаёт anchor для revoked/expired/suspended license;
   - возвращает понятную ошибку, если artifact требует новый license plan или
     unsupported target.
+- [x] Разделение rollout tracks для protected updates:
+  - `channel` оставлен как license/artifact channel (`protected` или
+    customer-specific);
+  - отдельный `updateChannel` (`release`/`devel`) пишется в `artifact.json`,
+    public index и `server-version.json`;
+  - `sesame-dvr-update`, bootstrap installer и runtime update checker выбирают
+    artifact только из разрешённых `artifact.updateChannels`;
+  - обычный default — `release`; для выборочных тестовых инстансов license/lease
+    может содержать `["devel", "release"]`, чтобы ручное обновление в web UI
+    первым показывало devel target.
 - [x] `sesame-dvr repair`:
   - отдельный helper `scripts/sesame-dvr-repair.sh`;
   - updater поддерживает `--repair-current`: выбирает установленный `buildId` из

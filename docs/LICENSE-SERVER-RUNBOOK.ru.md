@@ -179,17 +179,37 @@ curl -fsS \
 
 Use the primary admin portal `Versions` tab to control installer/update targets.
 
+Protected artifact `channel` and update track are separate concepts:
+
+- `channel` is the license/artifact security channel, for example `protected`
+  or a customer-specific channel. It is still used by license policy and anchor
+  matching.
+- `updateChannel` is the operator-facing rollout track inside that artifact
+  channel. Default is `release`; test builds should use `devel`.
+- Public artifact indexes may contain both `release` and `devel` entries. A
+  normal instance sees only `release`. A selected test instance must have
+  `artifact.updateChannels` in its signed license/lease, for example
+  `["devel", "release"]`. Order matters: the updater chooses the first allowed
+  track that has a matching artifact.
+
 1. Keep `/var/lib/sesame-dvr-license-server/repos/SesameDVR` synchronized from
    Gitap.
 2. Configure `artifactRegistry.builder.licenseRepoPath` on the primary before
    using `Build Artifacts`; without it the portal shows builder `Ready: no` and
    blocks builds.
-3. Click `Build` for a commit or use `Build Artifacts` with `Source commit`.
+3. Select `Update channel` (`release` or `devel`), then click `Build` for a
+   commit or use `Build Artifacts` with `Source commit`.
 4. Watch `Build Jobs`; each job writes `summary.json` and `job.log` under
    `/var/lib/sesame-dvr-license-server/artifact-builder-jobs`.
-5. Promote only after the commit shows `artifacts complete`.
-6. Roll back by promoting a previously built commit. Delete bad artifacts only
-   after they are no longer the current update target.
+5. Promote only after the commit shows `artifacts complete`. Promotion updates
+   only the selected `updateChannel`; promoting `devel` does not move
+   `release`.
+6. To allow a selected instance to see `devel`, convert/update its license in
+   the admin portal with `Update channels = devel,release`. Leave ordinary
+   customer licenses empty or `release`.
+7. Roll back by promoting a previously built commit on the same update track.
+   Delete bad artifacts only after they are no longer current for any
+   `updateChannel`.
 
 Do not run artifact builds or target promotion on `license-2`; it is lease-only.
 
