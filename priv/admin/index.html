@@ -983,10 +983,19 @@
               </div>
             </div>
             <div class="update-status-summary" id="update-status-summary"></div>
-            <details class="update-details-toggle">
+            <details class="update-details-toggle" id="update-details-toggle">
               <summary data-i18n="fullUpdateDetails">Полная информация об обновлениях</summary>
               <div class="update-status-details" id="update-status-details"></div>
-              <pre class="update-log-tail" id="update-log-tail" hidden></pre>
+              <div class="update-log-panel" id="update-log-panel" hidden>
+                <div class="update-log-toolbar">
+                  <span data-i18n="updateServiceLog">Журнал сервиса обновления</span>
+                  <label>
+                    <input type="checkbox" id="update-log-autoscroll" checked>
+                    <span data-i18n="autoScroll">auto-scroll</span>
+                  </label>
+                </div>
+                <pre class="update-log-tail" id="update-log-tail"></pre>
+              </div>
             </details>
           </div>
           <div class="settings-grid">

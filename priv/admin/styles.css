@@ -3063,15 +3063,56 @@ label {
   overflow-wrap: anywhere;
 }
 
+.update-log-panel {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.update-log-panel[hidden] {
+  display: none;
+}
+
+.update-log-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.update-log-toolbar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  text-transform: none;
+}
+
+.update-log-toolbar input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--gold);
+}
+
 .update-log-tail {
-  max-height: 180px;
+  min-height: 220px;
+  height: 320px;
+  max-height: min(70vh, 720px);
   margin: 2px 0 0;
   overflow: auto;
+  resize: vertical;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #191817;
   color: #f6f0e5;
   padding: 10px;
+  font-size: 12px;
+  line-height: 1.45;
   white-space: pre-wrap;
 }
 
