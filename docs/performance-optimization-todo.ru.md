@@ -21,7 +21,8 @@ production runtime. Исторические заметки по удаленн�
   ICE/DTLS/SRTP/RTP/RTCP делает готовая Rust `webrtc-rs` библиотека, а
   `ffmpeg_nif` передаёт viewer'ам H.264 или HEVC samples из уже существующего
   ingest packet loop. SRS/RTMP publish и связанные runtime-модули удалены из
-  поддерживаемого runtime; старые config keys игнорируются.
+  поддерживаемого runtime; старые SRS/RTMP config keys должны быть удалены до
+  обновления и больше не принимаются API как silent fallback.
 
 Проверено 2026-04-30 на `video-server.freedom1.ru`:
 

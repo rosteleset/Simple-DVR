@@ -985,9 +985,7 @@ defmodule SesameDvr.Onvif do
     |> alias_key("capabilities_checked_at", "capabilitiesCheckedAt")
     |> alias_key("events_enabled", "eventsEnabled")
     |> alias_key("events_retention_days", "eventsRetentionDays")
-    |> alias_key("eventsRetensionDays", "eventsRetentionDays")
     |> alias_key("events_pull_interval_ms", "eventsPullIntervalMs")
-    |> alias_key("eventsPollIntervalMs", "eventsPullIntervalMs")
     |> alias_key("source_streams", "sourceStreams")
   end
 

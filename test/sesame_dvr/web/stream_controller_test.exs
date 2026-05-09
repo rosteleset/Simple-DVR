@@ -483,7 +483,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         "/api/streams/#{name}",
         Jason.encode!(%{
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
-          "retensionDays" => "180m",
+          "retentionDays" => "180m",
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
           "authMode" => "authBackend",
@@ -589,7 +589,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         :patch,
         "/api/streams/#{camera.name}",
         Jason.encode!(%{
-          "retensionDays" => "180m",
+          "retentionDays" => "180m",
           "authMode" => "static",
           "authToken" => "stream-secret"
         })
@@ -722,7 +722,6 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "ingestProducer" => "ffmpeg",
           "onvifEventPullIntervalMs" => 7_000,
           "previewJpegEnabled" => true,
-          "rtmpPushEnabled" => false,
           "segmentDuration" => 6.5,
           "previewEnabled" => false
         })
@@ -753,7 +752,6 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert persisted["ingestProducer"] == "ffmpeg"
     assert persisted["onvifEventPullIntervalMs"] == 7_000
     assert persisted["previewJpegEnabled"] == true
-    refute Map.has_key?(persisted, "rtmpPushEnabled")
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false
     refute Map.has_key?(persisted, legacy_key("MirrorEnabled"))
@@ -919,6 +917,18 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert conn.status == 422
 
     assert %{"error" => "unknown_global_config_fields", "fields" => ["cameras"]} =
+             Jason.decode!(conn.resp_body)
+  end
+
+  test "rejects legacy SRS and RTMP global config fields" do
+    conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"rtmpPushEnabled" => false}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+
+    assert %{"error" => "unknown_global_config_fields", "fields" => ["rtmpPushEnabled"]} =
              Jason.decode!(conn.resp_body)
   end
 

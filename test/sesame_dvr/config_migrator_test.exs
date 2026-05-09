@@ -3,7 +3,7 @@ defmodule SesameDvr.Config.MigratorTest do
 
   alias SesameDvr.Config.Migrator
 
-  test "rewrites legacy config keys to canonical writer schema" do
+  test "rewrites supported config to canonical writer schema" do
     path = tmp_path()
 
     File.write!(
@@ -14,15 +14,15 @@ defmodule SesameDvr.Config.MigratorTest do
         "onvifDevices" => [
           %{
             "host" => "CAMERA-1.local",
-            "eventsRetensionDays" => "3d",
-            "eventsPollIntervalMs" => "10000"
+            "eventsRetentionDays" => "3d",
+            "eventsPullIntervalMs" => "10000"
           }
         ],
         "cameras" => [
           %{
             "name" => "cam1",
-            "rtsp" => "rtsp://legacy-source",
-            "retensionDays" => "180m",
+            "source" => "rtsp://camera-source",
+            "retentionDays" => "180m",
             "ffmpegInputArgs" => ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"],
             "membraneStorage" => "archive"
           }
@@ -40,16 +40,12 @@ defmodule SesameDvr.Config.MigratorTest do
     assert device["host"] == "camera-1.local"
     assert device["eventsRetentionDays"] == 3
     assert device["eventsPullIntervalMs"] == 10_000
-    refute Map.has_key?(device, "eventsRetensionDays")
-    refute Map.has_key?(device, "eventsPollIntervalMs")
 
     [camera] = decoded["cameras"]
-    assert camera["source"] == "rtsp://legacy-source"
+    assert camera["source"] == "rtsp://camera-source"
     assert camera["retentionDays"] == 0.125
-    assert camera["ffmpegInputArgs"] == []
-    assert camera["ffmpegArgs"] == ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
-    refute Map.has_key?(camera, "rtsp")
-    refute Map.has_key?(camera, "retensionDays")
+    assert camera["ffmpegInputArgs"] == ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
+    assert camera["ffmpegArgs"] == []
     refute Map.has_key?(camera, "membraneStorage")
 
     assert {:ok, %{changed: false}} = Migrator.migrate(path)
@@ -59,7 +55,7 @@ defmodule SesameDvr.Config.MigratorTest do
 
   test "dry run returns canonical JSON without modifying the source file" do
     path = tmp_path()
-    raw = Jason.encode!(%{"cameras" => [%{"name" => "cam1", "rtsp" => "rtsp://legacy-source"}]})
+    raw = Jason.encode!(%{"cameras" => [%{"name" => "cam1", "source" => "rtsp://camera-source"}]})
     File.write!(path, raw)
 
     assert {:ok, %{changed: true, dry_run: true, canonical_json: canonical_json}} =
@@ -67,7 +63,18 @@ defmodule SesameDvr.Config.MigratorTest do
 
     assert File.read!(path) == raw
     assert {:ok, decoded} = Jason.decode(canonical_json)
-    assert decoded["cameras"] |> hd() |> Map.fetch!("source") == "rtsp://legacy-source"
+    assert decoded["cameras"] |> hd() |> Map.fetch!("source") == "rtsp://camera-source"
+
+    File.rm(path)
+  end
+
+  test "does not migrate configs that still use legacy rtsp source" do
+    path = tmp_path()
+    raw = Jason.encode!(%{"cameras" => [%{"name" => "cam1", "rtsp" => "rtsp://legacy-source"}]})
+    File.write!(path, raw)
+
+    assert {:error, {:invalid_camera, 0, :missing_source}} = Migrator.migrate(path)
+    assert File.read!(path) == raw
 
     File.rm(path)
   end

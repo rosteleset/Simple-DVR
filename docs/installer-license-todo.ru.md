@@ -392,9 +392,9 @@ fallback вместо protected NIF path.
   - читает текущий/указанный config существующим loader-ом;
   - переписывает JSON через canonical `Config.Writer`;
   - поддерживает `--dry-run`, `--check`, `--path` и `--out`;
-  - мигрирует старые `rtsp`, `retensionDays`/`eventsRetensionDays`,
-    `eventsPollIntervalMs` и legacy bundled `ffmpegInputArgs`, а также
-    вычищает уже неиспользуемые SRS/RTMP/membrane keys через writer schema.
+  - после удаления loader compatibility layer command подходит для canonical
+    configs; старые config files надо привести к canonical schema старой
+    сборкой или вручную до обновления.
 - protected runtime больше не подменяет `ingestProducer: "ffmpeg"` на NIF:
   explicit CLI ingest rejected при config startup/reload/update, а
   unprotected/dev режим продолжает поддерживать `ffmpeg`.
@@ -1832,11 +1832,14 @@ per-instance anchor не как bool-проверки, а как части runt
   - [x] legacy source-build `deploy-rbt-unprotected.sh` выключен по умолчанию
     и требует `SESAME_DVR_ENABLE_UNPROTECTED_RBT_DEPLOY=1`.
 - [x] 26. Добавить одноразовую config migration command перед удалением
-  legacy config fallbacks.
+  loader compatibility layer.
   - [x] `mix sesame_dvr.config migrate --path ...` переписывает config через
     canonical writer schema;
-  - [x] `--check` подходит для audit/CI перед удалением fallback keys;
+  - [x] `--check` подходит для audit/CI перед удалением compatibility behavior;
   - [x] `--dry-run` показывает итоговый JSON без записи.
+  - [x] 2026-05-09 production configs проверены на
+    `video-server.freedom1.ru`, `rbt.sesameware.com`, `onvif.mlzone.ru`,
+    `rbt.rosintek.net`; loader/API compatibility layer удалён.
 - [x] 27. Убрать silent protected mapping `ingestProducer: "ffmpeg"` -> NIF.
   - [x] protected startup/reload/update rejected explicit CLI ingest;
   - [x] direct selector call в protected runtime тоже fail-closed с ошибкой;

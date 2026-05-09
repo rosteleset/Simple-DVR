@@ -124,7 +124,7 @@ defmodule SesameDvr.Config.LoaderTest do
              })
   end
 
-  test "loads source and legacy rtsp fields" do
+  test "loads canonical stream and onvif config fields" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 
     File.write!(
@@ -140,7 +140,6 @@ defmodule SesameDvr.Config.LoaderTest do
         "liveWindow" => 10,
         "ingestProducer" => "ffmpeg_nif",
         "interfaceLanguage" => "en",
-        "rtmpPushEnabled" => false,
         "membraneStorage" => "blackhole",
         "membraneH265RepeatParameterSets" => false,
         legacy_key("MirrorEnabled") => true,
@@ -175,17 +174,10 @@ defmodule SesameDvr.Config.LoaderTest do
             "password" => "secret"
           }
         ],
-        "srsApiUrl" => "http://127.0.0.1:1985",
-        "srsStreamMonitorEnabled" => true,
-        "srsStreamMonitorInitialDelayMs" => 1_000,
-        "srsStreamMonitorIntervalMs" => 2_000,
-        "srsStreamMonitorMissingThreshold" => 2,
-        "srsStreamMonitorRequestTimeoutMs" => 500,
-        "srsStreamMonitorRestartGraceMs" => 3_000,
         "cameras" => [
           %{
             "name" => "cam1",
-            "rtsp" => "rtsp://legacy-source",
+            "source" => "rtsp://camera-source",
             "retentionDays" => "3d",
             "disableAudio" => true
           },
@@ -208,7 +200,7 @@ defmodule SesameDvr.Config.LoaderTest do
           %{
             "name" => "cam.with.dot",
             "source" => "rtsp://example.invalid/minute-retention",
-            "retensionDays" => "180m",
+            "retentionDays" => "180m",
             "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam.with.dot"
           }
         ]
@@ -256,9 +248,7 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.onvif_devices
 
     assert is_binary(id)
-    refute Map.has_key?(Map.from_struct(config), :srs_api_url)
-    refute Map.has_key?(Map.from_struct(config), :srs_stream_monitor_enabled)
-    assert Enum.at(config.cameras, 0).source == "rtsp://legacy-source"
+    assert Enum.at(config.cameras, 0).source == "rtsp://camera-source"
     assert Enum.at(config.cameras, 0).enabled == true
     assert Enum.at(config.cameras, 0).retention_days == 3
     assert Enum.at(config.cameras, 0).disable_audio == true
@@ -307,7 +297,7 @@ defmodule SesameDvr.Config.LoaderTest do
              })
   end
 
-  test "migrates legacy ffmpegInputArgs to ffmpegArgs" do
+  test "keeps ffmpegInputArgs and ffmpegArgs separate" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 
     File.write!(
@@ -343,14 +333,14 @@ defmodule SesameDvr.Config.LoaderTest do
 
     assert {:ok, config} = Loader.load(path)
 
-    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_input_args) == []
-
-    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_args) == [
+    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_input_args) == [
              "-bsf:v",
              "dump_extra",
              "-max_interleave_delta",
              "0"
            ]
+
+    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_args) == []
 
     assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_input_args) == [
              "-re",
@@ -359,9 +349,8 @@ defmodule SesameDvr.Config.LoaderTest do
            ]
 
     assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_args) == ["-tag:v", "7"]
-    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_input_args) == []
 
-    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_args) == [
+    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_input_args) == [
              "-bsf:v",
              "dump_extra",
              "-tag:v",
@@ -369,6 +358,8 @@ defmodule SesameDvr.Config.LoaderTest do
              "-max_interleave_delta",
              "0"
            ]
+
+    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_args) == []
 
     File.rm(path)
   end

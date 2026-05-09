@@ -422,17 +422,6 @@ defmodule SesameDvr.Config.Store do
                          "archiveStaleRestartEnabled"
                        ])
 
-  @ignored_global_keys MapSet.new([
-                         "rtmpPushEnabled",
-                         "srsApiUrl",
-                         "srsStreamMonitorEnabled",
-                         "srsStreamMonitorInitialDelayMs",
-                         "srsStreamMonitorIntervalMs",
-                         "srsStreamMonitorMissingThreshold",
-                         "srsStreamMonitorRequestTimeoutMs",
-                         "srsStreamMonitorRestartGraceMs"
-                       ])
-
   @enum_global_values %{
     "ingestProducer" => ["ffmpeg_nif", "ffmpeg"],
     "interfaceLanguage" => Config.supported_interface_languages()
@@ -450,8 +439,6 @@ defmodule SesameDvr.Config.Store do
                       )
 
   defp normalize_global_updates(updates) do
-    updates = Map.drop(updates, MapSet.to_list(@ignored_global_keys))
-
     unknown_keys =
       updates
       |> Map.keys()

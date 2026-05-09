@@ -98,12 +98,6 @@ defmodule SesameDvr.Config.Loader do
         with {:ok, retention_days} <- retention_days_value(raw),
              {:ok, auth_mode} <- auth_mode_value(raw),
              {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer") do
-          {ffmpeg_input_args, ffmpeg_args} =
-            normalize_ffmpeg_args(
-              string_list_value(raw, "ffmpegInputArgs"),
-              string_list_value(raw, "ffmpegArgs")
-            )
-
           {:ok,
            %Camera{
              name: name,
@@ -111,8 +105,8 @@ defmodule SesameDvr.Config.Loader do
              enabled: boolean_value(raw, "enabled", true),
              retention_days: retention_days,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
-             ffmpeg_input_args: ffmpeg_input_args,
-             ffmpeg_args: ffmpeg_args,
+             ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
+             ffmpeg_args: string_list_value(raw, "ffmpegArgs"),
              ingest_producer: ingest_producer,
              auth_mode: auth_mode,
              auth_token: optional_string(raw, "authToken")
@@ -176,31 +170,6 @@ defmodule SesameDvr.Config.Loader do
 
   def build_onvif_device(_raw), do: {:error, :invalid_onvif_device_format}
 
-  defp normalize_ffmpeg_args(input_args, ffmpeg_args)
-       when is_list(input_args) and is_list(ffmpeg_args) do
-    cond do
-      ffmpeg_args == [] and legacy_input_arg_bundle?(input_args) ->
-        {[], input_args}
-
-      true ->
-        {input_args, ffmpeg_args}
-    end
-  end
-
-  defp legacy_input_arg_bundle?(["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]), do: true
-
-  defp legacy_input_arg_bundle?([
-         "-bsf:v",
-         "dump_extra",
-         "-tag:v",
-         "7",
-         "-max_interleave_delta",
-         "0"
-       ]),
-       do: true
-
-  defp legacy_input_arg_bundle?(_), do: false
-
   defp invalid_camera_name?(name) do
     String.contains?(name, "/") or name in [".", ".."]
   end
@@ -238,7 +207,7 @@ defmodule SesameDvr.Config.Loader do
   end
 
   defp source_value(raw) do
-    optional_string(raw, "source") || optional_string(raw, "rtsp")
+    optional_string(raw, "source")
   end
 
   defp interface_language_value(raw, key, default) do
@@ -294,26 +263,19 @@ defmodule SesameDvr.Config.Loader do
 
   defp retention_days_value(raw) do
     raw
-    |> Map.get("retentionDays", Map.get(raw, "retensionDays"))
+    |> Map.get("retentionDays")
     |> RetentionDuration.parse()
   end
 
   defp onvif_events_retention_days_value(raw) do
     raw
-    |> Map.get(
-      "eventsRetentionDays",
-      Map.get(
-        raw,
-        "eventsRetensionDays",
-        Map.get(raw, "retentionDays", Map.get(raw, "retensionDays"))
-      )
-    )
+    |> Map.get("eventsRetentionDays", Map.get(raw, "retentionDays"))
     |> RetentionDuration.parse()
   end
 
   defp onvif_events_pull_interval_ms_value(raw) do
     raw
-    |> Map.get("eventsPullIntervalMs", Map.get(raw, "eventsPollIntervalMs"))
+    |> Map.get("eventsPullIntervalMs")
     |> optional_positive_integer()
   end
 

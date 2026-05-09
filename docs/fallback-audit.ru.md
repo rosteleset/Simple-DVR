@@ -1,6 +1,6 @@
 # Аудит fallback-механизмов
 
-Дата обновления: 2026-05-07
+Дата обновления: 2026-05-09
 
 Ветка: `elexir-webrtc`
 
@@ -40,21 +40,17 @@ protected-сборке работать fail-closed.
   `hvcC` нельзя прочитать из init segment, master playlist не строится, а
   controller отдаёт media playlist.
 
-Основные оставшиеся кандидаты на удаление:
-
-- Legacy config fallbacks после миграции конфигов.
+Основные оставшиеся кандидаты на удаление теперь относятся к runtime fallback,
+а не к формату production config.
 
 ## Приоритеты
 
-### P1: удалить после миграции конфигов и installer
+### P1: config fallbacks после миграции
 
-| Механизм | Где | Текущее поведение | Предложение |
-| --- | --- | --- | --- |
-| Legacy bundled `ffmpegInputArgs` migration | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старый bundle `["-bsf:v", "dump_extra", ...]` переносится из input args в output args. | Прогнать `mix sesame_dvr.config migrate --check/--path ...` на production configs, затем удалить loader fallback. |
-| `retensionDays` / `eventsRetensionDays` typo fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/streams.ex`, `lib/sesame_dvr/config/migrator.ex` | Старые typo keys читаются как `retentionDays` / `eventsRetentionDays`. | Прогнать config migration и удалить после подтверждения, что writer переписал все конфиги правильными ключами. |
-| `eventsPollIntervalMs` fallback | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старое имя читается как `eventsPullIntervalMs`. | Удалить вместе с остальными typo/legacy config keys после миграции. |
-| `source || rtsp` | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/config/migrator.ex` | Старое поле `rtsp` используется как fallback для `source`. | Удалить после миграции configs на `source`. |
-| Ignored SRS/RTMP config keys | `lib/sesame_dvr/config/store.ex` | Legacy SRS keys принимаются и игнорируются при update. | Сейчас оставить, потому что это снижает риск при старых configs. Удалять только после полной миграции и документации rollback. |
+Закрыто 2026-05-09 после проверки текущих configs на
+`video-server.freedom1.ru`, `rbt.sesameware.com`, `onvif.mlzone.ru` и
+`rbt.rosintek.net`: loader/API больше не принимают pre-canonical camera,
+ONVIF, ffmpeg и SRS/RTMP config поля.
 
 ### P1: protected/runtime hardening
 
@@ -95,6 +91,7 @@ protected-сборке работать fail-closed.
 | Undocumented ingest aliases | `lib/sesame_dvr/ingest/producer_selector.ex`, `lib/sesame_dvr/config/loader.ex` | Оставлены `ffmpeg`, `ffmpeg_nif` и документированный `ffmpeg_cli` alias; `ffmpegcli`/`ffmpegnif`/unknown producer теперь invalid config/runtime selector error. |
 | Protected `ingestProducer: "ffmpeg"` -> NIF | `lib/sesame_dvr/ingest/producer.ex`, `lib/sesame_dvr/config/store.ex` | Protected runtime больше не меняет semantics молча: explicit CLI ingest rejected при startup/reload/update, unprotected/dev режим сохраняет `ffmpeg`. |
 | HLS HEVC codec string guessing | `lib/sesame_dvr/web/hls_master_playlist.ex` | HEVC master playlist строится только по настоящему `hvcC` из init segment; если metadata нет, request падает обратно на media playlist без guessed `CODECS`. |
+| Config compatibility layer | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/streams.ex`, `lib/sesame_dvr/onvif.ex`, `lib/sesame_dvr/config/store.ex` | После production config audit loader/API принимают только canonical config schema; silent compatibility behavior для pre-canonical camera, ONVIF, ffmpeg и SRS/RTMP полей удалён. |
 
 ## Отдельные cleanup-заметки
 
@@ -107,10 +104,8 @@ protected-сборке работать fail-closed.
 
 ## Рекомендуемый порядок удаления
 
-1. Прогнать `mix sesame_dvr.config migrate --check`/`migrate` на production
-   configs и удалить typo/legacy config keys.
-2. Решить отдельно, входит ли preview generation в protected surface. Если да,
+1. Решить отдельно, входит ли preview generation в protected surface. Если да,
    закрыть preview CLI fallback в protected runtime.
-3. SegmentIndex Elixir fallback удалять только после того, как protected NIF
+2. SegmentIndex Elixir fallback удалять только после того, как protected NIF
    SegmentIndex core станет обязательным и будет покрыт тестами на corruption,
    watcher loss и rebuild/reconcile сценарии.
