@@ -11,6 +11,7 @@ ARTIFACT_JSON_URL="${SESAME_DVR_ARTIFACT_JSON_URL:-}"
 ARTIFACT_PACKAGE_FORMAT="${SESAME_DVR_ARTIFACT_PACKAGE_FORMAT:-}"
 UPDATE_CHANNELS="${SESAME_DVR_UPDATE_CHANNELS:-}"
 INSTALLER_URL="${SESAME_DVR_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/install-protected-artifact.sh}"
+SUPPORT_TOOLS_BASE_URL="${SESAME_DVR_SUPPORT_TOOLS_BASE_URL:-}"
 LICENSE_SERVER_URL="${SESAME_DVR_LICENSE_SERVER_URL:-https://license.sesameware.com/sesame-dvr-license}"
 LICENSE_SERVER_URLS="${SESAME_DVR_LICENSE_SERVER_URLS:-}"
 if [[ -z "$LICENSE_SERVER_URLS" ]]; then
@@ -69,6 +70,7 @@ Options:
   --artifact-json-url URL       Override automatic OS/arch artifact selection.
   --artifact-package-format FMT Prefer package format from index: tar.gz or tar.zst.
   --installer-url URL           Default: $INSTALLER_URL
+  --support-tools-base-url URL  Base URL passed to the installer for support tool refresh.
   --license-server-url URL      Primary server for anchor/build checks. Default: $LICENSE_SERVER_URL
   --license-server-urls URLS    Runtime lease renewal servers. Default: $LICENSE_SERVER_URLS
   --update-plan-path PATH       Default: <state-dir>/update/plan.json.
@@ -245,6 +247,11 @@ while [[ $# -gt 0 ]]; do
     --installer-url)
       require_arg "$1" "${2:-}"
       INSTALLER_URL="$2"
+      shift 2
+      ;;
+    --support-tools-base-url)
+      require_arg "$1" "${2:-}"
+      SUPPORT_TOOLS_BASE_URL="${2%/}"
       shift 2
       ;;
     --license-server-url)
@@ -1647,12 +1654,20 @@ run_installer() {
   fi
 
   log "running protected artifact ${action[0]}"
+  local support_tool_args=()
+  if [[ -n "$SUPPORT_TOOLS_BASE_URL" ]]; then
+    support_tool_args+=(--support-tools-base-url "$SUPPORT_TOOLS_BASE_URL")
+  elif [[ "$INSTALLER_URL" == http://* || "$INSTALLER_URL" == https://* ]]; then
+    support_tool_args+=(--support-tools-base-url "${INSTALLER_URL%/*}")
+  fi
+
   "$DOWNLOADED_INSTALLER" \
     "${action[@]}" \
     --artifact-dir "$ARTIFACT_DIR" \
     --license "$license" \
     --license-server-url "$LICENSE_SERVER_URL" \
     --license-server-urls "$LICENSE_SERVER_URLS" \
+    "${support_tool_args[@]}" \
     "${INSTALLER_ARGS[@]}"
 }
 

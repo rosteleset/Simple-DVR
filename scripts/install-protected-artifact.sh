@@ -61,6 +61,17 @@ LICENSE_SERVER_URL=""
 LICENSE_SERVER_URLS=""
 UPDATER_PATH="/usr/local/sbin/sesame-dvr-update"
 UPDATE_RUNNER_PATH="/usr/local/sbin/sesame-dvr-update-systemd-run"
+SUPPORT_TOOLS_BASE_URL="${SESAME_DVR_SUPPORT_TOOLS_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
+UPDATER_URL="${SESAME_DVR_UPDATER_URL:-}"
+REPAIR_URL="${SESAME_DVR_REPAIR_URL:-}"
+LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-}"
+SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-}"
+OFFLINE_INSTALLER_URL="${SESAME_DVR_OFFLINE_INSTALLER_URL:-}"
+REPAIR_PATH="/usr/local/sbin/sesame-dvr-repair"
+LICENSE_HELPER_PATH="/usr/local/sbin/sesame-dvr-license"
+SUPPORT_DIAGNOSTICS_PATH="/usr/local/sbin/sesame-dvr-support-diagnostics"
+OFFLINE_INSTALLER_PATH="/usr/local/sbin/sesame-dvr-offline-install"
+INSTALL_SUPPORT_TOOLS="${SESAME_DVR_INSTALL_SUPPORT_TOOLS:-1}"
 
 SKIP_CHECKSUM=0
 SKIP_SMOKE=0
@@ -186,6 +197,16 @@ Options:
   --license-server-urls <urls>
                             License server base URLs for online lease renewal.
   --updater-path <path>      Default: /usr/local/sbin/sesame-dvr-update.
+  --support-tools-base-url URL
+                            Base URL for updater/support helper refresh.
+  --updater-url URL          Override support tool URL for sesame-dvr-update.
+  --repair-url URL           Override support tool URL for sesame-dvr-repair.
+  --license-helper-url URL   Override support tool URL for sesame-dvr-license.
+  --support-diagnostics-url URL
+                            Override support tool URL for diagnostics helper.
+  --offline-installer-url URL
+                            Override support tool URL for offline installer.
+  --no-install-support-tools Do not refresh /usr/local/sbin support tools.
   --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
   --skip-start               Install files but do not start services.
   --skip-smoke               Support-only unsafe flag. Requires
@@ -560,6 +581,40 @@ while [[ $# -gt 0 ]]; do
       require_arg "$1" "${2:-}"
       UPDATER_PATH="$2"
       shift 2
+      ;;
+    --support-tools-base-url)
+      require_arg "$1" "${2:-}"
+      SUPPORT_TOOLS_BASE_URL="$2"
+      shift 2
+      ;;
+    --updater-url)
+      require_arg "$1" "${2:-}"
+      UPDATER_URL="$2"
+      shift 2
+      ;;
+    --repair-url)
+      require_arg "$1" "${2:-}"
+      REPAIR_URL="$2"
+      shift 2
+      ;;
+    --license-helper-url)
+      require_arg "$1" "${2:-}"
+      LICENSE_HELPER_URL="$2"
+      shift 2
+      ;;
+    --support-diagnostics-url)
+      require_arg "$1" "${2:-}"
+      SUPPORT_DIAGNOSTICS_URL="$2"
+      shift 2
+      ;;
+    --offline-installer-url)
+      require_arg "$1" "${2:-}"
+      OFFLINE_INSTALLER_URL="$2"
+      shift 2
+      ;;
+    --no-install-support-tools)
+      INSTALL_SUPPORT_TOOLS=0
+      shift
       ;;
     --wait-seconds)
       require_arg "$1" "${2:-}"
@@ -1394,6 +1449,18 @@ resolve_inputs() {
   DVR_ROOT="$(maybe_abs_path "$DVR_ROOT")"
   UPDATER_PATH="$(maybe_abs_path "$UPDATER_PATH")"
   UPDATE_RUNNER_PATH="$(maybe_abs_path "$UPDATE_RUNNER_PATH")"
+  REPAIR_PATH="$(maybe_abs_path "$REPAIR_PATH")"
+  LICENSE_HELPER_PATH="$(maybe_abs_path "$LICENSE_HELPER_PATH")"
+  SUPPORT_DIAGNOSTICS_PATH="$(maybe_abs_path "$SUPPORT_DIAGNOSTICS_PATH")"
+  OFFLINE_INSTALLER_PATH="$(maybe_abs_path "$OFFLINE_INSTALLER_PATH")"
+  SUPPORT_TOOLS_BASE_URL="${SUPPORT_TOOLS_BASE_URL%/}"
+  if [[ -n "$SUPPORT_TOOLS_BASE_URL" ]]; then
+    UPDATER_URL="${UPDATER_URL:-$SUPPORT_TOOLS_BASE_URL/sesame-dvr-update.sh}"
+    REPAIR_URL="${REPAIR_URL:-$SUPPORT_TOOLS_BASE_URL/sesame-dvr-repair.sh}"
+    LICENSE_HELPER_URL="${LICENSE_HELPER_URL:-$SUPPORT_TOOLS_BASE_URL/sesame-dvr-license.sh}"
+    SUPPORT_DIAGNOSTICS_URL="${SUPPORT_DIAGNOSTICS_URL:-$SUPPORT_TOOLS_BASE_URL/sesame-dvr-support-diagnostics.sh}"
+    OFFLINE_INSTALLER_URL="${OFFLINE_INSTALLER_URL:-$SUPPORT_TOOLS_BASE_URL/sesame-dvr-offline-install.sh}"
+  fi
   if [[ -z "$UPDATE_SERVICE" ]]; then
     UPDATE_SERVICE="$PRIMARY_SERVICE-update"
   fi
@@ -2960,6 +3027,87 @@ write_update_launcher() {
   write_update_sudoers_file
 }
 
+support_tools_enabled() {
+  case "$INSTALL_SUPPORT_TOOLS" in
+    0|false|FALSE|no|NO|off|OFF) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+download_support_tool() {
+  local url="$1"
+  local out="$2"
+
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 120 "$url" -o "$out"
+}
+
+install_support_tool_from_url() {
+  local label="$1"
+  local url="$2"
+  local target="$3"
+
+  [[ -n "$url" && -n "$target" ]] || return 0
+  if [[ "$target" != /* ]]; then
+    warn "support tool $label skipped: target is not absolute: $target"
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    warn "support tool $label skipped: curl is not available"
+    return 0
+  fi
+
+  local downloaded
+  downloaded="$WORK_DIR/support-$label"
+  if ! download_support_tool "$url" "$downloaded"; then
+    warn "support tool $label download failed from $url; keeping existing $target"
+    return 0
+  fi
+  if [[ ! -s "$downloaded" ]]; then
+    warn "support tool $label download is empty; keeping existing $target"
+    return 0
+  fi
+  if ! bash -n "$downloaded"; then
+    warn "support tool $label failed shell syntax check; keeping existing $target"
+    return 0
+  fi
+
+  local new_sha existing_sha parent tmp_target backup_path
+  new_sha="$(sha256sum "$downloaded" | awk '{print $1}')"
+  if [[ -f "$target" ]]; then
+    existing_sha="$(sha256sum "$target" | awk '{print $1}')"
+    if [[ "$existing_sha" == "$new_sha" ]]; then
+      log "support tool up to date: $target"
+      return 0
+    fi
+    backup_path="$target.backup-$TS"
+    cp -a "$target" "$backup_path" 2>/dev/null || warn "could not back up existing support tool: $target"
+  fi
+
+  parent="$(dirname "$target")"
+  install -d -m 0755 "$parent"
+  tmp_target="$parent/.$(basename "$target").new-$TS-$$"
+  install -o root -g root -m 0755 "$downloaded" "$tmp_target"
+  mv -f "$tmp_target" "$target"
+  log "installed support tool $target sha256=$new_sha"
+}
+
+install_support_tools() {
+  support_tools_enabled || return 0
+
+  log "refreshing update/support tools"
+  install_support_tool_from_url "sesame-dvr-update" "$UPDATER_URL" "$UPDATER_PATH"
+  install_support_tool_from_url "sesame-dvr-repair" "$REPAIR_URL" "$REPAIR_PATH"
+  install_support_tool_from_url "sesame-dvr-license" "$LICENSE_HELPER_URL" "$LICENSE_HELPER_PATH"
+  install_support_tool_from_url \
+    "sesame-dvr-support-diagnostics" \
+    "$SUPPORT_DIAGNOSTICS_URL" \
+    "$SUPPORT_DIAGNOSTICS_PATH"
+  install_support_tool_from_url \
+    "sesame-dvr-offline-install" \
+    "$OFFLINE_INSTALLER_URL" \
+    "$OFFLINE_INSTALLER_PATH"
+}
+
 maybe_write_systemd_units() {
   if [[ "$SKIP_START" == "1" || "$WRITE_UNITS" == "no" ]]; then
     return 0
@@ -3797,6 +3945,7 @@ main() {
   install_release_files
   install_state_files
   maybe_write_systemd_units
+  install_support_tools
   write_update_stage "restarting" "Restarting Sesame DVR services"
   start_services
   configure_nginx_public_service
