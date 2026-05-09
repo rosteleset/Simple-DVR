@@ -1,0 +1,158 @@
+defmodule SesameDvr.Storage.GlobalCatalog do
+  @moduledoc false
+
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.HourIndex
+
+  @version 1
+  @dir ".sesame-dvr"
+  @filename "global_segment_catalog.term"
+
+  def path(%Volume{root: root}) when is_binary(root) do
+    Path.join([root, @dir, @filename])
+  end
+
+  def load(%Volume{} = volume) do
+    with {:ok, body} <- File.read(path(volume)),
+         {:ok, catalog} <- decode(body),
+         :ok <- validate(catalog, volume.id) do
+      {:ok, catalog}
+    else
+      _other -> :error
+    end
+  end
+
+  def save(%Volume{} = volume, catalog, opts \\ []) when is_map(catalog) do
+    catalog = catalog |> Map.put(:version, @version) |> Map.put(:volume_id, volume.id)
+    catalog_path = path(volume)
+    tmp_path = catalog_path <> ".tmp"
+    compression_level = Keyword.get(opts, :compression_level, 6)
+    payload = encode(catalog, compression_level)
+
+    with :ok <- File.mkdir_p(Path.dirname(catalog_path)),
+         :ok <- File.write(tmp_path, payload),
+         :ok <- File.rename(tmp_path, catalog_path) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = File.rm(tmp_path)
+        error
+    end
+  end
+
+  def rebuild(%Volume{} = volume, opts \\ []) do
+    catalog = build(volume, opts)
+
+    with :ok <- save(volume, catalog, opts) do
+      {:ok, catalog}
+    end
+  end
+
+  def build(%Volume{} = volume, opts \\ []) do
+    segments_root = ArchiveStorage.segments_root(volume)
+
+    cameras =
+      segments_root
+      |> safe_ls()
+      |> Enum.reduce(%{}, fn camera, acc ->
+        camera_path = Path.join(segments_root, camera)
+
+        if File.dir?(camera_path) do
+          case camera_catalog(camera, camera_path, opts) do
+            empty when empty == %{} -> acc
+            camera_hours -> Map.put(acc, camera, camera_hours)
+          end
+        else
+          acc
+        end
+      end)
+
+    %{
+      version: @version,
+      volume_id: volume.id,
+      updated_at_unix: System.system_time(:second),
+      cameras: cameras
+    }
+  end
+
+  def merge(catalogs) when is_list(catalogs) do
+    Enum.reduce(catalogs, %{version: @version, cameras: %{}}, fn
+      %{volume_id: volume_id, cameras: cameras}, acc when is_map(cameras) ->
+        merged_cameras =
+          Enum.reduce(cameras, acc.cameras, fn {camera, hours}, camera_acc ->
+            Map.update(camera_acc, camera, tag_volume(hours, volume_id), fn existing ->
+              Map.merge(existing, tag_volume(hours, volume_id), fn _hour, left, right ->
+                left ++ right
+              end)
+            end)
+          end)
+
+        %{acc | cameras: merged_cameras}
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp camera_catalog(camera, camera_path, opts) do
+    camera_path
+    |> StorageLayout.list_hour_dirs()
+    |> Enum.reduce(%{}, fn %{hour_key: hour_key, path: hour_path}, acc ->
+      case HourIndex.ensure(camera, hour_key, hour_path, opts) do
+        {:ok, index} ->
+          placement = %{
+            hour_path: Path.relative_to(hour_path, Path.dirname(Path.dirname(camera_path))),
+            index_file: HourIndex.filename(),
+            generation: index.generation,
+            status: :online,
+            retention_pending: false,
+            fingerprint: index.folder_fingerprint,
+            summary: index.summary
+          }
+
+          Map.update(acc, hour_key, [placement], &[placement | &1])
+
+        {:error, _reason} ->
+          acc
+      end
+    end)
+    |> Map.new(fn {hour_key, placements} -> {hour_key, Enum.reverse(placements)} end)
+  end
+
+  defp tag_volume(hours, volume_id) do
+    Map.new(hours, fn {hour_key, placements} ->
+      placements = Enum.map(placements, &Map.put(&1, :volume_id, volume_id))
+      {hour_key, placements}
+    end)
+  end
+
+  defp encode(catalog, compression_level)
+       when is_integer(compression_level) and compression_level > 0 do
+    :erlang.term_to_binary(catalog, compressed: min(compression_level, 9))
+  end
+
+  defp encode(catalog, _compression_level), do: :erlang.term_to_binary(catalog)
+
+  defp decode(body) do
+    case :erlang.binary_to_term(body, [:safe]) do
+      %{version: @version} = catalog -> {:ok, catalog}
+      _other -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp validate(%{volume_id: volume_id, cameras: cameras}, volume_id) when is_map(cameras),
+    do: :ok
+
+  defp validate(_catalog, _volume_id), do: :error
+
+  defp safe_ls(path) do
+    case File.ls(path) do
+      {:ok, entries} -> Enum.sort(entries)
+      {:error, _reason} -> []
+    end
+  end
+end

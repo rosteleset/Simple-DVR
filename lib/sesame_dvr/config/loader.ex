@@ -5,6 +5,9 @@ defmodule SesameDvr.Config.Loader do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.RetentionDuration
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
 
   def load(path \\ SesameDvr.config_path()) do
     with {:ok, raw} <- File.read(path),
@@ -28,12 +31,15 @@ defmodule SesameDvr.Config.Loader do
   def from_map(_raw), do: {:error, :invalid_config_format}
 
   defp build_config(%{} = raw) do
+    dvr_root = string_value(raw, "dvrRoot", "/var/dvr")
+
     with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])),
          {:ok, onvif_devices} <- build_onvif_devices(Map.get(raw, "onvifDevices", [])),
-         {:ok, ingest_producer} <- ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif") do
+         {:ok, ingest_producer} <- ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
+         {:ok, storage} <- storage_value(raw, dvr_root) do
       {:ok,
        %Config{
-         dvr_root: string_value(raw, "dvrRoot", "/var/dvr"),
+         dvr_root: dvr_root,
          ffmpeg_restart_delay_ms: integer_value(raw, "ffmpegRestartDelayMs", 5_000),
          camera_stop_timeout_ms: integer_value(raw, "cameraStopTimeoutMs", 3_000),
          interface_language: interface_language_value(raw, "interfaceLanguage", "ru"),
@@ -55,6 +61,7 @@ defmodule SesameDvr.Config.Loader do
          archive_stale_restart_after_seconds:
            integer_value(raw, "archiveStaleRestartAfterSeconds", 300),
          auth_backend_url: optional_string(raw, "authBackendUrl"),
+         storage: storage,
          cameras: cameras,
          onvif_devices: onvif_devices
        }}
@@ -330,6 +337,182 @@ defmodule SesameDvr.Config.Loader do
       "ffmpeg_cli" -> {:ok, "ffmpeg"}
       "ffmpeg_nif" -> {:ok, "ffmpeg_nif"}
       _other -> {:error, :invalid_ingest_producer}
+    end
+  end
+
+  defp storage_value(raw, dvr_root) do
+    case Map.get(raw, "storage") do
+      nil -> {:ok, nil}
+      storage when is_map(storage) -> build_storage(storage, dvr_root)
+      _other -> {:error, :invalid_storage}
+    end
+  end
+
+  defp build_storage(%{} = raw, dvr_root) do
+    with {:ok, volumes} <- storage_volumes_value(raw, dvr_root),
+         {:ok, write_policy} <- write_policy_value(raw, volumes) do
+      {:ok,
+       %Storage{
+         mode: storage_mode_value(raw, "mode", "single_volume"),
+         require_mountpoints: boolean_value(raw, "requireMountpoints", false),
+         volumes: volumes,
+         write_policy: write_policy
+       }}
+    end
+  end
+
+  defp storage_volumes_value(raw, dvr_root) do
+    case Map.get(raw, "volumes") do
+      nil ->
+        {:ok, Config.default_storage(dvr_root).volumes}
+
+      volumes when is_list(volumes) ->
+        volumes
+        |> Enum.with_index()
+        |> Enum.reduce_while({:ok, []}, fn {volume, index}, {:ok, acc} ->
+          case build_storage_volume(volume) do
+            {:ok, built} -> {:cont, {:ok, [built | acc]}}
+            {:error, reason} -> {:halt, {:error, {:invalid_storage_volume, index, reason}}}
+          end
+        end)
+        |> case do
+          {:ok, built} -> validate_storage_volumes(Enum.reverse(built))
+          {:error, _reason} = error -> error
+        end
+
+      _other ->
+        {:error, :invalid_storage_volumes}
+    end
+  end
+
+  defp build_storage_volume(%{} = raw) do
+    id = optional_string(raw, "id")
+    root = optional_string(raw, "root")
+
+    cond do
+      is_nil(id) ->
+        {:error, :missing_id}
+
+      invalid_volume_id?(id) ->
+        {:error, :invalid_id}
+
+      is_nil(root) ->
+        {:error, :missing_root}
+
+      Path.type(root) != :absolute ->
+        {:error, :invalid_root}
+
+      true ->
+        {:ok,
+         %Volume{
+           id: id,
+           root: root,
+           enabled: boolean_value(raw, "enabled", true),
+           writable: boolean_value(raw, "writable", true),
+           weight: positive_integer_value(raw, "weight", 1),
+           min_free_bytes: optional_non_negative_integer(raw, "minFreeBytes"),
+           max_usage_percent: optional_percent(raw, "maxUsagePercent"),
+           role: optional_string(raw, "role")
+         }}
+    end
+  end
+
+  defp build_storage_volume(_raw), do: {:error, :invalid_volume}
+
+  defp validate_storage_volumes([]), do: {:error, :storage_volumes_required}
+
+  defp validate_storage_volumes(volumes) do
+    ids = Enum.map(volumes, & &1.id)
+
+    cond do
+      length(ids) != length(Enum.uniq(ids)) -> {:error, :duplicate_storage_volume_id}
+      true -> {:ok, volumes}
+    end
+  end
+
+  defp write_policy_value(raw, volumes) do
+    policy = map_value(raw, "writePolicy") || %{}
+    default_volume_id = volumes |> List.first() |> Map.fetch!(:id)
+    volume_id = optional_string(policy, "volumeId") || optional_string(policy, "volume_id")
+
+    write_policy = %WritePolicy{
+      type: storage_policy_type_value(policy, "type", "single"),
+      scope: storage_policy_scope_value(policy, "scope", "global"),
+      volume_id: volume_id || default_volume_id,
+      fallback: optional_string(policy, "fallback")
+    }
+
+    if write_policy.volume_id in Enum.map(volumes, & &1.id) do
+      {:ok, write_policy}
+    else
+      {:error, :invalid_storage_write_policy_volume}
+    end
+  end
+
+  defp storage_mode_value(raw, key, default) do
+    raw
+    |> optional_string(key)
+    |> normalize_token(default)
+    |> case do
+      value when value in ["single_volume", "multi_volume", "hybrid"] -> value
+      _other -> default
+    end
+  end
+
+  defp storage_policy_type_value(raw, key, default) do
+    raw
+    |> optional_string(key)
+    |> normalize_token(default)
+    |> case do
+      value when value in ["single", "round_robin", "weighted_round_robin", "least_used"] ->
+        value
+
+      _other ->
+        default
+    end
+  end
+
+  defp storage_policy_scope_value(raw, key, default) do
+    raw
+    |> optional_string(key)
+    |> normalize_token(default)
+    |> case do
+      value when value in ["global", "camera"] -> value
+      _other -> default
+    end
+  end
+
+  defp normalize_token(nil, default), do: default
+
+  defp normalize_token(value, _default) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.downcase()
+    |> String.replace(~r/[\s-]+/, "_")
+  end
+
+  defp invalid_volume_id?(id) do
+    not String.match?(id, ~r/^[A-Za-z0-9_.-]+$/)
+  end
+
+  defp positive_integer_value(raw, key, default) do
+    case integer_parse(Map.get(raw, key)) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> default
+    end
+  end
+
+  defp optional_non_negative_integer(raw, key) do
+    case integer_parse(Map.get(raw, key)) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> nil
+    end
+  end
+
+  defp optional_percent(raw, key) do
+    case integer_parse(Map.get(raw, key)) do
+      value when is_integer(value) and value >= 0 and value <= 100 -> value
+      _other -> nil
     end
   end
 

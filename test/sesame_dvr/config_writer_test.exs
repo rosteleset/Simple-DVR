@@ -4,6 +4,9 @@ defmodule SesameDvr.Config.WriterTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.OnvifDevice
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Writer
 
   test "serializes supported ingest settings without experimental membrane fields" do
@@ -89,6 +92,60 @@ defmodule SesameDvr.Config.WriterTest do
     refute Map.has_key?(Enum.at(encoded["cameras"], 0), legacy_key("MirrorEnabled"))
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneStorage")
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneH265RepeatParameterSets")
+  end
+
+  test "serializes storage config only when explicitly configured" do
+    refute Map.has_key?(Writer.to_map(%Config{dvr_root: "/var/dvr"}), "storage")
+
+    encoded =
+      Writer.to_map(%Config{
+        dvr_root: "/var/dvr",
+        storage: %Storage{
+          mode: "multi_volume",
+          require_mountpoints: true,
+          volumes: [
+            %Volume{
+              id: "archive-a",
+              root: "/mnt/archive-a",
+              enabled: true,
+              writable: true,
+              weight: 2,
+              min_free_bytes: 1_073_741_824,
+              max_usage_percent: 92,
+              role: "primary"
+            }
+          ],
+          write_policy: %WritePolicy{
+            type: "weighted_round_robin",
+            scope: "camera",
+            volume_id: "archive-a",
+            fallback: "readonly"
+          }
+        }
+      })
+
+    assert encoded["storage"] == %{
+             "mode" => "multi_volume",
+             "requireMountpoints" => true,
+             "volumes" => [
+               %{
+                 "id" => "archive-a",
+                 "root" => "/mnt/archive-a",
+                 "enabled" => true,
+                 "writable" => true,
+                 "weight" => 2,
+                 "minFreeBytes" => 1_073_741_824,
+                 "maxUsagePercent" => 92,
+                 "role" => "primary"
+               }
+             ],
+             "writePolicy" => %{
+               "type" => "weighted_round_robin",
+               "scope" => "camera",
+               "volumeId" => "archive-a",
+               "fallback" => "readonly"
+             }
+           }
   end
 
   defp legacy_key(suffix), do: "ems" <> "Lite" <> suffix

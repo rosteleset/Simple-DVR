@@ -1,0 +1,253 @@
+defmodule SesameDvr.Storage.HourIndex do
+  @moduledoc false
+
+  alias SesameDvr.DVR.RangeBuilder
+  alias SesameDvr.DVR.StorageLayout
+
+  @version 1
+  @filename ".hour_index.term"
+
+  def filename, do: @filename
+  def path(hour_path) when is_binary(hour_path), do: Path.join(hour_path, @filename)
+
+  def load(hour_path) when is_binary(hour_path) do
+    with {:ok, body} <- File.read(path(hour_path)),
+         {:ok, index} <- decode(body),
+         :ok <- validate(index) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  end
+
+  def save(hour_path, index, opts \\ []) when is_binary(hour_path) and is_map(index) do
+    index = Map.put(index, :version, @version)
+    compression_level = Keyword.get(opts, :compression_level, 6)
+    index_path = path(hour_path)
+    tmp_path = index_path <> ".tmp"
+    payload = encode(index, compression_level)
+
+    with :ok <- File.mkdir_p(hour_path),
+         :ok <- File.write(tmp_path, payload),
+         :ok <- File.rename(tmp_path, index_path) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = File.rm(tmp_path)
+        error
+    end
+  end
+
+  def ensure(camera, hour_key, hour_path, opts \\ []) do
+    case load(hour_path) do
+      {:ok, index} ->
+        if stale?(hour_path, index) do
+          rebuild(camera, hour_key, hour_path, opts)
+        else
+          {:ok, index}
+        end
+
+      :error ->
+        rebuild(camera, hour_key, hour_path, opts)
+    end
+  end
+
+  def rebuild(camera, hour_key, hour_path, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
+    index = build(camera, hour_key, hour_path, opts)
+
+    with :ok <- save(hour_path, index, opts) do
+      {:ok, index}
+    end
+  end
+
+  def build(camera, hour_key, hour_path, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+    segments = scan_segments(hour_key, hour_path)
+    entries = Enum.map(segments, &segment_to_entry(hour_key, &1))
+    ranges = RangeBuilder.from_entries(entries, segment_duration)
+    now = System.system_time(:second)
+
+    %{
+      version: @version,
+      camera: camera,
+      hour_key: hour_key,
+      layout: layout_for_segments(segments),
+      generation: now,
+      created_at_unix: now,
+      updated_at_unix: now,
+      folder_fingerprint: folder_fingerprint(hour_path, segments),
+      summary: summary(segments, ranges),
+      segments: segments
+    }
+  end
+
+  def from_legacy_entries(camera, hour_key, entries, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_list(entries) do
+    segments =
+      entries
+      |> Enum.filter(&(Map.get(&1, :hour_key) == hour_key))
+      |> Enum.map(fn entry ->
+        %{
+          filename: Path.basename(Map.fetch!(entry, :relative)),
+          unix: Map.fetch!(entry, :unix),
+          unix_ms: Map.get(entry, :unix_ms, Map.fetch!(entry, :unix) * 1_000),
+          duration: Map.get(entry, :duration),
+          duration_exact: Map.get(entry, :duration_exact) == true,
+          size: Map.get(entry, :size),
+          layout: Map.get(entry, :layout)
+        }
+        |> drop_nil_values()
+      end)
+
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+
+    ranges =
+      segments
+      |> Enum.map(&segment_to_entry(hour_key, &1))
+      |> RangeBuilder.from_entries(segment_duration)
+
+    now = System.system_time(:second)
+
+    %{
+      version: @version,
+      camera: camera,
+      hour_key: hour_key,
+      layout: layout_for_segments(segments),
+      generation: now,
+      created_at_unix: now,
+      updated_at_unix: now,
+      folder_fingerprint: %{mtime: nil, size: nil, file_count: length(segments)},
+      summary: summary(segments, ranges),
+      segments: segments
+    }
+  end
+
+  def stale?(hour_path, %{folder_fingerprint: fingerprint}) when is_map(fingerprint) do
+    current = folder_fingerprint(hour_path, scan_segments(nil, hour_path))
+
+    Map.take(current, [:mtime, :size, :file_count]) !=
+      Map.take(fingerprint, [:mtime, :size, :file_count])
+  end
+
+  def stale?(_hour_path, _index), do: true
+
+  defp scan_segments(hour_key, hour_path) do
+    hour_path
+    |> safe_ls()
+    |> Enum.flat_map(fn filename ->
+      full_path = Path.join(hour_path, filename)
+
+      with true <- StorageLayout.segment_file?(filename),
+           {:ok, stat} <- File.stat(full_path),
+           {:ok, entry} <- entry_from_filename(hour_key, filename) do
+        [
+          %{
+            filename: filename,
+            unix: entry.unix,
+            unix_ms: Map.get(entry, :unix_ms, entry.unix * 1_000),
+            size: stat.size,
+            layout: entry.layout
+          }
+        ]
+      else
+        _other -> []
+      end
+    end)
+    |> Enum.sort_by(&{&1.unix_ms, &1.filename})
+  end
+
+  defp entry_from_filename(nil, filename) do
+    cond do
+      String.ends_with?(String.downcase(filename), ".fmp4") ->
+        StorageLayout.segment_entry_from_relative(Path.join(["1970", "01", "01", "00", filename]))
+
+      String.ends_with?(String.downcase(filename), ".m4s") ->
+        StorageLayout.segment_entry_from_relative(Path.join(["1970-01-01", "00", filename]))
+
+      true ->
+        :ignore
+    end
+  end
+
+  defp entry_from_filename(hour_key, filename) do
+    StorageLayout.segment_entry_from_relative(Path.join(hour_key, filename))
+  end
+
+  defp segment_to_entry(hour_key, segment) do
+    %{
+      relative: Path.join(hour_key, segment.filename),
+      unix: segment.unix,
+      unix_ms: Map.get(segment, :unix_ms),
+      hour_key: hour_key,
+      duration: Map.get(segment, :duration),
+      layout: Map.get(segment, :layout)
+    }
+    |> drop_nil_values()
+  end
+
+  defp folder_fingerprint(hour_path, segments) do
+    stat =
+      case File.stat(hour_path) do
+        {:ok, stat} -> stat
+        {:error, _reason} -> nil
+      end
+
+    %{
+      mtime: stat && stat.mtime,
+      size: stat && stat.size,
+      file_count: length(segments)
+    }
+  end
+
+  defp summary([], _ranges) do
+    %{count: 0, from_unix_ms: nil, to_unix_ms: nil, ranges: []}
+  end
+
+  defp summary(segments, ranges) do
+    %{
+      count: length(segments),
+      from_unix_ms: segments |> List.first() |> Map.fetch!(:unix_ms),
+      to_unix_ms: segments |> List.last() |> Map.fetch!(:unix_ms),
+      ranges: ranges
+    }
+  end
+
+  defp layout_for_segments([%{layout: layout} | _]), do: layout
+  defp layout_for_segments(_segments), do: nil
+
+  defp encode(index, compression_level)
+       when is_integer(compression_level) and compression_level > 0 do
+    :erlang.term_to_binary(index, compressed: min(compression_level, 9))
+  end
+
+  defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
+
+  defp decode(body) do
+    case :erlang.binary_to_term(body, [:safe]) do
+      %{version: @version} = index -> {:ok, index}
+      _other -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp validate(%{camera: camera, hour_key: hour_key, segments: segments, summary: summary})
+       when is_binary(camera) and is_binary(hour_key) and is_list(segments) and is_map(summary) do
+    :ok
+  end
+
+  defp validate(_index), do: :error
+
+  defp safe_ls(path) do
+    case File.ls(path) do
+      {:ok, entries} -> Enum.sort(entries)
+      {:error, _reason} -> []
+    end
+  end
+
+  defp drop_nil_values(map) do
+    Map.reject(map, fn {_key, value} -> is_nil(value) end)
+  end
+end

@@ -3,6 +3,9 @@ defmodule SesameDvr.Config do
 
   alias __MODULE__.Camera
   alias __MODULE__.OnvifDevice
+  alias __MODULE__.Storage
+  alias __MODULE__.Storage.Volume
+  alias __MODULE__.Storage.WritePolicy
 
   @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar)
 
@@ -27,6 +30,7 @@ defmodule SesameDvr.Config do
             archive_stale_restart_enabled: true,
             archive_stale_restart_after_seconds: 300,
             auth_backend_url: nil,
+            storage: nil,
             cameras: [],
             onvif_devices: []
 
@@ -76,6 +80,37 @@ defmodule SesameDvr.Config do
               source_streams: []
   end
 
+  defmodule Storage do
+    @moduledoc false
+
+    defstruct mode: "single_volume",
+              require_mountpoints: false,
+              volumes: [],
+              write_policy: nil
+
+    defmodule Volume do
+      @moduledoc false
+
+      defstruct id: nil,
+                root: nil,
+                enabled: true,
+                writable: true,
+                weight: 1,
+                min_free_bytes: nil,
+                max_usage_percent: nil,
+                role: nil
+    end
+
+    defmodule WritePolicy do
+      @moduledoc false
+
+      defstruct type: "single",
+                scope: "global",
+                volume_id: "default",
+                fallback: nil
+    end
+  end
+
   def fetch_camera(%__MODULE__{cameras: cameras}, name) when is_binary(name) do
     case Enum.find(cameras, &(&1.name == name)) do
       nil -> :error
@@ -115,5 +150,35 @@ defmodule SesameDvr.Config do
 
   def preview_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
     Path.join(previews_root(config), camera_name)
+  end
+
+  def storage(%__MODULE__{storage: %Storage{} = storage}), do: storage
+
+  def storage(%__MODULE__{dvr_root: dvr_root}) do
+    default_storage(dvr_root)
+  end
+
+  def storage_volumes(%__MODULE__{} = config), do: storage(config).volumes
+
+  def storage_volume(%__MODULE__{} = config, volume_id) when is_binary(volume_id) do
+    Enum.find(storage_volumes(config), &(&1.id == volume_id))
+  end
+
+  def default_storage(dvr_root) when is_binary(dvr_root) do
+    %Storage{
+      mode: "single_volume",
+      require_mountpoints: false,
+      volumes: [
+        %Volume{
+          id: "default",
+          root: dvr_root,
+          enabled: true,
+          writable: true,
+          weight: 1,
+          role: "primary"
+        }
+      ],
+      write_policy: %WritePolicy{type: "single", scope: "global", volume_id: "default"}
+    }
   end
 end

@@ -4,6 +4,9 @@ defmodule SesameDvr.Config.Writer do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.OnvifDevice
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
 
   def write(%Config{} = config, path \\ SesameDvr.config_path()) do
     path = Path.expand(path)
@@ -48,6 +51,7 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("adminUiPasswordHash", config.admin_ui_password_hash)
     |> put_optional("managementTokenHash", config.management_token_hash)
     |> put_optional("authBackendUrl", config.auth_backend_url)
+    |> put_storage(config.storage)
   end
 
   def global_to_map(%Config{} = config) do
@@ -111,6 +115,44 @@ defmodule SesameDvr.Config.Writer do
 
   defp put_optional(map, _key, nil), do: map
   defp put_optional(map, key, value), do: Map.put(map, key, value)
+
+  defp put_storage(map, nil), do: map
+
+  defp put_storage(map, %Storage{} = storage),
+    do: Map.put(map, "storage", storage_to_map(storage))
+
+  defp storage_to_map(%Storage{} = storage) do
+    %{
+      "mode" => storage.mode,
+      "requireMountpoints" => storage.require_mountpoints,
+      "volumes" => Enum.map(storage.volumes, &volume_to_map/1)
+    }
+    |> put_optional("writePolicy", write_policy_to_map(storage.write_policy))
+  end
+
+  defp volume_to_map(%Volume{} = volume) do
+    %{
+      "id" => volume.id,
+      "root" => volume.root,
+      "enabled" => volume.enabled,
+      "writable" => volume.writable,
+      "weight" => volume.weight
+    }
+    |> put_optional("minFreeBytes", volume.min_free_bytes)
+    |> put_optional("maxUsagePercent", volume.max_usage_percent)
+    |> put_optional("role", volume.role)
+  end
+
+  defp write_policy_to_map(nil), do: nil
+
+  defp write_policy_to_map(%WritePolicy{} = policy) do
+    %{
+      "type" => policy.type,
+      "scope" => policy.scope,
+      "volumeId" => policy.volume_id
+    }
+    |> put_optional("fallback", policy.fallback)
+  end
 
   defp management_token_configured?(%Config{management_token_hash: hash})
        when is_binary(hash) and hash != "" do

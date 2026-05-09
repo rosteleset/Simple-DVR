@@ -1,0 +1,42 @@
+defmodule SesameDvr.Storage.GlobalCatalogTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.GlobalCatalog
+
+  test "builds per-volume catalog and merges placements across volumes" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "archive-b", root: Path.join(root, "b")}
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    write_segment(volume_a.root, "cam1", "2026/05/09/12", first_ms)
+    write_segment(volume_b.root, "cam1", "2026/05/09/12", second_ms)
+
+    assert {:ok, catalog_a} = GlobalCatalog.rebuild(volume_a)
+    assert {:ok, catalog_b} = GlobalCatalog.rebuild(volume_b)
+    assert File.regular?(Path.join(volume_a.root, ".sesame-dvr/global_segment_catalog.term"))
+
+    merged = GlobalCatalog.merge([catalog_a, catalog_b])
+    placements = merged.cameras["cam1"]["2026/05/09/12"]
+
+    assert Enum.map(placements, & &1.volume_id) == ["archive-a", "archive-b"]
+    assert Enum.all?(placements, &(&1.status == :online))
+    assert Enum.all?(placements, &(&1.hour_path == "segments/cam1/2026/05/09/12"))
+    assert Enum.map(placements, & &1.summary.count) == [1, 1]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  defp write_segment(root, camera, hour_key, unix_ms) do
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_global_catalog_#{System.unique_integer([:positive])}")
+  end
+end

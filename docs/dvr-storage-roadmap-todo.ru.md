@@ -1,14 +1,23 @@
-# TODO: DVR storage roadmap, self-initializing fMP4 и прикладной RAID/JBOD
+# TODO: distributed DVR storage, self-initializing fMP4 и MultiVolume
 
 Дата создания: 2026-05-04.
+Дата утверждения архитектуры: 2026-05-09.
 
-Цель: описать развитие DVR storage слоя в Sesame DVR: ingest telemetry,
-точную metadata сегментов, self-initializing fMP4 writer и затем аналог
-Flussonic RAID для DVR. Это не Linux `mdadm`, не аппаратный RAID и не единый
-filesystem, а прикладной storage layer, где несколько отдельных mount points
-используются как единый пул для архива. При отказе одного HDD запись должна
-продолжаться на остальные диски, а недоступной становится только та часть
-архива, которая физически лежала на отказавшем диске.
+Цель: перевести хранение DVR данных SesameDVR с одного `dvrRoot/segments` на
+распределённую модель, где сегменты и preview-cache могут лежать на нескольких
+томах, заданных в настройках, а сервер умеет читать legacy archive, писать новые
+самодостаточные `.fmp4` сегменты, восстанавливаться после crash и показывать
+корректные gaps при offline volume.
+
+Это не Linux `mdadm`, не аппаратный RAID и не единый filesystem. Это
+прикладной storage layer:
+
+- каждый volume остаётся отдельной файловой системой и отдельным mount point;
+- приложение само выбирает volume для новых segment files;
+- потеря volume делает недоступной только часть архива на этом volume;
+- запись продолжается на остальные writable volumes;
+- полная отказоустойчивость архива через второй сервер остаётся отдельным
+  future-track replication/cross-replication.
 
 Источники для модели:
 
@@ -19,466 +28,693 @@ filesystem, а прикладной storage layer, где несколько о�
 - ems_lite как reference prototype для RTSP -> HLS/WebRTC/DVR pipeline:
   https://gitap.ru/mmikel/ems_lite
 
-## Что именно повторяем
+## Принятые решения
 
-Нам нужен "умный JBOD":
+- Source of truth:
+  - segment files являются финальным источником истины;
+  - `.hour_index.term` является переносимой картой содержимого одной hour
+    folder;
+  - per-volume `global_segment_catalog.term` является картой placement'а на
+    конкретном volume;
+  - in-memory catalog/ranges/live state являются cache и workspace для merge.
+- `shard_id` в MVP не используем:
+  - placement identity: `{volume_id, hour_path}`;
+  - segment identity: `{camera, hour_key, filename, unix_ms, size}`;
+  - checksum считаем только при конфликте одинакового имени/времени/размера.
+- Новый целевой writer пишет self-initializing `.fmp4` сегменты.
+- Новая запись выбирает volume per segment по настройкам storage policy.
+- Legacy `.m4s + init.mp4 + init_map.json` читается там, где найдено, но новый
+  writer этот формат не развивает.
+- Старые данные могут читаться из legacy root и из любых volumes, где они
+  найдены.
+- Новые данные пишутся только в writable volumes из настроек, включая legacy
+  volume, если он явно включён как writable.
+- Reverse merge MultiVolume -> SingleVolume должен быть возможен простым
+  копированием hour folders на один volume с последующим audit/rebuild.
+- Preview это cache:
+  - preview лежит рядом с исходным segment shard;
+  - preview можно потерять и пересоздать из segment;
+  - preview не входит в global catalog как durable archive data.
+- ONVIF events и прочие небольшие события остаются централизованными, как
+  сейчас, чтобы их было проще бэкапить отдельно.
+- Ничего, связанное с segment archive и preview cache, не хранится за пределами
+  storage volumes.
+- `global_segment_catalog.term` и `volume_write_state.term` хранятся на каждом
+  volume отдельно и merge'ятся при старте.
+- Segment URLs генерируются на лету. URL содержит `volume_id`, чтобы путь легко
+  мапился через nginx и прозрачно резолвился после пересканирования volumes.
+- Offline semantics:
+  - status ranges показывают только online ranges;
+  - playback показывает gaps для offline volume;
+  - retention на offline volume ставит `retention_pending`;
+  - writer исключает offline/read-only/full volumes.
+- Retention MVP сразу поддерживает partial cleanup для boundary hour.
+- Crash/recovery:
+  - segment file главнее index/catalog;
+  - startup audit восстанавливает catalogs из volumes;
+  - dirty active hours пересканируются.
+- Переход делаем сразу на новую storage model с поддержкой extraction из
+  legacy `.segment_index.term` и записью новых `.hour_index.term`.
 
-- каждый диск остается отдельной файловой системой и отдельным mount point;
-- приложение само выбирает, на какой диск писать архив;
-- можно ограничить число одновременно активных write-дисков;
-- диск можно вывести из записи, добавить новый или пометить недоступным без
-  остановки всего DVR;
-- потеря диска не ломает весь архив и не останавливает запись остальных камер;
-- резервирования на уровне одного сервера нет: для полной копии архива нужен
-  отдельный future-track replication/cross-replication.
+## Текущее состояние
 
-## Текущее состояние Sesame DVR
-
-Сейчас архивная модель однокорневая:
+Сейчас archive model однокорневая:
 
 - `Config.dvr_root` -> `Config.segments_root(config)` -> `dvrRoot/segments`;
 - ingest пишет в `dvrRoot/segments/<camera>/...`;
-- `SegmentWatcher` следит за одним root `Config.segments_root(config)`;
-- `SegmentIndex` хранит записи как `relative` внутри одного
-  `camera_path = dvrRoot/segments/<camera>`;
-- `PlaylistEntries` строит segment URI как `/dvr/<camera>/<relative>`;
+- `SegmentWatcher` следит за одним root;
+- `SegmentIndex` держит полный список known entries камеры в RAM;
+- `.segment_index.term` хранит snapshot всех known entries одной камеры;
+- `PlaylistEntries` строит URL как `/dvr/<camera>/<relative>`;
 - `Router` отдаёт `/dvr/*path_parts` из одного root;
 - `Retention.Cleaner` чистит один root;
-- `.segment_index.term`, `init.mp4`, `init_map.json`, `index.m3u8` лежат рядом
-  с сегментами внутри директории камеры.
+- previews лежат в `dvrRoot/previews/<camera>/...`;
+- ONVIF events лежат в `dvrRoot/onvif-events` или в
+  `SESAME_DVR_ONVIF_EVENTS_DIR`.
 
-Из-за этого нельзя просто добавить список дисков в config. Нужно сначала
-ввести storage abstraction, потому что иначе один отвалившийся mount point
-будет выглядеть как исчезнувшая часть одного filesystem.
+Ключевая проблема: модель `camera_path + relative` не описывает multi-volume
+placement и заставляет держать в памяти слишком много historical entries.
 
-## Pre-RAID backlog после анализа ems_lite
+## Целевая layout-модель
 
-Дата добавления: 2026-05-07.
+### New self-initializing fMP4 volume layout
 
-Эти пункты не заменяют application RAID roadmap, а готовят основу, без которой
-per-segment RAID будет слишком рискованным. Главный вывод: нам не нужно
-переносить Membrane pipeline из ems_lite, но стоит забрать идеи telemetry,
-self-initializing segment writer и явной segment metadata.
+```text
+<volume.root>/
+  .sesame-dvr/
+    global_segment_catalog.term
+    global_segment_catalog.term.tmp
+    volume_write_state.term
+    volume_write_state.term.tmp
+    recovery/
+    migrations/
 
-### P0: ingest telemetry и stall/recovered events
+  segments/
+    <camera>/
+      2026/
+        05/
+          09/
+            17/
+              1778346000000.fmp4
+              1778346004000.fmp4
+              .hour_index.term
+              .hour_index.term.tmp
+              .previews/
+                1778346000000_preview.mp4
+                1778346000000_preview.jpg
+```
 
-- [ ] добавить runtime-состояния старта ingest:
-  - config loaded;
-  - connecting;
-  - RTSP/transport connected;
-  - tracks/codec detected;
-  - waiting keyframe;
-  - init/header ready;
-  - first segment opened;
-  - first segment closed;
-  - first segment indexed.
-- [ ] для каждого состояния сохранять timestamp и elapsed ms с момента старта
-  runtime.
-- [ ] в Stream logs писать, где именно застрял поток: connection, tracks,
-  keyframe, init/header, mux/write, index.
-- [ ] в runtime API/selected stream показывать последний startup milestone и
-  текущую причину ожидания.
-- [ ] добавить `stalled/recovered` detector поверх `SegmentIndex`: если live
-  tail не двигается дольше configurable threshold, поток считается stalled;
-  при появлении новых сегментов писать recovered.
-- [ ] в Dashboard и event log показывать `stalled` отдельно от `runtime off` и
-  `archive not writing`.
+### Legacy readable layout
 
-### P1: точная segment metadata из ingest
+```text
+<legacy.root>/
+  segments/
+    <camera>/
+      2026-05-09/
+        17/
+          20260509_170000.m4s
+          20260509_170004.m4s
+      init.mp4
+      init-<epoch>.mp4
+      init_map.json
+      .segment_index.term
+```
 
-- [ ] считать duration в native ingest во время записи segment, без декодинга:
-  по packet PTS/DTS/timebase и фактической принадлежности packet к segment.
-- [ ] после atomic close/rename сегмента вызывать
-  `SegmentIndex.segment_created(camera, path, metadata)`.
-- [ ] metadata должна включать:
-  - `start_unix_ms`;
-  - `duration`;
-  - `duration_exact: true`;
-  - `video_codec`;
-  - `audio_codec`;
-  - `init_hash` или `init_epoch`;
-  - `base_decode_time`, если доступен без дополнительного чтения файла;
-  - future `volume_id`.
-- [ ] `SegmentIndex` должен предпочитать ingest metadata и читать MP4 boxes
-  только как fallback для старых/внешних сегментов.
+Legacy init files остаются внутри legacy volume. Для новых `.fmp4` отдельный
+init-файл не нужен, потому что segment самодостаточный.
 
-### P2: self-initializing fMP4 writer
+## Конфиг
 
-- [ ] добавить в `ffmpeg_nif` режим writer, который пишет самодостаточные
-  immutable сегменты:
+Legacy config без `storage` продолжает работать как сейчас. При наличии
+`storage` система использует новый storage layer.
 
-  ```text
-  YYYY/MM/DD/HH/<unix_ms>.fmp4
-  ```
-
-- [ ] каждый `.fmp4` должен содержать init boxes и media fragment в одном
-  файле, чтобы segment не зависел от `init.mp4` на конкретном volume.
-- [ ] запись делать через temp file на том же filesystem и atomic rename в
-  финальный path.
-- [ ] после rename сразу отправлять точную metadata в `SegmentIndex`.
-- [ ] оставить текущий HLS `.m4s + init.mp4` layout как legacy/fallback до
-  стабильного rollout.
-- [ ] использовать уже существующие read-side компоненты
-  `MP4SegmentInfo`, `StorageLayout`, `PlaylistEntries`, `PlaylistBuilder` для
-  playback self-initializing `.fmp4`.
-
-### P3: application RAID поверх нового writer
-
-- [ ] после появления self-initializing writer подключить `VolumeManager` и
-  `VolumeWriter`, чтобы выбор target volume происходил перед записью каждого
-  segment.
-- [ ] `volume_id` должен попадать в segment entry, snapshot, playlist URI и
-  debug/API.
-- [ ] выдача сегментов должна идти через явный URL:
-
-  ```text
-  /dvr/v/<volume_id>/<camera>/<relative>
-  ```
-
-- [ ] если volume недоступен, playlist/ranges должны превращать эти участки в
-  gaps, а не ломать весь архив камеры.
-
-### P4: HLS/live оптимизации после стабилизации writer
-
-- [ ] добавить `ETag`/`If-None-Match` для HLS playlists, чтобы снизить лишние
-  HTTP-ответы при большом числе клиентов.
-- [ ] discontinuity выставлять по `init_epoch`, codec/fingerprint и
-  `base_decode_time`, а не только по разрывам в timestamp filenames.
-- [ ] если понадобится `tfdt` normalization/rewrite, делать это отдельным
-  compatibility path, а не включать по умолчанию.
-
-## Целевая config-модель
-
-Сохраняем `dvrRoot` как legacy/default и metadata root. Добавляем optional
-`dvrStorage`; если блока нет, всё работает как сейчас.
-
-Пример:
+Пример MultiVolume:
 
 ```json
 {
   "dvrRoot": "/var/dvr",
-  "dvrStorage": {
-    "mode": "applicationRaid0",
-    "metadataRoot": "/var/dvr",
+  "storage": {
+    "mode": "multi_volume",
     "requireMountpoints": true,
-    "active": 2,
-    "minFreeBytes": 107374182400,
-    "placement": "leastBusy",
     "volumes": [
       {
-        "id": "d1",
-        "path": "/storage/d1",
+        "id": "legacy",
+        "root": "/var/dvr",
         "enabled": true,
-        "weight": 1
+        "writable": true,
+        "weight": 1,
+        "minFreeBytes": 107374182400
       },
       {
-        "id": "d2",
-        "path": "/storage/d2",
+        "id": "dvr-a",
+        "root": "/mnt/dvr-a",
         "enabled": true,
-        "weight": 1
+        "writable": true,
+        "weight": 1,
+        "minFreeBytes": 107374182400
+      },
+      {
+        "id": "dvr-b",
+        "root": "/mnt/dvr-b",
+        "enabled": true,
+        "writable": true,
+        "weight": 1,
+        "minFreeBytes": 107374182400
       }
-    ]
+    ],
+    "writePolicy": {
+      "type": "weighted_round_robin",
+      "scope": "camera",
+      "fallback": "least_used"
+    }
+  },
+  "onvifEventsRoot": "/var/dvr/onvif-events"
+}
+```
+
+Rules:
+
+- `volume.id` должен быть стабильным и уникальным.
+- `volume.root` должен быть exact mount point, если `requireMountpoints=true`.
+- `enabled=false`: volume не участвует в чтении и записи.
+- `writable=false`: volume читается, но не принимает новые segments.
+- `full/read-only/offline` volumes исключаются из writer candidates.
+- Legacy root может быть writable, если это явно указано в настройках.
+- ONVIF events root остаётся отдельной централизованной настройкой и не
+  участвует в segment placement.
+
+## Форматы данных
+
+### `.hour_index.term`
+
+Пишется atomically рядом с hour folder.
+
+```elixir
+%{
+  version: 1,
+  camera: "cam-1",
+  hour_key: "2026/05/09/17",
+  layout: :archive_fmp4,
+  generation: 42,
+  created_at_unix: 1778346000,
+  updated_at_unix: 1778346100,
+  folder_fingerprint: %{
+    mtime: {{2026, 5, 9}, {17, 1, 40}},
+    size: 4096,
+    file_count: 900
+  },
+  summary: %{
+    count: 900,
+    from_unix_ms: 1778346000000,
+    to_unix_ms: 1778349596000,
+    ranges: [%{from: 1778346000, duration: 3600.0}]
+  },
+  segments: [
+    %{
+      filename: "1778346000000.fmp4",
+      unix_ms: 1778346000000,
+      unix: 1778346000,
+      duration: 4.0,
+      duration_exact: true,
+      size: 123456,
+      video_codec: "h264",
+      audio_codec: "aac"
+    }
+  ]
+}
+```
+
+Rules:
+
+- paths inside `.hour_index.term` are relative to the hour folder;
+- no absolute path;
+- no `volume_id`;
+- no `shard_id`;
+- if index is missing/stale, server rebuilds it from segment files;
+- generation increments after local index content changes.
+
+### Per-volume `global_segment_catalog.term`
+
+Each volume stores only placements that physically live on this volume.
+
+```elixir
+%{
+  version: 1,
+  volume_id: "dvr-a",
+  updated_at_unix: 1778346100,
+  cameras: %{
+    "cam-1" => %{
+      "2026/05/09/17" => [
+        %{
+          hour_path: "segments/cam-1/2026/05/09/17",
+          index_file: ".hour_index.term",
+          generation: 42,
+          status: :online,
+          retention_pending: false,
+          fingerprint: %{mtime: ..., size: ..., file_count: 900},
+          summary: %{count: 900, ranges: [...]}
+        }
+      ]
+    }
   }
 }
 ```
 
-Семантика:
+Rules:
 
-- `metadataRoot`: стабильное место для config-adjacent metadata, snapshots,
-  init maps и service state; не должно зависеть от любого одного archive HDD.
-- `volumes[].path`: отдельный mount point. Данные хранятся внутри
-  `<path>/segments/<camera>/...`.
-- `requireMountpoints=true`: production default; если path не является
-  реальным mount point, volume считается `unmounted` и в него нельзя писать.
-- `active`: максимум одновременно активных write-volumes. Если не задано,
-  доступны все healthy volumes с достаточным free space.
-- `placement`: начально `leastBusy`; позже можно добавить `roundRobin`,
-  `weightedLeastBusy`, `cameraHash`, `manual`.
-- `minFreeBytes`: reserve guard, чтобы не добивать диск до нуля.
+- catalog does not store all segment entries;
+- catalog stores hour placements and summaries;
+- in-memory global view is a merge of all online per-volume catalogs;
+- lost catalog is recoverable by scanning volumes and reading `.hour_index.term`;
+- stale catalog records are repaired by startup/background audit.
 
-## Новые runtime-компоненты
+### `volume_write_state.term`
 
-- [ ] `SesameDvr.DVR.Volume` struct:
-  - `id`;
-  - `path`;
-  - `segments_root`;
-  - `enabled`;
-  - `write_enabled`;
-  - `draining`;
-  - `mounted`;
-  - `healthy`;
-  - `free_bytes`;
-  - `total_bytes`;
-  - `last_error`;
-  - `weight`.
-- [ ] `SesameDvr.DVR.VolumeManager` GenServer:
-  - читает `dvrStorage`;
-  - валидирует mount points через `/proc/self/mountinfo`;
-  - периодически делает `statvfs`/disk stats;
-  - выбирает active write volumes;
-  - отдаёт `choose_write_volume(camera, reason)` для ingest;
-  - отдаёт `resolve_volume(volume_id)` для read path;
-  - публикует status в API/UI;
-  - при недоступности диска помечает volume `unavailable` и запрещает новые
-    writes.
-- [ ] `SesameDvr.DVR.ArchiveStorage` или `StorageResolver`:
-  - единая точка для построения путей архива;
-  - legacy mode: один `dvrRoot/segments`;
-  - multi-volume mode: `<volume.path>/segments/<camera>/<relative>`;
-  - metadata paths: `<metadataRoot>/metadata/<camera>/...`.
-- [ ] `SesameDvr.DVR.VolumeWatcher`:
-  - заменить single-root `SegmentWatcher` на watcher по каждому healthy volume;
-  - route event должен возвращать `{volume_id, camera_name, full_path}`;
-  - при падении watcher конкретного диска не переводить весь архив в polling.
-
-## Изменение модели segment entry
-
-Текущий compact entry хранит `relative`. Для multi-volume нужно:
+Per-volume or per-node write state:
 
 ```elixir
 %{
-  volume_id: "d1",
-  relative: "2026-05-04/18/20260504_180000.m4s",
-  unix: 1777903200,
-  duration: 4.0,
-  layout: :hls_fmp4_m4s
+  version: 1,
+  write_policy: %{type: :weighted_round_robin, scope: :camera},
+  cursors: %{
+    "cam-1" => "dvr-b",
+    "cam-2" => "legacy"
+  },
+  active_writes: %{
+    "cam-1" => %{
+      volume_id: "dvr-b",
+      hour_path: "segments/cam-1/2026/05/09/17",
+      updated_at_unix: 1778346100
+    }
+  }
 }
 ```
 
-Правила совместимости:
+If state is lost, writer may restart from least-used or first healthy writable
+volume.
 
-- legacy entries без `volume_id` считаются лежащими в legacy root;
-- snapshot version нужно поднять, а loader должен понимать старый snapshot;
-- `hydrate_entry/2` должен использовать `ArchiveStorage.full_path(entry)`, а
-  не `Path.join(camera_path, relative)`;
-- sort key остается `{unix, relative}`, но при одинаковом `unix/relative`
-  можно добавить `volume_id`, чтобы дедуп не ломал конфликтные entries.
+## URL-модель
 
-## Read path и URL-модель
-
-Нужно выбрать URL, который не зависит от текущего root:
-
-Вариант A, явный volume в URL:
+Generated segment URLs include volume id:
 
 ```text
 /dvr/v/<volume_id>/<camera>/<relative>
 ```
 
-Вариант B, legacy-compatible lookup:
+Examples:
 
 ```text
-/dvr/<camera>/<relative>?volume=<volume_id>
+/dvr/v/dvr-a/cam-1/2026/05/09/17/1778346000000.fmp4
+/dvr/v/legacy/cam-1/2026-05-09/17/20260509_170000.m4s
 ```
 
-Рекомендуемый вариант: `A`.
+The server always resolves through `ArchiveStorage`, not by trusting raw path
+parts. If folders are moved and catalog/audit sees the new placement, new
+playlists will generate new URLs.
 
-Причины:
+Legacy URLs may remain supported while old player/cache links exist:
 
-- путь однозначный;
-- `Router` может сразу проверить конкретный volume;
-- старый `/dvr/<camera>/<relative>` остается для legacy root;
-- segment URLs всё равно генерируются нами в playlist, внешние клиенты не
-  должны руками собирать эти пути.
+```text
+/dvr/<camera>/<relative>
+```
 
-TODO:
+## Implementation Plan
 
-- [ ] `PlaylistEntries` должен строить segment URI с `volume_id`.
-- [ ] `PlaylistEntries.put_init/5` должен резолвить full path через
-  `ArchiveStorage`, а не через `segments_root`.
-- [ ] `Router` должен уметь отдавать `/dvr/v/:volume/:camera/*relative`.
-- [ ] `recording_status.json` может оставить старый агрегированный формат
-  ranges, но debug/API должны уметь показать ranges по volume.
-- [ ] при недоступном volume segment URL должен отдавать `404`, а playlist/ranges
-  по возможности должны превращать эти места в gap, чтобы UI показывал потерю
-  части архива.
+### Phase 0: storage model and config parser
 
-## Write path: реалистичные фазы
+- [x] Add `storage` block to config schema/loader/writer.
+- [x] Add config-time `SesameDvr.Config.Storage.Volume` struct:
+  - `id`;
+  - `root`;
+  - `enabled`;
+  - `writable`;
+  - `weight`;
+  - `min_free_bytes`;
+  - `max_usage_percent`;
+  - `role`.
+- [ ] Add runtime volume status model:
+  - fields `mounted`, `online`, `read_only`, `full`, `free_bytes`,
+    `total_bytes`, `last_error`.
+- [x] Add config normalization:
+  - missing `storage` -> implicit SingleVolume from `dvrRoot`;
+  - legacy root can become an explicit volume;
+  - validate duplicate ids;
+  - validate absolute roots.
+- [ ] Add mount safety:
+  - parse `/proc/self/mountinfo`;
+  - require exact mount point when configured;
+  - reject `/`, `/var`, config dir and overlapping roots unless explicit dev
+    mode.
+- [ ] Add storage diagnostics API model used by later UI.
 
-Важно: текущий `ffmpeg_nif` использует FFmpeg HLS muxer с одним
-`playlist_path` и одним `hls_segment_filename` pattern на весь runtime потока.
-Это значит, что прямо сейчас мы не можем честно менять диск на каждый сегмент
-без переделки native ingest writer.
+### Phase 1: `ArchiveStorage` path abstraction
 
-### Phase 1: stream-level placement
+- [x] Add `SesameDvr.Storage.ArchiveStorage`.
+- [x] Implement legacy SingleVolume resolver:
+  - segment root;
+  - camera path;
+  - hour path;
+  - segment full path;
+  - preview full path.
+- [ ] Add legacy init path helpers to `ArchiveStorage`.
+- [ ] Replace direct `Config.segments_root`/`Config.segment_camera_path` usage
+  in read-side modules with `ArchiveStorage` where possible.
+- [x] Preserve current behavior byte-for-byte in legacy mode for the new
+  abstraction.
+- [x] Add tests for path traversal protection and inside-root checks.
 
-Первый полезный и относительно безопасный MVP:
+### Phase 2: local `HourIndex`
 
-- [ ] при старте ingest `VolumeManager.choose_write_volume(camera, :runtime_start)`
-  выбирает один write-volume;
-- [ ] весь поток до следующего restart пишет в один volume;
-- [ ] 900 потоков распределяются по дискам, поэтому суммарная write-нагрузка
-  размазывается по HDD;
-- [ ] при падении volume потоки, которые писали туда, рестартятся и получают
-  другой healthy volume;
-- [ ] уже записанная часть архива на упавшем volume становится недоступной, но
-  остальные камеры/диски продолжают работать.
+- [x] Add `SesameDvr.Storage.HourIndex`.
+- [x] Implement `.hour_index.term` encode/decode with version validation.
+- [x] Implement hour folder scanner for:
+  - new self-initializing `.fmp4`;
+  - legacy HLS fMP4 `.m4s`.
+- [ ] Add legacy init metadata lookup for `.m4s` hour indexes.
+- [x] Implement local fingerprint:
+  - directory `mtime`;
+  - directory `size`;
+  - file count.
+- [ ] Add extended sampled file stats for conflict/debug:
+  - optional sampled file stats for conflict/debug.
+- [x] Implement stale/missing detection:
+  - if index missing -> scan and write;
+  - if fingerprint stale -> rescan only this hour.
+- [ ] Add invalid-term quarantine:
+  - if invalid term -> quarantine/overwrite after successful scan.
+- [x] Add hour-index import from legacy snapshot entries:
+  - group entries by hour;
+  - create `.hour_index.term` payload per hour.
+- [ ] Add full legacy `.segment_index.term` migration command:
+  - read `.segment_index.term`;
+  - write `.hour_index.term` per hour;
+  - verify against real files;
+  - fallback to filesystem scan for missing/stale entries.
+- [x] Add tests:
+  - build hour index from scan;
+  - build hour index from legacy `.segment_index.term`;
+  - stale index rebuild.
+- [ ] Add tests:
+  - invalid term recovery.
 
-Ограничение: один очень тяжёлый поток всё ещё упирается в один диск. Для нашей
-модели с сотнями камер это приемлемый первый шаг.
+### Phase 3: per-volume `GlobalCatalog`
 
-### Phase 2: epoch/hour-level placement
+- [x] Add `SesameDvr.Storage.GlobalCatalog`.
+- [x] Store one catalog per volume:
+  - `<volume.root>/.sesame-dvr/global_segment_catalog.term`;
+  - atomic temp + rename writes.
+- [ ] Implement startup load:
+  - read all online volume catalogs;
+  - merge into in-memory catalog;
+  - mark missing/offline volume placements unavailable.
+- [x] Implement audit/rebuild foundation:
+  - scan each online volume for hour folders;
+  - ensure `.hour_index.term`;
+  - rebuild missing/stale local indexes;
+  - rebuild volume catalog from local hour summaries.
+- [ ] Implement conflict handling:
+  - duplicate identical segments across volumes dedup in read path;
+  - same `{camera, hour_key, filename, unix_ms}` with different size -> conflict
+    report and warning event;
+  - checksum only when needed to resolve equal-size suspicious duplicates.
+- [ ] Implement catalog cache invalidation by `{volume_id, hour_path,
+  generation}`.
+- [x] Add tests:
+  - merge catalogs from two volumes.
+- [ ] Add tests:
+  - recover lost catalog from hour indexes;
+  - detect duplicate/collision.
 
-Следующий шаг без полного custom muxer:
+### Phase 4: SegmentIndex rewrite around catalog/hour indexes
 
-- [ ] volume assignment можно менять на границах epoch/hour через controlled
-  ingest restart;
-- [ ] перезапуск не должен быть частым: например, не чаще часа или при
-  дисковом pressure;
-- [ ] `InitMap`/playlist discontinuity должны корректно отражать смену output
-  root.
+- [ ] Replace full historical in-memory `entries_array` ownership with:
+  - in-memory global catalog view;
+  - hot live cache;
+  - LRU hour index cache;
+  - range cache per camera.
+- [ ] Keep public API compatibility:
+  - `live_entries/2`;
+  - `live_playlist/2`;
+  - `entries_in_range/3`;
+  - `archive_playlist/3`;
+  - `ranges/1`;
+  - `latest_entry/1`.
+- [ ] Implement `ranges/1` from catalog summaries only.
+- [ ] Implement `entries_in_range/3`:
+  - find intersecting hours;
+  - load only needed `.hour_index.term`;
+  - filter by range;
+  - merge by `{unix_ms, filename, volume_id}`;
+  - dedup identical segments.
+- [ ] Implement archive playlist from merged entries.
+- [ ] Implement live restore after restart:
+  - find newest online hours from catalog;
+  - load needed hour indexes;
+  - fill hot live cache.
+- [ ] Keep legacy `.segment_index.term` only as migration input, not as the new
+  primary snapshot.
+- [ ] Add tests:
+  - status ranges without full entries in RAM;
+  - archive query across multiple volumes;
+  - offline volume produces gaps;
+  - duplicate segment dedup;
+  - legacy archive read.
 
-Ограничение: это всё ещё не per-segment RAID, но позволяет постепенно
-переносить новые часы на другие диски.
+### Phase 5: HTTP router and nginx-friendly volume URLs
 
-### Phase 3: real per-segment placement
+- [ ] Add route:
+  - `GET /dvr/v/:volume_id/:camera/*relative`.
+- [ ] Resolve through `ArchiveStorage` and catalog, not raw `Path.join`.
+- [ ] Preserve legacy `/dvr/:camera/*relative` read path for old URLs.
+- [ ] Add CORS/range/cache headers matching current DVR media behavior.
+- [ ] Add tests:
+  - valid volume segment;
+  - offline volume 404/gap behavior;
+  - path traversal rejected;
+  - legacy URL still works.
 
-Полная модель ближе к Flussonic:
+### Phase 6: preview cache beside source shard
 
-- [ ] отказаться от FFmpeg HLS muxer как владельца файловой раскладки или
-  добавить custom segment writer в `ffmpeg_nif`;
-- [ ] целевой формат для нового writer: self-initializing fMP4 segments
-  `YYYY/MM/DD/HH/<unix_ms>.fmp4`, чтобы каждый segment был самодостаточным и не
-  зависел от `init.mp4` на конкретном volume;
-- [ ] если self-initializing writer откладывается, временно сохранить HLS fMP4
-  `.m4s` model, но сделать init-файлы volume-safe: versioned init files должны
-  лежать в metadata root и дублироваться на все readable volumes, где есть или
-  могут появиться сегменты этой камеры;
-- [ ] перед записью каждого segment спрашивать `VolumeManager` о target volume;
-- [ ] писать во временный файл на том же volume и atomically rename в финальный
-  path;
-- [ ] после rename отправлять `SegmentIndex.segment_created(camera, path,
-  %{volume_id: id, duration: duration, duration_exact: true})`;
-- [ ] при ошибке записи быстро retry на другом healthy volume, если segment
-  ещё можно сохранить без нарушения timeline.
+- [ ] Move preview path resolver behind `ArchiveStorage`.
+- [ ] New preview path for fMP4 shard:
+  - `<hour_path>/.previews/<unix_ms>_preview.mp4`;
+  - `<hour_path>/.previews/<unix_ms>_preview.jpg`.
+- [ ] For legacy mode, keep current preview lookup until migration, then allow
+  regeneration beside source shard.
+- [ ] Latest preview lookup:
+  - ask SegmentIndex/latest entry;
+  - resolve preview path beside that entry;
+  - if missing, fallback to generation workflow.
+- [ ] Timestamp preview lookup:
+  - find nearest segment entry through catalog/hour indexes;
+  - resolve preview beside entry;
+  - regenerate if missing and source segment is online.
+- [ ] Retention:
+  - deleting a segment/hour deletes adjacent `.previews`;
+  - losing previews is acceptable.
+- [ ] Add tests for preview path generation on fMP4 and legacy entries.
 
-## Metadata, init files и snapshots
+### Phase 7: centralized events remain outside archive volumes
 
-Для multi-volume нельзя держать критичную metadata только на archive HDD:
+- [ ] Keep ONVIF event storage centralized:
+  - current `SESAME_DVR_ONVIF_EVENTS_DIR`;
+  - current default under configured event root.
+- [ ] Do not include ONVIF events in volume catalog.
+- [ ] Ensure backup/runbook documents events as separate backup target.
+- [ ] Make timeline playback tolerant of archive gaps:
+  - events may exist for offline video intervals;
+  - player shows video gap and event markers independently.
+- [ ] Keep event retention independent from segment retention.
 
-- [ ] перенести `.segment_index.term` в
-  `<metadataRoot>/metadata/segment_indexes/<camera>.term`;
-- [ ] перенести `init_map.json` и canonical versioned init files в
-  `<metadataRoot>/metadata/init/<camera>/...`;
-- [ ] добавить `InitReplicator`: при старте камеры, смене epoch/init и
-  добавлении нового volume копировать актуальные init files на все readable
-  volumes; запись делать через temp file + rename;
-- [ ] playlist может ссылаться либо на stable metadata URL для init, либо на
-  volume-local copy. Для HLS compatibility проще начать с stable metadata URL,
-  а volume-local copies оставить как recovery/cache слой;
-- [ ] legacy loader должен читать старые `.segment_index.term` из camera dir,
-  но новый save должен писать в metadata root;
-- [ ] snapshot должен включать storage schema version и volume ids.
+### Phase 8: self-initializing fMP4 writer
 
-## Retention
+- [ ] Add native writer mode in `ffmpeg_nif` for self-initializing `.fmp4`
+  segments.
+- [ ] Target filename:
+  - `YYYY/MM/DD/HH/<unix_ms>.fmp4`.
+- [ ] Each `.fmp4` contains init boxes and media fragment.
+- [ ] Writer flow:
+  - select writable volume per segment;
+  - write temp file on same filesystem;
+  - atomic rename to final filename;
+  - emit exact metadata:
+    - `unix_ms`;
+    - `duration`;
+    - `duration_exact`;
+    - codecs;
+    - size;
+    - source timing/debug fields.
+- [ ] Update current hour index in memory and flush periodically.
+- [ ] Update per-volume catalog after hour index flush.
+- [ ] On crash, startup audit rescans dirty active hours.
+- [ ] Add fallback behavior:
+  - if selected volume offline/full/read-only, choose fallback;
+  - if no writable volume, mark camera archive error and stop/degrade runtime.
+- [ ] Add tests/smoke:
+  - self-initializing segment can be read without external init;
+  - per-segment volume distribution;
+  - volume failure mid-run;
+  - crash before/after hour index flush.
 
-- [ ] `Retention.Cleaner.cleanup/3` должен принимать не один `segments_root`, а
-  storage snapshot/volume list.
-- [ ] cleanup должен проходить по всем healthy/readable volumes.
-- [ ] недоступный volume не должен блокировать cleanup остальных.
-- [ ] после удаления на любом volume вызывать
-  `SegmentIndex.archive_changed(camera, {:retention_deleted, volume_id})`.
-- [ ] budgets (`max expired dirs/files`) должны применяться per volume, чтобы
-  один диск не монополизировал cleanup window.
+### Phase 9: write policy and volume state
 
-## Disk health и mount safety
+- [ ] Add `VolumeManager` GenServer:
+  - track online/mounted/full/read-only state;
+  - collect free/total bytes;
+  - expose candidates for writer;
+  - exclude unsafe volumes.
+- [ ] Add write policy implementation:
+  - `single`;
+  - `round_robin`;
+  - `weighted_round_robin`;
+  - `least_used` fallback;
+  - scope `global` and `camera`.
+- [ ] Persist cursors in per-volume `volume_write_state.term`.
+- [ ] Recover cursors if state missing:
+  - use latest online entry per camera;
+  - fallback to least-used/first writable.
+- [ ] Add event log records for volume transitions and writer fallback.
 
-Обязательные production guards:
+### Phase 10: retention in MultiVolume
 
-- [ ] path volume должен быть exact mount point из `/proc/self/mountinfo`;
-- [ ] path не должен совпадать с `/`, `/var`, `dvrRoot` или metadata root,
-  если это не явный dev-mode;
-- [ ] если mount point исчез, volume сразу становится unavailable для write;
-- [ ] если free space ниже reserve, volume становится read-only/full;
-- [ ] boot не должен создавать archive volume directory поверх
-  несмонтированного HDD, иначе можно случайно начать писать в root filesystem;
-- [ ] UI должен явно показывать `mounted`, `unmounted`, `full`, `draining`,
-  `read-only`, `write-active`.
+- [ ] Implement retention over GlobalCatalog summaries.
+- [ ] Whole-hour fast path:
+  - mark placement `deleting`;
+  - delete hour folder;
+  - remove placement from per-volume catalog;
+  - invalidate range/hour/live/preview caches.
+- [ ] Partial boundary cleanup:
+  - load `.hour_index.term`;
+  - split expired/kept segments;
+  - delete expired files;
+  - delete adjacent previews;
+  - rewrite `.hour_index.term`;
+  - update generation/summary in volume catalog.
+- [ ] Offline volume behavior:
+  - mark placement `retention_pending`;
+  - preserve catalog record;
+  - run cleanup when volume returns online.
+- [ ] Writer interaction:
+  - never delete active open segment;
+  - apply grace period for current/previous hour;
+  - if needed, move writer to a fresh shard before cleanup.
+- [ ] Add tests:
+  - whole-hour delete;
+  - boundary partial delete;
+  - offline retention_pending;
+  - read path during cleanup.
 
-## Add/remove/drain/migrate
+### Phase 11: migration and reverse merge
 
-- [ ] `enabled=false`: volume читается, но не принимает новые writes.
-- [ ] `draining=true`: новые writes запрещены, retention продолжает работать.
-- [ ] `remove`: безопасно только если volume пустой или пользователь
-  подтверждает потерю лежащего на нём архива.
-- [ ] `migrate`: future optional, copy segments с одного volume на другие с
-  обновлением `volume_id` в index/snapshot. Это дорогая операция и не нужна для
-  MVP.
+- [ ] SingleVolume -> new storage layer:
+  - normalize legacy root as volume;
+  - build `.hour_index.term` from legacy `.segment_index.term` and filesystem;
+  - write per-volume catalog;
+  - switch read path to catalog/hour indexes.
+- [ ] MultiVolume enablement:
+  - add additional writable volumes;
+  - run audit;
+  - enable self-initializing fMP4 writer.
+- [ ] Reverse merge MultiVolume -> SingleVolume:
+  - stop writer or enter maintenance mode;
+  - copy hour folders from all volumes into one target volume;
+  - identical duplicate files: keep one;
+  - same filename/time but different content: stop this hour and write conflict
+    report;
+  - rebuild `.hour_index.term` on target;
+  - rebuild catalog for target;
+  - verify status ranges before/after.
+- [ ] Add migration CLI:
+  - dry-run;
+  - audit;
+  - rebuild-hour-indexes;
+  - rebuild-catalog;
+  - reverse-merge report.
 
-## API/UI
+### Phase 12: API/UI
 
-Новые endpoints:
+- [ ] Add `GET /api/storage/volumes`.
+- [ ] Add volume status fields:
+  - online/offline;
+  - mounted/unmounted;
+  - writable/read-only/full;
+  - free/total bytes;
+  - active writes;
+  - catalog shard count;
+  - retention pending count;
+  - last error.
+- [ ] Add actions:
+  - enable/disable volume;
+  - writable on/off;
+  - drain;
+  - rebuild catalog;
+  - audit volume.
+- [ ] Add Settings UI block for storage volumes and write policy.
+- [ ] Add Dashboard storage health summary.
+- [ ] Add stream detail: current/last write volume and archive gaps.
+- [ ] Add archive timeline gap reason for offline volume.
 
-- [ ] `GET /api/storage/volumes`
-  - status каждого volume;
-  - mount/free/used/write load;
-  - active write set;
-  - counters по сегментам/камерам.
-- [ ] `POST /api/storage/volumes/:id/drain`
-- [ ] `POST /api/storage/volumes/:id/enable`
-- [ ] `POST /api/storage/volumes/:id/disable`
-- [ ] `POST /api/storage/volumes/rebalance` только после появления безопасной
-  политики.
+### Phase 13: testing and rollout
 
-UI:
+- [ ] Unit tests:
+  - config loader/writer;
+  - mountinfo parser;
+  - volume safety;
+  - HourIndex scan/encode/decode/rebuild;
+  - GlobalCatalog merge/rebuild/conflicts;
+  - ArchiveStorage path resolving;
+  - write policy;
+  - retention partial cleanup.
+- [ ] Integration tests:
+  - legacy SingleVolume -> new storage layer;
+  - two temp volumes with archive query spanning both;
+  - offline volume produces playback/status gaps;
+  - reverse merge into one volume;
+  - crash recovery with stale/missing catalogs.
+- [ ] Production smoke:
+  - 10-20 test streams on 2 mount points;
+  - disable one mount point;
+  - confirm writes continue on remaining volume;
+  - confirm playback gaps only for offline volume;
+  - re-enable volume and run audit.
+- [ ] Rollout order:
+  - hidden feature flag in legacy mode;
+  - SingleVolume through new storage layer;
+  - read path through catalog;
+  - self-initializing fMP4 writer on one test camera;
+  - MultiVolume writer on test server;
+  - production opt-in per server.
 
-- [ ] в Settings добавить блок DVR storage;
-- [ ] в Dashboard добавить storage health;
-- [ ] в Streams/selected stream показывать текущий write volume;
-- [ ] в archive timeline показывать gaps из-за unavailable volume как отдельную
-  причину, не смешивая с отсутствием записи.
+## Acceptance Criteria
 
-## Тестовый план
-
-- [ ] unit: config loader/writer для `dvrStorage`.
-- [ ] unit: mountinfo parser.
-- [ ] unit: `ArchiveStorage` path resolving, inside-root protection.
-- [ ] unit: `VolumeManager.choose_write_volume` с `active`, weights,
-  free-space reserve, disabled/draining/full volumes.
-- [ ] unit: `StorageLayout.segment_entry_from_path` с volume context.
-- [ ] unit: `SegmentIndex` snapshot migration старый->новый.
-- [ ] unit: playlist segment URI содержит volume id.
-- [ ] integration: два temp volumes, один legacy root, один camera archive
-  spans both volumes, ranges объединяются корректно.
-- [ ] integration: volume disappears, playlist/ranges показывают gap, новые
-  writes уходят на другой volume.
-- [ ] integration: retention удаляет expired data на обоих volumes и не падает
-  при недоступном volume.
-- [ ] production smoke: 10-20 test streams на 2 mount points, затем отключение
-  одного mount point и проверка продолжения записи.
-
-## Rollout plan
-
-- [ ] `P0`: добавить этот TODO и согласовать модель config/URL.
-- [ ] `P1`: реализовать read-only storage abstraction без изменения writer:
-  legacy behavior должен остаться byte-for-byte совместимым.
-- [ ] `P1`: добавить `VolumeManager` и `/api/storage/volumes`, но writer ещё
-  пишет в legacy root.
-- [ ] `P1`: поддержать multi-volume read/index для заранее созданных тестовых
-  сегментов.
-- [ ] `P2`: stream-level placement для `ffmpeg_nif` и `ffmpeg` producer.
-- [ ] `P2`: multi-volume `SegmentWatcher`.
-- [ ] `P2`: retention по всем volumes.
-- [ ] `P2`: admin UI для volume health и текущего write volume потока.
-- [ ] `P3`: controlled hour-level reassignment.
-- [ ] `P3`: ingest telemetry, startup milestones и stalled/recovered events.
-- [ ] `P4`: native per-segment writer/self-initializing fMP4 с точной segment
-  metadata в `SegmentIndex`.
-- [ ] `P4`: drain/migrate tooling.
-- [ ] `P4`: HLS playlist ETag/304 и discontinuity по init epoch/base decode
-  time.
-- [ ] `P5`: отдельный replication/cross-replication track для настоящей
-  отказоустойчивости архива.
+- [ ] Legacy archive continues to play without moving files.
+- [ ] New `.fmp4` segments are self-initializing and playable without external
+  init files.
+- [ ] Server can rebuild catalogs from volumes after deleting all
+  `global_segment_catalog.term` files.
+- [ ] Server can rebuild `.hour_index.term` for a stale/missing hour.
+- [ ] `recording_status.json` returns only online ranges.
+- [ ] Archive playlist across multiple volumes is time-ordered and deduped.
+- [ ] Offline volume creates gaps, not server errors.
+- [ ] Writer skips offline/read-only/full volumes.
+- [ ] Retention deletes full hours and partial boundary hours correctly.
+- [ ] Offline retention creates `retention_pending` and clears it when volume
+  returns.
+- [ ] Preview cache can be deleted and regenerated from online source segment.
+- [ ] ONVIF events remain available independently of archive volume state.
+- [ ] Reverse merge into one volume succeeds by copying folders, or produces a
+  deterministic conflict report.
 
 ## Главные риски
 
-- `ffmpeg_nif`/FFmpeg HLS muxer сейчас не умеет динамически выбирать диск на
-  каждый сегмент.
-- Если оставить единственный `init.mp4` только на одном archive volume, потеря
-  этого volume может ломать воспроизведение сегментов на других volume.
-  Ближайшее решение проще self-initializing fMP4: canonical init files в
-  metadata root плюс репликация init на все readable volumes.
-- Snapshot и `relative` path без `volume_id` не описывают multi-volume архив.
-- Нельзя начинать писать в directory, если HDD не смонтирован: это главный
-  production footgun.
-- Полная сохранность архива не решается этим RAID-0/JBOD; для неё нужен второй
-  сервер и replication/backfill.
+- Current FFmpeg HLS muxer cannot do true per-segment volume placement. The
+  self-initializing fMP4 writer is mandatory before enabling MultiVolume writes.
+- Catalog and hour indexes are cache-like but operationally important. Startup
+  audit and recovery must be reliable before production rollout.
+- Partial retention must not race active writer. Current/previous hour needs
+  grace or writer coordination.
+- Legacy `.m4s` depends on init files. Those files must stay readable inside the
+  legacy volume tree until old data expires or is migrated.
+- Reverse merge can hit filename conflicts if clocks or duplicate files differ.
+  Those conflicts must stop the affected hour instead of being resolved
+  silently.

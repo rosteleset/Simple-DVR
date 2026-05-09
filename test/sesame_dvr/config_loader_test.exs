@@ -364,5 +364,84 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "loads multi-volume storage config" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "dvrRoot" => "/var/dvr",
+               "storage" => %{
+                 "mode" => "multi-volume",
+                 "requireMountpoints" => true,
+                 "volumes" => [
+                   %{
+                     "id" => "archive-a",
+                     "root" => "/mnt/archive-a",
+                     "enabled" => true,
+                     "writable" => true,
+                     "weight" => "2",
+                     "minFreeBytes" => "1073741824",
+                     "maxUsagePercent" => "92",
+                     "role" => "primary"
+                   },
+                   %{
+                     "id" => "archive-b",
+                     "root" => "/mnt/archive-b",
+                     "enabled" => false,
+                     "writable" => false,
+                     "role" => "readonly"
+                   }
+                 ],
+                 "writePolicy" => %{
+                   "type" => "weighted-round-robin",
+                   "scope" => "camera",
+                   "volumeId" => "archive-a",
+                   "fallback" => "readonly"
+                 }
+               },
+               "cameras" => []
+             })
+
+    assert config.storage.mode == "multi_volume"
+    assert config.storage.require_mountpoints == true
+    assert Enum.map(config.storage.volumes, & &1.id) == ["archive-a", "archive-b"]
+    assert hd(config.storage.volumes).weight == 2
+    assert hd(config.storage.volumes).min_free_bytes == 1_073_741_824
+    assert hd(config.storage.volumes).max_usage_percent == 92
+    assert Enum.at(config.storage.volumes, 1).enabled == false
+    assert Enum.at(config.storage.volumes, 1).writable == false
+    assert config.storage.write_policy.type == "weighted_round_robin"
+    assert config.storage.write_policy.scope == "camera"
+    assert config.storage.write_policy.volume_id == "archive-a"
+    assert config.storage.write_policy.fallback == "readonly"
+  end
+
+  test "rejects invalid storage config" do
+    assert {:error, {:invalid_storage_volume, 0, :invalid_root}} =
+             Loader.from_map(%{
+               "storage" => %{
+                 "volumes" => [
+                   %{"id" => "archive-a", "root" => "relative/path"}
+                 ]
+               }
+             })
+
+    assert {:error, :duplicate_storage_volume_id} =
+             Loader.from_map(%{
+               "storage" => %{
+                 "volumes" => [
+                   %{"id" => "archive-a", "root" => "/mnt/a"},
+                   %{"id" => "archive-a", "root" => "/mnt/b"}
+                 ]
+               }
+             })
+
+    assert {:error, :invalid_storage_write_policy_volume} =
+             Loader.from_map(%{
+               "storage" => %{
+                 "volumes" => [%{"id" => "archive-a", "root" => "/mnt/a"}],
+                 "writePolicy" => %{"volumeId" => "missing"}
+               }
+             })
+  end
+
   defp legacy_key(suffix), do: "ems" <> "Lite" <> suffix
 end
