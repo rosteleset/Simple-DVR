@@ -1,0 +1,191 @@
+defmodule SesameDvr.Storage.CatalogReader do
+  @moduledoc false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.PlaylistEntries
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeStatus
+
+  def load(%Config{} = config, opts \\ []) do
+    storage = Config.storage(config)
+
+    status_snapshot =
+      Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
+
+    online_ids = online_volume_ids(status_snapshot)
+
+    volumes =
+      storage.volumes
+      |> Enum.filter(&MapSet.member?(online_ids, &1.id))
+
+    catalogs =
+      volumes
+      |> Enum.flat_map(fn volume ->
+        case GlobalCatalog.load(volume) do
+          {:ok, catalog} -> [catalog]
+          :error -> []
+        end
+      end)
+
+    %{
+      catalog: GlobalCatalog.merge(catalogs),
+      volumesById: Map.new(volumes, &{&1.id, &1})
+    }
+  end
+
+  def ranges(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
+    segment_duration = Keyword.get(opts, :segment_duration, config.segment_duration)
+
+    view.catalog.cameras
+    |> Map.get(camera_name, %{})
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.flat_map(&summary_ranges/1)
+    |> merge_ranges(segment_duration)
+  end
+
+  def entries_in_range(%Config{} = config, camera_name, from_unix, to_unix, opts \\ [])
+      when is_binary(camera_name) and is_integer(from_unix) and is_integer(to_unix) do
+    view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
+    segment_duration = Keyword.get(opts, :segment_duration, config.segment_duration)
+
+    view.catalog.cameras
+    |> Map.get(camera_name, %{})
+    |> Enum.flat_map(fn {_hour_key, placements} ->
+      placements
+      |> Enum.filter(&placement_intersects?(&1, from_unix, to_unix))
+      |> Enum.flat_map(&placement_entries(view.volumesById, camera_name, &1, opts))
+    end)
+    |> Enum.filter(&entry_intersects?(&1, from_unix, to_unix, segment_duration))
+    |> dedupe_entries()
+    |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
+  end
+
+  def playlist_entries(%Config{} = config, camera_name, from_unix, to_unix, opts \\ []) do
+    config
+    |> entries_in_range(camera_name, from_unix, to_unix, opts)
+    |> then(&PlaylistEntries.build(config, camera_name, &1))
+  end
+
+  defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
+    volumes
+    |> Enum.filter(&Map.get(&1, :online))
+    |> Enum.map(& &1.id)
+    |> MapSet.new()
+  end
+
+  defp online_volume_ids(_status_snapshot), do: MapSet.new()
+
+  defp summary_ranges(%{summary: %{ranges: ranges}}) when is_list(ranges), do: ranges
+  defp summary_ranges(_placement), do: []
+
+  defp merge_ranges([], _segment_duration), do: []
+
+  defp merge_ranges(ranges, segment_duration) do
+    ranges
+    |> Enum.sort_by(& &1.from)
+    |> Enum.reduce([], &merge_range(&2, &1, segment_duration))
+    |> Enum.reverse()
+  end
+
+  defp merge_range([], range, _segment_duration), do: [range]
+
+  defp merge_range([current | rest], range, segment_duration) do
+    current_end = current.from + current.duration
+    range_end = range.from + range.duration
+    allowed_gap = max(segment_duration * 0.5, 1)
+
+    if range.from <= current_end + allowed_gap do
+      [%{from: current.from, duration: max(current_end, range_end) - current.from} | rest]
+    else
+      [range, current | rest]
+    end
+  end
+
+  defp placement_intersects?(placement, from_unix, to_unix) do
+    placement
+    |> summary_ranges()
+    |> Enum.any?(&range_intersects?(&1, from_unix, to_unix))
+  end
+
+  defp range_intersects?(%{from: range_from, duration: duration}, from_unix, to_unix)
+       when is_number(range_from) and is_number(duration) do
+    range_to = range_from + duration
+    range_from < to_unix and range_to > from_unix
+  end
+
+  defp range_intersects?(_range, _from_unix, _to_unix), do: false
+
+  defp placement_entries(volumes_by_id, camera_name, %{volume_id: volume_id} = placement, opts) do
+    with %Volume{} = volume <- Map.get(volumes_by_id, volume_id),
+         hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path),
+         {:ok, index} <- load_hour_index(volume, camera_name, hour_path, opts) do
+      index.segments
+      |> Enum.map(&segment_entry(index, volume, &1))
+    else
+      _other -> []
+    end
+  end
+
+  defp load_hour_index(%Volume{} = volume, camera_name, hour_path, opts) do
+    full_path = Path.join(volume.root, hour_path)
+
+    if Keyword.get(opts, :ensure_indexes, false) do
+      hour_key = hour_path_to_key(hour_path, camera_name)
+      HourIndex.ensure(camera_name, hour_key, full_path, opts)
+    else
+      HourIndex.load(full_path)
+    end
+  end
+
+  defp hour_path_to_key(hour_path, camera_name) do
+    hour_path
+    |> String.split("/", trim: true)
+    |> case do
+      ["segments", ^camera_name | parts] -> Path.join(parts)
+      parts -> Path.join(parts)
+    end
+  end
+
+  defp segment_entry(index, %Volume{} = volume, segment) do
+    %{
+      relative: Path.join(index.hour_key, segment.filename),
+      unix: segment.unix,
+      unix_ms: Map.get(segment, :unix_ms, segment.unix * 1_000),
+      hour_key: index.hour_key,
+      duration: Map.get(segment, :duration),
+      duration_exact: Map.get(segment, :duration_exact),
+      layout: Map.get(segment, :layout) || index.layout,
+      size: Map.get(segment, :size),
+      volume_id: volume.id
+    }
+    |> drop_nil_values()
+  end
+
+  defp entry_intersects?(entry, from_unix, to_unix, segment_duration) do
+    entry_from = entry.unix
+    entry_to = entry_from + Map.get(entry, :duration, segment_duration)
+    entry_from < to_unix and entry_to > from_unix
+  end
+
+  defp dedupe_entries(entries) do
+    entries
+    |> Enum.reduce(%{}, fn entry, acc ->
+      key = {
+        Map.get(entry, :unix_ms),
+        Path.basename(entry.relative),
+        Map.get(entry, :size)
+      }
+
+      Map.put_new(acc, key, entry)
+    end)
+    |> Map.values()
+  end
+
+  defp drop_nil_values(map) do
+    Map.reject(map, fn {_key, value} -> is_nil(value) end)
+  end
+end

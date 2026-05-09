@@ -9,6 +9,7 @@ defmodule SesameDvr.Boot do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Storage.CatalogAudit
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -27,6 +28,7 @@ defmodule SesameDvr.Boot do
     :ok = File.mkdir_p(config.dvr_root)
     :ok = File.mkdir_p(Config.segments_root(config))
     :ok = File.mkdir_p(Config.previews_root(config))
+    start_storage_catalog_audit(config)
 
     Enum.each(config.cameras, fn camera ->
       :ok = File.mkdir_p(Config.segment_camera_path(config, camera.name))
@@ -68,5 +70,24 @@ defmodule SesameDvr.Boot do
         reason: inspect(reason)
       }
     )
+  end
+
+  defp start_storage_catalog_audit(%Config{storage: nil}), do: :ok
+
+  defp start_storage_catalog_audit(%Config{} = config) do
+    case CatalogAudit.start_async(config) do
+      {:ok, _pid} ->
+        :ok
+
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        EventLogStore.append(:warning, "Storage catalog audit was not started", %{
+          source: "storage",
+          event: "storage_catalog_audit_start_failed",
+          reason: inspect(reason)
+        })
+    end
   end
 end

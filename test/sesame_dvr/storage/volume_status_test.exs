@@ -1,0 +1,148 @@
+defmodule SesameDvr.Storage.VolumeStatusTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.VolumeStatus
+
+  test "reports runtime state for configured volumes" do
+    root = tmp_dir()
+    root_a = Path.join(root, "a")
+    root_b = Path.join(root, "b")
+    root_c = Path.join(root, "c")
+    root_d = Path.join(root, "d")
+    volume_a = %Volume{id: "dvr-a", root: root_a, min_free_bytes: 100}
+    volume_b = %Volume{id: "dvr-b", root: root_b}
+    volume_c = %Volume{id: "dvr-c", root: root_c, max_usage_percent: 90}
+    volume_d = %Volume{id: "dvr-d", root: root_d, enabled: false}
+
+    Enum.each([volume_a, volume_b, volume_c, volume_d], &File.mkdir_p!(&1.root))
+
+    :ok =
+      GlobalCatalog.save(volume_a, %{
+        cameras: %{
+          "cam1" => %{
+            "2026/05/09/12" => [
+              %{retention_pending: false},
+              %{retention_pending: true}
+            ]
+          }
+        }
+      })
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        require_mountpoints: true,
+        volumes: [volume_a, volume_b, volume_c, volume_d],
+        write_policy: %WritePolicy{type: "weighted_round_robin", scope: "camera"}
+      }
+    }
+
+    mountinfo = """
+    1 0 8:1 / / rw,relatime - ext4 /dev/root rw
+    2 1 8:2 / #{volume_a.root} rw,relatime - ext4 /dev/sdb1 rw
+    3 1 8:3 / #{volume_b.root} ro,relatime - ext4 /dev/sdc1 ro
+    4 1 8:4 / #{volume_c.root} rw,relatime - ext4 /dev/sdd1 rw
+    5 1 8:5 / #{volume_d.root} rw,relatime - ext4 /dev/sde1 rw
+    """
+
+    snapshot =
+      VolumeStatus.snapshot(config,
+        mountinfo: mountinfo,
+        df: fn
+          ^root_a -> {:ok, disk(200, 300, 40)}
+          ^root_b -> {:ok, disk(200, 300, 40)}
+          ^root_c -> {:ok, disk(20, 480, 96)}
+          ^root_d -> {:ok, disk(200, 300, 40)}
+        end
+      )
+
+    assert snapshot.mode == "multi_volume"
+
+    assert snapshot.summary == %{
+             enabled: 3,
+             full: 1,
+             offline: 0,
+             online: 3,
+             readOnly: 1,
+             retentionPending: 1,
+             total: 4,
+             writable: 1
+           }
+
+    assert %{
+             state: "writable",
+             online: true,
+             writable: true,
+             catalogShardCount: 2,
+             retentionPendingCount: 1,
+             lastError: nil
+           } = volume(snapshot, "dvr-a")
+
+    assert %{
+             state: "read_only",
+             online: true,
+             writable: false,
+             readOnly: true,
+             lastError: "read_only"
+           } = volume(snapshot, "dvr-b")
+
+    assert %{state: "full", full: true, writable: false, lastError: "full"} =
+             volume(snapshot, "dvr-c")
+
+    assert %{state: "disabled", online: false, lastError: nil} = volume(snapshot, "dvr-d")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "marks required non-mountpoint roots offline" do
+    root = tmp_dir()
+    File.mkdir_p!(root)
+
+    config = %Config{
+      storage: %Storage{
+        require_mountpoints: true,
+        volumes: [%Volume{id: "nested", root: root}]
+      }
+    }
+
+    mountinfo = "1 0 8:1 / / rw,relatime - ext4 /dev/root rw\n"
+
+    snapshot =
+      VolumeStatus.snapshot(config,
+        mountinfo: mountinfo,
+        df: fn ^root -> {:ok, disk(200, 300, 40)} end
+      )
+
+    assert %{
+             mounted: true,
+             exactMountpoint: false,
+             online: false,
+             writable: false,
+             state: "offline",
+             lastError: "mountpoint_required"
+           } = volume(snapshot, "nested")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  defp volume(snapshot, id), do: Enum.find(snapshot.volumes, &(&1.id == id))
+
+  defp disk(available, used, percent) do
+    %{
+      filesystem: "/dev/test",
+      availableBytes: available,
+      usedBytes: used,
+      totalBytes: available + used,
+      usedPercent: percent
+    }
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_volume_status_#{System.unique_integer([:positive])}")
+  end
+end

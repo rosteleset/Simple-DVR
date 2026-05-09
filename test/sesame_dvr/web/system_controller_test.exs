@@ -7,6 +7,9 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.Archive.Orphans
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
@@ -116,6 +119,59 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_list(body["disks"])
     assert is_map(body["archiveOrphans"])
     assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
+  end
+
+  test "serves storage volume diagnostics" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_storage_volumes_#{System.unique_integer([:positive])}"
+      )
+
+    volume_root = Path.join(root, "volume-a")
+    File.mkdir_p!(volume_root)
+
+    old_store_state = :sys.get_state(Store)
+
+    config = %Config{
+      dvr_root: root,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [%Volume{id: "volume-a", root: volume_root}],
+        write_policy: %WritePolicy{type: "single", volume_id: "volume-a"}
+      }
+    }
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      File.rm_rf!(root)
+    end)
+
+    conn = conn(:get, "/api/storage/volumes") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "storage" => %{
+               "mode" => "multi_volume",
+               "summary" => %{"total" => 1},
+               "volumes" => [
+                 %{
+                   "id" => "volume-a",
+                   "root" => ^volume_root,
+                   "enabled" => true,
+                   "online" => online,
+                   "configuredWritable" => true,
+                   "totalBytes" => total_bytes
+                 }
+               ]
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert is_integer(total_bytes)
+    assert is_boolean(online)
   end
 
   test "deletes orphan archive and preview directories" do

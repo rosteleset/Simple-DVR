@@ -1,0 +1,386 @@
+defmodule SesameDvr.Storage.VolumeStatus do
+  @moduledoc false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.GlobalCatalog
+
+  def snapshot(%Config{} = config, opts \\ []) do
+    storage = Config.storage(config)
+    mountinfo = Keyword.get_lazy(opts, :mountinfo, &read_mountinfo/0)
+    mounts = parse_mountinfo(mountinfo)
+
+    volumes =
+      storage.volumes
+      |> Enum.map(&volume_status(&1, storage.require_mountpoints, mounts, opts))
+
+    %{
+      mode: storage.mode,
+      requireMountpoints: storage.require_mountpoints,
+      writePolicy: write_policy(storage.write_policy),
+      summary: summary(volumes),
+      volumes: volumes
+    }
+  end
+
+  def parse_mountinfo(content) when is_binary(content) do
+    content
+    |> String.split("\n", trim: true)
+    |> Enum.flat_map(&parse_mountinfo_line/1)
+  end
+
+  def parse_mountinfo(_content), do: []
+
+  defp volume_status(%Volume{} = volume, require_mountpoints, mounts, opts) do
+    root = Path.expand(volume.root)
+    root_exists? = exists?(root, opts)
+    mount = mount_for_path(root, mounts)
+    exact_mountpoint? = match?(%{mountPoint: ^root}, mount)
+    df = df(root, opts)
+    disk = if match?({:ok, _disk}, df), do: elem(df, 1), else: %{}
+    disk_error = if match?({:error, _reason}, df), do: elem(df, 1), else: nil
+    mounted? = mounted?(root_exists?, mount, mounts, disk_error)
+    read_only? = not is_nil(mount) and Map.get(mount, :readOnly, false)
+    full? = full?(volume, disk)
+
+    online? =
+      volume.enabled and root_exists? and mounted? and
+        (not require_mountpoints or exact_mountpoint?) and is_nil(disk_error)
+
+    writable? = online? and volume.writable and not read_only? and not full?
+    {catalog_shard_count, retention_pending_count} = catalog_counts(volume, online?)
+
+    %{
+      id: volume.id,
+      root: volume.root,
+      enabled: volume.enabled,
+      configuredWritable: volume.writable,
+      writable: writable?,
+      mounted: mounted?,
+      exactMountpoint: exact_mountpoint?,
+      mountpoint: mount && mount.mountPoint,
+      filesystem: disk[:filesystem],
+      online: online?,
+      readOnly: read_only?,
+      full: full?,
+      state: state(volume, online?, read_only?, full?, writable?),
+      freeBytes: disk[:availableBytes],
+      usedBytes: disk[:usedBytes],
+      totalBytes: disk[:totalBytes],
+      usedPercent: disk[:usedPercent],
+      minFreeBytes: volume.min_free_bytes,
+      maxUsagePercent: volume.max_usage_percent,
+      role: volume.role,
+      weight: volume.weight,
+      catalogShardCount: catalog_shard_count,
+      retentionPendingCount: retention_pending_count,
+      lastError:
+        last_error(
+          volume,
+          root_exists?,
+          mounted?,
+          exact_mountpoint?,
+          require_mountpoints,
+          disk_error,
+          read_only?,
+          full?
+        )
+    }
+  end
+
+  defp summary(volumes) do
+    %{
+      total: length(volumes),
+      enabled: Enum.count(volumes, & &1.enabled),
+      online: Enum.count(volumes, & &1.online),
+      writable: Enum.count(volumes, & &1.writable),
+      offline: Enum.count(volumes, &(&1.enabled and not &1.online)),
+      full: Enum.count(volumes, & &1.full),
+      readOnly: Enum.count(volumes, & &1.readOnly),
+      retentionPending: Enum.map(volumes, & &1.retentionPendingCount) |> Enum.sum()
+    }
+  end
+
+  defp write_policy(%WritePolicy{} = policy) do
+    %{
+      type: policy.type,
+      scope: policy.scope,
+      volumeId: policy.volume_id,
+      fallback: policy.fallback
+    }
+  end
+
+  defp write_policy(_policy), do: nil
+
+  defp mounted?(_root_exists?, mount, mounts, _disk_error) when mounts != [] do
+    not is_nil(mount)
+  end
+
+  defp mounted?(root_exists?, _mount, _mounts, nil), do: root_exists?
+  defp mounted?(_root_exists?, _mount, _mounts, _disk_error), do: false
+
+  defp parse_mountinfo_line(line) do
+    with [left, right] <- String.split(line, " - ", parts: 2),
+         left_fields when length(left_fields) >= 6 <- String.split(left, " "),
+         right_fields when length(right_fields) >= 3 <- String.split(right, " "),
+         mount_point <- Enum.at(left_fields, 4),
+         options <- Enum.at(left_fields, 5),
+         fs_type <- Enum.at(right_fields, 0),
+         source <- Enum.at(right_fields, 1) do
+      [
+        %{
+          mountPoint: mountinfo_unescape(mount_point),
+          options: String.split(options, ",", trim: true),
+          readOnly: "ro" in String.split(options, ",", trim: true),
+          filesystemType: fs_type,
+          source: source
+        }
+      ]
+    else
+      _other -> []
+    end
+  end
+
+  defp mount_for_path(path, mounts) do
+    mounts
+    |> Enum.filter(&inside_mount?(path, &1.mountPoint))
+    |> Enum.max_by(fn mount -> String.length(mount.mountPoint) end, fn -> nil end)
+  end
+
+  defp inside_mount?(path, mount_point) do
+    path == mount_point or String.starts_with?(path, mount_point <> "/") or mount_point == "/"
+  end
+
+  defp mountinfo_unescape(value) do
+    value
+    |> String.replace("\\040", " ")
+    |> String.replace("\\011", "\t")
+    |> String.replace("\\012", "\n")
+    |> String.replace("\\134", "\\")
+  end
+
+  defp exists?(path, opts) do
+    case Keyword.get(opts, :exists?) do
+      fun when is_function(fun, 1) -> fun.(path)
+      _other -> File.exists?(path)
+    end
+  end
+
+  defp df(path, opts) do
+    case Keyword.get(opts, :df) do
+      fun when is_function(fun, 1) -> fun.(path)
+      _other -> default_df(path)
+    end
+  end
+
+  defp default_df(path) do
+    case System.cmd("df", ["-Pk", path], stderr_to_stdout: true) do
+      {output, 0} ->
+        output
+        |> String.split("\n", trim: true)
+        |> Enum.drop(1)
+        |> List.first()
+        |> parse_df_line()
+
+      {_output, _status} ->
+        {:error, :df_failed}
+    end
+  rescue
+    _error -> {:error, :df_failed}
+  end
+
+  defp parse_df_line(line) when is_binary(line) do
+    case String.split(line, ~r/\s+/, trim: true) do
+      [filesystem, blocks, used, available, capacity, mount | _rest] ->
+        total_bytes = blocks |> parse_int() |> blocks_to_bytes()
+        used_bytes = used |> parse_int() |> blocks_to_bytes()
+
+        {:ok,
+         %{
+           filesystem: filesystem,
+           mount: mount,
+           totalBytes: total_bytes,
+           usedBytes: used_bytes,
+           availableBytes: available |> parse_int() |> blocks_to_bytes(),
+           usedPercent: percent_value(capacity, total_bytes, used_bytes)
+         }}
+
+      _other ->
+        {:error, :df_parse_failed}
+    end
+  end
+
+  defp parse_df_line(_line), do: {:error, :df_parse_failed}
+
+  defp full?(%Volume{} = volume, disk) do
+    below_min_free? =
+      is_integer(volume.min_free_bytes) and is_integer(disk[:availableBytes]) and
+        disk[:availableBytes] <= volume.min_free_bytes
+
+    above_max_usage? =
+      is_number(volume.max_usage_percent) and is_number(disk[:usedPercent]) and
+        disk[:usedPercent] >= volume.max_usage_percent
+
+    below_min_free? or above_max_usage?
+  end
+
+  defp state(%Volume{enabled: false}, _online?, _read_only?, _full?, _writable?), do: "disabled"
+  defp state(_volume, false, _read_only?, _full?, _writable?), do: "offline"
+  defp state(_volume, true, true, _full?, _writable?), do: "read_only"
+  defp state(_volume, true, _read_only?, true, _writable?), do: "full"
+  defp state(_volume, true, _read_only?, _full?, true), do: "writable"
+  defp state(_volume, true, _read_only?, _full?, false), do: "online"
+
+  defp last_error(
+         %Volume{enabled: false},
+         _root_exists?,
+         _mounted?,
+         _exact?,
+         _require?,
+         _disk_error,
+         _read_only?,
+         _full?
+       ),
+       do: nil
+
+  defp last_error(
+         _volume,
+         false,
+         _mounted?,
+         _exact?,
+         _require?,
+         _disk_error,
+         _read_only?,
+         _full?
+       ),
+       do: "root_missing"
+
+  defp last_error(
+         _volume,
+         _root_exists?,
+         false,
+         _exact?,
+         _require?,
+         _disk_error,
+         _read_only?,
+         _full?
+       ),
+       do: "not_mounted"
+
+  defp last_error(
+         _volume,
+         _root_exists?,
+         _mounted?,
+         false,
+         true,
+         _disk_error,
+         _read_only?,
+         _full?
+       ),
+       do: "mountpoint_required"
+
+  defp last_error(
+         _volume,
+         _root_exists?,
+         _mounted?,
+         _exact?,
+         _require?,
+         disk_error,
+         _read_only?,
+         _full?
+       )
+       when not is_nil(disk_error),
+       do: Atom.to_string(disk_error)
+
+  defp last_error(
+         _volume,
+         _root_exists?,
+         _mounted?,
+         _exact?,
+         _require?,
+         _disk_error,
+         true,
+         _full?
+       ),
+       do: "read_only"
+
+  defp last_error(
+         _volume,
+         _root_exists?,
+         _mounted?,
+         _exact?,
+         _require?,
+         _disk_error,
+         _read_only?,
+         true
+       ),
+       do: "full"
+
+  defp last_error(
+         _volume,
+         _root_exists?,
+         _mounted?,
+         _exact?,
+         _require?,
+         _disk_error,
+         _read_only?,
+         _full?
+       ),
+       do: nil
+
+  defp catalog_counts(_volume, false), do: {0, 0}
+
+  defp catalog_counts(%Volume{} = volume, true) do
+    case GlobalCatalog.load(volume) do
+      {:ok, %{cameras: cameras}} -> count_catalog(cameras)
+      :error -> {0, 0}
+    end
+  end
+
+  defp count_catalog(cameras) when is_map(cameras) do
+    cameras
+    |> Map.values()
+    |> Enum.flat_map(&Map.values/1)
+    |> List.flatten()
+    |> Enum.reduce({0, 0}, fn placement, {shards, pending} ->
+      pending = if Map.get(placement, :retention_pending), do: pending + 1, else: pending
+      {shards + 1, pending}
+    end)
+  end
+
+  defp parse_int(nil), do: nil
+  defp parse_int(value) when is_integer(value), do: value
+
+  defp parse_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {integer, _rest} -> integer
+      :error -> nil
+    end
+  end
+
+  defp blocks_to_bytes(nil), do: nil
+  defp blocks_to_bytes(blocks), do: blocks * 1024
+
+  defp percent_value(value, _total, _used) when is_binary(value) do
+    value
+    |> String.trim_trailing("%")
+    |> Float.parse()
+    |> case do
+      {float, _rest} -> float
+      :error -> nil
+    end
+  end
+
+  defp percent_value(_value, total, used) when is_integer(total) and total > 0 do
+    used / total * 100
+  end
+
+  defp percent_value(_value, _total, _used), do: nil
+
+  defp read_mountinfo do
+    File.read!("/proc/self/mountinfo")
+  rescue
+    _error -> ""
+  end
+end

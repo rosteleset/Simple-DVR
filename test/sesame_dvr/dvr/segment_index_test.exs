@@ -3,6 +3,9 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.SegmentIndexSnapshot
@@ -11,6 +14,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Storage.CatalogAudit
 
   setup do
     EventLogStore.clear()
@@ -184,6 +188,66 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              %{from: first_unix, duration: 8},
              %{from: gap_unix, duration: 4}
            ]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "serves explicit storage archive reads from catalog/hour indexes", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "volume-b")}
+    first_unix = 1_778_342_400
+    second_unix = first_unix + 4
+
+    write_archive_fmp4_segment_at_unix(
+      Path.join(volume_a.root, "segments"),
+      camera.name,
+      first_unix
+    )
+
+    write_archive_fmp4_segment_at_unix(
+      Path.join(volume_b.root, "segments"),
+      camera.name,
+      second_unix
+    )
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b],
+        write_policy: %WritePolicy{type: "weighted_round_robin", scope: "camera"}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    assert %{status: "ok"} =
+             CatalogAudit.audit(config, status_snapshot: online_status([volume_a, volume_b]))
+
+    pid = start_supervised!({SegmentIndex, camera})
+
+    assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 8}]
+
+    assert [
+             %{unix: ^first_unix, volume_id: "dvr-a"},
+             %{unix: ^second_unix, volume_id: "dvr-b"}
+           ] = SegmentIndex.entries_in_range(camera.name, first_unix - 1, second_unix + 5)
+
+    assert {:ok, playlist} =
+             SegmentIndex.archive_playlist(camera.name, first_unix - 1, second_unix + 5)
+
+    assert playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
+    assert playlist =~ "/dvr/v/dvr-b/#{camera.name}/"
+    assert playlist =~ "1778342400000.fmp4"
+    assert playlist =~ "1778342404000.fmp4"
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -1344,6 +1408,10 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   defp box(type, payload) do
     payload = IO.iodata_to_binary(payload)
     <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
+  end
+
+  defp online_status(volumes) do
+    %{volumes: Enum.map(volumes, &%{id: &1.id, online: true, writable: true})}
   end
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)

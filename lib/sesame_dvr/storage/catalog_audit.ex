@@ -1,0 +1,199 @@
+defmodule SesameDvr.Storage.CatalogAudit do
+  @moduledoc false
+
+  require Logger
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.EventLogStore
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.VolumeStatus
+
+  def start_async(%Config{} = config, opts \\ []) do
+    if storage_configured?(config) do
+      case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
+        nil ->
+          {:error, :task_supervisor_unavailable}
+
+        _pid ->
+          Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, fn ->
+            report = audit(config, opts)
+            log_report(report)
+            report
+          end)
+      end
+    else
+      :ok
+    end
+  end
+
+  def audit(%Config{} = config, opts \\ []) do
+    started_at = DateTime.utc_now()
+
+    if storage_configured?(config) or Keyword.get(opts, :include_implicit_legacy?, false) do
+      storage = Config.storage(config)
+
+      status_snapshot =
+        Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
+
+      status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
+
+      volumes =
+        Enum.map(storage.volumes, fn volume ->
+          audit_volume(volume, Map.get(status_by_id, volume.id), opts)
+        end)
+
+      report = %{
+        status: report_status(volumes),
+        startedAt: DateTime.to_iso8601(started_at),
+        completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+        mode: storage.mode,
+        summary: summary(volumes),
+        volumes: volumes
+      }
+
+      report
+    else
+      %{
+        status: "skipped",
+        reason: "implicit_legacy_storage",
+        startedAt: DateTime.to_iso8601(started_at),
+        completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+        mode: "single_volume",
+        summary: %{total: 0, audited: 0, skipped: 0, errors: 0, hours: 0, segments: 0},
+        volumes: []
+      }
+    end
+  end
+
+  defp audit_volume(%Volume{} = volume, %{online: true} = status, opts) do
+    result =
+      if Keyword.get(opts, :write, true) do
+        GlobalCatalog.rebuild(volume, opts)
+      else
+        {:ok, GlobalCatalog.build(volume, opts)}
+      end
+
+    case result do
+      {:ok, catalog} ->
+        {hours, segments, retention_pending} = catalog_counts(catalog)
+
+        %{
+          id: volume.id,
+          root: volume.root,
+          status: "audited",
+          online: true,
+          writable: status.writable,
+          catalogPath: GlobalCatalog.path(volume),
+          hours: hours,
+          segments: segments,
+          retentionPending: retention_pending
+        }
+
+      {:error, reason} ->
+        %{
+          id: volume.id,
+          root: volume.root,
+          status: "error",
+          online: true,
+          writable: status.writable,
+          catalogPath: GlobalCatalog.path(volume),
+          reason: inspect(reason),
+          hours: 0,
+          segments: 0,
+          retentionPending: 0
+        }
+    end
+  end
+
+  defp audit_volume(%Volume{} = volume, status, _opts) do
+    %{
+      id: volume.id,
+      root: volume.root,
+      status: "skipped",
+      online: false,
+      writable: false,
+      catalogPath: GlobalCatalog.path(volume),
+      reason: skip_reason(status),
+      hours: 0,
+      segments: 0,
+      retentionPending: 0
+    }
+  end
+
+  defp skip_reason(nil), do: "status_unavailable"
+  defp skip_reason(%{lastError: error}) when is_binary(error), do: error
+  defp skip_reason(%{state: state}) when is_binary(state), do: state
+  defp skip_reason(_status), do: "offline"
+
+  defp report_status(volumes) do
+    cond do
+      Enum.any?(volumes, &(&1.status == "error")) -> "error"
+      Enum.any?(volumes, &(&1.status == "audited")) -> "ok"
+      true -> "skipped"
+    end
+  end
+
+  defp summary(volumes) do
+    %{
+      total: length(volumes),
+      audited: Enum.count(volumes, &(&1.status == "audited")),
+      skipped: Enum.count(volumes, &(&1.status == "skipped")),
+      errors: Enum.count(volumes, &(&1.status == "error")),
+      hours: Enum.map(volumes, & &1.hours) |> Enum.sum(),
+      segments: Enum.map(volumes, & &1.segments) |> Enum.sum(),
+      retentionPending: Enum.map(volumes, & &1.retentionPending) |> Enum.sum()
+    }
+  end
+
+  defp catalog_counts(%{cameras: cameras}) when is_map(cameras) do
+    cameras
+    |> Map.values()
+    |> Enum.flat_map(&Map.values/1)
+    |> List.flatten()
+    |> Enum.reduce({0, 0, 0}, fn placement, {hours, segments, retention_pending} ->
+      count = get_in(placement, [:summary, :count]) || 0
+      pending = if Map.get(placement, :retention_pending), do: 1, else: 0
+      {hours + 1, segments + count, retention_pending + pending}
+    end)
+  end
+
+  defp catalog_counts(_catalog), do: {0, 0, 0}
+
+  defp storage_configured?(%Config{storage: nil}), do: false
+  defp storage_configured?(%Config{}), do: true
+
+  defp log_report(%{status: "ok"} = report) do
+    Logger.info(
+      "Storage catalog audit completed: volumes=#{report.summary.audited} hours=#{report.summary.hours}"
+    )
+
+    EventLogStore.append(:info, "Storage catalog audit completed", %{
+      source: "storage",
+      event: "storage_catalog_audit_completed",
+      status: report.status,
+      audited: report.summary.audited,
+      skipped: report.summary.skipped,
+      errors: report.summary.errors,
+      hours: report.summary.hours,
+      segments: report.summary.segments
+    })
+  end
+
+  defp log_report(report) do
+    Logger.warning(
+      "Storage catalog audit finished with status=#{report.status} errors=#{report.summary.errors}"
+    )
+
+    EventLogStore.append(:warning, "Storage catalog audit finished with warnings", %{
+      source: "storage",
+      event: "storage_catalog_audit_warning",
+      status: report.status,
+      audited: report.summary.audited,
+      skipped: report.summary.skipped,
+      errors: report.summary.errors,
+      hours: report.summary.hours,
+      segments: report.summary.segments
+    })
+  end
+end

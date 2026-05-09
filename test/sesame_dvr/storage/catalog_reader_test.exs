@@ -1,0 +1,98 @@
+defmodule SesameDvr.Storage.CatalogReaderTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.CatalogReader
+
+  test "reads online ranges and entries across volume catalogs" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
+
+    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume_b.root, "cam1", "2026/05/09/12", 1_778_342_404_000)
+    write_segment(volume_b.root, "cam1", "2026/05/09/13", 1_778_346_000_000)
+
+    config = config([volume_a, volume_b])
+    status_snapshot = online_status([volume_a, volume_b])
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    view = CatalogReader.load(config, status_snapshot: status_snapshot)
+
+    assert [
+             %{from: 1_778_342_400, duration: 8},
+             %{from: 1_778_346_000, duration: 4}
+           ] = CatalogReader.ranges(config, "cam1", view: view)
+
+    entries =
+      CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_410, view: view)
+
+    assert Enum.map(entries, & &1.volume_id) == ["dvr-a", "dvr-b"]
+
+    assert Enum.map(entries, & &1.relative) == [
+             "2026/05/09/12/1778342400000.fmp4",
+             "2026/05/09/12/1778342404000.fmp4"
+           ]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "excludes offline volume catalogs from read view" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
+
+    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume_b.root, "cam1", "2026/05/09/13", 1_778_346_000_000)
+
+    config = config([volume_a, volume_b])
+
+    assert %{status: "ok"} =
+             CatalogAudit.audit(config, status_snapshot: online_status([volume_a, volume_b]))
+
+    view =
+      CatalogReader.load(config,
+        status_snapshot: %{volumes: [%{id: "dvr-a", online: true}, %{id: "dvr-b", online: false}]}
+      )
+
+    assert [%{from: 1_778_342_400, duration: 4}] =
+             CatalogReader.ranges(config, "cam1", view: view)
+
+    entries =
+      CatalogReader.entries_in_range(config, "cam1", 1_778_342_000, 1_778_350_000, view: view)
+
+    assert Enum.map(entries, & &1.volume_id) == ["dvr-a"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  defp config(volumes) do
+    %Config{
+      segment_duration: 4,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: volumes,
+        write_policy: %WritePolicy{type: "weighted_round_robin", scope: "camera"}
+      }
+    }
+  end
+
+  defp online_status(volumes) do
+    %{volumes: Enum.map(volumes, &%{id: &1.id, online: true, writable: true})}
+  end
+
+  defp write_segment(root, camera, hour_key, unix_ms) do
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_catalog_reader_#{System.unique_integer([:positive])}")
+  end
+end

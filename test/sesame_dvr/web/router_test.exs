@@ -7,6 +7,9 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
@@ -225,6 +228,77 @@ defmodule SesameDvr.Web.RouterTest do
     assert range_conn.resp_body == "seg"
     assert get_resp_header(range_conn, "accept-ranges") == ["bytes"]
     assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
+  end
+
+  test "serves volume-addressed DVR media through ArchiveStorage", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume_root = Path.join(dvr_root, "volume-a")
+    relative = "2026/05/09/19/1778353200000.fmp4"
+    full_path = Path.join([volume_root, "segments", camera_name, relative])
+    File.mkdir_p!(Path.dirname(full_path))
+    File.write!(full_path, "volume-segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [
+              %Volume{id: "archive-a", root: volume_root},
+              %Volume{id: "archive-off", root: Path.join(dvr_root, "disabled"), enabled: false}
+            ],
+            write_policy: %WritePolicy{type: "single", volume_id: "archive-a"}
+          }
+      }
+    end)
+
+    conn =
+      conn(:get, "/dvr/v/archive-a/#{camera_name}/#{relative}")
+      |> put_req_header("origin", "https://video.freedom1.ru")
+      |> put_req_header("range", "bytes=0-5")
+      |> Router.call([])
+
+    assert conn.status == 206
+    assert conn.resp_body == "volume"
+    assert get_resp_header(conn, "content-type") == ["video/mp4"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
+    assert get_resp_header(conn, "content-range") == ["bytes 0-5/14"]
+    assert get_resp_header(conn, "cache-control") == ["public, max-age=31536000, immutable"]
+    assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
+
+    disabled_conn =
+      conn(:get, "/dvr/v/archive-off/#{camera_name}/#{relative}")
+      |> Router.call([])
+
+    assert disabled_conn.status == 404
+  end
+
+  test "rejects traversal in volume-addressed DVR media", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume_root = Path.join(dvr_root, "volume-a")
+    outside_path = Path.join(dvr_root, "outside.fmp4")
+    File.write!(outside_path, "secret")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [%Volume{id: "archive-a", root: volume_root}],
+            write_policy: %WritePolicy{type: "single", volume_id: "archive-a"}
+          }
+      }
+    end)
+
+    conn =
+      conn(:get, "/dvr/v/archive-a/#{camera_name}/../../outside.fmp4")
+      |> Router.call([])
+
+    assert conn.status == 404
   end
 
   test "checks static auth on native WHEP", %{

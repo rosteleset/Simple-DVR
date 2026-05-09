@@ -25,6 +25,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.StreamController
   alias SesameDvr.Web.SystemController
   alias SesameDvr.Web.WhepController
+  alias SesameDvr.Storage.ArchiveStorage
 
   @live_aliases MapSet.new([
                   "live.m3u8",
@@ -145,6 +146,10 @@ defmodule SesameDvr.Web.Router do
 
   get "/api/system/segment_index_profile" do
     SystemController.segment_index_profile(conn)
+  end
+
+  get "/api/storage/volumes" do
+    SystemController.storage_volumes(conn)
   end
 
   get "/api/config" do
@@ -291,6 +296,27 @@ defmodule SesameDvr.Web.Router do
     StreamController.disable(conn, name)
   end
 
+  get "/dvr/v/:volume_id/:camera/*relative_parts" do
+    config = SesameDvr.Config.Store.get()
+    volume = ArchiveStorage.volume(config, volume_id)
+    relative = Path.join(relative_parts)
+
+    cond do
+      not match?(%{enabled: true}, volume) ->
+        send_resp(conn, 404, "Not found")
+
+      relative == "." ->
+        send_resp(conn, 404, "Not found")
+
+      ingest_request?(relative_parts) ->
+        send_resp(conn, 404, "Not found")
+
+      true ->
+        full_path = ArchiveStorage.segment_path(volume, camera, relative)
+        send_dvr_file(conn, full_path, [camera | relative_parts])
+    end
+  end
+
   get "/dvr/*path_parts" do
     dvr_root = SesameDvr.Config.Store.get() |> Config.segments_root()
     requested = Path.join(path_parts)
@@ -304,21 +330,8 @@ defmodule SesameDvr.Web.Router do
       ingest_request?(path_parts) ->
         send_resp(conn, 404, "Not found")
 
-      not File.exists?(full_path) ->
-        send_resp(conn, 404, "Not found")
-
-      File.regular?(full_path) ->
-        track_dvr_request(conn, path_parts)
-        {:ok, %{size: size}} = File.stat(full_path)
-
-        conn
-        |> put_dvr_content_type(full_path)
-        |> put_resp_header("cache-control", dvr_cache_control(full_path))
-        |> put_resp_header("accept-ranges", "bytes")
-        |> ControllerHelpers.send_ranged_file(full_path, size)
-
       true ->
-        send_resp(conn, 404, "Not found")
+        send_dvr_file(conn, full_path, path_parts)
     end
   end
 
@@ -388,6 +401,28 @@ defmodule SesameDvr.Web.Router do
 
   defp ingest_request?([first_part | _rest]), do: first_part == "_ingest"
   defp ingest_request?(_path_parts), do: false
+
+  defp send_dvr_file(conn, full_path, path_parts) when is_binary(full_path) do
+    cond do
+      not File.exists?(full_path) ->
+        send_resp(conn, 404, "Not found")
+
+      File.regular?(full_path) ->
+        track_dvr_request(conn, path_parts)
+        {:ok, %{size: size}} = File.stat(full_path)
+
+        conn
+        |> put_dvr_content_type(full_path)
+        |> put_resp_header("cache-control", dvr_cache_control(full_path))
+        |> put_resp_header("accept-ranges", "bytes")
+        |> ControllerHelpers.send_ranged_file(full_path, size)
+
+      true ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
 
   defp maybe_log_request(conn, _opts) do
     if hot_media_request?(conn) do

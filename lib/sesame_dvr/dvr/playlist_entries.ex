@@ -6,14 +6,16 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.ArchiveStorage
 
   def build(config, camera_name, segment_entries) when is_binary(camera_name) do
-    build_from_segments_root(
-      Config.segments_root(config),
-      config.segment_duration,
-      camera_name,
-      segment_entries
-    )
+    segments_root = Config.segments_root(config)
+    init_resolver = InitMap.resolver(segments_root, camera_name)
+
+    segment_entries
+    |> Enum.flat_map(&playlist_entry(config, camera_name, segments_root, init_resolver, &1))
+    |> normalize_playlist_durations(config.segment_duration)
+    |> mark_discontinuities(config.segment_duration)
   end
 
   def build_from_segments_root(segments_root, segment_duration, camera_name, segment_entries)
@@ -21,7 +23,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     init_resolver = InitMap.resolver(segments_root, camera_name)
 
     segment_entries
-    |> Enum.flat_map(&playlist_entry(camera_name, segments_root, init_resolver, &1))
+    |> Enum.flat_map(&playlist_entry(nil, camera_name, segments_root, init_resolver, &1))
     |> normalize_playlist_durations(segment_duration)
     |> mark_discontinuities(segment_duration)
   end
@@ -45,20 +47,20 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     end)
   end
 
-  defp playlist_entry(camera_name, segments_root, init_resolver, entry) do
+  defp playlist_entry(config, camera_name, segments_root, init_resolver, entry) do
     relative = Map.fetch!(entry, :relative)
-    segment_uri = "/dvr/#{camera_name}/#{relative}"
+    segment_uri = segment_uri(config, camera_name, relative, entry)
 
     entry
     |> Map.take([:duration, :duration_exact, :unix])
     |> Map.put(:segment_uri, segment_uri)
-    |> put_duration(camera_name, segments_root, init_resolver, entry)
-    |> put_init(camera_name, segments_root, init_resolver, entry, segment_uri)
+    |> put_duration(config, camera_name, segments_root, init_resolver, entry)
+    |> put_init(config, camera_name, segments_root, init_resolver, entry, segment_uri)
     |> List.wrap()
   end
 
-  defp put_duration(playlist_entry, camera_name, segments_root, init_resolver, entry) do
-    full_path = Path.join([segments_root, camera_name, entry.relative])
+  defp put_duration(playlist_entry, config, camera_name, segments_root, init_resolver, entry) do
+    full_path = segment_full_path(config, camera_name, segments_root, entry)
 
     cond do
       Map.get(playlist_entry, :duration_exact) == true ->
@@ -101,9 +103,17 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     end
   end
 
-  defp put_init(playlist_entry, camera_name, segments_root, init_resolver, entry, segment_uri) do
+  defp put_init(
+         playlist_entry,
+         config,
+         camera_name,
+         segments_root,
+         init_resolver,
+         entry,
+         segment_uri
+       ) do
     if StorageLayout.self_initializing?(entry) do
-      full_path = Path.join([segments_root, camera_name, entry.relative])
+      full_path = segment_full_path(config, camera_name, segments_root, entry)
 
       case MP4SegmentInfo.for_file(full_path) do
         {:ok, info} ->
@@ -123,6 +133,40 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       Map.put(playlist_entry, :init_uri, init_uri)
     end
   end
+
+  defp segment_uri(%Config{} = config, camera_name, relative, entry) do
+    case entry_volume(config, entry) do
+      nil -> legacy_segment_uri(camera_name, relative)
+      volume -> ArchiveStorage.volume_media_url(volume, camera_name, relative)
+    end
+  end
+
+  defp segment_uri(_config, camera_name, relative, _entry) do
+    legacy_segment_uri(camera_name, relative)
+  end
+
+  defp legacy_segment_uri(camera_name, relative), do: "/dvr/#{camera_name}/#{relative}"
+
+  defp segment_full_path(%Config{} = config, camera_name, segments_root, entry) do
+    case entry_volume(config, entry) do
+      nil ->
+        Path.join([segments_root, camera_name, entry.relative])
+
+      volume ->
+        ArchiveStorage.segment_path(volume, camera_name, entry.relative) ||
+          Path.join([segments_root, camera_name, entry.relative])
+    end
+  end
+
+  defp segment_full_path(_config, camera_name, segments_root, entry) do
+    Path.join([segments_root, camera_name, entry.relative])
+  end
+
+  defp entry_volume(%Config{} = config, %{volume_id: volume_id}) when is_binary(volume_id) do
+    ArchiveStorage.volume(config, volume_id)
+  end
+
+  defp entry_volume(_config, _entry), do: nil
 
   defp replace_duration_with_inferred?(entry, inferred_duration, segment_duration)
        when is_number(inferred_duration) and inferred_duration > 0 do

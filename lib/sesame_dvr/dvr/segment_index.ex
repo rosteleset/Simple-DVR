@@ -26,6 +26,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.Profiling
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Storage.CatalogReader
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -761,14 +762,23 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp entries_in_range_reply(%{native_resource: resource} = state, from_unix, to_unix)
        when not is_nil(resource) do
-    case NativeSegmentIndex.entries_in_range(resource, from_unix, to_unix) do
-      {:ok, entries} when is_list(entries) -> hydrate_entries(entries, state)
-      _other -> entries_in_range_reply_elixir(state, from_unix, to_unix)
+    case catalog_entries_in_range(state, from_unix, to_unix) do
+      {:ok, entries} ->
+        entries
+
+      :error ->
+        case NativeSegmentIndex.entries_in_range(resource, from_unix, to_unix) do
+          {:ok, entries} when is_list(entries) -> hydrate_entries(entries, state)
+          _other -> entries_in_range_reply_elixir(state, from_unix, to_unix)
+        end
     end
   end
 
   defp entries_in_range_reply(state, from_unix, to_unix) do
-    entries_in_range_reply_elixir(state, from_unix, to_unix)
+    case catalog_entries_in_range(state, from_unix, to_unix) do
+      {:ok, entries} -> entries
+      :error -> entries_in_range_reply_elixir(state, from_unix, to_unix)
+    end
   end
 
   defp entries_in_range_reply_elixir(state, from_unix, to_unix) do
@@ -779,39 +789,47 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp archive_playlist_reply(%{native_resource: resource} = state, from_unix, to_unix)
        when not is_nil(resource) do
-    with {:ok, entries} when is_list(entries) <-
-           NativeSegmentIndex.entries_in_range(resource, from_unix, to_unix),
-         playlist_entries <-
-           PlaylistEntries.build_from_segments_root(
-             state.dvr_root,
-             state.segment_duration,
-             state.camera.name,
-             entries
-           ),
-         {:ok, playlist} <-
-           PlaylistBuilder.build_entries_checked(
-             playlist_entries,
-             :vod,
-             state.segment_duration
-           ) do
-      {:ok, playlist}
-    else
-      _other ->
-        case NativeSegmentIndex.archive_playlist(
-               resource,
-               state.camera.name,
-               init_ranges(state),
-               from_unix,
-               to_unix,
-               state.segment_duration
-             ) do
-          {:ok, playlist} -> {:ok, playlist}
-          _fallback_error -> :error
+    case catalog_archive_playlist(state, from_unix, to_unix) do
+      {:ok, playlist} ->
+        {:ok, playlist}
+
+      :error ->
+        with {:ok, entries} when is_list(entries) <-
+               NativeSegmentIndex.entries_in_range(resource, from_unix, to_unix),
+             playlist_entries <-
+               PlaylistEntries.build_from_segments_root(
+                 state.dvr_root,
+                 state.segment_duration,
+                 state.camera.name,
+                 entries
+               ),
+             {:ok, playlist} <-
+               PlaylistBuilder.build_entries_checked(
+                 playlist_entries,
+                 :vod,
+                 state.segment_duration
+               ) do
+          {:ok, playlist}
+        else
+          _other ->
+            case NativeSegmentIndex.archive_playlist(
+                   resource,
+                   state.camera.name,
+                   init_ranges(state),
+                   from_unix,
+                   to_unix,
+                   state.segment_duration
+                 ) do
+              {:ok, playlist} -> {:ok, playlist}
+              _fallback_error -> :error
+            end
         end
     end
   end
 
-  defp archive_playlist_reply(_state, _from_unix, _to_unix), do: :error
+  defp archive_playlist_reply(state, from_unix, to_unix) do
+    catalog_archive_playlist(state, from_unix, to_unix)
+  end
 
   defp latest_entry_reply(%{native_resource: resource} = state) when not is_nil(resource) do
     case NativeSegmentIndex.latest(resource) do
@@ -824,13 +842,71 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp latest_entry_reply(state), do: hydrate_entry(state.latest_entry, state)
 
   defp ranges_reply(%{native_resource: resource} = state) when not is_nil(resource) do
-    case NativeSegmentIndex.ranges(resource) do
-      {:ok, ranges} -> ranges
-      _other -> state.ranges
+    case catalog_ranges(state) do
+      {:ok, ranges} ->
+        ranges
+
+      :error ->
+        case NativeSegmentIndex.ranges(resource) do
+          {:ok, ranges} -> ranges
+          _other -> state.ranges
+        end
     end
   end
 
-  defp ranges_reply(state), do: state.ranges
+  defp ranges_reply(state) do
+    case catalog_ranges(state) do
+      {:ok, ranges} -> ranges
+      :error -> state.ranges
+    end
+  end
+
+  defp catalog_entries_in_range(state, from_unix, to_unix) do
+    with {:ok, config} <- explicit_storage_config() do
+      {:ok, CatalogReader.entries_in_range(config, state.camera.name, from_unix, to_unix)}
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp catalog_archive_playlist(state, from_unix, to_unix) do
+    with {:ok, config} <- explicit_storage_config(),
+         playlist_entries <-
+           CatalogReader.playlist_entries(config, state.camera.name, from_unix, to_unix),
+         {:ok, playlist} <-
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             :vod,
+             state.segment_duration
+           ) do
+      {:ok, playlist}
+    else
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp catalog_ranges(state) do
+    with {:ok, config} <- explicit_storage_config() do
+      {:ok, CatalogReader.ranges(config, state.camera.name)}
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp explicit_storage_config do
+    case Store.get() do
+      %Config{storage: %Config.Storage{}} = config -> {:ok, config}
+      _config -> :error
+    end
+  end
 
   defp init_ranges(state) do
     state.dvr_root

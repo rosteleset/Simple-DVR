@@ -352,7 +352,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - `min_free_bytes`;
   - `max_usage_percent`;
   - `role`.
-- [ ] Add runtime volume status model:
+- [x] Add runtime volume status model:
   - fields `mounted`, `online`, `read_only`, `full`, `free_bytes`,
     `total_bytes`, `last_error`.
 - [x] Add config normalization:
@@ -365,7 +365,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - require exact mount point when configured;
   - reject `/`, `/var`, config dir and overlapping roots unless explicit dev
     mode.
-- [ ] Add storage diagnostics API model used by later UI.
+- [x] Add storage diagnostics API model used by later UI.
 
 ### Phase 1: `ArchiveStorage` path abstraction
 
@@ -432,6 +432,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   - ensure `.hour_index.term`;
   - rebuild missing/stale local indexes;
   - rebuild volume catalog from local hour summaries.
+- [x] Start background catalog audit during boot when explicit `storage` is
+  configured.
 - [ ] Implement conflict handling:
   - duplicate identical segments across volumes dedup in read path;
   - same `{camera, hour_key, filename, unix_ms}` with different size -> conflict
@@ -447,6 +449,14 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 4: SegmentIndex rewrite around catalog/hour indexes
 
+- [x] Add `CatalogReader` foundation:
+  - load online per-volume catalogs;
+  - compute online ranges from catalog summaries;
+  - load needed `.hour_index.term` files for range queries;
+  - attach `volume_id` to returned segment entries.
+- [x] Wire explicit-storage `ranges/1`, `entries_in_range/3`, and
+  `archive_playlist/3` through `CatalogReader` while leaving legacy mode on the
+  existing SegmentIndex path.
 - [ ] Replace full historical in-memory `entries_array` ownership with:
   - in-memory global catalog view;
   - hot live cache;
@@ -482,14 +492,14 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 5: HTTP router and nginx-friendly volume URLs
 
-- [ ] Add route:
+- [x] Add route:
   - `GET /dvr/v/:volume_id/:camera/*relative`.
 - [ ] Resolve through `ArchiveStorage` and catalog, not raw `Path.join`.
 - [ ] Preserve legacy `/dvr/:camera/*relative` read path for old URLs.
-- [ ] Add CORS/range/cache headers matching current DVR media behavior.
-- [ ] Add tests:
+- [x] Add CORS/range/cache headers matching current DVR media behavior.
+- [x] Add tests:
   - valid volume segment;
-  - offline volume 404/gap behavior;
+  - disabled/offline volume 404 behavior;
   - path traversal rejected;
   - legacy URL still works.
 
@@ -633,16 +643,17 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 12: API/UI
 
-- [ ] Add `GET /api/storage/volumes`.
-- [ ] Add volume status fields:
+- [x] Add `GET /api/storage/volumes`.
+- [x] Add volume status fields:
   - online/offline;
   - mounted/unmounted;
   - writable/read-only/full;
   - free/total bytes;
-  - active writes;
   - catalog shard count;
   - retention pending count;
   - last error.
+- [ ] Add volume status fields:
+  - active writes.
 - [ ] Add actions:
   - enable/disable volume;
   - writable on/off;

@@ -2,6 +2,9 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
   use ExUnit.Case, async: true
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.DVR.PlaylistEntries
 
   test "builds byte-range playlist entries for self-initializing fmp4 segments" do
@@ -119,6 +122,45 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
       ])
 
     assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4"}] = entries
+  end
+
+  test "builds volume-addressed entries when segment has volume id" do
+    {config, camera_name, root} = config_fixture()
+    volume_root = Path.join(root, "volume-a")
+
+    config = %{
+      config
+      | storage: %Storage{
+          mode: "multi_volume",
+          volumes: [%Volume{id: "archive-a", root: volume_root}],
+          write_policy: %WritePolicy{type: "single", volume_id: "archive-a"}
+        }
+    }
+
+    first = write_fmp4(volume_root, camera_name, "2026/05/09/19/1778353200000.fmp4", 100)
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{
+          relative: "2026/05/09/19/1778353200000.fmp4",
+          unix: 1_778_353_200,
+          duration: 4,
+          layout: :archive_fmp4,
+          volume_id: "archive-a"
+        }
+      ])
+
+    first_init_length = first.init_length
+    first_media_length = first.media_length
+
+    assert [
+             %{
+               segment_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.fmp4",
+               init_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.fmp4",
+               init_byterange: %{offset: 0, length: ^first_init_length},
+               segment_byterange: %{offset: ^first_init_length, length: ^first_media_length}
+             }
+           ] = entries
   end
 
   defp config_fixture do
