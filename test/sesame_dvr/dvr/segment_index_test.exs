@@ -799,6 +799,36 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     end
   end
 
+  test "archive playlist hydrates exact m4s durations before marking discontinuities", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    if NativeSegmentIndex.enabled?() do
+      current_hour = current_hour_base()
+      write_hls_init(dvr_root, camera.name)
+
+      first_path = write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 60, 4.0)
+      write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 64, 8.0)
+      third_path = write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 72, 4.0)
+
+      {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_path))
+      {:ok, third_unix} = Timestamps.parse_segment_filename(Path.basename(third_path))
+
+      pid = start_supervised!({SegmentIndex, camera})
+      wait_for_total_count(camera.name, 3)
+
+      assert {:ok, archive_playlist} =
+               SegmentIndex.archive_playlist(camera.name, first_unix, third_unix)
+
+      assert archive_playlist =~ "#EXTINF:8.000,\n/dvr/#{camera.name}/"
+      refute archive_playlist =~ "#EXT-X-DISCONTINUITY"
+
+      if Process.alive?(pid), do: GenServer.stop(pid)
+    else
+      assert true
+    end
+  end
+
   test "indexes archive fMP4 self-initializing fmp4 segments", %{
     dvr_root: dvr_root,
     camera: camera

@@ -8,13 +8,22 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   alias SesameDvr.DVR.StorageLayout
 
   def build(config, camera_name, segment_entries) when is_binary(camera_name) do
-    segments_root = Config.segments_root(config)
+    build_from_segments_root(
+      Config.segments_root(config),
+      config.segment_duration,
+      camera_name,
+      segment_entries
+    )
+  end
+
+  def build_from_segments_root(segments_root, segment_duration, camera_name, segment_entries)
+      when is_binary(segments_root) and is_binary(camera_name) do
     init_resolver = InitMap.resolver(segments_root, camera_name)
 
     segment_entries
     |> Enum.flat_map(&playlist_entry(camera_name, segments_root, init_resolver, &1))
-    |> normalize_playlist_durations(config.segment_duration)
-    |> mark_discontinuities(config.segment_duration)
+    |> normalize_playlist_durations(segment_duration)
+    |> mark_discontinuities(segment_duration)
   end
 
   defp normalize_playlist_durations(entries, segment_duration) do

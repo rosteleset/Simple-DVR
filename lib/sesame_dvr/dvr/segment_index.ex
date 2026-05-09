@@ -16,6 +16,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.DVR.InitMap
   alias SesameDvr.DVR.LocalPlaylist
   alias SesameDvr.DVR.MP4SegmentInfo
+  alias SesameDvr.DVR.PlaylistBuilder
+  alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.DVR.StorageLayout
@@ -777,16 +779,35 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp archive_playlist_reply(%{native_resource: resource} = state, from_unix, to_unix)
        when not is_nil(resource) do
-    case NativeSegmentIndex.archive_playlist(
-           resource,
-           state.camera.name,
-           init_ranges(state),
-           from_unix,
-           to_unix,
-           state.segment_duration
-         ) do
-      {:ok, playlist} -> {:ok, playlist}
-      _other -> :error
+    with {:ok, entries} when is_list(entries) <-
+           NativeSegmentIndex.entries_in_range(resource, from_unix, to_unix),
+         playlist_entries <-
+           PlaylistEntries.build_from_segments_root(
+             state.dvr_root,
+             state.segment_duration,
+             state.camera.name,
+             entries
+           ),
+         {:ok, playlist} <-
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             :vod,
+             state.segment_duration
+           ) do
+      {:ok, playlist}
+    else
+      _other ->
+        case NativeSegmentIndex.archive_playlist(
+               resource,
+               state.camera.name,
+               init_ranges(state),
+               from_unix,
+               to_unix,
+               state.segment_duration
+             ) do
+          {:ok, playlist} -> {:ok, playlist}
+          _fallback_error -> :error
+        end
     end
   end
 
