@@ -3,7 +3,9 @@ defmodule SesameDvr.Ingest.FileContractTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
@@ -14,6 +16,29 @@ defmodule SesameDvr.Ingest.FileContractTest do
 
     assert FileContract.producer_root(config, camera) == "/var/dvr/segments"
     assert FileContract.producer_camera_path(config, camera) == "/var/dvr/segments/cam1"
+  end
+
+  test "keeps producer output on the configured storage write volume" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+
+    assert FileContract.producer_root(config, camera) == Path.join(volume.root, "segments")
+
+    assert FileContract.producer_camera_path(config, camera) ==
+             Path.join(volume.root, "segments/cam1")
+
+    on_exit(fn -> File.rm_rf(root) end)
   end
 
   test "builds durable archive fmp4 segment path" do

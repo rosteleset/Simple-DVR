@@ -11,7 +11,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Storage.VolumeManager
 
   def archive_root(%Config{} = config) do
-    Config.segments_root(config)
+    ArchiveStorage.segments_root(config)
   end
 
   def archive_camera_path(%Config{} = config, %Camera{name: camera_name}) do
@@ -19,7 +19,7 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   def archive_camera_path(%Config{} = config, camera_name) when is_binary(camera_name) do
-    Config.segment_camera_path(config, camera_name)
+    ArchiveStorage.camera_path(config, camera_name)
   end
 
   def producer_root(%Config{} = config, %Camera{}) do
