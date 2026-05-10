@@ -1628,11 +1628,28 @@
       }
     });
 
+    syncPreviewJpegToggle();
+
     if (els.managementTokenStatus) {
       els.managementTokenStatus.textContent = managementTokenStatusText(state.serverConfig || {});
     }
 
     renderAdminSession();
+  }
+
+  function syncPreviewJpegToggle() {
+    const previewEnabled = document.querySelector('[data-global-config-field="previewEnabled"]');
+    const previewJpegEnabled = document.querySelector('[data-global-config-field="previewJpegEnabled"]');
+    if (!previewEnabled || !previewJpegEnabled) return;
+
+    const disabled = !previewEnabled.checked;
+    previewJpegEnabled.disabled = disabled;
+
+    const label = previewJpegEnabled.closest("label");
+    if (label) {
+      label.classList.toggle("is-disabled", disabled);
+      label.setAttribute("aria-disabled", String(disabled));
+    }
   }
 
   function renderStorageVolumes() {
@@ -7364,6 +7381,10 @@
       await guarded(() => loadStreams(true));
     });
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
+    const previewEnabledInput = document.querySelector('[data-global-config-field="previewEnabled"]');
+    if (previewEnabledInput) {
+      previewEnabledInput.addEventListener("change", syncPreviewJpegToggle);
+    }
     if (els.refreshOrphanArchives) {
       els.refreshOrphanArchives.addEventListener("click", () => guarded(refreshOrphanArchives));
     }

@@ -362,6 +362,11 @@ body.admin-auth-locked {
   min-height: 34px;
 }
 
+.settings-checks label.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .settings-checks input {
   width: auto;
 }
