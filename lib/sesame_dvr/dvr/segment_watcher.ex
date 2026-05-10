@@ -5,11 +5,11 @@ defmodule SesameDvr.DVR.SegmentWatcher do
 
   require Logger
 
-  alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Storage.ArchiveStorage
 
   @ready_check_ms 1_000
   @retry_initial_ms 1_000
@@ -82,7 +82,7 @@ defmodule SesameDvr.DVR.SegmentWatcher do
     Process.flag(:trap_exit, true)
 
     config = Store.get()
-    dvr_root = Path.expand(Config.segments_root(config))
+    dvr_root = Path.expand(ArchiveStorage.segments_root(config))
 
     state = %{
       dvr_root: dvr_root,

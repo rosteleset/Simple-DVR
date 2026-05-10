@@ -31,7 +31,7 @@ defmodule SesameDvr.Retention.Cleaner do
     if explicit_storage?(config) do
       cleanup_storage(config, now_ms, opts)
     else
-      cleanup(Config.segments_root(config), config.cameras, now_ms)
+      cleanup(ArchiveStorage.segments_root(config), config.cameras, now_ms)
     end
   end
 

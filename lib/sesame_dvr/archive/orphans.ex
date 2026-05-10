@@ -2,6 +2,7 @@ defmodule SesameDvr.Archive.Orphans do
   @moduledoc false
 
   alias SesameDvr.Config
+  alias SesameDvr.Storage.ArchiveStorage
 
   @table __MODULE__.State
   @stats_ttl_ms 5 * 60_000
@@ -108,7 +109,7 @@ defmodule SesameDvr.Archive.Orphans do
 
     archive_entries =
       config
-      |> Config.segments_root()
+      |> ArchiveStorage.segments_root()
       |> orphan_entries(active_names, :archive)
 
     preview_entries =
@@ -118,7 +119,7 @@ defmodule SesameDvr.Archive.Orphans do
 
     %{
       entries: archive_entries ++ preview_entries,
-      archive_root: Config.segments_root(config),
+      archive_root: ArchiveStorage.segments_root(config),
       preview_root: Config.previews_root(config)
     }
   end
@@ -164,7 +165,7 @@ defmodule SesameDvr.Archive.Orphans do
       directoryCount: 0,
       archiveDirectoryCount: 0,
       previewDirectoryCount: 0,
-      archiveRoot: Config.segments_root(config),
+      archiveRoot: ArchiveStorage.segments_root(config),
       previewRoot: Config.previews_root(config),
       archiveNames: [],
       previewNames: []
@@ -361,7 +362,7 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp cache_key(%Config{} = config) do
     {
-      Config.segments_root(config),
+      ArchiveStorage.segments_root(config),
       Config.previews_root(config),
       config.cameras |> Enum.map(& &1.name) |> Enum.sort()
     }

@@ -26,6 +26,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.Profiling
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
 
   def start_link(%Camera{} = camera) do
@@ -166,8 +167,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     Process.flag(:fullsweep_after, 10)
 
     config = Store.get()
-    segments_root = Config.segments_root(config)
-    camera_path = Path.join(segments_root, camera.name)
+    segments_root = ArchiveStorage.segments_root(config)
+    camera_path = ArchiveStorage.camera_path(config, camera.name)
     event_driven = SesameDvr.segment_index_event_driven?()
     catalog_storage_mode = catalog_storage_mode?(config)
 

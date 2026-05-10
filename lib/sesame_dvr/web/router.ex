@@ -5,7 +5,6 @@ defmodule SesameDvr.Web.Router do
 
   import Plug.Conn
 
-  alias SesameDvr.Config
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Web.AdminController
   alias SesameDvr.Web.AdminAuthController
@@ -346,7 +345,7 @@ defmodule SesameDvr.Web.Router do
   end
 
   get "/dvr/*path_parts" do
-    dvr_root = SesameDvr.Config.Store.get() |> Config.segments_root()
+    dvr_root = SesameDvr.Config.Store.get() |> ArchiveStorage.segments_root()
     requested = Path.join(path_parts)
     full_path = Path.expand(Path.join(dvr_root, requested))
     expanded_root = Path.expand(dvr_root)
