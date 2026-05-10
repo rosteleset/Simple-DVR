@@ -29,6 +29,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
   def audit(%Config{} = config, opts \\ []) do
     started_at = DateTime.utc_now()
+    opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
 
     if storage_configured?(config) or Keyword.get(opts, :include_implicit_legacy?, false) do
       storage = Config.storage(config)

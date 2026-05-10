@@ -405,7 +405,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Add hour-index import from legacy snapshot entries:
   - group entries by hour;
   - create `.hour_index.term` payload per hour.
-- [ ] Add full legacy `.segment_index.term` migration command:
+- [x] Add full legacy `.segment_index.term` migration command:
   - read `.segment_index.term`;
   - write `.hour_index.term` per hour;
   - verify against real files;
@@ -634,11 +634,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - rebuild catalog for target;
   - verify status ranges before/after.
 - [ ] Add migration CLI:
-  - dry-run;
-  - audit;
-  - rebuild-hour-indexes;
-  - rebuild-catalog;
-  - reverse-merge report.
+  - [x] `mix sesame_dvr.storage audit`;
+  - [x] `mix sesame_dvr.storage rebuild-hour-indexes`;
+  - [x] `mix sesame_dvr.storage rebuild-catalog`;
+  - [x] dry-run;
+  - [ ] reverse-merge report.
 
 ### Phase 12: API/UI
 

@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   @moduledoc false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
@@ -97,10 +98,14 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   end
 
   defp camera_catalog(camera, camera_path, opts) do
+    legacy_entries_by_hour = legacy_entries_by_hour(camera, camera_path, opts)
+
     camera_path
     |> StorageLayout.list_hour_dirs()
     |> Enum.reduce(%{}, fn %{hour_key: hour_key, path: hour_path}, acc ->
-      case HourIndex.ensure(camera, hour_key, hour_path, opts) do
+      hour_opts = Keyword.put(opts, :legacy_entries_by_hour, legacy_entries_by_hour)
+
+      case HourIndex.ensure(camera, hour_key, hour_path, hour_opts) do
         {:ok, index} ->
           placement = %{
             hour_path: Path.relative_to(hour_path, Path.dirname(Path.dirname(camera_path))),
@@ -119,6 +124,25 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       end
     end)
     |> Map.new(fn {hour_key, placements} -> {hour_key, Enum.reverse(placements)} end)
+  end
+
+  defp legacy_entries_by_hour(camera, camera_path, opts) do
+    dvr_root = Keyword.get(opts, :dvr_root) || dvr_root_from_camera_path(camera_path)
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+
+    case SegmentIndexSnapshot.load(camera_path, camera, dvr_root, segment_duration) do
+      {:ok, %{entries: entries}} ->
+        Enum.group_by(entries, &Map.get(&1, :hour_key))
+
+      :error ->
+        %{}
+    end
+  end
+
+  defp dvr_root_from_camera_path(camera_path) do
+    camera_path
+    |> Path.dirname()
+    |> Path.dirname()
   end
 
   defp tag_volume(hours, volume_id) do

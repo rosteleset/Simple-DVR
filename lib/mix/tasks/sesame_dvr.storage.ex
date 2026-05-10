@@ -1,0 +1,111 @@
+defmodule Mix.Tasks.SesameDvr.Storage do
+  @moduledoc """
+  Audits and rebuilds Sesame DVR storage catalogs.
+  """
+
+  use Mix.Task
+
+  alias SesameDvr.Config.Loader
+  alias SesameDvr.Storage.Migration
+
+  @shortdoc "Audit and rebuild Sesame DVR storage catalogs"
+
+  @usage """
+  Usage:
+    mix sesame_dvr.storage audit [options]
+    mix sesame_dvr.storage rebuild-hour-indexes [options]
+    mix sesame_dvr.storage rebuild-catalog [options]
+
+  Options:
+    --path PATH         Config path. Defaults to SESAME_DVR_CONFIG or /etc/sesame-dvr/config.json
+    --include-legacy   Also audit implicit legacy SingleVolume storage
+    --dry-run          Do not write catalogs/indexes
+    --json             Print full JSON report
+  """
+
+  @switches [
+    help: :boolean,
+    path: :string,
+    include_legacy: :boolean,
+    dry_run: :boolean,
+    json: :boolean
+  ]
+
+  @aliases [h: :help, p: :path]
+
+  @impl true
+  def run(args) do
+    Mix.Task.run("app.config")
+
+    {opts, argv, invalid} = OptionParser.parse(args, strict: @switches, aliases: @aliases)
+    if invalid != [], do: Mix.raise("Invalid option(s): #{inspect(invalid)}")
+
+    if Keyword.get(opts, :help, false) do
+      Mix.shell().info(@usage)
+    else
+      run_command(opts, argv)
+    end
+  end
+
+  defp run_command(opts, [command]) do
+    command = command_atom(command)
+    path = Keyword.get(opts, :path) || SesameDvr.config_path()
+
+    with {:ok, config} <- Loader.load(path),
+         {:ok, report} <- Migration.run(config, command, migration_opts(opts)) do
+      print_report(report, Keyword.get(opts, :json, false))
+    else
+      {:error, reason} -> Mix.raise("Storage migration failed: #{inspect(reason)}")
+    end
+  end
+
+  defp run_command(_opts, _argv), do: Mix.raise(@usage)
+
+  defp command_atom("audit"), do: :audit
+  defp command_atom("rebuild-catalog"), do: :rebuild_catalog
+  defp command_atom("rebuild-hour-indexes"), do: :rebuild_hour_indexes
+  defp command_atom(other), do: Mix.raise("Unknown storage command: #{other}\n\n#{@usage}")
+
+  defp migration_opts(opts) do
+    [
+      dry_run: Keyword.get(opts, :dry_run, false),
+      include_implicit_legacy?: Keyword.get(opts, :include_legacy, false)
+    ]
+  end
+
+  defp print_report(report, true) do
+    Mix.shell().info(Jason.encode!(stringify(report), pretty: true))
+  end
+
+  defp print_report(report, false) do
+    Mix.shell().info(
+      "storage #{report.command}: status=#{report.status} dry_run=#{report.dryRun} " <>
+        "volumes=#{report.summary.total} audited=#{report.summary.audited} " <>
+        "skipped=#{report.summary.skipped} errors=#{report.summary.errors} " <>
+        "hours=#{report.summary.hours} segments=#{report.summary.segments} " <>
+        "retention_pending=#{Map.get(report.summary, :retentionPending, 0)}"
+    )
+
+    Enum.each(report.volumes, fn volume ->
+      detail =
+        [
+          volume.id,
+          volume.status,
+          "hours=#{volume.hours}",
+          "segments=#{volume.segments}",
+          volume[:reason]
+        ]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join(" ")
+
+      Mix.shell().info("  #{detail}")
+    end)
+  end
+
+  defp stringify(term) when is_map(term) do
+    Map.new(term, fn {key, value} -> {to_string(key), stringify(value)} end)
+  end
+
+  defp stringify(term) when is_list(term), do: Enum.map(term, &stringify/1)
+  defp stringify(term), do: term
+end

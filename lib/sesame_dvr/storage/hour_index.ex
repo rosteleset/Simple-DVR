@@ -54,7 +54,19 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def rebuild(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
-    index = build(camera, hour_key, hour_path, opts)
+    index =
+      case legacy_entries_for_hour(hour_key, opts) do
+        entries when is_list(entries) and entries != [] ->
+          from_legacy_entries(
+            camera,
+            hour_key,
+            entries,
+            Keyword.put_new(opts, :hour_path, hour_path)
+          )
+
+        _other ->
+          build(camera, hour_key, hour_path, opts)
+      end
 
     with :ok <- save(hour_path, index, opts) do
       {:ok, index}
@@ -85,21 +97,16 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def from_legacy_entries(camera, hour_key, entries, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_list(entries) do
+    hour_path = Keyword.get(opts, :hour_path)
+    scanned_segments = if is_binary(hour_path), do: scan_segments(hour_key, hour_path), else: []
+    scanned_by_filename = Map.new(scanned_segments, &{&1.filename, &1})
+
     segments =
       entries
       |> Enum.filter(&(Map.get(&1, :hour_key) == hour_key))
-      |> Enum.map(fn entry ->
-        %{
-          filename: Path.basename(Map.fetch!(entry, :relative)),
-          unix: Map.fetch!(entry, :unix),
-          unix_ms: Map.get(entry, :unix_ms, Map.fetch!(entry, :unix) * 1_000),
-          duration: Map.get(entry, :duration),
-          duration_exact: Map.get(entry, :duration_exact) == true,
-          size: Map.get(entry, :size),
-          layout: Map.get(entry, :layout)
-        }
-        |> drop_nil_values()
-      end)
+      |> Enum.flat_map(&legacy_entry_to_segment(&1, scanned_by_filename, hour_path))
+      |> merge_scanned_segments(scanned_segments)
+      |> Enum.sort_by(&{&1.unix_ms, &1.filename})
 
     segment_duration = Keyword.get(opts, :segment_duration, 4)
 
@@ -157,6 +164,53 @@ defmodule SesameDvr.Storage.HourIndex do
     end)
     |> Enum.sort_by(&{&1.unix_ms, &1.filename})
   end
+
+  defp legacy_entries_for_hour(hour_key, opts) do
+    opts
+    |> Keyword.get(:legacy_entries_by_hour, %{})
+    |> Map.get(hour_key, [])
+  end
+
+  defp legacy_entry_to_segment(
+         %{relative: relative, unix: unix} = entry,
+         scanned_by_filename,
+         hour_path
+       )
+       when is_binary(relative) and is_integer(unix) do
+    filename = Path.basename(relative)
+    scanned = Map.get(scanned_by_filename, filename)
+
+    cond do
+      is_binary(hour_path) and is_nil(scanned) ->
+        []
+
+      true ->
+        [
+          %{
+            filename: filename,
+            unix: unix,
+            unix_ms: Map.get(entry, :unix_ms, unix * 1_000),
+            duration: Map.get(entry, :duration),
+            duration_exact: Map.get(entry, :duration_exact) == true,
+            size: segment_size(entry, scanned),
+            layout: Map.get(entry, :layout) || (scanned && scanned.layout)
+          }
+          |> drop_nil_values()
+        ]
+    end
+  end
+
+  defp legacy_entry_to_segment(_entry, _scanned_by_filename, _hour_path), do: []
+
+  defp merge_scanned_segments(legacy_segments, scanned_segments) do
+    legacy_filenames = MapSet.new(legacy_segments, & &1.filename)
+
+    legacy_segments ++
+      Enum.reject(scanned_segments, &MapSet.member?(legacy_filenames, &1.filename))
+  end
+
+  defp segment_size(entry, nil), do: Map.get(entry, :size)
+  defp segment_size(entry, scanned), do: Map.get(entry, :size) || Map.get(scanned, :size)
 
   defp entry_from_filename(nil, filename) do
     cond do
