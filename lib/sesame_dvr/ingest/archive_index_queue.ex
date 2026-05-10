@@ -60,7 +60,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        max_segments_per_batch:
          option_int(opts, :max_segments_per_batch, @max_segments_per_batch, 1),
        batches_written: 0,
-       failures: 0
+       failures: 0,
+       dropped_missing: 0
      }}
   end
 
@@ -100,7 +101,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        pending: length(state.queue),
        running: true,
        batchesWritten: state.batches_written,
-       failures: state.failures
+       failures: state.failures,
+       droppedMissing: state.dropped_missing
      }, state}
   end
 
@@ -131,7 +133,19 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp drain_next_batch(state) do
     {batch, remaining} = take_next_batch(state.queue, state.max_segments_per_batch)
+    {batch, dropped_missing} = drop_missing_targets(batch)
+    state = record_dropped_missing(state, dropped_missing)
 
+    case batch do
+      [] ->
+        {:ok, %{state | queue: remaining} |> maybe_clear_timer()}
+
+      batch ->
+        drain_existing_batch(state, batch, remaining)
+    end
+  end
+
+  defp drain_existing_batch(state, batch, remaining) do
     case FileContract.register_archive_segments(batch) do
       :ok ->
         {:ok,
@@ -214,4 +228,33 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       "Archive index queue failed to write batch reason=#{inspect(reason)} batch=#{length(batch)}"
     )
   end
+
+  defp drop_missing_targets(batch) do
+    Enum.split_with(batch, &registration_target_exists?/1)
+    |> case do
+      {existing, []} ->
+        {existing, []}
+
+      {existing, dropped} ->
+        Logger.warning(
+          "Archive index queue dropped missing segment targets dropped=#{length(dropped)} batch=#{length(batch)}"
+        )
+
+        {existing, dropped}
+    end
+  end
+
+  defp record_dropped_missing(state, []), do: state
+
+  defp record_dropped_missing(state, dropped) do
+    Map.update!(state, :dropped_missing, &(&1 + length(dropped)))
+  end
+
+  defp registration_target_exists?({target, _opts}), do: registration_target_exists?(target)
+
+  defp registration_target_exists?(%{segment_path: segment_path}) when is_binary(segment_path) do
+    File.regular?(segment_path)
+  end
+
+  defp registration_target_exists?(_registration), do: true
 end

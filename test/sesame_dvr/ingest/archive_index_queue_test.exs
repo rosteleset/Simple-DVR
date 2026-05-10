@@ -69,6 +69,55 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "drops missing segment targets without blocking later index writes" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2024-06-15 15:30:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    if Process.whereis(ArchiveIndexQueue) do
+      :ok = ArchiveIndexQueue.flush()
+    else
+      start_supervised!({ArchiveIndexQueue, first_drain_delay_ms: 60_000})
+    end
+
+    {:ok, missing_target} =
+      FileContract.archive_segment_target(config, camera, first_ms,
+        volume: volume,
+        tmp_suffix: "missing"
+      )
+
+    {:ok, valid_target} =
+      FileContract.archive_segment_target(config, camera, second_ms,
+        volume: volume,
+        tmp_suffix: "valid"
+      )
+
+    {:ok, ^valid_target} =
+      FileContract.write_archive_segment(valid_target, "segment-2", register_index: false)
+
+    :ok =
+      ArchiveIndexQueue.enqueue([
+        {missing_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]},
+        {valid_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}
+      ])
+
+    assert %{pending: 2} = ArchiveIndexQueue.stats()
+    assert :ok = ArchiveIndexQueue.drain_once()
+    assert %{pending: 0, droppedMissing: dropped_missing} = ArchiveIndexQueue.stats()
+    assert dropped_missing >= 1
+
+    assert {:ok, hour_index} = HourIndex.load(valid_target.hour_path)
+    assert Enum.map(hour_index.segments, & &1.filename) == ["#{second_ms}.fmp4"]
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"]["2024/06/15/15"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
   end

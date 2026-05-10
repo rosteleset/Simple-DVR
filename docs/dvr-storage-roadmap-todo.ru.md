@@ -811,6 +811,24 @@ Legacy URLs may remain supported while old player/cache links exist:
       `volumes_are_not_exact_mountpoints` and `volumes_share_filesystem`, while
       both configured volumes remained online/writable and 4 active writes kept
       running on `default`.
+  - [x] `rbt.sesameware.com` devel protected build
+    `e4a76e59805e-20260510112219Z` with local storage snapshot decode fixed for
+    fresh support-helper VMs:
+    - update via protected updater succeeded;
+    - per-instance anchor `anc-6fef62022f65426d0bf0` loaded and valid;
+    - normal two-directory test layout reported `status=ok`,
+      `stale_catalog_cameras=0`, `missing_latest_files=0`,
+      `production_ready=False` only because both volumes are directories on
+      `/dev/vda2`;
+    - temporary loopback ext4 volumes were mounted as two exact mount points,
+      storage was switched to `requireMountpoints=true`, and 4 test streams
+      wrote 60 `.fmp4` segments to `smoke-a`;
+    - `/api/storage/volumes` reported `productionReadiness.ready=true`,
+      `distinctFilesystems=2`, `exactMountpointVolumes=2`, `reasons=[]`;
+    - `sesame-dvr-storage smoke` on the loopback layout reported `status=ok`,
+      `stale_catalog_cameras=0`, `missing_latest_files=0`,
+      `production_ready=True`;
+    - original storage config was restored and live writes resumed on `default`.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
