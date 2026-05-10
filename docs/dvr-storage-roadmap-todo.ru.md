@@ -724,6 +724,15 @@ Legacy URLs may remain supported while old player/cache links exist:
   - protected installs can run it without source/Mix as
     `sudo sesame-dvr-storage smoke`.
 - [ ] Production smoke:
+  - [x] `rbt.sesameware.com` devel protected build
+    `7dca53775c3f-20260510093211Z` in SingleVolume mode:
+    - update via protected updater succeeded;
+    - per-instance anchor `anc-2f7bbf44cc5509e26979` loaded and valid;
+    - `sesame-dvr-storage smoke` reported `status=ok`,
+      `cameras_with_archive=4`, `missing_latest_files=0`,
+      `segments=84614`;
+    - internal and external HTTPS HLS init/segment URLs for `cam1` and
+      `cam3` returned `200 OK`.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
@@ -731,7 +740,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - re-enable volume and run audit.
 - [ ] Rollout order:
   - hidden feature flag in legacy mode;
-  - SingleVolume through new storage layer;
+  - [x] SingleVolume through new storage layer;
   - read path through catalog;
   - self-initializing fMP4 writer on one test camera;
   - MultiVolume writer on test server;
