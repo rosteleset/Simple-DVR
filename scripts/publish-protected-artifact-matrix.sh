@@ -338,7 +338,6 @@ stage_artifact() {
     "$ARTIFACT_SIGNING_PUBLIC_KEY" \
     "$UPDATE_CHANNEL" <<'PY'
 import copy
-import gzip
 import hashlib
 import json
 import re
@@ -640,22 +639,65 @@ packages = [
 ]
 
 gzip_path = shutil.which("gzip")
+tar_path = shutil.which("tar")
 zstd_path = shutil.which("zstd")
-if gzip_path and zstd_path and str(artifact_path).endswith(".tar.gz"):
+
+def create_tar_zst_package(source_tar_gz, destination_tar_zst):
+    gzip_proc = subprocess.Popen(
+        [gzip_path, "-dc", str(source_tar_gz)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    zstd_proc = subprocess.Popen(
+        [zstd_path, "-T0", "-3", "-q", "-f", "-o", str(destination_tar_zst)],
+        stdin=gzip_proc.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if gzip_proc.stdout is not None:
+        gzip_proc.stdout.close()
+
+    _zstd_stdout, zstd_stderr = zstd_proc.communicate()
+    gzip_stderr = gzip_proc.stderr.read() if gzip_proc.stderr is not None else b""
+    gzip_rc = gzip_proc.wait()
+
+    if gzip_rc != 0:
+        detail = gzip_stderr.decode("utf-8", errors="replace").strip()
+        return False, f"gzip failed with status {gzip_rc}: {detail}"
+    if zstd_proc.returncode != 0:
+        detail = zstd_stderr.decode("utf-8", errors="replace").strip()
+        return False, f"zstd failed with status {zstd_proc.returncode}: {detail}"
+
+    list_proc = subprocess.run(
+        [zstd_path, "-dc", str(destination_tar_zst)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if list_proc.returncode != 0:
+        detail = list_proc.stderr.decode("utf-8", errors="replace").strip()
+        return False, f"zstd validation failed: {detail}"
+
+    tar_proc = subprocess.run(
+        [tar_path, "-tf", "-"],
+        input=list_proc.stdout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if tar_proc.returncode != 0:
+        detail = tar_proc.stderr.decode("utf-8", errors="replace").strip()
+        return False, f"tar.zst validation failed: {detail}"
+
+    return True, ""
+
+if gzip_path and tar_path and zstd_path and str(artifact_path).endswith(".tar.gz"):
     zst_dir = versioned_dir / "tar.zst"
     zst_name = package_base + ".tar.zst"
     zst_path = zst_dir / zst_name
     zst_dir.mkdir(parents=True, exist_ok=True)
-    with gzip.open(artifact_path, "rb") as source_stream:
-        result = subprocess.run(
-            [zstd_path, "-T0", "-3", "-q", "-f", "-o", str(zst_path)],
-            stdin=source_stream,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", errors="replace").strip()
+    ok, detail = create_tar_zst_package(artifact_path, zst_path)
+    if not ok:
         print(f"warning: zstd package creation failed: {detail}", file=sys.stderr)
         shutil.rmtree(zst_dir, ignore_errors=True)
     else:
