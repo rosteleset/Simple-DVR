@@ -5,6 +5,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.FileContract
@@ -173,7 +174,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
          {:ok, committed_target} <-
            FileContract.write_archive_segment(target, [init_data, segment_data],
              segment_duration: config.segment_duration,
-             segment_metadata: segment_metadata(path, duration)
+             segment_metadata: segment_metadata(camera, path, duration, opts)
            ) do
       cleanup_source_segment(path)
 
@@ -202,8 +203,8 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
     end
   end
 
-  defp segment_metadata(source_path, duration) do
-    %{
+  defp segment_metadata(camera, source_path, duration, opts) do
+    metadata = %{
       duration: duration,
       duration_exact: true,
       source_timing: %{
@@ -212,7 +213,46 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
       },
       debug: %{committer: "hls_fragment"}
     }
+
+    case segment_codecs(camera, opts) do
+      codecs when is_map(codecs) and map_size(codecs) > 0 -> Map.put(metadata, :codecs, codecs)
+      _other -> metadata
+    end
   end
+
+  defp segment_codecs(camera, opts) do
+    case Keyword.get(opts, :codecs) do
+      codecs when is_map(codecs) -> codecs
+      _other -> probe_segment_codecs(camera)
+    end
+  end
+
+  defp probe_segment_codecs(%Camera{} = camera) do
+    with %{status: "ok", streams: streams} <- FFprobeStore.get_current(camera),
+         codecs when map_size(codecs) > 0 <- codecs_from_streams(streams) do
+      codecs
+    else
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp probe_segment_codecs(_camera), do: nil
+
+  defp codecs_from_streams(streams) when is_list(streams) do
+    Enum.reduce(streams, %{}, fn stream, acc ->
+      case {Map.get(stream, "codec_type"), Map.get(stream, "codec_name")} do
+        {"video", codec} when is_binary(codec) -> Map.put_new(acc, :video, codec)
+        {"audio", codec} when is_binary(codec) -> Map.put_new(acc, :audio, codec)
+        _other -> acc
+      end
+    end)
+  end
+
+  defp codecs_from_streams(_streams), do: %{}
 
   defp log_commit_error(camera_name, source_path, reason) do
     EventLogStore.append(:warning, "Archive writer failed to commit segment: #{camera_name}", %{

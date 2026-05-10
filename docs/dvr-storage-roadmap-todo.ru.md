@@ -549,17 +549,17 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Target filename:
   - `YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - [x] Each `.fmp4` contains init boxes and media fragment.
-- [ ] Writer flow:
+- [x] Writer flow:
   - [x] add Elixir write target contract that selects target volume and builds
     final `.fmp4` path;
   - [x] write temp file on same filesystem;
   - [x] atomic rename to final filename;
   - [x] accept exact per-segment metadata into `.hour_index.term`;
   - emit exact metadata:
-    - `unix_ms`;
+    - [x] `unix_ms`;
     - [x] `duration`;
     - [x] `duration_exact`;
-    - codecs;
+    - [x] codecs;
     - [x] size;
     - [x] source timing/debug fields.
 - [x] Update persisted hour index after committed `.fmp4`.

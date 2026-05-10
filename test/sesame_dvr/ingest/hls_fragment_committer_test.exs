@@ -37,6 +37,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
                producer_dir,
                "init.mp4",
                MapSet.new(),
+               codecs: %{video: "h264", audio: "aac"},
                volume: volume
              )
 
@@ -59,6 +60,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
                filename: filename,
                duration: 3.75,
                duration_exact: true,
+               codecs: %{video: "h264", audio: "aac"},
                layout: :archive_fmp4,
                size: 12
              }
