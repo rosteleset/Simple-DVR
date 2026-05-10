@@ -684,20 +684,20 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 13: testing and rollout
 
-- [ ] Unit tests:
-  - config loader/writer;
-  - mountinfo parser;
-  - volume safety;
-  - HourIndex scan/encode/decode/rebuild;
-  - GlobalCatalog merge/rebuild/conflicts;
-  - ArchiveStorage path resolving;
-  - write policy;
-  - retention partial cleanup.
-- [ ] Integration tests:
+- [x] Unit tests:
+  - [x] config loader/writer;
+  - [x] mountinfo parser;
+  - [x] volume safety;
+  - [x] HourIndex scan/encode/decode/rebuild;
+  - [x] GlobalCatalog merge/rebuild/conflicts;
+  - [x] ArchiveStorage path resolving;
+  - [x] write policy;
+  - [x] retention partial cleanup.
+- [x] Integration tests:
   - [x] legacy SingleVolume -> new storage layer;
-  - two temp volumes with archive query spanning both;
-  - offline volume produces playback/status gaps;
-  - reverse merge into one volume;
+  - [x] two temp volumes with archive query spanning both;
+  - [x] offline volume produces playback/status gaps;
+  - [x] reverse merge into one volume;
   - [x] crash recovery with stale/missing catalogs.
 - [ ] Production smoke:
   - 10-20 test streams on 2 mount points;
@@ -715,22 +715,22 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ## Acceptance Criteria
 
-- [ ] Legacy archive continues to play without moving files.
+- [x] Legacy archive continues to play without moving files.
 - [ ] New `.fmp4` segments are self-initializing and playable without external
   init files.
 - [x] Server can rebuild catalogs from volumes after deleting all
   `global_segment_catalog.term` files.
 - [x] Server can rebuild `.hour_index.term` for a stale/missing hour.
 - [x] `recording_status.json` returns only online ranges.
-- [ ] Archive playlist across multiple volumes is time-ordered and deduped.
+- [x] Archive playlist across multiple volumes is time-ordered and deduped.
 - [x] Offline volume creates gaps, not server errors.
-- [ ] Writer skips offline/read-only/full volumes.
-- [ ] Retention deletes full hours and partial boundary hours correctly.
-- [ ] Offline retention creates `retention_pending` and clears it when volume
+- [x] Writer skips offline/read-only/full volumes.
+- [x] Retention deletes full hours and partial boundary hours correctly.
+- [x] Offline retention creates `retention_pending` and clears it when volume
   returns.
 - [ ] Preview cache can be deleted and regenerated from online source segment.
-- [ ] ONVIF events remain available independently of archive volume state.
-- [ ] Reverse merge into one volume succeeds by copying folders, or produces a
+- [x] ONVIF events remain available independently of archive volume state.
+- [x] Reverse merge into one volume succeeds by copying folders, or produces a
   deterministic conflict report.
 
 ## Главные риски

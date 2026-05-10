@@ -182,7 +182,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
 
-    _expired =
+    expired =
       write_archive_fmp4_segment(
         Path.join(volume.root, "segments"),
         camera.name,
@@ -195,6 +195,18 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert {:ok, %{cameras: %{"cam-offline" => hours}}} = GlobalCatalog.load(volume)
     assert [%{retention_pending: true}] = Map.fetch!(hours, "2026/04/27/09")
+
+    Cleaner.cleanup(storage_config(volume, [camera]), now_ms)
+
+    refute File.exists?(expired)
+    assert {:ok, %{cameras: %{"cam-offline" => hours}}} = GlobalCatalog.load(volume)
+
+    assert [
+             %{
+               retention_pending: false,
+               summary: %{count: 0}
+             }
+           ] = Map.fetch!(hours, "2026/04/27/09")
   end
 
   test "keeps current and previous multi-volume hours during cleanup", %{dvr_root: dvr_root} do
