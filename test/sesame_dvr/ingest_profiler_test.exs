@@ -7,6 +7,11 @@ defmodule SesameDvr.IngestProfilerTest do
   alias SesameDvr.Config.Store
   alias SesameDvr.IngestProfiler
 
+  setup do
+    :persistent_term.erase({IngestProfiler, :usage_cache})
+    :ok
+  end
+
   test "profiles a running stream on the first sample without previous counters" do
     camera = %Camera{
       name: "ingest_profile_cam_#{System.unique_integer([:positive])}",
@@ -47,5 +52,50 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.runningStreams == 1
     assert [%{name: name, packetsTotal: 10, packetsPerSecond: nil}] = profile.streams
     assert name == camera.name
+  end
+
+  test "omits per-stream details for summary-only profiles" do
+    camera = %Camera{
+      name: "ingest_profile_summary_cam_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-summary"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_998,
+      native_thread_name: "dvr:test-summary",
+      ingest_stats: %{
+        packetsTotal: 10,
+        videoPackets: 9,
+        audioPackets: 1,
+        skippedPackets: 1,
+        inputReadNs: 1_000_000,
+        timestampNormalizeNs: 2_000_000,
+        writePacketNs: 3_000_000
+      },
+      runner_pid: self()
+    })
+
+    profile = IngestProfiler.profile(include_streams: false)
+
+    refute Map.has_key?(profile, :streams)
+    assert profile.summary.runningStreams == 1
+    assert profile.summary.sampledCpuStreams == 0
+    assert profile.summary.nativeThreadStreams == 1
+    assert profile.summary.totalPacketsPerSecond == 0
   end
 end

@@ -31,22 +31,31 @@ defmodule SesameDvr.IngestProfiler do
     limit = Keyword.get(opts, :limit)
     include_streams = Keyword.get(opts, :include_streams, true)
 
-    annotated_streams =
-      samples
-      |> Enum.map(&annotate_sample(&1, previous, total_delta, logical_cores, elapsed_seconds))
-
-    profile = %{
+    profile_base = %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
       intervalMs: interval_ms,
-      logicalCores: logical_cores,
-      summary: summary(samples, annotated_streams)
+      logicalCores: logical_cores
     }
 
     if include_streams do
-      streams = annotated_streams |> Enum.sort_by(&sort_key/1) |> maybe_limit(limit)
-      Map.put(profile, :streams, streams)
+      annotated_streams =
+        samples
+        |> Enum.map(&annotate_sample(&1, previous, total_delta, logical_cores, elapsed_seconds))
+
+      streams =
+        annotated_streams
+        |> Enum.sort_by(&sort_key/1)
+        |> maybe_limit(limit)
+
+      profile_base
+      |> Map.put(:summary, summary_from_streams(samples, annotated_streams))
+      |> Map.put(:streams, streams)
     else
-      profile
+      Map.put(
+        profile_base,
+        :summary,
+        summary_from_samples(samples, previous, total_delta, logical_cores, elapsed_seconds)
+      )
     end
   end
 
@@ -124,22 +133,133 @@ defmodule SesameDvr.IngestProfiler do
     }
   end
 
-  defp summary(samples, streams) do
+  defp summary_from_streams(samples, streams) do
+    totals =
+      samples
+      |> Enum.reduce(base_summary_totals(), &count_sample(&2, &1))
+      |> add_stream_totals(streams)
+
+    summary_map(totals)
+  end
+
+  defp summary_from_samples(samples, previous, total_delta, logical_cores, elapsed_seconds) do
+    totals =
+      Enum.reduce(samples, base_summary_totals(), fn sample, totals ->
+        previous_sample = previous_sample(previous, sample.source_id)
+        previous_stats = if previous_sample, do: previous_sample.stats, else: %{}
+        stats = sample.stats
+
+        cpu_percent =
+          cpu_percent(sample.cpu_time_jiffies, previous_sample, total_delta, logical_cores)
+
+        totals
+        |> count_sample(sample)
+        |> add_total(:totalCpuPercent, cpu_percent)
+        |> add_cpu_by_source_kind(sample.source_kind, cpu_percent)
+        |> add_total(
+          :totalPacketsPerSecond,
+          counter_rate(
+            stats.packetsTotal,
+            Map.get(previous_stats, :packetsTotal),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalInputReadMsPerSecond,
+          ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds)
+        )
+        |> add_total(
+          :totalTimestampNormalizeMsPerSecond,
+          ns_rate(
+            stats.timestampNormalizeNs,
+            Map.get(previous_stats, :timestampNormalizeNs),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalWritePacketMsPerSecond,
+          ns_rate(stats.writePacketNs, Map.get(previous_stats, :writePacketNs), elapsed_seconds)
+        )
+      end)
+
+    summary_map(totals)
+  end
+
+  defp summary_map(totals) do
     %{
-      runningStreams: length(samples),
-      sampledCpuStreams: Enum.count(samples, &is_integer(&1.cpu_time_jiffies)),
-      nativeThreadStreams: Enum.count(samples, &(&1.source_kind == "native_thread")),
-      processStreams: Enum.count(samples, &(&1.source_kind == "process")),
-      unknownCpuStreams: Enum.count(samples, &is_nil(&1.cpu_time_jiffies)),
-      totalCpuPercent: sum_numbers(streams, :cpuPercent),
-      nativeThreadCpuPercent: sum_cpu_by_source_kind(streams, "native_thread"),
-      processCpuPercent: sum_cpu_by_source_kind(streams, "process"),
-      totalPacketsPerSecond: sum_numbers(streams, :packetsPerSecond),
-      totalInputReadMsPerSecond: sum_numbers(streams, :inputReadMsPerSecond),
-      totalTimestampNormalizeMsPerSecond: sum_numbers(streams, :timestampNormalizeMsPerSecond),
-      totalWritePacketMsPerSecond: sum_numbers(streams, :writePacketMsPerSecond)
+      runningStreams: totals.runningStreams,
+      sampledCpuStreams: totals.sampledCpuStreams,
+      nativeThreadStreams: totals.nativeThreadStreams,
+      processStreams: totals.processStreams,
+      unknownCpuStreams: totals.unknownCpuStreams,
+      totalCpuPercent: totals.totalCpuPercent,
+      nativeThreadCpuPercent: totals.nativeThreadCpuPercent,
+      processCpuPercent: totals.processCpuPercent,
+      totalPacketsPerSecond: totals.totalPacketsPerSecond,
+      totalInputReadMsPerSecond: totals.totalInputReadMsPerSecond,
+      totalTimestampNormalizeMsPerSecond: totals.totalTimestampNormalizeMsPerSecond,
+      totalWritePacketMsPerSecond: totals.totalWritePacketMsPerSecond
     }
   end
+
+  defp add_stream_totals(totals, streams) do
+    Enum.reduce(streams, totals, fn stream, totals ->
+      totals
+      |> add_total(:totalCpuPercent, Map.get(stream, :cpuPercent))
+      |> add_cpu_by_source_kind(Map.get(stream, :sourceKind), Map.get(stream, :cpuPercent))
+      |> add_total(:totalPacketsPerSecond, Map.get(stream, :packetsPerSecond))
+      |> add_total(:totalInputReadMsPerSecond, Map.get(stream, :inputReadMsPerSecond))
+      |> add_total(
+        :totalTimestampNormalizeMsPerSecond,
+        Map.get(stream, :timestampNormalizeMsPerSecond)
+      )
+      |> add_total(:totalWritePacketMsPerSecond, Map.get(stream, :writePacketMsPerSecond))
+    end)
+  end
+
+  defp base_summary_totals do
+    %{
+      runningStreams: 0,
+      sampledCpuStreams: 0,
+      nativeThreadStreams: 0,
+      processStreams: 0,
+      unknownCpuStreams: 0,
+      totalCpuPercent: 0,
+      nativeThreadCpuPercent: 0,
+      processCpuPercent: 0,
+      totalPacketsPerSecond: 0,
+      totalInputReadMsPerSecond: 0,
+      totalTimestampNormalizeMsPerSecond: 0,
+      totalWritePacketMsPerSecond: 0
+    }
+  end
+
+  defp count_sample(totals, sample) do
+    totals
+    |> increment(:runningStreams)
+    |> maybe_increment(:sampledCpuStreams, is_integer(sample.cpu_time_jiffies))
+    |> maybe_increment(:nativeThreadStreams, sample.source_kind == "native_thread")
+    |> maybe_increment(:processStreams, sample.source_kind == "process")
+    |> maybe_increment(:unknownCpuStreams, is_nil(sample.cpu_time_jiffies))
+  end
+
+  defp add_cpu_by_source_kind(totals, "native_thread", cpu_percent),
+    do: add_total(totals, :nativeThreadCpuPercent, cpu_percent)
+
+  defp add_cpu_by_source_kind(totals, "process", cpu_percent),
+    do: add_total(totals, :processCpuPercent, cpu_percent)
+
+  defp add_cpu_by_source_kind(totals, _source_kind, _cpu_percent), do: totals
+
+  defp increment(totals, key), do: Map.update!(totals, key, &(&1 + 1))
+
+  defp maybe_increment(totals, key, true), do: increment(totals, key)
+  defp maybe_increment(totals, _key, _condition), do: totals
+
+  defp add_total(totals, key, value) when is_number(value),
+    do: Map.update!(totals, key, &(&1 + value))
+
+  defp add_total(totals, _key, _value), do: totals
 
   defp current_usage_sample(now_ms, aggregate_total, samples) do
     %{
@@ -322,19 +442,6 @@ defmodule SesameDvr.IngestProfiler do
 
   defp parse_int(value) when is_integer(value), do: value
   defp parse_int(_value), do: nil
-
-  defp sum_numbers(rows, key) do
-    rows
-    |> Enum.map(&Map.get(&1, key))
-    |> Enum.filter(&is_number/1)
-    |> Enum.sum()
-  end
-
-  defp sum_cpu_by_source_kind(rows, source_kind) do
-    rows
-    |> Enum.filter(&(Map.get(&1, :sourceKind) == source_kind))
-    |> sum_numbers(:cpuPercent)
-  end
 
   defp sort_key(row) do
     {
