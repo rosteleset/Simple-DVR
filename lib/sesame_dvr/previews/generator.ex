@@ -72,8 +72,7 @@ defmodule SesameDvr.Previews.Generator do
         if StorageLayout.self_initializing?(relative) do
           generate_self_initializing_previews(config, camera_name, full_path, entry)
         else
-          init_resolver = InitMap.resolver(Config.segments_root(config), camera_name)
-          init_path = InitMap.init_path_for_segment(init_resolver, unix)
+          init_path = legacy_init_path_for_entry(config, camera_name, entry, unix)
           preview_path = preview_path(config, camera_name, entry)
 
           cond do
@@ -90,6 +89,36 @@ defmodule SesameDvr.Previews.Generator do
           end
         end
     end
+  end
+
+  defp legacy_init_path_for_entry(_config, _camera_name, %{init_path: init_path}, _unix)
+       when is_binary(init_path) do
+    init_path
+  end
+
+  defp legacy_init_path_for_entry(config, camera_name, entry, unix) do
+    init_filename = Map.get(entry, :init_filename, ArchiveStorage.legacy_init_filename())
+
+    case Map.get(entry, :volume_id) do
+      volume_id when is_binary(volume_id) ->
+        case ArchiveStorage.volume(config, volume_id) do
+          %SesameDvr.Config.Storage.Volume{} = volume ->
+            ArchiveStorage.legacy_init_path(volume, camera_name, init_filename)
+
+          nil ->
+            fallback_legacy_init_path(config, camera_name, unix)
+        end
+
+      _other ->
+        fallback_legacy_init_path(config, camera_name, unix)
+    end
+  end
+
+  defp fallback_legacy_init_path(config, camera_name, unix) do
+    config
+    |> ArchiveStorage.segments_root()
+    |> InitMap.resolver(camera_name)
+    |> InitMap.init_path_for_segment(unix)
   end
 
   defp preview_key_from_unix(unix) do
