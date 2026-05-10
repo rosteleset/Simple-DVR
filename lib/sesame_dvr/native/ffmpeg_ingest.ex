@@ -296,6 +296,27 @@ defmodule SesameDvr.Native.FFmpegIngest do
   def status(ref), do: nif_status(ref)
   def stats(ref), do: decode_stats(nif_stats(ref))
 
+  def ingest_threads do
+    nif_ingest_threads()
+    |> Enum.flat_map(&decode_ingest_thread/1)
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  def stop_ingest_thread(native_thread_id) when is_integer(native_thread_id) do
+    case nif_stop_ingest_thread(native_thread_id) do
+      {:ok, _message} -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def export_mp4(input_url, output_path) when is_binary(input_url) and is_binary(output_path) do
     case nif_export_mp4(input_url, output_path) do
       :ok -> :ok
@@ -687,6 +708,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
        do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_stop(_ref), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_ingest_threads, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_stop_ingest_thread(_native_thread_id), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_alive(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_status(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_stats(_ref), do: :erlang.nif_error(:nif_not_loaded)
@@ -1070,6 +1093,21 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   defp decode_stats(_other), do: %{}
+
+  defp decode_ingest_thread({native_thread_id, camera_name, native_thread_name, status})
+       when is_integer(native_thread_id) and native_thread_id > 0 and is_binary(camera_name) and
+              is_binary(native_thread_name) and is_binary(status) do
+    [
+      %{
+        nativeThreadId: native_thread_id,
+        cameraName: blank_to_nil(camera_name),
+        nativeThreadName: blank_to_nil(native_thread_name),
+        status: blank_to_nil(status)
+      }
+    ]
+  end
+
+  defp decode_ingest_thread(_thread), do: []
 
   defp decode_metadata(%{} = metadata) do
     %{

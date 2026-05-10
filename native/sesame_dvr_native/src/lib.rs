@@ -7,11 +7,12 @@ use ffmpeg::{
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,6 +35,8 @@ const HEVC_NAL_SPS: u8 = 33;
 const HEVC_NAL_PPS: u8 = 34;
 
 static ACTIVE_INGEST_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static INGEST_THREAD_REGISTRY: Lazy<Mutex<HashMap<i64, Weak<SharedState>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone, Copy)]
 enum IngestOutputMode {
@@ -473,10 +476,12 @@ fn nif_start<'a>(
         .name(thread_name)
         .stack_size(NIF_THREAD_STACK_SIZE)
         .spawn(move || {
+            let thread_id = native_thread_id();
             thread_shared
                 .stats
                 .native_thread_id
-                .store(native_thread_id(), Ordering::Relaxed);
+                .store(thread_id, Ordering::Relaxed);
+            register_ingest_thread(thread_id, &thread_shared);
 
             let result = run_ingest(config, Arc::clone(&thread_shared));
 
@@ -495,6 +500,7 @@ fn nif_start<'a>(
                 *status = next_status;
             }
 
+            unregister_ingest_thread(thread_id);
             release_ingest_session();
         })
         .map_err(|e| {
@@ -591,6 +597,19 @@ fn nif_stop(resource: ResourceArc<IngestResource>) -> Atom {
     }
 
     atoms::ok()
+}
+
+#[rustler::nif]
+fn nif_ingest_threads() -> Vec<(i64, String, String, String)> {
+    ingest_thread_snapshots()
+}
+
+#[rustler::nif]
+fn nif_stop_ingest_thread(native_thread_id: i64) -> (Atom, String) {
+    match request_ingest_thread_stop(native_thread_id) {
+        Ok(()) => (atoms::ok(), String::new()),
+        Err(reason) => (atoms::error(), reason),
+    }
 }
 
 #[rustler::nif]
@@ -775,12 +794,95 @@ fn nif_export_jpeg<'a>(
 }
 
 fn status(resource: &IngestResource) -> IngestStatus {
-    resource
-        .shared
+    shared_status(&resource.shared)
+}
+
+fn shared_status(shared: &SharedState) -> IngestStatus {
+    shared
         .status
         .lock()
         .map(|status| status.clone())
         .unwrap_or_else(|_| IngestStatus::Failed("status_lock_poisoned".to_string()))
+}
+
+fn status_name(status: IngestStatus) -> &'static str {
+    match status {
+        IngestStatus::Running => "running",
+        IngestStatus::Stopped => "stopped",
+        IngestStatus::Failed(_) => "failed",
+    }
+}
+
+fn register_ingest_thread(native_thread_id: i64, shared: &Arc<SharedState>) {
+    if native_thread_id <= 0 {
+        return;
+    }
+
+    if let Ok(mut registry) = INGEST_THREAD_REGISTRY.lock() {
+        registry.insert(native_thread_id, Arc::downgrade(shared));
+    }
+}
+
+fn unregister_ingest_thread(native_thread_id: i64) {
+    if native_thread_id <= 0 {
+        return;
+    }
+
+    if let Ok(mut registry) = INGEST_THREAD_REGISTRY.lock() {
+        registry.remove(&native_thread_id);
+    }
+}
+
+fn ingest_thread_snapshots() -> Vec<(i64, String, String, String)> {
+    let mut snapshots = Vec::new();
+
+    let Ok(mut registry) = INGEST_THREAD_REGISTRY.lock() else {
+        return snapshots;
+    };
+
+    registry.retain(|native_thread_id, weak| {
+        let Some(shared) = weak.upgrade() else {
+            return false;
+        };
+
+        snapshots.push((
+            *native_thread_id,
+            shared.stats.camera_name.clone(),
+            shared.stats.thread_name.clone(),
+            status_name(shared_status(&shared)).to_string(),
+        ));
+
+        true
+    });
+
+    snapshots
+}
+
+fn request_ingest_thread_stop(native_thread_id: i64) -> Result<(), String> {
+    if native_thread_id <= 0 {
+        return Err("invalid_native_thread_id".to_string());
+    }
+
+    let shared = {
+        let mut registry = INGEST_THREAD_REGISTRY
+            .lock()
+            .map_err(|_| "ingest_thread_registry_lock_poisoned".to_string())?;
+
+        match registry.get(&native_thread_id).and_then(Weak::upgrade) {
+            Some(shared) => Some(shared),
+            None => {
+                registry.remove(&native_thread_id);
+                None
+            }
+        }
+    };
+
+    let Some(shared) = shared else {
+        return Err("native_thread_not_found".to_string());
+    };
+
+    shared.stop.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 fn wait_join(handle: thread::JoinHandle<()>, timeout: Duration) -> Option<thread::JoinHandle<()>> {

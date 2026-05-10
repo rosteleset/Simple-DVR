@@ -89,6 +89,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.DVR.SegmentWatcher, []},
       {SesameDvr.Boot, []},
       {SesameDvr.Camera.RuntimeReconciler, []},
+      {SesameDvr.Ingest.NativeThreadWatchdog, []},
       {SesameDvr.Retention.Scheduler, []},
       {SesameDvr.Previews.Scheduler, []},
       {Bandit, plug: {SesameDvr.Web.Router, []}, scheme: :http, port: SesameDvr.app_port()}
