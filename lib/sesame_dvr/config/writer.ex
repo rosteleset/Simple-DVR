@@ -51,7 +51,7 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("adminUiPasswordHash", config.admin_ui_password_hash)
     |> put_optional("managementTokenHash", config.management_token_hash)
     |> put_optional("authBackendUrl", config.auth_backend_url)
-    |> put_storage(config.storage)
+    |> put_storage(config)
   end
 
   def global_to_map(%Config{} = config) do
@@ -116,10 +116,15 @@ defmodule SesameDvr.Config.Writer do
   defp put_optional(map, _key, nil), do: map
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
-  defp put_storage(map, nil), do: map
+  defp put_storage(map, %Config{storage: nil}), do: map
 
-  defp put_storage(map, %Storage{} = storage),
-    do: Map.put(map, "storage", storage_to_map(storage))
+  defp put_storage(map, %Config{dvr_root: dvr_root, storage: %Storage{} = storage}) do
+    if storage == Config.default_storage(dvr_root) do
+      map
+    else
+      Map.put(map, "storage", storage_to_map(storage))
+    end
+  end
 
   defp storage_to_map(%Storage{} = storage) do
     %{

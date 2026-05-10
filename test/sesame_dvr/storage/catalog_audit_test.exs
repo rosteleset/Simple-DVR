@@ -111,12 +111,37 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "skips implicit legacy storage by default" do
+  test "skips raw implicit legacy storage fixtures by default" do
     report = CatalogAudit.audit(%Config{dvr_root: tmp_dir()})
 
     assert report.status == "skipped"
     assert report.reason == "implicit_legacy_storage"
     assert report.volumes == []
+  end
+
+  test "audits loader default single-volume storage" do
+    root = tmp_dir()
+    File.mkdir_p!(Path.join([root, "segments", "cam1", "2026-05-09", "12"]))
+
+    File.write!(
+      Path.join([root, "segments", "cam1", "2026-05-09", "12", "20260509_120000.m4s"]),
+      "segment"
+    )
+
+    assert {:ok, config} = SesameDvr.Config.Loader.from_map(%{"dvrRoot" => root, "cameras" => []})
+
+    report =
+      CatalogAudit.audit(config,
+        status_snapshot: %{volumes: [%{id: "default", online: true, writable: true}]}
+      )
+
+    assert report.status == "ok"
+    assert report.summary.segments == 1
+
+    assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: "default", root: root})
+    assert [%{summary: %{count: 1}}] = get_in(catalog, [:cameras, "cam1", "2026-05-09/12"])
+
+    on_exit(fn -> File.rm_rf(root) end)
   end
 
   test "imports legacy segment snapshots when auditing implicit legacy storage" do

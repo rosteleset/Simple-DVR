@@ -3,6 +3,20 @@ defmodule SesameDvr.Config.LoaderTest do
 
   alias SesameDvr.Config.Loader
 
+  test "defaults missing storage to the legacy dvr root volume" do
+    root = tmp_dir()
+
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "dvrRoot" => root,
+               "cameras" => []
+             })
+
+    assert config.storage.mode == "single_volume"
+    assert [%{id: "default", root: ^root, writable: true}] = config.storage.volumes
+    assert config.storage.write_policy.volume_id == "default"
+  end
+
   test "loads safe explicit storage volumes" do
     root = tmp_dir()
 

@@ -342,7 +342,7 @@ defmodule SesameDvr.Config.Loader do
 
   defp storage_value(raw, dvr_root) do
     case Map.get(raw, "storage") do
-      nil -> {:ok, nil}
+      nil -> {:ok, Config.default_storage(dvr_root)}
       storage when is_map(storage) -> build_storage(storage, dvr_root)
       _other -> {:error, :invalid_storage}
     end

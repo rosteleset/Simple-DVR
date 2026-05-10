@@ -463,8 +463,12 @@ Legacy URLs may remain supported while old player/cache links exist:
   - live/range/archive reads use `CatalogReader`;
   - LRU hour index cache is keyed by `{volume_id, hour_path, generation}`;
   - `entries_array` remains empty in explicit storage SegmentIndex processes.
-- [ ] Retire legacy SingleVolume `entries_array` after rollout switches
-  SingleVolume through explicit storage by default.
+- [x] Switch loaded SingleVolume configs through explicit storage by default:
+  configs without `storage` now derive a `default` volume rooted at `dvrRoot`,
+  so new writes go through the catalog/hour-index contract without changing the
+  on-disk path.
+- [ ] Retire legacy SingleVolume `entries_array` after this default-storage
+  rollout has been verified on production data.
 - [x] Keep public API compatibility:
   - [x] `live_entries/2`;
   - [x] `live_playlist/2`;

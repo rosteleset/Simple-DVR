@@ -97,6 +97,14 @@ defmodule SesameDvr.Config.WriterTest do
   test "serializes storage config only when explicitly configured" do
     refute Map.has_key?(Writer.to_map(%Config{dvr_root: "/var/dvr"}), "storage")
 
+    refute Map.has_key?(
+             Writer.to_map(%Config{
+               dvr_root: "/var/dvr",
+               storage: Config.default_storage("/var/dvr")
+             }),
+             "storage"
+           )
+
     encoded =
       Writer.to_map(%Config{
         dvr_root: "/var/dvr",

@@ -22,6 +22,8 @@ defmodule SesameDvr.Config.LoaderTest do
     assert {:ok, config} = Loader.load(path)
     assert config.ingest_producer == "ffmpeg_nif"
     assert config.interface_language == "ru"
+    assert config.storage.mode == "single_volume"
+    assert [%{id: "default", root: "/var/dvr"}] = config.storage.volumes
     assert [%{ingest_producer: nil}] = config.cameras
 
     File.rm(path)
