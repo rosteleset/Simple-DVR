@@ -89,6 +89,7 @@
   function setRefreshIconButton(button, label) {
     if (!button) return;
     button.classList.add("square-icon-btn");
+    delete button.dataset.i18n;
     button.innerHTML = actionIcon("refresh");
     button.title = label;
     button.setAttribute("aria-label", label);

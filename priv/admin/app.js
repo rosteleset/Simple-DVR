@@ -442,6 +442,7 @@
   function setSquareIconButton(button, icon, label, options = {}) {
     if (!button) return;
     button.classList.add("square-icon-btn");
+    delete button.dataset.i18n;
     button.innerHTML = actionIcon(icon);
     button.title = label;
     button.setAttribute("aria-label", label);
@@ -467,7 +468,8 @@
       [els.refreshOnvif, tr("refreshOnvifDevices", "Обновить список ONVIF устройств")],
       [els.refreshOnvifCollectors, tr("refreshEventCollectors", "Обновить сборщики событий")],
       [els.refreshOnvifCapabilities, tr("refreshOnvifCapabilities", "Обновить ONVIF возможности")],
-      [els.refreshOnvifEvents, tr("refreshEventLog", "Обновить журнал событий")]
+      [els.refreshOnvifEvents, tr("refreshEventLog", "Обновить журнал событий")],
+      [els.refreshStorageVolumes, tr("refreshStorageVolumes", "Обновить тома хранения")]
     ].forEach(([button, label]) => setRefreshIconButton(button, label));
 
     setSquareIconButton(els.newStream, "add", tr("newStream", "Новый поток"));
