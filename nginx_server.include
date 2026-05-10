@@ -1,7 +1,7 @@
 server {
 
     listen 8080 default_server;
-    location ~ ^/dvr/v/default/(.+)\.m4s$ {
+    location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\.m4s$ {
         alias /var/dvr/segments/$1.fmp4;
 
         types {
@@ -61,7 +61,7 @@ server {
 
     client_max_body_size 100M;
 
-	location ~ ^/dvr/v/default/(.+)\.m4s$ {
+	location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\.m4s$ {
 	    alias /var/dvr/segments/$1.fmp4;
 
 	    types {

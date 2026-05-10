@@ -845,7 +845,7 @@ write_nginx_proxy_locations() {
   local segments_dir="$2"
 
   cat >> "$site_path" <<EOF
-    location ~ ^/dvr/v/default/(.+)\\.m4s$ {
+    location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\\.m4s$ {
         alias $segments_dir/\$1.fmp4;
         types {
             video/mp4 mp4 m4s fmp4;
