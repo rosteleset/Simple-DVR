@@ -657,7 +657,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - catalog shard count;
   - retention pending count;
   - last error.
-- [ ] Add volume status fields:
+- [x] Add volume status fields:
   - active writes.
 - [ ] Add actions:
   - enable/disable volume;
@@ -667,7 +667,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   - audit volume.
 - [ ] Add Settings UI block for storage volumes and write policy.
 - [ ] Add Dashboard storage health summary.
-- [ ] Add stream detail: current/last write volume and archive gaps.
+- [ ] Add stream detail:
+  - [x] current write volume/path;
+  - [x] latest indexed volume/relative path;
+  - [ ] archive gap reasons.
 - [ ] Add archive timeline gap reason for offline volume.
 
 ### Phase 13: testing and rollout

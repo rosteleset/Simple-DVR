@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.GlobalCatalog
 
   def snapshot(%Config{} = config, opts \\ []) do
@@ -14,6 +15,20 @@ defmodule SesameDvr.Storage.VolumeStatus do
     volumes =
       storage.volumes
       |> Enum.map(&volume_status(&1, storage.require_mountpoints, mounts, opts))
+
+    active_writes_by_volume =
+      config
+      |> ActiveWrites.list(opts)
+      |> Enum.group_by(& &1.volumeId)
+
+    volumes =
+      Enum.map(volumes, fn volume ->
+        writes = Map.get(active_writes_by_volume, volume.id, [])
+
+        volume
+        |> Map.put(:activeWrites, writes)
+        |> Map.put(:activeWriteCount, length(writes))
+      end)
 
     %{
       mode: storage.mode,
@@ -98,7 +113,8 @@ defmodule SesameDvr.Storage.VolumeStatus do
       offline: Enum.count(volumes, &(&1.enabled and not &1.online)),
       full: Enum.count(volumes, & &1.full),
       readOnly: Enum.count(volumes, & &1.readOnly),
-      retentionPending: Enum.map(volumes, & &1.retentionPendingCount) |> Enum.sum()
+      retentionPending: Enum.map(volumes, & &1.retentionPendingCount) |> Enum.sum(),
+      activeWrites: Enum.map(volumes, & &1.activeWriteCount) |> Enum.sum()
     }
   end
 

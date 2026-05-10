@@ -6,6 +6,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Camera.FFprobe
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Store
@@ -15,6 +16,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Onvif
+  alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Streams.BulkJobStore
 
   @min_archive_stale_seconds 300
@@ -362,10 +364,9 @@ defmodule SesameDvr.Streams do
          config,
          ffprobe_summary
        ) do
-    latest_unix =
-      camera.name
-      |> latest_archive_entry()
-      |> latest_entry_unix()
+    latest_entry = latest_archive_entry(camera.name)
+    latest_unix = latest_entry_unix(latest_entry)
+    current_write = current_archive_write(config, camera, runtime)
 
     now_unix = System.system_time(:second)
     lag_seconds = if latest_unix, do: max(now_unix - latest_unix, 0)
@@ -391,8 +392,18 @@ defmodule SesameDvr.Streams do
       lagSeconds: lag_seconds,
       staleAfterSeconds: stale_after_seconds,
       reason: problem_code(problem),
-      message: problem_message(problem)
+      message: problem_message(problem),
+      currentWriteVolumeId: current_write && current_write.volumeId,
+      currentWritePath: current_write && Map.get(current_write, :path),
+      latestVolumeId: latest_entry && Map.get(latest_entry, :volume_id),
+      latestRelative: latest_entry && Map.get(latest_entry, :relative)
     }
+  end
+
+  defp current_archive_write(config, camera, runtime) do
+    [Map.put(runtime, :cameraName, camera.name)]
+    |> ActiveWrites.normalize(Config.storage_volumes(config))
+    |> List.first()
   end
 
   defp archive_problem(

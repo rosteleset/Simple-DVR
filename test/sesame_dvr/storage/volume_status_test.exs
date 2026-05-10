@@ -70,6 +70,7 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
              online: 3,
              readOnly: 1,
              retentionPending: 1,
+             activeWrites: 0,
              total: 4,
              writable: 1
            }
@@ -95,6 +96,62 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
              volume(snapshot, "dvr-c")
 
     assert %{state: "disabled", online: false, lastError: nil} = volume(snapshot, "dvr-d")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "groups active writes by volume from writer paths" do
+    root = tmp_dir()
+    root_a = Path.join(root, "a")
+    root_b = Path.join(root, "b")
+    volume_a = %Volume{id: "dvr-a", root: root_a}
+    volume_b = %Volume{id: "dvr-b", root: root_b}
+
+    Enum.each([volume_a, volume_b], &File.mkdir_p!(&1.root))
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b]
+      }
+    }
+
+    path = Path.join(root_b, "segments/cam1/%Y/%m/%d/%H/%s.fmp4")
+
+    snapshot =
+      VolumeStatus.snapshot(config,
+        mountinfo: "",
+        df: fn
+          ^root_a -> {:ok, disk(200, 300, 40)}
+          ^root_b -> {:ok, disk(200, 300, 40)}
+        end,
+        active_writes: [
+          %{
+            cameraName: "cam1",
+            running: true,
+            path: path,
+            startedAtUnix: 1_778_342_400,
+            ingestProducer: "ffmpeg_nif"
+          },
+          %{cameraName: "cam2", running: false, path: Path.join(root_a, "segments/cam2/out.m4s")}
+        ]
+      )
+
+    assert snapshot.summary.activeWrites == 1
+    assert %{activeWriteCount: 0, activeWrites: []} = volume(snapshot, "dvr-a")
+
+    assert %{
+             activeWriteCount: 1,
+             activeWrites: [
+               %{
+                 cameraName: "cam1",
+                 volumeId: "dvr-b",
+                 path: ^path,
+                 startedAtUnix: 1_778_342_400,
+                 ingestProducer: "ffmpeg_nif"
+               }
+             ]
+           } = volume(snapshot, "dvr-b")
 
     on_exit(fn -> File.rm_rf(root) end)
   end

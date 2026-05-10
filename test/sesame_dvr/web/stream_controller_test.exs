@@ -178,6 +178,33 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert message =~ "ffprobe timed out"
   end
 
+  test "reports current archive write volume from runtime args", %{camera: camera} do
+    config = Store.get()
+    segment_pattern = Path.join(config.dvr_root, "segments/#{camera.name}/%Y/%m/%d/%H/%s.fmp4")
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      last_args: ["ffmpeg_nif", "--hls-segment-filename", segment_pattern],
+      ingest_producer: "ffmpeg_nif",
+      runner_pid: self()
+    })
+
+    conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveStatus" => %{
+               "currentWriteVolumeId" => "default",
+               "currentWritePath" => ^segment_pattern
+             }
+           } = Jason.decode!(conn.resp_body)
+  end
+
   test "returns Sesame DVR global logs", %{camera: camera} do
     message = "sample Sesame DVR event #{System.unique_integer([:positive])}"
     EventLogStore.append(:info, message, %{source: "test", camera: camera.name})
