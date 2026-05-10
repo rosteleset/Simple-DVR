@@ -793,7 +793,9 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp disk_path?(disk, path), do: disk_path(disk) == path
 
   defp disk_path(nil), do: nil
-  defp disk_path(disk), do: map_value(disk, :path) || map_value(disk, :mount)
+
+  defp disk_path(disk),
+    do: map_value(disk, :path) || map_value(disk, :volumeRoot) || map_value(disk, :mount)
 
   defp disk_percent(nil), do: nil
 
@@ -807,7 +809,8 @@ defmodule SesameDvr.SystemMetricsHistory do
     |> Enum.map(&history_disk/1)
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq_by(
-      &(map_value(&1, :path) || map_value(&1, :mount) || map_value(&1, :filesystem))
+      &(map_value(&1, :volumeId) || map_value(&1, :path) || map_value(&1, :mount) ||
+          map_value(&1, :filesystem))
     )
   end
 
@@ -816,6 +819,12 @@ defmodule SesameDvr.SystemMetricsHistory do
       path: disk_path(disk),
       mount: map_value(disk, :mount),
       filesystem: map_value(disk, :filesystem),
+      diskRole: map_value(disk, :diskRole),
+      volumeId: map_value(disk, :volumeId),
+      volumeRoot: map_value(disk, :volumeRoot),
+      volumeEnabled: map_value(disk, :volumeEnabled),
+      volumeWritable: map_value(disk, :volumeWritable),
+      online: map_value(disk, :online),
       usedPercent: disk_percent(disk),
       usedBytes: map_value(disk, :usedBytes),
       totalBytes: map_value(disk, :totalBytes)

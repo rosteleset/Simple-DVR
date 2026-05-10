@@ -4,6 +4,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Archive.Orphans
   alias SesameDvr.DVR.SegmentWatcher
   alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Config
   alias SesameDvr.Config.Store
 
   @proc_root "/proc"
@@ -1264,19 +1265,57 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp disk_snapshot do
-    ["/", dvr_root()]
+    store_config()
+    |> disk_sources()
     |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
+    |> Enum.uniq_by(&disk_source_key/1)
     |> Enum.flat_map(&df_snapshot/1)
   end
 
-  defp archive_orphan_snapshot do
-    Store.get()
-    |> Orphans.stats()
+  defp disk_sources(%Config{} = config) do
+    storage_volume_disk_sources(config) ++
+      [
+        %{path: "/", diskRole: "root"},
+        %{path: config.dvr_root, diskRole: "dvr_root"}
+      ]
+  end
+
+  defp disk_sources(_config) do
+    [
+      %{path: "/", diskRole: "root"},
+      %{path: dvr_root(), diskRole: "dvr_root"}
+    ]
+  end
+
+  defp storage_volume_disk_sources(%Config{} = config) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.map(fn volume ->
+      %{
+        path: volume.root,
+        diskRole: "storage_volume",
+        volumeId: volume.id,
+        volumeRoot: volume.root,
+        volumeEnabled: volume.enabled,
+        volumeWritable: volume.writable
+      }
+    end)
+  end
+
+  defp disk_source_key(%{path: path}) when is_binary(path) do
+    Path.expand(path)
   rescue
-    _error -> %{status: "unavailable", error: "archive_orphan_stats_failed"}
+    _error -> path
+  end
+
+  defp disk_source_key(source), do: inspect(source)
+
+  defp store_config do
+    Store.get()
+  rescue
+    _error -> nil
   catch
-    :exit, _reason -> %{status: "unavailable", error: "archive_orphan_stats_unavailable"}
+    :exit, _reason -> nil
   end
 
   defp dvr_root do
@@ -1287,45 +1326,85 @@ defmodule SesameDvr.SystemMetrics do
     :exit, _reason -> nil
   end
 
-  defp df_snapshot(path) do
+  defp df_snapshot(%{path: path} = source) when is_binary(path) and path != "" do
     case System.cmd("df", ["-Pk", path], stderr_to_stdout: true) do
       {output, 0} ->
         output
         |> String.split("\n", trim: true)
         |> Enum.drop(1)
         |> List.first()
-        |> parse_df_line(path)
+        |> parse_df_line(source)
 
       {_output, _status} ->
-        []
+        fallback_df_snapshot(source)
     end
   rescue
-    _error -> []
+    _error -> fallback_df_snapshot(source)
   end
 
-  defp parse_df_line(nil, _path), do: []
+  defp df_snapshot(_source), do: []
 
-  defp parse_df_line(line, path) do
+  defp fallback_df_snapshot(%{volumeId: volume_id} = source)
+       when is_binary(volume_id) and volume_id != "" do
+    [
+      Map.merge(disk_source_metadata(source), %{
+        path: source.path,
+        mount: nil,
+        filesystem: nil,
+        totalBytes: nil,
+        usedBytes: nil,
+        availableBytes: nil,
+        usedPercent: nil,
+        online: false
+      })
+    ]
+  end
+
+  defp fallback_df_snapshot(_source), do: []
+
+  defp parse_df_line(nil, source), do: fallback_df_snapshot(source)
+
+  defp parse_df_line(line, source) do
     case String.split(line, ~r/\s+/, trim: true) do
       [filesystem, blocks, used, available, capacity, mount | _rest] ->
         total_bytes = blocks |> parse_int() |> blocks_to_bytes()
         used_bytes = used |> parse_int() |> blocks_to_bytes()
 
         [
-          %{
-            path: path,
+          Map.merge(disk_source_metadata(source), %{
+            path: source.path,
             mount: mount,
             filesystem: filesystem,
             totalBytes: total_bytes,
             usedBytes: used_bytes,
             availableBytes: available |> parse_int() |> blocks_to_bytes(),
-            usedPercent: percent_value(capacity, total_bytes, used_bytes)
-          }
+            usedPercent: percent_value(capacity, total_bytes, used_bytes),
+            online: true
+          })
         ]
 
       _other ->
-        []
+        fallback_df_snapshot(source)
     end
+  end
+
+  defp disk_source_metadata(source) do
+    Map.take(source, [
+      :diskRole,
+      :volumeId,
+      :volumeRoot,
+      :volumeEnabled,
+      :volumeWritable
+    ])
+  end
+
+  defp archive_orphan_snapshot do
+    Store.get()
+    |> Orphans.stats()
+  rescue
+    _error -> %{status: "unavailable", error: "archive_orphan_stats_failed"}
+  catch
+    :exit, _reason -> %{status: "unavailable", error: "archive_orphan_stats_unavailable"}
   end
 
   defp percent_value(value, _total, _used) when is_binary(value) do

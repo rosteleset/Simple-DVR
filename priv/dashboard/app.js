@@ -8,6 +8,8 @@
     refreshMs: 10000,
     dashboardMode: "charts",
     historyRange: "1h",
+    storage: null,
+    storageLoadedAt: 0,
     beamBreakdown: null,
     beamBreakdownLoading: false,
     beamBreakdownLoadedAt: 0,
@@ -160,6 +162,8 @@
     ]);
     snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
     snapshot.storage = storageResponse && storageResponse.storage;
+    state.storage = snapshot.storage || null;
+    state.storageLoadedAt = state.storage ? Date.now() : 0;
     render(snapshot, state.previous);
     state.previous = snapshot;
     els.connectionStatus.textContent = tr("online", "online");
@@ -167,12 +171,28 @@
   }
 
   async function loadHistory() {
-    const data = await api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`);
+    const [data, storageResponse] = await Promise.all([
+      api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`),
+      loadStorageVolumesCached().catch((error) => ({ storage: { error: error.message || String(error) } }))
+    ]);
+    state.storage = storageResponse && storageResponse.storage;
     state.history = data;
     renderHistory(data);
     void loadBeamBreakdown();
     els.connectionStatus.textContent = tr("online", "online");
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
+  }
+
+  async function loadStorageVolumesCached(maxAgeMs = 60_000) {
+    const now = Date.now();
+    if (state.storage && now - state.storageLoadedAt < maxAgeMs) {
+      return { storage: state.storage };
+    }
+
+    const response = await api("/api/storage/volumes");
+    state.storage = response && response.storage;
+    state.storageLoadedAt = Date.now();
+    return response;
   }
 
   async function loadBeamBreakdown() {
@@ -214,14 +234,14 @@
     renderStorage(snapshot.storage || {});
     renderIngestProfile(snapshot.ingestProfile || {});
     renderNetwork(snapshot.network || {}, snapshot, previous);
-    renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null);
+    renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);
   }
 
   function renderHistory(data) {
     const samples = Array.isArray(data.samples) ? data.samples : [];
     const latest = data.latest || samples[samples.length - 1] || {};
-    const latestDisks = historyDisksFromSample(latest);
+    const latestDisks = mergeStorageVolumeDisks(historyDisksFromSample(latest), state.storage || {});
     const diskSeries = historyDiskSeries(samples, latestDisks);
     const maxDiskPercent = maxUsedPercent(latestDisks);
     const cpuLayers = historyCpuLayers();
@@ -661,19 +681,103 @@
     return uniqueDisks(disks);
   }
 
+  function mergeStorageVolumeDisks(disks, storage) {
+    const rows = (Array.isArray(disks) ? disks : [])
+      .map((disk) => normalizeHistoryDisk(disk))
+      .filter((disk) => disk && disk.id);
+
+    for (const volumeDisk of storageVolumeDisks(storage)) {
+      const existingIndex = rows.findIndex((disk) => sameDiskIdentity(disk, volumeDisk));
+      if (existingIndex >= 0) {
+        rows[existingIndex] = mergeDiskRows(rows[existingIndex], volumeDisk);
+      } else {
+        rows.push(volumeDisk);
+      }
+    }
+
+    return uniqueDisks(rows);
+  }
+
+  function storageVolumeDisks(storage) {
+    const volumes = storage && Array.isArray(storage.volumes) ? storage.volumes : [];
+
+    return volumes
+      .map((volume) => {
+        if (!volume || typeof volume !== "object") return null;
+        const path = volume.root || volume.path || "";
+        const volumeId = volume.id || "";
+        const label = storageVolumeDiskLabel(volumeId, path);
+
+        return {
+          id: volumeId ? `volume:${volumeId}` : path || label,
+          label,
+          path,
+          mount: volume.mountpoint || volume.mount || "",
+          filesystem: volume.filesystem || "",
+          diskRole: "storage_volume",
+          volumeId,
+          volumeRoot: path,
+          volumeEnabled: volume.enabled,
+          volumeWritable: volume.configuredWritable,
+          online: volume.online,
+          writable: volume.writable,
+          state: volume.state,
+          usedPercent: numberOrNull(volume.usedPercent),
+          usedBytes: volume.usedBytes,
+          totalBytes: volume.totalBytes,
+          freeBytes: volume.freeBytes
+        };
+      })
+      .filter((disk) => disk && disk.id);
+  }
+
+  function storageVolumeDiskLabel(volumeId, path) {
+    if (!volumeId || volumeId === "default") return path || "storage";
+    return path ? `${volumeId} · ${path}` : volumeId;
+  }
+
+  function sameDiskIdentity(left, right) {
+    if (!left || !right) return false;
+    if (left.volumeId && right.volumeId && left.volumeId === right.volumeId) return true;
+    return Boolean(left.path && right.path && left.path === right.path);
+  }
+
+  function mergeDiskRows(base, overlay) {
+    const merged = { ...base, ...overlay };
+    ["usedPercent", "usedBytes", "totalBytes", "freeBytes"].forEach((key) => {
+      if (overlay[key] == null && base[key] != null) merged[key] = base[key];
+    });
+    if (!merged.mount && base.mount) merged.mount = base.mount;
+    if (!merged.filesystem && base.filesystem) merged.filesystem = base.filesystem;
+    return merged;
+  }
+
   function normalizeHistoryDisk(disk) {
     if (!disk || typeof disk !== "object") return null;
-    const label = disk.path || disk.mount || disk.filesystem || "disk";
-    const id = `${label}`;
+    const path = disk.path || disk.volumeRoot || disk.root || "";
+    const volumeId = disk.volumeId || "";
+    const label = volumeId
+      ? storageVolumeDiskLabel(volumeId, path)
+      : path || disk.mount || disk.filesystem || "disk";
+    const id = volumeId ? `volume:${volumeId}` : `${label}`;
     return {
       id,
       label,
-      path: disk.path || "",
+      path,
       mount: disk.mount || "",
       filesystem: disk.filesystem || "",
+      diskRole: disk.diskRole || "",
+      volumeId,
+      volumeRoot: disk.volumeRoot || path,
+      volumeEnabled: disk.volumeEnabled,
+      volumeWritable: disk.volumeWritable,
+      online: disk.online,
+      writable: disk.writable,
+      state: disk.state,
       usedPercent: numberOrNull(disk.usedPercent),
       usedBytes: disk.usedBytes,
-      totalBytes: disk.totalBytes
+      totalBytes: disk.totalBytes,
+      freeBytes: disk.freeBytes
     };
   }
 
@@ -698,7 +802,9 @@
       color: colors[index % colors.length],
       format: formatPercent,
       value: (row) => {
-        const match = historyDisksFromSample(row).find((item) => item.id === disk.id);
+        const match = historyDisksFromSample(row).find(
+          (item) => item.id === disk.id || (disk.path && item.path === disk.path)
+        );
         return match ? match.usedPercent : null;
       }
     }));
@@ -741,11 +847,22 @@
       row.appendChild(marker);
 
       const text = document.createElement("span");
-      text.textContent = `${disk.label} · ${formatPercent(disk.usedPercent)} · ${formatBytes(disk.usedBytes)} из ${formatBytes(disk.totalBytes)}`;
+      text.textContent = diskDetailText(disk);
       row.appendChild(text);
 
       element.appendChild(row);
     });
+  }
+
+  function diskDetailText(disk) {
+    const parts = [
+      disk.label,
+      diskStatusText(disk),
+      formatPercent(disk.usedPercent),
+      diskBytesText(disk, "из")
+    ].filter((part) => part && part !== "-");
+
+    return parts.length === 0 ? "-" : parts.join(" · ");
   }
 
   function drawTimeChart(canvas, samples, options) {
@@ -1738,9 +1855,11 @@
     }
   }
 
-  function renderDisks(disks, orphanArchives) {
+  function renderDisks(disks, orphanArchives, storage) {
     els.diskList.innerHTML = "";
-    if (disks.length === 0 && !orphanArchives) {
+    const rows = mergeStorageVolumeDisks(disks, storage || {});
+
+    if (rows.length === 0 && !orphanArchives) {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = "Нет данных по дискам";
@@ -1748,14 +1867,14 @@
       return;
     }
 
-    for (const disk of disks) {
+    for (const disk of rows) {
       const usedPercent = disk.usedPercent != null ? disk.usedPercent : percent(disk.usedBytes, disk.totalBytes);
       const row = document.createElement("div");
       row.className = "disk-row";
-      row.appendChild(barRow(disk.path || disk.mount || "-", usedPercent));
+      row.appendChild(barRow(disk.label || disk.path || disk.mount || "-", usedPercent));
       const meta = document.createElement("div");
       meta.className = "disk-meta";
-      meta.textContent = `${disk.mount || "-"} · ${disk.filesystem || "-"} · ${formatBytes(disk.usedBytes)} / ${formatBytes(disk.totalBytes)}`;
+      meta.textContent = diskMetaText(disk);
       row.appendChild(meta);
       els.diskList.appendChild(row);
     }
@@ -1763,6 +1882,30 @@
     if (orphanArchives) {
       els.diskList.appendChild(orphanArchiveDiskRow(orphanArchives));
     }
+  }
+
+  function diskMetaText(disk) {
+    const parts = [
+      disk.volumeId && disk.volumeId !== "default" ? `volume ${disk.volumeId}` : null,
+      diskStatusText(disk),
+      disk.mount || null,
+      disk.filesystem || null,
+      diskBytesText(disk, "/")
+    ].filter((part) => part && part !== "-");
+
+    return parts.length === 0 ? "-" : parts.join(" · ");
+  }
+
+  function diskStatusText(disk) {
+    if (disk.diskRole !== "storage_volume") return null;
+    if (disk.state) return disk.state;
+    if (disk.online === false) return "offline";
+    return null;
+  }
+
+  function diskBytesText(disk, separator) {
+    if (disk.usedBytes == null && disk.totalBytes == null) return null;
+    return `${formatBytes(disk.usedBytes)} ${separator} ${formatBytes(disk.totalBytes)}`;
   }
 
   function orphanArchiveDiskRow(orphanArchives) {

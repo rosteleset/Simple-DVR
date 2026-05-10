@@ -123,6 +123,63 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
   end
 
+  test "system status reports every configured storage volume as a disk row" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_status_storage_disks_#{System.unique_integer([:positive])}"
+      )
+
+    volume_a = Path.join(root, "volume-a")
+    volume_b = Path.join(root, "volume-b-missing")
+    File.mkdir_p!(volume_a)
+
+    old_store_state = :sys.get_state(Store)
+
+    config = %Config{
+      dvr_root: root,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [
+          %Volume{id: "volume-a", root: volume_a},
+          %Volume{id: "volume-b", root: volume_b}
+        ],
+        write_policy: %WritePolicy{type: "single", volume_id: "volume-a"}
+      }
+    }
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      File.rm_rf!(root)
+    end)
+
+    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    disks = Jason.decode!(conn.resp_body)["disks"]
+
+    assert %{
+             "volumeId" => "volume-a",
+             "volumeRoot" => ^volume_a,
+             "diskRole" => "storage_volume",
+             "online" => true,
+             "totalBytes" => total_bytes
+           } = Enum.find(disks, &(&1["volumeId"] == "volume-a"))
+
+    assert is_integer(total_bytes)
+
+    assert %{
+             "volumeId" => "volume-b",
+             "volumeRoot" => ^volume_b,
+             "diskRole" => "storage_volume",
+             "online" => false,
+             "totalBytes" => nil
+           } = Enum.find(disks, &(&1["volumeId"] == "volume-b"))
+  end
+
   test "serves storage volume diagnostics" do
     root =
       Path.join(

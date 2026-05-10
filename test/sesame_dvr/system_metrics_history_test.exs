@@ -161,4 +161,56 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.beamOtherCpuPercent == 30.0
     assert sample.serviceCpuPercent == 40.0
   end
+
+  test "keeps storage volume identity in compact disk history" do
+    snapshot = %{
+      collectedAt: "1970-01-01T00:00:03Z",
+      cpu: %{aggregate: %{total: 200, busy: 75}},
+      memory: %{usedBytes: 250, totalBytes: 1_000},
+      network: %{interfaces: []},
+      disks: [
+        %{
+          path: "/mnt/archive-a",
+          mount: "/mnt/archive-a",
+          filesystem: "/dev/sdb1",
+          diskRole: "storage_volume",
+          volumeId: "archive-a",
+          volumeRoot: "/mnt/archive-a",
+          volumeEnabled: true,
+          volumeWritable: true,
+          online: true,
+          usedBytes: 40,
+          totalBytes: 100
+        },
+        %{
+          path: "/mnt/archive-b",
+          diskRole: "storage_volume",
+          volumeId: "archive-b",
+          volumeRoot: "/mnt/archive-b",
+          volumeEnabled: true,
+          volumeWritable: false,
+          online: false
+        }
+      ]
+    }
+
+    sample = SystemMetricsHistory.sample_from_snapshot(snapshot)
+
+    assert [
+             %{
+               path: "/mnt/archive-a",
+               volumeId: "archive-a",
+               diskRole: "storage_volume",
+               online: true,
+               usedPercent: 40.0
+             },
+             %{
+               path: "/mnt/archive-b",
+               volumeId: "archive-b",
+               diskRole: "storage_volume",
+               online: false,
+               usedPercent: nil
+             }
+           ] = sample.disks
+  end
 end
