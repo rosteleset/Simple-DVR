@@ -10,8 +10,10 @@ defmodule SesameDvr.SystemMetrics do
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
   @snapshot_cache_key {__MODULE__, :snapshot_cache}
+  @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @snapshot_cache_ttl_ms 5_000
+  @disk_snapshot_cache_ttl_ms 10_000
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
@@ -38,7 +40,8 @@ defmodule SesameDvr.SystemMetrics do
       include_process_samples: Keyword.get(opts, :include_process_samples, false),
       include_os_processes: Keyword.get(opts, :include_os_processes, true),
       include_beam_processes: Keyword.get(opts, :include_beam_processes, true),
-      include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false)
+      include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false),
+      disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
     }
   end
 
@@ -47,7 +50,7 @@ defmodule SesameDvr.SystemMetrics do
 
     key =
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
-       opts.include_beam_state_size}
+       opts.include_beam_state_size, opts.disk_cache_ttl_ms}
 
     cache = :persistent_term.get(@snapshot_cache_key, %{})
 
@@ -82,7 +85,7 @@ defmodule SesameDvr.SystemMetrics do
       segmentWatcher: segment_watcher_snapshot(),
       processes: process_snapshot(processes, opts, sesame_dvr_processes),
       network: network_snapshot(),
-      disks: disk_snapshot(),
+      disks: disk_snapshot(opts),
       archiveOrphans: archive_orphan_snapshot()
     }
   end
@@ -1315,12 +1318,45 @@ defmodule SesameDvr.SystemMetrics do
     end
   end
 
-  defp disk_snapshot do
-    store_config()
-    |> disk_sources()
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq_by(&disk_source_key/1)
-    |> Enum.flat_map(&df_snapshot/1)
+  defp disk_snapshot(opts) do
+    sources =
+      store_config()
+      |> disk_sources()
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq_by(&disk_source_key/1)
+
+    cache_ttl_ms = max(opts.disk_cache_ttl_ms || 0, 0)
+
+    if cache_ttl_ms > 0 do
+      cached_disk_snapshot(sources, cache_ttl_ms)
+    else
+      disk_snapshot_uncached(sources)
+    end
+  end
+
+  defp cached_disk_snapshot(sources, cache_ttl_ms) do
+    now_ms = System.monotonic_time(:millisecond)
+    key = Enum.map(sources, &disk_source_cache_key/1)
+    cache = :persistent_term.get(@disk_snapshot_cache_key, %{})
+
+    case Map.get(cache, key) do
+      %{cached_at_ms: cached_at_ms, disks: disks} when now_ms - cached_at_ms <= cache_ttl_ms ->
+        disks
+
+      _other ->
+        disks = disk_snapshot_uncached(sources)
+
+        :persistent_term.put(
+          @disk_snapshot_cache_key,
+          Map.put(cache, key, %{cached_at_ms: now_ms, disks: disks})
+        )
+
+        disks
+    end
+  end
+
+  defp disk_snapshot_uncached(sources) do
+    Enum.flat_map(sources, &df_snapshot/1)
   end
 
   defp disk_sources(%Config{} = config) do
@@ -1360,6 +1396,16 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp disk_source_key(source), do: inspect(source)
+
+  defp disk_source_cache_key(source) do
+    {
+      disk_source_key(source),
+      Map.get(source, :diskRole),
+      Map.get(source, :volumeId),
+      Map.get(source, :volumeEnabled),
+      Map.get(source, :volumeWritable)
+    }
+  end
 
   defp store_config do
     Store.get()
