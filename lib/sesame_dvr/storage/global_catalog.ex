@@ -63,8 +63,10 @@ defmodule SesameDvr.Storage.GlobalCatalog do
 
   def rebuild(%Volume{} = volume, opts \\ []) do
     catalog = build(volume, opts)
+    emit_progress(Keyword.get(opts, :progress), %{phase: "save_started", volumeId: volume.id})
 
     with :ok <- save(volume, catalog, opts) do
+      emit_progress(Keyword.get(opts, :progress), %{phase: "save_completed", volumeId: volume.id})
       {:ok, catalog}
     end
   end
@@ -141,20 +143,66 @@ defmodule SesameDvr.Storage.GlobalCatalog do
 
   def build(%Volume{} = volume, opts \\ []) do
     segments_root = ArchiveStorage.segments_root(volume)
+    progress = Keyword.get(opts, :progress)
 
-    cameras =
+    camera_names =
       segments_root
       |> safe_ls()
-      |> Enum.reduce(%{}, fn camera, acc ->
+      |> Enum.filter(fn camera ->
+        File.dir?(Path.join(segments_root, camera))
+      end)
+
+    cameras_total = length(camera_names)
+
+    emit_progress(progress, %{
+      phase: "scan_started",
+      volumeId: volume.id,
+      camerasDone: 0,
+      camerasTotal: cameras_total,
+      percent: 0,
+      hours: 0,
+      segments: 0
+    })
+
+    {cameras, _totals} =
+      camera_names
+      |> Enum.with_index()
+      |> Enum.reduce({%{}, %{hours: 0, segments: 0}}, fn {camera, index}, {acc, totals} ->
         camera_path = Path.join(segments_root, camera)
 
-        if File.dir?(camera_path) do
-          case camera_catalog(volume, camera, camera_path, opts) do
-            empty when empty == %{} -> acc
-            camera_hours -> Map.put(acc, camera, camera_hours)
-          end
+        camera_opts =
+          opts
+          |> Keyword.put(:progress_context, %{
+            camerasDone: index,
+            camerasTotal: cameras_total,
+            hoursOffset: totals.hours,
+            segmentsOffset: totals.segments
+          })
+
+        {camera_hours, camera_counts} = camera_catalog(volume, camera, camera_path, camera_opts)
+
+        totals = %{
+          hours: totals.hours + camera_counts.hours,
+          segments: totals.segments + camera_counts.segments
+        }
+
+        emit_progress(progress, %{
+          phase: "camera_done",
+          volumeId: volume.id,
+          currentCamera: camera,
+          camerasDone: index + 1,
+          camerasTotal: cameras_total,
+          cameraHoursDone: camera_counts.hours,
+          cameraHoursTotal: camera_counts.hours,
+          percent: progress_percent(index + 1, cameras_total),
+          hours: totals.hours,
+          segments: totals.segments
+        })
+
+        if camera_hours == %{} do
+          {acc, totals}
         else
-          acc
+          {Map.put(acc, camera, camera_hours), totals}
         end
       end)
 
@@ -187,23 +235,88 @@ defmodule SesameDvr.Storage.GlobalCatalog do
 
   defp camera_catalog(volume, camera, camera_path, opts) do
     legacy_entries_by_hour = legacy_entries_by_hour(camera, camera_path, opts)
+    progress = Keyword.get(opts, :progress)
+    progress_context = Keyword.get(opts, :progress_context, %{})
+    hour_dirs = StorageLayout.list_hour_dirs(camera_path)
+    camera_hours_total = length(hour_dirs)
 
-    camera_path
-    |> StorageLayout.list_hour_dirs()
-    |> Enum.reduce(%{}, fn %{hour_key: hour_key, path: hour_path}, acc ->
-      hour_opts = Keyword.put(opts, :legacy_entries_by_hour, legacy_entries_by_hour)
+    emit_progress(progress, %{
+      phase: "camera_started",
+      volumeId: volume.id,
+      currentCamera: camera,
+      camerasDone: Map.get(progress_context, :camerasDone, 0),
+      camerasTotal: Map.get(progress_context, :camerasTotal, 0),
+      cameraHoursDone: 0,
+      cameraHoursTotal: camera_hours_total,
+      percent:
+        progress_percent(
+          Map.get(progress_context, :camerasDone, 0),
+          Map.get(progress_context, :camerasTotal, 0)
+        ),
+      hours: Map.get(progress_context, :hoursOffset, 0),
+      segments: Map.get(progress_context, :segmentsOffset, 0)
+    })
 
-      case HourIndex.ensure(camera, hour_key, hour_path, hour_opts) do
-        {:ok, index} ->
-          placement = hour_placement(volume, hour_path, index)
+    {hours, counts} =
+      hour_dirs
+      |> Enum.with_index(1)
+      |> Enum.reduce({%{}, %{hours: 0, segments: 0}}, fn {%{hour_key: hour_key, path: hour_path},
+                                                          hour_index},
+                                                         {acc, counts} ->
+        hour_opts = Keyword.put(opts, :legacy_entries_by_hour, legacy_entries_by_hour)
 
-          Map.update(acc, hour_key, [placement], &[placement | &1])
+        case HourIndex.ensure(camera, hour_key, hour_path, hour_opts) do
+          {:ok, index} ->
+            placement = hour_placement(volume, hour_path, index)
+            segment_count = get_in(placement, [:summary, :count]) || 0
 
-        {:error, _reason} ->
-          acc
-      end
-    end)
-    |> Map.new(fn {hour_key, placements} -> {hour_key, Enum.reverse(placements)} end)
+            counts = %{
+              hours: counts.hours + 1,
+              segments: counts.segments + segment_count
+            }
+
+            emit_progress(progress, %{
+              phase: "hour_done",
+              volumeId: volume.id,
+              currentCamera: camera,
+              camerasDone: Map.get(progress_context, :camerasDone, 0),
+              camerasTotal: Map.get(progress_context, :camerasTotal, 0),
+              cameraHoursDone: hour_index,
+              cameraHoursTotal: camera_hours_total,
+              percent:
+                progress_percent(
+                  Map.get(progress_context, :camerasDone, 0),
+                  Map.get(progress_context, :camerasTotal, 0),
+                  hour_index,
+                  max(camera_hours_total, 1)
+                ),
+              hours: Map.get(progress_context, :hoursOffset, 0) + counts.hours,
+              segments: Map.get(progress_context, :segmentsOffset, 0) + counts.segments
+            })
+
+            {Map.update(acc, hour_key, [placement], &[placement | &1]), counts}
+
+          {:error, _reason} ->
+            emit_progress(progress, %{
+              phase: "hour_skipped",
+              volumeId: volume.id,
+              currentCamera: camera,
+              camerasDone: Map.get(progress_context, :camerasDone, 0),
+              camerasTotal: Map.get(progress_context, :camerasTotal, 0),
+              cameraHoursDone: hour_index,
+              cameraHoursTotal: camera_hours_total,
+              hours: Map.get(progress_context, :hoursOffset, 0) + counts.hours,
+              segments: Map.get(progress_context, :segmentsOffset, 0) + counts.segments
+            })
+
+            {acc, counts}
+        end
+      end)
+
+    hours =
+      Map.new(hours, fn {hour_key, placements} -> {hour_key, Enum.reverse(placements)} end)
+
+    {hours, counts}
   end
 
   defp legacy_entries_by_hour(camera, camera_path, opts) do
@@ -281,6 +394,40 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
+  end
+
+  defp emit_progress(nil, _progress), do: :ok
+
+  defp emit_progress(progress, update) when is_function(progress, 1) do
+    progress.(update)
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp emit_progress(_progress, _update), do: :ok
+
+  defp progress_percent(_done, total) when total in [nil, 0], do: 100
+
+  defp progress_percent(done, total) do
+    done
+    |> Kernel./(total)
+    |> Kernel.*(100)
+    |> min(100)
+    |> Float.round(1)
+  end
+
+  defp progress_percent(done, total, current_done, current_total) do
+    fractional =
+      if current_total in [nil, 0] do
+        0
+      else
+        current_done / current_total
+      end
+
+    progress_percent(done + fractional, total)
   end
 
   defp file_fingerprint(path) do

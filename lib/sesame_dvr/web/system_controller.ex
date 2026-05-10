@@ -9,7 +9,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
-  alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.SystemMetricsHistory
   alias SesameDvr.SystemMetrics
@@ -170,6 +170,19 @@ defmodule SesameDvr.Web.SystemController do
     ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot()})
   end
 
+  def storage_catalog_job(conn, job_id) do
+    case CatalogJobStore.get(job_id) do
+      {:ok, job} ->
+        ControllerHelpers.send_json(conn, 200, %{storageCatalogJob: job})
+
+      {:error, :not_found} ->
+        ControllerHelpers.send_json(conn, 404, %{
+          error: "storage_catalog_job_not_found",
+          jobId: job_id
+        })
+    end
+  end
+
   def audit_storage_volume(conn, volume_id) do
     storage_volume_catalog_action(conn, volume_id, write: false)
   end
@@ -208,20 +221,20 @@ defmodule SesameDvr.Web.SystemController do
   defp parse_int(_value), do: nil
 
   defp storage_volume_catalog_action(conn, volume_id, opts) do
-    case Store.get() |> CatalogAudit.audit_volume(volume_id, opts) do
-      {:ok, %{status: "ok"} = report} ->
-        ControllerHelpers.send_json(conn, 200, %{storageCatalog: report})
-
-      {:ok, report} ->
-        ControllerHelpers.send_json(conn, 409, %{
-          error: "storage_volume_unavailable",
-          storageCatalog: report
-        })
+    case Store.get() |> CatalogJobStore.start_volume_job(volume_id, opts) do
+      {:ok, job} ->
+        ControllerHelpers.send_json(conn, 202, %{storageCatalogJob: job})
 
       {:error, :not_found} ->
         ControllerHelpers.send_json(conn, 404, %{
           error: "storage_volume_not_found",
           volumeId: volume_id
+        })
+
+      {:error, reason} ->
+        ControllerHelpers.send_json(conn, 503, %{
+          error: "storage_catalog_job_unavailable",
+          reason: inspect(reason)
         })
     end
   end

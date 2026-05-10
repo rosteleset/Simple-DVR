@@ -3015,7 +3015,8 @@ label {
 .update-status-badge.is-warn,
 .storage-status-badge.is-neutral,
 .storage-status-badge.is-warn,
-.storage-volume-badge.is-neutral {
+.storage-volume-badge.is-neutral,
+.storage-volume-badge.is-warn {
   border-color: rgba(152, 114, 44, 0.35);
   background: rgba(191, 147, 64, 0.12);
   color: #8a6423;
@@ -3113,6 +3114,70 @@ label {
   color: #9c3030;
   font-size: 12px;
   font-weight: 700;
+}
+
+.storage-volume-operation {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.storage-volume-operation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.storage-volume-operation-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px 12px;
+}
+
+.storage-volume-operation-progress {
+  display: grid;
+  gap: 4px;
+}
+
+.storage-volume-operation-progress-bar {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(141, 150, 164, 0.18);
+}
+
+.storage-volume-operation-progress-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #2fa774;
+  transition: width 180ms ease;
+}
+
+.storage-volume-operation-progress-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.storage-volume-operation-row {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.storage-volume-operation-row span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+  text-transform: uppercase;
+}
+
+.storage-volume-operation-row strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .license-details-toggle,

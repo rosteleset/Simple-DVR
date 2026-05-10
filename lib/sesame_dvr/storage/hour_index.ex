@@ -133,23 +133,19 @@ defmodule SesameDvr.Storage.HourIndex do
          segments_to_upsert,
          opts
        ) do
-    upsert_filenames =
-      segments_to_upsert
-      |> Enum.map(& &1.filename)
-      |> MapSet.new()
-
-    segments =
-      index.segments
-      |> Enum.reject(&MapSet.member?(upsert_filenames, &1.filename))
-      |> Kernel.++(segments_to_upsert)
-      |> Enum.sort_by(&{&1.unix_ms, &1.filename})
+    {segments, merge_mode} = merge_segments(index.segments, segments_to_upsert)
 
     segment_duration = Keyword.get(opts, :segment_duration, 4)
 
     ranges =
-      segments
-      |> Enum.map(&segment_to_entry(hour_key, &1))
-      |> RangeBuilder.from_entries(segment_duration)
+      ranges_for_upsert(
+        index,
+        hour_key,
+        segments,
+        segments_to_upsert,
+        merge_mode,
+        segment_duration
+      )
 
     now = System.system_time(:second)
     generation = generation_now()
@@ -170,6 +166,87 @@ defmodule SesameDvr.Storage.HourIndex do
     with :ok <- save(hour_path, index, opts) do
       {:ok, index}
     end
+  end
+
+  defp merge_segments(existing_segments, segments_to_upsert) do
+    if monotonic_append?(existing_segments, segments_to_upsert) do
+      {existing_segments ++ segments_to_upsert, :append}
+    else
+      upsert_filenames =
+        segments_to_upsert
+        |> Enum.map(& &1.filename)
+        |> MapSet.new()
+
+      segments =
+        existing_segments
+        |> Enum.reject(&MapSet.member?(upsert_filenames, &1.filename))
+        |> Kernel.++(segments_to_upsert)
+        |> Enum.sort_by(&segment_sort_key/1)
+
+      {segments, :replace}
+    end
+  end
+
+  defp monotonic_append?(_existing_segments, []), do: true
+
+  defp monotonic_append?(existing_segments, segments_to_upsert) do
+    sorted_segments?(segments_to_upsert) and
+      append_after_existing?(existing_segments, segments_to_upsert)
+  end
+
+  defp append_after_existing?([], _segments_to_upsert), do: true
+
+  defp append_after_existing?(existing_segments, [first_upsert | _rest]) do
+    segment_sort_key(:lists.last(existing_segments)) < segment_sort_key(first_upsert)
+  end
+
+  defp sorted_segments?([]), do: true
+  defp sorted_segments?([_single]), do: true
+
+  defp sorted_segments?(segments) do
+    segments
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.all?(fn [left, right] -> segment_sort_key(left) < segment_sort_key(right) end)
+  end
+
+  defp ranges_for_upsert(index, hour_key, segments, segments_to_upsert, :append, segment_duration) do
+    existing_ranges = get_in(index, [:summary, :ranges])
+
+    new_ranges =
+      segments_to_upsert
+      |> Enum.map(&segment_to_entry(hour_key, &1))
+      |> RangeBuilder.from_entries(segment_duration)
+
+    case {existing_ranges, new_ranges} do
+      {[], new_ranges} when is_list(new_ranges) ->
+        new_ranges
+
+      {ranges, new_ranges} when is_list(ranges) and is_list(new_ranges) ->
+        RangeBuilder.merge(ranges, new_ranges, segment_duration)
+
+      {ranges, _new_ranges} when is_list(ranges) ->
+        ranges
+
+      _other ->
+        ranges_for_segments(hour_key, segments, segment_duration)
+    end
+  end
+
+  defp ranges_for_upsert(
+         _index,
+         hour_key,
+         segments,
+         _segments_to_upsert,
+         _merge_mode,
+         segment_duration
+       ) do
+    ranges_for_segments(hour_key, segments, segment_duration)
+  end
+
+  defp ranges_for_segments(hour_key, segments, segment_duration) do
+    segments
+    |> Enum.map(&segment_to_entry(hour_key, &1))
+    |> RangeBuilder.from_entries(segment_duration)
   end
 
   def from_legacy_entries(camera, hour_key, entries, opts \\ [])
@@ -398,6 +475,10 @@ defmodule SesameDvr.Storage.HourIndex do
       layout: Map.get(segment, :layout)
     }
     |> drop_nil_values()
+  end
+
+  defp segment_sort_key(segment) do
+    {Map.get(segment, :unix_ms, Map.get(segment, :unix, 0) * 1_000), Map.get(segment, :filename)}
   end
 
   defp normalize_segment_attrs(hour_key, hour_path, attrs) do

@@ -47,6 +47,7 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     assert report.status == "ok"
     assert report.summary.audited == 2
     assert report.summary.skipped == 1
+    assert report.summary.cameras == 2
     assert report.summary.hours == 2
     assert report.summary.segments == 2
 
@@ -66,7 +67,10 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     assert {:ok, catalog_a} = GlobalCatalog.load(volume_a)
     assert get_in(catalog_a, [:cameras, "cam1", "2026/05/09/12"]) |> length() == 1
 
-    assert %{status: "skipped", reason: "mountpoint_required"} = volume_report(report, "dvr-off")
+    assert %{status: "audited", cameras: 1} = volume_report(report, "dvr-a")
+
+    assert %{status: "skipped", reason: "mountpoint_required", cameras: 0} =
+             volume_report(report, "dvr-off")
 
     on_exit(fn -> File.rm_rf(root) end)
   end

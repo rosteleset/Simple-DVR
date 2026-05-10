@@ -191,7 +191,9 @@
     orphanArchivesDeleting: false,
     orphanArchivesStatus: null,
     storageStatus: null,
-    storageVolumeBusy: null
+    storageVolumeBusy: null,
+    storageVolumeCatalogReports: new Map(),
+    storageVolumeJobPollTimer: null
   };
 
   let selectionFieldsFrame = null;
@@ -1772,6 +1774,11 @@
       item.appendChild(error);
     }
 
+    const catalogReport = volume.id ? state.storageVolumeCatalogReports.get(volume.id) : null;
+    if (catalogReport) {
+      item.appendChild(storageCatalogReportBlock(catalogReport));
+    }
+
     const actions = document.createElement("div");
     actions.className = "storage-volume-actions";
     [
@@ -1779,8 +1786,6 @@
       volume.configuredWritable
         ? ["writable-off", tr("storageWriteOffAction", "Выключить запись"), ""]
         : ["writable-on", tr("storageWriteOnAction", "Включить запись"), ""],
-      ["drain", tr("storageDrain", "Вывести из записи"), ""],
-      ["audit", tr("storageAudit", "Проверить"), ""],
       ["rebuild-catalog", tr("storageRebuildCatalog", "Пересобрать каталог"), ""]
     ].forEach(([action, label, className]) => {
       const button = document.createElement("button");
@@ -1789,7 +1794,7 @@
       button.dataset.storageVolumeId = volume.id || "";
       button.textContent = label;
       if (className) button.className = className;
-      button.disabled = Boolean(state.storageVolumeBusy);
+      button.disabled = Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
       actions.appendChild(button);
     });
     item.appendChild(actions);
@@ -1829,6 +1834,227 @@
     badge.className = `storage-volume-badge ${className || "is-neutral"}`;
     badge.textContent = label;
     return badge;
+  }
+
+  function rememberStorageCatalogReport(volumeId, action, report) {
+    if (!volumeId || !report) return;
+    const next = new Map(state.storageVolumeCatalogReports || []);
+    next.set(volumeId, {
+      ...report,
+      kind: "report",
+      requestedAction: action,
+      rememberedAt: new Date().toISOString()
+    });
+    state.storageVolumeCatalogReports = next;
+  }
+
+  function rememberStorageCatalogJob(job) {
+    if (!job || !job.volumeId) return;
+    const next = new Map(state.storageVolumeCatalogReports || []);
+    next.set(job.volumeId, {
+      ...job,
+      kind: "job",
+      rememberedAt: new Date().toISOString()
+    });
+    state.storageVolumeCatalogReports = next;
+  }
+
+  function storageVolumeJobRunning(volumeId) {
+    if (!volumeId) return false;
+    const operation = state.storageVolumeCatalogReports.get(volumeId);
+    return operation && operation.kind === "job" && operation.status === "running";
+  }
+
+  function storageCatalogReportBlock(operation) {
+    const job = operation && operation.kind === "job" ? operation : null;
+    const report = job ? job.result : operation;
+    const progress = job ? job.progress || {} : {};
+    const volume = report && report.volume ? report.volume : { id: job ? job.volumeId : "" };
+    const block = document.createElement("div");
+    block.className = "storage-volume-operation";
+
+    const head = document.createElement("div");
+    head.className = "storage-volume-operation-head";
+    const title = document.createElement("strong");
+    title.textContent = storageCatalogActionTitle(job || report);
+    head.append(
+      title,
+      storageBadge(storageOperationStatusLabel(job, report), storageOperationStatusClass(job, report))
+    );
+    block.appendChild(head);
+
+    if (job) {
+      block.appendChild(storageCatalogJobProgress(job));
+    }
+
+    const grid = document.createElement("div");
+    grid.className = "storage-volume-operation-grid";
+    [
+      [tr("storageOperationStatus", "Статус"), storageOperationStatusLabel(job, report)],
+      [
+        tr("storageOperationMode", "Режим"),
+        (job ? job.dryRun : report.dryRun) ? tr("storageOperationDryRun", "проверка без записи") : tr("storageOperationWrite", "пересборка с записью")
+      ],
+      [tr("storageOperationCameras", "Камеры"), storageCatalogCameraValue(volume, progress)],
+      [tr("storageOperationHours", "Часы"), formatNumber(volume.hours || progress.hours || 0)],
+      [tr("storageOperationSegments", "Сегменты"), formatNumber(volume.segments || progress.segments || 0)],
+      [tr("storageOperationRetentionPending", "Ожидает очистки"), formatNumber(volume.retentionPending || 0)],
+      [tr("storageOperationStarted", "Начато"), formatOptionalIsoDateTime((report && report.startedAt) || (job && job.startedAt))],
+      [tr("storageOperationCompleted", "Завершено"), formatOptionalIsoDateTime((report && report.completedAt) || (job && job.completedAt))],
+      job ? [tr("storageOperationJobId", "Job"), job.id] : null,
+      progress.currentCamera ? [tr("storageOperationCurrentCamera", "Текущая камера"), progress.currentCamera] : null,
+      [tr("storageOperationProblems", "Проблемы"), storageCatalogProblemLabel(report)]
+    ]
+      .filter(Boolean)
+      .concat(volume.catalogPath ? [[tr("storageOperationCatalogPath", "Файл каталога"), volume.catalogPath]] : [])
+      .forEach(([label, value]) => {
+        const row = document.createElement("div");
+        row.className = "storage-volume-operation-row";
+        const labelEl = document.createElement("span");
+        labelEl.textContent = label;
+        const valueEl = document.createElement("strong");
+        valueEl.textContent = value == null || value === "" ? "-" : String(value);
+        valueEl.title = valueEl.textContent;
+        row.append(labelEl, valueEl);
+        grid.appendChild(row);
+      });
+    block.appendChild(grid);
+
+    return block;
+  }
+
+  function storageCatalogJobProgress(job) {
+    const progress = job && job.progress ? job.progress : {};
+    const percent = storageCatalogJobPercent(job);
+    const wrap = document.createElement("div");
+    wrap.className = "storage-volume-operation-progress";
+
+    const bar = document.createElement("div");
+    bar.className = "storage-volume-operation-progress-bar";
+    const fill = document.createElement("span");
+    fill.style.width = `${percent}%`;
+    bar.appendChild(fill);
+
+    const label = document.createElement("div");
+    label.className = "storage-volume-operation-progress-label";
+    label.textContent = tr("storageOperationProgressValue", "{percent}% · {phase}", {
+      percent: formatNumber(percent),
+      phase: storageProgressPhaseLabel(progress.phase || job.status)
+    });
+
+    wrap.append(bar, label);
+    return wrap;
+  }
+
+  function storageCatalogJobPercent(job) {
+    const progress = job && job.progress ? job.progress : {};
+    const percent = Number(progress.percent);
+    if (Number.isFinite(percent)) return Math.max(0, Math.min(100, percent));
+    if (job && job.status === "completed") return 100;
+    return 0;
+  }
+
+  function storageCatalogActionTitle(report) {
+    const action = (report && (report.action || report.requestedAction)) || "";
+    if (action === "rebuild_catalog" || action === "rebuild-catalog") {
+      return tr("storageLastRebuild", "Последняя пересборка каталога");
+    }
+    return tr("storageLastCheck", "Последняя проверка");
+  }
+
+  function storageOperationStatusLabel(job, report) {
+    if (job) return storageCatalogJobStatusLabel(job.status, report && report.status);
+    return storageCatalogStatusLabel(report && report.status);
+  }
+
+  function storageOperationStatusClass(job, report) {
+    if (job) return storageCatalogJobStatusClass(job.status, report && report.status);
+    return storageCatalogStatusClass(report && report.status);
+  }
+
+  function storageCatalogJobStatusLabel(status, resultStatus) {
+    if (status === "running") return tr("storageJobStatusRunning", "выполняется");
+    if (status === "completed") return tr("storageJobStatusCompleted", "завершено");
+    if (status === "failed") {
+      const detail = resultStatus ? ` / ${storageCatalogStatusLabel(resultStatus)}` : "";
+      return `${tr("storageJobStatusFailed", "ошибка")}${detail}`;
+    }
+    return status || tr("unknown", "неизвестно");
+  }
+
+  function storageCatalogJobStatusClass(status, resultStatus) {
+    if (status === "running") return "is-neutral";
+    if (status === "completed") return "is-good";
+    if (resultStatus === "skipped") return "is-warn";
+    return "is-bad";
+  }
+
+  function storageCatalogStatusLabel(status) {
+    switch (status) {
+      case "ok":
+        return tr("storageCatalogStatusOk", "ok");
+      case "skipped":
+        return tr("storageCatalogStatusSkipped", "пропущено");
+      case "error":
+        return tr("storageCatalogStatusError", "ошибка");
+      default:
+        return status || tr("unknown", "неизвестно");
+    }
+  }
+
+  function storageCatalogStatusClass(status) {
+    if (status === "ok") return "is-good";
+    if (status === "skipped") return "is-warn";
+    return "is-bad";
+  }
+
+  function storageCatalogProblemLabel(report) {
+    const volume = report && report.volume ? report.volume : {};
+    if (volume.reason) return volume.reason;
+    if (volume.status && volume.status !== "audited") return volume.status;
+    if (report && report.status && report.status !== "ok") return storageCatalogStatusLabel(report.status);
+    return tr("storageOperationNoProblems", "нет");
+  }
+
+  function storageCatalogCameraValue(volume, progress) {
+    if (volume.cameras != null) return formatNumber(volume.cameras);
+    if (progress.cameras != null) return formatNumber(progress.cameras);
+    if (progress.camerasTotal) {
+      return `${formatNumber(progress.camerasDone || 0)} / ${formatNumber(progress.camerasTotal)}`;
+    }
+    return "0";
+  }
+
+  function storageProgressPhaseLabel(phase) {
+    switch (phase) {
+      case "queued":
+        return tr("storageProgressQueued", "в очереди");
+      case "started":
+      case "audit_started":
+      case "rebuild_started":
+        return tr("storageProgressStarted", "запуск");
+      case "scan_started":
+        return tr("storageProgressScanStarted", "сканирование");
+      case "camera_started":
+        return tr("storageProgressCameraStarted", "камера");
+      case "hour_done":
+        return tr("storageProgressHourDone", "индексация часов");
+      case "camera_done":
+        return tr("storageProgressCameraDone", "камера готова");
+      case "save_started":
+        return tr("storageProgressSaveStarted", "запись каталога");
+      case "save_completed":
+        return tr("storageProgressSaveCompleted", "каталог записан");
+      case "ok":
+        return tr("storageProgressOk", "готово");
+      case "skipped":
+        return tr("storageProgressSkipped", "пропущено");
+      case "error":
+      case "failed":
+        return tr("storageProgressFailed", "ошибка");
+      default:
+        return phase || "-";
+    }
   }
 
   function storageUsedLabel(volume) {
@@ -1915,16 +2141,75 @@
     renderStorageVolumes();
     try {
       const result = await jsonApi(`/api/storage/volumes/${encodeURIComponent(volumeId)}/${action}`, "POST", {});
+      if (result && result.storageCatalogJob) {
+        rememberStorageCatalogJob(result.storageCatalogJob);
+        scheduleStorageCatalogJobPoll();
+        toast(storageCatalogJobStartedToast(result.storageCatalogJob));
+        return;
+      }
+      if (result && result.storageCatalog) {
+        rememberStorageCatalogReport(volumeId, action, result.storageCatalog);
+      }
       if (result && result.storage) {
         state.storageStatus = result.storage;
       } else {
         await loadStorageVolumes();
       }
       toast(storageVolumeActionToast(action, result));
+    } catch (error) {
+      const body = error && error.body;
+      if ((action === "audit" || action === "rebuild-catalog") && body && body.storageCatalog) {
+        rememberStorageCatalogReport(volumeId, action, body.storageCatalog);
+        toast(storageVolumeActionToast(action, body));
+        return;
+      }
+      throw error;
     } finally {
       state.storageVolumeBusy = null;
       renderStorageVolumes();
     }
+  }
+
+  function storageCatalogJobStartedToast(job) {
+    return tr("storageCatalogJobStartedToast", "{action}: job {jobId} запущен", {
+      action: storageActionLabel(job && job.action ? job.action : ""),
+      jobId: job && job.id ? job.id : "-"
+    });
+  }
+
+  function scheduleStorageCatalogJobPoll(delayMs = 1000) {
+    if (state.storageVolumeJobPollTimer) return;
+    state.storageVolumeJobPollTimer = window.setTimeout(() => {
+      state.storageVolumeJobPollTimer = null;
+      guarded(pollStorageCatalogJobs);
+    }, delayMs);
+  }
+
+  async function pollStorageCatalogJobs() {
+    const runningJobs = [...(state.storageVolumeCatalogReports || new Map()).values()].filter(
+      (operation) => operation && operation.kind === "job" && operation.status === "running" && operation.id
+    );
+    if (!runningJobs.length) return;
+
+    let hasRunning = false;
+    let hasCompleted = false;
+
+    for (const job of runningJobs) {
+      const data = await api(`/api/storage/catalog-jobs/${encodeURIComponent(job.id)}`);
+      const updatedJob = data && data.storageCatalogJob ? data.storageCatalogJob : null;
+      if (!updatedJob) continue;
+      rememberStorageCatalogJob(updatedJob);
+      if (updatedJob.status === "running") hasRunning = true;
+      if (updatedJob.status === "completed" || updatedJob.status === "failed") hasCompleted = true;
+    }
+
+    if (hasCompleted) {
+      await loadStorageVolumes();
+    } else {
+      renderStorageVolumes();
+    }
+
+    if (hasRunning) scheduleStorageCatalogJobPoll();
   }
 
   function storageVolumeActionToast(action, result) {
@@ -1965,6 +2250,7 @@
       case "audit":
         return tr("storageAudit", "Проверить");
       case "rebuild-catalog":
+      case "rebuild_catalog":
         return tr("storageRebuildCatalog", "Пересобрать каталог");
       default:
         return action || "-";

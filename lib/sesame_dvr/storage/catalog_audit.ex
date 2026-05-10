@@ -75,15 +75,34 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
     case Enum.find(storage.volumes, &(&1.id == volume_id)) do
       %Volume{} = volume ->
+        emit_progress(opts, %{
+          phase: "started",
+          volumeId: volume.id,
+          percent: 0,
+          hours: 0,
+          segments: 0
+        })
+
         status_snapshot =
           Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
 
         status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
         volume_report = audit_volume_report(volume, Map.get(status_by_id, volume.id), opts)
+        status = volume_report_status(volume_report)
+
+        emit_progress(opts, %{
+          phase: status,
+          volumeId: volume.id,
+          percent: if(status == "ok", do: 100, else: 0),
+          cameras: Map.get(volume_report, :cameras, 0),
+          hours: Map.get(volume_report, :hours, 0),
+          segments: Map.get(volume_report, :segments, 0),
+          retentionPending: Map.get(volume_report, :retentionPending, 0)
+        })
 
         {:ok,
          %{
-           status: volume_report_status(volume_report),
+           status: status,
            action: if(Keyword.get(opts, :write, true), do: "rebuild_catalog", else: "audit"),
            dryRun: not Keyword.get(opts, :write, true),
            startedAt: DateTime.to_iso8601(started_at),
@@ -100,8 +119,10 @@ defmodule SesameDvr.Storage.CatalogAudit do
   defp audit_volume_report(%Volume{} = volume, %{online: true} = status, opts) do
     result =
       if Keyword.get(opts, :write, true) do
+        emit_progress(opts, %{phase: "rebuild_started", volumeId: volume.id})
         GlobalCatalog.rebuild(volume, opts)
       else
+        emit_progress(opts, %{phase: "audit_started", volumeId: volume.id})
         {:ok, GlobalCatalog.build(volume, opts)}
       end
 
@@ -207,6 +228,20 @@ defmodule SesameDvr.Storage.CatalogAudit do
   defp storage_configured?(%Config{storage: nil}), do: false
   defp storage_configured?(%Config{}), do: true
 
+  defp emit_progress(opts, update) do
+    case Keyword.get(opts, :progress) do
+      progress when is_function(progress, 1) ->
+        progress.(update)
+
+      _other ->
+        :ok
+    end
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
   defp log_report(%{status: "ok"} = report) do
     Logger.info(
       "Storage catalog audit completed: volumes=#{report.summary.audited} hours=#{report.summary.hours}"
@@ -219,6 +254,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
       audited: report.summary.audited,
       skipped: report.summary.skipped,
       errors: report.summary.errors,
+      cameras: report.summary.cameras,
       hours: report.summary.hours,
       segments: report.summary.segments
     })
@@ -236,6 +272,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
       audited: report.summary.audited,
       skipped: report.summary.skipped,
       errors: report.summary.errors,
+      cameras: report.summary.cameras,
       hours: report.summary.hours,
       segments: report.summary.segments
     })

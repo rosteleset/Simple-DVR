@@ -12,6 +12,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
+  alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Storage.GlobalCatalog
@@ -246,7 +247,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
         "sms_system_storage_volume_action_#{System.unique_integer([:positive])}"
       )
 
-    volume = %Volume{id: "volume-a", root: Path.join(root, "volume-a")}
+    volume_id = "volume-a-#{System.unique_integer([:positive])}"
+    volume = %Volume{id: volume_id, root: Path.join(root, "volume-a")}
     unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
 
     write_file(
@@ -273,46 +275,104 @@ defmodule SesameDvr.Web.SystemControllerTest do
     end)
 
     audit_conn = conn(:post, "/api/storage/volumes/#{volume.id}/audit") |> Router.call([])
-    assert audit_conn.status == 200
+    assert audit_conn.status == 202
 
     assert %{
-             "storageCatalog" => %{
+             "storageCatalogJob" => %{
+               "id" => audit_job_id,
+               "action" => "audit",
+               "dryRun" => true,
+               "status" => "running",
+               "volumeId" => ^volume_id,
+               "progress" => %{"phase" => "queued"}
+             }
+           } = Jason.decode!(audit_conn.resp_body)
+
+    audit_job = wait_storage_catalog_job(audit_job_id)
+
+    assert %{
+             "status" => "completed",
+             "result" => %{
                "action" => "audit",
                "dryRun" => true,
                "status" => "ok",
                "volume" => %{
-                 "id" => "volume-a",
+                 "id" => ^volume_id,
                  "status" => "audited",
+                 "cameras" => 1,
                  "hours" => 1,
                  "segments" => 1
                }
              }
-           } = Jason.decode!(audit_conn.resp_body)
+           } = audit_job
 
     refute File.exists?(GlobalCatalog.path(volume))
+
+    audit_event =
+      assert_event(fn event ->
+        event.event == "storage_volume_audit_completed" and event.volumeId == volume.id
+      end)
+
+    progress_event =
+      assert_event(fn event ->
+        event.event == "storage_volume_catalog_job_progress" and event.jobId == audit_job_id
+      end)
+
+    assert audit_event.level == "info"
+    assert audit_event.dryRun == true
+    assert audit_event.cameras == 1
+    assert audit_event.hours == 1
+    assert audit_event.segments == 1
+    assert progress_event.level == "info"
+    assert progress_event.volumeId == volume.id
 
     rebuild_conn =
       conn(:post, "/api/storage/volumes/#{volume.id}/rebuild-catalog") |> Router.call([])
 
-    assert rebuild_conn.status == 200
+    assert rebuild_conn.status == 202
 
     assert %{
-             "storageCatalog" => %{
+             "storageCatalogJob" => %{
+               "id" => rebuild_job_id,
+               "action" => "rebuild_catalog",
+               "dryRun" => false,
+               "status" => "running",
+               "volumeId" => ^volume_id
+             }
+           } = Jason.decode!(rebuild_conn.resp_body)
+
+    rebuild_job = wait_storage_catalog_job(rebuild_job_id)
+
+    assert %{
+             "status" => "completed",
+             "result" => %{
                "action" => "rebuild_catalog",
                "dryRun" => false,
                "status" => "ok",
                "volume" => %{
-                 "id" => "volume-a",
+                 "id" => ^volume_id,
                  "status" => "audited",
+                 "cameras" => 1,
                  "hours" => 1,
                  "segments" => 1,
                  "catalogPath" => catalog_path
                }
              }
-           } = Jason.decode!(rebuild_conn.resp_body)
+           } = rebuild_job
 
     assert catalog_path == GlobalCatalog.path(volume)
     assert File.regular?(GlobalCatalog.path(volume))
+
+    rebuild_event =
+      assert_event(fn event ->
+        event.event == "storage_volume_catalog_rebuild_completed" and
+          event.volumeId == volume.id
+      end)
+
+    assert rebuild_event.level == "info"
+    assert rebuild_event.dryRun == false
+    assert rebuild_event.cameras == 1
+    assert rebuild_event.segments == 1
 
     missing_conn = conn(:post, "/api/storage/volumes/missing/audit") |> Router.call([])
     assert missing_conn.status == 404
@@ -321,7 +381,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
              Jason.decode!(missing_conn.resp_body)
   end
 
-  test "returns conflict when storage volume action target is unavailable" do
+  test "runs failed job when storage volume action target is unavailable" do
     root =
       Path.join(
         System.tmp_dir!(),
@@ -351,11 +411,19 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     conn = conn(:post, "/api/storage/volumes/#{volume.id}/audit") |> Router.call([])
 
-    assert conn.status == 409
+    assert conn.status == 202
 
     assert %{
-             "error" => "storage_volume_unavailable",
-             "storageCatalog" => %{
+             "storageCatalogJob" => %{
+               "id" => job_id,
+               "status" => "running",
+               "volumeId" => "volume-off"
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert %{
+             "status" => "failed",
+             "result" => %{
                "status" => "skipped",
                "volume" => %{
                  "id" => "volume-off",
@@ -363,7 +431,16 @@ defmodule SesameDvr.Web.SystemControllerTest do
                  "reason" => "disabled"
                }
              }
-           } = Jason.decode!(conn.resp_body)
+           } = wait_storage_catalog_job(job_id)
+
+    warning_event =
+      assert_event(fn event ->
+        event.event == "storage_volume_audit_warning" and event.volumeId == volume.id
+      end)
+
+    assert warning_event.level == "warning"
+    assert warning_event.status == "skipped"
+    assert warning_event.reason == "disabled"
   end
 
   test "updates storage volume enabled and writable config" do
@@ -1147,6 +1224,40 @@ defmodule SesameDvr.Web.SystemControllerTest do
     |> File.read!()
     |> Jason.decode!()
     |> get_in(["storage", "volumes", Access.at(0), field])
+  end
+
+  defp assert_event(match_fun) do
+    if wait_until(fn -> Enum.any?(EventLogStore.list(200), &event_matches?(&1, match_fun)) end) do
+      Enum.find(EventLogStore.list(200), &event_matches?(&1, match_fun))
+    else
+      flunk("expected event was not written; recent events: #{inspect(EventLogStore.list(20))}")
+    end
+  end
+
+  defp event_matches?(event, match_fun) do
+    match_fun.(event)
+  rescue
+    KeyError -> false
+  end
+
+  defp wait_storage_catalog_job(job_id, attempts \\ 40)
+
+  defp wait_storage_catalog_job(job_id, attempts) when attempts > 0 do
+    conn = conn(:get, "/api/storage/catalog-jobs/#{job_id}") |> Router.call([])
+    assert conn.status == 200
+
+    job = Jason.decode!(conn.resp_body)["storageCatalogJob"]
+
+    if job["status"] == "running" do
+      Process.sleep(25)
+      wait_storage_catalog_job(job_id, attempts - 1)
+    else
+      job
+    end
+  end
+
+  defp wait_storage_catalog_job(job_id, 0) do
+    flunk("storage catalog job did not finish: #{job_id}")
   end
 
   defp wait_until(fun, attempts \\ 40)

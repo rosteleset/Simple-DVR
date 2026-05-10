@@ -126,6 +126,50 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "appends monotonic archive fMP4 segments without rebuilding the hour ordering" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+
+    assert {:ok, first_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: first_filename, unix_ms: first_ms, duration: 4.0},
+               segment_duration: 4
+             )
+
+    assert first_index.summary.count == 1
+
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    assert {:ok, second_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: second_filename, unix_ms: second_ms, duration: 4.0},
+               segment_duration: 4
+             )
+
+    assert Enum.map(second_index.segments, & &1.filename) == [first_filename, second_filename]
+    assert second_index.summary.count == 2
+    assert second_index.summary.to_unix_ms == second_ms
+    assert [%{from: from, duration: duration}] = second_index.summary.ranges
+    assert from == div(first_ms, 1_000)
+    assert duration == 8.0
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "converts legacy entries into the new hour index term shape" do
     assert index =
              HourIndex.from_legacy_entries("cam1", "2026-05-09/12", [
