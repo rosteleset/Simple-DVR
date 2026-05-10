@@ -783,6 +783,19 @@ Legacy URLs may remain supported while old player/cache links exist:
     - after re-enabling `secondary`, smoke returned to `status=ok`,
       `online_volumes=2`, `writable_volumes=2`, `cameras_with_gaps=0`,
       `missing_latest_files=0`.
+  - [x] `rbt.sesameware.com` devel protected build
+    `c509e25daae2-20260510103239Z` with storage production-readiness
+    diagnostics:
+    - update via protected updater succeeded;
+    - per-instance anchor `anc-9d69cea75b1a741e1de4` loaded and valid;
+    - `sesame-dvr-storage smoke` reported `status=ok`,
+      `mode=multi_volume`, `online_volumes=2`, `writable_volumes=2`,
+      `cameras_with_gaps=0`, `missing_latest_files=0`, `segments=84700`;
+    - diagnostic readiness reported `production_ready=False`,
+      `production_reasons=volumes_are_not_exact_mountpoints,volumes_share_filesystem`,
+      `distinct_filesystems=1`, `exact_mountpoint_volumes=0`. This is
+      informational only: the test layout uses two directories on `/dev/vda2`,
+      and runtime remains healthy.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
