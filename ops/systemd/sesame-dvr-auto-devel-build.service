@@ -1,0 +1,13 @@
+[Unit]
+Description=Auto-build latest Sesame DVR devel artifact
+Wants=network-online.target
+After=network-online.target sesame-dvr-license-server.service
+
+[Service]
+Type=oneshot
+User=sesame-license
+Group=sesame-license
+WorkingDirectory=/var/lib/sesame-dvr-license-server/repos/SesameDVR
+Environment=HOME=/var/lib/sesame-dvr-license-server
+ExecStart=/var/lib/sesame-dvr-license-server/repos/SesameDVR/scripts/auto-build-devel-artifact.sh
+Nice=5

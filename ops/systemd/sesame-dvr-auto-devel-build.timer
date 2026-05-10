@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically auto-build latest Sesame DVR devel artifact
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Persistent=true
+Unit=sesame-dvr-auto-devel-build.service
+
+[Install]
+WantedBy=timers.target

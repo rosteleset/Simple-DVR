@@ -225,6 +225,37 @@ Protected artifact `channel` and update track are separate concepts:
 
 Do not run artifact builds or target promotion on `license-2`; it is lease-only.
 
+## Devel Auto Build
+
+Primary `license.sesameware.com` runs a systemd timer that keeps the latest
+configured Git commit available as `protected/devel` for `ubuntu24-amd64`.
+
+Install or refresh the timer from the synced SesameDVR checkout:
+
+```bash
+install -m 0644 \
+  /var/lib/sesame-dvr-license-server/repos/SesameDVR/ops/systemd/sesame-dvr-auto-devel-build.service \
+  /etc/systemd/system/sesame-dvr-auto-devel-build.service
+install -m 0644 \
+  /var/lib/sesame-dvr-license-server/repos/SesameDVR/ops/systemd/sesame-dvr-auto-devel-build.timer \
+  /etc/systemd/system/sesame-dvr-auto-devel-build.timer
+systemctl daemon-reload
+systemctl enable --now sesame-dvr-auto-devel-build.timer
+```
+
+Operational checks:
+
+```bash
+systemctl status sesame-dvr-auto-devel-build.timer
+systemctl start sesame-dvr-auto-devel-build.service
+journalctl -u sesame-dvr-auto-devel-build.service -n 100 --no-pager
+```
+
+The script is idempotent: it fetches and fast-forwards the configured Git
+checkout, reads `/var/www/sesame-dvr-artifacts/protected/index.json`, and exits
+without a build when `ubuntu24-amd64` already has a `devel` artifact for HEAD.
+It also exits when another artifact builder job holds the shared builder lock.
+
 ## Rotate Signing Key
 
 Signing key rotation делать отдельно от activation key rotation.
