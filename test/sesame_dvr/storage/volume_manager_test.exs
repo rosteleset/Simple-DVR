@@ -9,6 +9,7 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.VolumeManager
+  alias SesameDvr.Storage.VolumeWriteState
 
   test "lists writable candidates in configured order" do
     config =
@@ -242,6 +243,64 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
     refute_receive :df_called, 20
   end
 
+  test "select_volume debounces cursor persistence off the writer path" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "b", root: Path.join(root, "b")}
+    File.mkdir_p!(volume_a.root)
+    File.mkdir_p!(volume_b.root)
+
+    config = config([volume_a, volume_b], %WritePolicy{type: "round_robin"})
+
+    old_config = :sys.get_state(Store)
+    old_volume_manager = :sys.get_state(VolumeManager)
+    old_interval = Application.get_env(:sesame_dvr, :storage_volume_cursor_persist_interval_ms)
+
+    on_exit(fn ->
+      restore_env(:storage_volume_cursor_persist_interval_ms, old_interval)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :storage_volume_cursor_persist_interval_ms, 60_000)
+    :sys.replace_state(Store, fn _state -> config end)
+
+    :sys.replace_state(VolumeManager, fn _state ->
+      %{
+        snapshot: nil,
+        cursors: %{},
+        cursors_loaded?: true,
+        cursors_dirty?: false,
+        cursor_persist_timer_ref: nil,
+        writer_fallbacks: %{}
+      }
+    end)
+
+    opts = [
+      snapshot_ttl_ms: 60_000,
+      mountinfo: "",
+      df: fn _root ->
+        {:ok, %{availableBytes: 800, usedBytes: 200, totalBytes: 1_000, usedPercent: 20}}
+      end
+    ]
+
+    assert {:ok, %Volume{id: "a"}, _status} = VolumeManager.select_volume("cam1", opts)
+    assert {:ok, %Volume{id: "b"}, _status} = VolumeManager.select_volume("cam1", opts)
+
+    refute File.exists?(VolumeWriteState.path(volume_a))
+    refute File.exists?(VolumeWriteState.path(volume_b))
+
+    send(Process.whereis(VolumeManager), :persist_cursors)
+
+    assert eventually(fn ->
+             File.exists?(VolumeWriteState.path(volume_a)) and
+               File.exists?(VolumeWriteState.path(volume_b))
+           end)
+
+    assert {:ok, %{cursors: %{global: "b"}}} = VolumeWriteState.load_latest([volume_a, volume_b])
+  end
+
   defp config(volumes, policy) do
     %Config{
       storage: %Storage{
@@ -295,5 +354,29 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
   defp matching_events(event_name) do
     EventLogStore.list(50)
     |> Enum.filter(&(&1[:event] == event_name))
+  end
+
+  defp restore_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp eventually(fun, timeout_ms \\ 500) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    eventually(fun, deadline, false)
+  end
+
+  defp eventually(fun, deadline, _last_result) do
+    result = fun.()
+
+    cond do
+      result ->
+        result
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        result
+
+      true ->
+        Process.sleep(10)
+        eventually(fun, deadline, result)
+    end
   end
 end

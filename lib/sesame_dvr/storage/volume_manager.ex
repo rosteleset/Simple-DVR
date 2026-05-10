@@ -15,6 +15,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   alias SesameDvr.Storage.VolumeWriteState
 
   @default_snapshot_ttl_ms 1_000
+  @default_cursor_persist_interval_ms 5_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -126,6 +127,8 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   @impl true
   def init(_opts) do
+    Process.flag(:trap_exit, true)
+
     {:ok,
      %{
        snapshot: nil,
@@ -133,6 +136,8 @@ defmodule SesameDvr.Storage.VolumeManager do
        snapshot_cache_key: nil,
        cursors: %{},
        cursors_loaded?: false,
+       cursors_dirty?: false,
+       cursor_persist_timer_ref: nil,
        writer_fallbacks: %{}
      }}
   end
@@ -165,6 +170,21 @@ defmodule SesameDvr.Storage.VolumeManager do
     state = maybe_log_writer_fallback(config, snapshot, camera_name, result, state)
     state = maybe_persist_cursors(config, snapshot, result, cursors, state)
     {:reply, result, state}
+  end
+
+  @impl true
+  def handle_info(:persist_cursors, state) do
+    {:noreply, state |> Map.put(:cursor_persist_timer_ref, nil) |> flush_cursor_persist()}
+  end
+
+  def handle_info({:EXIT, _pid_or_port, :normal}, state), do: {:noreply, state}
+
+  def handle_info({:EXIT, _pid_or_port, :shutdown}, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    _state = flush_cursor_persist(state)
+    :ok
   end
 
   defp config_snapshot(opts, state) do
@@ -387,11 +407,84 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp maybe_persist_cursors(config, snapshot, {:ok, _volume, _status}, cursors, state) do
     if cursors != state.cursors do
-      persist_cursors(config, snapshot, cursors)
+      state
+      |> Map.merge(%{cursors: cursors, cursors_dirty?: true})
+      |> schedule_cursor_persist(config, snapshot)
+    else
+      state
     end
-
-    %{state | cursors: cursors}
   end
+
+  defp schedule_cursor_persist(state, config, snapshot) do
+    case cursor_persist_interval_ms() do
+      0 ->
+        persist_cursors(config, snapshot, state.cursors)
+        Map.merge(state, %{cursors_dirty?: false, cursor_persist_timer_ref: nil})
+
+      delay_ms ->
+        case Map.get(state, :cursor_persist_timer_ref) do
+          nil ->
+            Map.put(
+              state,
+              :cursor_persist_timer_ref,
+              Process.send_after(self(), :persist_cursors, delay_ms)
+            )
+
+          _timer_ref ->
+            state
+        end
+    end
+  end
+
+  defp flush_cursor_persist(state) do
+    state = cancel_cursor_persist_timer(state)
+
+    if Map.get(state, :cursors_dirty?, false) do
+      with {:ok, config, snapshot} <- cursor_persist_context(state) do
+        persist_cursors(config, snapshot, Map.get(state, :cursors, %{}))
+      end
+
+      Map.put(state, :cursors_dirty?, false)
+    else
+      state
+    end
+  end
+
+  defp cursor_persist_context(state) do
+    config = Store.get()
+
+    snapshot =
+      Map.get(state, :snapshot) || VolumeStatus.snapshot(config, include_catalog_counts: false)
+
+    {:ok, config, snapshot}
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp cancel_cursor_persist_timer(state) do
+    case Map.get(state, :cursor_persist_timer_ref) do
+      nil ->
+        state
+
+      timer_ref ->
+        _ = Process.cancel_timer(timer_ref)
+        Map.put(state, :cursor_persist_timer_ref, nil)
+    end
+  end
+
+  defp cursor_persist_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :storage_volume_cursor_persist_interval_ms,
+      @default_cursor_persist_interval_ms
+    )
+    |> normalize_cursor_persist_interval_ms()
+  end
+
+  defp normalize_cursor_persist_interval_ms(value) when is_integer(value), do: max(value, 0)
+  defp normalize_cursor_persist_interval_ms(_value), do: @default_cursor_persist_interval_ms
 
   defp persist_cursors(config, snapshot, cursors) do
     volumes = write_state_volumes(config, snapshot)
