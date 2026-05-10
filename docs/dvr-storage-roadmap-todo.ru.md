@@ -574,6 +574,7 @@ Legacy URLs may remain supported while old player/cache links exist:
     uncommitted for retry.
 - [ ] Add tests/smoke:
   - [x] self-initializing segment is written as init boxes plus media fragment;
+  - [x] self-initializing segment probes as playable without external init;
   - [x] per-segment volume distribution;
   - [x] no writable volume keeps segment pending for retry;
   - [x] completed staging files are removed on producer stop;
@@ -716,7 +717,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 ## Acceptance Criteria
 
 - [x] Legacy archive continues to play without moving files.
-- [ ] New `.fmp4` segments are self-initializing and playable without external
+- [x] New `.fmp4` segments are self-initializing and playable without external
   init files.
 - [x] Server can rebuild catalogs from volumes after deleting all
   `global_segment_catalog.term` files.

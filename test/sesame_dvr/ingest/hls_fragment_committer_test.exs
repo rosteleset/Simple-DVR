@@ -74,6 +74,118 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "committed self-initializing fMP4 is playable without external init file" do
+    ffmpeg = System.find_executable("ffmpeg")
+    ffprobe = System.find_executable("ffprobe")
+
+    if ffmpeg && ffprobe do
+      root = tmp_dir()
+      producer_dir = Path.join(root, "producer/cam1")
+      volume = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+      config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+      camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+      segment_relative = "2026-05-09/12/20260509_120000.m4s"
+      segment_path = Path.join(producer_dir, segment_relative)
+      generated_segment_template = Path.join(producer_dir, "segment_%03d.m4s")
+      File.mkdir_p!(Path.dirname(segment_path))
+      File.mkdir_p!(producer_dir)
+
+      {_output, 0} =
+        System.cmd(
+          ffmpeg,
+          [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=32x32:rate=5",
+            "-t",
+            "1",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "5",
+            "-sc_threshold",
+            "0",
+            "-f",
+            "hls",
+            "-hls_time",
+            "1",
+            "-hls_playlist_type",
+            "vod",
+            "-hls_segment_type",
+            "fmp4",
+            "-hls_fmp4_init_filename",
+            "init.mp4",
+            "-hls_segment_filename",
+            generated_segment_template,
+            Path.join(producer_dir, "index.m3u8")
+          ],
+          stderr_to_stdout: true
+        )
+
+      generated_segment =
+        producer_dir
+        |> Path.join("segment_*.m4s")
+        |> Path.wildcard()
+        |> List.first()
+
+      assert is_binary(generated_segment)
+      File.rename!(generated_segment, segment_path)
+
+      duration =
+        case Regex.run(~r/#EXTINF:([^,]+),/, File.read!(Path.join(producer_dir, "index.m3u8"))) do
+          [_match, value] -> value
+          _other -> "1.000000"
+        end
+
+      File.write!(Path.join(producer_dir, "index.m3u8"), """
+      #EXTM3U
+      #EXT-X-VERSION:7
+      #EXT-X-MAP:URI="init.mp4"
+      #EXTINF:#{duration},
+      #{segment_relative}
+      """)
+
+      assert {_, [%{status: :committed, target: target_path}]} =
+               HLSFragmentCommitter.commit_once(
+                 config,
+                 camera,
+                 producer_dir,
+                 "init.mp4",
+                 MapSet.new(),
+                 volume: volume
+               )
+
+      assert File.regular?(target_path)
+
+      assert {_probe_output, 0} =
+               System.cmd(
+                 ffprobe,
+                 [
+                   "-v",
+                   "error",
+                   "-show_entries",
+                   "format=duration",
+                   "-of",
+                   "default=noprint_wrappers=1:nokey=1",
+                   target_path
+                 ],
+                 stderr_to_stdout: true
+               )
+
+      on_exit(fn -> File.rm_rf(root) end)
+    end
+  end
+
   test "keeps source uncommitted when no writable volume is available" do
     root = tmp_dir()
     producer_dir = Path.join(root, "producer/cam1")
