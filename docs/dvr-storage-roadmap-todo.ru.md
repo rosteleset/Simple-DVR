@@ -648,7 +648,7 @@ Legacy URLs may remain supported while old player/cache links exist:
     report;
   - [x] rebuild `.hour_index.term` on target;
   - [x] rebuild catalog for target;
-  - [ ] verify status ranges before/after.
+  - [x] verify status ranges before/after.
 - [x] Add migration CLI:
   - [x] `mix sesame_dvr.storage audit`;
   - [x] `mix sesame_dvr.storage rebuild-hour-indexes`;

@@ -193,6 +193,13 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert {:ok, catalog} = GlobalCatalog.load(volume_a)
     assert [%{summary: %{count: 2}}] = get_in(catalog, [:cameras, "cam1", "2026/05/09/12"])
 
+    target_config = %Config{
+      storage: %Storage{mode: "single_volume", volumes: [volume_a]}
+    }
+
+    assert [%{from: 1_778_342_400, duration: 8}] =
+             CatalogReader.ranges(target_config, "cam1", status_snapshot: online_status(volume_a))
+
     on_exit(fn -> File.rm_rf(root) end)
   end
 
