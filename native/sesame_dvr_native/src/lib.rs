@@ -28,6 +28,8 @@ const NIF_THREAD_STACK_SIZE: usize = 1024 * 1024;
 const RTSP_IO_TIMEOUT_US: &str = "15000000";
 const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
 const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
+const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
+    "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
 const HEVC_HEADER_REPAIR_MAX_PACKETS: usize = 8192;
 const HEVC_HEADER_REPAIR_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
@@ -1946,7 +1948,7 @@ fn open_direct_archive_segment(
     }
 
     let mut output_options = Dictionary::new();
-    output_options.set("movflags", "+frag_keyframe+empty_moov+default_base_moof");
+    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
 
