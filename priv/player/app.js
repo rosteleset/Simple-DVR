@@ -7,6 +7,7 @@
   const MOTION_VIEW_BUCKET_SECONDS = 10;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
   const MOTION_PLAYBACK_MERGE_GAP_SECONDS = 10;
+  const ARCHIVE_AUTO_CONTINUE_GAP_SECONDS = 15;
   const SEEK_STEP_SECONDS = 30;
   const KEYBOARD_SEEK_SECONDS = 15;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
@@ -218,7 +219,7 @@
     els.video.addEventListener("play", updatePlayButton);
     els.video.addEventListener("play", hideInitialPreview);
     els.video.addEventListener("pause", updatePlayButton);
-    els.video.addEventListener("ended", updatePlayButton);
+    els.video.addEventListener("ended", handleVideoEnded);
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
     els.video.addEventListener("volumechange", updateMuteButton);
     els.video.addEventListener("error", () => setStatus("media error", "error"));
@@ -809,6 +810,27 @@
     } finally {
       state.motionPlaybackSeeking = false;
     }
+  }
+
+  function handleVideoEnded() {
+    updatePlayButton();
+
+    if (state.mode !== "archive") return;
+
+    const archiveEnd = Number.isFinite(state.archiveEnd) ? state.archiveEnd : currentPlaybackUnix();
+    if (!Number.isFinite(archiveEnd)) return;
+
+    if (state.archivePlaybackMode === "motion") {
+      jumpToNextMotionPlayback(archiveEnd + 0.1).catch((error) =>
+        setStatus(error.message || String(error), "error")
+      );
+      return;
+    }
+
+    const nextRange = nextArchiveRange(archiveEnd);
+    if (!nextRange || nextRange.from > archiveEnd + ARCHIVE_AUTO_CONTINUE_GAP_SECONDS) return;
+
+    playArchiveAt(nextRange.from).catch((error) => setStatus(error.message || String(error), "error"));
   }
 
   function enforceMotionPlayback() {
@@ -1794,6 +1816,10 @@
 
   function findRange(unix) {
     return state.ranges.find((range) => unix >= range.from && unix < range.from + range.duration) || null;
+  }
+
+  function nextArchiveRange(unix) {
+    return state.ranges.find((range) => range.from >= unix) || null;
   }
 
   function ensurePlayheadVisible(unix) {
