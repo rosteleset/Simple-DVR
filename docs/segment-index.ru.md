@@ -353,6 +353,22 @@ dvrRoot/segments/<camera>/.segment_index.term
 `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0` или `1`, если
 размер `.segment_index.term` менее важен, чем CPU snapshot save.
 
+## Idle heap shrink
+
+`SegmentIndex` не делает принудительный GC после каждого запроса или segment
+event: это слишком дорого для большого числа потоков. Вместо этого после
+операций, которые могут временно раздуть heap процесса, индекс проверяет свою
+process memory. Если она выше порога, ставится отложенный timer; при отсутствии
+новых тяжёлых операций timer делает `garbage_collect(self())` и возвращает
+GenServer в `:hibernate`.
+
+Параметры:
+
+- `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`, default `15000`;
+- `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`, default `67108864`.
+
+Значение `0` у любого из параметров отключает delayed heap shrink.
+
 В snapshot сохраняются:
 
 - `camera_name`;

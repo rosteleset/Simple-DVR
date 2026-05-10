@@ -277,6 +277,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
         native_resource: nil,
         pending_segment_paths: %{},
         segment_apply_scheduled: false,
+        heap_shrink_timer_ref: nil,
+        heap_shrink_token: nil,
         hour_metadata: %{},
         hour_metadata_dirty_keys: MapSet.new(),
         reconciliation_in_progress: false,
@@ -295,6 +297,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         archive_change_reasons: []
       }
       |> load_snapshot()
+      |> maybe_schedule_heap_shrink()
 
     if state.runtime_active and not state.catalog_storage_mode do
       send(self(), :refresh)
@@ -315,7 +318,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         end
       )
 
-    {:reply, reply, state}
+    {:reply, reply, maybe_schedule_heap_shrink(state)}
   end
 
   @impl true
@@ -327,7 +330,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> live_playlist_reply(state, window) end
       )
 
-    {:reply, reply, state}
+    {:reply, reply, maybe_schedule_heap_shrink(state)}
   end
 
   @impl true
@@ -344,7 +347,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> entries_in_range_reply(state, from_unix, to_unix) end
       )
 
-    {:reply, reply, state}
+    {:reply, reply, maybe_schedule_heap_shrink(state)}
   end
 
   @impl true
@@ -361,17 +364,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> archive_playlist_reply(state, from_unix, to_unix) end
       )
 
-    {:reply, reply, state}
+    {:reply, reply, maybe_schedule_heap_shrink(state)}
   end
 
   @impl true
   def handle_call(:latest_entry, _from, state) do
-    {:reply, latest_entry_reply(state), state}
+    {:reply, latest_entry_reply(state), maybe_schedule_heap_shrink(state)}
   end
 
   @impl true
   def handle_call(:ranges, _from, state) do
-    {:reply, ranges_reply(state), state}
+    {:reply, ranges_reply(state), maybe_schedule_heap_shrink(state)}
   end
 
   @impl true
@@ -420,7 +423,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_cast({:retention_deleted, details}, state) do
     details = normalize_retention_delete(details)
-    {:noreply, apply_retention_delete(state, details)}
+    {:noreply, state |> apply_retention_delete(details) |> maybe_schedule_heap_shrink()}
   end
 
   @impl true
@@ -590,6 +593,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       |> apply_pending_segment_paths()
       |> Map.put(:refresh_in_progress, false)
       |> maybe_log_refresh_complete(state, refresh_type)
+      |> maybe_schedule_heap_shrink()
 
     if next_state.archive_change_pending do
       {:noreply,
@@ -626,7 +630,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
         state
       end
 
-    segment_apply_reply(state)
+    state
+    |> maybe_schedule_heap_shrink()
+    |> segment_apply_reply()
   end
 
   @impl true
@@ -663,6 +669,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         base_state
         |> Map.put(:reconcile_reason, nil)
         |> persist_snapshot_async()
+        |> maybe_schedule_heap_shrink()
 
       schedule_next_refresh(next_state)
       {:noreply, next_state}
@@ -713,6 +720,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       state
       |> Map.put(:reconcile_current, nil)
       |> start_reconciliation_with_queue(queue, reason)
+      |> maybe_schedule_heap_shrink()
 
     {:noreply, next_state}
   end
@@ -776,6 +784,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       |> apply_reconcile_result_profiled(work, result)
       |> apply_pending_segment_paths()
       |> Map.put(:reconcile_current, nil)
+      |> maybe_schedule_heap_shrink()
 
     Process.send_after(
       self(),
@@ -789,6 +798,68 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_info({:reconcile_work_complete, _work, _result}, state) do
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({:heap_shrink, token}, %{heap_shrink_token: token} = state) do
+    state = %{state | heap_shrink_timer_ref: nil, heap_shrink_token: nil}
+
+    if heap_shrink_due?() do
+      :erlang.garbage_collect(self())
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_info({:heap_shrink, _token}, state) do
+    {:noreply, state}
+  end
+
+  defp maybe_schedule_heap_shrink(state) do
+    after_ms = SesameDvr.segment_index_heap_shrink_after_ms()
+    threshold_bytes = SesameDvr.segment_index_heap_shrink_threshold_bytes()
+
+    cond do
+      after_ms <= 0 or threshold_bytes <= 0 ->
+        cancel_heap_shrink_timer(state)
+
+      process_memory_bytes() < threshold_bytes ->
+        cancel_heap_shrink_timer(state)
+
+      true ->
+        reschedule_heap_shrink_timer(state, after_ms)
+    end
+  end
+
+  defp reschedule_heap_shrink_timer(state, after_ms) do
+    state = cancel_heap_shrink_timer(state)
+    token = make_ref()
+    timer_ref = Process.send_after(self(), {:heap_shrink, token}, after_ms)
+
+    %{state | heap_shrink_timer_ref: timer_ref, heap_shrink_token: token}
+  end
+
+  defp cancel_heap_shrink_timer(%{heap_shrink_timer_ref: nil} = state) do
+    %{state | heap_shrink_token: nil}
+  end
+
+  defp cancel_heap_shrink_timer(%{heap_shrink_timer_ref: timer_ref} = state) do
+    Process.cancel_timer(timer_ref, async: true, info: false)
+    %{state | heap_shrink_timer_ref: nil, heap_shrink_token: nil}
+  end
+
+  defp heap_shrink_due? do
+    threshold_bytes = SesameDvr.segment_index_heap_shrink_threshold_bytes()
+    threshold_bytes > 0 and process_memory_bytes() >= threshold_bytes
+  end
+
+  defp process_memory_bytes do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) -> bytes
+      _other -> 0
+    end
   end
 
   defp load_snapshot(state) do

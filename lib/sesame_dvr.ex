@@ -13,6 +13,8 @@ defmodule SesameDvr do
   @default_segment_index_recent_mtime_grace_ms 2_000
   @default_segment_index_snapshot_flush_segments 100
   @default_segment_index_snapshot_compression_level 6
+  @default_segment_index_heap_shrink_after_ms 15_000
+  @default_segment_index_heap_shrink_threshold_bytes 64 * 1024 * 1024
   @default_segment_index_native true
   @default_management_allow_remote false
   @default_dvr_root "/var/dvr"
@@ -230,6 +232,30 @@ defmodule SesameDvr do
         :segment_index_recent_mtime_grace_ms,
         @default_segment_index_recent_mtime_grace_ms
       )
+  end
+
+  def segment_index_heap_shrink_after_ms do
+    value =
+      env_int("SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS") ||
+        Application.get_env(
+          :sesame_dvr,
+          :segment_index_heap_shrink_after_ms,
+          @default_segment_index_heap_shrink_after_ms
+        )
+
+    max(value, 0)
+  end
+
+  def segment_index_heap_shrink_threshold_bytes do
+    value =
+      env_int("SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES") ||
+        Application.get_env(
+          :sesame_dvr,
+          :segment_index_heap_shrink_threshold_bytes,
+          @default_segment_index_heap_shrink_threshold_bytes
+        )
+
+    max(value, 0)
   end
 
   def segment_index_snapshot_flush_segments do

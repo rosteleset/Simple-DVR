@@ -39,12 +39,25 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     snapshot_compression_level =
       Application.get_env(:sesame_dvr, :segment_index_snapshot_compression_level)
 
+    heap_shrink_after_ms =
+      Application.get_env(:sesame_dvr, :segment_index_heap_shrink_after_ms)
+
+    heap_shrink_threshold_bytes =
+      Application.get_env(:sesame_dvr, :segment_index_heap_shrink_threshold_bytes)
+
     Application.put_env(:sesame_dvr, :segment_index_refresh_ms, 50)
     Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 120)
     Application.put_env(:sesame_dvr, :segment_index_event_driven, true)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_pause_ms, 1)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 50)
     Application.put_env(:sesame_dvr, :segment_index_snapshot_flush_segments, 1)
+    Application.put_env(:sesame_dvr, :segment_index_heap_shrink_after_ms, 60_000)
+
+    Application.put_env(
+      :sesame_dvr,
+      :segment_index_heap_shrink_threshold_bytes,
+      1_000_000_000_000
+    )
 
     root =
       Path.join(System.tmp_dir!(), "sms_segment_index_#{System.unique_integer([:positive])}")
@@ -78,6 +91,8 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_recent_mtime_grace_ms, recent_mtime_grace_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
       restore_app_env(:segment_index_snapshot_compression_level, snapshot_compression_level)
+      restore_app_env(:segment_index_heap_shrink_after_ms, heap_shrink_after_ms)
+      restore_app_env(:segment_index_heap_shrink_threshold_bytes, heap_shrink_threshold_bytes)
       rm_rf_retry!(root)
     end)
 
@@ -126,6 +141,30 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     Process.sleep(25)
 
     assert total_count(camera.name) == 2
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "schedules delayed heap shrink when process memory is above threshold", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    Application.put_env(:sesame_dvr, :segment_index_heap_shrink_after_ms, 25)
+    Application.put_env(:sesame_dvr, :segment_index_heap_shrink_threshold_bytes, 1)
+
+    current_hour = local_hour_dir(0)
+    write_segment(dvr_root, camera.name, current_hour, 0)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+
+    assert %{entries: [_entry], total_count: 1} = SegmentIndex.live_entries(camera.name, 1)
+
+    state = :sys.get_state(pid)
+    assert is_reference(state.heap_shrink_timer_ref)
+    assert is_reference(state.heap_shrink_token)
+
+    wait_for_heap_shrink_timer_cleared(pid)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -1467,6 +1506,23 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     else
       Process.sleep(25)
       wait_for_index_idle(pid, attempts - 1)
+    end
+  end
+
+  defp wait_for_heap_shrink_timer_cleared(pid, attempts \\ 40)
+
+  defp wait_for_heap_shrink_timer_cleared(_pid, 0) do
+    flunk("segment index heap shrink timer did not fire in time")
+  end
+
+  defp wait_for_heap_shrink_timer_cleared(pid, attempts) do
+    state = :sys.get_state(pid)
+
+    if state.heap_shrink_timer_ref == nil and state.heap_shrink_token == nil do
+      :ok
+    else
+      Process.sleep(25)
+      wait_for_heap_shrink_timer_cleared(pid, attempts - 1)
     end
   end
 
