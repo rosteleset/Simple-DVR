@@ -1183,13 +1183,13 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     }
 
     let stopping = shared.stop.load(Ordering::Relaxed);
-    let finish_start = Instant::now();
-    let cleanup_result = finish_output(&mut pending_packets, &mut octx);
-    add_elapsed_ns(&shared.stats.finish_ns, finish_start);
-
     if stopping {
         return Ok(());
     }
+
+    let finish_start = Instant::now();
+    let cleanup_result = finish_output(&mut pending_packets, &mut octx);
+    add_elapsed_ns(&shared.stats.finish_ns, finish_start);
 
     ingest_result.and(cleanup_result)
 }
