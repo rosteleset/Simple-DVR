@@ -395,7 +395,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - directory `mtime`;
   - directory `size`;
   - file count.
-- [ ] Add extended sampled file stats for conflict/debug:
+- [x] Add extended sampled file stats for conflict/debug:
   - optional sampled file stats for conflict/debug.
 - [x] Implement stale/missing detection:
   - if index missing -> scan and write;

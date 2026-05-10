@@ -25,6 +25,11 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert index.summary.to_unix_ms == second_ms
     assert Enum.map(index.segments, & &1.filename) == ["#{first_ms}.fmp4", "#{second_ms}.fmp4"]
 
+    assert Enum.map(index.folder_fingerprint.samples, & &1.filename) == [
+             "#{first_ms}.fmp4",
+             "#{second_ms}.fmp4"
+           ]
+
     assert {:ok, loaded} = HourIndex.load(hour_path)
     assert loaded.segments == index.segments
 

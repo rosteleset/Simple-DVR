@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
   @version 1
   @filename ".hour_index.term"
+  @fingerprint_sample_limit 3
 
   def filename, do: @filename
   def path(hour_path) when is_binary(hour_path), do: Path.join(hour_path, @filename)
@@ -401,8 +402,50 @@ defmodule SesameDvr.Storage.HourIndex do
     %{
       mtime: stat && stat.mtime,
       size: stat && stat.size,
-      file_count: length(segments)
+      file_count: length(segments),
+      samples: sampled_file_stats(hour_path, segments)
     }
+  end
+
+  defp sampled_file_stats(hour_path, segments) when is_list(segments) do
+    segments
+    |> sample_segments()
+    |> Enum.flat_map(fn %{filename: filename} = segment ->
+      full_path = Path.join(hour_path, filename)
+
+      case File.stat(full_path) do
+        {:ok, %File.Stat{} = stat} ->
+          [
+            %{
+              filename: filename,
+              size: Map.get(segment, :size, stat.size),
+              mtime: stat.mtime
+            }
+          ]
+
+        {:error, _reason} ->
+          []
+      end
+    end)
+  end
+
+  defp sampled_file_stats(_hour_path, _segments), do: []
+
+  defp sample_segments([]), do: []
+
+  defp sample_segments(segments) do
+    count = length(segments)
+
+    if count <= @fingerprint_sample_limit do
+      segments
+    else
+      middle_index = div(count - 1, 2)
+
+      segments
+      |> Enum.with_index()
+      |> Enum.filter(fn {_segment, index} -> index in [0, middle_index, count - 1] end)
+      |> Enum.map(fn {segment, _index} -> segment end)
+    end
   end
 
   defp summary([], _ranges) do
