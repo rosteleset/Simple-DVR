@@ -14,6 +14,8 @@ defmodule SesameDvr.Storage.VolumeManager do
   alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
 
+  @default_snapshot_ttl_ms 1_000
+
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
@@ -120,27 +122,38 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   @impl true
   def init(_opts) do
-    {:ok, %{snapshot: nil, cursors: %{}, cursors_loaded?: false, writer_fallbacks: %{}}}
+    {:ok,
+     %{
+       snapshot: nil,
+       snapshot_cached_at_ms: nil,
+       snapshot_cache_key: nil,
+       cursors: %{},
+       cursors_loaded?: false,
+       writer_fallbacks: %{}
+     }}
   end
 
   @impl true
   def handle_call({:snapshot, opts}, _from, state) do
-    snapshot = state.snapshot || VolumeStatus.snapshot(Store.get(), opts)
-    {:reply, snapshot, put_snapshot(state, snapshot)}
+    {_config, snapshot, state} = config_snapshot(opts, state)
+    {:reply, snapshot, state}
   end
 
   def handle_call({:refresh, opts}, _from, state) do
-    snapshot = VolumeStatus.snapshot(Store.get(), opts)
-    {:reply, snapshot, put_snapshot(state, snapshot)}
+    config = Store.get()
+    snapshot = VolumeStatus.snapshot(config, opts)
+    {:reply, snapshot, put_snapshot(state, config, opts, snapshot)}
   end
 
   def handle_call({:writable_volumes, opts}, _from, state) do
+    opts = Keyword.put_new(opts, :include_catalog_counts, false)
     {config, snapshot, state} = config_snapshot(opts, state)
     volumes = config |> writable_candidates(snapshot) |> Enum.map(&elem(&1, 0))
     {:reply, volumes, state}
   end
 
   def handle_call({:select_volume, camera_name, opts}, _from, state) do
+    opts = Keyword.put_new(opts, :include_catalog_counts, false)
     {config, snapshot, state} = config_snapshot(opts, state)
     state = maybe_load_cursors(config, state)
     state = %{state | cursors: recover_cursors(config, snapshot, camera_name, state.cursors)}
@@ -152,13 +165,78 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp config_snapshot(opts, state) do
     config = Store.get()
-    snapshot = VolumeStatus.snapshot(config, opts)
-    {config, snapshot, put_snapshot(state, snapshot)}
+    now_ms = System.monotonic_time(:millisecond)
+
+    case cached_snapshot(state, config, opts, now_ms) do
+      {:ok, snapshot} ->
+        {config, snapshot, state}
+
+      :miss ->
+        snapshot = VolumeStatus.snapshot(config, opts)
+        {config, snapshot, put_snapshot(state, config, opts, snapshot, now_ms)}
+    end
   end
 
-  defp put_snapshot(state, snapshot) do
-    log_volume_transitions(volume_transitions(state.snapshot, snapshot))
-    %{state | snapshot: snapshot}
+  defp put_snapshot(state, config, opts, snapshot) do
+    put_snapshot(state, config, opts, snapshot, System.monotonic_time(:millisecond))
+  end
+
+  defp put_snapshot(state, config, opts, snapshot, now_ms) do
+    log_volume_transitions(volume_transitions(Map.get(state, :snapshot), snapshot))
+
+    Map.merge(state, %{
+      snapshot: snapshot,
+      snapshot_cached_at_ms: now_ms,
+      snapshot_cache_key: snapshot_cache_key(config, opts)
+    })
+  end
+
+  defp cached_snapshot(state, config, opts, now_ms) do
+    cond do
+      Keyword.get(opts, :force, false) or Keyword.get(opts, :refresh, false) ->
+        :miss
+
+      not is_map(state) or is_nil(Map.get(state, :snapshot)) ->
+        :miss
+
+      Map.get(state, :snapshot_cache_key) != snapshot_cache_key(config, opts) ->
+        :miss
+
+      not fresh_snapshot?(Map.get(state, :snapshot_cached_at_ms), now_ms, snapshot_ttl_ms(opts)) ->
+        :miss
+
+      true ->
+        {:ok, state.snapshot}
+    end
+  end
+
+  defp fresh_snapshot?(cached_at_ms, _now_ms, :infinity) when is_integer(cached_at_ms), do: true
+
+  defp fresh_snapshot?(cached_at_ms, now_ms, ttl_ms)
+       when is_integer(cached_at_ms) and is_integer(ttl_ms) do
+    now_ms - cached_at_ms <= ttl_ms
+  end
+
+  defp fresh_snapshot?(_cached_at_ms, _now_ms, _ttl_ms), do: false
+
+  defp snapshot_ttl_ms(opts) do
+    opts
+    |> Keyword.get_lazy(:snapshot_ttl_ms, fn ->
+      Application.get_env(:sesame_dvr, :storage_volume_snapshot_ttl_ms, @default_snapshot_ttl_ms)
+    end)
+    |> normalize_snapshot_ttl_ms()
+  end
+
+  defp normalize_snapshot_ttl_ms(:infinity), do: :infinity
+
+  defp normalize_snapshot_ttl_ms(value) when is_integer(value) do
+    max(value, 0)
+  end
+
+  defp normalize_snapshot_ttl_ms(_value), do: @default_snapshot_ttl_ms
+
+  defp snapshot_cache_key(%Config{} = config, opts) do
+    {:erlang.phash2(Config.storage(config)), :erlang.phash2(opts)}
   end
 
   defp transition(previous, current) do

@@ -98,14 +98,16 @@ defmodule SesameDvr.Web.SystemController do
   def delete_orphan_archives(conn) do
     result = Store.get() |> Orphans.delete()
 
-    if result.deletedDirectoryCount > 0 do
+    if Map.get(result, :deletedEntryCount, result.deletedDirectoryCount || 0) > 0 do
       EventLogStore.append(:warning, "Orphan archive data deleted", %{
         source: "system",
         event: "orphan_archives_deleted",
         deletedBytes: result.deletedBytes,
         deletedArchiveBytes: result.deletedArchiveBytes,
         deletedPreviewBytes: result.deletedPreviewBytes,
+        deletedEntryCount: Map.get(result, :deletedEntryCount),
         deletedDirectoryCount: result.deletedDirectoryCount,
+        deletedFileCount: Map.get(result, :deletedFileCount),
         failedCount: length(result.failed || [])
       })
     end

@@ -6,6 +6,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @segment_apply_batch_size 100
   @catalog_hot_overlay_min_entries 64
   @catalog_hot_overlay_live_window_multiplier 2
+  @catalog_hot_overlay_trim_multiplier 2
   # Let OTP hibernate only after real idle time. The per-segment append path is
   # hot for every running stream, so forcing :hibernate after each segment makes
   # 900 SegmentIndex processes wake/sleep constantly.
@@ -1088,12 +1089,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp overlay_ranges(ranges, %{total_count: 0}), do: ranges
 
   defp overlay_ranges(ranges, state) do
-    hot_ranges =
-      state.entries_array
-      |> entries_array_to_list()
-      |> RangeBuilder.from_entries(state.segment_duration)
-
-    RangeBuilder.merge(ranges, hot_ranges, state.segment_duration)
+    RangeBuilder.merge(ranges, state.ranges, state.segment_duration)
   end
 
   defp count_missing_entries(entries, existing_entries) do
@@ -2545,14 +2541,23 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp add_segment_entry(%{catalog_storage_mode: true} = state, entry) do
     entry = entry_with_default_duration(entry, state.segment_duration)
+    hour_key = entry_hour_key(entry)
 
-    state.entries_array
-    |> entries_array_to_list()
-    |> Kernel.++([entry])
-    |> canonical_entries()
-    |> trim_catalog_hot_overlay(state)
-    |> then(&rebuild_from_entries(state, &1))
-    |> finalize_segment_entry(entry)
+    case fast_append_segment_entry(state, hour_key, entry) do
+      {:ok, next_state} ->
+        next_state
+        |> maybe_trim_catalog_hot_overlay()
+        |> finalize_segment_entry(entry)
+
+      :fallback ->
+        state.entries_array
+        |> entries_array_to_list()
+        |> Kernel.++([entry])
+        |> canonical_entries()
+        |> trim_catalog_hot_overlay(state)
+        |> then(&rebuild_from_entries(state, &1))
+        |> finalize_segment_entry(entry)
+    end
   end
 
   defp add_segment_entry(state, entry) do
@@ -2584,6 +2589,19 @@ defmodule SesameDvr.DVR.SegmentIndex do
       Enum.take(entries, -limit)
     else
       entries
+    end
+  end
+
+  defp maybe_trim_catalog_hot_overlay(state) do
+    limit = catalog_hot_overlay_limit(state)
+    hard_limit = limit * @catalog_hot_overlay_trim_multiplier
+
+    if state.total_count > hard_limit do
+      state.entries_array
+      |> take_last_entries(state.total_count, limit)
+      |> then(&rebuild_from_entries(state, &1))
+    else
+      state
     end
   end
 

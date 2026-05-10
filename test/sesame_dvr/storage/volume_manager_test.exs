@@ -196,6 +196,52 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
     assert length(matching_events("archive_writer_volume_fallback")) == 1
   end
 
+  test "select_volume reuses fresh status snapshot for writer path" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "a", root: Path.join(root, "a")}
+    File.mkdir_p!(volume_a.root)
+
+    config = config([volume_a], %WritePolicy{type: "single", volume_id: "a"})
+
+    old_config = :sys.get_state(Store)
+    old_volume_manager = :sys.get_state(VolumeManager)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    :sys.replace_state(VolumeManager, fn _state ->
+      %{snapshot: nil, cursors: %{}, cursors_loaded?: true, writer_fallbacks: %{}}
+    end)
+
+    parent = self()
+    volume_a_root = volume_a.root
+
+    opts = [
+      snapshot_ttl_ms: 60_000,
+      mountinfo: "",
+      df: fn ^volume_a_root ->
+        send(parent, :df_called)
+        {:ok, %{availableBytes: 800, usedBytes: 200, totalBytes: 1_000, usedPercent: 20}}
+      end
+    ]
+
+    assert {:ok, %Volume{id: "a"}, %{state: "writable"}} =
+             VolumeManager.select_volume("cam1", opts)
+
+    assert_receive :df_called
+    refute_receive :df_called, 20
+
+    assert {:ok, %Volume{id: "a"}, %{state: "writable"}} =
+             VolumeManager.select_volume("cam1", opts)
+
+    refute_receive :df_called, 20
+  end
+
   defp config(volumes, policy) do
     %Config{
       storage: %Storage{

@@ -482,7 +482,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     entries = :array.to_list(state.entries_array)
 
     assert state.total_count == length(entries)
-    assert length(entries) <= 64
+    assert length(entries) <= 128
 
     assert Path.basename(SegmentIndex.latest_entry(camera.name).relative) ==
              Path.basename(last_path)

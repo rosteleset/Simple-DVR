@@ -1559,7 +1559,9 @@
     }
 
     const totalBytes = Number(orphanArchives.totalBytes) || 0;
+    const entryCount = Number(orphanArchives.entryCount) || 0;
     const directoryCount = Number(orphanArchives.directoryCount) || 0;
+    const fileCount = Number(orphanArchives.fileCount) || 0;
     const archiveCount = Number(orphanArchives.archiveDirectoryCount) || 0;
     const previewCount = Number(orphanArchives.previewDirectoryCount) || 0;
     const parts = [
@@ -1572,7 +1574,9 @@
         value: formatBytes(orphanArchives.previewBytes),
         count: previewCount
       }),
-      tr("directoryCount", "{count} каталог(ов)", { count: directoryCount })
+      tr("entryCount", "{count} объект(ов)", { count: entryCount }),
+      tr("directoryCount", "{count} каталог(ов)", { count: directoryCount }),
+      tr("fileCount", "{count} файл(ов)", { count: fileCount })
     ];
 
     if (orphanArchives.status === "deleted") {
