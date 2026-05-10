@@ -33,6 +33,8 @@ defmodule SesameDvr.Storage.VolumeManager do
   end
 
   def writable_volumes(opts \\ []) do
+    opts = Keyword.put_new(opts, :include_catalog_counts, false)
+
     call_or_direct({:writable_volumes, opts}, fn ->
       config = Store.get()
       status = VolumeStatus.snapshot(config, opts)
@@ -41,6 +43,8 @@ defmodule SesameDvr.Storage.VolumeManager do
   end
 
   def select_volume(camera_name \\ nil, opts \\ []) do
+    opts = Keyword.put_new(opts, :include_catalog_counts, false)
+
     call_or_direct({:select_volume, camera_name, opts}, fn ->
       config = Store.get()
       status = VolumeStatus.snapshot(config, opts)

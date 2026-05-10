@@ -91,6 +91,12 @@ defmodule SesameDvr.SystemMetricsHistory do
     :exit, _reason -> empty_history(range)
   end
 
+  def history_json(range \\ @default_range) do
+    GenServer.call(__MODULE__, {:history_json, range}, @call_timeout_ms)
+  catch
+    :exit, _reason -> Jason.encode!(empty_history(range))
+  end
+
   def record_now do
     GenServer.call(__MODULE__, :record_now, @sample_timeout_ms)
   catch
@@ -302,6 +308,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       interval_ms: max(interval_ms, 1_000),
       retention_ms: max(retention_ms, 60_000),
       samples: samples,
+      history_json_cache: %{},
       last_rewrite_ms: System.monotonic_time(:millisecond)
     }
 
@@ -312,6 +319,12 @@ defmodule SesameDvr.SystemMetricsHistory do
   def handle_call({:history, range}, _from, state) do
     state = if state.samples == [], do: record_sample(state), else: state
     {:reply, response(state, range), state}
+  end
+
+  def handle_call({:history_json, range}, _from, state) do
+    state = if state.samples == [], do: record_sample(state), else: state
+    {json, state} = response_json(state, range)
+    {:reply, json, state}
   end
 
   @impl true
@@ -342,7 +355,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     previous = List.last(state.samples)
     sample = sample_from_snapshot(snapshot, previous)
     samples = trim_samples(state.samples ++ [sample], state.retention_ms)
-    state = %{state | samples: samples}
+    state = state |> Map.put(:samples, samples) |> Map.put(:history_json_cache, %{})
     persist_sample(state, sample)
   rescue
     error ->
@@ -405,6 +418,30 @@ defmodule SesameDvr.SystemMetricsHistory do
       latest: List.last(samples),
       samples: samples
     }
+  end
+
+  defp response_json(state, range) do
+    {range_id, _range_seconds} = normalize_range(range)
+    cache_key = {range_id, latest_sample_key(state.samples)}
+
+    history_json_cache = Map.get(state, :history_json_cache, %{})
+
+    case Map.get(history_json_cache, cache_key) do
+      json when is_binary(json) ->
+        {json, state}
+
+      _other ->
+        json = Jason.encode!(response(state, range_id))
+        {json, Map.put(state, :history_json_cache, Map.put(history_json_cache, cache_key, json))}
+    end
+  end
+
+  defp latest_sample_key([]), do: nil
+
+  defp latest_sample_key(samples) do
+    samples
+    |> List.last()
+    |> map_value(:unixMs)
   end
 
   defp empty_history(range) do

@@ -83,11 +83,9 @@ defmodule SesameDvr.Web.SystemController do
   def history(conn) do
     conn = fetch_query_params(conn)
 
-    ControllerHelpers.send_json(
-      conn,
-      200,
-      SystemMetricsHistory.history(conn.query_params["range"])
-    )
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(200, SystemMetricsHistory.history_json(conn.query_params["range"]))
   end
 
   def scan_orphan_archives(conn) do
