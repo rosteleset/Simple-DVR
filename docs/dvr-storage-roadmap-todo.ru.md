@@ -743,6 +743,17 @@ Legacy URLs may remain supported while old player/cache links exist:
       `segments=84731`;
     - external HTTPS HLS init/segment URLs for `cam1` and `cam3` returned
       `200 OK`.
+  - [x] `rbt.sesameware.com` `cam1` write-path smoke with temporary
+    `single -> secondary` write policy:
+    - new `cam1` segments were written to `secondary`;
+    - policy was restored to `single -> default`;
+    - live HLS returned to `/dvr/v/default/...`;
+    - archive playlist for the test interval contained both
+      `/dvr/v/secondary/...` and `/dvr/v/default/...` entries in order;
+    - direct external HTTPS reads for `secondary` segment/init URLs returned
+      `200 OK`;
+    - `sesame-dvr-storage smoke` reported `status=ok`, `volumes=2`,
+      `missing_latest_files=0`, `segments=84938`.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
@@ -751,9 +762,9 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [ ] Rollout order:
   - hidden feature flag in legacy mode;
   - [x] SingleVolume through new storage layer;
-  - read path through catalog;
-  - self-initializing fMP4 writer on one test camera;
-  - MultiVolume writer on test server;
+  - [x] read path through catalog;
+  - [x] self-initializing fMP4 writer on one test camera;
+  - [x] MultiVolume writer on test server;
   - production opt-in per server.
 
 ## Acceptance Criteria
