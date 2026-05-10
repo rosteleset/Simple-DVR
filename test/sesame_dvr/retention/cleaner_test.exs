@@ -105,11 +105,18 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired_jpg = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:29:00], "jpg")
     retained = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
 
-    Cleaner.cleanup_previews(dvr_root, [camera], now_ms)
+    report = Cleaner.cleanup_previews_with_report(dvr_root, [camera], now_ms)
 
     refute File.exists?(expired)
     refute File.exists?(expired_jpg)
     assert File.exists?(retained)
+
+    assert %{
+             mode: :previews,
+             cameras: 1,
+             deleted_files: 2,
+             deleted_segments: 0
+           } = report
   end
 
   test "removes expired archive fmp4 segments", %{dvr_root: dvr_root} do
@@ -146,12 +153,24 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert %{cameras: %{"cam-mv" => _hours}} = GlobalCatalog.build(volume)
 
-    Cleaner.cleanup(config, now_ms)
+    report = Cleaner.cleanup_with_report(config, now_ms)
 
     refute File.exists?(expired)
     refute File.exists?(expired_preview)
     assert File.exists?(retained)
     assert File.exists?(retained_preview)
+
+    assert %{
+             mode: :storage,
+             cameras: 1,
+             volume_placements: 1,
+             online_placements: 1,
+             pending_placements: 0,
+             deleted_files: 1,
+             deleted_segments: 1,
+             deleted_hours: 0,
+             changed_hours: 1
+           } = report
 
     hour_path = Path.dirname(retained)
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
@@ -191,7 +210,17 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
 
-    Cleaner.cleanup(storage_config(disabled_volume, [camera]), now_ms)
+    report = Cleaner.cleanup_with_report(storage_config(disabled_volume, [camera]), now_ms)
+
+    assert %{
+             mode: :storage,
+             cameras: 1,
+             volume_placements: 1,
+             online_placements: 0,
+             pending_placements: 1,
+             deleted_files: 0,
+             deleted_segments: 0
+           } = report
 
     assert {:ok, %{cameras: %{"cam-offline" => hours}}} = GlobalCatalog.load(volume)
     assert [%{retention_pending: true}] = Map.fetch!(hours, "2026/04/27/09")

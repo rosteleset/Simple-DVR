@@ -28,11 +28,8 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   def cleanup(%Config{} = config, now_ms, opts) when is_integer(now_ms) and is_list(opts) do
-    if explicit_storage?(config) do
-      cleanup_storage(config, now_ms, opts)
-    else
-      cleanup(ArchiveStorage.segments_root(config), config.cameras, now_ms)
-    end
+    _report = cleanup_with_report(config, now_ms, opts)
+    :ok
   end
 
   def cleanup(dvr_root, cameras, now_ms) when is_integer(now_ms) do
@@ -46,45 +43,81 @@ defmodule SesameDvr.Retention.Cleaner do
     :ok
   end
 
-  defp cleanup_storage(%Config{} = config, now_ms, opts) do
+  def cleanup_with_report(%Config{} = config, now_ms) when is_integer(now_ms) do
+    cleanup_with_report(config, now_ms, [])
+  end
+
+  def cleanup_with_report(%Config{} = config, now_ms, opts)
+      when is_integer(now_ms) and is_list(opts) do
+    if explicit_storage?(config) do
+      cleanup_storage_with_report(config, now_ms, opts)
+    else
+      cleanup(ArchiveStorage.segments_root(config), config.cameras, now_ms)
+      %{new_retention_report(:legacy) | cameras: count_configured_cameras(config.cameras)}
+    end
+  end
+
+  defp cleanup_storage_with_report(%Config{} = config, now_ms, opts) do
     retention_days_limit = LicenseGuard.retention_days_limit()
-    status_snapshot = VolumeStatus.snapshot(config, opts)
+    status_snapshot = VolumeStatus.snapshot(config, retention_volume_status_opts(opts))
     status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
+    active_paths_by_volume_camera = active_write_paths_by_volume_camera(status_snapshot)
 
-    Enum.each(config.cameras, fn
-      %Camera{} = camera ->
-        case effective_retention_days(camera.retention_days, retention_days_limit) do
-          retention_days when is_number(retention_days) ->
-            retention_ms = trunc(retention_days * @day_ms)
+    Enum.reduce(config.cameras, new_retention_report(:storage), fn
+      %Camera{} = camera, report ->
+        camera_report =
+          case effective_retention_days(camera.retention_days, retention_days_limit) do
+            retention_days when is_number(retention_days) ->
+              retention_ms = trunc(retention_days * @day_ms)
 
-            config
-            |> Config.storage_volumes()
-            |> Enum.each(fn volume ->
-              case Map.get(status_by_id, volume.id) do
-                %{online: true, readOnly: false} ->
-                  cleanup_storage_volume_camera(
-                    volume,
-                    camera,
-                    now_ms,
-                    retention_days,
-                    retention_ms,
-                    active_write_paths(status_snapshot, volume.id, camera.name)
-                  )
+              config
+              |> Config.storage_volumes()
+              |> Enum.reduce(
+                increment_report(new_retention_report(:storage), :cameras, 1),
+                fn volume, report ->
+                  report = increment_report(report, :volume_placements, 1)
 
-                _status ->
-                  mark_retention_pending(volume, camera.name, now_ms, retention_ms)
-              end
-            end)
+                  case Map.get(status_by_id, volume.id) do
+                    %{online: true, readOnly: false} ->
+                      active_paths =
+                        Map.get(
+                          active_paths_by_volume_camera,
+                          {volume.id, camera.name},
+                          MapSet.new()
+                        )
 
-          nil ->
-            :ok
-        end
+                      result =
+                        cleanup_storage_volume_camera(
+                          volume,
+                          camera,
+                          now_ms,
+                          retention_days,
+                          retention_ms,
+                          active_paths
+                        )
 
-      _other ->
-        :ok
+                      report
+                      |> increment_report(:online_placements, 1)
+                      |> merge_cleanup_result(result)
+
+                    _status ->
+                      mark_retention_pending(volume, camera.name, now_ms, retention_ms)
+                      increment_report(report, :pending_placements, 1)
+                  end
+                end
+              )
+
+            nil ->
+              new_retention_report(:storage)
+              |> increment_report(:cameras, 1)
+              |> increment_report(:retention_skipped_cameras, 1)
+          end
+
+        merge_retention_reports(report, camera_report)
+
+      _other, report ->
+        report
     end)
-
-    :ok
   end
 
   def cleanup_previews(previews_root, cameras) do
@@ -92,17 +125,27 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   def cleanup_previews(previews_root, cameras, now_ms) when is_integer(now_ms) do
+    _report = cleanup_previews_with_report(previews_root, cameras, now_ms)
+    :ok
+  end
+
+  def cleanup_previews_with_report(previews_root, cameras, now_ms) when is_integer(now_ms) do
     retention_days_limit = LicenseGuard.retention_days_limit()
 
-    Enum.each(cameras, fn
-      %Camera{} = camera ->
-        cleanup_preview_camera(previews_root, camera, now_ms, retention_days_limit)
+    Enum.reduce(cameras, new_retention_report(:previews), fn
+      %Camera{} = camera, report ->
+        result = cleanup_preview_camera(previews_root, camera, now_ms, retention_days_limit)
 
-      _other ->
-        :ok
+        camera_report =
+          new_retention_report(:previews)
+          |> increment_report(:cameras, 1)
+          |> merge_cleanup_result(result)
+
+        merge_retention_reports(report, camera_report)
+
+      _other, report ->
+        report
     end)
-
-    :ok
   end
 
   defp cleanup_camera(dvr_root, %Camera{} = camera, now_ms, retention_days_limit) do
@@ -111,7 +154,7 @@ defmodule SesameDvr.Retention.Cleaner do
         cleanup_camera_with_retention(dvr_root, camera, now_ms, retention_days)
 
       nil ->
-        :ok
+        new_cleanup_result()
     end
   end
 
@@ -124,8 +167,8 @@ defmodule SesameDvr.Retention.Cleaner do
     base_dir = Path.join(dvr_root, camera_name)
     retention_ms = trunc(retention_days * @day_ms)
 
-    if File.dir?(base_dir) do
-      result =
+    result =
+      if File.dir?(base_dir) do
         base_dir
         |> StorageLayout.list_hour_dirs()
         |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
@@ -137,14 +180,16 @@ defmodule SesameDvr.Retention.Cleaner do
             {:cont, result}
           end
         end)
-
-      if result.deleted? do
-        prune_empty_child_dirs(base_dir)
-        notify_archive_retention_deleted(camera_name, retention_days, result)
+      else
+        new_cleanup_result()
       end
-    else
-      false
+
+    if result.deleted? do
+      prune_empty_child_dirs(base_dir)
+      notify_archive_retention_deleted(camera_name, retention_days, result)
     end
+
+    result
   end
 
   defp cleanup_preview_camera(previews_root, %Camera{} = camera, now_ms, retention_days_limit) do
@@ -153,7 +198,7 @@ defmodule SesameDvr.Retention.Cleaner do
         cleanup_preview_camera_with_retention(previews_root, camera, now_ms, retention_days)
 
       nil ->
-        :ok
+        new_cleanup_result()
     end
   end
 
@@ -166,27 +211,24 @@ defmodule SesameDvr.Retention.Cleaner do
     base_dir = Path.join(previews_root, camera_name)
     retention_ms = trunc(retention_days * @day_ms)
 
-    deleted? =
+    result =
       if File.dir?(base_dir) do
-        result =
-          base_dir
-          |> safe_ls()
-          |> Enum.reduce_while(new_cleanup_result(), fn day_name, result ->
-            result = cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result)
+        base_dir
+        |> safe_ls()
+        |> Enum.reduce_while(new_cleanup_result(), fn day_name, result ->
+          result = cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result)
 
-            if cleanup_budget_exhausted?(result) do
-              {:halt, result}
-            else
-              {:cont, result}
-            end
-          end)
-
-        result.deleted?
+          if cleanup_budget_exhausted?(result) do
+            {:halt, result}
+          else
+            {:cont, result}
+          end
+        end)
       else
-        false
+        new_cleanup_result()
       end
 
-    if deleted? do
+    if result.deleted? do
       EventLogStore.append(
         :info,
         "Retention cleanup deleted expired preview data: #{camera_name}",
@@ -198,6 +240,8 @@ defmodule SesameDvr.Retention.Cleaner do
         }
       )
     end
+
+    result
   end
 
   defp effective_retention_days(configured_days, license_limit_days) do
@@ -248,8 +292,8 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
 
-    if File.dir?(base_dir) do
-      result =
+    result =
+      if File.dir?(base_dir) do
         base_dir
         |> StorageLayout.list_hour_dirs()
         |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
@@ -269,13 +313,17 @@ defmodule SesameDvr.Retention.Cleaner do
             {:cont, result}
           end
         end)
-
-      if result.deleted? do
-        prune_empty_child_dirs(base_dir)
-        update_storage_catalog_after_retention(volume, camera_name, base_dir, result)
-        notify_archive_retention_deleted(camera_name, retention_days, result)
+      else
+        new_cleanup_result()
       end
+
+    if result.deleted? do
+      prune_empty_child_dirs(base_dir)
+      update_storage_catalog_after_retention(volume, camera_name, base_dir, result)
+      notify_archive_retention_deleted(camera_name, retention_days, result)
     end
+
+    result
   end
 
   defp cleanup_storage_hour(
@@ -294,7 +342,7 @@ defmodule SesameDvr.Retention.Cleaner do
           delete_expired_hour_dir(hour_key, hour_path, result)
 
         {:ok, _hour_end_ms} ->
-          before_deleted = result.deleted?
+          before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
 
           result =
             case retention_hour_index_segments(hour_path) do
@@ -335,7 +383,7 @@ defmodule SesameDvr.Retention.Cleaner do
                 end)
             end
 
-          if result.deleted? != before_deleted do
+          if MapSet.member?(result.changed_hour_keys, hour_key) and not before_hour_changed? do
             _ = HourIndex.rebuild(camera_name, hour_key, hour_path)
             remove_empty_dir(Path.join(hour_path, ".previews"))
             remove_empty_dir(hour_path)
@@ -356,18 +404,25 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp active_write_paths(status_snapshot, volume_id, camera_name) do
+  defp active_write_paths_by_volume_camera(status_snapshot) do
     status_snapshot.volumes
-    |> Enum.filter(&(&1.id == volume_id))
-    |> Enum.flat_map(&Map.get(&1, :activeWrites, []))
-    |> Enum.filter(&(&1.cameraName == camera_name))
-    |> Enum.flat_map(fn write ->
-      case Map.get(write, :path) do
-        path when is_binary(path) -> [Path.expand(path)]
-        _path -> []
-      end
+    |> Enum.flat_map(fn volume ->
+      volume
+      |> Map.get(:activeWrites, [])
+      |> Enum.flat_map(fn write ->
+        case {Map.get(write, :cameraName), Map.get(write, :path)} do
+          {camera_name, path} when is_binary(camera_name) and is_binary(path) ->
+            [{{volume.id, camera_name}, Path.expand(path)}]
+
+          _other ->
+            []
+        end
+      end)
     end)
-    |> MapSet.new()
+    |> Enum.group_by(fn {key, _path} -> key end, fn {_key, path} -> path end)
+    |> Map.new(fn {key, paths} ->
+      {key, MapSet.new(paths)}
+    end)
   end
 
   defp active_path_under?(active_paths, path) do
@@ -631,6 +686,8 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
       changed_hour_keys: MapSet.new(),
+      deleted_dir_count: 0,
+      deleted_file_count: 0,
       expired_dirs_left:
         Application.get_env(
           :sesame_dvr,
@@ -646,6 +703,74 @@ defmodule SesameDvr.Retention.Cleaner do
     }
   end
 
+  defp new_retention_report(mode) do
+    %{
+      mode: mode,
+      cameras: 0,
+      retention_skipped_cameras: 0,
+      volume_placements: 0,
+      online_placements: 0,
+      pending_placements: 0,
+      deleted_dirs: 0,
+      deleted_files: 0,
+      deleted_hours: 0,
+      deleted_segments: 0,
+      changed_hours: 0,
+      budget_exhausted: 0
+    }
+  end
+
+  defp retention_volume_status_opts(opts) do
+    Keyword.put(opts, :include_catalog_counts, false)
+  end
+
+  defp count_configured_cameras(cameras) when is_list(cameras) do
+    Enum.count(cameras, &match?(%Camera{}, &1))
+  end
+
+  defp count_configured_cameras(_cameras), do: 0
+
+  defp increment_report(report, key, value) when is_integer(value) do
+    Map.update!(report, key, &(&1 + value))
+  end
+
+  defp merge_retention_reports(report, addition) when is_map(addition) do
+    Enum.reduce(addition, report, fn
+      {:mode, _mode}, acc ->
+        acc
+
+      {key, value}, acc when is_integer(value) ->
+        if Map.has_key?(acc, key), do: Map.update!(acc, key, &(&1 + value)), else: acc
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp merge_cleanup_result(report, result) when is_map(result) do
+    deleted_segments =
+      if report.mode == :previews do
+        0
+      else
+        MapSet.size(result.deleted_segment_paths)
+      end
+
+    changed_hour_count =
+      result.changed_hour_keys
+      |> MapSet.difference(result.deleted_hour_keys)
+      |> MapSet.size()
+
+    report
+    |> increment_report(:deleted_dirs, Map.get(result, :deleted_dir_count, 0))
+    |> increment_report(:deleted_files, Map.get(result, :deleted_file_count, 0))
+    |> increment_report(:deleted_hours, MapSet.size(result.deleted_hour_keys))
+    |> increment_report(:deleted_segments, deleted_segments)
+    |> increment_report(:changed_hours, changed_hour_count)
+    |> increment_report(:budget_exhausted, if(cleanup_budget_exhausted?(result), do: 1, else: 0))
+  end
+
+  defp merge_cleanup_result(report, _result), do: report
+
   defp cleanup_budget_exhausted?(%{expired_dirs_left: dirs, expired_files_left: files}) do
     dirs <= 0 or files <= 0
   end
@@ -658,7 +783,12 @@ defmodule SesameDvr.Retention.Cleaner do
   defp delete_expired_dir(path, result) do
     case File.rm_rf(path) do
       {:ok, [_deleted | _rest]} ->
-        %{result | deleted?: true, expired_dirs_left: result.expired_dirs_left - 1}
+        %{
+          result
+          | deleted?: true,
+            deleted_dir_count: result.deleted_dir_count + 1,
+            expired_dirs_left: result.expired_dirs_left - 1
+        }
 
       _other ->
         result
@@ -686,6 +816,7 @@ defmodule SesameDvr.Retention.Cleaner do
       result
       |> Map.put(:deleted?, true)
       |> Map.update!(:expired_files_left, &(&1 - 1))
+      |> Map.update!(:deleted_file_count, &(&1 + 1))
       |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
     else
       result
