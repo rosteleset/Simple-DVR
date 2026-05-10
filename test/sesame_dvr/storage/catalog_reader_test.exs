@@ -195,6 +195,25 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              )
              |> Enum.map(&Map.put_new(&1, :conflict, nil))
 
+    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "diff")
+    _ = File.rm(HourIndex.path(hour_path(volume_b.root, "cam1", "2026/05/09/12")))
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert [
+             %{
+               volume_id: "dvr-a",
+               conflict: true,
+               conflict_alternatives: equal_size_alternatives
+             }
+           ] =
+             CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
+               log_conflicts: false
+             )
+
+    assert Enum.map(equal_size_alternatives, & &1.size) == [4, 4]
+    assert equal_size_alternatives |> Enum.map(& &1.checksum) |> Enum.uniq() |> length() == 2
+
     write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "different-size")
     _ = File.rm(HourIndex.path(hour_path(volume_b.root, "cam1", "2026/05/09/12")))
 

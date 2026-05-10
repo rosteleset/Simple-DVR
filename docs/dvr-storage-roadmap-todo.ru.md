@@ -434,16 +434,16 @@ Legacy URLs may remain supported while old player/cache links exist:
   - rebuild volume catalog from local hour summaries.
 - [x] Start background catalog audit during boot when explicit `storage` is
   configured.
-- [ ] Implement conflict handling:
+- [x] Implement conflict handling:
   - [x] duplicate identical segments across volumes dedup in read path;
   - [x] same `{camera, hour_key, filename, unix_ms}` with different size -> conflict
     report and warning event;
-  - [ ] checksum only when needed to resolve equal-size suspicious duplicates.
+  - [x] checksum only when needed to resolve equal-size suspicious duplicates.
 - [ ] Implement catalog cache invalidation by `{volume_id, hour_path,
   generation}`.
 - [x] Add tests:
   - merge catalogs from two volumes.
-- [ ] Add tests:
+- [x] Add tests:
   - [x] recover lost catalog from hour indexes;
   - [x] detect duplicate/collision.
 
