@@ -11,6 +11,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
+  alias SesameDvr.Config.Writer
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Storage.GlobalCatalog
@@ -300,6 +301,97 @@ defmodule SesameDvr.Web.SystemControllerTest do
                }
              }
            } = Jason.decode!(conn.resp_body)
+  end
+
+  test "updates storage volume enabled and writable config" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_storage_volume_config_#{System.unique_integer([:positive])}"
+      )
+
+    config_path = Path.join(root, "config.json")
+    volume = %Volume{id: "volume-a", root: Path.join(root, "volume-a")}
+    File.mkdir_p!(volume.root)
+
+    old_store_state = :sys.get_state(Store)
+    old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
+
+    config = %Config{
+      dvr_root: root,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    File.mkdir_p!(Path.dirname(config_path))
+    File.write!(config_path, Jason.encode!(Writer.to_map(config)))
+    System.put_env("SESAME_DVR_CONFIG_PATH", config_path)
+    :sys.replace_state(Store, fn _state -> config end)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      File.rm_rf!(root)
+    end)
+
+    writable_off_conn =
+      conn(:post, "/api/storage/volumes/#{volume.id}/writable-off") |> Router.call([])
+
+    assert writable_off_conn.status == 200
+
+    assert %{
+             "action" => "writable_off",
+             "volume" => %{
+               "id" => "volume-a",
+               "enabled" => true,
+               "configuredWritable" => false,
+               "writable" => false
+             }
+           } = Jason.decode!(writable_off_conn.resp_body)
+
+    assert persisted_volume_field(config_path, "writable") == false
+
+    disable_conn = conn(:post, "/api/storage/volumes/#{volume.id}/disable") |> Router.call([])
+    assert disable_conn.status == 200
+
+    assert %{
+             "action" => "disable",
+             "volume" => %{
+               "id" => "volume-a",
+               "enabled" => false,
+               "state" => "disabled"
+             }
+           } = Jason.decode!(disable_conn.resp_body)
+
+    assert persisted_volume_field(config_path, "enabled") == false
+
+    enable_conn = conn(:post, "/api/storage/volumes/#{volume.id}/enable") |> Router.call([])
+    assert enable_conn.status == 200
+
+    assert %{"action" => "enable", "volume" => %{"enabled" => true}} =
+             Jason.decode!(enable_conn.resp_body)
+
+    writable_on_conn =
+      conn(:post, "/api/storage/volumes/#{volume.id}/writable-on") |> Router.call([])
+
+    assert writable_on_conn.status == 200
+
+    assert %{
+             "action" => "writable_on",
+             "volume" => %{
+               "enabled" => true,
+               "configuredWritable" => true
+             }
+           } = Jason.decode!(writable_on_conn.resp_body)
+
+    assert persisted_volume_field(config_path, "enabled") == true
+    assert persisted_volume_field(config_path, "writable") == true
+
+    missing_conn = conn(:post, "/api/storage/volumes/missing/disable") |> Router.call([])
+    assert missing_conn.status == 404
   end
 
   test "deletes orphan archive and preview directories" do
@@ -969,6 +1061,13 @@ defmodule SesameDvr.Web.SystemControllerTest do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, content)
     path
+  end
+
+  defp persisted_volume_field(config_path, field) do
+    config_path
+    |> File.read!()
+    |> Jason.decode!()
+    |> get_in(["storage", "volumes", Access.at(0), field])
   end
 
   defp wait_until(fun, attempts \\ 40)

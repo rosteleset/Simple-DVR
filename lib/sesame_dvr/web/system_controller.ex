@@ -167,7 +167,7 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def storage_volumes(conn) do
-    ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot()})
+    ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.refresh()})
   end
 
   def audit_storage_volume(conn, volume_id) do
@@ -176,6 +176,22 @@ defmodule SesameDvr.Web.SystemController do
 
   def rebuild_storage_volume_catalog(conn, volume_id) do
     storage_volume_catalog_action(conn, volume_id, write: true)
+  end
+
+  def enable_storage_volume(conn, volume_id) do
+    storage_volume_config_action(conn, volume_id, :enabled, true)
+  end
+
+  def disable_storage_volume(conn, volume_id) do
+    storage_volume_config_action(conn, volume_id, :enabled, false)
+  end
+
+  def storage_volume_writable_on(conn, volume_id) do
+    storage_volume_config_action(conn, volume_id, :writable, true)
+  end
+
+  def storage_volume_writable_off(conn, volume_id) do
+    storage_volume_config_action(conn, volume_id, :writable, false)
   end
 
   defp parse_int(value) when is_binary(value) do
@@ -205,6 +221,57 @@ defmodule SesameDvr.Web.SystemController do
         })
     end
   end
+
+  defp storage_volume_config_action(conn, volume_id, field, value) do
+    result =
+      case field do
+        :enabled -> Store.set_storage_volume_enabled(volume_id, value)
+        :writable -> Store.set_storage_volume_writable(volume_id, value)
+      end
+
+    case result do
+      {:ok, _volume, _config} ->
+        storage = VolumeManager.refresh()
+        volume = Enum.find(storage.volumes, &(&1.id == volume_id))
+
+        EventLogStore.append(:info, "Storage volume config changed", %{
+          source: "storage",
+          event: "storage_volume_config_changed",
+          volumeId: volume_id,
+          field: Atom.to_string(field),
+          value: value
+        })
+
+        ControllerHelpers.send_json(conn, 200, %{
+          storage: storage,
+          volume: volume,
+          action: storage_volume_config_action_name(field, value)
+        })
+
+      {:error, :not_found} ->
+        ControllerHelpers.send_json(conn, 404, %{
+          error: "storage_volume_not_found",
+          volumeId: volume_id
+        })
+
+      {:error, {:persist_failed, reason}} ->
+        ControllerHelpers.send_json(conn, 500, %{
+          error: "storage_volume_config_persist_failed",
+          reason: inspect(reason)
+        })
+
+      {:error, reason} ->
+        ControllerHelpers.send_json(conn, 422, %{
+          error: "storage_volume_config_failed",
+          reason: inspect(reason)
+        })
+    end
+  end
+
+  defp storage_volume_config_action_name(:enabled, true), do: "enable"
+  defp storage_volume_config_action_name(:enabled, false), do: "disable"
+  defp storage_volume_config_action_name(:writable, true), do: "writable_on"
+  defp storage_volume_config_action_name(:writable, false), do: "writable_off"
 
   defp snapshot_opts(params) do
     debug? = truthy?(params["debug"])

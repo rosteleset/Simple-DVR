@@ -82,6 +82,16 @@ defmodule SesameDvr.Config.Store do
     GenServer.call(__MODULE__, {:set_auth_backend_url, normalize_optional_string(url)})
   end
 
+  def set_storage_volume_enabled(volume_id, enabled)
+      when is_binary(volume_id) and is_boolean(enabled) do
+    GenServer.call(__MODULE__, {:set_storage_volume_enabled, volume_id, enabled})
+  end
+
+  def set_storage_volume_writable(volume_id, writable)
+      when is_binary(volume_id) and is_boolean(writable) do
+    GenServer.call(__MODULE__, {:set_storage_volume_writable, volume_id, writable})
+  end
+
   def update_global_config(updates) when is_map(updates) do
     GenServer.call(__MODULE__, {:update_global_config, updates})
   end
@@ -371,6 +381,16 @@ defmodule SesameDvr.Config.Store do
   end
 
   @impl true
+  def handle_call({:set_storage_volume_enabled, volume_id, enabled}, _from, state) do
+    update_storage_volume(state, volume_id, fn volume -> %{volume | enabled: enabled} end)
+  end
+
+  @impl true
+  def handle_call({:set_storage_volume_writable, volume_id, writable}, _from, state) do
+    update_storage_volume(state, volume_id, fn volume -> %{volume | writable: writable} end)
+  end
+
+  @impl true
   def handle_call({:update_global_config, updates}, _from, state) do
     state = ensure_index(state)
     config = public_config(state)
@@ -541,6 +561,29 @@ defmodule SesameDvr.Config.Store do
 
   defp valid_number?("segmentDuration", value), do: value > 0
   defp valid_number?(_key, value), do: value >= 0
+
+  defp update_storage_volume(state, volume_id, update_fun) when is_function(update_fun, 1) do
+    state = ensure_index(state)
+    config = public_config(state)
+    storage = Config.storage(config)
+
+    case Enum.find(storage.volumes, &(&1.id == volume_id)) do
+      %Config.Storage.Volume{} = volume ->
+        updated_volume = update_fun.(volume)
+
+        updated_volumes =
+          Enum.map(storage.volumes, fn
+            %{id: ^volume_id} -> updated_volume
+            other -> other
+          end)
+
+        next_config = %{config | storage: %{storage | volumes: updated_volumes}}
+        persist_and_reply(next_config, {:ok, updated_volume, next_config}, state)
+
+      nil ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
 
   defp duplicate_values?(values) do
     values

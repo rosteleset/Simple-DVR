@@ -661,8 +661,8 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Add volume status fields:
   - active writes.
 - [ ] Add actions:
-  - [ ] enable/disable volume;
-  - [ ] writable on/off;
+  - [x] enable/disable volume;
+  - [x] writable on/off;
   - [ ] drain;
   - [x] rebuild catalog;
   - [x] audit volume.

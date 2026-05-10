@@ -160,6 +160,22 @@ defmodule SesameDvr.Web.Router do
     SystemController.rebuild_storage_volume_catalog(conn, volume_id)
   end
 
+  post "/api/storage/volumes/:volume_id/enable" do
+    SystemController.enable_storage_volume(conn, volume_id)
+  end
+
+  post "/api/storage/volumes/:volume_id/disable" do
+    SystemController.disable_storage_volume(conn, volume_id)
+  end
+
+  post "/api/storage/volumes/:volume_id/writable-on" do
+    SystemController.storage_volume_writable_on(conn, volume_id)
+  end
+
+  post "/api/storage/volumes/:volume_id/writable-off" do
+    SystemController.storage_volume_writable_off(conn, volume_id)
+  end
+
   get "/api/config" do
     ConfigController.show(conn)
   end
