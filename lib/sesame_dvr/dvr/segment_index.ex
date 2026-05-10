@@ -2480,6 +2480,24 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  defp segment_entry_from_path(
+         _state,
+         full_path,
+         %{writer_committed: true, relative: relative} = metadata
+       )
+       when is_binary(relative) do
+    metadata = segment_metadata(metadata)
+
+    with {:ok, entry} <- StorageLayout.segment_entry_from_relative(relative) do
+      {:ok,
+       entry
+       |> Map.put(:full_path, full_path)
+       |> apply_storage_metadata(metadata)}
+    else
+      _other -> :ignore
+    end
+  end
+
   defp segment_entry_from_path(state, full_path, metadata) do
     case segment_entry_from_path(state.camera_path, full_path) do
       {:ok, entry} ->
@@ -2742,37 +2760,40 @@ defmodule SesameDvr.DVR.SegmentIndex do
       StorageLayout.entry_sort_key(state.latest_entry) >= StorageLayout.entry_sort_key(entry) ->
         :fallback
 
-      not latest_entry_in_last_range?(state.ranges, state.latest_entry) ->
-        :fallback
-
       true ->
         previous_entry =
           previous_entry_for_monotonic_append(state.latest_entry, entry, state.segment_duration)
 
         entry = entry_with_default_duration(entry, state.segment_duration)
 
-        entries_array =
-          state.entries_array
-          |> array_resize(state.total_count + 1)
-          |> array_set(state.total_count - 1, previous_entry)
-          |> array_set(state.total_count, entry)
+        case append_ranges_for_monotonic(
+               state.ranges,
+               state.latest_entry,
+               previous_entry,
+               entry,
+               state.segment_duration
+             ) do
+          {:ok, ranges} ->
+            entries_array =
+              state.entries_array
+              |> array_resize(state.total_count + 1)
+              |> array_set(state.total_count - 1, previous_entry)
+              |> array_set(state.total_count, entry)
 
-        next_state = %{
-          state
-          | recent_hour_entries_dirty: true,
-            entries_array: entries_array,
-            total_count: state.total_count + 1,
-            latest_entry: entry,
-            ranges:
-              update_ranges_for_monotonic_append(
-                state.ranges,
-                previous_entry,
-                entry,
-                state.segment_duration
-              )
-        }
+            next_state = %{
+              state
+              | recent_hour_entries_dirty: true,
+                entries_array: entries_array,
+                total_count: state.total_count + 1,
+                latest_entry: entry,
+                ranges: ranges
+            }
 
-        {:ok, maybe_upsert_native_entries(next_state, [previous_entry, entry])}
+            {:ok, maybe_upsert_native_entries(next_state, [previous_entry, entry])}
+
+          :fallback ->
+            :fallback
+        end
     end
   end
 
@@ -3026,28 +3047,61 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp exact_duration?(%{duration: duration}) when is_float(duration) and duration > 0, do: true
   defp exact_duration?(_entry), do: false
 
-  defp latest_entry_in_last_range?(nil, _entry), do: false
-  defp latest_entry_in_last_range?([], _entry), do: false
+  defp append_ranges_for_monotonic(
+         nil,
+         _latest_entry,
+         _previous_entry,
+         _entry,
+         _segment_duration
+       ),
+       do: :fallback
 
-  defp latest_entry_in_last_range?(ranges, entry) do
-    last_range = List.last(ranges)
-    range_end = last_range.from + last_range.duration
-    entry.unix >= last_range.from and entry.unix <= range_end
-  end
+  defp append_ranges_for_monotonic([], _latest_entry, _previous_entry, _entry, _segment_duration),
+    do: :fallback
 
-  defp update_ranges_for_monotonic_append(nil, previous_entry, entry, segment_duration) do
-    RangeBuilder.from_entries([previous_entry, entry], segment_duration)
-  end
-
-  defp update_ranges_for_monotonic_append([], previous_entry, entry, segment_duration) do
-    RangeBuilder.from_entries([previous_entry, entry], segment_duration)
-  end
-
-  defp update_ranges_for_monotonic_append(ranges, previous_entry, entry, segment_duration) do
-    if continuous_append?(previous_entry, entry, segment_duration) do
-      extend_last_range_for_append(ranges, previous_entry, entry)
+  defp append_ranges_for_monotonic(
+         [last_range],
+         latest_entry,
+         previous_entry,
+         entry,
+         segment_duration
+       ) do
+    if entry_in_range?(last_range, latest_entry) do
+      {:ok, ranges_for_monotonic_append(last_range, previous_entry, entry, segment_duration)}
     else
-      ranges ++ [%{from: entry.unix, duration: entry.duration}]
+      :fallback
+    end
+  end
+
+  defp append_ranges_for_monotonic(
+         [range | ranges],
+         latest_entry,
+         previous_entry,
+         entry,
+         segment_duration
+       ) do
+    case append_ranges_for_monotonic(
+           ranges,
+           latest_entry,
+           previous_entry,
+           entry,
+           segment_duration
+         ) do
+      {:ok, ranges} -> {:ok, [range | ranges]}
+      :fallback -> :fallback
+    end
+  end
+
+  defp entry_in_range?(range, entry) do
+    range_end = range.from + range.duration
+    entry.unix >= range.from and entry.unix <= range_end
+  end
+
+  defp ranges_for_monotonic_append(last_range, previous_entry, entry, segment_duration) do
+    if continuous_append?(previous_entry, entry, segment_duration) do
+      [extend_range_for_append(last_range, previous_entry, entry)]
+    else
+      [last_range, %{from: entry.unix, duration: entry.duration}]
     end
   end
 
@@ -3058,17 +3112,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
     entry.unix - previous_end <= allowed_gap
   end
 
-  defp extend_last_range_for_append(ranges, previous_entry, entry) do
-    {leading_ranges, [last_range]} = Enum.split(ranges, length(ranges) - 1)
+  defp extend_range_for_append(range, previous_entry, entry) do
     previous_end = previous_entry.unix + previous_entry.duration
     entry_end = entry.unix + entry.duration
 
-    next_last_range = %{
-      last_range
-      | duration: max(last_range.duration, max(previous_end, entry_end) - last_range.from)
-    }
-
-    leading_ranges ++ [next_last_range]
+    %{range | duration: max(range.duration, max(previous_end, entry_end) - range.from)}
   end
 
   defp entry_hour_key(%{hour_key: hour_key}) when is_binary(hour_key), do: hour_key
