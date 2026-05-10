@@ -41,7 +41,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
                volume: volume
              )
 
-    assert MapSet.member?(committed, segment_path)
+    assert MapSet.size(committed) == 0
     assert File.read!(target_path) == "initfragment"
     refute File.exists?(segment_path)
 

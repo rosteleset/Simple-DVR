@@ -46,10 +46,10 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
         else
           case commit_segment(config, camera, init_path, segment, opts) do
             {:ok, event} ->
-              {MapSet.put(committed_acc, segment.path), [event | events_acc]}
+              {maybe_remember_committed_path(committed_acc, segment.path), [event | events_acc]}
 
             {:skip, event} ->
-              {MapSet.put(committed_acc, segment.path), [event | events_acc]}
+              {maybe_remember_committed_path(committed_acc, segment.path), [event | events_acc]}
 
             {:error, event} ->
               {committed_acc, [event | events_acc]}
@@ -359,6 +359,10 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   defp cleanup_source_segment(path) do
     _ = File.rm(path)
     :ok
+  end
+
+  defp maybe_remember_committed_path(committed, path) do
+    if File.exists?(path), do: MapSet.put(committed, path), else: MapSet.delete(committed, path)
   end
 
   defp cleanup_completed_staging(%{

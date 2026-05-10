@@ -31,7 +31,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4CommitterTest do
                volume: volume
              )
 
-    assert MapSet.member?(committed, source_path)
+    assert MapSet.size(committed) == 0
     assert File.regular?(target_path)
     refute File.exists?(source_path)
     assert String.ends_with?(target_path, "/2026/05/10/07/#{unix_ms}.fmp4")
