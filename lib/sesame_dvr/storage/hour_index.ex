@@ -119,7 +119,7 @@ defmodule SesameDvr.Storage.HourIndex do
       generation: generation,
       created_at_unix: now,
       updated_at_unix: now,
-      folder_fingerprint: folder_fingerprint(hour_path, segments),
+      folder_fingerprint: folder_fingerprint(hour_path, segments, opts),
       summary: summary(segments, ranges),
       segments: segments
     }
@@ -159,7 +159,7 @@ defmodule SesameDvr.Storage.HourIndex do
       |> Map.put(:generation, generation)
       |> Map.put_new(:created_at_unix, now)
       |> Map.put(:updated_at_unix, now)
-      |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments))
+      |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments, opts))
       |> Map.put(:summary, summary(segments, ranges))
       |> Map.put(:segments, segments)
 
@@ -530,7 +530,9 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp folder_fingerprint(hour_path, segments) do
+  defp folder_fingerprint(hour_path, segments), do: folder_fingerprint(hour_path, segments, [])
+
+  defp folder_fingerprint(hour_path, segments, opts) do
     stat =
       case File.stat(hour_path) do
         {:ok, stat} -> stat
@@ -541,8 +543,16 @@ defmodule SesameDvr.Storage.HourIndex do
       mtime: stat && stat.mtime,
       size: stat && stat.size,
       file_count: length(segments),
-      samples: sampled_file_stats(hour_path, segments)
+      samples: maybe_sampled_file_stats(hour_path, segments, opts)
     }
+  end
+
+  defp maybe_sampled_file_stats(hour_path, segments, opts) do
+    if Keyword.get(opts, :fingerprint_samples, true) do
+      sampled_file_stats(hour_path, segments)
+    else
+      []
+    end
   end
 
   defp sampled_file_stats(hour_path, segments) when is_list(segments) do

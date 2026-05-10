@@ -37,11 +37,11 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
       when is_binary(producer_dir) do
     producer_dir
     |> candidate_segments(opts)
-    |> Enum.reduce({committed, []}, fn path, {committed_acc, events_acc} ->
+    |> Enum.reduce({committed, []}, fn {path, duration}, {committed_acc, events_acc} ->
       if MapSet.member?(committed_acc, path) do
         {committed_acc, events_acc}
       else
-        case commit_segment(config, camera, path, opts) do
+        case commit_segment(config, camera, path, duration, opts) do
           {:ok, event} ->
             {MapSet.put(committed_acc, path), [event | events_acc]}
 
@@ -106,12 +106,11 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     min_age_ms = opts |> Keyword.get(:min_age_ms, 0) |> max(0)
 
     producer_dir
-    |> Path.join("**/*.fmp4")
+    |> Path.join("*.fmp4")
     |> Path.wildcard()
     |> Enum.filter(&timestamp_segment_name?/1)
-    |> Enum.filter(&stable_regular_file?(&1, min_age_ms))
-    |> Enum.filter(&ready_segment_file?/1)
-    |> Enum.sort()
+    |> Enum.flat_map(&ready_segment_candidate(&1, min_age_ms))
+    |> Enum.sort_by(fn {path, _duration} -> path end)
   end
 
   defp timestamp_segment_name?(path) do
@@ -121,28 +120,20 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     end
   end
 
-  defp stable_regular_file?(path, min_age_ms) do
-    case File.stat(path, time: :posix) do
-      {:ok, %{type: :regular, mtime: mtime}} ->
-        System.system_time(:millisecond) - mtime * 1_000 >= min_age_ms
-
-      _other ->
-        false
-    end
-  end
-
-  defp ready_segment_file?(path) do
-    with {:ok, %{type: :regular, size: size}} when size >= @min_ready_segment_bytes <-
-           File.stat(path),
+  defp ready_segment_candidate(path, min_age_ms) do
+    with {:ok, %{type: :regular, size: size, mtime: mtime}}
+         when size >= @min_ready_segment_bytes <-
+           File.stat(path, time: :posix),
+         true <- System.system_time(:millisecond) - mtime * 1_000 >= min_age_ms,
          {:ok, duration} when duration > 0 <- MP4SegmentInfo.duration(path) do
-      true
+      [{path, duration}]
     else
-      _other -> false
+      _other -> []
     end
   end
 
-  defp commit_segment(config, camera, path, opts) do
-    segment_metadata = segment_metadata(config, camera, path, opts)
+  defp commit_segment(config, camera, path, duration, opts) do
+    segment_metadata = segment_metadata(config, camera, path, duration, opts)
 
     with {:ok, unix_ms} <- segment_unix_ms(path),
          {:ok, target} <- FileContract.archive_segment_target(config, camera, unix_ms, opts),
@@ -189,7 +180,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     end
   end
 
-  defp segment_metadata(config, camera, source_path, opts) do
+  defp segment_metadata(config, camera, source_path, duration, opts) do
     metadata = %{
       source_timing: %{
         source: "native_archive_fmp4",
@@ -199,11 +190,18 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     }
 
     metadata
-    |> maybe_put_duration(config, source_path)
+    |> maybe_put_duration(config, source_path, duration)
     |> maybe_put_codecs(camera, opts)
   end
 
-  defp maybe_put_duration(metadata, config, source_path) do
+  defp maybe_put_duration(metadata, _config, _source_path, duration)
+       when is_number(duration) and duration > 0 do
+    metadata
+    |> Map.put(:duration, duration)
+    |> Map.put(:duration_exact, true)
+  end
+
+  defp maybe_put_duration(metadata, config, source_path, _duration) do
     case MP4SegmentInfo.duration(source_path) do
       {:ok, duration} ->
         metadata

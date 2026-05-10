@@ -133,8 +133,6 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp drain_next_batch(state) do
     {batch, remaining} = take_next_batch(state.queue, state.max_segments_per_batch)
-    {batch, dropped_missing} = drop_missing_targets(batch)
-    state = record_dropped_missing(state, dropped_missing)
 
     case batch do
       [] ->
@@ -152,6 +150,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
          %{state | queue: remaining, batches_written: state.batches_written + 1}
          |> maybe_clear_timer()}
 
+      {:error, :bad_segment_attrs} ->
+        drain_existing_batch_after_missing_check(state, batch, remaining)
+
       {:error, reason} = error ->
         log_failure(batch, reason)
 
@@ -161,6 +162,45 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
            | queue: batch ++ remaining,
              failures: state.failures + 1
          }}
+    end
+  end
+
+  defp drain_existing_batch_after_missing_check(state, batch, remaining) do
+    {existing, dropped_missing} = drop_missing_targets(batch)
+    state = record_dropped_missing(state, dropped_missing)
+
+    cond do
+      dropped_missing == [] ->
+        error = {:error, :bad_segment_attrs}
+        log_failure(batch, :bad_segment_attrs)
+
+        {error,
+         %{
+           state
+           | queue: batch ++ remaining,
+             failures: state.failures + 1
+         }}
+
+      existing == [] ->
+        {:ok, %{state | queue: remaining} |> maybe_clear_timer()}
+
+      true ->
+        case FileContract.register_archive_segments(existing) do
+          :ok ->
+            {:ok,
+             %{state | queue: remaining, batches_written: state.batches_written + 1}
+             |> maybe_clear_timer()}
+
+          {:error, reason} = error ->
+            log_failure(existing, reason)
+
+            {error,
+             %{
+               state
+               | queue: existing ++ remaining,
+                 failures: state.failures + 1
+             }}
+        end
     end
   end
 
