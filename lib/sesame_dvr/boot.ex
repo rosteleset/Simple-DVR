@@ -9,6 +9,7 @@ defmodule SesameDvr.Boot do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogAudit
 
   def start_link(_opts) do
@@ -25,14 +26,11 @@ defmodule SesameDvr.Boot do
   def handle_info(:boot, state) do
     config = Store.get()
 
-    :ok = File.mkdir_p(config.dvr_root)
-    :ok = File.mkdir_p(Config.segments_root(config))
-    :ok = File.mkdir_p(Config.previews_root(config))
+    :ok = ArchiveStorage.ensure_base_dirs(config)
     start_storage_catalog_audit(config)
 
     Enum.each(config.cameras, fn camera ->
-      :ok = File.mkdir_p(Config.segment_camera_path(config, camera.name))
-      :ok = File.mkdir_p(Config.preview_camera_path(config, camera.name))
+      :ok = ArchiveStorage.ensure_camera_dirs(config, camera.name)
       log_start_result(camera.name, Manager.ensure_started(camera))
     end)
 

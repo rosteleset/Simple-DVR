@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Storage.VolumeStatus
 
   @legacy_init_filename "init.mp4"
   @legacy_init_map_filename "init_map.json"
@@ -16,6 +17,36 @@ defmodule SesameDvr.Storage.ArchiveStorage do
 
   def volumes(%Config{} = config), do: Config.storage_volumes(config)
 
+  def ensure_base_dirs(%Config{} = config, opts \\ []) do
+    with :ok <- File.mkdir_p(config.dvr_root),
+         :ok <- File.mkdir_p(Config.previews_root(config)) do
+      config
+      |> writable_roots(opts)
+      |> Enum.reduce_while(:ok, fn root, :ok ->
+        case File.mkdir_p(root) do
+          :ok -> {:cont, :ok}
+          {:error, _reason} = error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  def ensure_camera_dirs(%Config{} = config, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    with :ok <- ensure_base_dirs(config, opts),
+         :ok <- File.mkdir_p(Config.preview_camera_path(config, camera_name)) do
+      config
+      |> writable_roots(opts)
+      |> Enum.map(&Path.join(&1, camera_name))
+      |> Enum.reduce_while(:ok, fn path, :ok ->
+        case File.mkdir_p(path) do
+          :ok -> {:cont, :ok}
+          {:error, _reason} = error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
   def volume(%Config{} = config, volume_id) when is_binary(volume_id) do
     Config.storage_volume(config, volume_id)
   end
@@ -25,6 +56,20 @@ defmodule SesameDvr.Storage.ArchiveStorage do
       %Volume{} = volume -> volume
       nil -> raise ArgumentError, "unknown storage volume: #{volume_id}"
     end
+  end
+
+  defp writable_roots(%Config{storage: nil} = config, _opts) do
+    [Config.segments_root(config)]
+  end
+
+  defp writable_roots(%Config{} = config, opts) do
+    status = VolumeStatus.snapshot(config, opts)
+    online_ids = status.volumes |> Enum.filter(& &1.online) |> MapSet.new(& &1.id)
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(&MapSet.member?(online_ids, &1.id))
+    |> Enum.map(&segments_root/1)
   end
 
   def default_write_volume(%Config{} = config) do

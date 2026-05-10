@@ -2,12 +2,12 @@ defmodule SesameDvr.Camera.Manager do
   @moduledoc false
 
   alias SesameDvr.Camera.RuntimeState
-  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Storage.ArchiveStorage
 
   def ensure_started(%Camera{} = camera) do
     :ok = ensure_camera_dir(camera.name)
@@ -168,9 +168,6 @@ defmodule SesameDvr.Camera.Manager do
 
   defp ensure_camera_dir(camera_name) do
     config = Store.get()
-
-    with :ok <- File.mkdir_p(Config.segment_camera_path(config, camera_name)) do
-      File.mkdir_p(Config.preview_camera_path(config, camera_name))
-    end
+    ArchiveStorage.ensure_camera_dirs(config, camera_name)
   end
 end

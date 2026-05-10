@@ -39,6 +39,40 @@ defmodule SesameDvr.Storage.ArchiveStorageTest do
              "/mnt/fast/segments/gate/2026/05/09/10"
   end
 
+  test "creates legacy runtime directories" do
+    root = tmp_dir()
+    config = %Config{dvr_root: root}
+
+    assert ArchiveStorage.ensure_camera_dirs(config, "cam1") == :ok
+    assert File.dir?(Path.join(root, "segments/cam1"))
+    assert File.dir?(Path.join(root, "previews/cam1"))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "creates explicit storage runtime directories only on online volumes" do
+    root = tmp_dir()
+    volume_online = %Volume{id: "online", root: Path.join(root, "online")}
+    volume_missing = %Volume{id: "missing", root: Path.join(root, "missing")}
+    File.mkdir_p!(volume_online.root)
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_online, volume_missing],
+        write_policy: %WritePolicy{type: "single", scope: "global", volume_id: "online"}
+      }
+    }
+
+    assert ArchiveStorage.ensure_camera_dirs(config, "cam1") == :ok
+    assert File.dir?(Path.join(volume_online.root, "segments/cam1"))
+    refute File.exists?(volume_missing.root)
+    assert File.dir?(Path.join(config.dvr_root, "previews/cam1"))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "rejects relative traversal when resolving segment paths" do
     volume = %Volume{id: "v1", root: "/mnt/archive"}
 
@@ -128,5 +162,9 @@ defmodule SesameDvr.Storage.ArchiveStorageTest do
 
     assert ArchiveStorage.legacy_init_path(config, "cam1", "../init.mp4") == nil
     assert ArchiveStorage.legacy_init_uri("cam1", "../init.mp4") == nil
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_archive_storage_#{System.unique_integer([:positive])}")
   end
 end
