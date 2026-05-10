@@ -12,6 +12,8 @@ defmodule SesameDvr.SystemMetricsHistory do
   @sample_timeout_ms 10_000
   @call_timeout_ms 5_000
   @file_rewrite_interval_ms :timer.hours(1)
+  @nginx_pid_cache_key {__MODULE__, :nginx_pid_cache}
+  @nginx_pid_cache_ttl_ms 60_000
   @default_range "1h"
   @ranges %{
     "1h" => 60 * 60,
@@ -301,7 +303,10 @@ defmodule SesameDvr.SystemMetricsHistory do
     retention_ms =
       Keyword.get(opts, :retention_ms, SesameDvr.system_metrics_history_retention_ms())
 
-    samples = load_samples(path, retention_ms)
+    samples =
+      path
+      |> load_samples(retention_ms)
+      |> Enum.reverse()
 
     state = %{
       path: path,
@@ -330,7 +335,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   @impl true
   def handle_call(:record_now, _from, state) do
     state = record_sample(state)
-    {:reply, {:ok, List.last(state.samples)}, state}
+    {:reply, {:ok, List.first(state.samples)}, state}
   end
 
   @impl true
@@ -354,9 +359,9 @@ defmodule SesameDvr.SystemMetricsHistory do
       )
       |> maybe_put_ingest_profile()
 
-    previous = List.last(state.samples)
+    previous = List.first(state.samples)
     sample = sample_from_snapshot(snapshot, previous)
-    samples = trim_samples(state.samples ++ [sample], state.retention_ms)
+    samples = trim_samples([sample | state.samples], state.retention_ms)
     state = state |> Map.put(:samples, samples) |> Map.put(:history_json_cache, %{})
     persist_sample(state, sample)
   rescue
@@ -397,7 +402,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp rewrite_file(state) do
     File.mkdir_p!(Path.dirname(state.path))
     tmp_path = "#{state.path}.tmp"
-    content = Enum.map_join(state.samples, "", &(Jason.encode!(&1) <> "\n"))
+    content = state.samples |> Enum.reverse() |> Enum.map_join("", &(Jason.encode!(&1) <> "\n"))
     File.write!(tmp_path, content)
     File.rename!(tmp_path, state.path)
   rescue
@@ -409,7 +414,11 @@ defmodule SesameDvr.SystemMetricsHistory do
     {range_id, range_seconds} = normalize_range(range)
     now_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond)
     since_ms = now_ms - range_seconds * 1_000
-    samples = Enum.filter(state.samples, &(map_value(&1, :unixMs) >= since_ms))
+
+    samples =
+      state.samples
+      |> Enum.filter(&(map_value(&1, :unixMs) >= since_ms))
+      |> Enum.reverse()
 
     %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -440,11 +449,7 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp latest_sample_key([]), do: nil
 
-  defp latest_sample_key(samples) do
-    samples
-    |> List.last()
-    |> map_value(:unixMs)
-  end
+  defp latest_sample_key(samples), do: samples |> List.first() |> map_value(:unixMs)
 
   defp empty_history(range) do
     {range_id, range_seconds} = normalize_range(range)
@@ -764,10 +769,9 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp nginx_cpu_time_jiffies do
     if File.dir?(@proc_root) do
-      @proc_root
-      |> File.ls!()
+      cached_nginx_pids()
       |> Enum.reduce(0, fn pid_text, acc ->
-        case nginx_process_cpu_time(pid_text) do
+        case nginx_cached_process_cpu_time(pid_text) do
           cpu_time when is_integer(cpu_time) -> acc + cpu_time
           _other -> acc
         end
@@ -779,11 +783,57 @@ defmodule SesameDvr.SystemMetricsHistory do
     _error -> 0
   end
 
-  defp nginx_process_cpu_time(pid_text) do
+  defp cached_nginx_pids do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :persistent_term.get(@nginx_pid_cache_key, nil) do
+      %{cached_at_ms: cached_at_ms, pids: pids}
+      when is_integer(cached_at_ms) and is_list(pids) ->
+        if now_ms - cached_at_ms <= @nginx_pid_cache_ttl_ms and live_pid_list?(pids) do
+          pids
+        else
+          refresh_nginx_pid_cache(now_ms)
+        end
+
+      _other ->
+        refresh_nginx_pid_cache(now_ms)
+    end
+  end
+
+  defp refresh_nginx_pid_cache(now_ms) do
+    pids = scan_nginx_pids()
+    :persistent_term.put(@nginx_pid_cache_key, %{cached_at_ms: now_ms, pids: pids})
+    pids
+  end
+
+  defp live_pid_list?([]), do: false
+
+  defp live_pid_list?(pids) do
+    Enum.any?(pids, &File.exists?(Path.join([@proc_root, &1, "stat"])))
+  end
+
+  defp scan_nginx_pids do
+    @proc_root
+    |> File.ls!()
+    |> Enum.filter(&nginx_pid?/1)
+  rescue
+    _error -> []
+  end
+
+  defp nginx_pid?(pid_text) do
     with true <- numeric_text?(pid_text),
-         {:ok, %{comm: comm, cpu_time_jiffies: cpu_time}} <-
-           proc_stat_sample(Path.join([@proc_root, pid_text, "stat"])),
+         {:ok, %{comm: comm}} <- proc_stat_sample(Path.join([@proc_root, pid_text, "stat"])),
          true <- nginx_process?(comm, proc_cmdline(pid_text)) do
+      true
+    else
+      _other -> false
+    end
+  end
+
+  defp nginx_cached_process_cpu_time(pid_text) do
+    with true <- numeric_text?(pid_text),
+         {:ok, %{comm: "nginx", cpu_time_jiffies: cpu_time}} <-
+           proc_stat_sample(Path.join([@proc_root, pid_text, "stat"])) do
       cpu_time
     else
       _other -> nil
