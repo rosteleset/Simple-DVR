@@ -116,7 +116,17 @@ defmodule SesameDvr.Storage.CatalogReader do
     |> Enum.flat_map(fn {_hour_key, placements} ->
       placements
       |> Enum.filter(&placement_intersects?(&1, from_unix, to_unix))
-      |> Enum.flat_map(&placement_entries(view.volumesById, camera_name, &1, opts))
+      |> Enum.flat_map(fn placement ->
+        placement_entries_in_range(
+          view.volumesById,
+          camera_name,
+          placement,
+          from_unix,
+          to_unix,
+          segment_duration,
+          opts
+        )
+      end)
     end)
     |> Enum.filter(&entry_intersects?(&1, from_unix, to_unix, segment_duration))
     |> dedupe_entries(camera_name, opts)
@@ -150,16 +160,22 @@ defmodule SesameDvr.Storage.CatalogReader do
       else
         placements
         |> Enum.sort_by(&placement_latest_ms/1, :desc)
-        |> Enum.reduce_while([], fn placement, acc ->
-          entries = placement_entries(view.volumesById, camera_name, placement, opts)
-          acc = entries ++ acc
+        |> Enum.reduce_while({[], 0}, fn placement, {acc, count} ->
+          remaining = max(window - count, 0)
 
-          if length(acc) >= window do
+          entries =
+            placement_recent_entries(view.volumesById, camera_name, placement, remaining, opts)
+
+          acc = entries ++ acc
+          count = count + length(entries)
+
+          if count >= window do
             {:halt, acc}
           else
-            {:cont, acc}
+            {:cont, {acc, count}}
           end
         end)
+        |> live_acc_entries()
         |> dedupe_entries(camera_name, opts)
         |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
         |> take_recent(window)
@@ -177,9 +193,7 @@ defmodule SesameDvr.Storage.CatalogReader do
     |> List.flatten()
     |> Enum.sort_by(&placement_latest_ms/1, :desc)
     |> Enum.find_value(fn placement ->
-      view.volumesById
-      |> placement_entries(camera_name, placement, opts)
-      |> Enum.max_by(&Map.get(&1, :unix_ms, &1.unix * 1_000), fn -> nil end)
+      placement_latest_entry(view.volumesById, camera_name, placement, opts)
     end)
   end
 
@@ -290,16 +304,70 @@ defmodule SesameDvr.Storage.CatalogReader do
 
   defp range_intersects?(_range, _from_unix, _to_unix), do: false
 
-  defp placement_entries(volumes_by_id, camera_name, %{volume_id: volume_id} = placement, opts) do
+  defp placement_entries_in_range(
+         volumes_by_id,
+         camera_name,
+         %{volume_id: volume_id} = placement,
+         from_unix,
+         to_unix,
+         segment_duration,
+         opts
+       ) do
     with %Volume{} = volume <- Map.get(volumes_by_id, volume_id),
          hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path),
          {:ok, index} <- load_hour_index(volume, camera_name, placement, opts) do
-      index.segments
+      index
+      |> index_segments()
+      |> Enum.filter(&segment_intersects?(&1, from_unix, to_unix, segment_duration))
       |> Enum.map(&segment_entry(index, volume, &1))
     else
       _other -> []
     end
   end
+
+  defp placement_recent_entries(_volumes_by_id, _camera_name, _placement, 0, _opts), do: []
+
+  defp placement_recent_entries(
+         volumes_by_id,
+         camera_name,
+         %{volume_id: volume_id} = placement,
+         limit,
+         opts
+       )
+       when is_integer(limit) and limit > 0 do
+    with %Volume{} = volume <- Map.get(volumes_by_id, volume_id),
+         hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path),
+         {:ok, index} <- load_hour_index(volume, camera_name, placement, opts) do
+      index
+      |> index_segments()
+      |> Enum.take(-limit)
+      |> Enum.map(&segment_entry(index, volume, &1))
+    else
+      _other -> []
+    end
+  end
+
+  defp placement_latest_entry(
+         volumes_by_id,
+         camera_name,
+         %{volume_id: volume_id} = placement,
+         opts
+       ) do
+    with %Volume{} = volume <- Map.get(volumes_by_id, volume_id),
+         hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path),
+         {:ok, index} <- load_hour_index(volume, camera_name, placement, opts),
+         segment when is_map(segment) <- index_segments(index) |> List.last() do
+      segment_entry(index, volume, segment)
+    else
+      _other -> nil
+    end
+  end
+
+  defp live_acc_entries({entries, _count}), do: entries
+  defp live_acc_entries(entries) when is_list(entries), do: entries
+
+  defp index_segments(%{segments: segments}) when is_list(segments), do: segments
+  defp index_segments(_index), do: []
 
   defp load_hour_index(%Volume{} = volume, camera_name, %{hour_path: hour_path} = placement, opts) do
     full_path = Path.join(volume.root, hour_path)
@@ -387,6 +455,14 @@ defmodule SesameDvr.Storage.CatalogReader do
     |> Enum.take(window)
     |> Enum.reverse()
   end
+
+  defp segment_intersects?(%{unix: segment_from} = segment, from_unix, to_unix, segment_duration)
+       when is_number(segment_from) do
+    segment_to = segment_from + (Map.get(segment, :duration) || segment_duration)
+    segment_from < to_unix and segment_to > from_unix
+  end
+
+  defp segment_intersects?(_segment, _from_unix, _to_unix, _segment_duration), do: false
 
   defp entry_intersects?(entry, from_unix, to_unix, segment_duration) do
     entry_from = entry.unix
