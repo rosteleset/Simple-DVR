@@ -733,6 +733,16 @@ Legacy URLs may remain supported while old player/cache links exist:
       `segments=84614`;
     - internal and external HTTPS HLS init/segment URLs for `cam1` and
       `cam3` returned `200 OK`.
+  - [x] `rbt.sesameware.com` devel protected build
+    `944ca5bafc9c-20260510095133Z` with storage config API enabled:
+    - `/api/config` accepted explicit `multi_volume` storage config;
+    - 2 volumes reported online/writable through `/api/storage/volumes`;
+    - write policy remained `single -> default` with `secondary` fallback;
+    - `sesame-dvr-storage smoke` reported `status=ok`,
+      `mode=multi_volume`, `volumes=2`, `missing_latest_files=0`,
+      `segments=84731`;
+    - external HTTPS HLS init/segment URLs for `cam1` and `cam3` returned
+      `200 OK`.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
