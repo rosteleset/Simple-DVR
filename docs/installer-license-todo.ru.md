@@ -1601,6 +1601,8 @@ per-instance anchor не как bool-проверки, а как части runt
     `scripts/sesame-dvr-support-diagnostics.sh`;
   - [x] bootstrap evaluation install ставит bundle helper как
     `/usr/local/sbin/sesame-dvr-support-diagnostics`;
+  - [x] protected install ставит storage smoke helper как
+    `/usr/local/sbin/sesame-dvr-storage`;
   - [x] bundle excludes raw `license.json`, `license-lease.json`,
     `config.json`, private keys and archive media;
   - [x] bundle includes sanitized runtime API snapshots, systemd status,

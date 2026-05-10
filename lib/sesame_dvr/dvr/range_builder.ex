@@ -88,7 +88,9 @@ defmodule SesameDvr.DVR.RangeBuilder do
   defp put_inferred_durations(entries, durations) do
     entries
     |> Enum.zip(durations)
-    |> Enum.map(fn {entry, duration} -> Map.put(entry, :duration, duration) end)
+    |> Enum.map(fn {entry, duration} ->
+      if exact_duration?(entry), do: entry, else: Map.put(entry, :duration, duration)
+    end)
   end
 
   defp with_inferred_durations_elixir(entries, segment_duration) do

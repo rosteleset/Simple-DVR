@@ -51,6 +51,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Web.WebRTCSessionStore, []},
       {SesameDvr.ReconciliationProfiler, []},
       {SesameDvr.Storage.VolumeManager, []},
+      {SesameDvr.Ingest.ArchiveIndexQueue, []},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.SegmentIndexDynamicSupervisor},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.CameraDynamicSupervisor},
       {Task.Supervisor, name: SesameDvr.BulkTaskSupervisor},

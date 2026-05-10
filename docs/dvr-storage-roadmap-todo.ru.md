@@ -572,9 +572,10 @@ Legacy URLs may remain supported while old player/cache links exist:
     - [x] source timing/debug fields.
 - [x] Update persisted hour index after committed `.fmp4`.
 - [x] Update per-volume catalog incrementally after committed `.fmp4`.
-- [x] Update current hour index durably on each committed segment using atomic
-  term snapshot instead of delayed in-memory flush.
-- [x] Update per-volume catalog immediately after hour index write.
+- [x] Update current hour index through an archive index queue using atomic term
+  snapshots, batching multiple committed segments from the same hour to reduce
+  hot-path CPU and disk churn.
+- [x] Update per-volume catalog after each queued hour-index batch.
 - [x] On crash, startup audit rescans dirty active hours.
 - [x] Add fallback behavior:
   - [x] if selected volume offline/full/read-only, choose fallback;
@@ -666,6 +667,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] dry-run;
   - [x] `mix sesame_dvr.storage reverse-merge-report`;
   - [x] `mix sesame_dvr.storage reverse-merge`.
+- [x] Add protected release storage helper:
+  - [x] `scripts/sesame-dvr-storage.sh smoke`;
+  - [x] bootstrap/installer installs it as `/usr/local/sbin/sesame-dvr-storage`;
+  - [x] artifact publisher exposes `sesame-dvr-storage.sh` in the registry.
 
 ### Phase 12: API/UI
 
@@ -716,6 +721,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   - audits catalog/hour index health without writing catalogs/indexes;
   - reports per-camera online ranges, latest segment path, gaps and stale
     catalog/latest-file drift.
+  - protected installs can run it without source/Mix as
+    `sudo sesame-dvr-storage smoke`.
 - [ ] Production smoke:
   - 10-20 test streams on 2 mount points;
   - disable one mount point;

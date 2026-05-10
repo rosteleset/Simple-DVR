@@ -6,8 +6,10 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Camera.FFprobeStore
+  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
 
   @scan_interval_ms 1_000
@@ -79,6 +81,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   @impl true
   def handle_call(:stop, _from, state) do
     state = scan(state)
+    _ = ArchiveIndexQueue.flush()
     cleanup_completed_staging(state)
     {:stop, :normal, :ok, state}
   end
@@ -108,7 +111,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
         state.producer_dir,
         state.init_filename,
         state.committed,
-        state.opts
+        Keyword.put(state.opts, :register_index, false)
       )
 
     next_fingerprint =
@@ -118,7 +121,9 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
         source_fingerprint
       end
 
-    %{state | committed: committed, source_fingerprint: next_fingerprint}
+    state
+    |> Map.merge(%{committed: committed, source_fingerprint: next_fingerprint})
+    |> append_index_registrations(events)
   end
 
   defp source_fingerprint(producer_dir, init_filename) do
@@ -200,6 +205,8 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   end
 
   defp commit_segment(config, camera, init_path, %{path: path, duration: duration}, opts) do
+    segment_metadata = segment_metadata(camera, path, duration, opts)
+
     with {:ok, unix_ms} <- segment_unix_ms(path),
          {:ok, target} <- FileContract.archive_segment_target(config, camera, unix_ms, opts),
          {:ok, init_data} <- File.read(init_path),
@@ -207,17 +214,25 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
          {:ok, committed_target} <-
            FileContract.write_archive_segment(target, [init_data, segment_data],
              segment_duration: config.segment_duration,
-             segment_metadata: segment_metadata(camera, path, duration, opts)
+             segment_metadata: segment_metadata,
+             register_index: Keyword.get(opts, :register_index, true)
            ) do
       cleanup_source_segment(path)
+      notify_segment_index(camera, committed_target, segment_metadata)
 
       {:ok,
-       %{
-         status: :committed,
-         source: path,
-         target: committed_target.segment_path,
-         volume_id: committed_target.volume_id
-       }}
+       maybe_put_index_registration(
+         %{
+           status: :committed,
+           source: path,
+           target: committed_target.segment_path,
+           volume_id: committed_target.volume_id
+         },
+         opts,
+         committed_target,
+         segment_metadata,
+         config
+       )}
     else
       {:error, :target_exists} ->
         cleanup_source_segment(path)
@@ -227,6 +242,37 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
         log_commit_error(camera.name, path, reason)
         {:error, %{status: :error, source: path, reason: inspect(reason), error: error}}
     end
+  end
+
+  defp maybe_put_index_registration(event, opts, target, segment_metadata, config) do
+    if Keyword.get(opts, :register_index, true) do
+      event
+    else
+      Map.put(event, :index_registration, {
+        target,
+        [
+          segment_duration: config.segment_duration,
+          segment_metadata: segment_metadata
+        ]
+      })
+    end
+  end
+
+  defp append_index_registrations(state, events) do
+    registrations =
+      events
+      |> Enum.flat_map(fn event ->
+        case Map.get(event, :index_registration) do
+          nil -> []
+          registration -> [registration]
+        end
+      end)
+
+    if registrations != [] do
+      ArchiveIndexQueue.enqueue(registrations)
+    end
+
+    state
   end
 
   defp segment_unix_ms(path) do
@@ -251,6 +297,19 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
       codecs when is_map(codecs) and map_size(codecs) > 0 -> Map.put(metadata, :codecs, codecs)
       _other -> metadata
     end
+  end
+
+  defp notify_segment_index(%Camera{name: camera_name}, target, segment_metadata) do
+    metadata =
+      segment_metadata
+      |> Map.take([:duration, :duration_exact])
+      |> Map.merge(%{
+        relative: target.relative,
+        volume_id: target.volume_id,
+        layout: target.layout
+      })
+
+    SegmentIndex.segment_created(camera_name, target.segment_path, metadata)
   end
 
   defp segment_codecs(camera, opts) do

@@ -15,6 +15,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.GlobalCatalog
 
   setup do
     EventLogStore.clear()
@@ -270,6 +271,70 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     assert live_playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
     assert live_playlist =~ "/dvr/v/dvr-b/#{camera.name}/"
     refute live_playlist =~ "#EXT-X-ENDLIST"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "updates explicit storage hot cache before deferred catalog files are written", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    segment_unix = 1_778_342_400
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    assert :sys.get_state(pid).catalog_storage_mode == true
+
+    segment_path =
+      write_archive_fmp4_segment_at_unix(
+        Path.join(volume.root, "segments"),
+        camera.name,
+        segment_unix
+      )
+
+    relative =
+      Path.relative_to(segment_path, Path.join([volume.root, "segments", camera.name]))
+
+    SegmentIndex.segment_created(camera.name, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      duration: 4,
+      duration_exact: true
+    })
+
+    wait_for_total_count(camera.name, 1)
+
+    refute File.exists?(GlobalCatalog.path(volume))
+
+    assert %{unix: ^segment_unix, volume_id: "dvr-a", full_path: ^segment_path} =
+             SegmentIndex.latest_entry(camera.name)
+
+    assert %{total_count: 1, entries: [%{unix: ^segment_unix, volume_id: "dvr-a"}]} =
+             SegmentIndex.live_entries(camera.name, 6)
+
+    assert SegmentIndex.ranges(camera.name) == [%{from: segment_unix, duration: 4}]
+
+    assert {:ok, playlist} =
+             SegmentIndex.archive_playlist(camera.name, segment_unix - 1, segment_unix + 5)
+
+    assert playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

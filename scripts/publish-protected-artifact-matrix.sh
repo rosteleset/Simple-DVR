@@ -701,6 +701,8 @@ if deb_builder.is_file() and str(artifact_path).endswith(".tar.gz"):
         str(root_dir / "scripts" / "sesame-dvr-license.sh"),
         "--support-diagnostics",
         str(root_dir / "scripts" / "sesame-dvr-support-diagnostics.sh"),
+        "--storage-helper",
+        str(root_dir / "scripts" / "sesame-dvr-storage.sh"),
     ]
     offline_installer = root_dir / "scripts" / "sesame-dvr-offline-install.sh"
     if offline_installer.is_file():
@@ -794,6 +796,7 @@ finalize_index() {
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-repair.sh" "$STAGE_DIR/sesame-dvr-repair.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-license.sh" "$STAGE_DIR/sesame-dvr-license.sh"
   install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh" "$STAGE_DIR/sesame-dvr-support-diagnostics.sh"
+  install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-storage.sh" "$STAGE_DIR/sesame-dvr-storage.sh"
   if [[ -f "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
     install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh" "$STAGE_DIR/sesame-dvr-offline-install.sh"
   fi
@@ -860,6 +863,7 @@ index = {
     "repairUrl": f"{public_base_url}/sesame-dvr-repair.sh",
     "licenseHelperUrl": f"{public_base_url}/sesame-dvr-license.sh",
     "supportDiagnosticsUrl": f"{public_base_url}/sesame-dvr-support-diagnostics.sh",
+    "storageHelperUrl": f"{public_base_url}/sesame-dvr-storage.sh",
     "artifacts": items,
 }
 if Path(offline_installer_path).is_file():
@@ -903,7 +907,8 @@ upload_stage() {
         '$REMOTE_ROOT/sesame-dvr-update.sh' \
         '$REMOTE_ROOT/sesame-dvr-repair.sh' \
         '$REMOTE_ROOT/sesame-dvr-license.sh' \
-        '$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh'
+        '$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh' \
+        '$REMOTE_ROOT/sesame-dvr-storage.sh'
       if [ -f '$REMOTE_ROOT/sesame-dvr-offline-install.sh' ]; then
         chmod 0755 '$REMOTE_ROOT/sesame-dvr-offline-install.sh'
       fi

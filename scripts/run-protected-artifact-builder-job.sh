@@ -565,6 +565,7 @@ if [[ "$SKIP_SELF_TESTS" != "1" ]]; then
   bash -n "$ROOT_DIR/scripts/sesame-dvr-update.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-repair.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-license.sh"
+  bash -n "$ROOT_DIR/scripts/sesame-dvr-storage.sh"
   bash -n "$ROOT_DIR/scripts/sesame-dvr-support-diagnostics.sh"
   if [[ -f "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
     bash -n "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh"

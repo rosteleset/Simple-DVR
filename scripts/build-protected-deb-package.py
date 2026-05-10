@@ -33,6 +33,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repair-helper", help="Path to sesame-dvr-repair script")
     parser.add_argument("--license-helper", help="Path to sesame-dvr-license script")
     parser.add_argument("--support-diagnostics", help="Path to sesame-dvr-support-diagnostics script")
+    parser.add_argument("--storage-helper", help="Path to sesame-dvr-storage script")
     parser.add_argument("--offline-installer", help="Path to sesame-dvr-offline-install script")
     parser.add_argument("--maintainer", default="SesameWare <support@sesameware.com>")
     return parser.parse_args()
@@ -472,6 +473,7 @@ def package_scripts(args: argparse.Namespace) -> list[tuple[Path, str]]:
         (args.repair_helper, "./usr/sbin/sesame-dvr-repair"),
         (args.license_helper, "./usr/sbin/sesame-dvr-license"),
         (args.support_diagnostics, "./usr/sbin/sesame-dvr-support-diagnostics"),
+        (args.storage_helper, "./usr/sbin/sesame-dvr-storage"),
         (args.offline_installer, "./usr/sbin/sesame-dvr-offline-install"),
     ]
     result: list[tuple[Path, str]] = []

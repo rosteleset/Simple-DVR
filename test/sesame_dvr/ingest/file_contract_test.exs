@@ -144,6 +144,60 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "can defer archive index writes and register committed segments in a batch" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    assert {:ok, first_target} =
+             FileContract.archive_segment_target(config, camera, first_ms,
+               volume: volume,
+               tmp_suffix: "first"
+             )
+
+    assert {:ok, second_target} =
+             FileContract.archive_segment_target(config, camera, second_ms,
+               volume: volume,
+               tmp_suffix: "second"
+             )
+
+    assert {:ok, ^first_target} =
+             FileContract.write_archive_segment(first_target, "segment-1",
+               register_index: false,
+               segment_metadata: %{duration: 4.0, duration_exact: true}
+             )
+
+    assert {:ok, ^second_target} =
+             FileContract.write_archive_segment(second_target, "segment-2",
+               register_index: false,
+               segment_metadata: %{duration: 4.0, duration_exact: true}
+             )
+
+    refute File.exists?(HourIndex.path(first_target.hour_path))
+    refute File.exists?(GlobalCatalog.path(volume))
+
+    assert :ok =
+             FileContract.register_archive_segments([
+               {first_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]},
+               {second_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}
+             ])
+
+    assert {:ok, hour_index} = HourIndex.load(first_target.hour_path)
+
+    assert Enum.map(hour_index.segments, & &1.filename) == [
+             "#{first_ms}.fmp4",
+             "#{second_ms}.fmp4"
+           ]
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert [%{summary: %{count: 2}}] = catalog.cameras["cam1"]["2024/06/15/14"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "does not overwrite an existing archive fmp4 segment" do
     root = tmp_dir()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}

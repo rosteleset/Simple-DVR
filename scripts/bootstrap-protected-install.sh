@@ -22,6 +22,7 @@ UPDATER_URL="${SESAME_DVR_UPDATER_URL:-https://license.sesameware.com/sesame-dvr
 REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-repair.sh}"
 LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
 SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-support-diagnostics.sh}"
+STORAGE_HELPER_URL="${SESAME_DVR_STORAGE_HELPER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-storage.sh}"
 OFFLINE_INSTALLER_URL="${SESAME_DVR_OFFLINE_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-offline-install.sh}"
 EXPECTED_ARTIFACT_CHANNEL="${SESAME_DVR_ARTIFACT_CHANNEL:-}"
 EXPECTED_LICENSE_ACTIVATION="${SESAME_DVR_LICENSE_ACTIVATION:-}"
@@ -92,10 +93,12 @@ Options:
   --repair-url URL              Default: $REPAIR_URL
   --license-helper-url URL      Default: $LICENSE_HELPER_URL
   --support-diagnostics-url URL Default: $SUPPORT_DIAGNOSTICS_URL
+  --storage-helper-url URL      Default: $STORAGE_HELPER_URL
   --offline-installer-url URL   Default: $OFFLINE_INSTALLER_URL
   --no-install-updater          Do not install update/repair helpers.
   --no-install-support-tools    Do not install /usr/local/sbin/sesame-dvr-license
-                                sesame-dvr-support-diagnostics, and
+                                sesame-dvr-support-diagnostics,
+                                sesame-dvr-storage, and
                                 sesame-dvr-offline-install.
   --tmp-dir PATH                Default: /var/dvr/tmp.
   --install-profile NAME        Apply installer defaults: standard, rbt, video-server, onvif.
@@ -280,6 +283,11 @@ while [[ $# -gt 0 ]]; do
     --support-diagnostics-url)
       require_arg "$1" "${2:-}"
       SUPPORT_DIAGNOSTICS_URL="$2"
+      shift 2
+      ;;
+    --storage-helper-url)
+      require_arg "$1" "${2:-}"
+      STORAGE_HELPER_URL="$2"
       shift 2
       ;;
     --offline-installer-url)
@@ -1466,6 +1474,10 @@ install_support_tools() {
     "$SUPPORT_DIAGNOSTICS_URL" \
     /usr/local/sbin/sesame-dvr-support-diagnostics \
     "sesame-dvr-support-diagnostics.sh"
+  install_support_tool \
+    "$STORAGE_HELPER_URL" \
+    /usr/local/sbin/sesame-dvr-storage \
+    "sesame-dvr-storage.sh"
   install_support_tool \
     "$OFFLINE_INSTALLER_URL" \
     /usr/local/sbin/sesame-dvr-offline-install \

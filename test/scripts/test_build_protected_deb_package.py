@@ -107,6 +107,8 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
                     str(helper),
                     "--support-diagnostics",
                     str(helper),
+                    "--storage-helper",
+                    str(helper),
                     "--offline-installer",
                     str(helper),
                 ],
@@ -142,6 +144,7 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
             self.assertIn("./usr/lib/tmpfiles.d/sesame-dvr.conf", names)
             self.assertIn("./etc/default/sesame-dvr", names)
             self.assertIn("./usr/sbin/sesame-dvr-update", names)
+            self.assertIn("./usr/sbin/sesame-dvr-storage", names)
             self.assertIn("./usr/sbin/sesame-dvr-offline-install", names)
             self.assertIn('"activation": "license-server"', packaged_contract)
             self.assertNotIn("must-not-be-packaged", packaged_contract)

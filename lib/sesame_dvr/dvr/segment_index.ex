@@ -122,7 +122,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp segment_metadata(metadata) when is_map(metadata) do
     metadata
-    |> Map.take([:duration, :duration_exact])
+    |> Map.take([:duration, :duration_exact, :relative, :volume_id, :layout])
     |> normalize_segment_metadata()
   end
 
@@ -136,13 +136,21 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp segment_metadata(_metadata), do: %{}
 
-  defp normalize_segment_metadata(%{duration: duration} = metadata)
+  defp normalize_segment_metadata(metadata) when is_map(metadata) do
+    metadata
+    |> normalize_duration_metadata()
+    |> maybe_put_storage_metadata(metadata)
+  end
+
+  defp normalize_segment_metadata(_metadata), do: %{}
+
+  defp normalize_duration_metadata(%{duration: duration} = metadata)
        when is_number(duration) and duration > 0 do
     %{duration: duration * 1.0}
     |> maybe_put_duration_exact(metadata)
   end
 
-  defp normalize_segment_metadata(_metadata), do: %{}
+  defp normalize_duration_metadata(_metadata), do: %{}
 
   defp maybe_put_duration_exact(normalized, raw_metadata) do
     if Map.get(raw_metadata, :duration_exact) == true do
@@ -150,6 +158,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
     else
       normalized
     end
+  end
+
+  defp maybe_put_storage_metadata(normalized, raw_metadata) do
+    [:relative, :volume_id, :layout]
+    |> Enum.reduce(normalized, fn key, acc ->
+      case Map.get(raw_metadata, key) do
+        value when is_binary(value) ->
+          Map.put(acc, key, value)
+
+        value when key == :layout and is_atom(value) and not is_nil(value) ->
+          Map.put(acc, key, value)
+
+        _value ->
+          acc
+      end
+    end)
   end
 
   defp runtime_active?(%Camera{} = camera) do
@@ -345,19 +369,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   def handle_cast({:retention_deleted, details}, state) do
     details = normalize_retention_delete(details)
     {:noreply, apply_retention_delete(state, details), :hibernate}
-  end
-
-  @impl true
-  def handle_cast({:segment_created, _full_path}, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
-  end
-
-  @impl true
-  def handle_cast(
-        {:segment_created, _full_path, _metadata},
-        %{catalog_storage_mode: true} = state
-      ) do
-    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -901,9 +912,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
       :error ->
         case NativeSegmentIndex.latest(resource) do
-          {:ok, nil} -> nil
-          {:ok, entry} -> hydrate_entry(entry, state)
-          _other -> hydrate_entry(state.latest_entry, state)
+          {:ok, nil} ->
+            nil
+
+          {:ok, entry} ->
+            newer_entry(hydrate_entry(entry, state), hydrate_entry(state.latest_entry, state))
+
+          _other ->
+            hydrate_entry(state.latest_entry, state)
         end
     end
   end
@@ -937,7 +953,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_entries_in_range(state, from_unix, to_unix) do
     with {:ok, config} <- explicit_storage_config() do
-      {:ok, CatalogReader.entries_in_range(config, state.camera.name, from_unix, to_unix)}
+      entries = CatalogReader.entries_in_range(config, state.camera.name, from_unix, to_unix)
+      {:ok, overlay_range_entries(entries, state, from_unix, to_unix)}
     end
   rescue
     _error -> :error
@@ -949,7 +966,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     with {:ok, config} <- explicit_storage_config(),
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, state.camera.name, window) do
-      {:ok, %{entries: entries, total_count: total_count}}
+      {:ok, overlay_live_entries(%{entries: entries, total_count: total_count}, state, window)}
     else
       _other -> :error
     end
@@ -961,8 +978,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_live_playlist(state, window) do
     with {:ok, config} <- explicit_storage_config(),
-         %{entries: entries, total_count: total_count} <-
-           CatalogReader.live_entries(config, state.camera.name, window),
+         {:ok, %{entries: entries, total_count: total_count}} <-
+           catalog_live_entries(state, window),
          playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
          media_sequence <- max(total_count - length(entries), 0),
          {:ok, playlist} <-
@@ -984,8 +1001,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_archive_playlist(state, from_unix, to_unix) do
     with {:ok, config} <- explicit_storage_config(),
-         playlist_entries <-
-           CatalogReader.playlist_entries(config, state.camera.name, from_unix, to_unix),
+         {:ok, entries} <- catalog_entries_in_range(state, from_unix, to_unix),
+         playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -1004,7 +1021,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_ranges(state) do
     with {:ok, config} <- explicit_storage_config() do
-      {:ok, CatalogReader.ranges(config, state.camera.name)}
+      ranges =
+        CatalogReader.ranges(config, state.camera.name)
+        |> overlay_ranges(state)
+
+      {:ok, ranges}
     end
   rescue
     _error -> :error
@@ -1015,14 +1036,104 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_latest_entry(state) do
     with {:ok, config} <- explicit_storage_config(),
          %{relative: _relative} = entry <- CatalogReader.latest_entry(config, state.camera.name) do
-      {:ok, entry}
+      {:ok, newer_entry(entry, hydrate_entry(state.latest_entry, state))}
     else
-      _other -> :error
+      _other ->
+        if state.catalog_storage_mode do
+          case hydrate_entry(state.latest_entry, state) do
+            nil -> :error
+            entry -> {:ok, entry}
+          end
+        else
+          :error
+        end
     end
   rescue
     _error -> :error
   catch
     :exit, _reason -> :error
+  end
+
+  defp overlay_live_entries(%{entries: entries, total_count: total_count}, state, window) do
+    hot_all_entries =
+      state.entries_array
+      |> entries_array_to_list()
+      |> hydrate_entries(state)
+
+    hot_entries =
+      state.entries_array
+      |> take_last_entries(state.total_count, window)
+      |> hydrate_entries(state)
+
+    hot_missing_count = count_missing_entries(hot_all_entries, entries)
+
+    %{
+      entries: merge_reply_entries(entries, hot_entries) |> take_recent_entries(window),
+      total_count: total_count + hot_missing_count
+    }
+  end
+
+  defp overlay_range_entries(entries, state, from_unix, to_unix) do
+    hot_entries =
+      state.entries_array
+      |> entries_in_range(state.total_count, from_unix, to_unix)
+      |> hydrate_entries(state)
+
+    merge_reply_entries(entries, hot_entries)
+  end
+
+  defp overlay_ranges(ranges, %{total_count: 0}), do: ranges
+
+  defp overlay_ranges(ranges, state) do
+    hot_ranges =
+      state.entries_array
+      |> entries_array_to_list()
+      |> RangeBuilder.from_entries(state.segment_duration)
+
+    RangeBuilder.merge(ranges, hot_ranges, state.segment_duration)
+  end
+
+  defp count_missing_entries(entries, existing_entries) do
+    existing_identities = MapSet.new(existing_entries, &reply_entry_identity/1)
+    Enum.count(entries, &(not MapSet.member?(existing_identities, reply_entry_identity(&1))))
+  end
+
+  defp merge_reply_entries(entries, []), do: entries
+  defp merge_reply_entries([], entries), do: Enum.sort_by(entries, &reply_entry_sort_key/1)
+
+  defp merge_reply_entries(entries, hot_entries) do
+    entries
+    |> Kernel.++(hot_entries)
+    |> Enum.reverse()
+    |> Enum.uniq_by(&reply_entry_identity/1)
+    |> Enum.sort_by(&reply_entry_sort_key/1)
+  end
+
+  defp take_recent_entries(_entries, 0), do: []
+
+  defp take_recent_entries(entries, window) do
+    entries
+    |> Enum.reverse()
+    |> Enum.take(window)
+    |> Enum.reverse()
+  end
+
+  defp reply_entry_identity(entry) do
+    {
+      Map.get(entry, :volume_id),
+      Map.get(entry, :relative),
+      Map.get(entry, :unix_ms, Map.get(entry, :unix) && Map.get(entry, :unix) * 1_000)
+    }
+  end
+
+  defp reply_entry_sort_key(entry), do: StorageLayout.entry_sort_key(entry)
+
+  defp newer_entry(entry, nil), do: entry
+
+  defp newer_entry(left, right) do
+    if StorageLayout.entry_sort_key(right) >= StorageLayout.entry_sort_key(left),
+      do: right,
+      else: left
   end
 
   defp explicit_storage_config do
@@ -2298,7 +2409,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       "dvr.segment_index.apply_segment_path",
       %{camera: state.camera.name, path: full_path},
       fn ->
-        case segment_entry_from_path(state.camera_path, full_path) do
+        case segment_entry_from_path(state, full_path, metadata) do
           {:ok, entry} ->
             if valid_segment_entry?(entry, state.camera_path) do
               entry =
@@ -2322,15 +2433,59 @@ defmodule SesameDvr.DVR.SegmentIndex do
     case segment_metadata(metadata) do
       %{duration: duration} = metadata ->
         entry
+        |> apply_storage_metadata(metadata)
         |> Map.put(:duration, duration)
         |> maybe_mark_exact_metadata(metadata)
 
-      _metadata ->
+      metadata ->
         entry
+        |> apply_storage_metadata(metadata)
         |> maybe_put_mp4_duration(state, full_path)
         |> maybe_put_local_playlist_duration(state, full_path)
     end
   end
+
+  defp segment_entry_from_path(state, full_path, metadata) do
+    case segment_entry_from_path(state.camera_path, full_path) do
+      {:ok, entry} ->
+        {:ok, entry}
+
+      :ignore ->
+        segment_entry_from_metadata(full_path, metadata)
+    end
+  end
+
+  defp segment_entry_from_metadata(full_path, metadata) do
+    metadata = segment_metadata(metadata)
+
+    with relative when is_binary(relative) <- Map.get(metadata, :relative),
+         true <- File.regular?(full_path),
+         {:ok, entry} <- StorageLayout.segment_entry_from_relative(relative) do
+      {:ok,
+       entry
+       |> Map.put(:full_path, full_path)
+       |> apply_storage_metadata(metadata)}
+    else
+      _other -> :ignore
+    end
+  end
+
+  defp apply_storage_metadata(entry, metadata) do
+    entry
+    |> maybe_put_entry_string(:volume_id, Map.get(metadata, :volume_id))
+    |> maybe_put_entry_string(:relative, Map.get(metadata, :relative))
+    |> maybe_put_entry_layout(Map.get(metadata, :layout))
+  end
+
+  defp maybe_put_entry_string(entry, key, value) when is_binary(value),
+    do: Map.put(entry, key, value)
+
+  defp maybe_put_entry_string(entry, _key, _value), do: entry
+
+  defp maybe_put_entry_layout(entry, value) when is_atom(value) and not is_nil(value),
+    do: Map.put(entry, :layout, value)
+
+  defp maybe_put_entry_layout(entry, _value), do: entry
 
   defp maybe_mark_exact_metadata(entry, %{duration_exact: true}) do
     Map.put(entry, :duration_exact, true)
@@ -2366,10 +2521,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp maybe_put_mp4_duration(entry, _state, _full_path), do: entry
 
-  defp maybe_put_local_playlist_duration(%{duration_exact: true} = entry, _state, _full_path) do
-    entry
-  end
-
   defp maybe_put_local_playlist_duration(%{layout: :hls_fmp4_m4s} = entry, state, full_path) do
     playlist_path = Path.join(state.camera_path, "index.m3u8")
 
@@ -2379,7 +2530,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  defp maybe_put_local_playlist_duration(%{duration_exact: true} = entry, _state, _full_path) do
+    entry
+  end
+
   defp maybe_put_local_playlist_duration(entry, _state, _full_path), do: entry
+
+  defp add_segment_entry(%{catalog_storage_mode: true} = state, entry) do
+    entry = entry_with_default_duration(entry, state.segment_duration)
+
+    state.entries_array
+    |> entries_array_to_list()
+    |> Kernel.++([entry])
+    |> canonical_entries()
+    |> then(&rebuild_from_entries(state, &1))
+    |> finalize_segment_entry(entry)
+  end
 
   defp add_segment_entry(state, entry) do
     state = rotate_recent_hours(state)
@@ -2455,6 +2621,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
     else
       put_historical_segment_entry(state, hour_key)
     end
+  end
+
+  defp finalize_segment_entry(%{catalog_storage_mode: true} = state, entry) do
+    update_hour_metadata_for_entry(state, entry)
   end
 
   defp finalize_segment_entry(state, entry) do
@@ -3265,6 +3435,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  defp compact_entry(%{volume_id: volume_id} = entry) when is_binary(volume_id), do: entry
+
   defp compact_entry(entry) when is_map(entry) do
     Map.drop(entry, [:full_path])
   end
@@ -3517,7 +3689,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         entries_array: :array.set(index, replacement, state.entries_array),
         latest_entry: latest_entry
     }
-    |> maybe_upsert_native_entries([replacement])
+    |> maybe_rebuild_native_resource()
   end
 
   defp canonical_entries(entries) do
@@ -3535,7 +3707,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp preferred_entry(left, right) do
-    if entry_priority(right) > entry_priority(left), do: right, else: left
+    cond do
+      entry_priority(right) > entry_priority(left) -> right
+      entry_priority(left) > entry_priority(right) -> left
+      exact_duration?(right) and not exact_duration?(left) -> right
+      true -> left
+    end
   end
 
   defp entry_priority(%{layout: :archive_fmp4}), do: 2

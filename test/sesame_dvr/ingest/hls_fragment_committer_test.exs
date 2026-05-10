@@ -385,7 +385,10 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
   end
 
   defp tmp_dir do
-    Path.join(System.tmp_dir!(), "sms_hls_committer_#{System.unique_integer([:positive])}")
+    Path.join(
+      System.tmp_dir!(),
+      "sms_hls_committer_#{System.system_time(:nanosecond)}_#{System.unique_integer([:positive])}"
+    )
   end
 
   defp write_fragment(producer_dir, relative, body) do

@@ -113,6 +113,7 @@ Bootstrap installer:
   `/usr/local/sbin/sesame-dvr-repair`,
   `/usr/local/sbin/sesame-dvr-license`,
   `/usr/local/sbin/sesame-dvr-support-diagnostics`,
+  `/usr/local/sbin/sesame-dvr-storage`,
   `/usr/local/sbin/sesame-dvr-offline-install`.
 
 Публичный artifact index:

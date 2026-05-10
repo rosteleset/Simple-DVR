@@ -80,44 +80,24 @@ defmodule SesameDvr.Storage.HourIndex do
   def upsert_segment(camera, hour_key, hour_path, segment_attrs, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_map(segment_attrs) do
-    with {:ok, segment} <- normalize_segment_attrs(hour_key, hour_path, segment_attrs) do
+    upsert_segments(camera, hour_key, hour_path, [segment_attrs], opts)
+  end
+
+  def upsert_segments(camera, hour_key, hour_path, segment_attrs_list, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_list(segment_attrs_list) do
+    with {:ok, segments_to_upsert} <-
+           normalize_segment_attrs_list(hour_key, hour_path, segment_attrs_list) do
       index =
         case load(hour_path) do
           {:ok, index} -> index
           :error -> build(camera, hour_key, hour_path, opts)
         end
 
-      segments =
-        index.segments
-        |> Enum.reject(&(&1.filename == segment.filename))
-        |> Kernel.++([segment])
-        |> Enum.sort_by(&{&1.unix_ms, &1.filename})
-
-      segment_duration = Keyword.get(opts, :segment_duration, 4)
-
-      ranges =
-        segments
-        |> Enum.map(&segment_to_entry(hour_key, &1))
-        |> RangeBuilder.from_entries(segment_duration)
-
-      now = System.system_time(:second)
-      generation = generation_now()
-
-      index =
-        index
-        |> Map.put(:version, @version)
-        |> Map.put(:camera, camera)
-        |> Map.put(:hour_key, hour_key)
-        |> Map.put(:layout, layout_for_segments(segments))
-        |> Map.put(:generation, generation)
-        |> Map.put_new(:created_at_unix, now)
-        |> Map.put(:updated_at_unix, now)
-        |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments))
-        |> Map.put(:summary, summary(segments, ranges))
-        |> Map.put(:segments, segments)
-
-      with :ok <- save(hour_path, index, opts) do
+      if segments_to_upsert == [] do
         {:ok, index}
+      else
+        upsert_normalized_segments(camera, hour_key, hour_path, index, segments_to_upsert, opts)
       end
     end
   end
@@ -143,6 +123,53 @@ defmodule SesameDvr.Storage.HourIndex do
       summary: summary(segments, ranges),
       segments: segments
     }
+  end
+
+  defp upsert_normalized_segments(
+         camera,
+         hour_key,
+         hour_path,
+         index,
+         segments_to_upsert,
+         opts
+       ) do
+    upsert_filenames =
+      segments_to_upsert
+      |> Enum.map(& &1.filename)
+      |> MapSet.new()
+
+    segments =
+      index.segments
+      |> Enum.reject(&MapSet.member?(upsert_filenames, &1.filename))
+      |> Kernel.++(segments_to_upsert)
+      |> Enum.sort_by(&{&1.unix_ms, &1.filename})
+
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+
+    ranges =
+      segments
+      |> Enum.map(&segment_to_entry(hour_key, &1))
+      |> RangeBuilder.from_entries(segment_duration)
+
+    now = System.system_time(:second)
+    generation = generation_now()
+
+    index =
+      index
+      |> Map.put(:version, @version)
+      |> Map.put(:camera, camera)
+      |> Map.put(:hour_key, hour_key)
+      |> Map.put(:layout, layout_for_segments(segments))
+      |> Map.put(:generation, generation)
+      |> Map.put_new(:created_at_unix, now)
+      |> Map.put(:updated_at_unix, now)
+      |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments))
+      |> Map.put(:summary, summary(segments, ranges))
+      |> Map.put(:segments, segments)
+
+    with :ok <- save(hour_path, index, opts) do
+      {:ok, index}
+    end
   end
 
   def from_legacy_entries(camera, hour_key, entries, opts \\ [])
@@ -395,6 +422,20 @@ defmodule SesameDvr.Storage.HourIndex do
        |> drop_nil_values()}
     else
       _other -> {:error, :bad_segment_attrs}
+    end
+  end
+
+  defp normalize_segment_attrs_list(hour_key, hour_path, segment_attrs_list) do
+    segment_attrs_list
+    |> Enum.reduce_while({:ok, []}, fn attrs, {:ok, acc} ->
+      case normalize_segment_attrs(hour_key, hour_path, attrs) do
+        {:ok, segment} -> {:cont, {:ok, [segment | acc]}}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, segments} -> {:ok, Enum.reverse(segments)}
+      {:error, _reason} = error -> error
     end
   end
 

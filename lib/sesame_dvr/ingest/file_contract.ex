@@ -80,7 +80,7 @@ defmodule SesameDvr.Ingest.FileContract do
     with :ok <- ensure_target_directory(target),
          :ok <- ensure_target_absent(target),
          :ok <- File.rename(target.tmp_path, target.segment_path),
-         :ok <- register_archive_segment(target, opts) do
+         :ok <- maybe_register_archive_segment(target, opts) do
       {:ok, target}
     else
       {:error, _reason} = error -> error
@@ -99,9 +99,32 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
-  def register_archive_segment(%{volume: %Volume{} = volume} = target, opts \\ []) do
+  def register_archive_segment(%{volume: %Volume{}} = target, opts \\ []) do
+    register_archive_segments([{target, opts}], opts)
+  end
+
+  def register_archive_segments(registrations, opts \\ []) when is_list(registrations) do
+    registrations
+    |> Enum.map(&normalize_archive_registration(&1, opts))
+    |> Enum.group_by(fn %{target: target} ->
+      {target.volume_id, target.camera, target.hour_key, target.hour_path}
+    end)
+    |> Enum.reduce_while(:ok, fn {_key, registrations}, :ok ->
+      case register_archive_segment_group(registrations) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+        :error -> {:halt, {:error, :archive_index_failed}}
+      end
+    end)
+  end
+
+  defp register_archive_segment_group(
+         [%{target: %{volume: %Volume{} = volume} = target} | _] =
+           registrations
+       ) do
+    opts = index_opts(registrations)
     segment_duration = Keyword.get(opts, :segment_duration, 4)
-    segment_metadata = segment_metadata(target, opts)
+    segment_metadata = Enum.map(registrations, & &1.segment_metadata)
 
     index_opts =
       opts
@@ -109,7 +132,7 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put(:segment_duration, segment_duration)
 
     with {:ok, hour_index} <-
-           HourIndex.upsert_segment(
+           HourIndex.upsert_segments(
              target.camera,
              target.hour_key,
              target.hour_path,
@@ -129,6 +152,33 @@ defmodule SesameDvr.Ingest.FileContract do
     else
       {:error, _reason} = error -> error
       :error -> {:error, :archive_index_failed}
+    end
+  end
+
+  defp index_opts([registration | _registrations]) do
+    registration.opts
+  end
+
+  defp normalize_archive_registration({target, target_opts}, opts)
+       when is_map(target) and is_list(target_opts) do
+    opts = Keyword.merge(opts, target_opts)
+
+    %{
+      target: target,
+      opts: opts,
+      segment_metadata: segment_metadata(target, opts)
+    }
+  end
+
+  defp normalize_archive_registration(target, opts) when is_map(target) do
+    normalize_archive_registration({target, []}, opts)
+  end
+
+  defp maybe_register_archive_segment(target, opts) do
+    if Keyword.get(opts, :register_index, true) do
+      register_archive_segment(target, opts)
+    else
+      :ok
     end
   end
 
