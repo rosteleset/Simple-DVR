@@ -758,6 +758,16 @@ Legacy URLs may remain supported while old player/cache links exist:
       `200 OK`;
     - `sesame-dvr-storage smoke` reported `status=ok`, `volumes=2`,
       `missing_latest_files=0`, `segments=84938`.
+  - [x] `rbt.sesameware.com` devel protected build
+    `cfeb6c3a5f43-20260510101113Z` with default SingleVolume catalog rollback
+    flag in runtime:
+    - update via protected updater succeeded;
+    - per-instance anchor `anc-ea3c145c0fd86c028497` loaded and valid;
+    - `sesame-dvr-storage smoke` reported `status=ok`,
+      `mode=multi_volume`, `volumes=2`, `missing_latest_files=0`,
+      `segments=84680`;
+    - live HLS `EXT-X-MAP` init and media segment URLs for `cam1` returned
+      `200 OK` locally and through external HTTPS nginx.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
