@@ -107,7 +107,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
     case result do
       {:ok, catalog} ->
-        {hours, segments, retention_pending} = catalog_counts(catalog)
+        {cameras, hours, segments, retention_pending} = catalog_counts(catalog)
 
         %{
           id: volume.id,
@@ -116,6 +116,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
           online: true,
           writable: status.writable,
           catalogPath: GlobalCatalog.path(volume),
+          cameras: cameras,
           hours: hours,
           segments: segments,
           retentionPending: retention_pending
@@ -130,6 +131,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
           writable: status.writable,
           catalogPath: GlobalCatalog.path(volume),
           reason: inspect(reason),
+          cameras: 0,
           hours: 0,
           segments: 0,
           retentionPending: 0
@@ -146,6 +148,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
       writable: false,
       catalogPath: GlobalCatalog.path(volume),
       reason: skip_reason(status),
+      cameras: 0,
       hours: 0,
       segments: 0,
       retentionPending: 0
@@ -175,6 +178,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
       audited: Enum.count(volumes, &(&1.status == "audited")),
       skipped: Enum.count(volumes, &(&1.status == "skipped")),
       errors: Enum.count(volumes, &(&1.status == "error")),
+      cameras: Enum.map(volumes, & &1.cameras) |> Enum.sum(),
       hours: Enum.map(volumes, & &1.hours) |> Enum.sum(),
       segments: Enum.map(volumes, & &1.segments) |> Enum.sum(),
       retentionPending: Enum.map(volumes, & &1.retentionPending) |> Enum.sum()
@@ -182,6 +186,8 @@ defmodule SesameDvr.Storage.CatalogAudit do
   end
 
   defp catalog_counts(%{cameras: cameras}) when is_map(cameras) do
+    camera_count = map_size(cameras)
+
     cameras
     |> Map.values()
     |> Enum.flat_map(&Map.values/1)
@@ -191,9 +197,12 @@ defmodule SesameDvr.Storage.CatalogAudit do
       pending = if Map.get(placement, :retention_pending), do: 1, else: 0
       {hours + 1, segments + count, retention_pending + pending}
     end)
+    |> then(fn {hours, segments, retention_pending} ->
+      {camera_count, hours, segments, retention_pending}
+    end)
   end
 
-  defp catalog_counts(_catalog), do: {0, 0, 0}
+  defp catalog_counts(_catalog), do: {0, 0, 0, 0}
 
   defp storage_configured?(%Config{storage: nil}), do: false
   defp storage_configured?(%Config{}), do: true
