@@ -1641,10 +1641,14 @@
 
     if (els.storageSummary) {
       renderMetricGrid(els.storageSummary, [
-        { label: "Volumes", value: `${summary.online || 0}/${total}`, detail: "online" },
-        { label: "Writable", value: `${summary.writable || 0}/${summary.enabled || total}`, detail: "enabled" },
-        { label: "Active writes", value: summary.activeWrites || 0, detail: "segments" },
-        { label: "Retention", value: summary.retentionPending || 0, detail: "pending" }
+        { label: tr("storageVolumesShort", "Тома"), value: `${summary.online || 0}/${total}`, detail: tr("storageOnlineShort", "онлайн") },
+        {
+          label: tr("storageWritable", "Доступно для записи"),
+          value: `${summary.writable || 0}/${summary.enabled || total}`,
+          detail: tr("storageEnabled", "включён")
+        },
+        { label: tr("storageActiveWrites", "Активные записи"), value: summary.activeWrites || 0, detail: tr("storageSegments", "сегменты") },
+        { label: tr("storageRetention", "Очистка"), value: summary.retentionPending || 0, detail: tr("storagePending", "ожидает") }
       ]);
     }
 
@@ -1662,7 +1666,7 @@
     if (volumes.length === 0) {
       const item = document.createElement("div");
       item.className = "storage-health-item";
-      item.textContent = "No storage volumes";
+      item.textContent = tr("storageVolumesNotConfigured", "Тома хранения не настроены");
       els.storageVolumeHealth.appendChild(item);
       return;
     }
@@ -1672,14 +1676,14 @@
       item.className = `storage-health-item ${storageHealthClass(volume)}`;
 
       const title = document.createElement("strong");
-      title.textContent = `${volume.id || "-"} · ${volume.state || "unknown"}`;
+      title.textContent = `${volume.id || "-"} · ${storageStateLabel(volume.state || "unknown")}`;
 
       const detail = document.createElement("span");
       detail.textContent = [
-        `${formatPercent(volume.usedPercent)} used`,
-        `${formatBytes(volume.freeBytes)} free`,
-        `${volume.activeWriteCount || 0} active writes`,
-        `${volume.retentionPendingCount || 0} retention pending`
+        tr("storageUsedValue", "{value} использовано", { value: formatPercent(volume.usedPercent) }),
+        tr("storageFreeValue", "{value} свободно", { value: formatBytes(volume.freeBytes) }),
+        tr("storageActiveWritesValue", "{count} активных записей", { count: volume.activeWriteCount || 0 }),
+        tr("storageRetentionPendingValue", "{count} ожидает", { count: volume.retentionPendingCount || 0 })
       ].join(" · ");
 
       item.append(title, detail);
@@ -1691,6 +1695,25 @@
     if (volume.writable) return "is-good";
     if (volume.online || volume.state === "disabled") return "is-neutral";
     return "is-bad";
+  }
+
+  function storageStateLabel(value) {
+    switch (value) {
+      case "writable":
+        return tr("storageStateWritable", "доступен для записи");
+      case "online":
+        return tr("storageStateOnline", "онлайн");
+      case "disabled":
+        return tr("storageStateDisabled", "выключен");
+      case "offline":
+        return tr("storageStateOffline", "оффлайн");
+      case "read_only":
+        return tr("storageStateReadOnly", "только чтение");
+      case "full":
+        return tr("storageStateFull", "заполнен");
+      default:
+        return value || tr("unknown", "неизвестно");
+    }
   }
 
   function renderProcesses(processes, cpu, previous) {

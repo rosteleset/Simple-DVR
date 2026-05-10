@@ -1668,12 +1668,12 @@
       renderStatusRows(
         els.storageVolumeSummary,
         [
-          ["Mode", storage.mode || "-"],
-          ["Write policy", storageWritePolicyLabel(storage.writePolicy)],
-          ["Online", `${summary.online || 0}/${summary.total || volumes.length}`],
-          ["Writable", `${summary.writable || 0}/${summary.enabled || volumes.length}`],
-          ["Active writes", summary.activeWrites || 0],
-          ["Retention pending", summary.retentionPending || 0]
+          [tr("storageMode", "Режим"), storageModeLabel(storage.mode)],
+          [tr("storageWritePolicy", "Политика записи"), storageWritePolicyLabel(storage.writePolicy)],
+          [tr("storageOnline", "Онлайн"), `${summary.online || 0}/${summary.total || volumes.length}`],
+          [tr("storageWritable", "Доступно для записи"), `${summary.writable || 0}/${summary.enabled || volumes.length}`],
+          [tr("storageActiveWrites", "Активные записи"), summary.activeWrites || 0],
+          [tr("storageRetentionPending", "Ожидает очистки"), summary.retentionPending || 0]
         ],
         "storage-summary-row"
       );
@@ -1685,7 +1685,7 @@
     if (volumes.length === 0) {
       const empty = document.createElement("div");
       empty.className = "storage-volume-empty";
-      empty.textContent = "Storage volumes are not configured";
+      empty.textContent = tr("storageVolumesNotConfigured", "Тома хранения не настроены");
       els.storageVolumeList.appendChild(empty);
       return;
     }
@@ -1714,9 +1714,15 @@
     const badges = document.createElement("div");
     badges.className = "storage-volume-badges";
     badges.append(
-      storageBadge(volume.state || "unknown", storageStateClass(volume)),
-      storageBadge(volume.enabled ? "enabled" : "disabled", volume.enabled ? "is-good" : "is-neutral"),
-      storageBadge(volume.configuredWritable ? "write on" : "write off", volume.configuredWritable ? "is-good" : "is-neutral")
+      storageBadge(storageStateLabel(volume.state || "unknown"), storageStateClass(volume)),
+      storageBadge(
+        volume.enabled ? tr("storageEnabled", "включён") : tr("storageDisabled", "выключен"),
+        volume.enabled ? "is-good" : "is-neutral"
+      ),
+      storageBadge(
+        volume.configuredWritable ? tr("storageWriteOn", "запись включена") : tr("storageWriteOff", "запись выключена"),
+        volume.configuredWritable ? "is-good" : "is-neutral"
+      )
     );
 
     head.append(title, badges);
@@ -1725,12 +1731,24 @@
     const metrics = document.createElement("div");
     metrics.className = "storage-volume-metrics";
     [
-      ["Used", storageUsedLabel(volume)],
-      ["Free", formatBytes(volume.freeBytes)],
-      ["Catalog", `${volume.catalogShardCount || 0} shards`],
-      ["Retention", `${volume.retentionPendingCount || 0} pending`],
-      ["Writes", `${volume.activeWriteCount || 0} active`],
-      ["Mount", volume.mountpoint || (volume.mounted ? "mounted" : "not mounted")]
+      [tr("storageUsed", "Использовано"), storageUsedLabel(volume)],
+      [tr("storageFree", "Свободно"), formatBytes(volume.freeBytes)],
+      [tr("storageCatalog", "Каталог"), tr("storageCatalogShards", "{count} шардов", { count: volume.catalogShardCount || 0 })],
+      [
+        tr("storageRetention", "Очистка"),
+        tr("storageRetentionPendingValue", "{count} ожидает", { count: volume.retentionPendingCount || 0 })
+      ],
+      [
+        tr("storageWrites", "Записи"),
+        tr("storageWritesActiveValue", "{count} активно", { count: volume.activeWriteCount || 0 })
+      ],
+      [
+        tr("storageMount", "Точка монтирования"),
+        volume.mountpoint ||
+          (volume.mounted
+            ? tr("storageMounted", "смонтирован")
+            : tr("storageNotMounted", "не смонтирован"))
+      ]
     ].forEach(([label, value]) => {
       const row = document.createElement("div");
       row.className = "storage-volume-metric";
@@ -1753,11 +1771,13 @@
     const actions = document.createElement("div");
     actions.className = "storage-volume-actions";
     [
-      volume.enabled ? ["disable", "Disable", "danger"] : ["enable", "Enable", ""],
-      volume.configuredWritable ? ["writable-off", "Write off", ""] : ["writable-on", "Write on", ""],
-      ["drain", "Drain", ""],
-      ["audit", "Audit", ""],
-      ["rebuild-catalog", "Rebuild catalog", ""]
+      volume.enabled ? ["disable", tr("storageDisable", "Выключить"), "danger"] : ["enable", tr("storageEnable", "Включить"), ""],
+      volume.configuredWritable
+        ? ["writable-off", tr("storageWriteOffAction", "Выключить запись"), ""]
+        : ["writable-on", tr("storageWriteOnAction", "Включить запись"), ""],
+      ["drain", tr("storageDrain", "Вывести из записи"), ""],
+      ["audit", tr("storageAudit", "Проверить"), ""],
+      ["rebuild-catalog", tr("storageRebuildCatalog", "Пересобрать каталог"), ""]
     ].forEach(([action, label, className]) => {
       const button = document.createElement("button");
       button.type = "button";
@@ -1782,16 +1802,16 @@
     const readOnly = Number(summary.readOnly || 0);
     const pending = Number(summary.retentionPending || 0);
 
-    if (!total) return { label: "none", className: "is-neutral" };
+    if (!total) return { label: tr("storageHealthNone", "нет"), className: "is-neutral" };
     if (offline || full || readOnly || pending) {
       return {
-        label: "warning",
+        label: tr("storageHealthWarning", "внимание"),
         className: "is-warn",
         title: `offline=${offline}, full=${full}, readOnly=${readOnly}, retentionPending=${pending}`
       };
     }
-    if (!writable && enabled) return { label: "read only", className: "is-warn" };
-    return { label: "ok", className: "is-good" };
+    if (!writable && enabled) return { label: tr("storageHealthReadOnly", "только чтение"), className: "is-warn" };
+    return { label: tr("storageHealthOk", "ok"), className: "is-good" };
   }
 
   function storageStateClass(volume) {
@@ -1812,15 +1832,78 @@
     return `${formatNumber(volume.usedPercent)}% / ${formatBytes(volume.totalBytes)}`;
   }
 
+  function storageModeLabel(mode) {
+    switch (mode) {
+      case "single_volume":
+        return tr("storageModeSingleVolume", "один том");
+      case "multi_volume":
+        return tr("storageModeMultiVolume", "несколько томов");
+      default:
+        return mode || "-";
+    }
+  }
+
   function storageWritePolicyLabel(policy) {
     if (!policy || typeof policy !== "object") return "-";
-    return [policy.type, policy.scope, policy.volumeId].filter(Boolean).join(" / ");
+    return [
+      storageWritePolicyTokenLabel(policy.type),
+      storageWritePolicyTokenLabel(policy.scope),
+      policy.volumeId
+    ]
+      .filter(Boolean)
+      .join(" / ");
+  }
+
+  function storageWritePolicyTokenLabel(value) {
+    switch (value) {
+      case "single":
+        return tr("storagePolicySingle", "один том");
+      case "round_robin":
+        return tr("storagePolicyRoundRobin", "round-robin");
+      case "weighted_round_robin":
+        return tr("storagePolicyWeightedRoundRobin", "взвешенный round-robin");
+      case "least_used":
+        return tr("storagePolicyLeastUsed", "наименее заполненный");
+      case "global":
+        return tr("storagePolicyGlobal", "глобально");
+      case "camera":
+        return tr("storagePolicyCamera", "по камерам");
+      default:
+        return value;
+    }
+  }
+
+  function storageStateLabel(value) {
+    switch (value) {
+      case "writable":
+        return tr("storageStateWritable", "доступен для записи");
+      case "online":
+        return tr("storageStateOnline", "онлайн");
+      case "disabled":
+        return tr("storageStateDisabled", "выключен");
+      case "offline":
+        return tr("storageStateOffline", "оффлайн");
+      case "read_only":
+        return tr("storageStateReadOnly", "только чтение");
+      case "full":
+        return tr("storageStateFull", "заполнен");
+      default:
+        return value || tr("unknown", "неизвестно");
+    }
   }
 
   async function runStorageVolumeAction(volumeId, action) {
     if (!volumeId || !action || state.storageVolumeBusy) return;
     const confirmActions = new Set(["disable", "drain", "rebuild-catalog"]);
-    if (confirmActions.has(action) && !window.confirm(`Run ${action} for storage volume ${volumeId}?`)) {
+    if (
+      confirmActions.has(action) &&
+      !window.confirm(
+        tr("storageActionConfirm", "Выполнить действие {action} для тома хранения {volumeId}?", {
+          action: storageActionLabel(action),
+          volumeId
+        })
+      )
+    ) {
       return;
     }
 
@@ -1843,10 +1926,56 @@
   function storageVolumeActionToast(action, result) {
     if (action === "audit" || action === "rebuild-catalog") {
       const report = result && result.storageCatalog && result.storageCatalog.volume;
-      if (report) return `${action}: ${report.hours || 0}h / ${report.segments || 0} segments`;
+      if (report) {
+        return tr("storageCatalogActionToast", "{action}: {hours} ч / {segments} сегментов", {
+          action: storageActionLabel(action),
+          hours: report.hours || 0,
+          segments: report.segments || 0
+        });
+      }
     }
-    if (action === "drain" && result && result.status) return `drain: ${result.status}`;
-    return `storage volume ${action} completed`;
+    if (action === "drain" && result && result.status) {
+      return tr("storageDrainActionToast", "{action}: {status}", {
+        action: storageActionLabel(action),
+        status: storageDrainStatusLabel(result.status)
+      });
+    }
+
+    return tr("storageActionCompletedToast", "Том хранения: {action} выполнено", {
+      action: storageActionLabel(action)
+    });
+  }
+
+  function storageActionLabel(action) {
+    switch (action) {
+      case "disable":
+        return tr("storageDisable", "Выключить");
+      case "enable":
+        return tr("storageEnable", "Включить");
+      case "writable-off":
+        return tr("storageWriteOffAction", "Выключить запись");
+      case "writable-on":
+        return tr("storageWriteOnAction", "Включить запись");
+      case "drain":
+        return tr("storageDrain", "Вывести из записи");
+      case "audit":
+        return tr("storageAudit", "Проверить");
+      case "rebuild-catalog":
+        return tr("storageRebuildCatalog", "Пересобрать каталог");
+      default:
+        return action || "-";
+    }
+  }
+
+  function storageDrainStatusLabel(status) {
+    switch (status) {
+      case "draining":
+        return tr("storageDrainStatusDraining", "выводится из записи");
+      case "drained":
+        return tr("storageDrainStatusDrained", "выведен из записи");
+      default:
+        return status || "-";
+    }
   }
 
   function serverConfigPayload() {
