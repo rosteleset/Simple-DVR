@@ -9,6 +9,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
 
@@ -158,6 +159,15 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert {:ok, %{cameras: %{"cam-mv" => hours}}} = GlobalCatalog.load(volume)
     assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
+
+    assert [
+             %{
+               relative: "2026/04/27/09/1777282260000.fmp4",
+               full_path: ^retained,
+               volume_id: "archive-a"
+             }
+           ] =
+             CatalogReader.entries_in_range(config, camera.name, 1_777_282_200, 1_777_282_300)
   end
 
   test "marks offline multi-volume placements retention pending", %{dvr_root: dvr_root} do

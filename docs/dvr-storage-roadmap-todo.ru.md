@@ -619,12 +619,12 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] never delete active open segment;
   - [x] apply grace period for current/previous hour;
   - if needed, move writer to a fresh shard before cleanup.
-- [ ] Add tests:
+- [x] Add tests:
   - [x] whole-hour delete;
   - [x] boundary partial delete;
   - [x] offline retention_pending;
   - [x] active writer path survives retention cleanup;
-  - read path during cleanup.
+  - [x] read path during cleanup.
 
 ### Phase 11: migration and reverse merge
 
@@ -646,7 +646,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - rebuild `.hour_index.term` on target;
   - rebuild catalog for target;
   - verify status ranges before/after.
-- [ ] Add migration CLI:
+- [x] Add migration CLI:
   - [x] `mix sesame_dvr.storage audit`;
   - [x] `mix sesame_dvr.storage rebuild-hour-indexes`;
   - [x] `mix sesame_dvr.storage rebuild-catalog`;
