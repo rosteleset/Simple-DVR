@@ -70,14 +70,17 @@ defmodule SesameDvr.Storage.Migration do
 
     volume_status_summary = volume_status_summary(status_snapshot)
 
+    production_readiness = production_readiness(status_snapshot)
+
     report = %{
       command: :smoke,
       dryRun: true,
-      status: smoke_status(audit, camera_reports, status_snapshot),
+      status: smoke_status(audit, camera_reports),
       startedAt: DateTime.to_iso8601(started_at),
       completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
       mode: Config.storage(config).mode,
       volumeStatus: volume_status_summary,
+      productionReadiness: production_readiness,
       summary: smoke_summary(audit, camera_reports, status_snapshot),
       volumes: audit.volumes,
       cameras: camera_reports
@@ -122,10 +125,9 @@ defmodule SesameDvr.Storage.Migration do
 
   defp smoke_camera_status(_camera, _ranges, _latest, _latest_path_exists), do: "ok"
 
-  defp smoke_status(%{status: "error"}, _camera_reports, _status_snapshot), do: "error"
-
-  defp smoke_status(_audit, camera_reports, _status_snapshot) do
+  defp smoke_status(audit, camera_reports) do
     cond do
+      audit.status == "error" -> "error"
       Enum.any?(camera_reports, &(&1.status == "missing_latest_file")) -> "error"
       Enum.any?(camera_reports, &(&1.status == "stale_catalog")) -> "error"
       Enum.any?(camera_reports, &(&1.status == "no_archive")) -> "warning"
@@ -168,6 +170,73 @@ defmodule SesameDvr.Storage.Migration do
   end
 
   defp volume_status_summary(_status_snapshot), do: %{}
+
+  defp production_readiness(%{volumes: volumes}) when is_list(volumes) do
+    enabled = Enum.filter(volumes, &volume_enabled?/1)
+    online = Enum.filter(enabled, &Map.get(&1, :online))
+    writable = Enum.filter(enabled, &Map.get(&1, :writable))
+    exact_mountpoints = Enum.filter(enabled, &Map.get(&1, :exactMountpoint))
+    filesystem_groups = filesystem_groups(enabled)
+
+    shared_filesystems =
+      Enum.filter(filesystem_groups, &(length(Map.get(&1, :volumeIds, [])) > 1))
+
+    reasons =
+      []
+      |> maybe_reason(length(enabled) < 2, "less_than_two_enabled_volumes")
+      |> maybe_reason(length(online) < 2, "less_than_two_online_volumes")
+      |> maybe_reason(length(writable) < 2, "less_than_two_writable_volumes")
+      |> maybe_reason(
+        length(exact_mountpoints) < length(enabled),
+        "volumes_are_not_exact_mountpoints"
+      )
+      |> maybe_reason(shared_filesystems != [], "volumes_share_filesystem")
+      |> maybe_reason(filesystem_groups == [], "volume_filesystem_unknown")
+
+    %{
+      ready: reasons == [],
+      reasons: Enum.reverse(reasons),
+      requiredVolumes: 2,
+      enabledVolumes: length(enabled),
+      onlineVolumes: length(online),
+      writableVolumes: length(writable),
+      exactMountpointVolumes: length(exact_mountpoints),
+      distinctFilesystems: length(filesystem_groups),
+      sharedFilesystemGroups: shared_filesystems
+    }
+  end
+
+  defp production_readiness(_status_snapshot) do
+    %{
+      ready: false,
+      reasons: ["volume_status_unavailable"],
+      requiredVolumes: 2,
+      enabledVolumes: 0,
+      onlineVolumes: 0,
+      writableVolumes: 0,
+      exactMountpointVolumes: 0,
+      distinctFilesystems: 0,
+      sharedFilesystemGroups: []
+    }
+  end
+
+  defp volume_enabled?(volume), do: Map.get(volume, :enabled, true)
+
+  defp filesystem_groups(volumes) do
+    volumes
+    |> Enum.group_by(&Map.get(&1, :filesystem))
+    |> Enum.reject(fn {filesystem, _volumes} -> is_nil(filesystem) or filesystem == "" end)
+    |> Enum.map(fn {filesystem, grouped} ->
+      %{
+        filesystem: filesystem,
+        volumeIds: grouped |> Enum.map(&Map.get(&1, :id)) |> Enum.reject(&is_nil/1) |> Enum.sort()
+      }
+    end)
+    |> Enum.sort_by(& &1.filesystem)
+  end
+
+  defp maybe_reason(reasons, true, reason), do: [reason | reasons]
+  defp maybe_reason(reasons, false, _reason), do: reasons
 
   defp reverse_merge(%Config{} = config, opts) do
     {:ok, %{report: report, segments: segments, target_volume: target_volume}} =

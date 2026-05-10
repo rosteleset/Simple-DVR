@@ -140,6 +140,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
       "without_archive=#{report.summary.camerasWithoutArchive} " <>
       "gaps=#{report.summary.camerasWithGaps} stale_catalog=#{report.summary.staleCatalogCameras} " <>
       "missing_latest=#{report.summary.missingLatestFiles} " <>
+      "production_ready=#{get_in(report, [:productionReadiness, :ready])} " <>
       "segments=#{report.summary.segments}"
   end
 

@@ -201,6 +201,7 @@ from pathlib import Path
 
 doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 summary = doc.get("summary") or {}
+readiness = doc.get("productionReadiness") or {}
 
 def emit(key, value):
     if value not in (None, "", [], {}):
@@ -221,6 +222,16 @@ emit("cameras_with_gaps", summary.get("camerasWithGaps"))
 emit("stale_catalog_cameras", summary.get("staleCatalogCameras"))
 emit("missing_latest_files", summary.get("missingLatestFiles"))
 emit("segments", summary.get("segments"))
+emit("production_ready", readiness.get("ready"))
+emit("production_reasons", ",".join(readiness.get("reasons") or []))
+emit("distinct_filesystems", readiness.get("distinctFilesystems"))
+emit("exact_mountpoint_volumes", readiness.get("exactMountpointVolumes"))
+
+for group in readiness.get("sharedFilesystemGroups") or []:
+    filesystem = group.get("filesystem")
+    volume_ids = ",".join(group.get("volumeIds") or [])
+    if filesystem and volume_ids:
+        print(f"shared_filesystem={filesystem} volumes={volume_ids}")
 
 for camera in doc.get("cameras") or []:
     status = camera.get("status")

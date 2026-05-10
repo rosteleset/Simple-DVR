@@ -160,6 +160,45 @@ defmodule SesameDvr.Storage.MigrationTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "smoke reports production layout readiness without changing health status" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]},
+      cameras: []
+    }
+
+    same_filesystem =
+      production_status([
+        %{id: "dvr-a", filesystem: "/dev/sda1", mountpoint: volume_a.root},
+        %{id: "dvr-b", filesystem: "/dev/sda1", mountpoint: volume_b.root}
+      ])
+
+    assert {:ok, soft_report} =
+             Migration.run(config, :smoke, status_snapshot: same_filesystem)
+
+    assert soft_report.status == "ok"
+    assert soft_report.productionReadiness.ready == false
+    assert "volumes_share_filesystem" in soft_report.productionReadiness.reasons
+
+    distinct_filesystems =
+      production_status([
+        %{id: "dvr-a", filesystem: "/dev/sda1", mountpoint: volume_a.root},
+        %{id: "dvr-b", filesystem: "/dev/sdb1", mountpoint: volume_b.root}
+      ])
+
+    assert {:ok, ready_report} =
+             Migration.run(config, :smoke, status_snapshot: distinct_filesystems)
+
+    assert ready_report.status == "ok"
+    assert ready_report.productionReadiness.ready == true
+    assert ready_report.productionReadiness.distinctFilesystems == 2
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "migrates implicit legacy SingleVolume into catalog read path" do
     root = tmp_dir()
     camera = "cam1"
@@ -394,6 +433,28 @@ defmodule SesameDvr.Storage.MigrationTest do
 
   defp online_status(first, second) do
     online_status([first, second])
+  end
+
+  defp production_status(volumes) when is_list(volumes) do
+    %{
+      summary: %{
+        total: length(volumes),
+        online: Enum.count(volumes, &Map.get(&1, :online, true)),
+        writable: Enum.count(volumes, &Map.get(&1, :writable, true))
+      },
+      volumes:
+        Enum.map(volumes, fn volume ->
+          %{
+            id: Map.fetch!(volume, :id),
+            enabled: Map.get(volume, :enabled, true),
+            online: Map.get(volume, :online, true),
+            writable: Map.get(volume, :writable, true),
+            exactMountpoint: Map.get(volume, :exactMountpoint, true),
+            mountpoint: Map.get(volume, :mountpoint),
+            filesystem: Map.get(volume, :filesystem)
+          }
+        end)
+    }
   end
 
   defp write_segment(root, camera, hour_key, unix_ms, body \\ "segment") do

@@ -674,7 +674,11 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Add protected release storage helper:
   - [x] `scripts/sesame-dvr-storage.sh smoke`;
   - [x] bootstrap/installer installs it as `/usr/local/sbin/sesame-dvr-storage`;
-  - [x] artifact publisher exposes `sesame-dvr-storage.sh` in the registry.
+  - [x] artifact publisher exposes `sesame-dvr-storage.sh` in the registry;
+  - [x] smoke report includes informational `productionReadiness` fields:
+    whether 2+ enabled volumes are online/writable, exact mount points, and on
+    distinct filesystems. This is diagnostic only and never blocks runtime
+    use of same-filesystem or non-mountpoint volumes.
 
 ### Phase 12: API/UI
 
@@ -813,6 +817,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   deterministic conflict report.
 - [x] `mix sesame_dvr.storage smoke` reports storage/catalog/camera health
   before rollout without modifying catalog or hour-index files.
+- [x] Storage smoke reports production layout readiness as diagnostics without
+  restricting supported volume layouts.
 
 ## Главные риски
 
