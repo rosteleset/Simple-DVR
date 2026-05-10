@@ -49,27 +49,16 @@ defmodule SesameDvr.Storage.HourIndex do
         end
 
       :error ->
-        rebuild(camera, hour_key, hour_path, opts)
+        rebuild(camera, hour_key, hour_path, Keyword.put(opts, :quarantine_invalid_term, true))
     end
   end
 
   def rebuild(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
-    index =
-      case legacy_entries_for_hour(hour_key, opts) do
-        entries when is_list(entries) and entries != [] ->
-          from_legacy_entries(
-            camera,
-            hour_key,
-            entries,
-            Keyword.put_new(opts, :hour_path, hour_path)
-          )
+    index = build_index(camera, hour_key, hour_path, opts)
 
-        _other ->
-          build(camera, hour_key, hour_path, opts)
-      end
-
-    with :ok <- save(hour_path, index, opts) do
+    with :ok <- maybe_quarantine_invalid_term(hour_path, opts),
+         :ok <- save(hour_path, index, opts) do
       {:ok, index}
     end
   end
@@ -188,6 +177,42 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   def stale?(_hour_path, _index), do: true
+
+  defp build_index(camera, hour_key, hour_path, opts) do
+    case legacy_entries_for_hour(hour_key, opts) do
+      entries when is_list(entries) and entries != [] ->
+        from_legacy_entries(
+          camera,
+          hour_key,
+          entries,
+          Keyword.put_new(opts, :hour_path, hour_path)
+        )
+
+      _other ->
+        build(camera, hour_key, hour_path, opts)
+    end
+  end
+
+  defp maybe_quarantine_invalid_term(hour_path, opts) do
+    if Keyword.get(opts, :quarantine_invalid_term, false) and File.exists?(path(hour_path)) do
+      quarantine_invalid_term(hour_path)
+    else
+      :ok
+    end
+  end
+
+  defp quarantine_invalid_term(hour_path) do
+    source = path(hour_path)
+
+    target =
+      source <> ".invalid-#{System.system_time(:second)}-#{System.unique_integer([:positive])}"
+
+    case File.rename(source, target) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
 
   defp scan_segments(camera, hour_key, hour_path) do
     hour_path

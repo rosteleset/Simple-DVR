@@ -52,6 +52,30 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "quarantines invalid term before rebuilding an hour index" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/13"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 13:00:00Z], :millisecond)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+    File.write!(HourIndex.path(hour_path), "not-a-term")
+
+    assert {:ok, index} = HourIndex.ensure("cam1", hour_key, hour_path)
+    assert index.summary.count == 1
+    assert {:ok, _loaded} = HourIndex.load(hour_path)
+
+    assert [quarantined] =
+             hour_path
+             |> Path.join(".hour_index.term.invalid-*")
+             |> Path.wildcard(match_dot: true)
+
+    assert File.read!(quarantined) == "not-a-term"
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "upserts exact metadata for a committed archive fMP4 segment" do
     root = tmp_dir()
     hour_key = "2026/05/09/14"

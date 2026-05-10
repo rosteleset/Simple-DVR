@@ -400,7 +400,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Implement stale/missing detection:
   - if index missing -> scan and write;
   - if fingerprint stale -> rescan only this hour.
-- [ ] Add invalid-term quarantine:
+- [x] Add invalid-term quarantine:
   - if invalid term -> quarantine/overwrite after successful scan.
 - [x] Add hour-index import from legacy snapshot entries:
   - group entries by hour;
@@ -414,7 +414,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - build hour index from scan;
   - build hour index from legacy `.segment_index.term`;
   - stale index rebuild.
-- [ ] Add tests:
+- [x] Add tests:
   - invalid term recovery.
 
 ### Phase 3: per-volume `GlobalCatalog`
