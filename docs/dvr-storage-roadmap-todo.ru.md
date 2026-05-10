@@ -553,13 +553,18 @@ Legacy URLs may remain supported while old player/cache links exist:
 ### Phase 8: self-initializing fMP4 writer
 
 - [x] Add native writer mode in `ffmpeg_nif` for self-initializing `.fmp4`
-  segments as an opt-in optimization after the bridge is validated in
-  production:
-  - NIF writes complete self-initializing `.fmp4` files into DVR temp staging;
-  - Elixir committer copies them through the same storage write target contract;
+  segments:
+  - NIF requests the next write target from Elixir before opening each segment;
+  - Elixir keeps storage policy, online/offline volume state, fallback and
+    catalog/index ownership;
+  - NIF writes complete self-initializing `.fmp4` files directly to a temp file
+    beside the final segment path;
+  - NIF atomically renames the temp file to the final segment filename;
   - volume selection, fallback, index/catalog updates, and cleanup remain in
     the existing Elixir path;
-  - rollout is guarded by `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`.
+  - rollout is guarded by `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`;
+  - direct writer is the default archive writer path and can be disabled with
+    `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
 - [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
   - write NIF fragments into DVR temp staging;
   - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;

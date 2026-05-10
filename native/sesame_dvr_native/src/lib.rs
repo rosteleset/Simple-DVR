@@ -1818,7 +1818,20 @@ fn write_direct_archive_packet(
     }
 
     if segment.is_none() {
-        *segment = Some(open_direct_archive_segment(config, output_templates)?);
+        let hevc_repair_packet = if info.medium == media::Type::Video
+            && info.codec_id == codec::Id::HEVC
+            && packet.is_key()
+        {
+            packet.data().map(|data| (mapped, data))
+        } else {
+            None
+        };
+
+        *segment = Some(open_direct_archive_segment(
+            config,
+            output_templates,
+            hevc_repair_packet,
+        )?);
     } else if should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref()) {
         if let Some(closing) = segment.take() {
             let finish_start = Instant::now();
@@ -1826,7 +1839,20 @@ fn write_direct_archive_packet(
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         }
 
-        *segment = Some(open_direct_archive_segment(config, output_templates)?);
+        let hevc_repair_packet = if info.medium == media::Type::Video
+            && info.codec_id == codec::Id::HEVC
+            && packet.is_key()
+        {
+            packet.data().map(|data| (mapped, data))
+        } else {
+            None
+        };
+
+        *segment = Some(open_direct_archive_segment(
+            config,
+            output_templates,
+            hevc_repair_packet,
+        )?);
     }
 
     let Some(segment) = segment.as_mut() else {
@@ -1891,6 +1917,7 @@ fn should_rotate_direct_archive_segment(
 fn open_direct_archive_segment(
     config: &IngestConfig,
     output_templates: &[OutputStreamTemplate],
+    hevc_repair_packet: Option<(usize, &[u8])>,
 ) -> Result<DirectArchiveSegment, String> {
     let started_unix_ms = unix_epoch_ms();
     let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
@@ -1908,6 +1935,14 @@ fn open_direct_archive_segment(
             .map_err(|e| format!("direct_output_stream_create_failed:{e}"))?;
         ost.set_parameters(template.parameters.clone());
         set_output_codec_tag(&mut ost, template.codec_id);
+    }
+
+    if let Some((output_stream_index, packet_data)) = hevc_repair_packet {
+        if output_hevc_extradata_needs_packet_repair(&mut octx, output_stream_index)
+            .unwrap_or(false)
+        {
+            let _ = repair_output_hevc_extradata(&mut octx, output_stream_index, packet_data)?;
+        }
     }
 
     let mut output_options = Dictionary::new();
