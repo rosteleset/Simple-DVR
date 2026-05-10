@@ -943,12 +943,14 @@ defmodule SesameDvr.Web.RouterTest do
     first_alias = String.replace_suffix(first_relative, ".fmp4", ".m4s")
     second_alias = String.replace_suffix(second_relative, ".fmp4", ".m4s")
 
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}?init=1")
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}?init=1")
-    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}",BYTERANGE=)
+    assert conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}",BYTERANGE="#{first.init_length}@0")
 
-    refute conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}",BYTERANGE=)
+    assert conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}",BYTERANGE="#{second.init_length}@0")
+
+    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}?init=1")
+    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}?init=1")
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"

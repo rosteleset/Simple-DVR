@@ -120,7 +120,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       case MP4SegmentInfo.for_file(full_path) do
         {:ok, info} ->
           playlist_entry
-          |> Map.put(:init_uri, segment_init_uri(segment_uri))
+          |> Map.put(:init_uri, segment_uri)
+          |> Map.put(:init_byterange, info.init)
           |> Map.put(:segment_byterange, info.media)
           |> Map.put(:init_discontinuity_key, :self_initializing_fmp4)
           |> maybe_put_exact_duration(info)
@@ -161,11 +162,6 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     else
       uri
     end
-  end
-
-  defp segment_init_uri(segment_uri) do
-    separator = if String.contains?(segment_uri, "?"), do: "&", else: "?"
-    segment_uri <> separator <> "init=1"
   end
 
   defp segment_full_path(%Config{} = config, camera_name, segments_root, entry) do
