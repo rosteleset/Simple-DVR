@@ -4,6 +4,9 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.Web.HLSMasterPlaylist
 
@@ -51,6 +54,33 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
   } do
     put_hevc_metadata(camera)
     write_init_with_hvcc(segments_root, camera.name)
+
+    assert {:ok, playlist} =
+             HLSMasterPlaylist.build(camera, "/#{camera.name}/index.fmp4.m3u8?media=1")
+
+    assert playlist =~ ~s(CODECS="hvc1.1.2.H150.90,mp4a.40.2")
+  end
+
+  test "uses HEVC hvcC metadata from configured storage write volume", %{
+    camera: camera,
+    segments_root: legacy_segments_root
+  } do
+    root = Path.dirname(legacy_segments_root)
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _state -> config end)
+    put_hevc_metadata(camera)
+    write_init_with_hvcc(Path.join(volume.root, "segments"), camera.name)
 
     assert {:ok, playlist} =
              HLSMasterPlaylist.build(camera, "/#{camera.name}/index.fmp4.m3u8?media=1")

@@ -4,10 +4,10 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   import Bitwise
 
   alias SesameDvr.Camera.FFprobeStore
-  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.InitMap
+  alias SesameDvr.Storage.ArchiveStorage
 
   @fallback_bandwidth 120_000
   @playlist_resources MapSet.new([
@@ -128,7 +128,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   defp hevc_codec_string_from_init(%Camera{name: camera_name}, opts)
        when is_binary(camera_name) do
     config = Store.get()
-    segments_root = Config.segments_root(config)
+    segments_root = ArchiveStorage.segments_root(config)
     init_path = init_path_for_master(segments_root, camera_name, opts)
 
     with {:ok, data} <- File.read(init_path),
