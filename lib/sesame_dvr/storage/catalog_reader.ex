@@ -8,6 +8,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeStatus
 
   def load(%Config{} = config, opts \\ []) do
@@ -240,7 +241,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   defp placement_entries(volumes_by_id, camera_name, %{volume_id: volume_id} = placement, opts) do
     with %Volume{} = volume <- Map.get(volumes_by_id, volume_id),
          hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path),
-         {:ok, index} <- load_hour_index(volume, camera_name, hour_path, opts) do
+         {:ok, index} <- load_hour_index(volume, camera_name, placement, opts) do
       index.segments
       |> Enum.map(&segment_entry(index, volume, &1))
     else
@@ -248,14 +249,21 @@ defmodule SesameDvr.Storage.CatalogReader do
     end
   end
 
-  defp load_hour_index(%Volume{} = volume, camera_name, hour_path, opts) do
+  defp load_hour_index(%Volume{} = volume, camera_name, %{hour_path: hour_path} = placement, opts) do
     full_path = Path.join(volume.root, hour_path)
+    generation = Map.get(placement, :generation)
 
     if Keyword.get(opts, :ensure_indexes, false) do
       hour_key = hour_path_to_key(hour_path, camera_name)
       HourIndex.ensure(camera_name, hour_key, full_path, opts)
     else
-      HourIndex.load(full_path)
+      HourIndexCache.get_or_load(
+        volume.id,
+        hour_path,
+        generation,
+        fn -> HourIndex.load(full_path) end,
+        opts
+      )
     end
   end
 

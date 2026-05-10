@@ -88,6 +88,7 @@ defmodule SesameDvr.Storage.HourIndex do
         |> RangeBuilder.from_entries(segment_duration)
 
       now = System.system_time(:second)
+      generation = generation_now()
 
       index =
         index
@@ -95,7 +96,7 @@ defmodule SesameDvr.Storage.HourIndex do
         |> Map.put(:camera, camera)
         |> Map.put(:hour_key, hour_key)
         |> Map.put(:layout, layout_for_segments(segments))
-        |> Map.put(:generation, now)
+        |> Map.put(:generation, generation)
         |> Map.put_new(:created_at_unix, now)
         |> Map.put(:updated_at_unix, now)
         |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments))
@@ -115,13 +116,14 @@ defmodule SesameDvr.Storage.HourIndex do
     entries = Enum.map(segments, &segment_to_entry(hour_key, &1))
     ranges = RangeBuilder.from_entries(entries, segment_duration)
     now = System.system_time(:second)
+    generation = generation_now()
 
     %{
       version: @version,
       camera: camera,
       hour_key: hour_key,
       layout: layout_for_segments(segments),
-      generation: now,
+      generation: generation,
       created_at_unix: now,
       updated_at_unix: now,
       folder_fingerprint: folder_fingerprint(hour_path, segments),
@@ -155,13 +157,14 @@ defmodule SesameDvr.Storage.HourIndex do
       |> RangeBuilder.from_entries(segment_duration)
 
     now = System.system_time(:second)
+    generation = generation_now()
 
     %{
       version: @version,
       camera: camera,
       hour_key: hour_key,
       layout: layout_for_segments(segments),
-      generation: now,
+      generation: generation,
       created_at_unix: now,
       updated_at_unix: now,
       folder_fingerprint: %{mtime: nil, size: nil, file_count: length(segments)},
@@ -497,6 +500,11 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp validate(_index), do: :error
+
+  defp generation_now do
+    System.system_time(:millisecond) * 1_000_000 +
+      System.unique_integer([:positive, :monotonic])
+  end
 
   defp safe_ls(path) do
     case File.ls(path) do

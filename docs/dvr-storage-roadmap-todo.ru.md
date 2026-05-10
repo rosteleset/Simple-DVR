@@ -439,7 +439,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] same `{camera, hour_key, filename, unix_ms}` with different size -> conflict
     report and warning event;
   - [x] checksum only when needed to resolve equal-size suspicious duplicates.
-- [ ] Implement catalog cache invalidation by `{volume_id, hour_path,
+- [x] Implement catalog cache invalidation by `{volume_id, hour_path,
   generation}`.
 - [x] Add tests:
   - merge catalogs from two volumes.

@@ -1,0 +1,120 @@
+defmodule SesameDvr.Storage.HourIndexCache do
+  @moduledoc false
+
+  @table :sesame_dvr_storage_hour_index_cache
+  @default_max_size 512
+
+  def get_or_load(volume_id, hour_path, generation, loader, opts \\ [])
+      when is_binary(volume_id) and is_binary(hour_path) and is_function(loader, 0) do
+    if cache_enabled?(generation, opts) do
+      get_or_load_cached(volume_id, hour_path, generation, loader, opts)
+    else
+      loader.()
+    end
+  end
+
+  def clear do
+    case :ets.whereis(@table) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
+    end
+  end
+
+  def size do
+    case :ets.whereis(@table) do
+      :undefined -> 0
+      table -> :ets.info(table, :size)
+    end
+  end
+
+  defp get_or_load_cached(volume_id, hour_path, generation, loader, opts) do
+    table = ensure_table()
+    key = {volume_id, hour_path, generation}
+
+    case :ets.lookup(table, key) do
+      [{^key, index, _inserted_at_ms}] ->
+        {:ok, index}
+
+      [] ->
+        case loader.() do
+          {:ok, index} = result ->
+            prune_old_generations(table, volume_id, hour_path, generation)
+            :ets.insert(table, {key, index, System.monotonic_time(:millisecond)})
+            prune_to_max_size(table, max_size(opts))
+            result
+
+          other ->
+            other
+        end
+    end
+  end
+
+  defp cache_enabled?(nil, _opts), do: false
+
+  defp cache_enabled?(_generation, opts) do
+    Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0
+  end
+
+  defp max_size(opts) do
+    opts
+    |> Keyword.get_lazy(:hour_index_cache_max_size, fn ->
+      Application.get_env(:sesame_dvr, :storage_hour_index_cache_max_size, @default_max_size)
+    end)
+    |> normalize_max_size()
+  end
+
+  defp normalize_max_size(value) when is_integer(value), do: value
+  defp normalize_max_size(_value), do: @default_max_size
+
+  defp ensure_table do
+    case :ets.whereis(@table) do
+      :undefined ->
+        try do
+          :ets.new(@table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @table
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp prune_old_generations(table, volume_id, hour_path, generation) do
+    table
+    |> :ets.tab2list()
+    |> Enum.filter(fn
+      {{^volume_id, ^hour_path, _other_generation}, _index, _inserted_at_ms} -> true
+      _entry -> false
+    end)
+    |> Enum.each(fn
+      {{^volume_id, ^hour_path, ^generation}, _index, _inserted_at_ms} ->
+        :ok
+
+      {key, _index, _inserted_at_ms} ->
+        :ets.delete(table, key)
+    end)
+  end
+
+  defp prune_to_max_size(table, max_size) when is_integer(max_size) and max_size > 0 do
+    current_size = :ets.info(table, :size)
+
+    if current_size > max_size do
+      table
+      |> :ets.tab2list()
+      |> Enum.sort_by(fn {_key, _index, inserted_at_ms} -> inserted_at_ms end)
+      |> Enum.take(current_size - max_size)
+      |> Enum.each(fn {key, _index, _inserted_at_ms} -> :ets.delete(table, key) end)
+    end
+
+    :ok
+  end
+
+  defp prune_to_max_size(_table, _max_size), do: :ok
+end
