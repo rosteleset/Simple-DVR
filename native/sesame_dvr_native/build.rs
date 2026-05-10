@@ -6,9 +6,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(libavcodec_bsf_has_internal)");
 
     let header = find_bsf_header().unwrap_or_else(|| {
-        panic!(
-            "libavcodec/bsf.h not found; cannot choose AVBSFContext ABI layout safely"
-        )
+        panic!("libavcodec/bsf.h not found; cannot choose AVBSFContext ABI layout safely")
     });
 
     println!("cargo:rerun-if-changed={}", header.display());

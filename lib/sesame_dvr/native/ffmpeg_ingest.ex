@@ -285,7 +285,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.fetch!(opts, :segment_duration),
       Map.get(opts, :rtsp_transport_tcp, false),
       Map.get(opts, :copy_audio, true),
-      Map.get(opts, :output_mode, "hls_fmp4_fragments")
+      Map.get(opts, :output_mode, "hls_fmp4_fragments"),
+      Map.get(opts, :target_request_pid)
     )
   rescue
     error -> {:error, error}
@@ -315,6 +316,32 @@ defmodule SesameDvr.Native.FFmpegIngest do
     error -> {:error, error}
   catch
     :exit, reason -> {:error, reason}
+  end
+
+  def resolve_archive_target(request_id, {:ok, target})
+      when is_integer(request_id) and is_map(target) do
+    nif_resolve_archive_target(
+      request_id,
+      true,
+      Map.get(target, :volume_id) || "",
+      Map.get(target, :tmp_path) || "",
+      Map.get(target, :segment_path) || "",
+      Map.get(target, :relative) || "",
+      Map.get(target, :hour_key) || "",
+      ""
+    )
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def resolve_archive_target(request_id, {:error, reason}) when is_integer(request_id) do
+    nif_resolve_archive_target(request_id, false, "", "", "", "", "", inspect(reason))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
   end
 
   def export_mp4(input_url, output_path) when is_binary(input_url) and is_binary(output_path) do
@@ -703,7 +730,20 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _duration,
          _rtsp,
          _audio,
-         _output_mode
+         _output_mode,
+         _target_request_pid
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_resolve_archive_target(
+         _request_id,
+         _ok,
+         _volume_id,
+         _tmp_path,
+         _segment_path,
+         _relative,
+         _hour_key,
+         _reason
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

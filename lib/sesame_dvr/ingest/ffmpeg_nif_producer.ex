@@ -9,6 +9,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.DVR.InitMap
   alias SesameDvr.Ingest.ArchiveFMP4Committer
+  alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.HLSFragmentCommitter
@@ -209,12 +210,25 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       segment_duration: config.segment_duration,
       rtsp_transport_tcp: rtsp_source?(camera.source),
       copy_audio: copy_audio?(camera),
-      output_mode: Map.fetch!(output, :output_mode)
+      output_mode: Map.fetch!(output, :output_mode),
+      target_request_pid: ArchiveTargetBroker.pid()
     }
   end
 
   defp producer_output(%Config{} = config, %Camera{} = camera) do
     cond do
+      archive_fmp4_direct_writer_enabled?(config) ->
+        dir = FileContract.producer_staging_camera_path(config, camera)
+
+        %{
+          root: FileContract.producer_staging_root(config),
+          dir: dir,
+          playlist_path: Path.join(dir, "index.m3u8"),
+          segment_pattern: Path.join(dir, "%s000.fmp4"),
+          output_mode: "archive_fmp4_direct",
+          committer: :archive_fmp4_direct
+        }
+
       archive_fmp4_committer_enabled?(config) ->
         dir = FileContract.producer_staging_camera_path(config, camera)
 
@@ -262,6 +276,11 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp archive_fmp4_committer_enabled?(_config), do: false
 
+  defp archive_fmp4_direct_writer_enabled?(%Config{} = config) do
+    archive_fmp4_committer_enabled?(config) and
+      enabled_env?("SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER")
+  end
+
   defp start_archive_committer(
          config,
          camera,
@@ -283,6 +302,14 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       {:ok, %{pid: pid, module: ArchiveFMP4Committer}}
     end
   end
+
+  defp start_archive_committer(
+         _config,
+         _camera,
+         %{committer: :archive_fmp4_direct},
+         _init_filename
+       ),
+       do: {:ok, %{}}
 
   defp start_archive_committer(_config, _camera, _output, _init_filename), do: {:ok, %{}}
 

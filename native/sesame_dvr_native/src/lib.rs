@@ -6,12 +6,14 @@ use ffmpeg::{
 };
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
-use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
+use rustler::types::tuple;
+use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,11 +39,16 @@ const HEVC_NAL_PPS: u8 = 34;
 static ACTIVE_INGEST_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static INGEST_THREAD_REGISTRY: Lazy<Mutex<HashMap<i64, Weak<SharedState>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static ARCHIVE_TARGET_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+static ARCHIVE_TARGET_REQUESTS: Lazy<
+    Mutex<HashMap<u64, SyncSender<Result<ArchiveTarget, String>>>>,
+> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone, Copy)]
 enum IngestOutputMode {
     HlsFmp4Fragments,
     ArchiveFmp4Segments,
+    ArchiveFmp4Direct,
 }
 
 impl IngestOutputMode {
@@ -49,6 +56,7 @@ impl IngestOutputMode {
         match value {
             "" | "hls_fmp4_fragments" => Some(Self::HlsFmp4Fragments),
             "archive_fmp4_segments" => Some(Self::ArchiveFmp4Segments),
+            "archive_fmp4_direct" => Some(Self::ArchiveFmp4Direct),
             _ => None,
         }
     }
@@ -57,6 +65,7 @@ impl IngestOutputMode {
         match self {
             Self::HlsFmp4Fragments => "hls_fmp4_fragments",
             Self::ArchiveFmp4Segments => "archive_fmp4_segments",
+            Self::ArchiveFmp4Direct => "archive_fmp4_direct",
         }
     }
 }
@@ -68,7 +77,9 @@ mod atoms {
         feature_disabled,
         running,
         stopped,
-        failed
+        failed,
+        sesame_dvr_archive_target_request,
+        sesame_dvr_archive_segment_committed
     }
 }
 
@@ -83,7 +94,33 @@ struct IngestConfig {
     rtsp_transport_tcp: bool,
     copy_audio: bool,
     output_mode: IngestOutputMode,
+    target_request_pid: Option<LocalPid>,
     timestamp_plan: license_guard::IngestTimestampPlan,
+}
+
+#[derive(Clone)]
+struct ArchiveTarget {
+    volume_id: String,
+    tmp_path: String,
+    segment_path: String,
+    relative: String,
+    hour_key: String,
+}
+
+struct OutputStreamTemplate {
+    mapped: usize,
+    codec_id: codec::Id,
+    parameters: codec::Parameters,
+}
+
+struct DirectArchiveSegment {
+    target: ArchiveTarget,
+    octx: format::context::Output,
+    pending_packets: Vec<Option<ffmpeg::Packet>>,
+    timestamp_states: Vec<TimestampState>,
+    opened_at: Instant,
+    started_unix_ms: u64,
+    duration_seconds: f64,
 }
 
 struct SharedState {
@@ -409,6 +446,7 @@ fn nif_start<'a>(
     rtsp_transport_tcp: bool,
     copy_audio: bool,
     output_mode: String,
+    target_request_pid: Option<LocalPid>,
 ) -> NifResult<Term<'a>> {
     if let Err(error) = license_guard::require_any(&["ffmpeg_ingest", "ffmpeg_nif"]) {
         return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
@@ -454,6 +492,7 @@ fn nif_start<'a>(
         rtsp_transport_tcp,
         copy_audio,
         output_mode,
+        target_request_pid,
         timestamp_plan,
     };
 
@@ -683,6 +722,129 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats.last_packet_unix_ms.load(Ordering::Relaxed),
         )?
         .map_put("metadata", metadata_term(env, metadata.as_ref())?)
+}
+
+#[rustler::nif]
+fn nif_resolve_archive_target(
+    request_id: u64,
+    ok: bool,
+    volume_id: String,
+    tmp_path: String,
+    segment_path: String,
+    relative: String,
+    hour_key: String,
+    reason: String,
+) -> Atom {
+    let sender = ARCHIVE_TARGET_REQUESTS
+        .lock()
+        .ok()
+        .and_then(|mut requests| requests.remove(&request_id));
+
+    if let Some(sender) = sender {
+        let result = if ok {
+            Ok(ArchiveTarget {
+                volume_id,
+                tmp_path,
+                segment_path,
+                relative,
+                hour_key,
+            })
+        } else {
+            Err(reason)
+        };
+
+        let _ = sender.send(result);
+    }
+
+    atoms::ok()
+}
+
+fn request_archive_target(
+    config: &IngestConfig,
+    unix_ms: u64,
+    timeout: Duration,
+) -> Result<ArchiveTarget, String> {
+    let Some(pid) = config.target_request_pid else {
+        return Err("archive_target_request_pid_not_configured".to_string());
+    };
+
+    let request_id = ARCHIVE_TARGET_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let (sender, receiver) = mpsc::sync_channel(1);
+
+    {
+        let mut requests = ARCHIVE_TARGET_REQUESTS
+            .lock()
+            .map_err(|_| "archive_target_request_lock_poisoned".to_string())?;
+        requests.insert(request_id, sender);
+    }
+
+    let send_result = {
+        let mut env = OwnedEnv::new();
+        let camera_name = config.camera_name.clone();
+
+        env.send_and_clear(&pid, |env| {
+            (
+                atoms::sesame_dvr_archive_target_request(),
+                request_id,
+                camera_name,
+                unix_ms,
+            )
+                .encode(env)
+        })
+    };
+
+    if send_result.is_err() {
+        remove_archive_target_request(request_id);
+        return Err("archive_target_request_send_failed".to_string());
+    }
+
+    match receiver.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(_timeout) => {
+            remove_archive_target_request(request_id);
+            Err("archive_target_request_timeout".to_string())
+        }
+    }
+}
+
+fn remove_archive_target_request(request_id: u64) {
+    if let Ok(mut requests) = ARCHIVE_TARGET_REQUESTS.lock() {
+        requests.remove(&request_id);
+    }
+}
+
+fn notify_archive_segment_committed(
+    config: &IngestConfig,
+    target: &ArchiveTarget,
+    unix_ms: u64,
+    duration: f64,
+) {
+    let Some(pid) = config.target_request_pid else {
+        return;
+    };
+
+    let mut env = OwnedEnv::new();
+    let camera_name = config.camera_name.clone();
+    let volume_id = target.volume_id.clone();
+    let segment_path = target.segment_path.clone();
+    let relative = target.relative.clone();
+    let hour_key = target.hour_key.clone();
+
+    let _ = env.send_and_clear(&pid, |env| {
+        tuple::make_tuple(
+            env,
+            &[
+                atoms::sesame_dvr_archive_segment_committed().encode(env),
+                camera_name.encode(env),
+                volume_id.encode(env),
+                segment_path.encode(env),
+                relative.encode(env),
+                hour_key.encode(env),
+                unix_ms.encode(env),
+                duration.encode(env),
+            ],
+        )
+    });
 }
 
 fn metadata_term<'a>(env: Env<'a>, metadata: Option<&IngestMetadata>) -> NifResult<Term<'a>> {
@@ -1115,6 +1277,10 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     add_elapsed_ns(&shared.stats.input_open_ns, input_open_start);
     store_metadata(&shared, input_metadata(&ictx));
 
+    if matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct) {
+        return run_archive_fmp4_direct(config, shared, ictx);
+    }
+
     let output_setup_start = Instant::now();
     let (mut octx, output_options) = output_context(&config)?;
 
@@ -1376,6 +1542,433 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     add_elapsed_ns(&shared.stats.finish_ns, finish_start);
 
     ingest_result.and(cleanup_result)
+}
+
+fn run_archive_fmp4_direct(
+    config: IngestConfig,
+    shared: Arc<SharedState>,
+    mut ictx: format::context::Input,
+) -> Result<(), String> {
+    let output_setup_start = Instant::now();
+    let input_stream_infos = input_stream_infos(&ictx);
+    let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
+    let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
+    let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
+    let mut generated_next_dts = vec![None; ictx.nb_streams() as usize];
+    let mut bitstream_filters = (0..ictx.nb_streams())
+        .map(|_| None)
+        .collect::<Vec<Option<BitstreamFilter>>>();
+    let mut ost_index = 0i32;
+    let mut video_selected = false;
+    let mut audio_selected = false;
+
+    for (ist_index, ist) in ictx.streams().enumerate() {
+        let parameters = ist.parameters();
+        let medium = parameters.medium();
+        let codec_id = parameters.id();
+
+        ist_time_bases[ist_index] = ist.time_base();
+        generated_durations[ist_index] =
+            estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
+
+        let include = match medium {
+            media::Type::Video if !video_selected => {
+                video_selected = true;
+                true
+            }
+            media::Type::Audio
+                if config.copy_audio && hls_audio_codec_compatible(codec_id) && !audio_selected =>
+            {
+                audio_selected = true;
+                true
+            }
+            _ => false,
+        };
+
+        if !include {
+            continue;
+        }
+
+        stream_mapping[ist_index] = ost_index;
+        ost_index += 1;
+
+        if medium == media::Type::Audio && codec_id == codec::Id::AAC {
+            bitstream_filters[ist_index] = Some(BitstreamFilter::aac_adtstoasc(
+                &parameters,
+                ist.time_base(),
+            )?);
+        }
+    }
+
+    if !video_selected {
+        return Err("no_video_stream".to_string());
+    }
+
+    let output_templates = output_stream_templates(&ictx, &stream_mapping, &bitstream_filters)?;
+    add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
+
+    let mut packets = ictx.packets();
+    let mut segment: Option<DirectArchiveSegment> = None;
+    let mut ingest_result = Ok(());
+
+    loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let input_read_start = Instant::now();
+        let next_packet = packets.next();
+        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+
+        let Some((stream, packet)) = next_packet else {
+            break;
+        };
+
+        let ist_index = stream.index();
+        let Some(info) = input_stream_infos.get(ist_index) else {
+            continue;
+        };
+
+        count_packet_stats(&shared, info.medium);
+
+        let packet_result = process_direct_archive_packet(
+            &config,
+            &shared,
+            &input_stream_infos,
+            ist_index,
+            packet,
+            &ist_time_bases,
+            &generated_durations,
+            &mut generated_next_dts,
+            &stream_mapping,
+            &mut bitstream_filters,
+            &output_templates,
+            &mut segment,
+        );
+
+        if let Err(reason) = packet_result {
+            ingest_result = Err(reason);
+            break;
+        }
+    }
+
+    if let Some(segment) = segment.take() {
+        let finish_start = Instant::now();
+        let result = close_direct_archive_segment(&config, segment);
+        add_elapsed_ns(&shared.stats.finish_ns, finish_start);
+
+        if ingest_result.is_ok() {
+            ingest_result = result;
+        }
+    }
+
+    ingest_result
+}
+
+fn input_stream_infos(ictx: &format::context::Input) -> Vec<InputStreamInfo> {
+    ictx.streams()
+        .map(|stream| {
+            let parameters = stream.parameters();
+            let medium = parameters.medium();
+            let codec_id = parameters.id();
+            let audio_sample_rate = if medium == media::Type::Audio {
+                unsafe { positive_u32((*parameters.as_ptr()).sample_rate) }
+            } else {
+                None
+            };
+
+            InputStreamInfo {
+                medium,
+                codec_id,
+                audio_sample_rate,
+                h264_parameter_sets: h264_parameter_sets(&stream),
+                hevc_parameter_sets: hevc_parameter_sets(&stream),
+            }
+        })
+        .collect()
+}
+
+fn output_stream_templates(
+    ictx: &format::context::Input,
+    stream_mapping: &[i32],
+    bitstream_filters: &[Option<BitstreamFilter>],
+) -> Result<Vec<OutputStreamTemplate>, String> {
+    let mut templates = Vec::new();
+
+    for (ist_index, ist) in ictx.streams().enumerate() {
+        let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+
+        if mapped < 0 {
+            continue;
+        }
+
+        let parameters = match bitstream_filters.get(ist_index).and_then(Option::as_ref) {
+            Some(filter) => filter.output_parameters()?,
+            None => ist.parameters().clone(),
+        };
+
+        templates.push(OutputStreamTemplate {
+            mapped: mapped as usize,
+            codec_id: ist.parameters().id(),
+            parameters,
+        });
+    }
+
+    templates.sort_by_key(|template| template.mapped);
+    Ok(templates)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_direct_archive_packet(
+    config: &IngestConfig,
+    shared: &SharedState,
+    input_stream_infos: &[InputStreamInfo],
+    ist_index: usize,
+    mut packet: ffmpeg::Packet,
+    ist_time_bases: &[Rational],
+    generated_durations: &[i64],
+    generated_next_dts: &mut [Option<i64>],
+    stream_mapping: &[i32],
+    bitstream_filters: &mut [Option<BitstreamFilter>],
+    output_templates: &[OutputStreamTemplate],
+    segment: &mut Option<DirectArchiveSegment>,
+) -> Result<(), String> {
+    let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+    let info = input_stream_infos
+        .get(ist_index)
+        .ok_or_else(|| "input_stream_info_missing".to_string())?;
+
+    if mapped < 0 {
+        maybe_broadcast_webrtc_sample(
+            config,
+            info,
+            &packet,
+            ist_time_bases[ist_index],
+            generated_durations[ist_index],
+        );
+        shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    fill_missing_input_timestamps(
+        &mut packet,
+        &mut generated_next_dts[ist_index],
+        generated_durations[ist_index],
+    );
+    maybe_broadcast_webrtc_sample(
+        config,
+        info,
+        &packet,
+        ist_time_bases[ist_index],
+        generated_durations[ist_index],
+    );
+
+    if let Some(filter) = bitstream_filters
+        .get_mut(ist_index)
+        .and_then(Option::as_mut)
+    {
+        for packet in filter.filter_packet(packet)? {
+            write_direct_archive_packet(
+                config,
+                shared,
+                info,
+                ist_index,
+                mapped as usize,
+                packet,
+                ist_time_bases,
+                generated_durations,
+                output_templates,
+                segment,
+            )?;
+        }
+
+        return Ok(());
+    }
+
+    write_direct_archive_packet(
+        config,
+        shared,
+        info,
+        ist_index,
+        mapped as usize,
+        packet,
+        ist_time_bases,
+        generated_durations,
+        output_templates,
+        segment,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_direct_archive_packet(
+    config: &IngestConfig,
+    shared: &SharedState,
+    info: &InputStreamInfo,
+    ist_index: usize,
+    mapped: usize,
+    mut packet: ffmpeg::Packet,
+    ist_time_bases: &[Rational],
+    generated_durations: &[i64],
+    output_templates: &[OutputStreamTemplate],
+    segment: &mut Option<DirectArchiveSegment>,
+) -> Result<(), String> {
+    if segment.is_none() && !(info.medium == media::Type::Video && packet.is_key()) {
+        shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    if segment.is_none() {
+        *segment = Some(open_direct_archive_segment(config, output_templates)?);
+    } else if should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref()) {
+        if let Some(closing) = segment.take() {
+            let finish_start = Instant::now();
+            close_direct_archive_segment(config, closing)?;
+            add_elapsed_ns(&shared.stats.finish_ns, finish_start);
+        }
+
+        *segment = Some(open_direct_archive_segment(config, output_templates)?);
+    }
+
+    let Some(segment) = segment.as_mut() else {
+        return Err("direct_archive_segment_not_open".to_string());
+    };
+
+    let ost = segment
+        .octx
+        .stream(mapped)
+        .ok_or_else(|| "output_stream_missing".to_string())?;
+    let output_time_base = ost.time_base();
+
+    let timestamp_start = Instant::now();
+    packet.rescale_ts(ist_time_bases[ist_index], output_time_base);
+    normalize_packet_duration(
+        &mut packet,
+        ist_time_bases[ist_index],
+        output_time_base,
+        generated_durations[ist_index],
+    );
+    packet.set_position(-1);
+    packet.set_stream(mapped);
+    normalize_packet_timestamps(
+        &mut packet,
+        &mut segment.timestamp_states[mapped],
+        &config.timestamp_plan,
+    );
+    update_direct_archive_duration(segment, &packet, output_time_base);
+    add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
+
+    let write_start = Instant::now();
+    write_packet_with_next_duration(
+        packet,
+        &mut segment.pending_packets[mapped],
+        &mut segment.octx,
+    )
+    .map(|result| {
+        add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+        result
+    })
+    .map_err(|reason| {
+        add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+        reason
+    })
+}
+
+fn should_rotate_direct_archive_segment(
+    config: &IngestConfig,
+    info: &InputStreamInfo,
+    packet: &ffmpeg::Packet,
+    segment: Option<&DirectArchiveSegment>,
+) -> bool {
+    let Some(segment) = segment else {
+        return false;
+    };
+
+    info.medium == media::Type::Video
+        && packet.is_key()
+        && segment.opened_at.elapsed().as_secs_f64() >= config.segment_duration
+}
+
+fn open_direct_archive_segment(
+    config: &IngestConfig,
+    output_templates: &[OutputStreamTemplate],
+) -> Result<DirectArchiveSegment, String> {
+    let started_unix_ms = unix_epoch_ms();
+    let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
+
+    if let Some(parent) = std::path::Path::new(&target.tmp_path).parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"))?;
+    }
+
+    let mut octx = format::output_as(&target.tmp_path, "mp4")
+        .map_err(|e| format!("direct_output_open_failed:{e}"))?;
+
+    for template in output_templates {
+        let mut ost = octx
+            .add_stream(encoder::find(codec::Id::None))
+            .map_err(|e| format!("direct_output_stream_create_failed:{e}"))?;
+        ost.set_parameters(template.parameters.clone());
+        set_output_codec_tag(&mut ost, template.codec_id);
+    }
+
+    let mut output_options = Dictionary::new();
+    output_options.set("movflags", "+frag_keyframe+empty_moov+default_base_moof");
+    octx.write_header_with(output_options)
+        .map_err(|e| format!("direct_write_header_failed:{e}"))?;
+
+    Ok(DirectArchiveSegment {
+        target,
+        octx,
+        pending_packets: (0..output_templates.len()).map(|_| None).collect(),
+        timestamp_states: (0..output_templates.len())
+            .map(|_| TimestampState::default())
+            .collect(),
+        opened_at: Instant::now(),
+        started_unix_ms,
+        duration_seconds: 0.0,
+    })
+}
+
+fn close_direct_archive_segment(
+    config: &IngestConfig,
+    mut segment: DirectArchiveSegment,
+) -> Result<(), String> {
+    flush_pending_packets(&mut segment.pending_packets, &mut segment.octx)?;
+    segment
+        .octx
+        .write_trailer()
+        .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
+
+    fs::rename(&segment.target.tmp_path, &segment.target.segment_path)
+        .map_err(|e| format!("direct_segment_rename_failed:{e}"))?;
+
+    let duration = if segment.duration_seconds > 0.0 {
+        segment.duration_seconds
+    } else {
+        segment.opened_at.elapsed().as_secs_f64()
+    }
+    .max(0.001);
+    notify_archive_segment_committed(config, &segment.target, segment.started_unix_ms, duration);
+    Ok(())
+}
+
+fn update_direct_archive_duration(
+    segment: &mut DirectArchiveSegment,
+    packet: &ffmpeg::Packet,
+    time_base: Rational,
+) {
+    let Some(timestamp) = packet.pts().or_else(|| packet.dts()) else {
+        return;
+    };
+
+    let duration = packet.duration().max(0);
+    let end_ticks = timestamp.saturating_add(duration).max(0);
+    let numerator = i64::from(time_base.0).max(1) as f64;
+    let denominator = i64::from(time_base.1).max(1) as f64;
+    let seconds = end_ticks as f64 * numerator / denominator;
+
+    if seconds.is_finite() && seconds > segment.duration_seconds {
+        segment.duration_seconds = seconds;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2965,7 +3558,7 @@ fn output_context(
 
             Ok((octx, output_options))
         }
-        IngestOutputMode::ArchiveFmp4Segments => {
+        IngestOutputMode::ArchiveFmp4Segments | IngestOutputMode::ArchiveFmp4Direct => {
             output_options.set(
                 "segment_time",
                 &format_segment_duration(config.segment_duration),
