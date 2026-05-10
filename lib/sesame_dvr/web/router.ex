@@ -5,7 +5,6 @@ defmodule SesameDvr.Web.Router do
 
   import Plug.Conn
 
-  alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Web.AdminController
   alias SesameDvr.Web.AdminAuthController
@@ -458,14 +457,9 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp send_dvr_file(conn, full_path, path_parts) when is_binary(full_path) do
-    conn = fetch_query_params(conn)
-
     cond do
       not File.exists?(full_path) ->
         send_resp(conn, 404, "Not found")
-
-      dvr_init_request?(conn, full_path) ->
-        send_dvr_init_file(conn, full_path, path_parts)
 
       File.regular?(full_path) ->
         track_dvr_request(conn, path_parts)
@@ -483,28 +477,6 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
-
-  defp dvr_init_request?(conn, full_path) do
-    String.ends_with?(String.downcase(full_path), ".fmp4") and
-      Map.get(conn.query_params, "init") in ["1", "true"]
-  end
-
-  defp send_dvr_init_file(conn, full_path, path_parts) do
-    with true <- File.regular?(full_path),
-         {:ok, %{init: %{offset: offset, length: length}}} when length > 0 <-
-           MP4SegmentInfo.for_file(full_path) do
-      track_dvr_request(conn, path_parts)
-
-      conn
-      |> put_dvr_content_type(full_path)
-      |> put_resp_header("cache-control", dvr_cache_control(full_path))
-      |> put_resp_header("accept-ranges", "bytes")
-      |> put_resp_header("content-length", Integer.to_string(length))
-      |> send_file(200, full_path, offset, length)
-    else
-      _other -> send_resp(conn, 404, "Not found")
-    end
-  end
 
   defp maybe_log_request(conn, _opts) do
     if hot_media_request?(conn) do
