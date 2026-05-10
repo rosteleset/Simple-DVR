@@ -1,7 +1,15 @@
 defmodule SesameDvr.Previews.GeneratorTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Previews.Generator
+  alias SesameDvr.Storage.CatalogAudit
 
   test "builds stable preview keys per minute" do
     assert Generator.preview_key(%{
@@ -60,6 +68,61 @@ defmodule SesameDvr.Previews.GeneratorTest do
 
     assert Generator.preview_path(config, "cam2", entry, :jpg) ==
              "/mnt/archive-a/segments/cam2/2026/04/20/18/.previews/1776700864123_preview.jpg"
+  end
+
+  test "regenerates missing source-shard preview from online fmp4 segment" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+    camera = %Camera{name: "cam-preview", source: "rtsp://example.invalid/stream"}
+    unix_ms = 1_778_342_400_000
+    segment_path = write_archive_fmp4_segment(volume.root, camera.name, "2026/05/09/12", unix_ms)
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      segment_duration: 4,
+      preview_jpeg_enabled: false,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    fake_bin = install_fake_ffmpeg(root)
+    old_path = System.get_env("PATH")
+    old_config = :sys.get_state(Store)
+
+    on_exit(fn ->
+      restore_env("PATH", old_path)
+      :persistent_term.erase({Generator, :ffmpeg_executable})
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    System.put_env("PATH", fake_bin <> ":" <> (old_path || ""))
+    :persistent_term.erase({Generator, :ffmpeg_executable})
+    :sys.replace_state(Store, fn _state -> config end)
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status(volume))
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_latest_entry(camera.name)
+
+    entry = SegmentIndex.latest_entry(camera.name)
+    assert entry.full_path == segment_path
+
+    preview_path = Generator.preview_path(config, camera.name, entry, :mp4)
+
+    assert :ok = Generator.generate(camera.name)
+    assert File.read!(preview_path) == "preview\n"
+
+    File.rm!(preview_path)
+    refute File.exists?(preview_path)
+
+    assert :ok = Generator.generate(camera.name)
+    assert File.read!(preview_path) == "preview\n"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
   test "formats float duration arguments without scientific notation" do
@@ -190,5 +253,57 @@ defmodule SesameDvr.Previews.GeneratorTest do
              "3",
              "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
            ]
+  end
+
+  defp write_archive_fmp4_segment(root, camera, hour_key, unix_ms) do
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    path = Path.join(hour_path, "#{unix_ms}.fmp4")
+    File.mkdir_p!(hour_path)
+    File.write!(path, "segment")
+    path
+  end
+
+  defp online_status(%Volume{} = volume) do
+    %{volumes: [%{id: volume.id, online: true, writable: true}]}
+  end
+
+  defp install_fake_ffmpeg(root) do
+    bin_dir = Path.join(root, "bin")
+    path = Path.join(bin_dir, "ffmpeg")
+    File.mkdir_p!(bin_dir)
+
+    File.write!(path, """
+    #!/bin/sh
+    last=""
+    for arg in "$@"; do
+      last="$arg"
+    done
+    mkdir -p "$(dirname "$last")"
+    printf 'preview\\n' > "$last"
+    """)
+
+    File.chmod!(path, 0o755)
+    bin_dir
+  end
+
+  defp wait_for_latest_entry(camera_name) do
+    deadline = System.monotonic_time(:millisecond) + 500
+    wait_for_latest_entry(camera_name, deadline)
+  end
+
+  defp wait_for_latest_entry(camera_name, deadline) do
+    if SegmentIndex.latest_entry(camera_name) || System.monotonic_time(:millisecond) >= deadline do
+      :ok
+    else
+      Process.sleep(10)
+      wait_for_latest_entry(camera_name, deadline)
+    end
+  end
+
+  defp restore_env(key, nil), do: System.delete_env(key)
+  defp restore_env(key, value), do: System.put_env(key, value)
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_preview_generator_#{System.unique_integer([:positive])}")
   end
 end

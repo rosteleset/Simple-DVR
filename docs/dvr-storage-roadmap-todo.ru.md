@@ -728,7 +728,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Retention deletes full hours and partial boundary hours correctly.
 - [x] Offline retention creates `retention_pending` and clears it when volume
   returns.
-- [ ] Preview cache can be deleted and regenerated from online source segment.
+- [x] Preview cache can be deleted and regenerated from online source segment.
 - [x] ONVIF events remain available independently of archive volume state.
 - [x] Reverse merge into one volume succeeds by copying folders, or produces a
   deterministic conflict report.
