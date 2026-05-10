@@ -82,6 +82,38 @@ defmodule SesameDvr.Ingest.ArchiveFMP4CommitterTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "waits for segment muxer placeholders to become readable MP4 files" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    volume = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    unix_ms = DateTime.to_unix(~U[2026-05-10 07:00:00Z], :millisecond)
+    placeholder_path = Path.join(producer_dir, "#{unix_ms}.fmp4")
+    literal_pattern_path = Path.join(producer_dir, "%s000.fmp4")
+
+    File.mkdir_p!(producer_dir)
+    File.write!(placeholder_path, mp4_placeholder())
+    File.write!(literal_pattern_path, valid_duration_fmp4())
+
+    assert {committed, []} =
+             ArchiveFMP4Committer.commit_once(
+               config,
+               camera,
+               producer_dir,
+               MapSet.new(),
+               min_age_ms: 0,
+               volume: volume
+             )
+
+    assert MapSet.size(committed) == 0
+    assert File.exists?(placeholder_path)
+    assert File.exists?(literal_pattern_path)
+    refute File.exists?(Path.join(volume.root, "segments/cam1"))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "removes completed producer staging files on stop" do
     root = tmp_dir()
     producer_dir = Path.join(root, "producer/cam1")
@@ -121,6 +153,10 @@ defmodule SesameDvr.Ingest.ArchiveFMP4CommitterTest do
       init_mp4(),
       media_fragment()
     ]
+  end
+
+  defp mp4_placeholder do
+    <<28::32, "ftyp", "iso5", 0::32, "iso5", "iso6", "mp41">>
   end
 
   defp init_mp4(track_id \\ 1, timescale \\ 90_000) do

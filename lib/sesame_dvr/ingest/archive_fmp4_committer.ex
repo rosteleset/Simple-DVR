@@ -14,6 +14,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
 
   @scan_interval_ms 1_000
   @stable_age_ms 1_500
+  @min_ready_segment_bytes 64
 
   def start_link(%Config{} = config, %Camera{} = camera, producer_dir, opts \\ [])
       when is_binary(producer_dir) do
@@ -107,8 +108,17 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     producer_dir
     |> Path.join("**/*.fmp4")
     |> Path.wildcard()
+    |> Enum.filter(&timestamp_segment_name?/1)
     |> Enum.filter(&stable_regular_file?(&1, min_age_ms))
+    |> Enum.filter(&ready_segment_file?/1)
     |> Enum.sort()
+  end
+
+  defp timestamp_segment_name?(path) do
+    case Integer.parse(Path.basename(path, ".fmp4")) do
+      {_unix_ms, ""} -> true
+      _other -> false
+    end
   end
 
   defp stable_regular_file?(path, min_age_ms) do
@@ -118,6 +128,16 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
 
       _other ->
         false
+    end
+  end
+
+  defp ready_segment_file?(path) do
+    with {:ok, %{type: :regular, size: size}} when size >= @min_ready_segment_bytes <-
+           File.stat(path),
+         {:ok, duration} when duration > 0 <- MP4SegmentInfo.duration(path) do
+      true
+    else
+      _other -> false
     end
   end
 
