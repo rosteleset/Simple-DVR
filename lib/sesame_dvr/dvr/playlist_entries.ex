@@ -71,7 +71,9 @@ defmodule SesameDvr.DVR.PlaylistEntries do
 
       Map.get(entry, :layout) == :hls_fmp4_m4s or
           String.ends_with?(String.downcase(entry.relative), ".m4s") ->
-        init_path = InitMap.init_path_for_segment(init_resolver, entry.unix)
+        init_path =
+          Map.get(entry, :init_path) || InitMap.init_path_for_segment(init_resolver, entry.unix)
+
         put_duration_from_media_fragment(playlist_entry, full_path, init_path)
 
       true ->
@@ -129,7 +131,9 @@ defmodule SesameDvr.DVR.PlaylistEntries do
           nil
       end
     else
-      init_uri = InitMap.init_uri_for_segment(init_resolver, entry.unix)
+      init_uri =
+        Map.get(entry, :init_uri) || InitMap.init_uri_for_segment(init_resolver, entry.unix)
+
       Map.put(playlist_entry, :init_uri, init_uri)
     end
   end

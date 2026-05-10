@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
 
@@ -93,6 +94,39 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
       CatalogReader.entries_in_range(config, "cam1", 1_778_342_000, 1_778_350_000, view: view)
 
     assert Enum.map(entries, & &1.volume_id) == ["dvr-a"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "returns volume-local init metadata for legacy hls fMP4 entries" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026-05-09/12"
+    filename = "20260509_120000.m4s"
+    {:ok, unix} = Timestamps.parse_segment_filename(filename)
+
+    camera_path = Path.join([volume.root, "segments", camera])
+    hour_path = Path.join([camera_path | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, filename), "segment")
+    File.write!(Path.join(camera_path, "init.mp4"), "init")
+
+    config = config([volume])
+    status_snapshot = online_status([volume])
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert [
+             %{
+               unix: ^unix,
+               init_filename: "init.mp4",
+               init_path: init_path,
+               init_uri: "/dvr/v/dvr-a/cam1/init.mp4"
+             }
+           ] = CatalogReader.entries_in_range(config, camera, unix - 1, unix + 5)
+
+    assert init_path == Path.join(camera_path, "init.mp4")
 
     on_exit(fn -> File.rm_rf(root) end)
   end

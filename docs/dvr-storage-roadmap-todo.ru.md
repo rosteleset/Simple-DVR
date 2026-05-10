@@ -390,7 +390,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Implement hour folder scanner for:
   - new self-initializing `.fmp4`;
   - legacy HLS fMP4 `.m4s`.
-- [ ] Add legacy init metadata lookup for `.m4s` hour indexes.
+- [x] Add legacy init metadata lookup for `.m4s` hour indexes.
 - [x] Implement local fingerprint:
   - directory `mtime`;
   - directory `size`;

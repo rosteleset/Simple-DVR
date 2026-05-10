@@ -1,6 +1,7 @@
 defmodule SesameDvr.Storage.HourIndexTest do
   use ExUnit.Case, async: true
 
+  alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.HourIndex
 
   test "builds and persists an hour index for archive fMP4 segments" do
@@ -121,6 +122,40 @@ defmodule SesameDvr.Storage.HourIndexTest do
 
     assert [%{filename: "20260509_120000.m4s", size: 512, duration_exact: true}] =
              index.segments
+  end
+
+  test "stores legacy init filename metadata for hls fMP4 segments" do
+    root = tmp_dir()
+    camera = "cam1"
+    hour_key = "2026-05-09/12"
+    camera_path = Path.join([root, "segments", camera])
+    hour_path = Path.join([camera_path | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_filename = "20260509_120000.m4s"
+    second_filename = "20260509_120010.m4s"
+    {:ok, first_unix} = Timestamps.parse_segment_filename(first_filename)
+    {:ok, second_unix} = Timestamps.parse_segment_filename(second_filename)
+
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    File.write!(
+      Path.join(camera_path, "init_map.json"),
+      Jason.encode!([
+        %{"from" => first_unix, "to" => second_unix - 1, "init" => "init-first.mp4"},
+        %{"from" => second_unix, "init" => "init-second.mp4"}
+      ])
+    )
+
+    assert {:ok, index} = HourIndex.rebuild(camera, hour_key, hour_path, segment_duration: 4)
+
+    assert [
+             %{filename: ^first_filename, init_filename: "init-first.mp4"},
+             %{filename: ^second_filename, init_filename: "init-second.mp4"}
+           ] = index.segments
+
+    on_exit(fn -> File.rm_rf(root) end)
   end
 
   defp tmp_dir do
