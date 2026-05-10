@@ -1142,6 +1142,34 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "trusts writer-committed archive fMP4 segment events", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    unix = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_unix()
+    segment_path = write_archive_fmp4_segment_at_unix(dvr_root, camera.name, unix)
+    File.write!(segment_path, "already validated by writer")
+
+    pid = start_supervised!({SegmentIndex, camera})
+    Process.sleep(25)
+    assert SegmentIndex.live_entries(camera.name, 10).total_count == 0
+
+    SegmentIndex.segment_created(camera.name, segment_path, %{
+      duration: 4.0,
+      duration_exact: true,
+      writer_committed: true
+    })
+
+    wait_for_total_count(camera.name, 1)
+
+    assert %{relative: relative, layout: :archive_fmp4, duration: 4.0} =
+             SegmentIndex.latest_entry(camera.name)
+
+    assert Path.basename(relative) == Path.basename(segment_path)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "prefers archive fMP4 fmp4 over HLS fMP4 m4s with the same timestamp", %{
     dvr_root: dvr_root,
     camera: camera

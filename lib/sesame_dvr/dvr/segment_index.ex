@@ -126,7 +126,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp segment_metadata(metadata) when is_map(metadata) do
     metadata
-    |> Map.take([:duration, :duration_exact, :relative, :volume_id, :layout])
+    |> Map.take([:duration, :duration_exact, :relative, :volume_id, :layout, :writer_committed])
     |> normalize_segment_metadata()
   end
 
@@ -144,6 +144,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     metadata
     |> normalize_duration_metadata()
     |> maybe_put_storage_metadata(metadata)
+    |> maybe_put_writer_metadata(metadata)
   end
 
   defp normalize_segment_metadata(_metadata), do: %{}
@@ -178,6 +179,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
           acc
       end
     end)
+  end
+
+  defp maybe_put_writer_metadata(normalized, raw_metadata) do
+    if Map.get(raw_metadata, :writer_committed) == true do
+      Map.put(normalized, :writer_committed, true)
+    else
+      normalized
+    end
   end
 
   defp runtime_active?(%Camera{} = camera) do
@@ -405,6 +414,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_cast({:segment_created, full_path}, state) do
     handle_cast({:segment_created, full_path, %{}}, state)
+  end
+
+  @impl true
+  def handle_cast({:segment_created, full_path, %{writer_committed: true} = metadata}, state) do
+    {:noreply, apply_segment_path(state, full_path, metadata)}
   end
 
   @impl true
@@ -2432,7 +2446,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       fn ->
         case segment_entry_from_path(state, full_path, metadata) do
           {:ok, entry} ->
-            if valid_segment_entry?(entry, state.camera_path) do
+            if valid_segment_entry?(entry, state.camera_path, metadata) do
               entry =
                 entry
                 |> apply_segment_metadata(state, full_path, metadata)
@@ -3470,7 +3484,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
       case StorageLayout.segment_entry_from_path(camera_path, full_path) do
         {:ok, entry} ->
-          if valid_segment_entry?(entry, camera_path) do
+          if valid_segment_entry?(entry, camera_path, %{}) do
             [compact_entry(entry) | acc]
           else
             acc
@@ -3509,10 +3523,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp filter_valid_entries(camera_path, entries) do
-    Enum.filter(entries, &valid_segment_entry?(&1, camera_path))
+    Enum.filter(entries, &valid_segment_entry?(&1, camera_path, %{}))
   end
 
-  defp valid_segment_entry?(%{layout: :archive_fmp4} = entry, camera_path) do
+  defp valid_segment_entry?(%{layout: :archive_fmp4}, _camera_path, %{writer_committed: true}) do
+    true
+  end
+
+  defp valid_segment_entry?(%{layout: :archive_fmp4} = entry, camera_path, _metadata) do
     entry
     |> full_path_for_entry(camera_path)
     |> case do
@@ -3521,7 +3539,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp valid_segment_entry?(_entry, _camera_path), do: true
+  defp valid_segment_entry?(_entry, _camera_path, _metadata), do: true
 
   defp full_path_for_entry(%{full_path: full_path}, _camera_path) when is_binary(full_path) do
     full_path

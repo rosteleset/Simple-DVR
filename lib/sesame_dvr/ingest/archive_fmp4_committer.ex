@@ -398,7 +398,8 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
       |> Map.merge(%{
         relative: target.relative,
         volume_id: target.volume_id,
-        layout: target.layout
+        layout: target.layout,
+        writer_committed: true
       })
 
     SegmentIndex.segment_created(camera_name, target.segment_path, metadata)
