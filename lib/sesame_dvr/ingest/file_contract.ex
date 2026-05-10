@@ -3,7 +3,12 @@ defmodule SesameDvr.Ingest.FileContract do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeManager
 
   def archive_root(%Config{} = config) do
     Config.segments_root(config)
@@ -30,5 +35,152 @@ defmodule SesameDvr.Ingest.FileContract do
     with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(unix_ms) do
       {:ok, Path.join(archive_camera_path(config, camera), relative)}
     end
+  end
+
+  def archive_segment_target(%Config{} = config, %Camera{name: camera_name}, unix_ms, opts \\ [])
+      when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
+    with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(unix_ms),
+         {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts),
+         segment_path when is_binary(segment_path) <-
+           ArchiveStorage.segment_path(volume, camera_name, relative) do
+      hour_key = Path.dirname(relative)
+      hour_path = Path.dirname(segment_path)
+
+      {:ok,
+       %{
+         layout: :archive_fmp4,
+         volume_id: volume.id,
+         volume: volume,
+         camera: camera_name,
+         unix_ms: unix_ms,
+         relative: relative,
+         hour_key: hour_key,
+         hour_path: hour_path,
+         segment_path: segment_path,
+         tmp_path: tmp_path(segment_path, opts),
+         preview_dir: ArchiveStorage.preview_dir_for_hour(hour_path)
+       }}
+    else
+      {:error, _reason} = error -> error
+      nil -> {:error, :unsafe_path}
+      _other -> {:error, :archive_target_failed}
+    end
+  end
+
+  def commit_archive_segment(target, opts \\ []) when is_map(target) do
+    with :ok <- ensure_target_directory(target),
+         :ok <- ensure_target_absent(target),
+         :ok <- File.rename(target.tmp_path, target.segment_path),
+         :ok <- register_archive_segment(target, opts) do
+      {:ok, target}
+    else
+      {:error, _reason} = error -> error
+    end
+  end
+
+  def write_archive_segment(target, data, opts \\ []) when is_map(target) do
+    with :ok <- ensure_target_directory(target),
+         :ok <- File.write(target.tmp_path, data),
+         {:ok, _target} = ok <- commit_archive_segment(target, opts) do
+      ok
+    else
+      {:error, _reason} = error ->
+        _ = File.rm(target.tmp_path)
+        error
+    end
+  end
+
+  def register_archive_segment(%{volume: %Volume{} = volume} = target, opts \\ []) do
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+    segment_metadata = segment_metadata(target, opts)
+
+    with {:ok, hour_index} <-
+           HourIndex.upsert_segment(
+             target.camera,
+             target.hour_key,
+             target.hour_path,
+             segment_metadata,
+             segment_duration: segment_duration
+           ),
+         {:ok, _catalog} <-
+           GlobalCatalog.upsert_hour(
+             volume,
+             target.camera,
+             target.hour_key,
+             target.hour_path,
+             hour_index
+           ) do
+      :ok
+    else
+      {:error, _reason} = error -> error
+      :error -> {:error, :archive_index_failed}
+    end
+  end
+
+  defp segment_metadata(target, opts) do
+    metadata =
+      case Keyword.get(opts, :segment_metadata, %{}) do
+        metadata when is_map(metadata) -> metadata
+        _other -> %{}
+      end
+
+    Map.merge(metadata, %{
+      filename: Path.basename(target.segment_path),
+      path: target.segment_path,
+      unix_ms: target.unix_ms,
+      layout: target.layout
+    })
+  end
+
+  defp write_volume(%Config{} = config, camera_name, opts) do
+    cond do
+      match?(%Volume{}, Keyword.get(opts, :volume)) ->
+        {:ok, Keyword.fetch!(opts, :volume)}
+
+      selector = Keyword.get(opts, :volume_selector) ->
+        normalize_volume_result(selector.(config, camera_name))
+
+      multi_volume?(config) ->
+        config |> select_runtime_volume(camera_name, opts) |> normalize_volume_result()
+
+      true ->
+        normalize_volume_result(ArchiveStorage.default_write_volume(config))
+    end
+  end
+
+  defp select_runtime_volume(_config, camera_name, opts) do
+    VolumeManager.select_volume(camera_name, opts)
+  end
+
+  defp normalize_volume_result(%Volume{} = volume), do: {:ok, volume}
+  defp normalize_volume_result({:ok, %Volume{} = volume}), do: {:ok, volume}
+  defp normalize_volume_result({:ok, %Volume{} = volume, _status}), do: {:ok, volume}
+  defp normalize_volume_result({:error, _reason} = error), do: error
+  defp normalize_volume_result(nil), do: {:error, :no_writable_volume}
+  defp normalize_volume_result(_other), do: {:error, :no_writable_volume}
+
+  defp multi_volume?(%Config{} = config) do
+    Config.storage(config).mode == "multi_volume"
+  end
+
+  defp ensure_target_directory(%{segment_path: segment_path}) when is_binary(segment_path) do
+    File.mkdir_p(Path.dirname(segment_path))
+  end
+
+  defp ensure_target_absent(%{segment_path: segment_path}) when is_binary(segment_path) do
+    case File.stat(segment_path) do
+      {:ok, _stat} -> {:error, :target_exists}
+      {:error, :enoent} -> :ok
+      {:error, _reason} -> :ok
+    end
+  end
+
+  defp tmp_path(segment_path, opts) do
+    suffix =
+      Keyword.get_lazy(opts, :tmp_suffix, fn ->
+        "#{System.os_time(:nanosecond)}-#{System.unique_integer([:positive])}"
+      end)
+
+    Path.join(Path.dirname(segment_path), ".#{Path.basename(segment_path)}.#{suffix}.tmp")
   end
 end

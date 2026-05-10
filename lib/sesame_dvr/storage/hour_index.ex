@@ -73,6 +73,50 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  def upsert_segment(camera, hour_key, hour_path, segment_attrs, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(segment_attrs) do
+    with {:ok, segment} <- normalize_segment_attrs(hour_key, hour_path, segment_attrs) do
+      index =
+        case load(hour_path) do
+          {:ok, index} -> index
+          :error -> build(camera, hour_key, hour_path, opts)
+        end
+
+      segments =
+        index.segments
+        |> Enum.reject(&(&1.filename == segment.filename))
+        |> Kernel.++([segment])
+        |> Enum.sort_by(&{&1.unix_ms, &1.filename})
+
+      segment_duration = Keyword.get(opts, :segment_duration, 4)
+
+      ranges =
+        segments
+        |> Enum.map(&segment_to_entry(hour_key, &1))
+        |> RangeBuilder.from_entries(segment_duration)
+
+      now = System.system_time(:second)
+
+      index =
+        index
+        |> Map.put(:version, @version)
+        |> Map.put(:camera, camera)
+        |> Map.put(:hour_key, hour_key)
+        |> Map.put(:layout, layout_for_segments(segments))
+        |> Map.put(:generation, now)
+        |> Map.put_new(:created_at_unix, now)
+        |> Map.put(:updated_at_unix, now)
+        |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments))
+        |> Map.put(:summary, summary(segments, ranges))
+        |> Map.put(:segments, segments)
+
+      with :ok <- save(hour_path, index, opts) do
+        {:ok, index}
+      end
+    end
+  end
+
   def build(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
     segment_duration = Keyword.get(opts, :segment_duration, 4)
@@ -241,6 +285,41 @@ defmodule SesameDvr.Storage.HourIndex do
     |> drop_nil_values()
   end
 
+  defp normalize_segment_attrs(hour_key, hour_path, attrs) do
+    filename = Map.get(attrs, :filename) || attrs |> Map.get(:path) |> path_basename()
+
+    with filename when is_binary(filename) <- filename,
+         {:ok, entry} <- entry_from_filename(hour_key, filename),
+         {:ok, stat} <- stat_segment(hour_path, filename) do
+      {:ok,
+       %{
+         filename: filename,
+         unix: entry.unix,
+         unix_ms: Map.get(attrs, :unix_ms, Map.get(entry, :unix_ms, entry.unix * 1_000)),
+         duration: Map.get(attrs, :duration),
+         duration_exact: Map.get(attrs, :duration_exact) == true,
+         codecs: Map.get(attrs, :codecs),
+         size: Map.get(attrs, :size, stat.size),
+         layout: Map.get(attrs, :layout, entry.layout),
+         source_timing: Map.get(attrs, :source_timing),
+         debug: Map.get(attrs, :debug)
+       }
+       |> drop_nil_values()}
+    else
+      _other -> {:error, :bad_segment_attrs}
+    end
+  end
+
+  defp path_basename(path) when is_binary(path), do: Path.basename(path)
+  defp path_basename(_path), do: nil
+
+  defp stat_segment(hour_path, filename) do
+    case File.stat(Path.join(hour_path, filename)) do
+      {:ok, stat} -> {:ok, stat}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp folder_fingerprint(hour_path, segments) do
     stat =
       case File.stat(hour_path) do
@@ -268,7 +347,18 @@ defmodule SesameDvr.Storage.HourIndex do
     }
   end
 
-  defp layout_for_segments([%{layout: layout} | _]), do: layout
+  defp layout_for_segments(segments) when is_list(segments) do
+    segments
+    |> Enum.map(&Map.get(&1, :layout))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> case do
+      [layout] -> layout
+      [] -> nil
+      _mixed -> :mixed
+    end
+  end
+
   defp layout_for_segments(_segments), do: nil
 
   defp encode(index, compression_level)

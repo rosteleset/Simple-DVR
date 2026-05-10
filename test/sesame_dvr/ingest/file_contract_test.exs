@@ -3,7 +3,10 @@ defmodule SesameDvr.Ingest.FileContractTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
 
   test "keeps producer output in archive" do
     config = %Config{dvr_root: "/var/dvr"}
@@ -20,5 +23,118 @@ defmodule SesameDvr.Ingest.FileContractTest do
 
     assert FileContract.archive_segment_path(config, camera, unix_ms) ==
              {:ok, "/var/dvr/segments/cam1/2024/06/15/14/1718461800000.fmp4"}
+  end
+
+  test "builds a durable archive fmp4 write target on the selected volume" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "writer"
+             )
+
+    assert target.volume_id == "archive-a"
+    assert target.relative == "2024/06/15/14/1718461800000.fmp4"
+    assert target.hour_key == "2024/06/15/14"
+
+    assert target.segment_path ==
+             Path.join(volume.root, "segments/cam1/2024/06/15/14/1718461800000.fmp4")
+
+    assert target.tmp_path ==
+             Path.join(volume.root, "segments/cam1/2024/06/15/14/.1718461800000.fmp4.writer.tmp")
+
+    assert target.preview_dir == Path.join(volume.root, "segments/cam1/2024/06/15/14/.previews")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "returns no writable volume when selector rejects the write target" do
+    config = %Config{dvr_root: "/var/dvr"}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert FileContract.archive_segment_target(config, camera, unix_ms,
+             volume_selector: fn _config, _camera -> {:error, :no_writable_volume} end
+           ) == {:error, :no_writable_volume}
+  end
+
+  test "commits archive fmp4 segment atomically and updates indexes" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "writer"
+             )
+
+    assert {:ok, ^target} =
+             FileContract.write_archive_segment(target, "segment",
+               segment_duration: 4,
+               segment_metadata: %{
+                 duration: 4.125,
+                 duration_exact: true,
+                 codecs: %{video: "h264"}
+               }
+             )
+
+    assert File.read!(target.segment_path) == "segment"
+    refute File.exists?(target.tmp_path)
+
+    assert {:ok, hour_index} = HourIndex.load(target.hour_path)
+
+    assert [
+             %{
+               filename: "1718461800000.fmp4",
+               size: 7,
+               layout: :archive_fmp4,
+               duration: 4.125,
+               duration_exact: true,
+               codecs: %{video: "h264"}
+             }
+           ] =
+             hour_index.segments
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+
+    assert [%{hour_path: "segments/cam1/2024/06/15/14", summary: %{count: 1}}] =
+             catalog.cameras["cam1"]["2024/06/15/14"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "does not overwrite an existing archive fmp4 segment" do
+    root = tmp_dir()
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(%Config{dvr_root: root}, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "writer"
+             )
+
+    File.mkdir_p!(Path.dirname(target.segment_path))
+    File.write!(target.segment_path, "existing")
+    File.write!(target.tmp_path, "replacement")
+
+    assert FileContract.commit_archive_segment(target) == {:error, :target_exists}
+    assert File.read!(target.segment_path) == "existing"
+    assert File.read!(target.tmp_path) == "replacement"
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_ingest_contract_#{System.unique_integer([:positive])}")
   end
 end

@@ -51,6 +51,39 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     end
   end
 
+  def upsert_hour(
+        %Volume{} = volume,
+        camera,
+        hour_key,
+        hour_path,
+        hour_index,
+        opts \\ []
+      )
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(hour_index) do
+    catalog =
+      case load(volume) do
+        {:ok, catalog} -> catalog
+        :error -> empty_catalog(volume)
+      end
+
+    placement = hour_placement(volume, hour_path, hour_index)
+
+    cameras =
+      Map.update(catalog.cameras, camera, %{hour_key => [placement]}, fn hours ->
+        Map.put(hours, hour_key, [placement])
+      end)
+
+    catalog =
+      catalog
+      |> Map.put(:updated_at_unix, System.system_time(:second))
+      |> Map.put(:cameras, cameras)
+
+    with :ok <- save(volume, catalog, opts) do
+      {:ok, catalog}
+    end
+  end
+
   def build(%Volume{} = volume, opts \\ []) do
     segments_root = ArchiveStorage.segments_root(volume)
 
@@ -61,7 +94,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
         camera_path = Path.join(segments_root, camera)
 
         if File.dir?(camera_path) do
-          case camera_catalog(camera, camera_path, opts) do
+          case camera_catalog(volume, camera, camera_path, opts) do
             empty when empty == %{} -> acc
             camera_hours -> Map.put(acc, camera, camera_hours)
           end
@@ -97,7 +130,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     end)
   end
 
-  defp camera_catalog(camera, camera_path, opts) do
+  defp camera_catalog(volume, camera, camera_path, opts) do
     legacy_entries_by_hour = legacy_entries_by_hour(camera, camera_path, opts)
 
     camera_path
@@ -107,15 +140,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
 
       case HourIndex.ensure(camera, hour_key, hour_path, hour_opts) do
         {:ok, index} ->
-          placement = %{
-            hour_path: Path.relative_to(hour_path, Path.dirname(Path.dirname(camera_path))),
-            index_file: HourIndex.filename(),
-            generation: index.generation,
-            status: :online,
-            retention_pending: false,
-            fingerprint: index.folder_fingerprint,
-            summary: index.summary
-          }
+          placement = hour_placement(volume, hour_path, index)
 
           Map.update(acc, hour_key, [placement], &[placement | &1])
 
@@ -150,6 +175,27 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       placements = Enum.map(placements, &Map.put(&1, :volume_id, volume_id))
       {hour_key, placements}
     end)
+  end
+
+  defp empty_catalog(%Volume{id: volume_id}) do
+    %{
+      version: @version,
+      volume_id: volume_id,
+      updated_at_unix: System.system_time(:second),
+      cameras: %{}
+    }
+  end
+
+  defp hour_placement(%Volume{root: root}, hour_path, index) do
+    %{
+      hour_path: Path.relative_to(hour_path, root),
+      index_file: HourIndex.filename(),
+      generation: index.generation,
+      status: :online,
+      retention_pending: false,
+      fingerprint: index.folder_fingerprint,
+      summary: index.summary
+    }
   end
 
   defp encode(catalog, compression_level)

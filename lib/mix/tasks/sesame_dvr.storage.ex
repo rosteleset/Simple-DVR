@@ -15,9 +15,11 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     mix sesame_dvr.storage audit [options]
     mix sesame_dvr.storage rebuild-hour-indexes [options]
     mix sesame_dvr.storage rebuild-catalog [options]
+    mix sesame_dvr.storage reverse-merge-report [options]
 
   Options:
     --path PATH         Config path. Defaults to SESAME_DVR_CONFIG or /etc/sesame-dvr/config.json
+    --target-volume ID  Target volume id for reverse-merge-report
     --include-legacy   Also audit implicit legacy SingleVolume storage
     --dry-run          Do not write catalogs/indexes
     --json             Print full JSON report
@@ -26,6 +28,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
   @switches [
     help: :boolean,
     path: :string,
+    target_volume: :string,
     include_legacy: :boolean,
     dry_run: :boolean,
     json: :boolean
@@ -64,12 +67,14 @@ defmodule Mix.Tasks.SesameDvr.Storage do
   defp command_atom("audit"), do: :audit
   defp command_atom("rebuild-catalog"), do: :rebuild_catalog
   defp command_atom("rebuild-hour-indexes"), do: :rebuild_hour_indexes
+  defp command_atom("reverse-merge-report"), do: :reverse_merge_report
   defp command_atom(other), do: Mix.raise("Unknown storage command: #{other}\n\n#{@usage}")
 
   defp migration_opts(opts) do
     [
       dry_run: Keyword.get(opts, :dry_run, false),
-      include_implicit_legacy?: Keyword.get(opts, :include_legacy, false)
+      include_implicit_legacy?: Keyword.get(opts, :include_legacy, false),
+      target_volume_id: Keyword.get(opts, :target_volume)
     ]
   end
 
@@ -80,26 +85,49 @@ defmodule Mix.Tasks.SesameDvr.Storage do
   defp print_report(report, false) do
     Mix.shell().info(
       "storage #{report.command}: status=#{report.status} dry_run=#{report.dryRun} " <>
-        "volumes=#{report.summary.total} audited=#{report.summary.audited} " <>
-        "skipped=#{report.summary.skipped} errors=#{report.summary.errors} " <>
-        "hours=#{report.summary.hours} segments=#{report.summary.segments} " <>
-        "retention_pending=#{Map.get(report.summary, :retentionPending, 0)}"
+        compact_summary(report)
     )
 
     Enum.each(report.volumes, fn volume ->
-      detail =
-        [
-          volume.id,
-          volume.status,
-          "hours=#{volume.hours}",
-          "segments=#{volume.segments}",
-          volume[:reason]
-        ]
-        |> Enum.reject(&is_nil/1)
-        |> Enum.join(" ")
-
-      Mix.shell().info("  #{detail}")
+      Mix.shell().info("  #{volume_detail(report.command, volume)}")
     end)
+  end
+
+  defp volume_detail(:reverse_merge_report, volume) do
+    [
+      volume.id,
+      volume.status,
+      "segments=#{Map.get(volume, :segmentCount, 0)}",
+      volume[:reason]
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  defp volume_detail(_command, volume) do
+    [
+      volume.id,
+      volume.status,
+      "hours=#{volume.hours}",
+      "segments=#{volume.segments}",
+      volume[:reason]
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  defp compact_summary(%{command: :reverse_merge_report} = report) do
+    "target=#{report.targetVolumeId} volumes=#{report.summary.volumes} " <>
+      "audited=#{report.summary.audited} skipped=#{report.summary.skipped} " <>
+      "segments=#{report.summary.segments} duplicate_groups=#{report.summary.duplicateGroups} " <>
+      "identical_duplicates=#{report.summary.identicalDuplicates} conflicts=#{report.summary.conflicts}"
+  end
+
+  defp compact_summary(report) do
+    "volumes=#{report.summary.total} audited=#{report.summary.audited} " <>
+      "skipped=#{report.summary.skipped} errors=#{report.summary.errors} " <>
+      "hours=#{report.summary.hours} segments=#{report.summary.segments} " <>
+      "retention_pending=#{Map.get(report.summary, :retentionPending, 0)}"
   end
 
   defp stringify(term) when is_map(term) do

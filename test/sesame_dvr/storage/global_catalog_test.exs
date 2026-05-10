@@ -3,6 +3,7 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
 
   test "builds per-volume catalog and merges placements across volumes" do
     root = tmp_dir()
@@ -30,10 +31,37 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "upserts a single hour without rebuilding the whole catalog" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    hour_path = write_segment(volume.root, "cam1", "2026/05/09/12", first_ms)
+    assert {:ok, hour_index} = HourIndex.ensure("cam1", "2026/05/09/12", hour_path)
+
+    assert {:ok, catalog} =
+             GlobalCatalog.upsert_hour(volume, "cam1", "2026/05/09/12", hour_path, hour_index)
+
+    assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"]["2026/05/09/12"]
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", second_ms)
+    assert {:ok, hour_index} = HourIndex.ensure("cam1", "2026/05/09/12", hour_path)
+
+    assert {:ok, catalog} =
+             GlobalCatalog.upsert_hour(volume, "cam1", "2026/05/09/12", hour_path, hour_index)
+
+    assert [%{summary: %{count: 2}, hour_path: "segments/cam1/2026/05/09/12"}] =
+             catalog.cameras["cam1"]["2026/05/09/12"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp write_segment(root, camera, hour_key, unix_ms) do
     hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
     File.mkdir_p!(hour_path)
     File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+    hour_path
   end
 
   defp tmp_dir do

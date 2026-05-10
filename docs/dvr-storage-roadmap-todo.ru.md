@@ -545,9 +545,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - `YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - [ ] Each `.fmp4` contains init boxes and media fragment.
 - [ ] Writer flow:
-  - select writable volume per segment;
-  - write temp file on same filesystem;
-  - atomic rename to final filename;
+  - [x] add Elixir write target contract that selects target volume and builds
+    final `.fmp4` path;
+  - [x] write temp file on same filesystem;
+  - [x] atomic rename to final filename;
+  - [x] accept exact per-segment metadata into `.hour_index.term`;
   - emit exact metadata:
     - `unix_ms`;
     - `duration`;
@@ -555,6 +557,8 @@ Legacy URLs may remain supported while old player/cache links exist:
     - codecs;
     - size;
     - source timing/debug fields.
+- [x] Update persisted hour index after committed `.fmp4`.
+- [x] Update per-volume catalog incrementally after committed `.fmp4`.
 - [ ] Update current hour index in memory and flush periodically.
 - [ ] Update per-volume catalog after hour index flush.
 - [ ] On crash, startup audit rescans dirty active hours.
@@ -640,7 +644,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] `mix sesame_dvr.storage rebuild-hour-indexes`;
   - [x] `mix sesame_dvr.storage rebuild-catalog`;
   - [x] dry-run;
-  - [ ] reverse-merge report.
+  - [x] `mix sesame_dvr.storage reverse-merge-report`.
 
 ### Phase 12: API/UI
 
