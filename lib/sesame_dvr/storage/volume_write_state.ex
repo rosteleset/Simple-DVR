@@ -1,0 +1,108 @@
+defmodule SesameDvr.Storage.VolumeWriteState do
+  @moduledoc false
+
+  alias SesameDvr.Config.Storage.Volume
+
+  @version 1
+  @dir ".sesame-dvr"
+  @filename "volume_write_state.term"
+
+  def path(%Volume{root: root}) when is_binary(root) do
+    Path.join([root, @dir, @filename])
+  end
+
+  def load(%Volume{} = volume) do
+    with {:ok, body} <- File.read(path(volume)),
+         {:ok, state} <- decode(body),
+         :ok <- validate(state) do
+      {:ok, state}
+    else
+      _other -> :error
+    end
+  end
+
+  def load_latest(volumes) when is_list(volumes) do
+    volumes
+    |> Enum.flat_map(fn
+      %Volume{} = volume ->
+        case load(volume) do
+          {:ok, state} -> [state]
+          :error -> []
+        end
+
+      _other ->
+        []
+    end)
+    |> Enum.max_by(&Map.get(&1, :updated_at_unix_ms, 0), fn -> nil end)
+    |> case do
+      nil -> :error
+      state -> {:ok, state}
+    end
+  end
+
+  def save(%Volume{} = volume, state, opts \\ []) when is_map(state) do
+    state =
+      state
+      |> Map.put(:version, @version)
+      |> Map.put_new(:updated_at_unix_ms, System.system_time(:millisecond))
+
+    state_path = path(volume)
+    tmp_path = state_path <> ".tmp"
+    compression_level = Keyword.get(opts, :compression_level, 6)
+    payload = encode(state, compression_level)
+
+    with :ok <- File.mkdir_p(Path.dirname(state_path)),
+         :ok <- File.write(tmp_path, payload),
+         :ok <- File.rename(tmp_path, state_path) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = File.rm(tmp_path)
+        error
+    end
+  end
+
+  def save_all(volumes, cursors, opts \\ []) when is_list(volumes) and is_map(cursors) do
+    state = %{
+      version: @version,
+      updated_at_unix_ms: System.system_time(:millisecond),
+      cursors: cursors
+    }
+
+    results =
+      Enum.map(volumes, fn
+        %Volume{} = volume -> {volume.id, save(volume, state, opts)}
+        other -> {inspect(other), {:error, :invalid_volume}}
+      end)
+
+    errors = Enum.filter(results, fn {_id, result} -> result != :ok end)
+
+    case errors do
+      [] -> :ok
+      _errors -> {:error, errors}
+    end
+  end
+
+  defp encode(state, compression_level)
+       when is_integer(compression_level) and compression_level > 0 do
+    :erlang.term_to_binary(state, compressed: min(compression_level, 9))
+  end
+
+  defp encode(state, _compression_level), do: :erlang.term_to_binary(state)
+
+  defp decode(body) do
+    case :erlang.binary_to_term(body, [:safe]) do
+      %{version: @version} = state -> {:ok, state}
+      _other -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp validate(%{updated_at_unix_ms: updated_at, cursors: cursors})
+       when is_integer(updated_at) and is_map(cursors) do
+    :ok
+  end
+
+  defp validate(_state), do: :error
+end

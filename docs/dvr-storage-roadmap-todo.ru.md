@@ -580,7 +580,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - `weighted_round_robin`;
   - `least_used` fallback;
   - scope `global` and `camera`.
-- [ ] Persist cursors in per-volume `volume_write_state.term`.
+- [x] Persist cursors in per-volume `volume_write_state.term`.
 - [ ] Recover cursors if state missing:
   - use latest online entry per camera;
   - fallback to least-used/first writable.

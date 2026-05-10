@@ -3,11 +3,14 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   use GenServer
 
+  require Logger
+
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.Storage.VolumeStatus
+  alias SesameDvr.Storage.VolumeWriteState
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -76,7 +79,7 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   @impl true
   def init(_opts) do
-    {:ok, %{snapshot: nil, cursors: %{}}}
+    {:ok, %{snapshot: nil, cursors: %{}, cursors_loaded?: false}}
   end
 
   @impl true
@@ -98,8 +101,10 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   def handle_call({:select_volume, camera_name, opts}, _from, state) do
     {config, snapshot, state} = config_snapshot(opts, state)
+    state = maybe_load_cursors(config, state)
     {result, cursors} = pick_volume(config, snapshot, camera_name, state.cursors)
-    {:reply, result, %{state | cursors: cursors}}
+    state = maybe_persist_cursors(config, snapshot, result, cursors, state)
+    {:reply, result, state}
   end
 
   defp config_snapshot(opts, state) do
@@ -107,6 +112,54 @@ defmodule SesameDvr.Storage.VolumeManager do
     snapshot = VolumeStatus.snapshot(config, opts)
     {config, snapshot, %{state | snapshot: snapshot}}
   end
+
+  defp maybe_load_cursors(_config, %{cursors_loaded?: true} = state), do: state
+
+  defp maybe_load_cursors(%Config{} = config, state) do
+    case config |> Config.storage_volumes() |> VolumeWriteState.load_latest() do
+      {:ok, %{cursors: cursors}} when is_map(cursors) ->
+        %{state | cursors: cursors, cursors_loaded?: true}
+
+      _other ->
+        %{state | cursors_loaded?: true}
+    end
+  end
+
+  defp maybe_persist_cursors(_config, _snapshot, {:error, _reason}, cursors, state) do
+    %{state | cursors: cursors}
+  end
+
+  defp maybe_persist_cursors(config, snapshot, {:ok, _volume, _status}, cursors, state) do
+    if cursors != state.cursors do
+      persist_cursors(config, snapshot, cursors)
+    end
+
+    %{state | cursors: cursors}
+  end
+
+  defp persist_cursors(config, snapshot, cursors) do
+    volumes = write_state_volumes(config, snapshot)
+
+    case VolumeWriteState.save_all(volumes, cursors) do
+      :ok ->
+        :ok
+
+      {:error, errors} ->
+        Logger.warning("Storage write state persist failed: #{inspect(errors)}")
+    end
+  end
+
+  defp write_state_volumes(%Config{} = config, %{volumes: statuses}) when is_list(statuses) do
+    statuses_by_id = Map.new(statuses, &{&1.id, &1})
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(fn %Volume{id: id} ->
+      match?(%{writable: true}, Map.get(statuses_by_id, id))
+    end)
+  end
+
+  defp write_state_volumes(_config, _snapshot), do: []
 
   defp choose_candidate([], _policy, _key, _cursors), do: nil
 
