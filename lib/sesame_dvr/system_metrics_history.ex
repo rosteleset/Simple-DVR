@@ -12,6 +12,9 @@ defmodule SesameDvr.SystemMetricsHistory do
   @sample_timeout_ms 10_000
   @call_timeout_ms 5_000
   @file_rewrite_interval_ms :timer.hours(1)
+  @default_history_json_max_points 2_400
+  @min_history_json_max_points 100
+  @max_history_json_max_points 20_000
   @nginx_pid_cache_key {__MODULE__, :nginx_pid_cache}
   @nginx_pid_cache_ttl_ms 60_000
   @default_range "1h"
@@ -93,8 +96,8 @@ defmodule SesameDvr.SystemMetricsHistory do
     :exit, _reason -> empty_history(range)
   end
 
-  def history_json(range \\ @default_range) do
-    GenServer.call(__MODULE__, {:history_json, range}, @call_timeout_ms)
+  def history_json(range \\ @default_range, opts \\ []) do
+    GenServer.call(__MODULE__, {:history_json, range, opts}, @call_timeout_ms)
   catch
     :exit, _reason -> Jason.encode!(empty_history(range))
   end
@@ -323,12 +326,12 @@ defmodule SesameDvr.SystemMetricsHistory do
   @impl true
   def handle_call({:history, range}, _from, state) do
     state = if state.samples == [], do: record_sample(state), else: state
-    {:reply, response(state, range), state}
+    {:reply, response(state, range, max_points: false), state}
   end
 
-  def handle_call({:history_json, range}, _from, state) do
+  def handle_call({:history_json, range, opts}, _from, state) do
     state = if state.samples == [], do: record_sample(state), else: state
-    {json, state} = response_json(state, range)
+    {json, state} = response_json(state, range, opts)
     {:reply, json, state}
   end
 
@@ -355,7 +358,8 @@ defmodule SesameDvr.SystemMetricsHistory do
         include_process_samples: false,
         include_os_processes: false,
         include_beam_processes: false,
-        include_beam_state_size: false
+        include_beam_state_size: false,
+        include_archive_orphans: false
       )
       |> maybe_put_ingest_profile()
 
@@ -410,15 +414,17 @@ defmodule SesameDvr.SystemMetricsHistory do
       Logger.warning("Failed to rewrite system metrics history: #{Exception.message(error)}")
   end
 
-  defp response(state, range) do
+  defp response(state, range, opts) do
     {range_id, range_seconds} = normalize_range(range)
     now_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond)
     since_ms = now_ms - range_seconds * 1_000
 
-    samples =
+    raw_samples =
       state.samples
       |> Enum.filter(&(map_value(&1, :unixMs) >= since_ms))
       |> Enum.reverse()
+
+    samples = downsample_samples(raw_samples, history_max_points(opts))
 
     %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -426,14 +432,18 @@ defmodule SesameDvr.SystemMetricsHistory do
       ranges: ["1h", "6h", "24h", "7d"],
       intervalMs: state.interval_ms,
       retentionSeconds: div(state.retention_ms, 1_000),
-      latest: List.last(samples),
+      latest: List.last(raw_samples),
+      sampleCount: length(raw_samples),
+      returnedSampleCount: length(samples),
+      downsampled: length(samples) < length(raw_samples),
       samples: samples
     }
   end
 
-  defp response_json(state, range) do
+  defp response_json(state, range, opts) do
     {range_id, _range_seconds} = normalize_range(range)
-    cache_key = {range_id, latest_sample_key(state.samples)}
+    max_points = history_max_points(opts)
+    cache_key = {range_id, latest_sample_key(state.samples), max_points}
 
     history_json_cache = Map.get(state, :history_json_cache, %{})
 
@@ -442,9 +452,73 @@ defmodule SesameDvr.SystemMetricsHistory do
         {json, state}
 
       _other ->
-        json = Jason.encode!(response(state, range_id))
+        json = Jason.encode!(response(state, range_id, max_points: max_points))
         {json, Map.put(state, :history_json_cache, Map.put(history_json_cache, cache_key, json))}
     end
+  end
+
+  defp history_max_points(opts) do
+    opts
+    |> Keyword.get(:max_points, @default_history_json_max_points)
+    |> normalize_history_max_points()
+  end
+
+  defp normalize_history_max_points(nil), do: @default_history_json_max_points
+  defp normalize_history_max_points(false), do: nil
+
+  defp normalize_history_max_points(value) when is_integer(value) and value > 0 do
+    value
+    |> max(@min_history_json_max_points)
+    |> min(@max_history_json_max_points)
+  end
+
+  defp normalize_history_max_points(_value), do: @default_history_json_max_points
+
+  defp downsample_samples(samples, nil), do: samples
+
+  defp downsample_samples(samples, max_points) when is_integer(max_points) and max_points > 0 do
+    total = length(samples)
+
+    if total <= max_points do
+      samples
+    else
+      bucket_count = max(div(max_points, 3), 1)
+      bucket_size = max(ceil(total / bucket_count), 1)
+
+      samples
+      |> Enum.chunk_every(bucket_size)
+      |> Enum.flat_map(&bucket_representative_samples/1)
+      |> Enum.uniq_by(&map_value(&1, :unixMs))
+      |> Enum.sort_by(&(map_value(&1, :unixMs) || 0))
+    end
+  end
+
+  defp bucket_representative_samples([]), do: []
+  defp bucket_representative_samples([sample]), do: [sample]
+
+  defp bucket_representative_samples(samples) do
+    [List.first(samples), max_pressure_sample(samples), List.last(samples)]
+  end
+
+  defp max_pressure_sample(samples) do
+    Enum.max_by(samples, &sample_pressure_score/1, fn -> List.first(samples) end)
+  end
+
+  defp sample_pressure_score(sample) do
+    [
+      :cpuPercent,
+      :serviceCpuPercent,
+      :beamOtherCpuPercent,
+      :ingestCpuPercent,
+      :onvifCpuPercent,
+      :nginxCpuPercent,
+      :memoryPercent,
+      :rootDiskPercent,
+      :dvrDiskPercent
+    ]
+    |> Enum.map(&(map_value(sample, &1) || 0))
+    |> Enum.filter(&is_number/1)
+    |> Enum.max(fn -> 0 end)
   end
 
   defp latest_sample_key([]), do: nil

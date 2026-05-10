@@ -16,6 +16,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.SystemMetrics
   alias SesameDvr.Web.Router
 
   setup do
@@ -122,6 +123,30 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_list(body["disks"])
     assert is_map(body["archiveOrphans"])
     assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
+  end
+
+  test "serves orphan archive status without full system snapshot" do
+    conn = conn(:get, "/api/system/orphan-archives") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert is_map(body["archiveOrphans"])
+    assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
+    refute Map.has_key?(body, "processes")
+  end
+
+  test "system snapshot can skip orphan archive stats for metric samplers" do
+    snapshot =
+      SystemMetrics.snapshot(
+        cache_ttl_ms: 0,
+        include_os_processes: false,
+        include_beam_processes: false,
+        include_archive_orphans: false
+      )
+
+    assert Map.has_key?(snapshot, :archiveOrphans)
+    assert snapshot.archiveOrphans == nil
   end
 
   test "system status reports every configured storage volume as a disk row" do

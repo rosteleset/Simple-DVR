@@ -123,6 +123,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.history(conn)
   end
 
+  get "/api/system/orphan-archives" do
+    SystemController.orphan_archives(conn)
+  end
+
   post "/api/system/orphan-archives/scan" do
     SystemController.scan_orphan_archives(conn)
   end

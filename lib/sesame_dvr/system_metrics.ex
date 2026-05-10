@@ -41,6 +41,7 @@ defmodule SesameDvr.SystemMetrics do
       include_os_processes: Keyword.get(opts, :include_os_processes, true),
       include_beam_processes: Keyword.get(opts, :include_beam_processes, true),
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false),
+      include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
     }
   end
@@ -50,7 +51,7 @@ defmodule SesameDvr.SystemMetrics do
 
     key =
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
-       opts.include_beam_state_size, opts.disk_cache_ttl_ms}
+       opts.include_beam_state_size, opts.include_archive_orphans, opts.disk_cache_ttl_ms}
 
     cache = :persistent_term.get(@snapshot_cache_key, %{})
 
@@ -86,7 +87,7 @@ defmodule SesameDvr.SystemMetrics do
       processes: process_snapshot(processes, opts, sesame_dvr_processes),
       network: network_snapshot(),
       disks: disk_snapshot(opts),
-      archiveOrphans: archive_orphan_snapshot()
+      archiveOrphans: archive_orphan_snapshot(opts)
     }
   end
 
@@ -1495,7 +1496,9 @@ defmodule SesameDvr.SystemMetrics do
     ])
   end
 
-  defp archive_orphan_snapshot do
+  defp archive_orphan_snapshot(%{include_archive_orphans: false}), do: nil
+
+  defp archive_orphan_snapshot(_opts) do
     Store.get()
     |> Orphans.stats()
   rescue

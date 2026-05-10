@@ -85,7 +85,18 @@ defmodule SesameDvr.Web.SystemController do
 
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(200, SystemMetricsHistory.history_json(conn.query_params["range"]))
+    |> send_resp(
+      200,
+      SystemMetricsHistory.history_json(conn.query_params["range"],
+        max_points:
+          parse_int(conn.query_params["max_points"]) || parse_int(conn.query_params["maxPoints"])
+      )
+    )
+  end
+
+  def orphan_archives(conn) do
+    result = Store.get() |> Orphans.stats()
+    ControllerHelpers.send_json(conn, 200, %{archiveOrphans: result})
   end
 
   def scan_orphan_archives(conn) do

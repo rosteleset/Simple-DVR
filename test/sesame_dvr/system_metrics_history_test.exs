@@ -1,5 +1,5 @@
 defmodule SesameDvr.SystemMetricsHistoryTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.SystemMetricsHistory
 
@@ -212,5 +212,49 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
                usedPercent: nil
              }
            ] = sample.disks
+  end
+
+  test "history json downsamples long ranges while preserving CPU spikes and latest sample" do
+    pid =
+      Process.whereis(SystemMetricsHistory) ||
+        start_supervised!({SystemMetricsHistory, interval_ms: 60_000})
+
+    previous_state = :sys.get_state(pid)
+
+    on_exit(fn ->
+      if is_pid(pid) and Process.alive?(pid) do
+        :sys.replace_state(pid, fn _state -> previous_state end)
+      end
+    end)
+
+    now_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+
+    samples =
+      0..999
+      |> Enum.map(fn index ->
+        %{
+          collectedAt: DateTime.from_unix!(div(now_ms, 1_000)) |> DateTime.to_iso8601(),
+          unixMs: now_ms - (999 - index) * 1_000,
+          cpuPercent: if(index == 555, do: 99.0, else: 1.0)
+        }
+      end)
+
+    :sys.replace_state(pid, fn state ->
+      %{state | samples: Enum.reverse(samples), history_json_cache: %{}}
+    end)
+
+    decoded =
+      "24h"
+      |> SystemMetricsHistory.history_json(max_points: 120)
+      |> Jason.decode!()
+
+    assert decoded["sampleCount"] == 1_000
+    assert decoded["returnedSampleCount"] <= 120
+    assert decoded["downsampled"] == true
+    assert get_in(decoded, ["latest", "unixMs"]) == List.last(samples).unixMs
+
+    assert Enum.any?(decoded["samples"], fn sample ->
+             sample["unixMs"] == Enum.at(samples, 555).unixMs and sample["cpuPercent"] == 99.0
+           end)
   end
 end

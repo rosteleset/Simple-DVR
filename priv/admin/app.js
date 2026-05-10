@@ -1478,7 +1478,7 @@
   }
 
   async function loadOrphanArchiveStatus() {
-    const data = await api("/api/system/status");
+    const data = await api("/api/system/orphan-archives");
     const orphanArchives = data && data.archiveOrphans ? data.archiveOrphans : null;
     renderOrphanArchiveStatus(orphanArchives);
     scheduleOrphanArchiveStatusRefresh(orphanArchives);
