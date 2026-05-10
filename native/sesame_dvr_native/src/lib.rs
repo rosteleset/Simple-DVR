@@ -27,6 +27,8 @@ const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
 const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 const HEVC_HEADER_REPAIR_MAX_PACKETS: usize = 8192;
 const HEVC_HEADER_REPAIR_MAX_WAIT: Duration = Duration::from_secs(35);
+const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
+const INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 30_000;
 const HEVC_NAL_VPS: u8 = 32;
 const HEVC_NAL_SPS: u8 = 33;
 const HEVC_NAL_PPS: u8 = 34;
@@ -83,6 +85,7 @@ struct IngestConfig {
 
 struct SharedState {
     stop: AtomicBool,
+    input_watchdog_abort: AtomicBool,
     status: Mutex<IngestStatus>,
     metadata: Mutex<Option<IngestMetadata>>,
     stats: IngestStats,
@@ -120,6 +123,7 @@ struct IngestStats {
     timestamp_normalize_ns: AtomicU64,
     write_packet_ns: AtomicU64,
     finish_ns: AtomicU64,
+    started_unix_ms: AtomicU64,
     last_packet_unix_ms: AtomicU64,
 }
 
@@ -172,6 +176,7 @@ impl IngestStats {
             timestamp_normalize_ns: AtomicU64::new(0),
             write_packet_ns: AtomicU64::new(0),
             finish_ns: AtomicU64::new(0),
+            started_unix_ms: AtomicU64::new(unix_epoch_ms()),
             last_packet_unix_ms: AtomicU64::new(0),
         }
     }
@@ -451,6 +456,7 @@ fn nif_start<'a>(
 
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
+        input_watchdog_abort: AtomicBool::new(false),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
         stats: IngestStats::new(
@@ -901,10 +907,34 @@ extern "C" fn ingest_interrupt_callback(opaque: *mut libc::c_void) -> libc::c_in
 
     let shared = unsafe { &*(opaque as *const SharedState) };
     if shared.stop.load(Ordering::Relaxed) {
-        1
-    } else {
-        0
+        return 1;
     }
+
+    if input_watchdog_timed_out(shared, unix_epoch_ms()) {
+        shared.input_watchdog_abort.store(true, Ordering::Relaxed);
+        return 1;
+    }
+
+    0
+}
+
+fn input_watchdog_timed_out(shared: &SharedState, now_ms: u64) -> bool {
+    if now_ms == 0 {
+        return false;
+    }
+
+    let last_packet_ms = shared.stats.last_packet_unix_ms.load(Ordering::Relaxed);
+    if last_packet_ms == 0 {
+        let started_ms = shared.stats.started_unix_ms.load(Ordering::Relaxed);
+        return started_ms > 0
+            && now_ms.saturating_sub(started_ms) > INGEST_NO_PACKET_OPEN_TIMEOUT_MS;
+    }
+
+    now_ms.saturating_sub(last_packet_ms) > INGEST_NO_PACKET_STALL_TIMEOUT_MS
+}
+
+fn input_watchdog_aborted(shared: &SharedState) -> bool {
+    shared.input_watchdog_abort.load(Ordering::Relaxed)
 }
 
 fn input_with_dictionary_interrupt(
@@ -953,7 +983,13 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     let input_open_start = Instant::now();
     let mut ictx = input_with_dictionary_interrupt(&config.source, input_options, &shared)
-        .map_err(|e| format!("input_open_failed:{e}"))?;
+        .map_err(|e| {
+            if input_watchdog_aborted(&shared) {
+                "input_watchdog_timeout".to_string()
+            } else {
+                format!("input_open_failed:{e}")
+            }
+        })?;
     add_elapsed_ns(&shared.stats.input_open_ns, input_open_start);
     store_metadata(&shared, input_metadata(&ictx));
 
@@ -1073,6 +1109,9 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
             let Some((stream, packet)) = next_packet else {
+                if input_watchdog_aborted(&shared) {
+                    return Err("input_watchdog_timeout".to_string());
+                }
                 break;
             };
 
@@ -1150,6 +1189,9 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
         let Some((stream, packet)) = next_packet else {
+            if input_watchdog_aborted(&shared) {
+                ingest_result = Err("input_watchdog_timeout".to_string());
+            }
             break;
         };
 
@@ -1185,6 +1227,10 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let stopping = shared.stop.load(Ordering::Relaxed);
     if stopping {
         return Ok(());
+    }
+
+    if input_watchdog_aborted(&shared) {
+        return Err("input_watchdog_timeout".to_string());
     }
 
     let finish_start = Instant::now();
