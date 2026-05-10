@@ -2,7 +2,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
   @moduledoc false
 
   @table :sesame_dvr_storage_hour_index_cache
-  @default_max_size 512
+  @default_max_size 128
+  @default_ttl_ms 60_000
 
   def get_or_load(volume_id, hour_path, generation, loader, opts \\ [])
       when is_binary(volume_id) and is_binary(hour_path) and is_function(loader, 0) do
@@ -30,16 +31,21 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp get_or_load_cached(volume_id, hour_path, generation, loader, opts) do
     table = ensure_table()
     key = {volume_id, hour_path, generation}
+    now_ms = System.monotonic_time(:millisecond)
+    ttl_ms = ttl_ms(opts)
 
     case :ets.lookup(table, key) do
-      [{^key, index, _inserted_at_ms}] ->
+      [{^key, index, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
         {:ok, index}
 
-      [] ->
+      _miss_or_expired ->
+        :ets.delete(table, key)
+
         case loader.() do
           {:ok, index} = result ->
-            prune_old_generations(table, volume_id, hour_path, generation)
-            :ets.insert(table, {key, index, System.monotonic_time(:millisecond)})
+            drop_old_generations(table, volume_id, hour_path)
+            :ets.insert(table, {key, index, now_ms})
+            prune_expired(table, now_ms, ttl_ms)
             prune_to_max_size(table, max_size(opts))
             result
 
@@ -52,7 +58,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp cache_enabled?(nil, _opts), do: false
 
   defp cache_enabled?(_generation, opts) do
-    Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0
+    Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
   end
 
   defp max_size(opts) do
@@ -65,6 +71,17 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp normalize_max_size(value) when is_integer(value), do: value
   defp normalize_max_size(_value), do: @default_max_size
+
+  defp ttl_ms(opts) do
+    opts
+    |> Keyword.get_lazy(:hour_index_cache_ttl_ms, fn ->
+      Application.get_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms, @default_ttl_ms)
+    end)
+    |> normalize_ttl_ms()
+  end
+
+  defp normalize_ttl_ms(value) when is_integer(value), do: max(value, 0)
+  defp normalize_ttl_ms(_value), do: @default_ttl_ms
 
   defp ensure_table do
     case :ets.whereis(@table) do
@@ -86,19 +103,19 @@ defmodule SesameDvr.Storage.HourIndexCache do
     end
   end
 
-  defp prune_old_generations(table, volume_id, hour_path, generation) do
+  defp drop_old_generations(table, volume_id, hour_path) do
+    :ets.match_delete(table, {{volume_id, hour_path, :_}, :_, :_})
+  end
+
+  defp prune_expired(table, now_ms, ttl_ms) do
     table
     |> :ets.tab2list()
-    |> Enum.filter(fn
-      {{^volume_id, ^hour_path, _other_generation}, _index, _inserted_at_ms} -> true
-      _entry -> false
-    end)
     |> Enum.each(fn
-      {{^volume_id, ^hour_path, ^generation}, _index, _inserted_at_ms} ->
-        :ok
-
-      {key, _index, _inserted_at_ms} ->
+      {key, _index, inserted_at_ms} when now_ms - inserted_at_ms > ttl_ms ->
         :ets.delete(table, key)
+
+      _entry ->
+        :ok
     end)
   end
 

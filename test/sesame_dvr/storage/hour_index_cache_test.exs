@@ -51,6 +51,31 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 1
   end
 
+  test "expires cached hour index entries by ttl" do
+    parent = self()
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{generation: 1, segments: []}}
+    end
+
+    assert {:ok, %{generation: 1}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader,
+               hour_index_cache_ttl_ms: 1
+             )
+
+    Process.sleep(5)
+
+    assert {:ok, %{generation: 1}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader,
+               hour_index_cache_ttl_ms: 1
+             )
+
+    assert_receive :loaded
+    assert_receive :loaded
+    assert HourIndexCache.size() == 1
+  end
+
   test "does not cache placements without a generation" do
     parent = self()
 

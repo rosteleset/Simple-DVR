@@ -55,6 +55,34 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
     assert :ets.info(MP4SegmentInfo, :size) == 1
   end
 
+  test "bounds parsed byte range cache size" do
+    previous = Application.get_env(:sesame_dvr, :mp4_segment_info_cache_max_entries)
+    Application.put_env(:sesame_dvr, :mp4_segment_info_cache_max_entries, 2)
+
+    paths =
+      for _index <- 1..3 do
+        path =
+          Path.join(
+            System.tmp_dir!(),
+            "sms_mp4_segment_#{System.unique_integer([:positive])}.fmp4"
+          )
+
+        File.write!(path, valid_fmp4())
+        path
+      end
+
+    on_exit(fn ->
+      restore_env(:mp4_segment_info_cache_max_entries, previous)
+      Enum.each(paths, &File.rm/1)
+    end)
+
+    Enum.each(paths, fn path ->
+      assert {:ok, _info} = MP4SegmentInfo.for_file(path)
+    end)
+
+    assert :ets.info(MP4SegmentInfo, :size) <= 2
+  end
+
   test "extracts duration from self-initializing fmp4 media boxes" do
     path =
       Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}.fmp4")
@@ -112,6 +140,9 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
       box("mdat", "media")
     ]
   end
+
+  defp restore_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
 
   defp valid_duration_fmp4 do
     [

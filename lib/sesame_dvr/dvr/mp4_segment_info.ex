@@ -5,7 +5,7 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
 
   @container_boxes MapSet.new(["moof", "traf"])
   @cache_table __MODULE__
-  @cache_max_entries 100_000
+  @default_cache_max_entries 4_096
   @tfhd_base_data_offset_present 0x000001
   @tfhd_sample_description_index_present 0x000002
   @tfhd_default_sample_duration_present 0x000008
@@ -66,12 +66,14 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
         [{^key, result}] ->
           result
 
+        [{^key, result, _inserted_at_ms}] ->
+          result
+
         [] ->
           result = parse_path(path, size)
 
           if match?({:ok, _info}, result) do
-            prune_cache_if_needed(table)
-            :ets.insert(table, {key, result})
+            insert_cached_result(table, key, result)
           end
 
           result
@@ -99,12 +101,14 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
         [{^key, result}] ->
           result
 
+        [{^key, result, _inserted_at_ms}] ->
+          result
+
         [] ->
           result = parse_duration_path(path, init_path)
 
           if match?({:ok, _duration}, result) do
-            prune_cache_if_needed(table)
-            :ets.insert(table, {key, result})
+            insert_cached_result(table, key, result)
           end
 
           result
@@ -131,15 +135,51 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
 
   defp duration_cache_key(path, size, mtime, _init_path), do: {:duration, path, size, mtime}
 
+  defp insert_cached_result(table, key, result) do
+    :ets.insert(table, {key, result, System.monotonic_time(:millisecond)})
+    prune_cache_if_needed(table)
+  end
+
   defp prune_cache_if_needed(table) do
+    max_entries = cache_max_entries()
+
     case :ets.info(table, :size) do
-      size when is_integer(size) and size >= @cache_max_entries ->
-        :ets.delete_all_objects(table)
+      size when is_integer(size) and size > max_entries ->
+        prune_cache_to_size(table, size, max_entries)
 
       _size ->
         :ok
     end
   end
+
+  defp prune_cache_to_size(table, size, max_entries) do
+    remove_count = max(size - max_entries, div(max_entries, 4) + 1)
+
+    table
+    |> :ets.tab2list()
+    |> Enum.sort_by(&cache_inserted_at/1)
+    |> Enum.take(remove_count)
+    |> Enum.each(fn
+      {key, _result, _inserted_at_ms} -> :ets.delete(table, key)
+      {key, _result} -> :ets.delete(table, key)
+    end)
+
+    :ok
+  end
+
+  defp cache_inserted_at({_key, _result, inserted_at_ms}) when is_integer(inserted_at_ms),
+    do: inserted_at_ms
+
+  defp cache_inserted_at(_legacy_entry), do: 0
+
+  defp cache_max_entries do
+    :sesame_dvr
+    |> Application.get_env(:mp4_segment_info_cache_max_entries, @default_cache_max_entries)
+    |> normalize_cache_max_entries()
+  end
+
+  defp normalize_cache_max_entries(value) when is_integer(value) and value > 0, do: value
+  defp normalize_cache_max_entries(_value), do: @default_cache_max_entries
 
   defp parse_path(path, size) do
     with {:ok, result} <- File.open(path, [:read, :binary], &parse_file(&1, size)) do
