@@ -220,6 +220,40 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "keeps producer directories during live commits" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    volume = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    segment_relative = "2026-05-09/12/20260509_120000.m4s"
+    segment_path = Path.join(producer_dir, segment_relative)
+
+    write_fragment(producer_dir, segment_relative, "fragment")
+    File.write!(Path.join(producer_dir, "init.mp4"), "init")
+
+    File.write!(Path.join(producer_dir, "index.m3u8"), """
+    #EXTM3U
+    #EXTINF:4.000,
+    #{segment_relative}
+    """)
+
+    assert {_committed, [%{status: :committed}]} =
+             HLSFragmentCommitter.commit_once(
+               config,
+               camera,
+               producer_dir,
+               "init.mp4",
+               MapSet.new(),
+               volume: volume
+             )
+
+    refute File.exists?(segment_path)
+    assert File.dir?(Path.dirname(segment_path))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can distribute committed fragments across selected volumes" do
     root = tmp_dir()
     producer_dir = Path.join(root, "producer/cam1")

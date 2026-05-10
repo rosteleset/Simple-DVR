@@ -267,7 +267,6 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
 
   defp cleanup_source_segment(path) do
     _ = File.rm(path)
-    remove_empty_parents(Path.dirname(path), 2)
     :ok
   end
 
@@ -289,10 +288,28 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
     if not pending? do
       _ = File.rm(playlist_path)
       _ = File.rm(init_path)
+      remove_empty_descendants(producer_dir)
       remove_empty_parents(producer_dir, 2)
     end
 
     :ok
+  end
+
+  defp remove_empty_descendants(root) do
+    root
+    |> Path.join("**")
+    |> Path.wildcard()
+    |> Enum.filter(&File.dir?/1)
+    |> Enum.sort_by(&path_depth/1, :desc)
+    |> Enum.each(fn path -> _ = File.rmdir(path) end)
+
+    :ok
+  end
+
+  defp path_depth(path) do
+    path
+    |> Path.split()
+    |> length()
   end
 
   defp remove_empty_parents(_path, 0), do: :ok
