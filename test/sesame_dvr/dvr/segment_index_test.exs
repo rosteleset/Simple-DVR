@@ -257,6 +257,12 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     assert playlist =~ "1778342400000.fmp4"
     assert playlist =~ "1778342404000.fmp4"
 
+    assert {:ok, live_playlist} = SegmentIndex.live_playlist(camera.name, 2)
+    assert live_playlist =~ "#EXT-X-MEDIA-SEQUENCE:0\n"
+    assert live_playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
+    assert live_playlist =~ "/dvr/v/dvr-b/#{camera.name}/"
+    refute live_playlist =~ "#EXT-X-ENDLIST"
+
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 

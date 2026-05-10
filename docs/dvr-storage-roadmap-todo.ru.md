@@ -464,7 +464,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - range cache per camera.
 - [ ] Keep public API compatibility:
   - [x] `live_entries/2`;
-  - [ ] `live_playlist/2`;
+  - [x] `live_playlist/2`;
   - [x] `entries_in_range/3`;
   - [x] `archive_playlist/3`;
   - [x] `ranges/1`;

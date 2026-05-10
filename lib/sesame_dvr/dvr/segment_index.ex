@@ -757,19 +757,25 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp live_playlist_reply(%{native_resource: resource} = state, window)
        when not is_nil(resource) do
-    case NativeSegmentIndex.live_playlist(
-           resource,
-           state.camera.name,
-           init_ranges(state),
-           window,
-           state.segment_duration
-         ) do
-      {:ok, playlist} -> {:ok, playlist}
-      _other -> :error
+    case catalog_live_playlist(state, window) do
+      {:ok, playlist} ->
+        {:ok, playlist}
+
+      :error ->
+        case NativeSegmentIndex.live_playlist(
+               resource,
+               state.camera.name,
+               init_ranges(state),
+               window,
+               state.segment_duration
+             ) do
+          {:ok, playlist} -> {:ok, playlist}
+          _other -> :error
+        end
     end
   end
 
-  defp live_playlist_reply(_state, _window), do: :error
+  defp live_playlist_reply(state, window), do: catalog_live_playlist(state, window)
 
   defp entries_in_range_reply(%{native_resource: resource} = state, from_unix, to_unix)
        when not is_nil(resource) do
@@ -898,6 +904,29 @@ defmodule SesameDvr.DVR.SegmentIndex do
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, state.camera.name, window) do
       {:ok, %{entries: entries, total_count: total_count}}
+    else
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp catalog_live_playlist(state, window) do
+    with {:ok, config} <- explicit_storage_config(),
+         %{entries: entries, total_count: total_count} <-
+           CatalogReader.live_entries(config, state.camera.name, window),
+         playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
+         media_sequence <- max(total_count - length(entries), 0),
+         {:ok, playlist} <-
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             :live,
+             state.segment_duration,
+             media_sequence
+           ) do
+      {:ok, playlist}
     else
       _other -> :error
     end
