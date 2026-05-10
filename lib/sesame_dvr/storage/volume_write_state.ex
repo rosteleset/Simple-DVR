@@ -91,7 +91,9 @@ defmodule SesameDvr.Storage.VolumeWriteState do
   defp encode(state, _compression_level), do: :erlang.term_to_binary(state)
 
   defp decode(body) do
-    case :erlang.binary_to_term(body, [:safe]) do
+    # DVR-owned local snapshots may contain atoms that are not preloaded in a
+    # fresh helper VM. Validate the decoded shape immediately after reading.
+    case :erlang.binary_to_term(body) do
       %{version: @version} = state -> {:ok, state}
       _other -> :error
     end

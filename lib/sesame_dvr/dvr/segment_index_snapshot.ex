@@ -70,7 +70,9 @@ defmodule SesameDvr.DVR.SegmentIndexSnapshot do
   end
 
   defp decode(body) do
-    case :erlang.binary_to_term(body, [:safe]) do
+    # DVR-owned local snapshots may contain atoms that are not preloaded in a
+    # fresh helper VM. Validate the decoded shape immediately after reading.
+    case :erlang.binary_to_term(body) do
       %{version: @version} = snapshot -> {:ok, snapshot}
       _other -> :error
     end

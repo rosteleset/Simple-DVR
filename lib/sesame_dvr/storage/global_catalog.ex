@@ -223,7 +223,9 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   defp encode(catalog, _compression_level), do: :erlang.term_to_binary(catalog)
 
   defp decode(body) do
-    case :erlang.binary_to_term(body, [:safe]) do
+    # DVR-owned local snapshots may contain atoms that are not preloaded in a
+    # fresh helper VM. Validate the decoded shape immediately after reading.
+    case :erlang.binary_to_term(body) do
       %{version: @version} = catalog -> {:ok, catalog}
       _other -> :error
     end
