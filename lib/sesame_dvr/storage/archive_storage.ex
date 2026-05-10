@@ -6,7 +6,13 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
 
+  @legacy_init_filename "init.mp4"
+  @legacy_init_map_filename "init_map.json"
   @preview_minute_key_regex ~r/^\d{8}_\d{4}$/
+
+  def legacy_init_filename, do: @legacy_init_filename
+
+  def legacy_init_map_filename, do: @legacy_init_map_filename
 
   def volumes(%Config{} = config), do: Config.storage_volumes(config)
 
@@ -59,6 +65,39 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   def preview_dir_for_hour(hour_path) when is_binary(hour_path) do
     Path.join(hour_path, ".previews")
   end
+
+  def legacy_init_path(storage, camera_name, init_file \\ @legacy_init_filename)
+
+  def legacy_init_path(%Config{} = config, camera_name, init_file)
+      when is_binary(camera_name) and is_binary(init_file) do
+    legacy_init_path_from_camera_path(camera_path(config, camera_name), init_file)
+  end
+
+  def legacy_init_path(%Volume{} = volume, camera_name, init_file)
+      when is_binary(camera_name) and is_binary(init_file) do
+    legacy_init_path_from_camera_path(camera_path(volume, camera_name), init_file)
+  end
+
+  def legacy_init_map_path(%Config{} = config, camera_name) when is_binary(camera_name) do
+    Path.join(camera_path(config, camera_name), @legacy_init_map_filename)
+  end
+
+  def legacy_init_map_path(%Volume{} = volume, camera_name) when is_binary(camera_name) do
+    Path.join(camera_path(volume, camera_name), @legacy_init_map_filename)
+  end
+
+  def legacy_init_uri(camera_name, init_file \\ @legacy_init_filename)
+      when is_binary(camera_name) and is_binary(init_file) do
+    if safe_legacy_init_filename?(init_file) do
+      "/dvr/#{camera_name}/#{init_file}"
+    end
+  end
+
+  def safe_legacy_init_filename?(value) when is_binary(value) do
+    value != "" and Path.basename(value) == value and not String.contains?(value, "/")
+  end
+
+  def safe_legacy_init_filename?(_value), do: false
 
   def preview_path_for_entry(%Config{} = config, camera_name, entry, format)
       when is_binary(camera_name) and format in [:mp4, :jpg] do
@@ -121,6 +160,12 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   end
 
   defp preview_filename(_entry, _format), do: nil
+
+  defp legacy_init_path_from_camera_path(camera_path, init_file) do
+    if safe_legacy_init_filename?(init_file) do
+      safe_join(camera_path, init_file)
+    end
+  end
 
   defp source_shard_preview_entry?(%{volume_id: volume_id, hour_key: hour_key} = entry)
        when is_binary(volume_id) and is_binary(hour_key) do

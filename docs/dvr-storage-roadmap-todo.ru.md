@@ -376,7 +376,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - hour path;
   - segment full path;
   - preview full path.
-- [ ] Add legacy init path helpers to `ArchiveStorage`.
+- [x] Add legacy init path helpers to `ArchiveStorage`.
 - [ ] Replace direct `Config.segments_root`/`Config.segment_camera_path` usage
   in read-side modules with `ArchiveStorage` where possible.
 - [x] Preserve current behavior byte-for-byte in legacy mode for the new
