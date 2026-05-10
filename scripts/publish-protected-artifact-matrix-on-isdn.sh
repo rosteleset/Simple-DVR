@@ -404,6 +404,17 @@ need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
 }
 
+python_syntax_check() {
+  local path="$1"
+  python3 - "$path" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+compile(path.read_text(encoding="utf-8"), str(path), "exec")
+PY
+}
+
 need_cmd git
 need_cmd tar
 need_cmd python3
@@ -461,7 +472,7 @@ if [[ -f "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
   bash -n "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh"
 fi
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
-python3 -m py_compile "$SOURCE_DIR/scripts/build-protected-deb-package.py"
+python_syntax_check "$SOURCE_DIR/scripts/build-protected-deb-package.py"
 
 log "building profiles: $PROFILE_LIST"
 log "artifact update channel: $UPDATE_CHANNEL"

@@ -242,6 +242,17 @@ die() {
   exit 1
 }
 
+python_syntax_check() {
+  local path="$1"
+  python3 - "$path" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+compile(path.read_text(encoding="utf-8"), str(path), "exec")
+PY
+}
+
 require_absolute_path() {
   local name="$1"
   local path="$2"
@@ -576,7 +587,7 @@ if [[ "$SKIP_SELF_TESTS" != "1" ]]; then
   if [[ -f "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
     bash -n "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh"
   fi
-  python3 -m py_compile "$ROOT_DIR/scripts/build-protected-deb-package.py"
+  python_syntax_check "$ROOT_DIR/scripts/build-protected-deb-package.py"
 fi
 
 if [[ "$RUN_MIX_TEST" == "1" ]]; then
