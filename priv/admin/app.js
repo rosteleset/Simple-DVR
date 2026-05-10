@@ -187,7 +187,9 @@
     orphanArchiveRefreshTimer: null,
     orphanArchivesRefreshing: false,
     orphanArchivesDeleting: false,
-    orphanArchivesStatus: null
+    orphanArchivesStatus: null,
+    storageStatus: null,
+    storageVolumeBusy: null
   };
 
   let selectionFieldsFrame = null;
@@ -218,6 +220,10 @@
     orphanArchivesStatus: document.getElementById("orphan-archives-status"),
     refreshOrphanArchives: document.getElementById("refresh-orphan-archives"),
     deleteOrphanArchives: document.getElementById("delete-orphan-archives"),
+    storageStatusBadge: document.getElementById("storage-status-badge"),
+    storageVolumeSummary: document.getElementById("storage-volume-summary"),
+    storageVolumeList: document.getElementById("storage-volume-list"),
+    refreshStorageVolumes: document.getElementById("refresh-storage-volumes"),
     serverVersion: document.getElementById("server-version"),
     licenseStatusBadge: document.getElementById("license-status-badge"),
     licenseStatusSummary: document.getElementById("license-status-summary"),
@@ -656,6 +662,12 @@
     const data = await api("/api/config");
     state.serverConfig = data || {};
     renderServerConfig();
+  }
+
+  async function loadStorageVolumes() {
+    const data = await api("/api/storage/volumes");
+    state.storageStatus = data && data.storage ? data.storage : null;
+    renderStorageVolumes();
   }
 
   async function loadServerVersion() {
@@ -1619,6 +1631,203 @@
     }
 
     renderAdminSession();
+  }
+
+  function renderStorageVolumes() {
+    const storage = state.storageStatus || {};
+    const summary = storage.summary || {};
+    const volumes = Array.isArray(storage.volumes) ? storage.volumes : [];
+    const health = storageHealth(summary);
+
+    if (els.storageStatusBadge) {
+      els.storageStatusBadge.textContent = health.label;
+      els.storageStatusBadge.className = `storage-status-badge ${health.className}`;
+      els.storageStatusBadge.title = health.title || "";
+    }
+
+    if (els.storageVolumeSummary) {
+      renderStatusRows(
+        els.storageVolumeSummary,
+        [
+          ["Mode", storage.mode || "-"],
+          ["Write policy", storageWritePolicyLabel(storage.writePolicy)],
+          ["Online", `${summary.online || 0}/${summary.total || volumes.length}`],
+          ["Writable", `${summary.writable || 0}/${summary.enabled || volumes.length}`],
+          ["Active writes", summary.activeWrites || 0],
+          ["Retention pending", summary.retentionPending || 0]
+        ],
+        "storage-summary-row"
+      );
+    }
+
+    if (!els.storageVolumeList) return;
+    els.storageVolumeList.replaceChildren();
+
+    if (volumes.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "storage-volume-empty";
+      empty.textContent = "Storage volumes are not configured";
+      els.storageVolumeList.appendChild(empty);
+      return;
+    }
+
+    volumes.forEach((volume) => {
+      els.storageVolumeList.appendChild(storageVolumeItem(volume));
+    });
+  }
+
+  function storageVolumeItem(volume) {
+    const item = document.createElement("div");
+    item.className = "storage-volume-item";
+
+    const head = document.createElement("div");
+    head.className = "storage-volume-item-head";
+
+    const title = document.createElement("div");
+    title.className = "storage-volume-title";
+    const name = document.createElement("strong");
+    name.textContent = volume.id || "-";
+    const root = document.createElement("span");
+    root.textContent = volume.root || "";
+    root.title = volume.root || "";
+    title.append(name, root);
+
+    const badges = document.createElement("div");
+    badges.className = "storage-volume-badges";
+    badges.append(
+      storageBadge(volume.state || "unknown", storageStateClass(volume)),
+      storageBadge(volume.enabled ? "enabled" : "disabled", volume.enabled ? "is-good" : "is-neutral"),
+      storageBadge(volume.configuredWritable ? "write on" : "write off", volume.configuredWritable ? "is-good" : "is-neutral")
+    );
+
+    head.append(title, badges);
+    item.appendChild(head);
+
+    const metrics = document.createElement("div");
+    metrics.className = "storage-volume-metrics";
+    [
+      ["Used", storageUsedLabel(volume)],
+      ["Free", formatBytes(volume.freeBytes)],
+      ["Catalog", `${volume.catalogShardCount || 0} shards`],
+      ["Retention", `${volume.retentionPendingCount || 0} pending`],
+      ["Writes", `${volume.activeWriteCount || 0} active`],
+      ["Mount", volume.mountpoint || (volume.mounted ? "mounted" : "not mounted")]
+    ].forEach(([label, value]) => {
+      const row = document.createElement("div");
+      row.className = "storage-volume-metric";
+      const labelEl = document.createElement("span");
+      labelEl.textContent = label;
+      const valueEl = document.createElement("strong");
+      valueEl.textContent = value == null || value === "" ? "-" : String(value);
+      row.append(labelEl, valueEl);
+      metrics.appendChild(row);
+    });
+    item.appendChild(metrics);
+
+    if (volume.lastError) {
+      const error = document.createElement("div");
+      error.className = "storage-volume-error";
+      error.textContent = volume.lastError;
+      item.appendChild(error);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "storage-volume-actions";
+    [
+      volume.enabled ? ["disable", "Disable", "danger"] : ["enable", "Enable", ""],
+      volume.configuredWritable ? ["writable-off", "Write off", ""] : ["writable-on", "Write on", ""],
+      ["drain", "Drain", ""],
+      ["audit", "Audit", ""],
+      ["rebuild-catalog", "Rebuild catalog", ""]
+    ].forEach(([action, label, className]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.storageVolumeAction = action;
+      button.dataset.storageVolumeId = volume.id || "";
+      button.textContent = label;
+      if (className) button.className = className;
+      button.disabled = Boolean(state.storageVolumeBusy);
+      actions.appendChild(button);
+    });
+    item.appendChild(actions);
+
+    return item;
+  }
+
+  function storageHealth(summary) {
+    const total = Number(summary.total || 0);
+    const enabled = Number(summary.enabled || 0);
+    const offline = Number(summary.offline || 0);
+    const writable = Number(summary.writable || 0);
+    const full = Number(summary.full || 0);
+    const readOnly = Number(summary.readOnly || 0);
+    const pending = Number(summary.retentionPending || 0);
+
+    if (!total) return { label: "none", className: "is-neutral" };
+    if (offline || full || readOnly || pending) {
+      return {
+        label: "warning",
+        className: "is-warn",
+        title: `offline=${offline}, full=${full}, readOnly=${readOnly}, retentionPending=${pending}`
+      };
+    }
+    if (!writable && enabled) return { label: "read only", className: "is-warn" };
+    return { label: "ok", className: "is-good" };
+  }
+
+  function storageStateClass(volume) {
+    if (volume.writable) return "is-good";
+    if (volume.online || volume.state === "disabled") return "is-neutral";
+    return "is-bad";
+  }
+
+  function storageBadge(label, className) {
+    const badge = document.createElement("span");
+    badge.className = `storage-volume-badge ${className || "is-neutral"}`;
+    badge.textContent = label;
+    return badge;
+  }
+
+  function storageUsedLabel(volume) {
+    if (volume.usedPercent == null) return "-";
+    return `${formatNumber(volume.usedPercent)}% / ${formatBytes(volume.totalBytes)}`;
+  }
+
+  function storageWritePolicyLabel(policy) {
+    if (!policy || typeof policy !== "object") return "-";
+    return [policy.type, policy.scope, policy.volumeId].filter(Boolean).join(" / ");
+  }
+
+  async function runStorageVolumeAction(volumeId, action) {
+    if (!volumeId || !action || state.storageVolumeBusy) return;
+    const confirmActions = new Set(["disable", "drain", "rebuild-catalog"]);
+    if (confirmActions.has(action) && !window.confirm(`Run ${action} for storage volume ${volumeId}?`)) {
+      return;
+    }
+
+    state.storageVolumeBusy = `${volumeId}:${action}`;
+    renderStorageVolumes();
+    try {
+      const result = await jsonApi(`/api/storage/volumes/${encodeURIComponent(volumeId)}/${action}`, "POST", {});
+      if (result && result.storage) {
+        state.storageStatus = result.storage;
+      } else {
+        await loadStorageVolumes();
+      }
+      toast(storageVolumeActionToast(action, result));
+    } finally {
+      state.storageVolumeBusy = null;
+      renderStorageVolumes();
+    }
+  }
+
+  function storageVolumeActionToast(action, result) {
+    if (action === "audit" || action === "rebuild-catalog") {
+      const report = result && result.storageCatalog && result.storageCatalog.volume;
+      if (report) return `${action}: ${report.hours || 0}h / ${report.segments || 0} segments`;
+    }
+    if (action === "drain" && result && result.status) return `drain: ${result.status}`;
+    return `storage volume ${action} completed`;
   }
 
   function serverConfigPayload() {
@@ -7012,6 +7221,11 @@
     return value;
   }
 
+  function formatNumber(value) {
+    if (value == null || Number.isNaN(Number(value))) return "-";
+    return Number(value).toLocaleString(currentLocale(), { maximumFractionDigits: 1 });
+  }
+
   function numberValue(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number : 0;
@@ -7105,6 +7319,17 @@
     }
     if (els.deleteOrphanArchives) {
       els.deleteOrphanArchives.addEventListener("click", () => guarded(deleteOrphanArchives));
+    }
+    if (els.refreshStorageVolumes) {
+      els.refreshStorageVolumes.addEventListener("click", () => guarded(loadStorageVolumes));
+    }
+    if (els.storageVolumeList) {
+      els.storageVolumeList.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const button = event.target.closest("[data-storage-volume-action]");
+        if (!button) return;
+        guarded(() => runStorageVolumeAction(button.dataset.storageVolumeId, button.dataset.storageVolumeAction));
+      });
     }
     els.streamSearch.addEventListener("input", () => {
       state.streamFilter = els.streamSearch.value;
@@ -7336,6 +7561,7 @@
     renderUpdateStatus();
     renderUpdateBanner();
     renderOrphanArchiveStatus(state.orphanArchivesStatus);
+    renderStorageVolumes();
     if (state.sessions) renderSessions();
     if (state.activeTab === "ffprobe" && selectedStream()) guarded(loadFfprobe);
   }
@@ -7469,6 +7695,7 @@
         await loadLicenseStatus();
         await loadUpdateStatus();
         await loadServerConfig();
+        await loadStorageVolumes();
         await loadOrphanArchiveStatus();
       });
     }

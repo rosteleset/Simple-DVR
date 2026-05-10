@@ -666,8 +666,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] drain;
   - [x] rebuild catalog;
   - [x] audit volume.
-- [ ] Add Settings UI block for storage volumes and write policy.
-- [ ] Add Dashboard storage health summary.
+- [x] Add Settings UI block for storage volumes and write policy.
+- [x] Add Dashboard storage health summary.
 - [ ] Add stream detail:
   - [x] current write volume/path;
   - [x] latest indexed volume/relative path;

@@ -65,6 +65,8 @@
     memoryOverview: document.getElementById("memory-overview"),
     processSummary: document.getElementById("process-summary"),
     processTable: document.getElementById("process-table"),
+    storageSummary: document.getElementById("storage-summary"),
+    storageVolumeHealth: document.getElementById("storage-volume-health"),
     ingestSummary: document.getElementById("ingest-summary"),
     ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
@@ -151,11 +153,13 @@
   }
 
   async function loadStatus() {
-    const [snapshot, ingestResponse] = await Promise.all([
+    const [snapshot, ingestResponse, storageResponse] = await Promise.all([
       api("/api/system/status"),
-      api("/api/system/ingest_profile").catch((error) => ({ ingestProfile: { error: error.message || String(error) } }))
+      api("/api/system/ingest_profile").catch((error) => ({ ingestProfile: { error: error.message || String(error) } })),
+      api("/api/storage/volumes").catch((error) => ({ storage: { error: error.message || String(error) } }))
     ]);
     snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
+    snapshot.storage = storageResponse && storageResponse.storage;
     render(snapshot, state.previous);
     state.previous = snapshot;
     els.connectionStatus.textContent = tr("online", "online");
@@ -207,6 +211,7 @@
     renderCpu(snapshot.cpu || {}, previous && previous.cpu);
     renderMemory(snapshot.memory || {});
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
+    renderStorage(snapshot.storage || {});
     renderIngestProfile(snapshot.ingestProfile || {});
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null);
@@ -1510,6 +1515,65 @@
             : `${formatBytes(memory.beamTotalBytes)} runtime`
       }
     ]);
+  }
+
+  function renderStorage(storage) {
+    const summary = storage.summary || {};
+    const volumes = Array.isArray(storage.volumes) ? storage.volumes : [];
+    const total = summary.total || volumes.length || 0;
+
+    if (els.storageSummary) {
+      renderMetricGrid(els.storageSummary, [
+        { label: "Volumes", value: `${summary.online || 0}/${total}`, detail: "online" },
+        { label: "Writable", value: `${summary.writable || 0}/${summary.enabled || total}`, detail: "enabled" },
+        { label: "Active writes", value: summary.activeWrites || 0, detail: "segments" },
+        { label: "Retention", value: summary.retentionPending || 0, detail: "pending" }
+      ]);
+    }
+
+    if (!els.storageVolumeHealth) return;
+    els.storageVolumeHealth.replaceChildren();
+
+    if (storage.error) {
+      const item = document.createElement("div");
+      item.className = "storage-health-item is-bad";
+      item.textContent = storage.error;
+      els.storageVolumeHealth.appendChild(item);
+      return;
+    }
+
+    if (volumes.length === 0) {
+      const item = document.createElement("div");
+      item.className = "storage-health-item";
+      item.textContent = "No storage volumes";
+      els.storageVolumeHealth.appendChild(item);
+      return;
+    }
+
+    volumes.forEach((volume) => {
+      const item = document.createElement("div");
+      item.className = `storage-health-item ${storageHealthClass(volume)}`;
+
+      const title = document.createElement("strong");
+      title.textContent = `${volume.id || "-"} · ${volume.state || "unknown"}`;
+
+      const detail = document.createElement("span");
+      detail.textContent = [
+        `${formatPercent(volume.usedPercent)} used`,
+        `${formatBytes(volume.freeBytes)} free`,
+        `${volume.activeWriteCount || 0} active writes`,
+        `${volume.retentionPendingCount || 0} retention pending`
+      ].join(" · ");
+
+      item.append(title, detail);
+      els.storageVolumeHealth.appendChild(item);
+    });
+  }
+
+  function storageHealthClass(volume) {
+    if (volume.writable) return "is-good";
+    if (volume.online || volume.state === "disabled") return "is-neutral";
+    return "is-bad";
   }
 
   function renderProcesses(processes, cpu, previous) {

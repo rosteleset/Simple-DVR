@@ -230,10 +230,41 @@ label {
 }
 
 .core-list,
-.disk-list {
+.disk-list,
+.storage-health-list {
   display: grid;
   gap: 8px;
   margin-top: 12px;
+}
+
+.storage-health-item {
+  display: grid;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  padding: 10px 12px;
+}
+
+.storage-health-item.is-good {
+  border-color: rgba(49, 140, 84, 0.35);
+  background: rgba(49, 140, 84, 0.08);
+}
+
+.storage-health-item.is-neutral {
+  border-color: rgba(152, 114, 44, 0.35);
+  background: rgba(191, 147, 64, 0.08);
+}
+
+.storage-health-item.is-bad {
+  border-color: rgba(196, 73, 73, 0.35);
+  background: rgba(196, 73, 73, 0.08);
+}
+
+.storage-health-item span {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .hardware-details,

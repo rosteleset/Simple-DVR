@@ -519,6 +519,14 @@
           </div>
 
           <div class="dashboard-mode-panel" id="dashboard-current">
+            <section class="section">
+              <div class="section-head">
+                <h2>Storage</h2>
+              </div>
+              <div class="metric-grid" id="storage-summary"></div>
+              <div class="storage-health-list" id="storage-volume-health"></div>
+            </section>
+
             <div class="dashboard-row">
             <section class="section">
               <div class="section-head">
@@ -997,6 +1005,17 @@
                 <pre class="update-log-tail" id="update-log-tail"></pre>
               </div>
             </details>
+          </div>
+          <div class="settings-storage">
+            <div class="settings-storage-head">
+              <span>Storage volumes</span>
+              <div class="settings-storage-actions">
+                <strong class="storage-status-badge" id="storage-status-badge">...</strong>
+                <button type="button" id="refresh-storage-volumes">Обновить</button>
+              </div>
+            </div>
+            <div class="storage-volume-summary" id="storage-volume-summary"></div>
+            <div class="storage-volume-list" id="storage-volume-list"></div>
           </div>
           <div class="settings-grid">
             <form class="token-form" id="token-form">
