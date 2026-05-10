@@ -9,6 +9,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.SystemMetricsHistory
   alias SesameDvr.SystemMetrics
@@ -169,6 +170,14 @@ defmodule SesameDvr.Web.SystemController do
     ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot()})
   end
 
+  def audit_storage_volume(conn, volume_id) do
+    storage_volume_catalog_action(conn, volume_id, write: false)
+  end
+
+  def rebuild_storage_volume_catalog(conn, volume_id) do
+    storage_volume_catalog_action(conn, volume_id, write: true)
+  end
+
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do
       {int, ""} -> int
@@ -177,6 +186,25 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp parse_int(_value), do: nil
+
+  defp storage_volume_catalog_action(conn, volume_id, opts) do
+    case Store.get() |> CatalogAudit.audit_volume(volume_id, opts) do
+      {:ok, %{status: "ok"} = report} ->
+        ControllerHelpers.send_json(conn, 200, %{storageCatalog: report})
+
+      {:ok, report} ->
+        ControllerHelpers.send_json(conn, 409, %{
+          error: "storage_volume_unavailable",
+          storageCatalog: report
+        })
+
+      {:error, :not_found} ->
+        ControllerHelpers.send_json(conn, 404, %{
+          error: "storage_volume_not_found",
+          volumeId: volume_id
+        })
+    end
+  end
 
   defp snapshot_opts(params) do
     debug? = truthy?(params["debug"])

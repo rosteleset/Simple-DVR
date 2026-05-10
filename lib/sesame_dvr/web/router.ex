@@ -152,6 +152,14 @@ defmodule SesameDvr.Web.Router do
     SystemController.storage_volumes(conn)
   end
 
+  post "/api/storage/volumes/:volume_id/audit" do
+    SystemController.audit_storage_volume(conn, volume_id)
+  end
+
+  post "/api/storage/volumes/:volume_id/rebuild-catalog" do
+    SystemController.rebuild_storage_volume_catalog(conn, volume_id)
+  end
+
   get "/api/config" do
     ConfigController.show(conn)
   end

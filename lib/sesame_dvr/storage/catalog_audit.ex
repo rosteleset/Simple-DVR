@@ -41,7 +41,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
       volumes =
         Enum.map(storage.volumes, fn volume ->
-          audit_volume(volume, Map.get(status_by_id, volume.id), opts)
+          audit_volume_report(volume, Map.get(status_by_id, volume.id), opts)
         end)
 
       report = %{
@@ -67,7 +67,37 @@ defmodule SesameDvr.Storage.CatalogAudit do
     end
   end
 
-  defp audit_volume(%Volume{} = volume, %{online: true} = status, opts) do
+  def audit_volume(%Config{} = config, volume_id, opts \\ [])
+      when is_binary(volume_id) do
+    started_at = DateTime.utc_now()
+    opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
+    storage = Config.storage(config)
+
+    case Enum.find(storage.volumes, &(&1.id == volume_id)) do
+      %Volume{} = volume ->
+        status_snapshot =
+          Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
+
+        status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
+        volume_report = audit_volume_report(volume, Map.get(status_by_id, volume.id), opts)
+
+        {:ok,
+         %{
+           status: volume_report_status(volume_report),
+           action: if(Keyword.get(opts, :write, true), do: "rebuild_catalog", else: "audit"),
+           dryRun: not Keyword.get(opts, :write, true),
+           startedAt: DateTime.to_iso8601(started_at),
+           completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+           mode: storage.mode,
+           volume: volume_report
+         }}
+
+      nil ->
+        {:error, :not_found}
+    end
+  end
+
+  defp audit_volume_report(%Volume{} = volume, %{online: true} = status, opts) do
     result =
       if Keyword.get(opts, :write, true) do
         GlobalCatalog.rebuild(volume, opts)
@@ -107,7 +137,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
     end
   end
 
-  defp audit_volume(%Volume{} = volume, status, _opts) do
+  defp audit_volume_report(%Volume{} = volume, status, _opts) do
     %{
       id: volume.id,
       root: volume.root,
@@ -121,6 +151,10 @@ defmodule SesameDvr.Storage.CatalogAudit do
       retentionPending: 0
     }
   end
+
+  defp volume_report_status(%{status: "audited"}), do: "ok"
+  defp volume_report_status(%{status: status}) when is_binary(status), do: status
+  defp volume_report_status(_report), do: "error"
 
   defp skip_reason(nil), do: "status_unavailable"
   defp skip_reason(%{lastError: error}) when is_binary(error), do: error

@@ -661,11 +661,11 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Add volume status fields:
   - active writes.
 - [ ] Add actions:
-  - enable/disable volume;
-  - writable on/off;
-  - drain;
-  - rebuild catalog;
-  - audit volume.
+  - [ ] enable/disable volume;
+  - [ ] writable on/off;
+  - [ ] drain;
+  - [x] rebuild catalog;
+  - [x] audit volume.
 - [ ] Add Settings UI block for storage volumes and write policy.
 - [ ] Add Dashboard storage health summary.
 - [ ] Add stream detail:

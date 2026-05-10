@@ -13,6 +13,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.Config.Store
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Web.Router
 
   setup do
@@ -172,6 +173,133 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert is_integer(total_bytes)
     assert is_boolean(online)
+  end
+
+  test "audits and rebuilds one storage volume catalog" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_storage_volume_action_#{System.unique_integer([:positive])}"
+      )
+
+    volume = %Volume{id: "volume-a", root: Path.join(root, "volume-a")}
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+
+    write_file(
+      [volume.root, "segments", "cam1", "2026", "05", "09", "12", "#{unix_ms}.fmp4"],
+      "segment"
+    )
+
+    old_store_state = :sys.get_state(Store)
+
+    config = %Config{
+      dvr_root: root,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      File.rm_rf!(root)
+    end)
+
+    audit_conn = conn(:post, "/api/storage/volumes/#{volume.id}/audit") |> Router.call([])
+    assert audit_conn.status == 200
+
+    assert %{
+             "storageCatalog" => %{
+               "action" => "audit",
+               "dryRun" => true,
+               "status" => "ok",
+               "volume" => %{
+                 "id" => "volume-a",
+                 "status" => "audited",
+                 "hours" => 1,
+                 "segments" => 1
+               }
+             }
+           } = Jason.decode!(audit_conn.resp_body)
+
+    refute File.exists?(GlobalCatalog.path(volume))
+
+    rebuild_conn =
+      conn(:post, "/api/storage/volumes/#{volume.id}/rebuild-catalog") |> Router.call([])
+
+    assert rebuild_conn.status == 200
+
+    assert %{
+             "storageCatalog" => %{
+               "action" => "rebuild_catalog",
+               "dryRun" => false,
+               "status" => "ok",
+               "volume" => %{
+                 "id" => "volume-a",
+                 "status" => "audited",
+                 "hours" => 1,
+                 "segments" => 1,
+                 "catalogPath" => catalog_path
+               }
+             }
+           } = Jason.decode!(rebuild_conn.resp_body)
+
+    assert catalog_path == GlobalCatalog.path(volume)
+    assert File.regular?(GlobalCatalog.path(volume))
+
+    missing_conn = conn(:post, "/api/storage/volumes/missing/audit") |> Router.call([])
+    assert missing_conn.status == 404
+
+    assert %{"error" => "storage_volume_not_found", "volumeId" => "missing"} =
+             Jason.decode!(missing_conn.resp_body)
+  end
+
+  test "returns conflict when storage volume action target is unavailable" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_storage_volume_unavailable_#{System.unique_integer([:positive])}"
+      )
+
+    volume = %Volume{id: "volume-off", root: Path.join(root, "volume-off"), enabled: false}
+    File.mkdir_p!(volume.root)
+
+    old_store_state = :sys.get_state(Store)
+
+    config = %Config{
+      dvr_root: root,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      File.rm_rf!(root)
+    end)
+
+    conn = conn(:post, "/api/storage/volumes/#{volume.id}/audit") |> Router.call([])
+
+    assert conn.status == 409
+
+    assert %{
+             "error" => "storage_volume_unavailable",
+             "storageCatalog" => %{
+               "status" => "skipped",
+               "volume" => %{
+                 "id" => "volume-off",
+                 "status" => "skipped",
+                 "reason" => "disabled"
+               }
+             }
+           } = Jason.decode!(conn.resp_body)
   end
 
   test "deletes orphan archive and preview directories" do
