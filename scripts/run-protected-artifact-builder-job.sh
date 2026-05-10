@@ -48,6 +48,8 @@ Usage:
 Run the private protected artifact builder job. This wrapper is intended for a
 trusted CI/cron host: it takes a clean source commit, locks concurrent runs,
 captures a local job log/summary, and delegates the build/publish work to ISDN.
+Run it as a dedicated non-root builder user. The remote builder account may
+still be root if that host is configured that way.
 
 Options:
   --client NAME                Customer/server label used in metadata. Default: $CLIENT
@@ -242,6 +244,12 @@ die() {
   exit 1
 }
 
+refuse_root_user() {
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    die "refusing to run as root; run this wrapper as a dedicated builder user, for example sesame-license"
+  fi
+}
+
 python_syntax_check() {
   local path="$1"
   python3 - "$path" <<'PY'
@@ -394,6 +402,8 @@ need_cmd bash
 need_cmd tee
 need_cmd ssh
 need_cmd tar
+
+refuse_root_user
 
 abs_existing_file() {
   local path="$1"

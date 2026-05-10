@@ -526,6 +526,11 @@ scripts/run-protected-artifact-builder-job.sh \
   --commit origin/elexir-webrtc
 ```
 
+Wrapper запускать только от dedicated builder-пользователя, например
+`sesame-license`. Локальный запуск от `root` запрещён, чтобы не создавать
+root-owned `job.log`, `summary.json`, git objects и временные файлы в рабочем
+checkout; remote builder/static account при этом может оставаться `root`.
+
 Wrapper проверяет tracked clean state исходного checkout и private license
 repo, берёт lock от параллельного запуска, пишет локальный
 `_build/private-builder-jobs/<job-id>/job.log` и `summary.json`, затем вызывает
