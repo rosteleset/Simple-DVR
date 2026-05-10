@@ -581,7 +581,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - `least_used` fallback;
   - scope `global` and `camera`.
 - [x] Persist cursors in per-volume `volume_write_state.term`.
-- [ ] Recover cursors if state missing:
+- [x] Recover cursors if state missing:
   - use latest online entry per camera;
   - fallback to least-used/first writable.
 - [ ] Add event log records for volume transitions and writer fallback.

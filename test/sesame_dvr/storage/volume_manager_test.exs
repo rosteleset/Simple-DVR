@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.VolumeManager
 
   test "lists writable candidates in configured order" do
@@ -82,6 +83,33 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
              VolumeManager.pick_volume(config, snapshot([status("a", false)]))
   end
 
+  test "recovers missing camera cursor from latest online catalog entry" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "a", root: Path.join(root, "a"), weight: 1}
+    volume_b = %Volume{id: "b", root: Path.join(root, "b"), weight: 1}
+
+    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume_b.root, "cam1", "2026/05/09/12", 1_778_342_404_000)
+
+    config =
+      config(
+        [volume_a, volume_b],
+        %WritePolicy{type: "weighted_round_robin", scope: "camera"}
+      )
+
+    status_snapshot = snapshot([status("a", true), status("b", true)])
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    cursors = VolumeManager.recover_cursors(config, status_snapshot, "cam1", %{})
+
+    assert %{{:camera, "cam1"} => 1} = cursors
+
+    assert {{:ok, %Volume{id: "a"}, _status}, _cursors} =
+             VolumeManager.pick_volume(config, status_snapshot, "cam1", cursors)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp config(volumes, policy) do
     %Config{
       storage: %Storage{
@@ -97,9 +125,20 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
   defp status(id, writable, opts \\ []) do
     %{
       id: id,
+      online: Keyword.get(opts, :online, writable),
       writable: writable,
       usedPercent: Keyword.get(opts, :used_percent, 50),
       freeBytes: Keyword.get(opts, :free_bytes, 100)
     }
+  end
+
+  defp write_segment(root, camera, hour_key, unix_ms) do
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_volume_manager_#{System.unique_integer([:positive])}")
   end
 end

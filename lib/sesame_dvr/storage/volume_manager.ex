@@ -9,6 +9,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
+  alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
 
@@ -77,6 +78,24 @@ defmodule SesameDvr.Storage.VolumeManager do
     end
   end
 
+  def recover_cursors(%Config{} = config, snapshot, camera_name, cursors \\ %{})
+      when is_map(cursors) do
+    storage = Config.storage(config)
+    policy = storage.write_policy || %WritePolicy{}
+    key = cursor_key(policy, camera_name)
+
+    cond do
+      Map.has_key?(cursors, key) ->
+        cursors
+
+      not is_binary(camera_name) ->
+        cursors
+
+      true ->
+        recover_cursor_from_latest_entry(config, snapshot, policy, key, camera_name, cursors)
+    end
+  end
+
   @impl true
   def init(_opts) do
     {:ok, %{snapshot: nil, cursors: %{}, cursors_loaded?: false}}
@@ -102,6 +121,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   def handle_call({:select_volume, camera_name, opts}, _from, state) do
     {config, snapshot, state} = config_snapshot(opts, state)
     state = maybe_load_cursors(config, state)
+    state = %{state | cursors: recover_cursors(config, snapshot, camera_name, state.cursors)}
     {result, cursors} = pick_volume(config, snapshot, camera_name, state.cursors)
     state = maybe_persist_cursors(config, snapshot, result, cursors, state)
     {:reply, result, state}
@@ -160,6 +180,37 @@ defmodule SesameDvr.Storage.VolumeManager do
   end
 
   defp write_state_volumes(_config, _snapshot), do: []
+
+  defp recover_cursor_from_latest_entry(config, snapshot, policy, key, camera_name, cursors) do
+    with %{volume_id: volume_id} <-
+           CatalogReader.latest_entry(config, camera_name, status_snapshot: snapshot),
+         cursor when not is_nil(cursor) <-
+           cursor_value_for_volume(config, snapshot, policy, volume_id) do
+      Map.put(cursors, key, cursor)
+    else
+      _other -> cursors
+    end
+  end
+
+  defp cursor_value_for_volume(
+         config,
+         snapshot,
+         %WritePolicy{type: "weighted_round_robin"},
+         volume_id
+       ) do
+    config
+    |> writable_candidates(snapshot)
+    |> weighted_ids()
+    |> Enum.with_index()
+    |> Enum.filter(fn {id, _index} -> id == volume_id end)
+    |> List.last()
+    |> case do
+      {_id, index} -> index
+      nil -> nil
+    end
+  end
+
+  defp cursor_value_for_volume(_config, _snapshot, _policy, volume_id), do: volume_id
 
   defp choose_candidate([], _policy, _key, _cursors), do: nil
 
@@ -229,9 +280,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   defp weighted_round_robin_candidate(candidates, key, cursors) do
     weighted =
       candidates
-      |> Enum.flat_map(fn {%Volume{id: id, weight: weight}, _status} ->
-        List.duplicate(id, normalized_weight(weight))
-      end)
+      |> weighted_ids()
       |> Enum.with_index()
 
     case weighted do
@@ -256,6 +305,12 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp candidate_with_cursor({%Volume{} = volume, status}), do: {volume, status, volume.id}
   defp candidate_with_cursor(nil), do: nil
+
+  defp weighted_ids(candidates) do
+    Enum.flat_map(candidates, fn {%Volume{id: id, weight: weight}, _status} ->
+      List.duplicate(id, normalized_weight(weight))
+    end)
+  end
 
   defp next_id([], _previous_id), do: nil
 
