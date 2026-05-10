@@ -359,5 +359,6 @@ noticeable CPU.
 - `Onvif.EventStore`: JSONL motion-event storage under
   `dvrRoot/onvif-events` by default. Appends are cheap; retention pruning is
   throttled per file instead of scanning and rewriting the history on every
-  stored event.
+  stored event. Event JSONL is centralized state, not an archive volume shard,
+  and is excluded from `global_segment_catalog.term`.
 - `SystemMetrics` and `BeamProfiler`: dashboard and BEAM CPU diagnostics.

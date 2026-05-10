@@ -57,6 +57,19 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "does not include centralized ONVIF event storage in the volume catalog" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    event_dir = Path.join(volume.root, "onvif-events/dev1")
+    File.mkdir_p!(event_dir)
+    File.write!(Path.join(event_dir, "2026-05-09.jsonl"), ~s({"motion":true}\n))
+
+    assert {:ok, catalog} = GlobalCatalog.rebuild(volume)
+    assert catalog.cameras == %{}
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp write_segment(root, camera, hour_key, unix_ms) do
     hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
     File.mkdir_p!(hour_path)

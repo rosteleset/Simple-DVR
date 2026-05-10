@@ -527,15 +527,15 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 7: centralized events remain outside archive volumes
 
-- [ ] Keep ONVIF event storage centralized:
+- [x] Keep ONVIF event storage centralized:
   - current `SESAME_DVR_ONVIF_EVENTS_DIR`;
   - current default under configured event root.
-- [ ] Do not include ONVIF events in volume catalog.
-- [ ] Ensure backup/runbook documents events as separate backup target.
-- [ ] Make timeline playback tolerant of archive gaps:
+- [x] Do not include ONVIF events in volume catalog.
+- [x] Ensure backup/runbook documents events as separate backup target.
+- [x] Make timeline playback tolerant of archive gaps:
   - events may exist for offline video intervals;
   - player shows video gap and event markers independently.
-- [ ] Keep event retention independent from segment retention.
+- [x] Keep event retention independent from segment retention.
 
 ### Phase 8: self-initializing fMP4 writer
 

@@ -354,6 +354,7 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 - `Onvif.EventStore`: JSONL-хранилище motion events, по умолчанию под
   `dvrRoot/onvif-events`. Append остаётся дешёвым; retention pruning throttled
   per file и не сканирует/переписывает историю после каждого сохранённого
-  события.
+  события. Event JSONL остаётся централизованным состоянием, не является
+  archive volume shard и не попадает в `global_segment_catalog.term`.
 - `SystemMetrics`, `SystemMetricsHistory` и `BeamProfiler`: dashboard,
   historical charts и BEAM CPU diagnostics.

@@ -781,6 +781,12 @@ RBT в `/var/dvr/onvif-events`. `SESAME_DVR_ONVIF_EVENTS_DIR` обычно не 
 если его задавать явно, он должен указывать на большой data-раздел, а не на
 `/var/lib/sesame-dvr` на маленьком `/`.
 
+Эта папка не является частью archive volume catalog: `global_segment_catalog.term`
+индексирует только `segments/<camera>/...`. Для backup/restore events надо
+копировать отдельно от segment volumes. Потеря archive volume не должна удалять
+event JSONL; обратная ситуация тоже допустима: timeline может показывать event
+markers за интервалы, где видео временно offline или уже очищено retention.
+
 `SESAME_DVR_MANAGEMENT_TOKEN` на RBT держать как bootstrap/fallback secret.
 Если оператор сгенерировал новый token в Settings, runtime записывает в
 `/var/lib/sesame-dvr/config.json` только `managementTokenHash`; этот hash
