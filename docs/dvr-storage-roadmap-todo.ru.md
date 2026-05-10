@@ -660,10 +660,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   - last error.
 - [x] Add volume status fields:
   - active writes.
-- [ ] Add actions:
+- [x] Add actions:
   - [x] enable/disable volume;
   - [x] writable on/off;
-  - [ ] drain;
+  - [x] drain;
   - [x] rebuild catalog;
   - [x] audit volume.
 - [ ] Add Settings UI block for storage volumes and write policy.

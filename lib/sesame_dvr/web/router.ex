@@ -176,6 +176,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.storage_volume_writable_off(conn, volume_id)
   end
 
+  post "/api/storage/volumes/:volume_id/drain" do
+    SystemController.drain_storage_volume(conn, volume_id)
+  end
+
   get "/api/config" do
     ConfigController.show(conn)
   end

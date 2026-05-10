@@ -194,6 +194,10 @@ defmodule SesameDvr.Web.SystemController do
     storage_volume_config_action(conn, volume_id, :writable, false)
   end
 
+  def drain_storage_volume(conn, volume_id) do
+    storage_volume_drain_action(conn, volume_id)
+  end
+
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do
       {int, ""} -> int
@@ -272,6 +276,49 @@ defmodule SesameDvr.Web.SystemController do
   defp storage_volume_config_action_name(:enabled, false), do: "disable"
   defp storage_volume_config_action_name(:writable, true), do: "writable_on"
   defp storage_volume_config_action_name(:writable, false), do: "writable_off"
+
+  defp storage_volume_drain_action(conn, volume_id) do
+    case Store.set_storage_volume_writable(volume_id, false) do
+      {:ok, _volume, _config} ->
+        storage = VolumeManager.refresh()
+        volume = Enum.find(storage.volumes, &(&1.id == volume_id))
+        active_write_count = Map.get(volume || %{}, :activeWriteCount, 0)
+        drain_status = if active_write_count > 0, do: "draining", else: "drained"
+
+        EventLogStore.append(:info, "Storage volume drain requested", %{
+          source: "storage",
+          event: "storage_volume_drain_requested",
+          volumeId: volume_id,
+          activeWriteCount: active_write_count,
+          status: drain_status
+        })
+
+        ControllerHelpers.send_json(conn, 200, %{
+          action: "drain",
+          status: drain_status,
+          storage: storage,
+          volume: volume
+        })
+
+      {:error, :not_found} ->
+        ControllerHelpers.send_json(conn, 404, %{
+          error: "storage_volume_not_found",
+          volumeId: volume_id
+        })
+
+      {:error, {:persist_failed, reason}} ->
+        ControllerHelpers.send_json(conn, 500, %{
+          error: "storage_volume_config_persist_failed",
+          reason: inspect(reason)
+        })
+
+      {:error, reason} ->
+        ControllerHelpers.send_json(conn, 422, %{
+          error: "storage_volume_config_failed",
+          reason: inspect(reason)
+        })
+    end
+  end
 
   defp snapshot_opts(params) do
     debug? = truthy?(params["debug"])

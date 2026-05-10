@@ -390,6 +390,22 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert persisted_volume_field(config_path, "enabled") == true
     assert persisted_volume_field(config_path, "writable") == true
 
+    drain_conn = conn(:post, "/api/storage/volumes/#{volume.id}/drain") |> Router.call([])
+    assert drain_conn.status == 200
+
+    assert %{
+             "action" => "drain",
+             "status" => "drained",
+             "volume" => %{
+               "id" => "volume-a",
+               "configuredWritable" => false,
+               "writable" => false,
+               "activeWriteCount" => 0
+             }
+           } = Jason.decode!(drain_conn.resp_body)
+
+    assert persisted_volume_field(config_path, "writable") == false
+
     missing_conn = conn(:post, "/api/storage/volumes/missing/disable") |> Router.call([])
     assert missing_conn.status == 404
   end
