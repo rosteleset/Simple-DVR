@@ -563,8 +563,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   - volume selection, fallback, index/catalog updates, and cleanup remain in
     the existing Elixir path;
   - rollout is guarded by `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`;
-  - direct writer is the default archive writer path and can be disabled with
-    `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
+  - direct writer remains an explicit opt-in and is enabled only with
+    `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=1`.
 - [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
   - write NIF fragments into DVR temp staging;
   - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;
