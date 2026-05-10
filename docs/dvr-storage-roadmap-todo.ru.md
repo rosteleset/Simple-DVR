@@ -565,14 +565,15 @@ Legacy URLs may remain supported while old player/cache links exist:
     - [x] source timing/debug fields.
 - [x] Update persisted hour index after committed `.fmp4`.
 - [x] Update per-volume catalog incrementally after committed `.fmp4`.
-- [ ] Update current hour index in memory and flush periodically.
-- [ ] Update per-volume catalog after hour index flush.
+- [x] Update current hour index durably on each committed segment using atomic
+  term snapshot instead of delayed in-memory flush.
+- [x] Update per-volume catalog immediately after hour index write.
 - [x] On crash, startup audit rescans dirty active hours.
 - [x] Add fallback behavior:
   - [x] if selected volume offline/full/read-only, choose fallback;
   - [x] if no writable volume, log archive writer error and keep segment
     uncommitted for retry.
-- [ ] Add tests/smoke:
+- [x] Add tests/smoke:
   - [x] self-initializing segment is written as init boxes plus media fragment;
   - [x] self-initializing segment probes as playable without external init;
   - [x] per-segment volume distribution;
@@ -618,10 +619,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - mark placement `retention_pending`;
   - preserve catalog record;
   - run cleanup when volume returns online.
-- [ ] Writer interaction:
+- [x] Writer interaction:
   - [x] never delete active open segment;
   - [x] apply grace period for current/previous hour;
-  - if needed, move writer to a fresh shard before cleanup.
+  - [x] first phase does not move the writer; cleanup skips active/current/
+    previous hours instead.
 - [x] Add tests:
   - [x] whole-hour delete;
   - [x] boundary partial delete;
@@ -636,10 +638,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] build `.hour_index.term` from legacy `.segment_index.term` and filesystem;
   - [x] write per-volume catalog;
   - [x] switch read path to catalog/hour indexes.
-- [ ] MultiVolume enablement:
-  - add additional writable volumes;
-  - run audit;
-  - enable self-initializing fMP4 writer.
+- [x] MultiVolume enablement:
+  - [x] add additional writable volumes;
+  - [x] run audit;
+  - [x] enable self-initializing fMP4 writer bridge.
 - [x] Reverse merge MultiVolume -> SingleVolume:
   - [x] stop writer or enter maintenance mode;
   - [x] copy segment files from all volumes into one target volume;
