@@ -69,7 +69,10 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
         %{
           camera: camera.name,
           running: false,
+          catalogStorageMode: false,
           nativeResource: false,
+          nativeResourceExpected: false,
+          nativeResourceMissing: false,
           error: "segment_index_not_running",
           operations: %{},
           process: nil
@@ -80,6 +83,8 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
   defp live_camera_profile(config, camera, pid, opts) do
     before_process = process_snapshot(pid)
     state_snapshot = segment_index_state_snapshot(pid)
+    native_resource = Map.get(state_snapshot, :native_resource, false)
+    native_resource_expected = native_resource_expected?(state_snapshot)
 
     operations =
       @operations
@@ -94,7 +99,10 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
       camera: camera.name,
       running: true,
       pid: inspect(pid),
-      nativeResource: Map.get(state_snapshot, :native_resource, false),
+      catalogStorageMode: Map.get(state_snapshot, :catalog_storage_mode, false),
+      nativeResource: native_resource,
+      nativeResourceExpected: native_resource_expected,
+      nativeResourceMissing: native_resource_expected and not native_resource,
       totalCount: Map.get(state_snapshot, :total_count),
       latestUnix: Map.get(state_snapshot, :latest_unix),
       process: process_delta(before_process, after_process),
@@ -122,6 +130,7 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
       state when is_map(state) ->
         %{
           native_resource: not is_nil(Map.get(state, :native_resource)),
+          catalog_storage_mode: Map.get(state, :catalog_storage_mode, false),
           total_count: Map.get(state, :total_count),
           latest_unix: latest_unix(Map.get(state, :latest_entry))
         }
@@ -137,6 +146,10 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
 
   defp latest_unix(%{unix: unix}) when is_integer(unix), do: unix
   defp latest_unix(_entry), do: nil
+
+  defp native_resource_expected?(%{catalog_storage_mode: true}), do: false
+
+  defp native_resource_expected?(_state_snapshot), do: SesameDvr.segment_index_native?()
 
   defp process_snapshot(pid) do
     case Process.info(pid, [
@@ -361,15 +374,18 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
   defp summary(cameras) do
     running = Enum.count(cameras, & &1.running)
     native_resource = Enum.count(cameras, &Map.get(&1, :nativeResource))
+    native_resource_expected = Enum.count(cameras, &Map.get(&1, :nativeResourceExpected))
+    native_resource_missing = Enum.count(cameras, &Map.get(&1, :nativeResourceMissing))
     errors = Enum.flat_map(cameras, &Map.get(&1, :errors, []))
 
     %{
       cameras: length(cameras),
       running: running,
       nativeResource: native_resource,
-      nativeResourceMissing: max(running - native_resource, 0),
+      nativeResourceExpected: native_resource_expected,
+      nativeResourceMissing: native_resource_missing,
       errors: length(errors),
-      allNativeResource: running == native_resource,
+      allNativeResource: native_resource_missing == 0,
       operationTotals: operation_totals(cameras)
     }
   end

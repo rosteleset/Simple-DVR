@@ -4,6 +4,9 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnosticsTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.SegmentIndexDiagnostics
 
@@ -67,6 +70,40 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnosticsTest do
     assert camera_profile.operations.ranges.ok == 1
     assert camera_profile.operations.latest_entry.ok == 1
     refute Map.has_key?(camera_profile.operations, :archive_playlist)
+  end
+
+  test "does not require native resource for catalog storage mode", %{
+    config: config,
+    camera: camera
+  } do
+    root = Path.dirname(config.dvr_root)
+    volume = %Volume{id: "default", root: root}
+
+    config = %{
+      config
+      | dvr_root: root,
+        storage: %Storage{
+          mode: "single_volume",
+          volumes: [volume],
+          write_policy: %WritePolicy{type: "single", volume_id: "default"}
+        }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    assert :sys.get_state(pid).catalog_storage_mode == true
+
+    profile = SegmentIndexDiagnostics.profile(iterations: 1, include_playlists: false)
+    [camera_profile] = profile.cameras
+
+    assert camera_profile.catalogStorageMode == true
+    assert camera_profile.nativeResource == false
+    assert camera_profile.nativeResourceExpected == false
+    assert camera_profile.nativeResourceMissing == false
+    assert profile.summary.nativeResourceExpected == 0
+    assert profile.summary.nativeResourceMissing == 0
+    assert profile.summary.allNativeResource == true
   end
 
   defp write_segment(dvr_root, camera_name, naive) do

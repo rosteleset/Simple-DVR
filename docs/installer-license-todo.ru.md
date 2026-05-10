@@ -1253,11 +1253,14 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     GenServer state с native resource;
   - [x] добавить live diagnostics endpoint, который утверждает `nativeResource`
     на реально запущенных SegmentIndex-процессах и меряет эти же paths внутри
-    live VM;
-  - [ ] подтвердить `entries_in_range`/playlist boundaries через native resource
-    на production-like soak. Локальный protected web fallback cleanup уже
-    выполнен; оставшийся blocker для этого подпункта - сохранённый JSON
-    evidence с RBT/production-like host;
+    live VM; после перехода на catalog storage endpoint различает
+    `nativeResourceExpected=false`, чтобы не требовать возврата всего catalog
+    в RAM/native resource;
+  - [ ] подтвердить `entries_in_range`/playlist native boundaries на
+    production-like soak. Для legacy/in-memory SegmentIndex это native
+    resource, для catalog storage это catalog/hour-index read path плюс native
+    checked HLS builder; оставшийся blocker для этого подпункта - сохранённый
+    JSON evidence с RBT/production-like host;
   - [x] измерить overhead batch boundary отдельно от основного native core:
     `scripts/segment-index-anchor-overhead.sh` строит test anchor, грузит
     guarded runtime и сравнивает common core vs guarded anchor path; локальный
@@ -1808,10 +1811,12 @@ per-instance anchor не как bool-проверки, а как части runt
     к live/archive master/media playlist только при `anchorRequired=true`.
   - [x] Batch ABI для duration normalization добавлен:
     `sesame_anchor_segment_index_normalize_entry_durations_us`.
-  - [ ] Следующий шаг: подтвердить `entries_in_range`/playlist boundary через
-    native resource на production-like soak. Protected web fallback cleanup уже
-    закрыт локально; для закрытия чекбокса нужен длинный запуск на
-    RBT/production-like host с сохранённым JSON report.
+  - [ ] Следующий шаг: подтвердить `entries_in_range`/playlist boundary на
+    production-like soak. Для catalog storage `nativeResourceExpected=false`
+    является нормой: весь historical catalog не должен возвращаться в
+    RAM/native resource; проверяем live operations, native checked playlist
+    path, отсутствие fallback/regressions и сохранённый JSON report с
+    RBT/production-like host.
 - [x] 24. Закрыть `ffmpeg_nif producer`, `WHEP`, `MP4 export`,
   `HLS playlist core` native capability checks.
   - [x] protected ingest path принудительно выбирает `ffmpeg_nif` и fail-closed
