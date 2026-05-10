@@ -552,8 +552,14 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 8: self-initializing fMP4 writer
 
-- [ ] Add native writer mode in `ffmpeg_nif` for self-initializing `.fmp4`
-  segments as a later optimization after the bridge is validated in production.
+- [x] Add native writer mode in `ffmpeg_nif` for self-initializing `.fmp4`
+  segments as an opt-in optimization after the bridge is validated in
+  production:
+  - NIF writes complete self-initializing `.fmp4` files into DVR temp staging;
+  - Elixir committer copies them through the same storage write target contract;
+  - volume selection, fallback, index/catalog updates, and cleanup remain in
+    the existing Elixir path;
+  - rollout is guarded by `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`.
 - [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
   - write NIF fragments into DVR temp staging;
   - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;
@@ -884,10 +890,10 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ## Главные риски
 
-- Native direct fMP4 writer in `ffmpeg_nif` remains a performance optimization.
-  The current HLS-fragment committer bridge already writes self-initializing
-  `.fmp4` segments through the storage target contract, but it should be watched
-  under production load before removing the bridge path.
+- Native direct fMP4 writer in `ffmpeg_nif` is implemented as an opt-in
+  performance optimization. The current HLS-fragment committer bridge remains
+  the default path until the native staging writer is watched under production
+  load.
 - Catalog and hour indexes are cache-like but operationally important. Startup
   audit and recovery must be reliable before production rollout.
 - Partial retention must not race active writer. Current/previous hour needs

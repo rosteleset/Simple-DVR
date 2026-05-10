@@ -33,6 +33,29 @@ const HEVC_NAL_PPS: u8 = 34;
 
 static ACTIVE_INGEST_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 
+#[derive(Clone, Copy)]
+enum IngestOutputMode {
+    HlsFmp4Fragments,
+    ArchiveFmp4Segments,
+}
+
+impl IngestOutputMode {
+    fn from_name(value: &str) -> Option<Self> {
+        match value {
+            "" | "hls_fmp4_fragments" => Some(Self::HlsFmp4Fragments),
+            "archive_fmp4_segments" => Some(Self::ArchiveFmp4Segments),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::HlsFmp4Fragments => "hls_fmp4_fragments",
+            Self::ArchiveFmp4Segments => "archive_fmp4_segments",
+        }
+    }
+}
+
 mod atoms {
     rustler::atoms! {
         ok,
@@ -54,6 +77,7 @@ struct IngestConfig {
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
+    output_mode: IngestOutputMode,
     timestamp_plan: license_guard::IngestTimestampPlan,
 }
 
@@ -81,6 +105,7 @@ struct IngestStats {
     thread_name: String,
     native_thread_id: AtomicI64,
     copy_audio: bool,
+    output_mode: String,
     timestamp_plan_key: String,
     timestamp_anchor_backed: bool,
     timestamp_normalize: bool,
@@ -124,6 +149,7 @@ impl IngestStats {
         camera_name: String,
         thread_name: String,
         copy_audio: bool,
+        output_mode: IngestOutputMode,
         timestamp_plan: &license_guard::IngestTimestampPlan,
     ) -> Self {
         Self {
@@ -131,6 +157,7 @@ impl IngestStats {
             thread_name,
             native_thread_id: AtomicI64::new(0),
             copy_audio,
+            output_mode: output_mode.as_str().to_string(),
             timestamp_plan_key: timestamp_plan.plan_key.clone(),
             timestamp_anchor_backed: timestamp_plan.anchor_backed,
             timestamp_normalize: timestamp_plan.timestamp_normalize,
@@ -373,6 +400,7 @@ fn nif_start<'a>(
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
+    output_mode: String,
 ) -> NifResult<Term<'a>> {
     if let Err(error) = license_guard::require_any(&["ffmpeg_ingest", "ffmpeg_nif"]) {
         return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
@@ -383,6 +411,12 @@ fn nif_start<'a>(
     }
 
     let camera_name = non_empty_value(&camera_name).unwrap_or_else(|| "unknown".to_string());
+    let output_mode = match IngestOutputMode::from_name(&output_mode) {
+        Some(mode) => mode,
+        None => {
+            return Ok((atoms::error(), format!("invalid_output_mode:{output_mode}")).encode(env))
+        }
+    };
     let timestamp_plan =
         match license_guard::ingest_timestamp_plan(&camera_name, &source, copy_audio) {
             Ok(Some(plan)) => plan,
@@ -411,6 +445,7 @@ fn nif_start<'a>(
         },
         rtsp_transport_tcp,
         copy_audio,
+        output_mode,
         timestamp_plan,
     };
 
@@ -422,6 +457,7 @@ fn nif_start<'a>(
             camera_name,
             thread_name.clone(),
             config.copy_audio,
+            config.output_mode,
             &config.timestamp_plan,
         ),
     });
@@ -587,6 +623,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put("nativeThreadName", stats.thread_name.clone())?
         .map_put("copyAudio", stats.copy_audio)?
+        .map_put("outputMode", stats.output_mode.clone())?
         .map_put("timestampPlanKey", stats.timestamp_plan_key.clone())?
         .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
         .map_put("timestampNormalize", stats.timestamp_normalize)?
@@ -2724,22 +2761,45 @@ fn output_context(
     config: &IngestConfig,
 ) -> Result<(format::context::Output, Dictionary<'_>), String> {
     let mut output_options = Dictionary::new();
-    output_options.set(
-        "hls_time",
-        &format_segment_duration(config.segment_duration),
-    );
-    output_options.set("hls_segment_type", "fmp4");
-    output_options.set("hls_list_size", HLS_LIST_SIZE);
-    output_options.set("hls_fmp4_init_filename", &config.init_filename);
-    output_options.set("strftime", "1");
-    output_options.set("strftime_mkdir", "1");
-    output_options.set("hls_flags", "second_level_segment_index");
-    output_options.set("hls_segment_filename", &config.segment_pattern);
 
-    let octx = format::output_as(&config.playlist_path, "hls")
-        .map_err(|e| format!("output_open_failed:{e}"))?;
+    match config.output_mode {
+        IngestOutputMode::HlsFmp4Fragments => {
+            output_options.set(
+                "hls_time",
+                &format_segment_duration(config.segment_duration),
+            );
+            output_options.set("hls_segment_type", "fmp4");
+            output_options.set("hls_list_size", HLS_LIST_SIZE);
+            output_options.set("hls_fmp4_init_filename", &config.init_filename);
+            output_options.set("strftime", "1");
+            output_options.set("strftime_mkdir", "1");
+            output_options.set("hls_flags", "second_level_segment_index");
+            output_options.set("hls_segment_filename", &config.segment_pattern);
 
-    Ok((octx, output_options))
+            let octx = format::output_as(&config.playlist_path, "hls")
+                .map_err(|e| format!("output_open_failed:{e}"))?;
+
+            Ok((octx, output_options))
+        }
+        IngestOutputMode::ArchiveFmp4Segments => {
+            output_options.set(
+                "segment_time",
+                &format_segment_duration(config.segment_duration),
+            );
+            output_options.set("segment_format", "mp4");
+            output_options.set(
+                "segment_format_options",
+                "movflags=+frag_keyframe+empty_moov+default_base_moof",
+            );
+            output_options.set("reset_timestamps", "1");
+            output_options.set("strftime", "1");
+
+            let octx = format::output_as(&config.segment_pattern, "segment")
+                .map_err(|e| format!("output_open_failed:{e}"))?;
+
+            Ok((octx, output_options))
+        }
+    }
 }
 
 fn format_segment_duration(duration: f64) -> String {

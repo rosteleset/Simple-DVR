@@ -8,6 +8,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.DVR.InitMap
+  alias SesameDvr.Ingest.ArchiveFMP4Committer
   alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.HLSFragmentCommitter
@@ -34,15 +35,16 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           with output = producer_output(config, camera),
                {:ok, %{init_filename: init_filename}} <-
                  InitMap.start_epoch(output.root, camera.name, start_unix),
-               opts = ingest_opts(config, camera, output.dir, init_filename),
+               opts = ingest_opts(config, camera, output, init_filename),
                {:ok, ref} <- FFmpegIngest.start(opts) do
-            case start_fragment_committer(config, camera, output, init_filename) do
-              {:ok, committer_pid} ->
+            case start_archive_committer(config, camera, output, init_filename) do
+              {:ok, committer} ->
                 {:ok,
                  %{
                    producer: :ffmpeg_nif,
                    ref: ref,
-                   committer_pid: committer_pid,
+                   committer_pid: Map.get(committer, :pid),
+                   committer_module: Map.get(committer, :module),
                    camera_name: camera.name,
                    source: camera.source,
                    ffmpeg_input_args: camera.ffmpeg_input_args,
@@ -68,9 +70,13 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     FFmpegProducer.stop(handle, timeout_ms, signal_poll_ms)
   end
 
-  def stop(%{ref: ref, committer_pid: committer_pid}, _timeout_ms, _signal_poll_ms) do
+  def stop(
+        %{ref: ref, committer_pid: committer_pid, committer_module: module},
+        _timeout_ms,
+        _signal_poll_ms
+      ) do
     _ = FFmpegIngest.stop(ref)
-    stop_fragment_committer(committer_pid)
+    stop_archive_committer(module, committer_pid)
     :ok
   end
 
@@ -193,51 +199,97 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     LicenseGuard.require_limit_available("maxStreams", running)
   end
 
-  defp ingest_opts(%Config{} = config, %Camera{} = camera, output_dir, init_filename) do
+  defp ingest_opts(%Config{} = config, %Camera{} = camera, output, init_filename) do
     %{
       camera_name: camera.name,
       source: camera.source,
-      playlist_path: Path.join(output_dir, "index.m3u8"),
-      segment_pattern: Path.join(output_dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S_%%05d.m4s"),
+      playlist_path: Map.fetch!(output, :playlist_path),
+      segment_pattern: Map.fetch!(output, :segment_pattern),
       init_filename: init_filename,
       segment_duration: config.segment_duration,
       rtsp_transport_tcp: rtsp_source?(camera.source),
-      copy_audio: copy_audio?(camera)
+      copy_audio: copy_audio?(camera),
+      output_mode: Map.fetch!(output, :output_mode)
     }
   end
 
   defp producer_output(%Config{} = config, %Camera{} = camera) do
-    if fragment_committer_enabled?(config) do
-      %{
-        root: FileContract.producer_staging_root(config),
-        dir: FileContract.producer_staging_camera_path(config, camera),
-        fragment_committer: true
-      }
-    else
-      %{
-        root: FileContract.producer_root(config, camera),
-        dir: FileContract.producer_camera_path(config, camera),
-        fragment_committer: false
-      }
+    cond do
+      archive_fmp4_committer_enabled?(config) ->
+        dir = FileContract.producer_staging_camera_path(config, camera)
+
+        %{
+          root: FileContract.producer_staging_root(config),
+          dir: dir,
+          playlist_path: Path.join(dir, "index.m3u8"),
+          segment_pattern: Path.join(dir, "%s000.fmp4"),
+          output_mode: "archive_fmp4_segments",
+          committer: :archive_fmp4
+        }
+
+      fragment_committer_enabled?(config) ->
+        dir = FileContract.producer_staging_camera_path(config, camera)
+
+        %{
+          root: FileContract.producer_staging_root(config),
+          dir: dir,
+          playlist_path: Path.join(dir, "index.m3u8"),
+          segment_pattern: Path.join(dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S_%%05d.m4s"),
+          output_mode: "hls_fmp4_fragments",
+          committer: :hls_fragment
+        }
+
+      true ->
+        dir = FileContract.producer_camera_path(config, camera)
+
+        %{
+          root: FileContract.producer_root(config, camera),
+          dir: dir,
+          playlist_path: Path.join(dir, "index.m3u8"),
+          segment_pattern: Path.join(dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S_%%05d.m4s"),
+          output_mode: "hls_fmp4_fragments",
+          committer: nil
+        }
     end
   end
 
   defp fragment_committer_enabled?(%Config{storage: %Config.Storage{}}), do: true
   defp fragment_committer_enabled?(_config), do: false
 
-  defp start_fragment_committer(
-         config,
-         camera,
-         %{fragment_committer: true, dir: dir},
-         init_filename
-       ) do
-    HLSFragmentCommitter.start_link(config, camera, dir, init_filename)
+  defp archive_fmp4_committer_enabled?(%Config{storage: %Config.Storage{}}) do
+    enabled_env?("SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER")
   end
 
-  defp start_fragment_committer(_config, _camera, _output, _init_filename), do: {:ok, nil}
+  defp archive_fmp4_committer_enabled?(_config), do: false
 
-  defp stop_fragment_committer(pid) when is_pid(pid), do: HLSFragmentCommitter.stop(pid)
-  defp stop_fragment_committer(_pid), do: :ok
+  defp start_archive_committer(
+         config,
+         camera,
+         %{committer: :hls_fragment, dir: dir},
+         init_filename
+       ) do
+    with {:ok, pid} <- HLSFragmentCommitter.start_link(config, camera, dir, init_filename) do
+      {:ok, %{pid: pid, module: HLSFragmentCommitter}}
+    end
+  end
+
+  defp start_archive_committer(
+         config,
+         camera,
+         %{committer: :archive_fmp4, dir: dir},
+         _init_filename
+       ) do
+    with {:ok, pid} <- ArchiveFMP4Committer.start_link(config, camera, dir) do
+      {:ok, %{pid: pid, module: ArchiveFMP4Committer}}
+    end
+  end
+
+  defp start_archive_committer(_config, _camera, _output, _init_filename), do: {:ok, %{}}
+
+  defp stop_archive_committer(module, pid) when is_atom(module) and is_pid(pid),
+    do: module.stop(pid)
+
+  defp stop_archive_committer(_module, _pid), do: :ok
 
   defp committer_running?(pid) when is_pid(pid), do: Process.alive?(pid)
   defp committer_running?(_pid), do: false
@@ -268,6 +320,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   defp compact_args(opts) do
     args = [
       "ffmpeg_nif",
+      "--output-mode",
+      Map.fetch!(opts, :output_mode),
       "--source",
       LogRedactor.redact_url(Map.fetch!(opts, :source)),
       "--hls-time",
@@ -285,4 +339,11 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp rtsp_source?(source) when is_binary(source), do: String.match?(source, ~r/^rtsps?:\/\//i)
   defp rtsp_source?(_source), do: false
+
+  defp enabled_env?(name) do
+    case System.get_env(name) do
+      value when value in ["1", "true", "TRUE", "yes", "YES", "on", "ON"] -> true
+      _other -> false
+    end
+  end
 end

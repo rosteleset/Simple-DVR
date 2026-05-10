@@ -284,7 +284,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.fetch!(opts, :init_filename),
       Map.fetch!(opts, :segment_duration),
       Map.get(opts, :rtsp_transport_tcp, false),
-      Map.get(opts, :copy_audio, true)
+      Map.get(opts, :copy_audio, true),
+      Map.get(opts, :output_mode, "hls_fmp4_fragments")
     )
   rescue
     error -> {:error, error}
@@ -680,7 +681,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _init_filename,
          _duration,
          _rtsp,
-         _audio
+         _audio,
+         _output_mode
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
