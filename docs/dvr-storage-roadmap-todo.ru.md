@@ -567,7 +567,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Update per-volume catalog incrementally after committed `.fmp4`.
 - [ ] Update current hour index in memory and flush periodically.
 - [ ] Update per-volume catalog after hour index flush.
-- [ ] On crash, startup audit rescans dirty active hours.
+- [x] On crash, startup audit rescans dirty active hours.
 - [x] Add fallback behavior:
   - [x] if selected volume offline/full/read-only, choose fallback;
   - [x] if no writable volume, log archive writer error and keep segment
@@ -577,7 +577,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] per-segment volume distribution;
   - [x] no writable volume keeps segment pending for retry;
   - [x] completed staging files are removed on producer stop;
-  - crash before/after hour index flush.
+  - [x] crash before hour index/catalog flush.
 
 ### Phase 9: write policy and volume state
 
@@ -718,9 +718,9 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [ ] Legacy archive continues to play without moving files.
 - [ ] New `.fmp4` segments are self-initializing and playable without external
   init files.
-- [ ] Server can rebuild catalogs from volumes after deleting all
+- [x] Server can rebuild catalogs from volumes after deleting all
   `global_segment_catalog.term` files.
-- [ ] Server can rebuild `.hour_index.term` for a stale/missing hour.
+- [x] Server can rebuild `.hour_index.term` for a stale/missing hour.
 - [x] `recording_status.json` returns only online ranges.
 - [ ] Archive playlist across multiple volumes is time-ordered and deduped.
 - [x] Offline volume creates gaps, not server errors.

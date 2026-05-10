@@ -71,6 +71,46 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "recovers stale active hour after a crash before index flush" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
+
+    write_segment(volume.root, camera, hour_key, 1_778_342_400_000)
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    assert %{status: "ok", summary: %{segments: 1}} =
+             CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    write_segment(volume.root, camera, hour_key, 1_778_342_404_000)
+
+    assert %{status: "ok", summary: %{hours: 1, segments: 2}} =
+             CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert {:ok, hour_index} = HourIndex.load(hour_path)
+
+    assert Enum.map(hour_index.segments, & &1.filename) == [
+             "1778342400000.fmp4",
+             "1778342404000.fmp4"
+           ]
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert [%{summary: %{count: 2}}] = get_in(catalog, [:cameras, camera, hour_key])
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "skips implicit legacy storage by default" do
     report = CatalogAudit.audit(%Config{dvr_root: tmp_dir()})
 
