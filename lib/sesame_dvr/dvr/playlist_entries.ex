@@ -256,7 +256,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
 
   defp timeline_reset?(%{base_decode_time: previous}, %{base_decode_time: current})
        when is_integer(previous) and is_integer(current) do
-    current < previous
+    current <= previous
   end
 
   defp timeline_reset?(_previous, _entry), do: false

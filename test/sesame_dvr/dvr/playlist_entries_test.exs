@@ -64,6 +64,23 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
     assert reset.discontinuity == true
   end
 
+  test "marks repeated fmp4 base decode time as discontinuity" do
+    {config, camera_name, root} = config_fixture()
+
+    write_fmp4(root, camera_name, "2024/06/15/14/1000.fmp4", 0)
+    write_fmp4(root, camera_name, "2024/06/15/14/1004.fmp4", 0)
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{relative: "2024/06/15/14/1000.fmp4", unix: 1000, duration: 4, layout: :archive_fmp4},
+        %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :archive_fmp4}
+      ])
+
+    assert [first, repeated] = entries
+    refute Map.get(first, :discontinuity)
+    assert repeated.discontinuity == true
+  end
+
   test "infers archive hls durations from segment timestamp cadence" do
     {config, camera_name, _root} = config_fixture()
 
