@@ -734,7 +734,7 @@ Legacy URLs may remain supported while old player/cache links exist:
     catalog/latest-file drift.
   - protected installs can run it without source/Mix as
     `sudo sesame-dvr-storage smoke`.
-- [ ] Production smoke:
+- [x] Production smoke:
   - [x] `rbt.sesameware.com` devel protected build
     `7dca53775c3f-20260510093211Z` in SingleVolume mode:
     - update via protected updater succeeded;
@@ -829,11 +829,26 @@ Legacy URLs may remain supported while old player/cache links exist:
       `stale_catalog_cameras=0`, `missing_latest_files=0`,
       `production_ready=True`;
     - original storage config was restored and live writes resumed on `default`.
-  - 10-20 test streams on 2 mount points;
-  - disable one mount point;
-  - confirm writes continue on remaining volume;
-  - confirm playback gaps only for offline volume;
-  - re-enable volume and run audit.
+  - [x] `rbt.sesameware.com` devel protected build
+    `1f961ec78098-20260510114139Z` with stale archive-index registration
+    handling:
+    - update via protected updater succeeded;
+    - per-instance anchor `anc-32a33ed3eba62b2df858` loaded and valid;
+    - 4 available test streams were switched to two temporary loopback ext4
+      mount points with `requireMountpoints=true`;
+    - before failover, `smoke-a` had `catalogShardCount=4`,
+      `/api/storage/volumes` reported `productionReadiness.ready=true`, and
+      smoke reported `status=ok`, `stale_catalog_cameras=0`,
+      `missing_latest_files=0`, `production_ready=True`;
+    - after unmounting `smoke-a`, all 4 streams switched latest writes to
+      `smoke-b`, `smoke-b` reached `catalogShardCount=4`, and smoke reported
+      `status=warning`, `online_volumes=1`, `writable_volumes=1`,
+      `skipped_volumes=1`, `cameras_with_gaps=4`,
+      `missing_latest_files=0`;
+    - after remounting `smoke-a` and auditing both volumes, smoke returned to
+      `status=ok`, `online_volumes=2`, `writable_volumes=2`,
+      `cameras_with_gaps=0`, `stale_catalog_cameras=0`,
+      `missing_latest_files=0`, `production_ready=True`.
 - [x] Rollout order:
   - [x] hidden feature flag in legacy mode;
   - [x] SingleVolume through new storage layer;
