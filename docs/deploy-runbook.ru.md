@@ -274,6 +274,14 @@ Backup-каталог `sesame-dvr-migration-*` держать только ес�
 build-пакетами (`file`, `binutils`, `git`, `make`, `gcc`, `libc6-dev`) и
 прогретыми Hex/Rebar volumes:
 
+Штатный `protected/devel ubuntu24-amd64` больше не собирается вручную после
+каждого push. На `license.sesameware.com` включён
+`sesame-dvr-auto-devel-build.timer`: он примерно раз в пять минут fast-forward'ит
+checkout `SesameDVR`, проверяет public protected index и сам собирает devel
+artifact для самого свежего commit, если такого artifact ещё нет. Ручные builder
+команды ниже использовать для `release`, полной matrix, forced rebuild,
+customer-specific или debug-сборок.
+
 ```bash
 scripts/prepare-isdn-protected-builder-images.sh \
   --remote root@license.sesameware.com \
@@ -296,7 +304,9 @@ sesame-dvr-beam-builder:debian12-otp25-elixir1184-amd64
 sesame-dvr-beam-builder:debian13-otp25-elixir1184-amd64
 ```
 
-Профиль для ручной dry-run проверки Ubuntu 24 include-ERTS artifact:
+Профиль для ручной dry-run проверки Ubuntu 24 include-ERTS artifact. Это не
+штатный способ получить новый `devel`: обычный `devel ubuntu24-amd64` делает
+auto-builder на license server.
 
 ```bash
 scripts/build-protected-artifact.sh \
@@ -512,13 +522,31 @@ Artifacts собираются как include-ERTS release, поэтому boots
 системные runtime dependencies вроде `ffmpeg` и базовых утилит, без
 `erlang-nox`.
 
-Матрицу собрать и опубликовать можно так:
+Для обычного devel rollout вручную ничего запускать не надо: после push
+дождаться `sesame-dvr-auto-devel-build.timer` на `license.sesameware.com` или,
+если artifact нужен прямо сейчас, разово запустить тот же oneshot service:
+
+```bash
+ssh root@license.sesameware.com \
+  systemctl start sesame-dvr-auto-devel-build.service
+```
+
+Проверка:
+
+```bash
+ssh root@license.sesameware.com \
+  systemctl status sesame-dvr-auto-devel-build.timer --no-pager
+ssh root@license.sesameware.com \
+  journalctl -u sesame-dvr-auto-devel-build.service -n 100 --no-pager
+```
+
+Матрицу для release/full publish собрать и опубликовать можно так:
 
 ```bash
 scripts/publish-protected-artifact-matrix.sh --client onvif.mlzone.ru --commit HEAD
 ```
 
-Для регулярного private CI/cron запуска использовать job wrapper:
+Для ручного private builder запуска использовать job wrapper:
 
 ```bash
 scripts/run-protected-artifact-builder-job.sh \

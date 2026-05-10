@@ -209,8 +209,10 @@ Protected artifact `channel` and update track are separate concepts:
 
    Add `--rebuild-beam-images` after BEAM Dockerfile changes. Add
    `--rebuild-native-images` only after native builder Dockerfile changes.
-4. Select `Update channel` (`release` or `devel`), then click `Build` for a
-   commit or use `Build Artifacts` with `Source commit`.
+4. For `release` builds, or for non-default profiles, select `Update channel`
+   and click `Build` for a commit or use `Build Artifacts` with `Source commit`.
+   Do not manually build the normal `devel` Ubuntu 24 amd64 artifact after each
+   push: `sesame-dvr-auto-devel-build.timer` keeps it current automatically.
 5. Watch `Build Jobs`; each job writes `summary.json` and `job.log` under
    `/var/lib/sesame-dvr-license-server/artifact-builder-jobs`.
 6. Promote only after the commit shows `artifacts complete`. Promotion updates
@@ -229,6 +231,14 @@ Do not run artifact builds or target promotion on `license-2`; it is lease-only.
 
 Primary `license.sesameware.com` runs a systemd timer that keeps the latest
 configured Git commit available as `protected/devel` for `ubuntu24-amd64`.
+This is the normal path for devel artifacts: after pushing to the configured
+branch, wait for the timer instead of starting `run-protected-artifact-builder-job.sh`
+or `Build Artifacts` manually.
+
+The timer runs two minutes after boot and then every five minutes, with up to
+30 seconds of randomized delay. Each run fetches/fast-forwards the configured
+checkout, checks the public protected index, and builds only when the latest
+commit has no matching `protected/devel ubuntu24-amd64` artifact yet.
 
 Install or refresh the timer from the synced SesameDVR checkout:
 
@@ -247,14 +257,25 @@ Operational checks:
 
 ```bash
 systemctl status sesame-dvr-auto-devel-build.timer
-systemctl start sesame-dvr-auto-devel-build.service
 journalctl -u sesame-dvr-auto-devel-build.service -n 100 --no-pager
+```
+
+If a devel artifact is needed immediately and waiting for the next timer tick is
+not acceptable, start the same oneshot service instead of running the builder
+script directly:
+
+```bash
+systemctl start sesame-dvr-auto-devel-build.service
 ```
 
 The script is idempotent: it fetches and fast-forwards the configured Git
 checkout, reads `/var/www/sesame-dvr-artifacts/protected/index.json`, and exits
 without a build when `ubuntu24-amd64` already has a `devel` artifact for HEAD.
 It also exits when another artifact builder job holds the shared builder lock.
+
+Use manual `Build Artifacts`, `scripts/run-protected-artifact-builder-job.sh`,
+or `scripts/publish-protected-artifact-matrix.sh` for `release`, full matrix,
+customer-specific, forced rebuild, or emergency/debug cases only.
 
 ## Rotate Signing Key
 
