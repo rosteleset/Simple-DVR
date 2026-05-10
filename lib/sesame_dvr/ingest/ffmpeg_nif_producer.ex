@@ -278,7 +278,14 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp archive_fmp4_direct_writer_enabled?(%Config{} = config) do
     archive_fmp4_committer_enabled?(config) and
-      enabled_env?("SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER")
+      not disabled_env?("SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER")
+  end
+
+  defp disabled_env?(name) do
+    case System.get_env(name) do
+      nil -> false
+      value -> String.downcase(String.trim(value)) in ["0", "false", "no", "off"]
+    end
   end
 
   defp start_archive_committer(

@@ -563,8 +563,9 @@ Legacy URLs may remain supported while old player/cache links exist:
   - volume selection, fallback, index/catalog updates, and cleanup remain in
     the existing Elixir path;
   - rollout is guarded by `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`;
-  - direct writer remains an explicit opt-in and is enabled only with
-    `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=1`.
+  - direct writer is the default path when the native archive writer is enabled;
+  - emergency fallback is available with
+    `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
 - [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
   - write NIF fragments into DVR temp staging;
   - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;
@@ -898,10 +899,10 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ## Главные риски
 
-- Native direct fMP4 writer in `ffmpeg_nif` is implemented as an opt-in
-  performance optimization. The current HLS-fragment committer bridge remains
-  the default path until the native staging writer is watched under production
-  load.
+- Native direct fMP4 writer in `ffmpeg_nif` is the default production path when
+  `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`. The HLS-fragment committer bridge
+  remains available as an emergency fallback by setting
+  `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
 - Catalog and hour indexes are cache-like but operationally important. Startup
   audit and recovery must be reliable before production rollout.
 - Partial retention must not race active writer. Current/previous hour needs
