@@ -56,6 +56,18 @@ defmodule SesameDvr.Storage.VolumeManager do
     end)
   end
 
+  def select_volume(%Config{} = config, camera_name, opts) do
+    opts = Keyword.put_new(opts, :include_catalog_counts, false)
+
+    call_or_direct({:select_volume, config, camera_name, opts}, fn ->
+      status = VolumeStatus.snapshot(config, opts)
+
+      config
+      |> pick_volume(status, camera_name)
+      |> elem(0)
+    end)
+  end
+
   def writable_candidates(%Config{} = config, %{volumes: statuses}) when is_list(statuses) do
     statuses_by_id = Map.new(statuses, &{&1.id, &1})
 
@@ -164,12 +176,13 @@ defmodule SesameDvr.Storage.VolumeManager do
   def handle_call({:select_volume, camera_name, opts}, _from, state) do
     opts = Keyword.put_new(opts, :include_catalog_counts, false)
     {config, snapshot, state} = config_snapshot(opts, state)
-    state = maybe_load_cursors(config, state)
-    state = %{state | cursors: recover_cursors(config, snapshot, camera_name, state.cursors)}
-    {result, cursors} = pick_volume(config, snapshot, camera_name, state.cursors)
-    state = maybe_log_writer_fallback(config, snapshot, camera_name, result, state)
-    state = maybe_persist_cursors(config, snapshot, result, cursors, state)
-    {:reply, result, state}
+    select_volume_reply(config, snapshot, camera_name, state)
+  end
+
+  def handle_call({:select_volume, %Config{} = config, camera_name, opts}, _from, state) do
+    opts = Keyword.put_new(opts, :include_catalog_counts, false)
+    {snapshot, state} = config_snapshot(config, opts, state)
+    select_volume_reply(config, snapshot, camera_name, state)
   end
 
   @impl true
@@ -189,16 +202,30 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp config_snapshot(opts, state) do
     config = Store.get()
+    {snapshot, state} = config_snapshot(config, opts, state)
+    {config, snapshot, state}
+  end
+
+  defp config_snapshot(%Config{} = config, opts, state) do
     now_ms = System.monotonic_time(:millisecond)
 
     case cached_snapshot(state, config, opts, now_ms) do
       {:ok, snapshot} ->
-        {config, snapshot, state}
+        {snapshot, state}
 
       :miss ->
         snapshot = VolumeStatus.snapshot(config, opts)
-        {config, snapshot, put_snapshot(state, config, opts, snapshot, now_ms)}
+        {snapshot, put_snapshot(state, config, opts, snapshot, now_ms)}
     end
+  end
+
+  defp select_volume_reply(config, snapshot, camera_name, state) do
+    state = maybe_load_cursors(config, state)
+    state = %{state | cursors: recover_cursors(config, snapshot, camera_name, state.cursors)}
+    {result, cursors} = pick_volume(config, snapshot, camera_name, state.cursors)
+    state = maybe_log_writer_fallback(config, snapshot, camera_name, result, state)
+    state = maybe_persist_cursors(config, snapshot, result, cursors, state)
+    {:reply, result, state}
   end
 
   defp put_snapshot(state, config, opts, snapshot) do

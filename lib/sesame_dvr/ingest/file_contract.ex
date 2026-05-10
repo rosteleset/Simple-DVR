@@ -243,8 +243,8 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
-  defp select_runtime_volume(_config, camera_name, opts) do
-    VolumeManager.select_volume(camera_name, opts)
+  defp select_runtime_volume(config, camera_name, opts) do
+    VolumeManager.select_volume(config, camera_name, opts)
   end
 
   defp normalize_volume_result(%Volume{} = volume), do: {:ok, volume}

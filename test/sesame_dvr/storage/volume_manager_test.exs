@@ -243,6 +243,50 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
     refute_receive :df_called, 20
   end
 
+  test "select_volume can use caller-provided config without fetching store config" do
+    root = tmp_dir()
+    passed_volume = %Volume{id: "passed", root: Path.join(root, "passed")}
+    store_volume = %Volume{id: "store", root: Path.join(root, "store")}
+    File.mkdir_p!(passed_volume.root)
+    File.mkdir_p!(store_volume.root)
+
+    passed_config = config([passed_volume], %WritePolicy{type: "single", volume_id: "passed"})
+    store_config = config([store_volume], %WritePolicy{type: "single", volume_id: "store"})
+
+    old_config = :sys.get_state(Store)
+    old_volume_manager = :sys.get_state(VolumeManager)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> store_config end)
+
+    :sys.replace_state(VolumeManager, fn _state ->
+      %{snapshot: nil, cursors: %{}, cursors_loaded?: true, writer_fallbacks: %{}}
+    end)
+
+    passed_root = passed_volume.root
+    store_root = store_volume.root
+
+    opts = [
+      snapshot_ttl_ms: 60_000,
+      mountinfo: "",
+      df: fn
+        ^passed_root ->
+          {:ok, %{availableBytes: 800, usedBytes: 200, totalBytes: 1_000, usedPercent: 20}}
+
+        ^store_root ->
+          {:ok, %{availableBytes: 0, usedBytes: 1_000, totalBytes: 1_000, usedPercent: 100}}
+      end
+    ]
+
+    assert {:ok, %Volume{id: "passed"}, %{state: "writable"}} =
+             VolumeManager.select_volume(passed_config, "cam1", opts)
+  end
+
   test "select_volume debounces cursor persistence off the writer path" do
     root = tmp_dir()
     volume_a = %Volume{id: "a", root: Path.join(root, "a")}
