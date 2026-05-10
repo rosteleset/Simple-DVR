@@ -447,15 +447,21 @@ defmodule SesameDvr.Config.Store do
     "interfaceLanguage" => Config.supported_interface_languages()
   }
 
-  @global_config_keys MapSet.union(
-                        MapSet.union(
-                          MapSet.union(@string_global_keys, @optional_string_global_keys),
-                          MapSet.union(@integer_global_keys, @number_global_keys)
-                        ),
-                        MapSet.union(
-                          MapSet.union(@boolean_global_keys, @password_global_keys),
-                          MapSet.new(Map.keys(@enum_global_values))
-                        )
+  @structured_global_keys MapSet.new(["storage"])
+
+  @global_config_keys Enum.reduce(
+                        [
+                          @string_global_keys,
+                          @optional_string_global_keys,
+                          @integer_global_keys,
+                          @number_global_keys,
+                          @boolean_global_keys,
+                          @password_global_keys,
+                          MapSet.new(Map.keys(@enum_global_values)),
+                          @structured_global_keys
+                        ],
+                        MapSet.new(),
+                        &MapSet.union/2
                       )
 
   defp normalize_global_updates(updates) do
@@ -509,6 +515,9 @@ defmodule SesameDvr.Config.Store do
 
       Map.has_key?(@enum_global_values, key) ->
         normalize_enum(value, Map.fetch!(@enum_global_values, key))
+
+      MapSet.member?(@structured_global_keys, key) ->
+        normalize_structured_config(value)
     end
   end
 
@@ -551,6 +560,9 @@ defmodule SesameDvr.Config.Store do
   end
 
   defp normalize_enum(_value, _allowed), do: {:error, :invalid_global_config_value}
+
+  defp normalize_structured_config(value) when is_map(value), do: {:ok, value}
+  defp normalize_structured_config(_value), do: {:error, :invalid_global_config_value}
 
   defp valid_integer?("liveWindow", value), do: value > 0
   defp valid_integer?("previewMaxConcurrency", value), do: value >= 0

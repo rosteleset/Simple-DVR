@@ -787,6 +787,69 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert is_list(persisted["cameras"])
   end
 
+  test "updates storage config through global admin config", %{config_path: config_path} do
+    unique = System.unique_integer([:positive])
+
+    volume_root =
+      Path.expand(Path.join([System.tmp_dir!(), "..", "sms-storage-config-#{unique}"]))
+
+    volume_a = Path.join(volume_root, "volume-a")
+    volume_b = Path.join(volume_root, "volume-b")
+    File.mkdir_p!(volume_a)
+    File.mkdir_p!(volume_b)
+
+    on_exit(fn -> File.rm_rf!(volume_root) end)
+
+    update_conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "storage" => %{
+            "mode" => "multi_volume",
+            "requireMountpoints" => false,
+            "volumes" => [
+              %{"id" => "volume-a", "root" => volume_a, "role" => "primary", "weight" => 1},
+              %{"id" => "volume-b", "root" => volume_b, "role" => "archive", "weight" => 2}
+            ],
+            "writePolicy" => %{
+              "type" => "round_robin",
+              "scope" => "global",
+              "volumeId" => "volume-a",
+              "fallback" => "volume-b"
+            }
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 200
+
+    assert %{
+             "storage" => %{
+               "mode" => "multi_volume",
+               "volumes" => [
+                 %{"id" => "volume-a", "root" => ^volume_a},
+                 %{"id" => "volume-b", "root" => ^volume_b}
+               ],
+               "writePolicy" => %{
+                 "type" => "round_robin",
+                 "scope" => "global",
+                 "volumeId" => "volume-a",
+                 "fallback" => "volume-b"
+               }
+             }
+           } = Jason.decode!(update_conn.resp_body)
+
+    assert Store.get().storage.mode == "multi_volume"
+    assert Store.get().storage.write_policy.type == "round_robin"
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert persisted["storage"]["mode"] == "multi_volume"
+    assert Enum.map(persisted["storage"]["volumes"], & &1["id"]) == ["volume-a", "volume-b"]
+  end
+
   test "rejects CLI ingest producer in protected runtime" do
     with_protected_version(fn ->
       update_conn =
