@@ -641,20 +641,21 @@ Legacy URLs may remain supported while old player/cache links exist:
   - run audit;
   - enable self-initializing fMP4 writer.
 - [ ] Reverse merge MultiVolume -> SingleVolume:
-  - stop writer or enter maintenance mode;
-  - copy hour folders from all volumes into one target volume;
-  - identical duplicate files: keep one;
-  - same filename/time but different content: stop this hour and write conflict
+  - [ ] stop writer or enter maintenance mode;
+  - [x] copy segment files from all volumes into one target volume;
+  - [x] identical duplicate files: keep one;
+  - [x] same filename/time but different content: stop this hour and write conflict
     report;
-  - rebuild `.hour_index.term` on target;
-  - rebuild catalog for target;
-  - verify status ranges before/after.
+  - [x] rebuild `.hour_index.term` on target;
+  - [x] rebuild catalog for target;
+  - [ ] verify status ranges before/after.
 - [x] Add migration CLI:
   - [x] `mix sesame_dvr.storage audit`;
   - [x] `mix sesame_dvr.storage rebuild-hour-indexes`;
   - [x] `mix sesame_dvr.storage rebuild-catalog`;
   - [x] dry-run;
-  - [x] `mix sesame_dvr.storage reverse-merge-report`.
+  - [x] `mix sesame_dvr.storage reverse-merge-report`;
+  - [x] `mix sesame_dvr.storage reverse-merge`.
 
 ### Phase 12: API/UI
 

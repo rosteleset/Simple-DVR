@@ -151,6 +151,78 @@ defmodule SesameDvr.Storage.MigrationTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "reverse-merge copies non-conflicting segments into target volume" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
+    first_unix_ms = 1_778_342_400_000
+    second_unix_ms = 1_778_342_404_000
+
+    first = write_segment(volume_a.root, "cam1", "2026/05/09/12", first_unix_ms, "left")
+    second = write_segment(volume_b.root, "cam1", "2026/05/09/12", second_unix_ms, "right")
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]}
+    }
+
+    assert {:ok, report} =
+             Migration.run(config, :reverse_merge,
+               target_volume_id: "dvr-a",
+               status_snapshot: online_status(volume_a, volume_b)
+             )
+
+    target_second =
+      Path.join([
+        volume_a.root,
+        "segments",
+        "cam1",
+        "2026",
+        "05",
+        "09",
+        "12",
+        "#{second_unix_ms}.fmp4"
+      ])
+
+    assert report.status == "ok"
+    assert report.summary.copied == 1
+    assert report.summary.kept == 1
+    assert [%{sourcePath: ^second, targetPath: ^target_second}] = report.copied
+    assert [%{sourcePath: ^first}] = report.kept
+    assert File.read!(target_second) == "right"
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume_a)
+    assert [%{summary: %{count: 2}}] = get_in(catalog, [:cameras, "cam1", "2026/05/09/12"])
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "reverse-merge does not copy when content conflicts exist" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
+    unix_ms = 1_778_342_400_000
+
+    write_segment(volume_a.root, "cam1", "2026/05/09/12", unix_ms, "left")
+    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "right")
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]}
+    }
+
+    assert {:ok, report} =
+             Migration.run(config, :reverse_merge,
+               target_volume_id: "dvr-a",
+               status_snapshot: online_status(volume_a, volume_b)
+             )
+
+    assert report.status == "conflict"
+    assert report.summary.conflicts == 1
+    assert report.copied == []
+    assert report.copyErrors == []
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp online_status(%Volume{} = volume) do
     online_status([volume])
   end
@@ -165,8 +237,10 @@ defmodule SesameDvr.Storage.MigrationTest do
 
   defp write_segment(root, camera, hour_key, unix_ms, body \\ "segment") do
     hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    path = Path.join(hour_path, "#{unix_ms}.fmp4")
     File.mkdir_p!(hour_path)
-    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), body)
+    File.write!(path, body)
+    path
   end
 
   defp tmp_dir do

@@ -7,15 +7,21 @@ defmodule SesameDvr.Storage.Migration do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeStatus
 
-  @commands [:audit, :rebuild_catalog, :rebuild_hour_indexes, :reverse_merge_report]
+  @commands [
+    :audit,
+    :rebuild_catalog,
+    :rebuild_hour_indexes,
+    :reverse_merge_report,
+    :reverse_merge
+  ]
 
   def run(config, command, opts \\ [])
 
   def run(%Config{} = config, command, opts) when command in @commands do
-    if command == :reverse_merge_report do
-      reverse_merge_report(config, opts)
-    else
-      run_catalog_command(config, command, opts)
+    case command do
+      :reverse_merge_report -> reverse_merge_report(config, opts)
+      :reverse_merge -> reverse_merge(config, opts)
+      _other -> run_catalog_command(config, command, opts)
     end
   end
 
@@ -39,6 +45,50 @@ defmodule SesameDvr.Storage.Migration do
   end
 
   defp reverse_merge_report(%Config{} = config, opts) do
+    {:ok, %{report: report}} = reverse_merge_plan(config, opts)
+    {:ok, report}
+  end
+
+  defp reverse_merge(%Config{} = config, opts) do
+    {:ok, %{report: report, segments: segments, target_volume: target_volume}} =
+      reverse_merge_plan(config, opts)
+
+    cond do
+      is_nil(target_volume) ->
+        {:error, :target_volume_not_found}
+
+      report.status == "conflict" ->
+        {:ok,
+         report
+         |> Map.put(:command, :reverse_merge)
+         |> Map.put(:dryRun, false)
+         |> Map.put(:copied, [])
+         |> Map.put(:kept, [])
+         |> Map.put(:copyErrors, [])}
+
+      true ->
+        copy_results = copy_reverse_merge_segments(target_volume, segments)
+        copy_errors = Enum.filter(copy_results, &match?({:error, _}, &1))
+
+        if copy_errors == [] do
+          _ = GlobalCatalog.rebuild(target_volume, opts)
+        end
+
+        {:ok,
+         report
+         |> Map.put(:command, :reverse_merge)
+         |> Map.put(:dryRun, false)
+         |> Map.put(:status, if(copy_errors == [], do: "ok", else: "error"))
+         |> Map.put(:copied, copied_segments(copy_results))
+         |> Map.put(:kept, kept_segments(copy_results))
+         |> Map.put(:copyErrors, copy_error_segments(copy_results))
+         |> put_in([:summary, :copied], count_result(copy_results, :copied))
+         |> put_in([:summary, :kept], count_result(copy_results, :kept))
+         |> put_in([:summary, :copyErrors], length(copy_errors))}
+    end
+  end
+
+  defp reverse_merge_plan(%Config{} = config, opts) do
     started_at = DateTime.utc_now()
     volumes = Config.storage_volumes(config)
 
@@ -68,27 +118,33 @@ defmodule SesameDvr.Storage.Migration do
         true -> "ok"
       end
 
+    report = %{
+      command: :reverse_merge_report,
+      dryRun: true,
+      status: status,
+      startedAt: DateTime.to_iso8601(started_at),
+      completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      targetVolumeId: target_volume_id,
+      targetRoot: target_root(volumes, target_volume_id),
+      summary: %{
+        volumes: length(volumes),
+        audited: Enum.count(volume_reports, &(&1.status == "audited")),
+        skipped: skipped,
+        segments: length(segments),
+        duplicateGroups: length(groups),
+        identicalDuplicates: length(identical_duplicates),
+        conflicts: length(conflicts)
+      },
+      volumes: Enum.map(volume_reports, &Map.delete(&1, :segments)),
+      duplicates: identical_duplicates,
+      conflicts: conflicts
+    }
+
     {:ok,
      %{
-       command: :reverse_merge_report,
-       dryRun: true,
-       status: status,
-       startedAt: DateTime.to_iso8601(started_at),
-       completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
-       targetVolumeId: target_volume_id,
-       targetRoot: target_root(volumes, target_volume_id),
-       summary: %{
-         volumes: length(volumes),
-         audited: Enum.count(volume_reports, &(&1.status == "audited")),
-         skipped: skipped,
-         segments: length(segments),
-         duplicateGroups: length(groups),
-         identicalDuplicates: length(identical_duplicates),
-         conflicts: length(conflicts)
-       },
-       volumes: Enum.map(volume_reports, &Map.delete(&1, :segments)),
-       duplicates: identical_duplicates,
-       conflicts: conflicts
+       report: report,
+       segments: segments,
+       target_volume: Enum.find(volumes, &(&1.id == target_volume_id))
      }}
   end
 
@@ -178,6 +234,67 @@ defmodule SesameDvr.Storage.Migration do
     end)
     |> Enum.sort_by(& &1.key)
   end
+
+  defp copy_reverse_merge_segments(target_volume, segments) do
+    segments
+    |> Enum.group_by(& &1.key)
+    |> Enum.flat_map(fn {_key, entries} -> copy_reverse_merge_group(target_volume, entries) end)
+  end
+
+  defp copy_reverse_merge_group(target_volume, entries) do
+    source = Enum.find(entries, &(&1.volumeId == target_volume.id)) || List.first(entries)
+    target_path = Path.join(target_volume.root, source.targetRelative)
+
+    cond do
+      source.path == target_path ->
+        [{:kept, copy_result(source, target_path)}]
+
+      File.exists?(target_path) and same_file?(source.path, target_path) ->
+        [{:kept, copy_result(source, target_path)}]
+
+      File.exists?(target_path) ->
+        [{:error, copy_result(source, target_path, "target_conflict")}]
+
+      true ->
+        case copy_file(source.path, target_path) do
+          :ok -> [{:copied, copy_result(source, target_path)}]
+          {:error, reason} -> [{:error, copy_result(source, target_path, inspect(reason))}]
+        end
+    end
+  end
+
+  defp copy_file(source_path, target_path) do
+    with :ok <- File.mkdir_p(Path.dirname(target_path)),
+         :ok <- File.cp(source_path, target_path) do
+      :ok
+    end
+  end
+
+  defp same_file?(left, right), do: file_sha256(left) == file_sha256(right)
+
+  defp copy_result(source, target_path, error \\ nil) do
+    %{
+      camera: source.camera,
+      hourKey: source.hourKey,
+      filename: source.filename,
+      sourceVolumeId: source.volumeId,
+      sourcePath: source.path,
+      targetPath: target_path,
+      error: error
+    }
+  end
+
+  defp copied_segments(results), do: results_for_status(results, :copied)
+  defp kept_segments(results), do: results_for_status(results, :kept)
+  defp copy_error_segments(results), do: results_for_status(results, :error)
+
+  defp results_for_status(results, status) do
+    results
+    |> Enum.filter(&match?({^status, _}, &1))
+    |> Enum.map(fn {_status, result} -> result end)
+  end
+
+  defp count_result(results, status), do: results |> results_for_status(status) |> length()
 
   defp file_sha256(path) do
     path

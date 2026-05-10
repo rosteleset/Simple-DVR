@@ -16,10 +16,11 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     mix sesame_dvr.storage rebuild-hour-indexes [options]
     mix sesame_dvr.storage rebuild-catalog [options]
     mix sesame_dvr.storage reverse-merge-report [options]
+    mix sesame_dvr.storage reverse-merge [options]
 
   Options:
     --path PATH         Config path. Defaults to SESAME_DVR_CONFIG or /etc/sesame-dvr/config.json
-    --target-volume ID  Target volume id for reverse-merge-report
+    --target-volume ID  Target volume id for reverse-merge commands
     --include-legacy   Also audit implicit legacy SingleVolume storage
     --dry-run          Do not write catalogs/indexes
     --json             Print full JSON report
@@ -68,6 +69,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
   defp command_atom("rebuild-catalog"), do: :rebuild_catalog
   defp command_atom("rebuild-hour-indexes"), do: :rebuild_hour_indexes
   defp command_atom("reverse-merge-report"), do: :reverse_merge_report
+  defp command_atom("reverse-merge"), do: :reverse_merge
   defp command_atom(other), do: Mix.raise("Unknown storage command: #{other}\n\n#{@usage}")
 
   defp migration_opts(opts) do
@@ -93,7 +95,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     end)
   end
 
-  defp volume_detail(:reverse_merge_report, volume) do
+  defp volume_detail(command, volume) when command in [:reverse_merge_report, :reverse_merge] do
     [
       volume.id,
       volume.status,
@@ -116,11 +118,14 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     |> Enum.join(" ")
   end
 
-  defp compact_summary(%{command: :reverse_merge_report} = report) do
+  defp compact_summary(%{command: command} = report)
+       when command in [:reverse_merge_report, :reverse_merge] do
     "target=#{report.targetVolumeId} volumes=#{report.summary.volumes} " <>
       "audited=#{report.summary.audited} skipped=#{report.summary.skipped} " <>
       "segments=#{report.summary.segments} duplicate_groups=#{report.summary.duplicateGroups} " <>
-      "identical_duplicates=#{report.summary.identicalDuplicates} conflicts=#{report.summary.conflicts}"
+      "identical_duplicates=#{report.summary.identicalDuplicates} conflicts=#{report.summary.conflicts} " <>
+      "copied=#{Map.get(report.summary, :copied, 0)} kept=#{Map.get(report.summary, :kept, 0)} " <>
+      "copy_errors=#{Map.get(report.summary, :copyErrors, 0)}"
   end
 
   defp compact_summary(report) do
