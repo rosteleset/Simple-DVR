@@ -542,9 +542,13 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 - [ ] Add native writer mode in `ffmpeg_nif` for self-initializing `.fmp4`
   segments.
-- [ ] Target filename:
+- [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
+  - write NIF fragments into DVR temp staging;
+  - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;
+  - commit through the storage write target contract.
+- [x] Target filename:
   - `YYYY/MM/DD/HH/<unix_ms>.fmp4`.
-- [ ] Each `.fmp4` contains init boxes and media fragment.
+- [x] Each `.fmp4` contains init boxes and media fragment.
 - [ ] Writer flow:
   - [x] add Elixir write target contract that selects target volume and builds
     final `.fmp4` path;
@@ -553,11 +557,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] accept exact per-segment metadata into `.hour_index.term`;
   - emit exact metadata:
     - `unix_ms`;
-    - `duration`;
-    - `duration_exact`;
+    - [x] `duration`;
+    - [x] `duration_exact`;
     - codecs;
-    - size;
-    - source timing/debug fields.
+    - [x] size;
+    - [x] source timing/debug fields.
 - [x] Update persisted hour index after committed `.fmp4`.
 - [x] Update per-volume catalog incrementally after committed `.fmp4`.
 - [ ] Update current hour index in memory and flush periodically.
@@ -565,11 +569,12 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [ ] On crash, startup audit rescans dirty active hours.
 - [ ] Add fallback behavior:
   - if selected volume offline/full/read-only, choose fallback;
-  - if no writable volume, mark camera archive error and stop/degrade runtime.
+  - [x] if no writable volume, log archive writer error and keep segment
+    uncommitted for retry.
 - [ ] Add tests/smoke:
-  - self-initializing segment can be read without external init;
+  - [x] self-initializing segment is written as init boxes plus media fragment;
   - per-segment volume distribution;
-  - volume failure mid-run;
+  - [x] no writable volume keeps segment pending for retry;
   - crash before/after hour index flush.
 
 ### Phase 9: write policy and volume state

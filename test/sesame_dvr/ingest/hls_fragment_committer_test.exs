@@ -1,0 +1,110 @@
+defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Ingest.HLSFragmentCommitter
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
+
+  test "commits HLS fMP4 fragment as self-initializing archive segment" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    volume = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    segment_relative = "2026-05-09/12/20260509_120000.m4s"
+    segment_path = Path.join(producer_dir, segment_relative)
+
+    File.mkdir_p!(Path.dirname(segment_path))
+    File.write!(Path.join(producer_dir, "init.mp4"), "init")
+    File.write!(segment_path, "fragment")
+
+    File.write!(Path.join(producer_dir, "index.m3u8"), """
+    #EXTM3U
+    #EXT-X-VERSION:7
+    #EXT-X-MAP:URI="init.mp4"
+    #EXTINF:3.750,
+    #{segment_relative}
+    """)
+
+    assert {committed, [%{status: :committed, target: target_path, volume_id: "archive-a"}]} =
+             HLSFragmentCommitter.commit_once(
+               config,
+               camera,
+               producer_dir,
+               "init.mp4",
+               MapSet.new(),
+               volume: volume
+             )
+
+    assert MapSet.member?(committed, segment_path)
+    assert File.read!(target_path) == "initfragment"
+
+    {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(segment_path))
+
+    expected_hour_key =
+      target_path |> Path.dirname() |> Path.relative_to(Path.join(volume.root, "segments/cam1"))
+
+    assert String.ends_with?(target_path, "/#{unix * 1_000}.fmp4")
+    assert expected_hour_key =~ ~r/^\d{4}\/\d{2}\/\d{2}\/\d{2}$/
+
+    assert {:ok, hour_index} = HourIndex.load(Path.dirname(target_path))
+
+    assert [
+             %{
+               filename: filename,
+               duration: 3.75,
+               duration_exact: true,
+               layout: :archive_fmp4,
+               size: 12
+             }
+           ] = hour_index.segments
+
+    assert filename == "#{unix * 1_000}.fmp4"
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"][expected_hour_key]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "keeps source uncommitted when no writable volume is available" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    segment_relative = "2026-05-09/12/20260509_120000.m4s"
+    segment_path = Path.join(producer_dir, segment_relative)
+
+    File.mkdir_p!(Path.dirname(segment_path))
+    File.write!(Path.join(producer_dir, "init.mp4"), "init")
+    File.write!(segment_path, "fragment")
+
+    File.write!(Path.join(producer_dir, "index.m3u8"), """
+    #EXTM3U
+    #EXTINF:4.000,
+    #{segment_relative}
+    """)
+
+    assert {committed, [%{status: :error, source: ^segment_path}]} =
+             HLSFragmentCommitter.commit_once(
+               config,
+               camera,
+               producer_dir,
+               "init.mp4",
+               MapSet.new(),
+               volume_selector: fn _config, _camera -> {:error, :no_writable_volume} end
+             )
+
+    assert MapSet.size(committed) == 0
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_hls_committer_#{System.unique_integer([:positive])}")
+  end
+end

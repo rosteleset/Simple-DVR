@@ -41,6 +41,14 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "builds producer staging path under DVR temp root" do
+    config = %Config{dvr_root: "/var/dvr"}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+
+    assert FileContract.producer_staging_root(config) == "/var/dvr/tmp/ingest"
+    assert FileContract.producer_staging_camera_path(config, camera) == "/var/dvr/tmp/ingest/cam1"
+  end
+
   test "builds durable archive fmp4 segment path" do
     config = %Config{dvr_root: "/var/dvr"}
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}

@@ -1,0 +1,229 @@
+defmodule SesameDvr.Ingest.HLSFragmentCommitter do
+  @moduledoc false
+
+  use GenServer
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.FileContract
+
+  @scan_interval_ms 1_000
+
+  def start_link(%Config{} = config, %Camera{} = camera, producer_dir, init_filename, opts \\ [])
+      when is_binary(producer_dir) and is_binary(init_filename) do
+    GenServer.start_link(__MODULE__, {config, camera, producer_dir, init_filename, opts})
+  end
+
+  def stop(pid, timeout \\ 5_000) when is_pid(pid) do
+    GenServer.call(pid, :stop, timeout)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  def commit_once(
+        %Config{} = config,
+        %Camera{} = camera,
+        producer_dir,
+        init_filename,
+        committed \\ MapSet.new(),
+        opts \\ []
+      )
+      when is_binary(producer_dir) and is_binary(init_filename) do
+    playlist_path = Path.join(producer_dir, "index.m3u8")
+    init_path = Path.join(producer_dir, init_filename)
+
+    if File.regular?(init_path) do
+      playlist_path
+      |> playlist_segments(producer_dir)
+      |> Enum.reduce({committed, []}, fn segment, {committed_acc, events_acc} ->
+        if MapSet.member?(committed_acc, segment.path) do
+          {committed_acc, events_acc}
+        else
+          case commit_segment(config, camera, init_path, segment, opts) do
+            {:ok, event} ->
+              {MapSet.put(committed_acc, segment.path), [event | events_acc]}
+
+            {:skip, event} ->
+              {MapSet.put(committed_acc, segment.path), [event | events_acc]}
+
+            {:error, event} ->
+              {committed_acc, [event | events_acc]}
+          end
+        end
+      end)
+      |> then(fn {committed_acc, events} -> {committed_acc, Enum.reverse(events)} end)
+    else
+      {committed, []}
+    end
+  end
+
+  @impl true
+  def init({config, camera, producer_dir, init_filename, opts}) do
+    state = %{
+      config: config,
+      camera: camera,
+      producer_dir: producer_dir,
+      init_filename: init_filename,
+      opts: opts,
+      committed: MapSet.new()
+    }
+
+    send(self(), :scan)
+    {:ok, state}
+  end
+
+  @impl true
+  def handle_call(:stop, _from, state) do
+    state = scan(state)
+    {:stop, :normal, :ok, state}
+  end
+
+  @impl true
+  def handle_info(:scan, state) do
+    state = scan(state)
+    Process.send_after(self(), :scan, scan_interval_ms(state.opts))
+    {:noreply, state}
+  end
+
+  defp scan(state) do
+    {committed, _events} =
+      commit_once(
+        state.config,
+        state.camera,
+        state.producer_dir,
+        state.init_filename,
+        state.committed,
+        state.opts
+      )
+
+    %{state | committed: committed}
+  end
+
+  defp playlist_segments(playlist_path, producer_dir) do
+    with {:ok, body} <- File.read(playlist_path) do
+      body
+      |> String.split(["\r\n", "\n", "\r"], trim: true)
+      |> Enum.reduce({nil, []}, fn line, {pending_duration, segments} ->
+        cond do
+          String.starts_with?(line, "#EXTINF:") ->
+            {parse_extinf(line), segments}
+
+          String.starts_with?(line, "#") ->
+            {pending_duration, segments}
+
+          is_number(pending_duration) ->
+            case segment_path(producer_dir, line) do
+              path when is_binary(path) ->
+                {nil, [%{path: path, duration: pending_duration} | segments]}
+
+              nil ->
+                {nil, segments}
+            end
+
+          true ->
+            {pending_duration, segments}
+        end
+      end)
+      |> elem(1)
+      |> Enum.reverse()
+    else
+      _other -> []
+    end
+  end
+
+  defp parse_extinf(line) do
+    line
+    |> String.trim_leading("#EXTINF:")
+    |> String.split(",", parts: 2)
+    |> List.first()
+    |> Float.parse()
+    |> case do
+      {duration, _rest} when duration > 0 -> duration
+      _other -> nil
+    end
+  end
+
+  defp segment_path(producer_dir, uri) do
+    decoded = URI.decode(uri)
+    expanded_root = Path.expand(producer_dir)
+
+    candidate =
+      case Path.type(decoded) do
+        :absolute -> Path.expand(decoded)
+        _relative -> Path.expand(Path.join(expanded_root, decoded))
+      end
+
+    if String.ends_with?(String.downcase(candidate), ".m4s") and
+         inside_root?(candidate, expanded_root) and File.regular?(candidate) do
+      candidate
+    end
+  end
+
+  defp inside_root?(path, root) do
+    path == root or String.starts_with?(path, root <> "/")
+  end
+
+  defp commit_segment(config, camera, init_path, %{path: path, duration: duration}, opts) do
+    with {:ok, unix_ms} <- segment_unix_ms(path),
+         {:ok, target} <- FileContract.archive_segment_target(config, camera, unix_ms, opts),
+         {:ok, init_data} <- File.read(init_path),
+         {:ok, segment_data} <- File.read(path),
+         {:ok, committed_target} <-
+           FileContract.write_archive_segment(target, [init_data, segment_data],
+             segment_duration: config.segment_duration,
+             segment_metadata: segment_metadata(path, duration)
+           ) do
+      {:ok,
+       %{
+         status: :committed,
+         source: path,
+         target: committed_target.segment_path,
+         volume_id: committed_target.volume_id
+       }}
+    else
+      {:error, :target_exists} ->
+        {:skip, %{status: :exists, source: path}}
+
+      {:error, reason} = error ->
+        log_commit_error(camera.name, path, reason)
+        {:error, %{status: :error, source: path, reason: inspect(reason), error: error}}
+    end
+  end
+
+  defp segment_unix_ms(path) do
+    case path |> Path.basename() |> Timestamps.parse_segment_filename() do
+      {:ok, unix} -> {:ok, unix * 1_000}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp segment_metadata(source_path, duration) do
+    %{
+      duration: duration,
+      duration_exact: true,
+      source_timing: %{
+        source: "hls_extinf",
+        source_segment: source_path
+      },
+      debug: %{committer: "hls_fragment"}
+    }
+  end
+
+  defp log_commit_error(camera_name, source_path, reason) do
+    EventLogStore.append(:warning, "Archive writer failed to commit segment: #{camera_name}", %{
+      source: "archive_writer",
+      event: "archive_writer_commit_failed",
+      camera: camera_name,
+      sourceSegment: source_path,
+      reason: inspect(reason)
+    })
+  end
+
+  defp scan_interval_ms(opts) do
+    opts
+    |> Keyword.get(:scan_interval_ms, @scan_interval_ms)
+    |> max(100)
+  end
+end
