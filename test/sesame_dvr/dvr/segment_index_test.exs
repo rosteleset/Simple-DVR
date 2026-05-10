@@ -1148,6 +1148,8 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   } do
     unix = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_unix()
     segment_path = write_archive_fmp4_segment_at_unix(dvr_root, camera.name, unix)
+    relative = Path.relative_to(segment_path, Path.join(dvr_root, camera.name))
+    hour_key = relative |> Path.split() |> Enum.take(4) |> Path.join()
     File.write!(segment_path, "already validated by writer")
 
     pid = start_supervised!({SegmentIndex, camera})
@@ -1157,7 +1159,11 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     SegmentIndex.segment_created(camera.name, segment_path, %{
       duration: 4.0,
       duration_exact: true,
-      writer_committed: true
+      writer_committed: true,
+      relative: relative,
+      layout: :archive_fmp4,
+      unix: unix,
+      hour_key: hour_key
     })
 
     wait_for_total_count(camera.name, 1)

@@ -126,7 +126,16 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp segment_metadata(metadata) when is_map(metadata) do
     metadata
-    |> Map.take([:duration, :duration_exact, :relative, :volume_id, :layout, :writer_committed])
+    |> Map.take([
+      :duration,
+      :duration_exact,
+      :relative,
+      :volume_id,
+      :layout,
+      :writer_committed,
+      :unix,
+      :hour_key
+    ])
     |> normalize_segment_metadata()
   end
 
@@ -145,6 +154,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> normalize_duration_metadata()
     |> maybe_put_storage_metadata(metadata)
     |> maybe_put_writer_metadata(metadata)
+    |> maybe_put_entry_metadata(metadata)
   end
 
   defp normalize_segment_metadata(_metadata), do: %{}
@@ -188,6 +198,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
       normalized
     end
   end
+
+  defp maybe_put_entry_metadata(normalized, raw_metadata) do
+    normalized
+    |> maybe_put_integer_metadata(:unix, Map.get(raw_metadata, :unix))
+    |> maybe_put_binary_metadata(:hour_key, Map.get(raw_metadata, :hour_key))
+  end
+
+  defp maybe_put_integer_metadata(metadata, key, value) when is_integer(value),
+    do: Map.put(metadata, key, value)
+
+  defp maybe_put_integer_metadata(metadata, _key, _value), do: metadata
+
+  defp maybe_put_binary_metadata(metadata, key, value) when is_binary(value),
+    do: Map.put(metadata, key, value)
+
+  defp maybe_put_binary_metadata(metadata, _key, _value), do: metadata
 
   defp runtime_active?(%Camera{} = camera) do
     RuntimeState.runtime_enabled?(camera.name, camera.enabled)
@@ -2478,6 +2504,23 @@ defmodule SesameDvr.DVR.SegmentIndex do
         |> maybe_put_mp4_duration(state, full_path)
         |> maybe_put_local_playlist_duration(state, full_path)
     end
+  end
+
+  defp segment_entry_from_path(
+         _state,
+         full_path,
+         %{writer_committed: true, relative: relative, unix: unix, hour_key: hour_key} = metadata
+       )
+       when is_binary(relative) and is_integer(unix) and is_binary(hour_key) do
+    {:ok,
+     %{
+       unix: unix,
+       relative: relative,
+       hour_key: hour_key,
+       layout: Map.get(metadata, :layout, :archive_fmp4),
+       full_path: full_path
+     }
+     |> apply_storage_metadata(metadata)}
   end
 
   defp segment_entry_from_path(

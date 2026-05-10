@@ -399,7 +399,9 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
         relative: target.relative,
         volume_id: target.volume_id,
         layout: target.layout,
-        writer_committed: true
+        writer_committed: true,
+        unix: div(target.unix_ms, 1_000),
+        hour_key: target.hour_key
       })
 
     SegmentIndex.segment_created(camera_name, target.segment_path, metadata)

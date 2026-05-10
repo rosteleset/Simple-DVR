@@ -143,6 +143,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         volume_id: volume_id,
         layout: :archive_fmp4,
         writer_committed: true,
+        unix: div(unix_ms, 1_000),
+        hour_key: hour_key,
         duration: Map.get(segment_metadata, :duration),
         duration_exact: Map.get(segment_metadata, :duration_exact, false)
       })
