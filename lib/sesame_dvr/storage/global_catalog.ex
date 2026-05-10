@@ -51,7 +51,8 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     with :ok <- File.mkdir_p(Path.dirname(catalog_path)),
          :ok <- File.write(tmp_path, payload),
          :ok <- File.rename(tmp_path, catalog_path),
-         :ok <- refresh_cached_catalog(catalog_path, volume.id, catalog) do
+         :ok <- refresh_cached_catalog(catalog_path, volume.id, catalog),
+         :ok <- clear_reader_view_cache() do
       :ok
     else
       {:error, _reason} = error ->
@@ -275,6 +276,14 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       {:ok, fingerprint} -> put_cached_catalog(catalog_path, volume_id, fingerprint, catalog)
       {:error, _reason} -> :ok
     end
+  end
+
+  defp clear_reader_view_cache do
+    SesameDvr.Storage.CatalogReader.clear_cache()
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
   end
 
   defp ensure_cache_table do

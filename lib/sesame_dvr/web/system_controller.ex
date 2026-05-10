@@ -167,7 +167,7 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def storage_volumes(conn) do
-    ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.refresh()})
+    ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot()})
   end
 
   def audit_storage_volume(conn, volume_id) do

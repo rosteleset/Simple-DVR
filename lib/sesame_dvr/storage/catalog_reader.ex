@@ -11,13 +11,50 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeStatus
 
+  @view_cache_table :sesame_dvr_storage_catalog_reader_view_cache
+  @default_view_cache_ttl_ms 1_000
+  @view_cache_max_size 64
+
   def load(%Config{} = config, opts \\ []) do
+    if view_cache_enabled?(opts) do
+      cached_load(config, opts)
+    else
+      load_uncached(config, opts)
+    end
+  end
+
+  def clear_cache do
+    case :ets.whereis(@view_cache_table) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
+    end
+
+    :ok
+  end
+
+  defp cached_load(%Config{} = config, opts) do
+    {status_snapshot, opts} = status_snapshot_and_opts(config, opts)
+    now_ms = System.monotonic_time(:millisecond)
+    ttl_ms = view_cache_ttl_ms(opts)
+    key = view_cache_key(config, status_snapshot, opts)
+    table = ensure_view_cache_table()
+
+    case :ets.lookup(table, key) do
+      [{^key, view, cached_at_ms}] when now_ms - cached_at_ms <= ttl_ms ->
+        view
+
+      _other ->
+        view = load_uncached(config, Keyword.put(opts, :status_snapshot, status_snapshot))
+        :ets.insert(table, {key, view, now_ms})
+        prune_view_cache(table)
+        view
+    end
+  end
+
+  defp load_uncached(%Config{} = config, opts) do
     storage = Config.storage(config)
 
-    status_snapshot =
-      Keyword.get_lazy(opts, :status_snapshot, fn ->
-        VolumeStatus.snapshot(config, Keyword.put_new(opts, :include_catalog_counts, false))
-      end)
+    {status_snapshot, opts} = status_snapshot_and_opts(config, opts)
 
     online_ids = online_volume_ids(status_snapshot)
     unavailable_volumes = unavailable_volumes(storage.volumes, status_snapshot, online_ids)
@@ -35,6 +72,19 @@ defmodule SesameDvr.Storage.CatalogReader do
       volumesById: Map.new(volumes, &{&1.id, &1}),
       unavailableVolumes: unavailable_volumes
     }
+  end
+
+  defp status_snapshot_and_opts(%Config{} = config, opts) do
+    case Keyword.fetch(opts, :status_snapshot) do
+      {:ok, snapshot} ->
+        {snapshot, opts}
+
+      :error ->
+        snapshot =
+          VolumeStatus.snapshot(config, Keyword.put_new(opts, :include_catalog_counts, false))
+
+        {snapshot, Keyword.put(opts, :status_snapshot, snapshot)}
+    end
   end
 
   def ranges(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
@@ -456,5 +506,85 @@ defmodule SesameDvr.Storage.CatalogReader do
 
   defp drop_nil_values(map) do
     Map.reject(map, fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp view_cache_enabled?(opts) do
+    Keyword.get(opts, :view_cache, true) and
+      not Keyword.get(opts, :ensure_catalogs, false) and
+      not Keyword.get(opts, :ensure_indexes, false) and
+      view_cache_ttl_ms(opts) > 0
+  end
+
+  defp view_cache_ttl_ms(opts) do
+    opts
+    |> Keyword.get_lazy(:view_cache_ttl_ms, fn ->
+      Application.get_env(
+        :sesame_dvr,
+        :storage_catalog_reader_view_cache_ttl_ms,
+        @default_view_cache_ttl_ms
+      )
+    end)
+    |> normalize_view_cache_ttl_ms()
+  end
+
+  defp normalize_view_cache_ttl_ms(value) when is_integer(value), do: max(value, 0)
+  defp normalize_view_cache_ttl_ms(_value), do: @default_view_cache_ttl_ms
+
+  defp view_cache_key(%Config{} = config, status_snapshot, opts) do
+    {
+      :erlang.phash2(Config.storage(config)),
+      status_snapshot_key(status_snapshot),
+      Keyword.get(opts, :segment_duration, config.segment_duration)
+    }
+  end
+
+  defp status_snapshot_key(%{volumes: volumes}) when is_list(volumes) do
+    volumes
+    |> Enum.map(fn volume ->
+      {
+        Map.get(volume, :id),
+        Map.get(volume, :online),
+        Map.get(volume, :state),
+        Map.get(volume, :lastError)
+      }
+    end)
+    |> Enum.sort()
+    |> :erlang.phash2()
+  end
+
+  defp status_snapshot_key(_snapshot), do: nil
+
+  defp ensure_view_cache_table do
+    case :ets.whereis(@view_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@view_cache_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @view_cache_table
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp prune_view_cache(table) do
+    current_size = :ets.info(table, :size)
+
+    if current_size > @view_cache_max_size do
+      table
+      |> :ets.tab2list()
+      |> Enum.sort_by(fn {_key, _view, inserted_at_ms} -> inserted_at_ms end)
+      |> Enum.take(current_size - @view_cache_max_size)
+      |> Enum.each(fn {key, _view, _inserted_at_ms} -> :ets.delete(table, key) end)
+    end
+
+    :ok
   end
 end

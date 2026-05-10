@@ -6,6 +6,7 @@ defmodule SesameDvr.Web.StatusController do
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
@@ -28,7 +29,10 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name) do
-    view = CatalogReader.load(config)
+    view =
+      CatalogReader.load(config,
+        status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)
+      )
 
     %{
       stream: camera_name,

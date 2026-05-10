@@ -31,6 +31,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.VolumeManager
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -253,7 +254,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       schedule_reconcile_check(state)
     end
 
-    {:ok, state, :hibernate}
+    {:ok, state}
   end
 
   @impl true
@@ -267,7 +268,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         end
       )
 
-    {:reply, reply, state, :hibernate}
+    {:reply, reply, state}
   end
 
   @impl true
@@ -279,7 +280,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> live_playlist_reply(state, window) end
       )
 
-    {:reply, reply, state, :hibernate}
+    {:reply, reply, state}
   end
 
   @impl true
@@ -296,7 +297,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> entries_in_range_reply(state, from_unix, to_unix) end
       )
 
-    {:reply, reply, state, :hibernate}
+    {:reply, reply, state}
   end
 
   @impl true
@@ -313,17 +314,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> archive_playlist_reply(state, from_unix, to_unix) end
       )
 
-    {:reply, reply, state, :hibernate}
+    {:reply, reply, state}
   end
 
   @impl true
   def handle_call(:latest_entry, _from, state) do
-    {:reply, latest_entry_reply(state), state, :hibernate}
+    {:reply, latest_entry_reply(state), state}
   end
 
   @impl true
   def handle_call(:ranges, _from, state) do
-    {:reply, ranges_reply(state), state, :hibernate}
+    {:reply, ranges_reply(state), state}
   end
 
   @impl true
@@ -349,12 +350,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast(:runtime_stopped, state) do
-    {:noreply, %{state | runtime_active: false}, :hibernate}
+    {:noreply, %{state | runtime_active: false}}
   end
 
   @impl true
   def handle_cast({:retention_deleted, _details}, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
@@ -372,7 +373,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_cast({:retention_deleted, details}, state) do
     details = normalize_retention_delete(details)
-    {:noreply, apply_retention_delete(state, details), :hibernate}
+    {:noreply, apply_retention_delete(state, details)}
   end
 
   @impl true
@@ -413,7 +414,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast(:archive_changed, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
@@ -423,13 +424,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:archive_changed, _reason}, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
   def handle_cast({:archive_changed, reason}, %{runtime_active: false} = state)
       when reason == :watcher_started or is_binary(reason) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
@@ -465,12 +466,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:refresh, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
   def handle_info(:refresh, %{runtime_active: false} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
@@ -514,7 +515,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       send(parent, {:refresh_complete, refresh})
     end)
 
-    {:noreply, %{state | refresh_in_progress: true}, :hibernate}
+    {:noreply, %{state | refresh_in_progress: true}}
   end
 
   @impl true
@@ -542,10 +543,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
       {:noreply,
        next_state
        |> clear_archive_change()
-       |> start_reconciliation(pending_archive_change_reason(next_state)), :hibernate}
+       |> start_reconciliation(pending_archive_change_reason(next_state))}
     else
       schedule_next_refresh(next_state)
-      {:noreply, next_state, :hibernate}
+      {:noreply, next_state}
     end
   end
 
@@ -590,7 +591,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       {:noreply,
        base_state
        |> clear_archive_change()
-       |> start_reconciliation(pending_archive_change_reason(base_state)), :hibernate}
+       |> start_reconciliation(pending_archive_change_reason(base_state))}
     else
       reason_suffix = reconcile_reason_suffix(state.reconcile_reason)
 
@@ -612,7 +613,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         |> persist_snapshot_async()
 
       schedule_next_refresh(next_state)
-      {:noreply, next_state, :hibernate}
+      {:noreply, next_state}
     end
   end
 
@@ -661,7 +662,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       |> Map.put(:reconcile_current, nil)
       |> start_reconciliation_with_queue(queue, reason)
 
-    {:noreply, next_state, :hibernate}
+    {:noreply, next_state}
   end
 
   @impl true
@@ -671,22 +672,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:reconcile_check, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
   def handle_info(:reconcile_check, %{runtime_active: false} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
   def handle_info(:reconcile_check, %{recent_reconciliation_enabled: false} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
   def handle_info(:reconcile_check, %{event_driven: true, watcher_available: true} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   @impl true
@@ -730,7 +731,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       SesameDvr.segment_index_reconcile_pause_ms()
     )
 
-    {:noreply, next_state, :hibernate}
+    {:noreply, next_state}
   end
 
   @impl true
@@ -957,7 +958,15 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_entries_in_range(state, from_unix, to_unix) do
     with {:ok, config} <- explicit_storage_config() do
-      entries = CatalogReader.entries_in_range(config, state.camera.name, from_unix, to_unix)
+      entries =
+        CatalogReader.entries_in_range(
+          config,
+          state.camera.name,
+          from_unix,
+          to_unix,
+          catalog_reader_opts()
+        )
+
       {:ok, overlay_range_entries(entries, state, from_unix, to_unix)}
     end
   rescue
@@ -969,7 +978,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_live_entries(state, window) do
     with {:ok, config} <- explicit_storage_config(),
          %{entries: entries, total_count: total_count} <-
-           CatalogReader.live_entries(config, state.camera.name, window) do
+           CatalogReader.live_entries(config, state.camera.name, window, catalog_reader_opts()) do
       {:ok, overlay_live_entries(%{entries: entries, total_count: total_count}, state, window)}
     else
       _other -> :error
@@ -982,8 +991,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_live_playlist(state, window) do
     with {:ok, config} <- explicit_storage_config(),
-         {:ok, %{entries: entries, total_count: total_count}} <-
-           catalog_live_entries(state, window),
+         %{entries: entries, total_count: total_count} <-
+           CatalogReader.live_entries(config, state.camera.name, window, catalog_reader_opts()),
+         %{entries: entries, total_count: total_count} <-
+           overlay_live_entries(%{entries: entries, total_count: total_count}, state, window),
          playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
          media_sequence <- max(total_count - length(entries), 0),
          {:ok, playlist} <-
@@ -1026,7 +1037,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_ranges(state) do
     with {:ok, config} <- explicit_storage_config() do
       ranges =
-        CatalogReader.ranges(config, state.camera.name)
+        CatalogReader.ranges(config, state.camera.name, catalog_reader_opts())
         |> overlay_ranges(state)
 
       {:ok, ranges}
@@ -1039,7 +1050,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_latest_entry(state) do
     with {:ok, config} <- explicit_storage_config(),
-         %{relative: _relative} = entry <- CatalogReader.latest_entry(config, state.camera.name) do
+         %{relative: _relative} = entry <-
+           CatalogReader.latest_entry(config, state.camera.name, catalog_reader_opts()) do
       {:ok, newer_entry(entry, hydrate_entry(state.latest_entry, state))}
     else
       _other ->
@@ -1056,6 +1068,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
     _error -> :error
   catch
     :exit, _reason -> :error
+  end
+
+  defp catalog_reader_opts do
+    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
+  catch
+    :exit, _reason -> []
   end
 
   defp overlay_live_entries(%{entries: entries, total_count: total_count}, state, window) do
@@ -2402,7 +2420,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp segment_apply_reply(%{unsaved_segment_count: 0} = state) do
-    {:noreply, state, :hibernate}
+    {:noreply, state}
   end
 
   defp segment_apply_reply(state), do: {:noreply, state}
