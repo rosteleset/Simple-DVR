@@ -233,6 +233,12 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              CatalogAudit.audit(config, status_snapshot: online_status([volume_a, volume_b]))
 
     pid = start_supervised!({SegmentIndex, camera})
+    state = :sys.get_state(pid)
+
+    assert state.catalog_storage_mode == true
+    assert state.snapshot_loaded == false
+    assert state.total_count == 0
+    assert :array.to_list(state.entries_array) == []
 
     assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 8}]
 

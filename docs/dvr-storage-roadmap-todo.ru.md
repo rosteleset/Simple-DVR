@@ -462,7 +462,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - hot live cache;
   - LRU hour index cache;
   - range cache per camera.
-- [ ] Keep public API compatibility:
+- [x] Keep public API compatibility:
   - [x] `live_entries/2`;
   - [x] `live_playlist/2`;
   - [x] `entries_in_range/3`;
@@ -481,15 +481,15 @@ Legacy URLs may remain supported while old player/cache links exist:
   - find newest online hours from catalog;
   - load needed hour indexes;
   - return live window from catalog while hot cache is empty.
-- [ ] Keep legacy `.segment_index.term` only as migration input, not as the new
+- [x] Keep legacy `.segment_index.term` only as migration input, not as the new
   primary snapshot.
-- [ ] Add tests:
-  - status ranges without full entries in RAM;
-  - archive query across multiple volumes;
-  - offline volume produces gaps;
-  - duplicate segment dedup;
+- [x] Add tests:
+  - [x] status ranges without full entries in RAM;
+  - [x] archive query across multiple volumes;
+  - [x] offline volume produces gaps;
+  - [x] duplicate segment dedup;
   - [x] live entries from catalog after restart;
-  - legacy archive read.
+  - [x] legacy archive read.
 
 ### Phase 5: HTTP router and nginx-friendly volume URLs
 

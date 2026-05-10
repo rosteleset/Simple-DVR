@@ -169,9 +169,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
     segments_root = Config.segments_root(config)
     camera_path = Path.join(segments_root, camera.name)
     event_driven = SesameDvr.segment_index_event_driven?()
+    catalog_storage_mode = catalog_storage_mode?(config)
 
     watcher_available =
-      event_driven and SesameDvr.DVR.SegmentWatcher.ready_for?(segments_root)
+      not catalog_storage_mode and event_driven and
+        SesameDvr.DVR.SegmentWatcher.ready_for?(segments_root)
 
     state =
       %{
@@ -183,9 +185,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
         full_refresh_interval_ms: SesameDvr.segment_index_full_refresh_ms(),
         reconcile_check_interval_ms: SesameDvr.segment_index_reconcile_check_ms(),
         recent_mtime_grace_ms: SesameDvr.segment_index_recent_mtime_grace_ms(),
+        catalog_storage_mode: catalog_storage_mode,
         event_driven: event_driven,
         watcher_available: watcher_available,
-        polling_enabled: not event_driven,
+        polling_enabled: not catalog_storage_mode and not event_driven,
         runtime_active: runtime_active?(camera),
         recent_reconciliation_enabled: recent_reconciliation_enabled?(config, camera),
         historical_entries: [],
@@ -216,7 +219,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       }
       |> load_snapshot()
 
-    if state.runtime_active do
+    if state.runtime_active and not state.catalog_storage_mode do
       send(self(), :refresh)
       schedule_reconcile_check(state)
     end
@@ -321,6 +324,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_cast({:retention_deleted, _details}, %{catalog_storage_mode: true} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
   def handle_cast({:retention_deleted, details}, %{refresh_in_progress: true} = state) do
     details = normalize_retention_delete(details)
     {:noreply, queue_retention_delete(state, details)}
@@ -336,6 +344,19 @@ defmodule SesameDvr.DVR.SegmentIndex do
   def handle_cast({:retention_deleted, details}, state) do
     details = normalize_retention_delete(details)
     {:noreply, apply_retention_delete(state, details), :hibernate}
+  end
+
+  @impl true
+  def handle_cast({:segment_created, _full_path}, %{catalog_storage_mode: true} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
+  def handle_cast(
+        {:segment_created, _full_path, _metadata},
+        %{catalog_storage_mode: true} = state
+      ) do
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -375,8 +396,18 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_cast(:archive_changed, %{catalog_storage_mode: true} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
   def handle_cast(:archive_changed, state) do
     handle_cast({:archive_changed, :external}, state)
+  end
+
+  @impl true
+  def handle_cast({:archive_changed, _reason}, %{catalog_storage_mode: true} = state) do
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -414,6 +445,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
      |> apply_archive_change_reason(reason)
      |> clear_archive_change()
      |> start_reconciliation("archive changed: #{archive_change_reason(reason)}")}
+  end
+
+  @impl true
+  def handle_info(:refresh, %{catalog_storage_mode: true} = state) do
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -618,6 +654,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_info(:reconcile_check, %{catalog_storage_mode: true} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  @impl true
   def handle_info(:reconcile_check, %{runtime_active: false} = state) do
     {:noreply, state, :hibernate}
   end
@@ -682,43 +723,47 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp load_snapshot(state) do
-    result =
-      Profiling.span(
-        "dvr.segment_index.snapshot_load",
-        %{camera: state.camera.name, path: state.camera_path},
-        fn ->
-          SegmentIndexSnapshot.load(
-            state.camera_path,
-            state.camera.name,
-            state.dvr_root,
-            state.segment_duration
-          )
-        end
-      )
-
-    case result do
-      {:ok, %{entries: entries, hour_metadata: hour_metadata}} ->
-        entries = filter_valid_entries(state.camera_path, entries)
-
-        EventLogStore.append(:info, "Segment index snapshot loaded: #{state.camera.name}", %{
-          source: "segment_index",
-          event: "segment_index_snapshot_loaded",
-          camera: state.camera.name,
-          segments: length(entries)
-        })
-
-        rebuild_from_entries(
-          %{
-            state
-            | hour_metadata: normalize_hour_metadata(hour_metadata),
-              snapshot_loaded: true,
-              last_full_refresh_ms: System.monotonic_time(:millisecond)
-          },
-          entries
+    if state.catalog_storage_mode do
+      state
+    else
+      result =
+        Profiling.span(
+          "dvr.segment_index.snapshot_load",
+          %{camera: state.camera.name, path: state.camera_path},
+          fn ->
+            SegmentIndexSnapshot.load(
+              state.camera_path,
+              state.camera.name,
+              state.dvr_root,
+              state.segment_duration
+            )
+          end
         )
 
-      :error ->
-        state
+      case result do
+        {:ok, %{entries: entries, hour_metadata: hour_metadata}} ->
+          entries = filter_valid_entries(state.camera_path, entries)
+
+          EventLogStore.append(:info, "Segment index snapshot loaded: #{state.camera.name}", %{
+            source: "segment_index",
+            event: "segment_index_snapshot_loaded",
+            camera: state.camera.name,
+            segments: length(entries)
+          })
+
+          rebuild_from_entries(
+            %{
+              state
+              | hour_metadata: normalize_hour_metadata(hour_metadata),
+                snapshot_loaded: true,
+                last_full_refresh_ms: System.monotonic_time(:millisecond)
+            },
+            entries
+          )
+
+        :error ->
+          state
+      end
     end
   end
 
@@ -985,6 +1030,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
       _config -> :error
     end
   end
+
+  defp catalog_storage_mode?(%Config{storage: %Config.Storage{}}), do: true
+  defp catalog_storage_mode?(_config), do: false
 
   defp init_ranges(state) do
     state.dvr_root
