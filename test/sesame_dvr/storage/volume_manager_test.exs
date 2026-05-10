@@ -1,10 +1,12 @@
 defmodule SesameDvr.Storage.VolumeManagerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.VolumeManager
 
@@ -129,6 +131,71 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
            ] = VolumeManager.volume_transitions(previous, current)
   end
 
+  test "logs single-policy writer fallback without repeating unchanged fallback" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "a", root: Path.join(root, "a"), max_usage_percent: 90}
+    volume_b = %Volume{id: "b", root: Path.join(root, "b")}
+    File.mkdir_p!(volume_a.root)
+    File.mkdir_p!(volume_b.root)
+
+    config =
+      config(
+        [volume_a, volume_b],
+        %WritePolicy{type: "single", volume_id: "a", fallback: "least_used"}
+      )
+
+    old_config = :sys.get_state(Store)
+    old_volume_manager = :sys.get_state(VolumeManager)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager end)
+      EventLogStore.clear()
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+    EventLogStore.clear()
+
+    :sys.replace_state(VolumeManager, fn _state ->
+      %{snapshot: nil, cursors: %{}, cursors_loaded?: true, writer_fallbacks: %{}}
+    end)
+
+    volume_a_root = volume_a.root
+    volume_b_root = volume_b.root
+
+    opts = [
+      mountinfo: "",
+      df: fn
+        ^volume_a_root ->
+          {:ok, %{availableBytes: 50, usedBytes: 950, totalBytes: 1_000, usedPercent: 95}}
+
+        ^volume_b_root ->
+          {:ok, %{availableBytes: 800, usedBytes: 200, totalBytes: 1_000, usedPercent: 20}}
+      end
+    ]
+
+    assert {:ok, %Volume{id: "b"}, %{state: "writable"}} =
+             VolumeManager.select_volume("cam1", opts)
+
+    wait_for_event("archive_writer_volume_fallback")
+
+    assert [
+             %{
+               event: "archive_writer_volume_fallback",
+               requestedVolumeId: "a",
+               requestedState: "full",
+               selectedVolumeId: "b"
+             }
+           ] = matching_events("archive_writer_volume_fallback")
+
+    assert {:ok, %Volume{id: "b"}, %{state: "writable"}} =
+             VolumeManager.select_volume("cam1", opts)
+
+    Process.sleep(20)
+    assert length(matching_events("archive_writer_volume_fallback")) == 1
+  end
+
   defp config(volumes, policy) do
     %Config{
       storage: %Storage{
@@ -163,5 +230,24 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_volume_manager_#{System.unique_integer([:positive])}")
+  end
+
+  defp wait_for_event(event_name) do
+    deadline = System.monotonic_time(:millisecond) + 500
+    wait_for_event(event_name, deadline)
+  end
+
+  defp wait_for_event(event_name, deadline) do
+    if matching_events(event_name) != [] or System.monotonic_time(:millisecond) >= deadline do
+      :ok
+    else
+      Process.sleep(10)
+      wait_for_event(event_name, deadline)
+    end
+  end
+
+  defp matching_events(event_name) do
+    EventLogStore.list(50)
+    |> Enum.filter(&(&1[:event] == event_name))
   end
 end

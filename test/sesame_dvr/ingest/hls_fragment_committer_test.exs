@@ -164,6 +164,38 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "removes completed producer staging files on stop" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    volume = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    segment_relative = "2026-05-09/12/20260509_120000.m4s"
+
+    write_fragment(producer_dir, segment_relative, "fragment")
+    File.write!(Path.join(producer_dir, "init.mp4"), "init")
+
+    File.write!(Path.join(producer_dir, "index.m3u8"), """
+    #EXTM3U
+    #EXTINF:4.000,
+    #{segment_relative}
+    """)
+
+    {:ok, pid} =
+      HLSFragmentCommitter.start_link(config, camera, producer_dir, "init.mp4",
+        volume: volume,
+        scan_interval_ms: 10_000
+      )
+
+    assert :ok = HLSFragmentCommitter.stop(pid)
+
+    refute File.exists?(Path.join(producer_dir, "index.m3u8"))
+    refute File.exists?(Path.join(producer_dir, "init.mp4"))
+    refute File.exists?(producer_dir)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_hls_committer_#{System.unique_integer([:positive])}")
   end

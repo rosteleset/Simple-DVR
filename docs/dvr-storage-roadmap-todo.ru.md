@@ -545,7 +545,8 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
   - write NIF fragments into DVR temp staging;
   - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;
-  - commit through the storage write target contract.
+  - commit through the storage write target contract;
+  - clean completed producer staging files on producer stop.
 - [x] Target filename:
   - `YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - [x] Each `.fmp4` contains init boxes and media fragment.
@@ -567,14 +568,15 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [ ] Update current hour index in memory and flush periodically.
 - [ ] Update per-volume catalog after hour index flush.
 - [ ] On crash, startup audit rescans dirty active hours.
-- [ ] Add fallback behavior:
-  - if selected volume offline/full/read-only, choose fallback;
+- [x] Add fallback behavior:
+  - [x] if selected volume offline/full/read-only, choose fallback;
   - [x] if no writable volume, log archive writer error and keep segment
     uncommitted for retry.
 - [ ] Add tests/smoke:
   - [x] self-initializing segment is written as init boxes plus media fragment;
   - [x] per-segment volume distribution;
   - [x] no writable volume keeps segment pending for retry;
+  - [x] completed staging files are removed on producer stop;
   - crash before/after hour index flush.
 
 ### Phase 9: write policy and volume state
@@ -595,7 +597,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - use latest online entry per camera;
   - fallback to least-used/first writable.
 - [x] Add event log records for volume transitions.
-- [ ] Add event log records for writer fallback once MultiVolume writer is
+- [x] Add event log records for writer fallback once MultiVolume writer is
   connected.
 
 ### Phase 10: retention in MultiVolume

@@ -78,6 +78,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   @impl true
   def handle_call(:stop, _from, state) do
     state = scan(state)
+    cleanup_completed_staging(state)
     {:stop, :normal, :ok, state}
   end
 
@@ -267,6 +268,30 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   defp cleanup_source_segment(path) do
     _ = File.rm(path)
     remove_empty_parents(Path.dirname(path), 2)
+    :ok
+  end
+
+  defp cleanup_completed_staging(%{
+         producer_dir: producer_dir,
+         init_filename: init_filename,
+         committed: committed
+       }) do
+    playlist_path = Path.join(producer_dir, "index.m3u8")
+    init_path = Path.join(producer_dir, init_filename)
+
+    pending? =
+      playlist_path
+      |> playlist_segments(producer_dir)
+      |> Enum.any?(fn segment ->
+        not MapSet.member?(committed, segment.path) and File.exists?(segment.path)
+      end)
+
+    if not pending? do
+      _ = File.rm(playlist_path)
+      _ = File.rm(init_path)
+      remove_empty_parents(producer_dir, 2)
+    end
+
     :ok
   end
 

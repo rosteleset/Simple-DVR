@@ -120,7 +120,7 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   @impl true
   def init(_opts) do
-    {:ok, %{snapshot: nil, cursors: %{}, cursors_loaded?: false}}
+    {:ok, %{snapshot: nil, cursors: %{}, cursors_loaded?: false, writer_fallbacks: %{}}}
   end
 
   @impl true
@@ -145,6 +145,7 @@ defmodule SesameDvr.Storage.VolumeManager do
     state = maybe_load_cursors(config, state)
     state = %{state | cursors: recover_cursors(config, snapshot, camera_name, state.cursors)}
     {result, cursors} = pick_volume(config, snapshot, camera_name, state.cursors)
+    state = maybe_log_writer_fallback(config, snapshot, camera_name, result, state)
     state = maybe_persist_cursors(config, snapshot, result, cursors, state)
     {:reply, result, state}
   end
@@ -207,6 +208,84 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp transition_level(%{online: true, writable: true}), do: :info
   defp transition_level(_transition), do: :warning
+
+  defp maybe_log_writer_fallback(
+         %Config{} = config,
+         snapshot,
+         camera_name,
+         {:ok, %Volume{id: selected_id} = selected, selected_status},
+         state
+       ) do
+    policy = Config.storage(config).write_policy || %WritePolicy{}
+
+    with %WritePolicy{type: "single", volume_id: requested_id} when is_binary(requested_id) <-
+           policy,
+         true <- selected_id != requested_id do
+      key = {:single, requested_id, camera_name}
+      marker = {selected_id, status_state(selected_status)}
+
+      if Map.get(state.writer_fallbacks, key) == marker do
+        state
+      else
+        log_writer_fallback(
+          camera_name,
+          requested_id,
+          selected,
+          selected_status,
+          requested_status(snapshot, requested_id)
+        )
+
+        put_in(state.writer_fallbacks[key], marker)
+      end
+    else
+      _other ->
+        clear_writer_fallback(config, camera_name, state)
+    end
+  end
+
+  defp maybe_log_writer_fallback(%Config{} = config, _snapshot, camera_name, _result, state) do
+    clear_writer_fallback(config, camera_name, state)
+  end
+
+  defp clear_writer_fallback(%Config{} = config, camera_name, state) do
+    case Config.storage(config).write_policy || %WritePolicy{} do
+      %WritePolicy{type: "single", volume_id: requested_id} when is_binary(requested_id) ->
+        update_in(state.writer_fallbacks, &Map.delete(&1, {:single, requested_id, camera_name}))
+
+      _other ->
+        state
+    end
+  end
+
+  defp log_writer_fallback(camera_name, requested_id, selected, selected_status, requested_status) do
+    EventLogStore.append(:warning, "Archive writer selected fallback volume", %{
+      source: "storage",
+      event: "archive_writer_volume_fallback",
+      camera: camera_name,
+      requestedVolumeId: requested_id,
+      requestedState: status_state(requested_status),
+      requestedWritable: status_value(requested_status, :writable),
+      requestedOnline: status_value(requested_status, :online),
+      requestedReadOnly: status_value(requested_status, :readOnly),
+      requestedFull: status_value(requested_status, :full),
+      selectedVolumeId: selected.id,
+      selectedRoot: selected.root,
+      selectedState: status_state(selected_status),
+      selectedFreeBytes: status_value(selected_status, :freeBytes)
+    })
+  end
+
+  defp requested_status(%{volumes: statuses}, requested_id) when is_list(statuses) do
+    Enum.find(statuses, &(&1.id == requested_id))
+  end
+
+  defp requested_status(_snapshot, _requested_id), do: nil
+
+  defp status_state(status) when is_map(status), do: Map.get(status, :state)
+  defp status_state(_status), do: nil
+
+  defp status_value(status, key) when is_map(status), do: Map.get(status, key)
+  defp status_value(_status, _key), do: nil
 
   defp maybe_load_cursors(_config, %{cursors_loaded?: true} = state), do: state
 
