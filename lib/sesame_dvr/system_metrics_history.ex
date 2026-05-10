@@ -348,6 +348,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       SystemMetrics.snapshot(
         cache_ttl_ms: 0,
         include_process_samples: false,
+        include_os_processes: false,
         include_beam_processes: false,
         include_beam_state_size: false
       )

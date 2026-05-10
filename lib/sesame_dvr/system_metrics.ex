@@ -36,6 +36,7 @@ defmodule SesameDvr.SystemMetrics do
     %{
       cache_ttl_ms: Keyword.get(opts, :cache_ttl_ms, @snapshot_cache_ttl_ms),
       include_process_samples: Keyword.get(opts, :include_process_samples, false),
+      include_os_processes: Keyword.get(opts, :include_os_processes, true),
       include_beam_processes: Keyword.get(opts, :include_beam_processes, true),
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false)
     }
@@ -45,7 +46,8 @@ defmodule SesameDvr.SystemMetrics do
     now_ms = System.monotonic_time(:millisecond)
 
     key =
-      {opts.include_process_samples, opts.include_beam_processes, opts.include_beam_state_size}
+      {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
+       opts.include_beam_state_size}
 
     cache = :persistent_term.get(@snapshot_cache_key, %{})
 
@@ -67,7 +69,7 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp build_snapshot(opts) do
-    processes = process_samples()
+    processes = process_samples(opts)
     {cpu, processes} = cpu_and_process_usage(cpu_snapshot(), processes)
     sesame_dvr_processes = sesame_dvr_process_snapshot(processes)
 
@@ -722,12 +724,36 @@ defmodule SesameDvr.SystemMetrics do
     MatchError -> %{}
   end
 
-  defp process_samples do
-    if File.dir?(@proc_root) do
-      linux_process_samples()
-    else
-      fallback_process_samples()
-    end
+  defp process_samples(%{include_os_processes: false}), do: current_beam_process_samples()
+
+  defp process_samples(_opts) do
+    if File.dir?(@proc_root), do: linux_process_samples(), else: fallback_process_samples()
+  end
+
+  defp current_beam_process_samples do
+    pid_text = System.pid()
+    status = proc_status(pid_text)
+    stat = proc_pid_stat(pid_text)
+
+    [
+      %{
+        pid: parse_int(pid_text),
+        name: Map.get(status, "Name") || if(stat, do: stat.name, else: "beam.smp"),
+        state: status |> Map.get("State") |> state_code() || if(stat, do: stat.state),
+        stateLabel: Map.get(status, "State"),
+        rssBytes: status |> Map.get("VmRSS") |> bytes_from_kb(),
+        pssBytes: nil,
+        threads: status |> Map.get("Threads") |> parse_int(),
+        uid: status |> Map.get("Uid") |> first_integer(),
+        cpuTimeJiffies: if(stat, do: stat.cpu_time_jiffies),
+        serviceUnit: nil,
+        serviceRole: SesameDvr.runtime_role() |> Atom.to_string()
+      }
+    ]
+  rescue
+    _error -> fallback_process_samples()
+  catch
+    :exit, _reason -> fallback_process_samples()
   end
 
   defp linux_process_samples do
