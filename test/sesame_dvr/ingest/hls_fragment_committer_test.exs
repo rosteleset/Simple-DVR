@@ -104,7 +104,67 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "can distribute committed fragments across selected volumes" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    volume_a = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+    volume_b = %Volume{id: "archive-b", root: Path.join(root, "archive-b")}
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    first_relative = "2026-05-09/12/20260509_120000.m4s"
+    second_relative = "2026-05-09/12/20260509_120004.m4s"
+
+    write_fragment(producer_dir, first_relative, "one")
+    write_fragment(producer_dir, second_relative, "two")
+    File.write!(Path.join(producer_dir, "init.mp4"), "init")
+
+    File.write!(Path.join(producer_dir, "index.m3u8"), """
+    #EXTM3U
+    #EXTINF:4.000,
+    #{first_relative}
+    #EXTINF:4.000,
+    #{second_relative}
+    """)
+
+    {:ok, selector} = Agent.start_link(fn -> [volume_a, volume_b] end)
+
+    selector_fun = fn _config, _camera ->
+      Agent.get_and_update(selector, fn
+        [volume | rest] -> {volume, rest}
+        [] -> {nil, []}
+      end)
+    end
+
+    assert {_committed, events} =
+             HLSFragmentCommitter.commit_once(
+               config,
+               camera,
+               producer_dir,
+               "init.mp4",
+               MapSet.new(),
+               volume_selector: selector_fun
+             )
+
+    assert Enum.map(events, & &1.volume_id) == ["archive-a", "archive-b"]
+    assert Enum.all?(events, &(&1.status == :committed))
+    assert File.exists?(List.first(events).target)
+    assert File.exists?(List.last(events).target)
+
+    assert {:ok, catalog_a} = GlobalCatalog.load(volume_a)
+    assert {:ok, catalog_b} = GlobalCatalog.load(volume_b)
+    assert catalog_a.cameras["cam1"] != %{}
+    assert catalog_b.cameras["cam1"] != %{}
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_hls_committer_#{System.unique_integer([:positive])}")
+  end
+
+  defp write_fragment(producer_dir, relative, body) do
+    path = Path.join(producer_dir, relative)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, body)
   end
 end

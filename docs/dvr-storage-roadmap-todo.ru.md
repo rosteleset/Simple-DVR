@@ -573,7 +573,7 @@ Legacy URLs may remain supported while old player/cache links exist:
     uncommitted for retry.
 - [ ] Add tests/smoke:
   - [x] self-initializing segment is written as init boxes plus media fragment;
-  - per-segment volume distribution;
+  - [x] per-segment volume distribution;
   - [x] no writable volume keeps segment pending for retry;
   - crash before/after hour index flush.
 
