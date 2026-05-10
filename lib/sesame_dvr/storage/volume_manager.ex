@@ -1,0 +1,233 @@
+defmodule SesameDvr.Storage.VolumeManager do
+  @moduledoc false
+
+  use GenServer
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Config.Store
+  alias SesameDvr.Storage.VolumeStatus
+
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
+  end
+
+  def snapshot(opts \\ []) do
+    call_or_direct({:snapshot, opts}, fn ->
+      Store.get() |> VolumeStatus.snapshot(opts)
+    end)
+  end
+
+  def refresh(opts \\ []) do
+    call_or_direct({:refresh, opts}, fn ->
+      Store.get() |> VolumeStatus.snapshot(opts)
+    end)
+  end
+
+  def writable_volumes(opts \\ []) do
+    call_or_direct({:writable_volumes, opts}, fn ->
+      config = Store.get()
+      status = VolumeStatus.snapshot(config, opts)
+      config |> writable_candidates(status) |> Enum.map(&elem(&1, 0))
+    end)
+  end
+
+  def select_volume(camera_name \\ nil, opts \\ []) do
+    call_or_direct({:select_volume, camera_name, opts}, fn ->
+      config = Store.get()
+      status = VolumeStatus.snapshot(config, opts)
+
+      config
+      |> pick_volume(status, camera_name)
+      |> elem(0)
+    end)
+  end
+
+  def writable_candidates(%Config{} = config, %{volumes: statuses}) when is_list(statuses) do
+    statuses_by_id = Map.new(statuses, &{&1.id, &1})
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.flat_map(fn %Volume{id: id} = volume ->
+      case Map.get(statuses_by_id, id) do
+        %{writable: true} = status -> [{volume, status}]
+        _status -> []
+      end
+    end)
+  end
+
+  def writable_candidates(_config, _snapshot), do: []
+
+  def pick_volume(%Config{} = config, snapshot, camera_name \\ nil, cursors \\ %{}) do
+    storage = Config.storage(config)
+    candidates = writable_candidates(config, snapshot)
+    policy = storage.write_policy || %WritePolicy{}
+    key = cursor_key(policy, camera_name)
+
+    case choose_candidate(candidates, policy, key, cursors) do
+      {%Volume{} = volume, status, cursor_value} ->
+        {{:ok, volume, status}, Map.put(cursors, key, cursor_value)}
+
+      nil ->
+        {{:error, :no_writable_volume}, cursors}
+    end
+  end
+
+  @impl true
+  def init(_opts) do
+    {:ok, %{snapshot: nil, cursors: %{}}}
+  end
+
+  @impl true
+  def handle_call({:snapshot, opts}, _from, state) do
+    snapshot = state.snapshot || VolumeStatus.snapshot(Store.get(), opts)
+    {:reply, snapshot, %{state | snapshot: snapshot}}
+  end
+
+  def handle_call({:refresh, opts}, _from, state) do
+    snapshot = VolumeStatus.snapshot(Store.get(), opts)
+    {:reply, snapshot, %{state | snapshot: snapshot}}
+  end
+
+  def handle_call({:writable_volumes, opts}, _from, state) do
+    {config, snapshot, state} = config_snapshot(opts, state)
+    volumes = config |> writable_candidates(snapshot) |> Enum.map(&elem(&1, 0))
+    {:reply, volumes, state}
+  end
+
+  def handle_call({:select_volume, camera_name, opts}, _from, state) do
+    {config, snapshot, state} = config_snapshot(opts, state)
+    {result, cursors} = pick_volume(config, snapshot, camera_name, state.cursors)
+    {:reply, result, %{state | cursors: cursors}}
+  end
+
+  defp config_snapshot(opts, state) do
+    config = Store.get()
+    snapshot = VolumeStatus.snapshot(config, opts)
+    {config, snapshot, %{state | snapshot: snapshot}}
+  end
+
+  defp choose_candidate([], _policy, _key, _cursors), do: nil
+
+  defp choose_candidate(candidates, %WritePolicy{type: "single"} = policy, _key, _cursors) do
+    candidate_with_cursor(
+      by_id(candidates, policy.volume_id) || fallback_candidate(candidates, policy)
+    )
+  end
+
+  defp choose_candidate(candidates, %WritePolicy{type: "least_used"} = policy, _key, _cursors) do
+    candidate_with_cursor(
+      least_used_candidate(candidates) || fallback_candidate(candidates, policy)
+    )
+  end
+
+  defp choose_candidate(candidates, %WritePolicy{type: "round_robin"} = policy, key, cursors) do
+    candidate_with_cursor(
+      round_robin_candidate(candidates, key, cursors) || fallback_candidate(candidates, policy)
+    )
+  end
+
+  defp choose_candidate(
+         candidates,
+         %WritePolicy{type: "weighted_round_robin"} = policy,
+         key,
+         cursors
+       ) do
+    weighted_round_robin_candidate(candidates, key, cursors) ||
+      candidate_with_cursor(fallback_candidate(candidates, policy))
+  end
+
+  defp choose_candidate(candidates, policy, _key, _cursors) do
+    candidate_with_cursor(fallback_candidate(candidates, policy))
+  end
+
+  defp fallback_candidate(candidates, %WritePolicy{fallback: "least_used"}),
+    do: least_used_candidate(candidates)
+
+  defp fallback_candidate([{_volume, _status} = candidate | _rest], _policy), do: candidate
+
+  defp by_id(candidates, volume_id) when is_binary(volume_id) do
+    Enum.find(candidates, fn {%Volume{id: id}, _status} -> id == volume_id end)
+  end
+
+  defp by_id(_candidates, _volume_id), do: nil
+
+  defp least_used_candidate(candidates) do
+    Enum.min_by(
+      candidates,
+      fn {_volume, status} ->
+        {
+          status.usedPercent || 0,
+          -1 * (status.freeBytes || 0)
+        }
+      end,
+      fn -> nil end
+    )
+  end
+
+  defp round_robin_candidate(candidates, key, cursors) do
+    candidates
+    |> Enum.map(fn {%Volume{id: id}, _status} -> id end)
+    |> next_id(Map.get(cursors, key))
+    |> then(&by_id(candidates, &1))
+  end
+
+  defp weighted_round_robin_candidate(candidates, key, cursors) do
+    weighted =
+      candidates
+      |> Enum.flat_map(fn {%Volume{id: id, weight: weight}, _status} ->
+        List.duplicate(id, normalized_weight(weight))
+      end)
+      |> Enum.with_index()
+
+    case weighted do
+      [] ->
+        nil
+
+      _weighted ->
+        next_index =
+          case Map.get(cursors, key) do
+            index when is_integer(index) -> rem(index + 1, length(weighted))
+            _other -> 0
+          end
+
+        {id, ^next_index} = Enum.at(weighted, next_index)
+
+        case by_id(candidates, id) do
+          {%Volume{} = volume, status} -> {volume, status, next_index}
+          nil -> nil
+        end
+    end
+  end
+
+  defp candidate_with_cursor({%Volume{} = volume, status}), do: {volume, status, volume.id}
+  defp candidate_with_cursor(nil), do: nil
+
+  defp next_id([], _previous_id), do: nil
+
+  defp next_id(ids, previous_id) do
+    case Enum.find_index(ids, &(&1 == previous_id)) do
+      nil -> List.first(ids)
+      index -> Enum.at(ids, rem(index + 1, length(ids)))
+    end
+  end
+
+  defp normalized_weight(weight) when is_integer(weight) and weight > 0, do: weight
+  defp normalized_weight(_weight), do: 1
+
+  defp cursor_key(%WritePolicy{scope: "camera"}, camera_name) when is_binary(camera_name) do
+    {:camera, camera_name}
+  end
+
+  defp cursor_key(_policy, _camera_name), do: :global
+
+  defp call_or_direct(message, fallback) do
+    case Process.whereis(__MODULE__) do
+      nil -> fallback.()
+      pid -> GenServer.call(pid, message)
+    end
+  catch
+    :exit, _reason -> fallback.()
+  end
+end

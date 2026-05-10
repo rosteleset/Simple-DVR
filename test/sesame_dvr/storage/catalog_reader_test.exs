@@ -39,6 +39,32 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              "2026/05/09/12/1778342404000.fmp4"
            ]
 
+    assert Enum.map(entries, & &1.full_path) == [
+             Path.join([
+               volume_a.root,
+               "segments",
+               "cam1",
+               "2026",
+               "05",
+               "09",
+               "12",
+               "1778342400000.fmp4"
+             ]),
+             Path.join([
+               volume_b.root,
+               "segments",
+               "cam1",
+               "2026",
+               "05",
+               "09",
+               "12",
+               "1778342404000.fmp4"
+             ])
+           ]
+
+    assert %{volume_id: "dvr-b", relative: "2026/05/09/13/1778346000000.fmp4"} =
+             CatalogReader.latest_entry(config, "cam1", view: view)
+
     on_exit(fn -> File.rm_rf(root) end)
   end
 

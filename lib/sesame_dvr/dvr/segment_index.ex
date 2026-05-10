@@ -832,14 +832,25 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp latest_entry_reply(%{native_resource: resource} = state) when not is_nil(resource) do
-    case NativeSegmentIndex.latest(resource) do
-      {:ok, nil} -> nil
-      {:ok, entry} -> hydrate_entry(entry, state)
-      _other -> hydrate_entry(state.latest_entry, state)
+    case catalog_latest_entry(state) do
+      {:ok, entry} ->
+        entry
+
+      :error ->
+        case NativeSegmentIndex.latest(resource) do
+          {:ok, nil} -> nil
+          {:ok, entry} -> hydrate_entry(entry, state)
+          _other -> hydrate_entry(state.latest_entry, state)
+        end
     end
   end
 
-  defp latest_entry_reply(state), do: hydrate_entry(state.latest_entry, state)
+  defp latest_entry_reply(state) do
+    case catalog_latest_entry(state) do
+      {:ok, entry} -> entry
+      :error -> hydrate_entry(state.latest_entry, state)
+    end
+  end
 
   defp ranges_reply(%{native_resource: resource} = state) when not is_nil(resource) do
     case catalog_ranges(state) do
@@ -894,6 +905,19 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_ranges(state) do
     with {:ok, config} <- explicit_storage_config() do
       {:ok, CatalogReader.ranges(config, state.camera.name)}
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp catalog_latest_entry(state) do
+    with {:ok, config} <- explicit_storage_config(),
+         %{relative: _relative} = entry <- CatalogReader.latest_entry(config, state.camera.name) do
+      {:ok, entry}
+    else
+      _other -> :error
     end
   rescue
     _error -> :error

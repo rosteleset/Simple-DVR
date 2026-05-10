@@ -9,7 +9,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
-  alias SesameDvr.Storage.VolumeStatus
+  alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.SystemMetricsHistory
   alias SesameDvr.SystemMetrics
   alias SesameDvr.UpdateLauncher
@@ -166,7 +166,7 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def storage_volumes(conn) do
-    ControllerHelpers.send_json(conn, 200, %{storage: Store.get() |> VolumeStatus.snapshot()})
+    ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot()})
   end
 
   defp parse_int(value) when is_binary(value) do

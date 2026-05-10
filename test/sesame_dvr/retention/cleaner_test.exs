@@ -1,10 +1,16 @@
 defmodule SesameDvr.Retention.CleanerTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
 
   setup do
     dvr_root =
@@ -119,6 +125,68 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(retained)
   end
 
+  test "removes expired multi-volume segments and adjacent previews", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-mv",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+
+    segments_root = Path.join(volume.root, "segments")
+    expired = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+    retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+    expired_preview = write_adjacent_preview(expired, "jpg")
+    retained_preview = write_adjacent_preview(retained, "jpg")
+
+    assert %{cameras: %{"cam-mv" => _hours}} = GlobalCatalog.build(volume)
+
+    Cleaner.cleanup(config, now_ms)
+
+    refute File.exists?(expired)
+    refute File.exists?(expired_preview)
+    assert File.exists?(retained)
+    assert File.exists?(retained_preview)
+
+    hour_path = Path.dirname(retained)
+    assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
+    assert filename == Path.basename(retained)
+
+    assert {:ok, %{cameras: %{"cam-mv" => hours}}} = GlobalCatalog.load(volume)
+    assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
+  end
+
+  test "marks offline multi-volume placements retention pending", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    disabled_volume = %{volume | enabled: false}
+
+    camera = %Camera{
+      name: "cam-offline",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+
+    _expired =
+      write_archive_fmp4_segment(
+        Path.join(volume.root, "segments"),
+        camera.name,
+        ~U[2026-04-27 09:29:00Z]
+      )
+
+    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+
+    Cleaner.cleanup(storage_config(disabled_volume, [camera]), now_ms)
+
+    assert {:ok, %{cameras: %{"cam-offline" => hours}}} = GlobalCatalog.load(volume)
+    assert [%{retention_pending: true}] = Map.fetch!(hours, "2026/04/27/09")
+  end
+
   test "limits expired file deletions per camera and resumes on the next cleanup", %{
     dvr_root: dvr_root
   } do
@@ -206,6 +274,29 @@ defmodule SesameDvr.Retention.CleanerTest do
     segment_path = Path.join(segment_dir, "#{DateTime.to_unix(datetime, :millisecond)}.fmp4")
     File.write!(segment_path, "ftypmoovmoofmdat")
     segment_path
+  end
+
+  defp write_adjacent_preview(segment_path, extension) do
+    preview_dir = Path.join(Path.dirname(segment_path), ".previews")
+    File.mkdir_p!(preview_dir)
+
+    preview_path =
+      Path.join(preview_dir, "#{Path.basename(segment_path, ".fmp4")}_preview.#{extension}")
+
+    File.write!(preview_path, "preview")
+    preview_path
+  end
+
+  defp storage_config(%Volume{} = volume, cameras) do
+    %Config{
+      dvr_root: Path.dirname(volume.root),
+      cameras: cameras,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
   end
 
   defp preview_filename(naive, extension) do

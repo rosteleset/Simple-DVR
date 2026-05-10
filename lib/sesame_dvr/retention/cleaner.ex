@@ -1,20 +1,33 @@
 defmodule SesameDvr.Retention.Cleaner do
   @moduledoc false
 
+  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
 
-  def cleanup(dvr_root, cameras) do
+  def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
+  end
+
+  def cleanup(%Config{} = config, now_ms) when is_integer(now_ms) do
+    if explicit_storage?(config) do
+      cleanup_storage(config, now_ms)
+    else
+      cleanup(Config.segments_root(config), config.cameras, now_ms)
+    end
   end
 
   def cleanup(dvr_root, cameras, now_ms) when is_integer(now_ms) do
@@ -23,6 +36,46 @@ defmodule SesameDvr.Retention.Cleaner do
     Enum.each(cameras, fn
       %Camera{} = camera -> cleanup_camera(dvr_root, camera, now_ms, retention_days_limit)
       _other -> :ok
+    end)
+
+    :ok
+  end
+
+  defp cleanup_storage(%Config{} = config, now_ms) do
+    retention_days_limit = LicenseGuard.retention_days_limit()
+    status_snapshot = VolumeStatus.snapshot(config)
+    status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
+
+    Enum.each(config.cameras, fn
+      %Camera{} = camera ->
+        case effective_retention_days(camera.retention_days, retention_days_limit) do
+          retention_days when is_number(retention_days) ->
+            retention_ms = trunc(retention_days * @day_ms)
+
+            config
+            |> Config.storage_volumes()
+            |> Enum.each(fn volume ->
+              case Map.get(status_by_id, volume.id) do
+                %{online: true, readOnly: false} ->
+                  cleanup_storage_volume_camera(
+                    volume,
+                    camera,
+                    now_ms,
+                    retention_days,
+                    retention_ms
+                  )
+
+                _status ->
+                  mark_retention_pending(volume, camera.name, now_ms, retention_ms)
+              end
+            end)
+
+          nil ->
+            :ok
+        end
+
+      _other ->
+        :ok
     end)
 
     :ok
@@ -178,6 +231,164 @@ defmodule SesameDvr.Retention.Cleaner do
         result
     end
   end
+
+  defp cleanup_storage_volume_camera(
+         volume,
+         %Camera{name: camera_name},
+         now_ms,
+         retention_days,
+         retention_ms
+       ) do
+    base_dir = ArchiveStorage.camera_path(volume, camera_name)
+
+    if File.dir?(base_dir) do
+      result =
+        base_dir
+        |> StorageLayout.list_hour_dirs()
+        |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
+          result = cleanup_storage_hour(camera_name, hour_dir, retention_ms, now_ms, result)
+
+          if cleanup_budget_exhausted?(result) do
+            {:halt, result}
+          else
+            {:cont, result}
+          end
+        end)
+
+      if result.deleted? do
+        prune_empty_child_dirs(base_dir)
+        _ = GlobalCatalog.rebuild(volume)
+        notify_archive_retention_deleted(camera_name, retention_days, result)
+      end
+    end
+  end
+
+  defp cleanup_storage_hour(
+         camera_name,
+         %{hour_key: hour_key, path: hour_path},
+         retention_ms,
+         now_ms,
+         result
+       ) do
+    case StorageLayout.hour_end_ms(hour_key) do
+      {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
+        delete_expired_hour_dir(hour_key, hour_path, result)
+
+      {:ok, _hour_end_ms} ->
+        before_deleted = result.deleted?
+
+        result =
+          case HourIndex.ensure(camera_name, hour_key, hour_path) do
+            {:ok, %{segments: segments}} ->
+              Enum.reduce_while(segments, result, fn segment, result ->
+                file_name = Map.get(segment, :filename)
+
+                case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+                  {:cont, result} -> {:cont, result}
+                  {:halt, result} -> {:halt, result}
+                end
+              end)
+
+            _error ->
+              hour_path
+              |> safe_ls()
+              |> Enum.reduce_while(result, fn file_name, result ->
+                case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+                  {:cont, result} -> {:cont, result}
+                  {:halt, result} -> {:halt, result}
+                end
+              end)
+          end
+
+        if result.deleted? != before_deleted do
+          _ = HourIndex.rebuild(camera_name, hour_key, hour_path)
+          remove_empty_dir(Path.join(hour_path, ".previews"))
+          remove_empty_dir(hour_path)
+        end
+
+        result
+
+      {:error, _reason} ->
+        result
+    end
+  end
+
+  defp cleanup_storage_segment(_hour_path, file_name, _retention_ms, _now_ms, result)
+       when not is_binary(file_name) do
+    {:cont, result}
+  end
+
+  defp cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+    case Timestamps.parse_segment_filename(file_name) do
+      {:ok, segment_unix} when now_ms - segment_unix * 1_000 > retention_ms ->
+        segment_path = Path.join(hour_path, file_name)
+        result = delete_expired_file(segment_path, result)
+        delete_adjacent_previews(hour_path, file_name)
+
+        if cleanup_budget_exhausted?(result) do
+          {:halt, result}
+        else
+          {:cont, result}
+        end
+
+      {:ok, _segment_unix} ->
+        {:halt, result}
+
+      {:error, _reason} ->
+        {:cont, result}
+    end
+  end
+
+  defp delete_adjacent_previews(hour_path, file_name) do
+    basename = Path.basename(file_name, Path.extname(file_name))
+    preview_dir = Path.join(hour_path, ".previews")
+
+    Enum.each(["mp4", "jpg"], fn extension ->
+      _ = File.rm(Path.join(preview_dir, "#{basename}_preview.#{extension}"))
+    end)
+  end
+
+  defp mark_retention_pending(volume, camera_name, now_ms, retention_ms) do
+    cutoff_ms = now_ms - retention_ms
+
+    with {:ok, catalog} <- GlobalCatalog.load(volume),
+         cameras when is_map(cameras) <- Map.get(catalog, :cameras),
+         hours when is_map(hours) <- Map.get(cameras, camera_name) do
+      updated_hours =
+        Map.new(hours, fn {hour_key, placements} ->
+          placements =
+            Enum.map(placements, fn placement ->
+              if placement_needs_retention?(placement, cutoff_ms) do
+                Map.put(placement, :retention_pending, true)
+              else
+                placement
+              end
+            end)
+
+          {hour_key, placements}
+        end)
+
+      updated_catalog = put_in(catalog, [:cameras, camera_name], updated_hours)
+      _ = GlobalCatalog.save(volume, updated_catalog)
+    else
+      _other -> :ok
+    end
+  end
+
+  defp placement_needs_retention?(%{summary: %{from_unix_ms: from_ms}}, cutoff_ms)
+       when is_integer(from_ms) do
+    from_ms < cutoff_ms
+  end
+
+  defp placement_needs_retention?(%{summary: %{ranges: ranges}}, cutoff_ms)
+       when is_list(ranges) do
+    Enum.any?(ranges, fn
+      %{from: from} when is_number(from) -> round(from * 1_000) < cutoff_ms
+      _range -> false
+    end)
+  end
+
+  defp placement_needs_retention?(_placement, _cutoff_ms), do: false
 
   defp cleanup_segment(hour_path, file_name, retention_ms, now_ms, result) do
     case Timestamps.parse_segment_filename(file_name) do
@@ -413,6 +624,9 @@ defmodule SesameDvr.Retention.Cleaner do
       _other -> {:error, :bad_preview}
     end
   end
+
+  defp explicit_storage?(%Config{storage: %Config.Storage{}}), do: true
+  defp explicit_storage?(_config), do: false
 
   defp safe_ls(path) do
     case File.ls(path) do

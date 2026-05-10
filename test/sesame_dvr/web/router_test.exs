@@ -660,6 +660,55 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(conn, "accept-ranges") == ["bytes"]
   end
 
+  test "serves source-shard previews for catalog-backed fmp4 entries", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/05/09/12"
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    preview_dir = Path.join(hour_path, ".previews")
+
+    File.mkdir_p!(preview_dir)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+    File.write!(Path.join(preview_dir, "#{unix_ms}_preview.jpg"), "adjacent-jpeg")
+    File.write!(Path.join(preview_dir, "#{unix_ms}_preview.mp4"), "adjacent-mp4")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert %{status: "ok"} =
+             SesameDvr.Storage.CatalogAudit.audit(config,
+               status_snapshot: %{volumes: [%{id: volume.id, online: true, writable: true}]}
+             )
+
+    latest_jpeg_conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
+    assert latest_jpeg_conn.status == 200
+    assert latest_jpeg_conn.resp_body == "adjacent-jpeg"
+
+    latest_mp4_conn = conn(:get, "/#{camera_name}/preview.mp4") |> Router.call([])
+    assert latest_mp4_conn.status == 200
+    assert latest_mp4_conn.resp_body == "adjacent-mp4"
+
+    timestamp_conn =
+      conn(:get, "/#{camera_name}/#{div(unix_ms, 1_000)}-preview.jpg") |> Router.call([])
+
+    assert timestamp_conn.status == 200
+    assert timestamp_conn.resp_body == "adjacent-jpeg"
+  end
+
   test "serves latest jpeg preview for camera names ending in digits", %{
     previews_root: previews_root
   } do

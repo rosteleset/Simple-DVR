@@ -34,6 +34,34 @@ defmodule SesameDvr.Previews.GeneratorTest do
            ) == "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
   end
 
+  test "builds source-shard preview path for volume fmp4 entries" do
+    config = %SesameDvr.Config{
+      dvr_root: "/var/dvr",
+      storage: %SesameDvr.Config.Storage{
+        mode: "multi_volume",
+        volumes: [
+          %SesameDvr.Config.Storage.Volume{id: "archive-a", root: "/mnt/archive-a"}
+        ],
+        write_policy: %SesameDvr.Config.Storage.WritePolicy{
+          type: "single",
+          volume_id: "archive-a"
+        }
+      }
+    }
+
+    entry = %{
+      relative: "2026/04/20/18/1776700864123.fmp4",
+      hour_key: "2026/04/20/18",
+      unix: 1_776_700_864,
+      unix_ms: 1_776_700_864_123,
+      layout: :archive_fmp4,
+      volume_id: "archive-a"
+    }
+
+    assert Generator.preview_path(config, "cam2", entry, :jpg) ==
+             "/mnt/archive-a/segments/cam2/2026/04/20/18/.previews/1776700864123_preview.jpg"
+  end
+
   test "formats float duration arguments without scientific notation" do
     assert Generator.format_duration_arg(0.2) == "0.2"
     assert Generator.format_duration_arg(1.25) == "1.25"

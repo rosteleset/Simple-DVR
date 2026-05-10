@@ -54,4 +54,39 @@ defmodule SesameDvr.Storage.ArchiveStorageTest do
     assert ArchiveStorage.volume_media_url(volume, "cam 1", "2026/05/09/10/1.fmp4") ==
              "/dvr/v/archive-a/cam+1/2026/05/09/10/1.fmp4"
   end
+
+  test "resolves source-shard previews for volume fmp4 entries" do
+    config = %Config{
+      dvr_root: "/srv/dvr",
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [%Volume{id: "archive-a", root: "/mnt/a"}],
+        write_policy: %WritePolicy{type: "single", scope: "global", volume_id: "archive-a"}
+      }
+    }
+
+    entry = %{
+      relative: "2026/05/09/10/1778320800123.fmp4",
+      hour_key: "2026/05/09/10",
+      unix: 1_778_320_800,
+      unix_ms: 1_778_320_800_123,
+      layout: :archive_fmp4,
+      volume_id: "archive-a"
+    }
+
+    assert ArchiveStorage.preview_path_for_entry(config, "cam1", entry, :jpg) ==
+             "/mnt/a/segments/cam1/2026/05/09/10/.previews/1778320800123_preview.jpg"
+  end
+
+  test "keeps legacy previews in central preview root" do
+    config = %Config{dvr_root: "/srv/dvr"}
+
+    entry = %{
+      relative: "2026-05-09/10/20260509_100000.m4s",
+      unix: 1_778_320_800
+    }
+
+    assert ArchiveStorage.preview_path_for_entry(config, "cam1", entry, :mp4) ==
+             "/srv/dvr/previews/cam1/2026-05-09/10/20260509_1000_preview.mp4"
+  end
 end

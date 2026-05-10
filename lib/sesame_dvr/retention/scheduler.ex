@@ -43,7 +43,7 @@ defmodule SesameDvr.Retention.Scheduler do
 
     now_ms = System.system_time(:millisecond)
 
-    Cleaner.cleanup(Config.segments_root(latest_config), latest_config.cameras, now_ms)
+    Cleaner.cleanup(latest_config, now_ms)
     Cleaner.cleanup_previews(Config.previews_root(latest_config), latest_config.cameras, now_ms)
     schedule_tick(Store.get().cleanup_interval_minutes)
     {:noreply, state}

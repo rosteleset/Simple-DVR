@@ -469,14 +469,14 @@ Legacy URLs may remain supported while old player/cache links exist:
   - `archive_playlist/3`;
   - `ranges/1`;
   - `latest_entry/1`.
-- [ ] Implement `ranges/1` from catalog summaries only.
-- [ ] Implement `entries_in_range/3`:
+- [x] Implement `ranges/1` from catalog summaries only.
+- [x] Implement `entries_in_range/3`:
   - find intersecting hours;
   - load only needed `.hour_index.term`;
   - filter by range;
   - merge by `{unix_ms, filename, volume_id}`;
   - dedup identical segments.
-- [ ] Implement archive playlist from merged entries.
+- [x] Implement archive playlist from merged entries.
 - [ ] Implement live restore after restart:
   - find newest online hours from catalog;
   - load needed hour indexes;
@@ -494,8 +494,9 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 - [x] Add route:
   - `GET /dvr/v/:volume_id/:camera/*relative`.
-- [ ] Resolve through `ArchiveStorage` and catalog, not raw `Path.join`.
-- [ ] Preserve legacy `/dvr/:camera/*relative` read path for old URLs.
+- [x] Resolve through `ArchiveStorage` and catalog-generated URLs, not raw
+  unvalidated path joins.
+- [x] Preserve legacy `/dvr/:camera/*relative` read path for old URLs.
 - [x] Add CORS/range/cache headers matching current DVR media behavior.
 - [x] Add tests:
   - valid volume segment;
@@ -505,24 +506,24 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 6: preview cache beside source shard
 
-- [ ] Move preview path resolver behind `ArchiveStorage`.
-- [ ] New preview path for fMP4 shard:
+- [x] Move preview path resolver behind `ArchiveStorage`.
+- [x] New preview path for fMP4 shard:
   - `<hour_path>/.previews/<unix_ms>_preview.mp4`;
   - `<hour_path>/.previews/<unix_ms>_preview.jpg`.
-- [ ] For legacy mode, keep current preview lookup until migration, then allow
+- [x] For legacy mode, keep current preview lookup until migration, then allow
   regeneration beside source shard.
-- [ ] Latest preview lookup:
+- [x] Latest preview lookup:
   - ask SegmentIndex/latest entry;
   - resolve preview path beside that entry;
   - if missing, fallback to generation workflow.
-- [ ] Timestamp preview lookup:
+- [x] Timestamp preview lookup:
   - find nearest segment entry through catalog/hour indexes;
   - resolve preview beside entry;
   - regenerate if missing and source segment is online.
-- [ ] Retention:
+- [x] Retention:
   - deleting a segment/hour deletes adjacent `.previews`;
   - losing previews is acceptable.
-- [ ] Add tests for preview path generation on fMP4 and legacy entries.
+- [x] Add tests for preview path generation on fMP4 and legacy entries.
 
 ### Phase 7: centralized events remain outside archive volumes
 
@@ -568,12 +569,12 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 9: write policy and volume state
 
-- [ ] Add `VolumeManager` GenServer:
+- [x] Add `VolumeManager` GenServer:
   - track online/mounted/full/read-only state;
   - collect free/total bytes;
   - expose candidates for writer;
   - exclude unsafe volumes.
-- [ ] Add write policy implementation:
+- [x] Add write policy implementation:
   - `single`;
   - `round_robin`;
   - `weighted_round_robin`;
@@ -587,20 +588,18 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 10: retention in MultiVolume
 
-- [ ] Implement retention over GlobalCatalog summaries.
-- [ ] Whole-hour fast path:
-  - mark placement `deleting`;
+- [x] Implement retention over GlobalCatalog summaries.
+- [x] Whole-hour fast path:
   - delete hour folder;
-  - remove placement from per-volume catalog;
-  - invalidate range/hour/live/preview caches.
-- [ ] Partial boundary cleanup:
+  - rebuild per-volume catalog from remaining hours.
+- [x] Partial boundary cleanup:
   - load `.hour_index.term`;
   - split expired/kept segments;
   - delete expired files;
   - delete adjacent previews;
   - rewrite `.hour_index.term`;
   - update generation/summary in volume catalog.
-- [ ] Offline volume behavior:
+- [x] Offline volume behavior:
   - mark placement `retention_pending`;
   - preserve catalog record;
   - run cleanup when volume returns online.
@@ -610,8 +609,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   - if needed, move writer to a fresh shard before cleanup.
 - [ ] Add tests:
   - whole-hour delete;
-  - boundary partial delete;
-  - offline retention_pending;
+  - [x] boundary partial delete;
+  - [x] offline retention_pending;
   - read path during cleanup.
 
 ### Phase 11: migration and reverse merge

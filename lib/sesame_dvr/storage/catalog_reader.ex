@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.PlaylistEntries
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeStatus
@@ -68,6 +69,21 @@ defmodule SesameDvr.Storage.CatalogReader do
     config
     |> entries_in_range(camera_name, from_unix, to_unix, opts)
     |> then(&PlaylistEntries.build(config, camera_name, &1))
+  end
+
+  def latest_entry(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
+
+    view.catalog.cameras
+    |> Map.get(camera_name, %{})
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.sort_by(&placement_latest_ms/1, :desc)
+    |> Enum.find_value(fn placement ->
+      view.volumesById
+      |> placement_entries(camera_name, placement, opts)
+      |> Enum.max_by(&Map.get(&1, :unix_ms, &1.unix * 1_000), fn -> nil end)
+    end)
   end
 
   defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
@@ -151,8 +167,10 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   defp segment_entry(index, %Volume{} = volume, segment) do
+    relative = Path.join(index.hour_key, segment.filename)
+
     %{
-      relative: Path.join(index.hour_key, segment.filename),
+      relative: relative,
       unix: segment.unix,
       unix_ms: Map.get(segment, :unix_ms, segment.unix * 1_000),
       hour_key: index.hour_key,
@@ -160,10 +178,28 @@ defmodule SesameDvr.Storage.CatalogReader do
       duration_exact: Map.get(segment, :duration_exact),
       layout: Map.get(segment, :layout) || index.layout,
       size: Map.get(segment, :size),
-      volume_id: volume.id
+      volume_id: volume.id,
+      full_path: ArchiveStorage.segment_path(volume, index.camera, relative)
     }
     |> drop_nil_values()
   end
+
+  defp placement_latest_ms(%{summary: %{to_unix_ms: unix_ms}}) when is_integer(unix_ms),
+    do: unix_ms
+
+  defp placement_latest_ms(%{summary: %{ranges: ranges}}) when is_list(ranges) do
+    ranges
+    |> Enum.map(fn
+      %{from: from, duration: duration} when is_number(from) and is_number(duration) ->
+        round((from + duration) * 1_000)
+
+      _range ->
+        0
+    end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp placement_latest_ms(_placement), do: 0
 
   defp entry_intersects?(entry, from_unix, to_unix, segment_duration) do
     entry_from = entry.unix

@@ -12,6 +12,7 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Profiling
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Version
 
   @ffmpeg_executable_key {__MODULE__, :ffmpeg_executable}
@@ -40,13 +41,7 @@ defmodule SesameDvr.Previews.Generator do
 
   def preview_path(%Config{} = config, camera_name, entry, format)
       when is_binary(camera_name) and format in [:mp4, :jpg] do
-    case preview_key(entry) do
-      nil ->
-        nil
-
-      key ->
-        Path.join(Config.preview_camera_path(config, camera_name), "#{key}_preview.#{format}")
-    end
+    ArchiveStorage.preview_path_for_entry(config, camera_name, entry, format)
   end
 
   def ffmpeg_executable do
