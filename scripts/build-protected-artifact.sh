@@ -462,6 +462,29 @@ sha256_file() {
   fi
 }
 
+sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+  else
+    shasum -a 256 | awk '{print $1}'
+  fi
+}
+
+compute_nif_source_cache_key() {
+  local paths=(
+    native/sesame_dvr_native
+    scripts/build-sesame-dvr-native.sh
+  )
+
+  if [[ -n "${NIF_DOCKERFILE:-}" && "$NIF_DOCKERFILE" == "$ROOT_DIR/"* ]]; then
+    paths+=("${NIF_DOCKERFILE#"$ROOT_DIR/"}")
+  fi
+
+  git -C "$ROOT_DIR" ls-tree -r "$COMMIT_SHA" -- "${paths[@]}" |
+    sha256_stdin |
+    cut -c1-16
+}
+
 resolve_license_public_key_policy() {
   local actual_sha="$1"
   local actual_source="$2"
@@ -516,6 +539,7 @@ COMMIT_EPOCH="$(git -C "$ROOT_DIR" show -s --format=%ct "$COMMIT_SHA")"
 SOURCE_REPO="$(git -C "$ROOT_DIR" config --get remote.origin.url || true)"
 SOURCE_REPO="$(printf '%s' "$SOURCE_REPO" | sed -E 's#(https?://)[^/@]+@#\1#')"
 SOURCE_BRANCH="$(git -C "$ROOT_DIR" branch --show-current || true)"
+NIF_SOURCE_CACHE_KEY="$(compute_nif_source_cache_key)"
 BUILT_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 DIR_TS="$(date -u '+%Y-%m-%dT%H-%M-%SZ')"
 BUILT_AT_COMPACT="$(printf '%s' "$BUILT_AT" | tr -d ':-' | sed 's/T//')"
@@ -591,6 +615,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   NIF_PLATFORM="$NIF_PLATFORM" \
   NIF_DOCKERFILE="$NIF_DOCKERFILE" \
   NIF_CACHE_PREFIX="$NIF_CACHE_PREFIX" \
+  NIF_SOURCE_CACHE_KEY="$NIF_SOURCE_CACHE_KEY" \
   REBUILD_NIF_IMAGE="$REBUILD_NIF_IMAGE" \
   ALLOW_STALE_NIF_REUSE="$ALLOW_STALE_NIF_REUSE" \
   ALLOW_FFMPEG_CLI_SMOKE="$ALLOW_FFMPEG_CLI_SMOKE" \
@@ -660,6 +685,7 @@ plan = {
         "dockerfile": os.environ["NIF_DOCKERFILE"],
         "rebuildImage": flag("REBUILD_NIF_IMAGE"),
         "cachePrefix": os.environ["NIF_CACHE_PREFIX"],
+        "sourceCacheKey": os.environ["NIF_SOURCE_CACHE_KEY"],
         "allowStaleReuse": flag("ALLOW_STALE_NIF_REUSE"),
     },
     "policy": {
@@ -906,7 +932,7 @@ case "$NIF_MODE" in
     docker run --rm \
       --platform "$NIF_PLATFORM" \
       -e CARGO_HOME=/work/cargo-home \
-      -e CARGO_TARGET_DIR=/work/cargo-target \
+      -e CARGO_TARGET_DIR="/work/cargo-target/$NIF_SOURCE_CACHE_KEY" \
       -e TMP_DIR=/work/tmp \
       -e TMPDIR=/work/tmp \
       -v "$SRC_DIR:/work/src" \
@@ -916,7 +942,9 @@ case "$NIF_MODE" in
       bash -lc '
         set -euo pipefail
         export PATH=/usr/local/cargo/bin:$PATH
-        mkdir -p /work/tmp /work/cargo-home /work/cargo-target
+        mkdir -p /work/tmp /work/cargo-home "$CARGO_TARGET_DIR"
+        echo "native source cache key: '"$NIF_SOURCE_CACHE_KEY"'"
+        echo "cargo target dir: $CARGO_TARGET_DIR"
         cd /work/src
         scripts/build-sesame-dvr-native.sh
         ldd priv/native/sesame_dvr_native.so |
@@ -1088,6 +1116,7 @@ NIF_MODE="$NIF_MODE" \
 NIF_IMAGE="$NIF_IMAGE" \
 NIF_PLATFORM="$NIF_PLATFORM" \
 NIF_CACHE_PREFIX="$NIF_CACHE_PREFIX" \
+NIF_SOURCE_CACHE_KEY="$NIF_SOURCE_CACHE_KEY" \
 NIF_BUILT_ON="$NIF_BUILT_ON" \
 REUSED_NIF_ARTIFACT="$REUSED_NIF_ARTIFACT" \
 ALLOW_FFMPEG_CLI_SMOKE="$ALLOW_FFMPEG_CLI_SMOKE" \
@@ -1139,6 +1168,7 @@ if os.environ["NIF_MODE"] == "build":
         "mode": "build",
         "image": os.environ["NIF_IMAGE"],
         "platform": os.environ["NIF_PLATFORM"],
+        "sourceCacheKey": os.environ["NIF_SOURCE_CACHE_KEY"],
         "cacheVolumes": [
             f"{os.environ['NIF_CACHE_PREFIX']}-cargo-home",
             f"{os.environ['NIF_CACHE_PREFIX']}-cargo-target",
