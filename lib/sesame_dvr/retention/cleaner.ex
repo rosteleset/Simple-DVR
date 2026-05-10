@@ -24,8 +24,12 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   def cleanup(%Config{} = config, now_ms) when is_integer(now_ms) do
+    cleanup(config, now_ms, [])
+  end
+
+  def cleanup(%Config{} = config, now_ms, opts) when is_integer(now_ms) and is_list(opts) do
     if explicit_storage?(config) do
-      cleanup_storage(config, now_ms)
+      cleanup_storage(config, now_ms, opts)
     else
       cleanup(Config.segments_root(config), config.cameras, now_ms)
     end
@@ -42,9 +46,9 @@ defmodule SesameDvr.Retention.Cleaner do
     :ok
   end
 
-  defp cleanup_storage(%Config{} = config, now_ms) do
+  defp cleanup_storage(%Config{} = config, now_ms, opts) do
     retention_days_limit = LicenseGuard.retention_days_limit()
-    status_snapshot = VolumeStatus.snapshot(config)
+    status_snapshot = VolumeStatus.snapshot(config, opts)
     status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
 
     Enum.each(config.cameras, fn
@@ -63,7 +67,8 @@ defmodule SesameDvr.Retention.Cleaner do
                     camera,
                     now_ms,
                     retention_days,
-                    retention_ms
+                    retention_ms,
+                    active_write_paths(status_snapshot, volume.id, camera.name)
                   )
 
                 _status ->
@@ -238,7 +243,8 @@ defmodule SesameDvr.Retention.Cleaner do
          %Camera{name: camera_name},
          now_ms,
          retention_days,
-         retention_ms
+         retention_ms,
+         active_paths
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
 
@@ -247,7 +253,15 @@ defmodule SesameDvr.Retention.Cleaner do
         base_dir
         |> StorageLayout.list_hour_dirs()
         |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
-          result = cleanup_storage_hour(camera_name, hour_dir, retention_ms, now_ms, result)
+          result =
+            cleanup_storage_hour(
+              camera_name,
+              hour_dir,
+              retention_ms,
+              now_ms,
+              result,
+              active_paths
+            )
 
           if cleanup_budget_exhausted?(result) do
             {:halt, result}
@@ -269,9 +283,10 @@ defmodule SesameDvr.Retention.Cleaner do
          %{hour_key: hour_key, path: hour_path},
          retention_ms,
          now_ms,
-         result
+         result,
+         active_paths
        ) do
-    if active_archive_hour?(hour_key, now_ms) do
+    if active_archive_hour?(hour_key, now_ms) or active_path_under?(active_paths, hour_path) do
       result
     else
       case StorageLayout.hour_end_ms(hour_key) do
@@ -287,7 +302,14 @@ defmodule SesameDvr.Retention.Cleaner do
                 Enum.reduce_while(segments, result, fn segment, result ->
                   file_name = Map.get(segment, :filename)
 
-                  case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+                  case cleanup_storage_segment(
+                         hour_path,
+                         file_name,
+                         retention_ms,
+                         now_ms,
+                         result,
+                         active_paths
+                       ) do
                     {:cont, result} -> {:cont, result}
                     {:halt, result} -> {:halt, result}
                   end
@@ -297,7 +319,14 @@ defmodule SesameDvr.Retention.Cleaner do
                 hour_path
                 |> safe_ls()
                 |> Enum.reduce_while(result, fn file_name, result ->
-                  case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+                  case cleanup_storage_segment(
+                         hour_path,
+                         file_name,
+                         retention_ms,
+                         now_ms,
+                         result,
+                         active_paths
+                       ) do
                     {:cont, result} -> {:cont, result}
                     {:halt, result} -> {:halt, result}
                   end
@@ -325,22 +354,56 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp cleanup_storage_segment(_hour_path, file_name, _retention_ms, _now_ms, result)
+  defp active_write_paths(status_snapshot, volume_id, camera_name) do
+    status_snapshot.volumes
+    |> Enum.filter(&(&1.id == volume_id))
+    |> Enum.flat_map(&Map.get(&1, :activeWrites, []))
+    |> Enum.filter(&(&1.cameraName == camera_name))
+    |> Enum.flat_map(fn write ->
+      case Map.get(write, :path) do
+        path when is_binary(path) -> [Path.expand(path)]
+        _path -> []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  defp active_path_under?(active_paths, path) do
+    root = Path.expand(path)
+
+    Enum.any?(active_paths, fn active_path ->
+      active_path == root or String.starts_with?(active_path, root <> "/")
+    end)
+  end
+
+  defp cleanup_storage_segment(
+         _hour_path,
+         file_name,
+         _retention_ms,
+         _now_ms,
+         result,
+         _active_paths
+       )
        when not is_binary(file_name) do
     {:cont, result}
   end
 
-  defp cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+  defp cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result, active_paths) do
     case Timestamps.parse_segment_filename(file_name) do
       {:ok, segment_unix} when now_ms - segment_unix * 1_000 > retention_ms ->
         segment_path = Path.join(hour_path, file_name)
-        result = delete_expired_file(segment_path, result)
-        delete_adjacent_previews(hour_path, file_name)
 
-        if cleanup_budget_exhausted?(result) do
-          {:halt, result}
-        else
+        if MapSet.member?(active_paths, Path.expand(segment_path)) do
           {:cont, result}
+        else
+          result = delete_expired_file(segment_path, result)
+          delete_adjacent_previews(hour_path, file_name)
+
+          if cleanup_budget_exhausted?(result) do
+            {:halt, result}
+          else
+            {:cont, result}
+          end
         end
 
       {:ok, _segment_unix} ->
