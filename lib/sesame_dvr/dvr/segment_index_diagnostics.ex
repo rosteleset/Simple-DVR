@@ -207,13 +207,22 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
       for _ <- 1..opts.iterations do
         {us, result} =
           :timer.tc(fn ->
-            operation_result(operation, config, camera, opts)
+            safe_operation_result(operation, config, camera, opts)
           end)
 
         {us, result}
       end
 
     summarize_samples(samples)
+  end
+
+  defp safe_operation_result(operation, config, camera, opts) do
+    operation_result(operation, config, camera, opts)
+  rescue
+    error -> {:error, "exception:#{Exception.message(error)}"}
+  catch
+    :exit, reason -> {:error, "exit:#{inspect(reason)}"}
+    kind, reason -> {:error, "#{kind}:#{inspect(reason)}"}
   end
 
   defp operation_result(:live_entries, config, camera, _opts) do
