@@ -237,7 +237,11 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
       {from_unix, to_unix} ->
         entries = SegmentIndex.entries_in_range(camera.name, from_unix, to_unix)
 
-        if is_list(entries) and Enum.all?(entries, &entry_in_range?(&1, from_unix, to_unix)) do
+        if is_list(entries) and
+             Enum.all?(
+               entries,
+               &entry_overlaps_range?(&1, from_unix, to_unix, config.segment_duration)
+             ) do
           :ok
         else
           {:error, "invalid_entries_in_range"}
@@ -298,11 +302,23 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
     end
   end
 
-  defp entry_in_range?(%{unix: unix}, from_unix, to_unix) when is_integer(unix) do
-    unix >= from_unix and unix <= to_unix
+  defp entry_overlaps_range?(%{unix: unix} = entry, from_unix, to_unix, segment_duration)
+       when is_integer(unix) do
+    duration = entry_duration(entry, segment_duration)
+    entry_end_unix = unix + duration
+
+    unix <= to_unix and entry_end_unix >= from_unix
   end
 
-  defp entry_in_range?(_entry, _from_unix, _to_unix), do: false
+  defp entry_overlaps_range?(_entry, _from_unix, _to_unix, _segment_duration), do: false
+
+  defp entry_duration(%{duration: duration}, _default)
+       when is_number(duration) and duration > 0 do
+    duration
+  end
+
+  defp entry_duration(_entry, default) when is_number(default) and default > 0, do: default
+  defp entry_duration(_entry, _default), do: 0
 
   defp summarize_samples(samples) do
     ok_samples =

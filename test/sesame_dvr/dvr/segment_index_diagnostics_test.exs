@@ -57,7 +57,9 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnosticsTest do
     start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 2)
 
-    profile = SegmentIndexDiagnostics.profile(iterations: 1, include_playlists: false)
+    profile =
+      SegmentIndexDiagnostics.profile(iterations: 1, range_seconds: 2, include_playlists: false)
+
     [camera_profile] = profile.cameras
 
     assert profile.schema == "sesame-dvr-segment-index-live-profile-v1"
