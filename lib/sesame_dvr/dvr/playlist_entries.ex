@@ -9,7 +9,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   alias SesameDvr.Storage.ArchiveStorage
 
   def build(config, camera_name, segment_entries) when is_binary(camera_name) do
-    segments_root = Config.segments_root(config)
+    segments_root = ArchiveStorage.segments_root(config)
     init_resolver = InitMap.resolver(segments_root, camera_name)
 
     segment_entries
