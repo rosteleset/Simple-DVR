@@ -170,6 +170,35 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "can skip fingerprint samples on hot upsert path" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/15"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 15:00:00Z], :millisecond)
+    filename = "#{unix_ms}.fmp4"
+    File.write!(Path.join(hour_path, filename), "segment")
+
+    assert {:ok, index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: filename, unix_ms: unix_ms, duration: 4.0},
+               segment_duration: 4,
+               fingerprint_samples: false
+             )
+
+    assert index.folder_fingerprint.file_count == 1
+    assert index.folder_fingerprint.samples == []
+    assert index.summary.count == 1
+    assert index.summary.from_unix_ms == unix_ms
+    assert index.summary.to_unix_ms == unix_ms
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "converts legacy entries into the new hour index term shape" do
     assert index =
              HourIndex.from_legacy_entries("cam1", "2026-05-09/12", [

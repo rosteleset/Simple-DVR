@@ -133,7 +133,8 @@ defmodule SesameDvr.Storage.HourIndex do
          segments_to_upsert,
          opts
        ) do
-    {segments, merge_mode} = merge_segments(index.segments, segments_to_upsert)
+    {segments, merge_mode} = merge_segments(index, segments_to_upsert)
+    segment_count = segment_count_for_upsert(index, segments, segments_to_upsert, merge_mode)
 
     segment_duration = Keyword.get(opts, :segment_duration, 4)
 
@@ -155,12 +156,18 @@ defmodule SesameDvr.Storage.HourIndex do
       |> Map.put(:version, @version)
       |> Map.put(:camera, camera)
       |> Map.put(:hour_key, hour_key)
-      |> Map.put(:layout, layout_for_segments(segments))
+      |> Map.put(:layout, layout_for_upsert(index, segments, segments_to_upsert, merge_mode))
       |> Map.put(:generation, generation)
       |> Map.put_new(:created_at_unix, now)
       |> Map.put(:updated_at_unix, now)
-      |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments, opts))
-      |> Map.put(:summary, summary(segments, ranges))
+      |> Map.put(
+        :folder_fingerprint,
+        folder_fingerprint(hour_path, segments, opts, segment_count)
+      )
+      |> Map.put(
+        :summary,
+        summary_for_upsert(index, segments, segments_to_upsert, ranges, merge_mode, segment_count)
+      )
       |> Map.put(:segments, segments)
 
     with :ok <- save(hour_path, index, opts) do
@@ -168,8 +175,8 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp merge_segments(existing_segments, segments_to_upsert) do
-    if monotonic_append?(existing_segments, segments_to_upsert) do
+  defp merge_segments(%{segments: existing_segments} = index, segments_to_upsert) do
+    if monotonic_append?(index, segments_to_upsert) do
       {existing_segments ++ segments_to_upsert, :append}
     else
       upsert_filenames =
@@ -187,16 +194,26 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp monotonic_append?(_existing_segments, []), do: true
+  defp merge_segments(_index, segments_to_upsert), do: {segments_to_upsert, :replace}
 
-  defp monotonic_append?(existing_segments, segments_to_upsert) do
+  defp monotonic_append?(_index, []), do: true
+
+  defp monotonic_append?(index, segments_to_upsert) do
     sorted_segments?(segments_to_upsert) and
-      append_after_existing?(existing_segments, segments_to_upsert)
+      append_after_existing?(index, segments_to_upsert)
   end
 
-  defp append_after_existing?([], _segments_to_upsert), do: true
+  defp append_after_existing?(%{segments: []}, _segments_to_upsert), do: true
 
-  defp append_after_existing?(existing_segments, [first_upsert | _rest]) do
+  defp append_after_existing?(
+         %{summary: %{to_unix_ms: to_unix_ms}},
+         [%{unix_ms: first_unix_ms} | _rest]
+       )
+       when is_integer(to_unix_ms) and is_integer(first_unix_ms) do
+    to_unix_ms < first_unix_ms
+  end
+
+  defp append_after_existing?(%{segments: existing_segments}, [first_upsert | _rest]) do
     segment_sort_key(:lists.last(existing_segments)) < segment_sort_key(first_upsert)
   end
 
@@ -248,6 +265,15 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Enum.map(&segment_to_entry(hour_key, &1))
     |> RangeBuilder.from_entries(segment_duration)
   end
+
+  defp segment_count_for_upsert(index, _segments, segments_to_upsert, :append) do
+    case get_in(index, [:summary, :count]) do
+      count when is_integer(count) and count >= 0 -> count + length(segments_to_upsert)
+      _other -> nil
+    end
+  end
+
+  defp segment_count_for_upsert(_index, _segments, _segments_to_upsert, _merge_mode), do: nil
 
   def from_legacy_entries(camera, hour_key, entries, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_list(entries) do
@@ -530,9 +556,19 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp folder_fingerprint(hour_path, segments), do: folder_fingerprint(hour_path, segments, [])
+  defp folder_fingerprint(hour_path, segments) do
+    folder_fingerprint(hour_path, segments, [], length(segments))
+  end
 
   defp folder_fingerprint(hour_path, segments, opts) do
+    folder_fingerprint(hour_path, segments, opts, length(segments))
+  end
+
+  defp folder_fingerprint(hour_path, segments, opts, nil) do
+    folder_fingerprint(hour_path, segments, opts, length(segments))
+  end
+
+  defp folder_fingerprint(hour_path, segments, opts, file_count) when is_integer(file_count) do
     stat =
       case File.stat(hour_path) do
         {:ok, stat} -> stat
@@ -542,7 +578,7 @@ defmodule SesameDvr.Storage.HourIndex do
     %{
       mtime: stat && stat.mtime,
       size: stat && stat.size,
-      file_count: length(segments),
+      file_count: file_count,
       samples: maybe_sampled_file_stats(hour_path, segments, opts)
     }
   end
@@ -609,6 +645,32 @@ defmodule SesameDvr.Storage.HourIndex do
     }
   end
 
+  defp summary_for_upsert(index, _segments, segments_to_upsert, ranges, :append, segment_count)
+       when is_integer(segment_count) and segment_count >= 0 and segments_to_upsert != [] do
+    existing_summary = Map.get(index, :summary, %{})
+
+    %{
+      count: segment_count,
+      from_unix_ms:
+        Map.get(existing_summary, :from_unix_ms) || first_segment_unix_ms(segments_to_upsert),
+      to_unix_ms: last_segment_unix_ms(segments_to_upsert),
+      ranges: ranges
+    }
+  end
+
+  defp summary_for_upsert(_index, segments, _segments_to_upsert, ranges, _merge_mode, _count) do
+    summary(segments, ranges)
+  end
+
+  defp first_segment_unix_ms([segment | _rest]), do: Map.fetch!(segment, :unix_ms)
+  defp first_segment_unix_ms([]), do: nil
+
+  defp last_segment_unix_ms(segments) when is_list(segments) and segments != [] do
+    segments |> :lists.last() |> Map.fetch!(:unix_ms)
+  end
+
+  defp last_segment_unix_ms(_segments), do: nil
+
   defp layout_for_segments(segments) when is_list(segments) do
     segments
     |> Enum.map(&Map.get(&1, :layout))
@@ -622,6 +684,21 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp layout_for_segments(_segments), do: nil
+
+  defp layout_for_upsert(index, _segments, segments_to_upsert, :append) do
+    merge_layouts(Map.get(index, :layout), layout_for_segments(segments_to_upsert))
+  end
+
+  defp layout_for_upsert(_index, segments, _segments_to_upsert, _merge_mode) do
+    layout_for_segments(segments)
+  end
+
+  defp merge_layouts(:mixed, _layout), do: :mixed
+  defp merge_layouts(_layout, :mixed), do: :mixed
+  defp merge_layouts(nil, layout), do: layout
+  defp merge_layouts(layout, nil), do: layout
+  defp merge_layouts(layout, layout), do: layout
+  defp merge_layouts(_left, _right), do: :mixed
 
   defp encode(index, compression_level)
        when is_integer(compression_level) and compression_level > 0 do
