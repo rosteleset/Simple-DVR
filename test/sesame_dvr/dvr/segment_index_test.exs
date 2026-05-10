@@ -39,16 +39,12 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     snapshot_compression_level =
       Application.get_env(:sesame_dvr, :segment_index_snapshot_compression_level)
 
-    disable_default_storage_catalog =
-      Application.get_env(:sesame_dvr, :disable_default_storage_catalog)
-
     Application.put_env(:sesame_dvr, :segment_index_refresh_ms, 50)
     Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 120)
     Application.put_env(:sesame_dvr, :segment_index_event_driven, true)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_pause_ms, 1)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 50)
     Application.put_env(:sesame_dvr, :segment_index_snapshot_flush_segments, 1)
-    Application.delete_env(:sesame_dvr, :disable_default_storage_catalog)
 
     root =
       Path.join(System.tmp_dir!(), "sms_segment_index_#{System.unique_integer([:positive])}")
@@ -82,7 +78,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_recent_mtime_grace_ms, recent_mtime_grace_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
       restore_app_env(:segment_index_snapshot_compression_level, snapshot_compression_level)
-      restore_app_env(:disable_default_storage_catalog, disable_default_storage_catalog)
       rm_rf_retry!(root)
     end)
 
@@ -280,38 +275,20 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "can disable catalog storage mode for implicit default storage", %{
+  test "uses catalog storage mode for explicit default and multi-volume storage", %{
     dvr_root: dvr_root,
     camera: camera
   } do
-    current_hour = local_hour_dir(0)
-    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 0)
+    default_root = Path.dirname(dvr_root)
+    default_config = Store.get() |> Map.put(:storage, Config.default_storage(default_root))
 
-    config =
-      Store.get()
-      |> Map.put(:storage, Config.default_storage(Path.dirname(dvr_root)))
+    :sys.replace_state(Store, fn _old_state -> default_config end)
 
-    :sys.replace_state(Store, fn _old_state -> config end)
-    Application.put_env(:sesame_dvr, :disable_default_storage_catalog, true)
+    {:ok, default_pid} = SegmentIndex.start_link(camera)
+    assert :sys.get_state(default_pid).catalog_storage_mode == true
+    if Process.alive?(default_pid), do: GenServer.stop(default_pid)
 
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 1)
-
-    state = :sys.get_state(pid)
-
-    assert state.catalog_storage_mode == false
-    assert [%{relative: relative}] = :array.to_list(state.entries_array)
-    assert Path.basename(relative) == Path.basename(first_segment_path)
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "does not disable catalog storage mode for multi-volume storage", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    root = Path.dirname(dvr_root)
-    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    volume = %Volume{id: "dvr-a", root: Path.join(default_root, "volume-a")}
     segment_unix = 1_778_342_400
 
     write_archive_fmp4_segment_at_unix(
@@ -321,7 +298,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     )
 
     config = %Config{
-      dvr_root: root,
+      dvr_root: default_root,
       segment_duration: 4,
       live_window: 6,
       cleanup_interval_minutes: 5,
@@ -334,7 +311,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     }
 
     :sys.replace_state(Store, fn _old_state -> config end)
-    Application.put_env(:sesame_dvr, :disable_default_storage_catalog, true)
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status([volume]))
 
@@ -446,6 +422,70 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
            ]
 
     assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 16}]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "keeps explicit storage hot overlay bounded before catalog files are written", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    first_unix = 1_778_342_400
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    assert :sys.get_state(pid).catalog_storage_mode == true
+
+    last_path =
+      0..70
+      |> Enum.reduce(nil, fn index, _last_path ->
+        segment_path =
+          write_archive_fmp4_segment_at_unix(
+            Path.join(volume.root, "segments"),
+            camera.name,
+            first_unix + index * 4
+          )
+
+        relative =
+          Path.relative_to(segment_path, Path.join([volume.root, "segments", camera.name]))
+
+        SegmentIndex.segment_created(camera.name, segment_path, %{
+          relative: relative,
+          volume_id: volume.id,
+          layout: :archive_fmp4,
+          duration: 4,
+          duration_exact: true
+        })
+
+        segment_path
+      end)
+
+    wait_for_latest_basename(camera.name, Path.basename(last_path))
+
+    state = :sys.get_state(pid)
+    entries = :array.to_list(state.entries_array)
+
+    assert state.total_count == length(entries)
+    assert length(entries) <= 64
+
+    assert Path.basename(SegmentIndex.latest_entry(camera.name).relative) ==
+             Path.basename(last_path)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -1353,6 +1393,28 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       _other ->
         Process.sleep(25)
         wait_for_entry_layout(camera_name, unix, layout, attempts - 1)
+    end
+  end
+
+  defp wait_for_latest_basename(camera_name, basename, attempts \\ 40)
+
+  defp wait_for_latest_basename(_camera_name, basename, 0) do
+    flunk("segment index did not expose latest entry #{basename} in time")
+  end
+
+  defp wait_for_latest_basename(camera_name, basename, attempts) do
+    case SegmentIndex.latest_entry(camera_name) do
+      %{relative: relative} when is_binary(relative) ->
+        if Path.basename(relative) == basename do
+          :ok
+        else
+          Process.sleep(25)
+          wait_for_latest_basename(camera_name, basename, attempts - 1)
+        end
+
+      _other ->
+        Process.sleep(25)
+        wait_for_latest_basename(camera_name, basename, attempts - 1)
     end
   end
 

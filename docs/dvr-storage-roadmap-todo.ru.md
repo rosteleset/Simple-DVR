@@ -147,10 +147,9 @@ init-файл не нужен, потому что segment самодостат�
 
 Legacy config без `storage` загружается как default SingleVolume storage:
 `default -> dvrRoot`. Это включает новый catalog/hour-index read path без
-обязательной правки существующих конфигов. Для аварийного отката только
-default SingleVolume index path можно выставить
-`SESAME_DVR_DISABLE_DEFAULT_STORAGE_CATALOG=true`; явный MultiVolume этот флаг
-не отключает.
+обязательной правки существующих конфигов. Старый runtime-флаг отката в
+legacy `entries_array` path удалён после проверки default-storage rollout на
+production data.
 
 Пример MultiVolume:
 
@@ -466,12 +465,14 @@ Legacy URLs may remain supported while old player/cache links exist:
   - catalog view is loaded from per-volume catalogs;
   - live/range/archive reads use `CatalogReader`;
   - LRU hour index cache is keyed by `{volume_id, hour_path, generation}`;
-  - `entries_array` remains empty in explicit storage SegmentIndex processes.
+  - `entries_array` is no longer a full historical owner in explicit storage
+    SegmentIndex processes; it is only a bounded hot overlay while deferred
+    catalog writes catch up.
 - [x] Switch loaded SingleVolume configs through explicit storage by default:
   configs without `storage` now derive a `default` volume rooted at `dvrRoot`,
   so new writes go through the catalog/hour-index contract without changing the
   on-disk path.
-- [ ] Retire legacy SingleVolume `entries_array` after this default-storage
+- [x] Retire legacy SingleVolume `entries_array` after this default-storage
   rollout has been verified on production data.
 - [x] Keep public API compatibility:
   - [x] `live_entries/2`;

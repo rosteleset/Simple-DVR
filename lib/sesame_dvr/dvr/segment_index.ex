@@ -4,6 +4,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
   use GenServer
 
   @segment_apply_batch_size 100
+  @catalog_hot_overlay_min_entries 64
+  @catalog_hot_overlay_live_window_multiplier 2
   # Let OTP hibernate only after real idle time. The per-segment append path is
   # hot for every running stream, so forcing :hibernate after each segment makes
   # 900 SegmentIndex processes wake/sleep constantly.
@@ -206,6 +208,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         camera_path: camera_path,
         dvr_root: segments_root,
         segment_duration: config.segment_duration,
+        live_window: config.live_window,
         refresh_interval_ms: SesameDvr.segment_index_refresh_ms(),
         full_refresh_interval_ms: SesameDvr.segment_index_full_refresh_ms(),
         reconcile_check_interval_ms: SesameDvr.segment_index_reconcile_check_ms(),
@@ -1146,9 +1149,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp catalog_storage_mode?(%Config{storage: %Config.Storage{}} = config) do
-    not (Config.default_storage?(config) and SesameDvr.disable_default_storage_catalog?())
-  end
+  defp catalog_storage_mode?(%Config{storage: %Config.Storage{}}), do: true
 
   defp catalog_storage_mode?(_config), do: false
 
@@ -2549,6 +2550,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> entries_array_to_list()
     |> Kernel.++([entry])
     |> canonical_entries()
+    |> trim_catalog_hot_overlay(state)
     |> then(&rebuild_from_entries(state, &1))
     |> finalize_segment_entry(entry)
   end
@@ -2573,6 +2575,29 @@ defmodule SesameDvr.DVR.SegmentIndex do
             put_segment_entry(state, hour_key, entry)
         end
     end
+  end
+
+  defp trim_catalog_hot_overlay(entries, state) when is_list(entries) do
+    limit = catalog_hot_overlay_limit(state)
+
+    if length(entries) > limit do
+      Enum.take(entries, -limit)
+    else
+      entries
+    end
+  end
+
+  defp catalog_hot_overlay_limit(state) do
+    live_window =
+      case Map.get(state, :live_window, 0) do
+        value when is_integer(value) -> max(value, 0)
+        _value -> 0
+      end
+
+    max(
+      @catalog_hot_overlay_min_entries,
+      live_window * @catalog_hot_overlay_live_window_multiplier
+    )
   end
 
   defp rotate_recent_hours(state) do

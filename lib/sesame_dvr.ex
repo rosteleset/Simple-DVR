@@ -196,20 +196,6 @@ defmodule SesameDvr do
     end
   end
 
-  def disable_default_storage_catalog? do
-    case env_bool("SESAME_DVR_DISABLE_DEFAULT_STORAGE_CATALOG") do
-      nil ->
-        Application.get_env(
-          :sesame_dvr,
-          :disable_default_storage_catalog,
-          false
-        )
-
-      value ->
-        value
-    end
-  end
-
   def segment_watcher_debounce_ms do
     env_int("SESAME_DVR_SEGMENT_WATCHER_DEBOUNCE_MS") ||
       Application.get_env(
