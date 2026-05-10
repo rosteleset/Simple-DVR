@@ -268,6 +268,17 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(conn, "cache-control") == ["public, max-age=31536000, immutable"]
     assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
 
+    alias_relative = String.replace_suffix(relative, ".fmp4", ".m4s")
+
+    alias_conn =
+      conn(:get, "/dvr/v/archive-a/#{camera_name}/#{alias_relative}")
+      |> put_req_header("range", "bytes=7-13")
+      |> Router.call([])
+
+    assert alias_conn.status == 206
+    assert alias_conn.resp_body == "segment"
+    assert get_resp_header(alias_conn, "content-range") == ["bytes 7-13/14"]
+
     disabled_conn =
       conn(:get, "/dvr/v/archive-off/#{camera_name}/#{relative}")
       |> Router.call([])
@@ -929,20 +940,24 @@ defmodule SesameDvr.Web.RouterTest do
     conn = conn(:get, "/#{camera_name}/index-#{first_unix + 8}-8.fmp4.m3u8") |> Router.call([])
 
     assert conn.status == 200
+    first_alias = String.replace_suffix(first_relative, ".fmp4", ".m4s")
+    second_alias = String.replace_suffix(second_relative, ".fmp4", ".m4s")
 
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}?init=1")
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}?init=1")
-    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE=)
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}?init=1")
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}?init=1")
+    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}",BYTERANGE=)
 
     refute conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}",BYTERANGE=)
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}",BYTERANGE=)
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_alias}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_alias}"
+    refute conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
+    refute conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
 
-    init_conn = conn(:get, "/dvr/#{camera_name}/#{first_relative}?init=1") |> Router.call([])
+    init_conn = conn(:get, "/dvr/#{camera_name}/#{first_alias}?init=1") |> Router.call([])
     assert init_conn.status == 200
     assert byte_size(init_conn.resp_body) == first.init_length
     assert get_resp_header(init_conn, "content-type") == ["video/mp4"]

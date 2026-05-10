@@ -26,12 +26,14 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
 
     assert [
              %{
-               init_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4?init=1",
+               segment_uri: "/dvr/cam1/2024/06/15/14/1000.m4s",
+               init_uri: "/dvr/cam1/2024/06/15/14/1000.m4s?init=1",
                segment_byterange: %{offset: ^first_init_length, length: ^first_media_length},
                init_discontinuity_key: :self_initializing_fmp4
              },
              %{
-               init_uri: "/dvr/cam1/2024/06/15/14/1004.fmp4?init=1",
+               segment_uri: "/dvr/cam1/2024/06/15/14/1004.m4s",
+               init_uri: "/dvr/cam1/2024/06/15/14/1004.m4s?init=1",
                segment_byterange: %{offset: ^second_init_length, length: ^second_media_length},
                init_discontinuity_key: :self_initializing_fmp4
              }
@@ -121,7 +123,7 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
         %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :archive_fmp4}
       ])
 
-    assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4"}] = entries
+    assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.m4s"}] = entries
   end
 
   test "builds volume-addressed entries when segment has volume id" do
@@ -155,8 +157,8 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
 
     assert [
              %{
-               segment_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.fmp4",
-               init_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.fmp4?init=1",
+               segment_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.m4s",
+               init_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.m4s?init=1",
                segment_byterange: %{offset: ^first_init_length, length: ^first_media_length}
              }
            ] = entries
