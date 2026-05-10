@@ -42,6 +42,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
 
     assert MapSet.member?(committed, segment_path)
     assert File.read!(target_path) == "initfragment"
+    refute File.exists?(segment_path)
 
     {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(segment_path))
 
@@ -100,6 +101,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
              )
 
     assert MapSet.size(committed) == 0
+    assert File.exists?(segment_path)
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -149,6 +151,8 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     assert Enum.all?(events, &(&1.status == :committed))
     assert File.exists?(List.first(events).target)
     assert File.exists?(List.last(events).target)
+    refute File.exists?(Path.join(producer_dir, first_relative))
+    refute File.exists?(Path.join(producer_dir, second_relative))
 
     assert {:ok, catalog_a} = GlobalCatalog.load(volume_a)
     assert {:ok, catalog_b} = GlobalCatalog.load(volume_b)

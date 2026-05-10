@@ -175,6 +175,8 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
              segment_duration: config.segment_duration,
              segment_metadata: segment_metadata(path, duration)
            ) do
+      cleanup_source_segment(path)
+
       {:ok,
        %{
          status: :committed,
@@ -184,6 +186,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
        }}
     else
       {:error, :target_exists} ->
+        cleanup_source_segment(path)
         {:skip, %{status: :exists, source: path}}
 
       {:error, reason} = error ->
@@ -219,6 +222,21 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
       sourceSegment: source_path,
       reason: inspect(reason)
     })
+  end
+
+  defp cleanup_source_segment(path) do
+    _ = File.rm(path)
+    remove_empty_parents(Path.dirname(path), 2)
+    :ok
+  end
+
+  defp remove_empty_parents(_path, 0), do: :ok
+
+  defp remove_empty_parents(path, depth) do
+    case File.rmdir(path) do
+      :ok -> remove_empty_parents(Path.dirname(path), depth - 1)
+      {:error, _reason} -> :ok
+    end
   end
 
   defp scan_interval_ms(opts) do
