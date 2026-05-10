@@ -584,7 +584,9 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Recover cursors if state missing:
   - use latest online entry per camera;
   - fallback to least-used/first writable.
-- [ ] Add event log records for volume transitions and writer fallback.
+- [x] Add event log records for volume transitions.
+- [ ] Add event log records for writer fallback once MultiVolume writer is
+  connected.
 
 ### Phase 10: retention in MultiVolume
 

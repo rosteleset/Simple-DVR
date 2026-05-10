@@ -110,6 +110,25 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "detects volume state transitions between snapshots" do
+    previous =
+      snapshot([
+        status("a", true, state: "writable"),
+        status("b", false, online: false, state: "offline", last_error: "missing")
+      ])
+
+    current =
+      snapshot([
+        status("a", false, state: "full", full: true, last_error: "full"),
+        status("b", true, online: true, state: "writable", last_error: nil)
+      ])
+
+    assert [
+             %{id: "a", from: "writable", to: "full", writable: false, full: true},
+             %{id: "b", from: "offline", to: "writable", online: true, writable: true}
+           ] = VolumeManager.volume_transitions(previous, current)
+  end
+
   defp config(volumes, policy) do
     %Config{
       storage: %Storage{
@@ -127,6 +146,10 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
       id: id,
       online: Keyword.get(opts, :online, writable),
       writable: writable,
+      state: Keyword.get(opts, :state),
+      readOnly: Keyword.get(opts, :read_only, false),
+      full: Keyword.get(opts, :full, false),
+      lastError: Keyword.get(opts, :last_error),
       usedPercent: Keyword.get(opts, :used_percent, 50),
       freeBytes: Keyword.get(opts, :free_bytes, 100)
     }

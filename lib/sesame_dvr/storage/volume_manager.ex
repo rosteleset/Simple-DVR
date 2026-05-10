@@ -9,6 +9,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
+  alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
@@ -96,6 +97,27 @@ defmodule SesameDvr.Storage.VolumeManager do
     end
   end
 
+  def volume_transitions(nil, _current), do: []
+  def volume_transitions(_previous, nil), do: []
+
+  def volume_transitions(%{volumes: previous}, %{volumes: current})
+      when is_list(previous) and is_list(current) do
+    previous_by_id = Map.new(previous, &{&1.id, &1})
+
+    current
+    |> Enum.flat_map(fn %{id: id} = current_status ->
+      case Map.get(previous_by_id, id) do
+        nil ->
+          []
+
+        previous_status ->
+          transition(previous_status, current_status)
+      end
+    end)
+  end
+
+  def volume_transitions(_previous, _current), do: []
+
   @impl true
   def init(_opts) do
     {:ok, %{snapshot: nil, cursors: %{}, cursors_loaded?: false}}
@@ -104,12 +126,12 @@ defmodule SesameDvr.Storage.VolumeManager do
   @impl true
   def handle_call({:snapshot, opts}, _from, state) do
     snapshot = state.snapshot || VolumeStatus.snapshot(Store.get(), opts)
-    {:reply, snapshot, %{state | snapshot: snapshot}}
+    {:reply, snapshot, put_snapshot(state, snapshot)}
   end
 
   def handle_call({:refresh, opts}, _from, state) do
     snapshot = VolumeStatus.snapshot(Store.get(), opts)
-    {:reply, snapshot, %{state | snapshot: snapshot}}
+    {:reply, snapshot, put_snapshot(state, snapshot)}
   end
 
   def handle_call({:writable_volumes, opts}, _from, state) do
@@ -130,8 +152,61 @@ defmodule SesameDvr.Storage.VolumeManager do
   defp config_snapshot(opts, state) do
     config = Store.get()
     snapshot = VolumeStatus.snapshot(config, opts)
-    {config, snapshot, %{state | snapshot: snapshot}}
+    {config, snapshot, put_snapshot(state, snapshot)}
   end
+
+  defp put_snapshot(state, snapshot) do
+    log_volume_transitions(volume_transitions(state.snapshot, snapshot))
+    %{state | snapshot: snapshot}
+  end
+
+  defp transition(previous, current) do
+    previous_state = comparable_state(previous)
+    current_state = comparable_state(current)
+
+    if previous_state == current_state do
+      []
+    else
+      [
+        %{
+          id: current.id,
+          root: Map.get(current, :root),
+          from: Map.get(previous, :state),
+          to: Map.get(current, :state),
+          online: Map.get(current, :online),
+          writable: Map.get(current, :writable),
+          readOnly: Map.get(current, :readOnly),
+          full: Map.get(current, :full),
+          lastError: Map.get(current, :lastError)
+        }
+      ]
+    end
+  end
+
+  defp comparable_state(status) do
+    Map.take(status, [:online, :writable, :readOnly, :full, :lastError, :state])
+  end
+
+  defp log_volume_transitions(transitions) do
+    Enum.each(transitions, fn transition ->
+      EventLogStore.append(transition_level(transition), "Storage volume state changed", %{
+        source: "storage",
+        event: "storage_volume_state_changed",
+        volumeId: transition.id,
+        root: transition.root,
+        from: transition.from,
+        to: transition.to,
+        online: transition.online,
+        writable: transition.writable,
+        readOnly: transition.readOnly,
+        full: transition.full,
+        lastError: transition.lastError
+      })
+    end)
+  end
+
+  defp transition_level(%{online: true, writable: true}), do: :info
+  defp transition_level(_transition), do: :warning
 
   defp maybe_load_cursors(_config, %{cursors_loaded?: true} = state), do: state
 
