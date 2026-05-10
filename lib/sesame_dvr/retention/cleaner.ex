@@ -14,6 +14,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
+  @hour_ms 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
@@ -270,46 +271,57 @@ defmodule SesameDvr.Retention.Cleaner do
          now_ms,
          result
        ) do
-    case StorageLayout.hour_end_ms(hour_key) do
-      {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-        delete_expired_hour_dir(hour_key, hour_path, result)
+    if active_archive_hour?(hour_key, now_ms) do
+      result
+    else
+      case StorageLayout.hour_end_ms(hour_key) do
+        {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
+          delete_expired_hour_dir(hour_key, hour_path, result)
 
-      {:ok, _hour_end_ms} ->
-        before_deleted = result.deleted?
+        {:ok, _hour_end_ms} ->
+          before_deleted = result.deleted?
 
-        result =
-          case HourIndex.ensure(camera_name, hour_key, hour_path) do
-            {:ok, %{segments: segments}} ->
-              Enum.reduce_while(segments, result, fn segment, result ->
-                file_name = Map.get(segment, :filename)
+          result =
+            case HourIndex.ensure(camera_name, hour_key, hour_path) do
+              {:ok, %{segments: segments}} ->
+                Enum.reduce_while(segments, result, fn segment, result ->
+                  file_name = Map.get(segment, :filename)
 
-                case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
-                  {:cont, result} -> {:cont, result}
-                  {:halt, result} -> {:halt, result}
-                end
-              end)
+                  case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+                    {:cont, result} -> {:cont, result}
+                    {:halt, result} -> {:halt, result}
+                  end
+                end)
 
-            _error ->
-              hour_path
-              |> safe_ls()
-              |> Enum.reduce_while(result, fn file_name, result ->
-                case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
-                  {:cont, result} -> {:cont, result}
-                  {:halt, result} -> {:halt, result}
-                end
-              end)
+              _error ->
+                hour_path
+                |> safe_ls()
+                |> Enum.reduce_while(result, fn file_name, result ->
+                  case cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result) do
+                    {:cont, result} -> {:cont, result}
+                    {:halt, result} -> {:halt, result}
+                  end
+                end)
+            end
+
+          if result.deleted? != before_deleted do
+            _ = HourIndex.rebuild(camera_name, hour_key, hour_path)
+            remove_empty_dir(Path.join(hour_path, ".previews"))
+            remove_empty_dir(hour_path)
           end
 
-        if result.deleted? != before_deleted do
-          _ = HourIndex.rebuild(camera_name, hour_key, hour_path)
-          remove_empty_dir(Path.join(hour_path, ".previews"))
-          remove_empty_dir(hour_path)
-        end
+          result
 
-        result
+        {:error, _reason} ->
+          result
+      end
+    end
+  end
 
-      {:error, _reason} ->
-        result
+  defp active_archive_hour?(hour_key, now_ms) do
+    case StorageLayout.hour_end_ms(hour_key) do
+      {:ok, hour_end_ms} -> now_ms - hour_end_ms <= @hour_ms
+      {:error, _reason} -> false
     end
   end
 

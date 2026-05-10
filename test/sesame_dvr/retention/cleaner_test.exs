@@ -187,6 +187,37 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert [%{retention_pending: true}] = Map.fetch!(hours, "2026/04/27/09")
   end
 
+  test "keeps current and previous multi-volume hours during cleanup", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-active-hour",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    old = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:59:00Z])
+    previous = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 11:59:00Z])
+    current = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:01:00Z])
+
+    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+
+    Cleaner.cleanup(config, now_ms)
+
+    refute File.exists?(old)
+    assert File.exists?(previous)
+    assert File.exists?(current)
+
+    assert {:ok, %{cameras: %{"cam-active-hour" => hours}}} = GlobalCatalog.load(volume)
+    refute Map.has_key?(hours, "2026/04/27/10")
+    assert Map.has_key?(hours, "2026/04/27/11")
+    assert Map.has_key?(hours, "2026/04/27/12")
+  end
+
   test "limits expired file deletions per camera and resumes on the next cleanup", %{
     dvr_root: dvr_root
   } do

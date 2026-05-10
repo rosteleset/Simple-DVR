@@ -607,10 +607,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   - run cleanup when volume returns online.
 - [ ] Writer interaction:
   - never delete active open segment;
-  - apply grace period for current/previous hour;
+  - [x] apply grace period for current/previous hour;
   - if needed, move writer to a fresh shard before cleanup.
 - [ ] Add tests:
-  - whole-hour delete;
+  - [x] whole-hour delete;
   - [x] boundary partial delete;
   - [x] offline retention_pending;
   - read path during cleanup.
