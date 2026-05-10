@@ -272,7 +272,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
       if result.deleted? do
         prune_empty_child_dirs(base_dir)
-        _ = GlobalCatalog.rebuild(volume)
+        update_storage_catalog_after_retention(volume, camera_name, base_dir, result)
         notify_archive_retention_deleted(camera_name, retention_days, result)
       end
     end
@@ -297,12 +297,13 @@ defmodule SesameDvr.Retention.Cleaner do
           before_deleted = result.deleted?
 
           result =
-            case HourIndex.ensure(camera_name, hour_key, hour_path) do
+            case retention_hour_index_segments(hour_path) do
               {:ok, %{segments: segments}} ->
                 Enum.reduce_while(segments, result, fn segment, result ->
                   file_name = Map.get(segment, :filename)
 
                   case cleanup_storage_segment(
+                         hour_key,
                          hour_path,
                          file_name,
                          retention_ms,
@@ -320,6 +321,7 @@ defmodule SesameDvr.Retention.Cleaner do
                 |> safe_ls()
                 |> Enum.reduce_while(result, fn file_name, result ->
                   case cleanup_storage_segment(
+                         hour_key,
                          hour_path,
                          file_name,
                          retention_ms,
@@ -376,7 +378,15 @@ defmodule SesameDvr.Retention.Cleaner do
     end)
   end
 
+  defp retention_hour_index_segments(hour_path) do
+    # Retention cleanup is already walking known hour directories. Loading an
+    # existing hour index is enough here; HourIndex.ensure/3 would rescan the
+    # whole folder to check staleness on every retention tick.
+    HourIndex.load(hour_path)
+  end
+
   defp cleanup_storage_segment(
+         _hour_key,
          _hour_path,
          file_name,
          _retention_ms,
@@ -388,7 +398,15 @@ defmodule SesameDvr.Retention.Cleaner do
     {:cont, result}
   end
 
-  defp cleanup_storage_segment(hour_path, file_name, retention_ms, now_ms, result, active_paths) do
+  defp cleanup_storage_segment(
+         hour_key,
+         hour_path,
+         file_name,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths
+       ) do
     case Timestamps.parse_segment_filename(file_name) do
       {:ok, segment_unix} when now_ms - segment_unix * 1_000 > retention_ms ->
         segment_path = Path.join(hour_path, file_name)
@@ -396,8 +414,10 @@ defmodule SesameDvr.Retention.Cleaner do
         if MapSet.member?(active_paths, Path.expand(segment_path)) do
           {:cont, result}
         else
+          deleted_count_before = MapSet.size(result.deleted_segment_paths)
           result = delete_expired_file(segment_path, result)
           delete_adjacent_previews(hour_path, file_name)
+          result = maybe_mark_changed_hour(result, hour_key, deleted_count_before)
 
           if cleanup_budget_exhausted?(result) do
             {:halt, result}
@@ -421,6 +441,44 @@ defmodule SesameDvr.Retention.Cleaner do
     Enum.each(["mp4", "jpg"], fn extension ->
       _ = File.rm(Path.join(preview_dir, "#{basename}_preview.#{extension}"))
     end)
+  end
+
+  defp maybe_mark_changed_hour(result, hour_key, deleted_count_before) do
+    if MapSet.size(result.deleted_segment_paths) > deleted_count_before do
+      Map.update!(result, :changed_hour_keys, &MapSet.put(&1, hour_key))
+    else
+      result
+    end
+  end
+
+  defp update_storage_catalog_after_retention(volume, camera_name, camera_path, result) do
+    deleted_hour_keys = result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort()
+    changed_hour_keys = result.changed_hour_keys |> MapSet.difference(result.deleted_hour_keys)
+
+    _ = GlobalCatalog.delete_hours(volume, camera_name, deleted_hour_keys)
+
+    changed_hour_keys
+    |> MapSet.to_list()
+    |> Enum.sort()
+    |> Enum.each(fn hour_key ->
+      update_storage_catalog_hour(volume, camera_name, camera_path, hour_key)
+    end)
+  end
+
+  defp update_storage_catalog_hour(volume, camera_name, camera_path, hour_key) do
+    with {:ok, %{path: hour_path}} <- StorageLayout.hour_dir_for_key(camera_path, hour_key),
+         {:ok, index} <- load_or_rebuild_hour_index(camera_name, hour_key, hour_path) do
+      _ = GlobalCatalog.upsert_hour(volume, camera_name, hour_key, hour_path, index)
+    else
+      _other -> :ok
+    end
+  end
+
+  defp load_or_rebuild_hour_index(camera_name, hour_key, hour_path) do
+    case HourIndex.load(hour_path) do
+      {:ok, index} -> {:ok, index}
+      :error -> HourIndex.rebuild(camera_name, hour_key, hour_path)
+    end
   end
 
   defp mark_retention_pending(volume, camera_name, now_ms, retention_ms) do
@@ -572,6 +630,7 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted?: false,
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
+      changed_hour_keys: MapSet.new(),
       expired_dirs_left:
         Application.get_env(
           :sesame_dvr,

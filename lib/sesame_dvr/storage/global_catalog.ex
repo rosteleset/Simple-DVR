@@ -102,6 +102,43 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     end
   end
 
+  def delete_hours(%Volume{} = volume, camera, hour_keys)
+      when is_binary(camera) and is_list(hour_keys) do
+    hour_key_set =
+      hour_keys
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    if MapSet.size(hour_key_set) == 0 do
+      :ok
+    else
+      case load(volume) do
+        {:ok, catalog} ->
+          camera_hours =
+            catalog.cameras
+            |> Map.get(camera, %{})
+            |> Map.drop(MapSet.to_list(hour_key_set))
+
+          cameras =
+            if map_size(camera_hours) == 0 do
+              Map.delete(catalog.cameras, camera)
+            else
+              Map.put(catalog.cameras, camera, camera_hours)
+            end
+
+          catalog =
+            catalog
+            |> Map.put(:updated_at_unix, System.system_time(:second))
+            |> Map.put(:cameras, cameras)
+
+          save(volume, catalog)
+
+        :error ->
+          :ok
+      end
+    end
+  end
+
   def build(%Volume{} = volume, opts \\ []) do
     segments_root = ArchiveStorage.segments_root(volume)
 

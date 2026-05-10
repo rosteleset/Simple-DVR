@@ -57,6 +57,29 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "deletes catalog hours without rebuilding the whole volume" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-09 13:00:00Z], :millisecond)
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam1", "2026/05/09/13", second_ms)
+    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+
+    assert :ok = GlobalCatalog.delete_hours(volume, "cam1", ["2026/05/09/12"])
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    refute Map.has_key?(catalog.cameras["cam1"], "2026/05/09/12")
+    assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"]["2026/05/09/13"]
+
+    assert :ok = GlobalCatalog.delete_hours(volume, "cam1", ["2026/05/09/13"])
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    refute Map.has_key?(catalog.cameras, "cam1")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "does not include centralized ONVIF event storage in the volume catalog" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
