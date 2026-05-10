@@ -1015,7 +1015,94 @@
               </div>
             </div>
             <div class="storage-volume-summary" id="storage-volume-summary"></div>
-            <div class="storage-volume-list" id="storage-volume-list"></div>
+            <form class="storage-config-form" id="storage-config-form">
+              <div class="storage-config-grid">
+                <label>
+                  <span data-i18n="storageMode">Режим</span>
+                  <select id="storage-mode-select">
+                    <option value="single_volume">SingleVolume</option>
+                    <option value="multi_volume">MultiVolume</option>
+                  </select>
+                </label>
+                <label>
+                  <span data-i18n="storageWritePolicy">Политика записи</span>
+                  <select id="storage-policy-type-select">
+                    <option value="single">single</option>
+                    <option value="round_robin">round-robin</option>
+                    <option value="weighted_round_robin">weighted round-robin</option>
+                    <option value="least_used">least used</option>
+                  </select>
+                </label>
+                <label>
+                  <span data-i18n="storagePolicyScope">Scope</span>
+                  <select id="storage-policy-scope-select">
+                    <option value="global">global</option>
+                    <option value="camera">camera</option>
+                  </select>
+                </label>
+                <label>
+                  <span data-i18n="storagePolicyPrimaryVolume">Основной том</span>
+                  <select id="storage-policy-volume-select"></select>
+                </label>
+                <label>
+                  <span data-i18n="storagePolicyFallback">Fallback</span>
+                  <select id="storage-policy-fallback-select">
+                    <option value="">default</option>
+                    <option value="least_used">least used</option>
+                  </select>
+                </label>
+                <label class="storage-config-check">
+                  <input type="checkbox" id="storage-require-mountpoints-check" />
+                  <span data-i18n="storageRequireMountpoints">Требовать mountpoint</span>
+                </label>
+              </div>
+              <div class="storage-config-actions">
+                <button type="submit" data-i18n="saveStorageConfig">Сохранить хранилище</button>
+              </div>
+            </form>
+            <div class="storage-management-grid">
+              <div class="storage-volume-list" id="storage-volume-list"></div>
+              <form class="storage-volume-form" id="storage-volume-form">
+                <div class="storage-volume-form-head">
+                  <strong data-i18n="storageVolumeSettings">Том</strong>
+                  <button type="button" id="storage-volume-new" data-i18n="new">Новый</button>
+                </div>
+                <label>
+                  <span>ID</span>
+                  <input id="storage-volume-id-input" type="text" autocomplete="off" />
+                </label>
+                <label>
+                  <span data-i18n="storageRoot">Root</span>
+                  <input id="storage-volume-root-input" type="text" autocomplete="off" />
+                </label>
+                <div class="storage-volume-form-grid">
+                  <label>
+                    <span data-i18n="storageWeight">Weight</span>
+                    <input id="storage-volume-weight-input" type="number" min="1" step="1" />
+                  </label>
+                  <label>
+                    <span data-i18n="storageMaxUsagePercent">Max usage %</span>
+                    <input id="storage-volume-max-usage-input" type="number" min="1" max="100" step="1" />
+                  </label>
+                  <label>
+                    <span data-i18n="storageMinFreeBytes">Min free bytes</span>
+                    <input id="storage-volume-min-free-input" type="number" min="0" step="1" />
+                  </label>
+                  <label>
+                    <span data-i18n="storageRole">Role</span>
+                    <input id="storage-volume-role-input" type="text" autocomplete="off" />
+                  </label>
+                </div>
+                <div class="storage-volume-form-checks">
+                  <label><input type="checkbox" id="storage-volume-enabled-check" /> <span data-i18n="storageEnabled">включён</span></label>
+                  <label><input type="checkbox" id="storage-volume-writable-check" /> <span data-i18n="storageWriteOn">запись включена</span></label>
+                </div>
+                <div class="storage-volume-form-actions">
+                  <button type="submit" data-i18n="saveVolume">Сохранить том</button>
+                  <button type="button" class="danger" id="storage-volume-delete" data-i18n="delete">Удалить</button>
+                </div>
+              </form>
+            </div>
           </div>
           <div class="settings-grid">
             <form class="token-form" id="token-form">

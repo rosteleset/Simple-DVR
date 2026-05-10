@@ -715,6 +715,9 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] rebuild catalog;
   - [x] audit volume.
 - [x] Add Settings UI block for storage volumes and write policy.
+  - [x] Manage `SingleVolume`/`MultiVolume`, write policy, mountpoint
+    requirement, add/edit/delete configured volumes from Settings.
+  - [x] Add operator docs: `docs/dvr-storage-configuration.ru.md`.
 - [x] Add Dashboard storage health summary.
 - [x] Add stream detail:
   - [x] current write volume/path;

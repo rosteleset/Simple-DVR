@@ -191,7 +191,9 @@
     orphanArchivesDeleting: false,
     orphanArchivesStatus: null,
     storageStatus: null,
+    storageConfigBusy: false,
     storageVolumeBusy: null,
+    storageVolumeEditId: null,
     storageVolumeCatalogReports: new Map(),
     storageVolumeJobPollTimer: null
   };
@@ -227,6 +229,24 @@
     storageStatusBadge: document.getElementById("storage-status-badge"),
     storageVolumeSummary: document.getElementById("storage-volume-summary"),
     storageVolumeList: document.getElementById("storage-volume-list"),
+    storageConfigForm: document.getElementById("storage-config-form"),
+    storageModeSelect: document.getElementById("storage-mode-select"),
+    storageRequireMountpointsCheck: document.getElementById("storage-require-mountpoints-check"),
+    storagePolicyTypeSelect: document.getElementById("storage-policy-type-select"),
+    storagePolicyScopeSelect: document.getElementById("storage-policy-scope-select"),
+    storagePolicyVolumeSelect: document.getElementById("storage-policy-volume-select"),
+    storagePolicyFallbackSelect: document.getElementById("storage-policy-fallback-select"),
+    storageVolumeForm: document.getElementById("storage-volume-form"),
+    storageVolumeNew: document.getElementById("storage-volume-new"),
+    storageVolumeIdInput: document.getElementById("storage-volume-id-input"),
+    storageVolumeRootInput: document.getElementById("storage-volume-root-input"),
+    storageVolumeWeightInput: document.getElementById("storage-volume-weight-input"),
+    storageVolumeMaxUsageInput: document.getElementById("storage-volume-max-usage-input"),
+    storageVolumeMinFreeInput: document.getElementById("storage-volume-min-free-input"),
+    storageVolumeRoleInput: document.getElementById("storage-volume-role-input"),
+    storageVolumeEnabledCheck: document.getElementById("storage-volume-enabled-check"),
+    storageVolumeWritableCheck: document.getElementById("storage-volume-writable-check"),
+    storageVolumeDelete: document.getElementById("storage-volume-delete"),
     refreshStorageVolumes: document.getElementById("refresh-storage-volumes"),
     serverVersion: document.getElementById("server-version"),
     licenseStatusBadge: document.getElementById("license-status-badge"),
@@ -469,7 +489,7 @@
       [els.refreshOnvifCollectors, tr("refreshEventCollectors", "Обновить сборщики событий")],
       [els.refreshOnvifCapabilities, tr("refreshOnvifCapabilities", "Обновить ONVIF возможности")],
       [els.refreshOnvifEvents, tr("refreshEventLog", "Обновить журнал событий")],
-      [els.refreshStorageVolumes, tr("refreshStorageVolumes", "Обновить тома хранения")]
+      [els.refreshStorageVolumes, tr("refresh", "Обновить")]
     ].forEach(([button, label]) => setRefreshIconButton(button, label));
 
     setSquareIconButton(els.newStream, "add", tr("newStream", "Новый поток"));
@@ -1411,6 +1431,7 @@
     if (window.SesameI18n && data && data.interfaceLanguage) {
       await window.SesameI18n.setLanguage(data.interfaceLanguage);
     }
+    await loadStorageVolumes();
     await loadStreams(true, { forceRender: true, refreshRanges: false });
     toast(tr("globalSettingsSaved", "Глобальные настройки сохранены"));
   }
@@ -1621,6 +1642,70 @@
     });
   }
 
+  async function saveStorageConfig(event) {
+    event.preventDefault();
+    const storage = currentStorageConfig();
+    storage.mode = els.storageModeSelect ? els.storageModeSelect.value : storage.mode;
+    storage.requireMountpoints = Boolean(els.storageRequireMountpointsCheck && els.storageRequireMountpointsCheck.checked);
+    storage.writePolicy = normalizeStorageWritePolicy({
+      type: els.storagePolicyTypeSelect ? els.storagePolicyTypeSelect.value : "single",
+      scope: els.storagePolicyScopeSelect ? els.storagePolicyScopeSelect.value : "global",
+      volumeId: els.storagePolicyVolumeSelect ? els.storagePolicyVolumeSelect.value : "",
+      fallback: els.storagePolicyFallbackSelect ? els.storagePolicyFallbackSelect.value || null : null
+    }, storage.volumes);
+    await persistStorageConfig(storage, tr("storageConfigSaved", "Настройки хранилища сохранены"));
+  }
+
+  async function saveStorageVolume(event) {
+    event.preventDefault();
+    const storage = currentStorageConfig();
+    const volume = storageVolumePayloadFromControls();
+    const editId = state.storageVolumeEditId === "" ? null : state.storageVolumeEditId || volume.id;
+    const duplicate = storage.volumes.some(
+      (existing) => existing.id === volume.id && (!editId || existing.id !== editId)
+    );
+    if (duplicate) throw new Error(tr("storageVolumeDuplicateId", "Том с таким ID уже есть"));
+
+    const replaced = editId && storage.volumes.some((existing) => existing.id === editId);
+    storage.volumes = replaced
+      ? storage.volumes.map((existing) => (existing.id === editId ? volume : existing))
+      : storage.volumes.concat([volume]);
+    storage.writePolicy = normalizeStorageWritePolicy(storage.writePolicy, storage.volumes);
+    state.storageVolumeEditId = volume.id;
+    await persistStorageConfig(storage, tr("storageVolumeSaved", "Том хранения сохранён"));
+  }
+
+  async function deleteStorageVolume() {
+    const storage = currentStorageConfig();
+    const volumeId = state.storageVolumeEditId;
+    if (!volumeId) throw new Error(tr("selectStorageVolume", "Выберите том хранения"));
+    if (storage.volumes.length <= 1) {
+      throw new Error(tr("cannotDeleteLastStorageVolume", "Нельзя удалить последний том хранения"));
+    }
+    if (!window.confirm(tr("confirmDeleteStorageVolume", "Удалить том хранения {volumeId} из конфигурации?", { volumeId }))) return;
+
+    storage.volumes = storage.volumes.filter((volume) => volume.id !== volumeId);
+    storage.writePolicy = normalizeStorageWritePolicy(storage.writePolicy, storage.volumes);
+    state.storageVolumeEditId = storage.volumes[0] ? storage.volumes[0].id : "";
+    await persistStorageConfig(storage, tr("storageVolumeDeleted", "Том хранения удалён из конфигурации"));
+  }
+
+  async function persistStorageConfig(storage, message) {
+    if (state.storageConfigBusy) return;
+    state.storageConfigBusy = true;
+    renderStorageVolumes();
+
+    try {
+      const data = await jsonApi("/api/config", "PATCH", { storage });
+      state.serverConfig = data || {};
+      await loadStorageVolumes();
+      toast(message || tr("storageConfigSaved", "Настройки хранилища сохранены"));
+    } finally {
+      state.storageConfigBusy = false;
+      renderStorageVolumes();
+    }
+  }
+
   function renderServerConfig() {
     els.globalConfigFields.forEach((field) => {
       const key = field.dataset.globalConfigField;
@@ -1645,6 +1730,230 @@
     renderAdminSession();
   }
 
+  function renderStorageConfigControls() {
+    const storage = currentStorageConfig();
+    const volumes = storage.volumes;
+    const writePolicy = normalizeStorageWritePolicy(storage.writePolicy, volumes);
+
+    setSelectValue(els.storageModeSelect, storage.mode || "single_volume");
+    if (els.storageRequireMountpointsCheck) {
+      els.storageRequireMountpointsCheck.checked = storage.requireMountpoints === true;
+    }
+    setSelectValue(els.storagePolicyTypeSelect, writePolicy.type || "single");
+    setSelectValue(els.storagePolicyScopeSelect, writePolicy.scope || "global");
+    replaceStorageVolumeOptions(els.storagePolicyVolumeSelect, volumes, writePolicy.volumeId);
+    setSelectValue(els.storagePolicyFallbackSelect, writePolicy.fallback === "least_used" ? "least_used" : "");
+
+    const selectedVolume = selectedStorageVolume(volumes);
+    renderStorageVolumeForm(selectedVolume);
+
+    const busy = state.storageConfigBusy || Boolean(state.storageVolumeBusy);
+    [
+      els.storageModeSelect,
+      els.storageRequireMountpointsCheck,
+      els.storagePolicyTypeSelect,
+      els.storagePolicyScopeSelect,
+      els.storagePolicyVolumeSelect,
+      els.storagePolicyFallbackSelect,
+      els.storageVolumeIdInput,
+      els.storageVolumeRootInput,
+      els.storageVolumeWeightInput,
+      els.storageVolumeMaxUsageInput,
+      els.storageVolumeMinFreeInput,
+      els.storageVolumeRoleInput,
+      els.storageVolumeEnabledCheck,
+      els.storageVolumeWritableCheck,
+      els.storageVolumeDelete,
+      els.storageVolumeNew
+    ].forEach((field) => {
+      if (field) field.disabled = busy;
+    });
+    [els.storageConfigForm, els.storageVolumeForm].forEach((form) => {
+      if (!form) return;
+      form.querySelectorAll("button").forEach((button) => {
+        button.disabled = busy;
+      });
+    });
+    if (els.storageVolumeDelete) {
+      els.storageVolumeDelete.disabled = busy || !selectedVolume || volumes.length <= 1;
+    }
+  }
+
+  function renderStorageVolumeForm(volume) {
+    const creatingNew = state.storageVolumeEditId === "";
+    if (!els.storageVolumeForm) return;
+
+    if (!volume || creatingNew) {
+      setFieldValue(els.storageVolumeIdInput, "");
+      setFieldValue(els.storageVolumeRootInput, "");
+      setFieldValue(els.storageVolumeWeightInput, "1");
+      setFieldValue(els.storageVolumeMaxUsageInput, "");
+      setFieldValue(els.storageVolumeMinFreeInput, "");
+      setFieldValue(els.storageVolumeRoleInput, "");
+      if (els.storageVolumeEnabledCheck) els.storageVolumeEnabledCheck.checked = true;
+      if (els.storageVolumeWritableCheck) els.storageVolumeWritableCheck.checked = true;
+      return;
+    }
+
+    setFieldValue(els.storageVolumeIdInput, volume.id || "");
+    setFieldValue(els.storageVolumeRootInput, volume.root || "");
+    setFieldValue(els.storageVolumeWeightInput, String(volume.weight || 1));
+    setFieldValue(els.storageVolumeMaxUsageInput, volume.maxUsagePercent == null ? "" : String(volume.maxUsagePercent));
+    setFieldValue(els.storageVolumeMinFreeInput, volume.minFreeBytes == null ? "" : String(volume.minFreeBytes));
+    setFieldValue(els.storageVolumeRoleInput, volume.role || "");
+    if (els.storageVolumeEnabledCheck) els.storageVolumeEnabledCheck.checked = volume.enabled !== false;
+    if (els.storageVolumeWritableCheck) {
+      els.storageVolumeWritableCheck.checked =
+        volume.configuredWritable == null ? volume.writable !== false : volume.configuredWritable !== false;
+    }
+  }
+
+  function setFieldValue(field, value) {
+    if (field) field.value = value == null ? "" : String(value);
+  }
+
+  function setSelectValue(select, value) {
+    if (!select) return;
+    select.value = value == null ? "" : String(value);
+  }
+
+  function replaceStorageVolumeOptions(select, volumes, selectedValue) {
+    if (!select) return;
+    select.replaceChildren(
+      ...volumes.map((volume) => {
+        const option = document.createElement("option");
+        option.value = volume.id || "";
+        option.textContent = volume.root ? `${volume.id} · ${volume.root}` : volume.id || "";
+        return option;
+      })
+    );
+    select.value = selectedValue && volumes.some((volume) => volume.id === selectedValue)
+      ? selectedValue
+      : volumes[0]
+      ? volumes[0].id
+      : "";
+  }
+
+  function currentStorageConfig() {
+    const storage = state.storageStatus || (state.serverConfig && state.serverConfig.storage) || {};
+    const volumes = Array.isArray(storage.volumes) ? storage.volumes.map(storageVolumeConfig) : [];
+    const normalizedVolumes = volumes.length > 0 ? volumes : [defaultStorageVolumeConfig()];
+
+    return {
+      mode: storage.mode || (normalizedVolumes.length > 1 ? "multi_volume" : "single_volume"),
+      requireMountpoints: storage.requireMountpoints === true,
+      volumes: normalizedVolumes,
+      writePolicy: normalizeStorageWritePolicy(storage.writePolicy || {}, normalizedVolumes)
+    };
+  }
+
+  function defaultStorageVolumeConfig() {
+    const root = state.serverConfig && state.serverConfig.dvrRoot ? state.serverConfig.dvrRoot : "/var/dvr";
+    return {
+      id: "default",
+      root,
+      enabled: true,
+      writable: true,
+      weight: 1,
+      role: "primary"
+    };
+  }
+
+  function storageVolumeConfig(volume) {
+    const result = {
+      id: String(volume.id || "").trim(),
+      root: String(volume.root || "").trim(),
+      enabled: volume.enabled !== false,
+      writable:
+        volume.configuredWritable == null ? volume.writable !== false : volume.configuredWritable !== false,
+      weight: positiveInteger(volume.weight, 1)
+    };
+    const minFreeBytes = optionalInteger(volume.minFreeBytes);
+    const maxUsagePercent = optionalInteger(volume.maxUsagePercent);
+    const role = typeof volume.role === "string" ? volume.role.trim() : "";
+    if (minFreeBytes != null) result.minFreeBytes = minFreeBytes;
+    if (maxUsagePercent != null) result.maxUsagePercent = maxUsagePercent;
+    if (role) result.role = role;
+    return result;
+  }
+
+  function storageVolumePayloadFromControls() {
+    const id = (els.storageVolumeIdInput && els.storageVolumeIdInput.value.trim()) || "";
+    const root = (els.storageVolumeRootInput && els.storageVolumeRootInput.value.trim()) || "";
+    if (!id) throw new Error(tr("storageVolumeIdRequired", "Введите ID тома"));
+    if (!/^[A-Za-z0-9_.-]+$/.test(id)) {
+      throw new Error(tr("storageVolumeIdInvalid", "ID тома может содержать только буквы, цифры, точку, подчёркивание и дефис"));
+    }
+    if (!root || !root.startsWith("/")) {
+      throw new Error(tr("storageVolumeRootRequired", "Root тома должен быть абсолютным путём"));
+    }
+
+    const result = {
+      id,
+      root,
+      enabled: Boolean(els.storageVolumeEnabledCheck && els.storageVolumeEnabledCheck.checked),
+      writable: Boolean(els.storageVolumeWritableCheck && els.storageVolumeWritableCheck.checked),
+      weight: positiveInteger(els.storageVolumeWeightInput && els.storageVolumeWeightInput.value, 1)
+    };
+    const minFreeBytes = optionalInteger(els.storageVolumeMinFreeInput && els.storageVolumeMinFreeInput.value);
+    const maxUsagePercent = optionalInteger(els.storageVolumeMaxUsageInput && els.storageVolumeMaxUsageInput.value);
+    const role = (els.storageVolumeRoleInput && els.storageVolumeRoleInput.value.trim()) || "";
+    if (maxUsagePercent != null && (maxUsagePercent < 1 || maxUsagePercent > 100)) {
+      throw new Error(tr("storageMaxUsageInvalid", "Max usage должен быть от 1 до 100"));
+    }
+    if (minFreeBytes != null) result.minFreeBytes = minFreeBytes;
+    if (maxUsagePercent != null) result.maxUsagePercent = maxUsagePercent;
+    if (role) result.role = role;
+    return result;
+  }
+
+  function normalizeStorageWritePolicy(policy, volumes) {
+    const volumeIds = volumes.map((volume) => volume.id).filter(Boolean);
+    const firstId = volumeIds[0] || "default";
+    const type = ["single", "round_robin", "weighted_round_robin", "least_used"].includes(policy && policy.type)
+      ? policy.type
+      : "single";
+    const scope = policy && policy.scope === "camera" ? "camera" : "global";
+    const requestedVolumeId = policy && policy.volumeId ? String(policy.volumeId) : firstId;
+    const volumeId = volumeIds.includes(requestedVolumeId) ? requestedVolumeId : firstId;
+    const fallback = policy && policy.fallback === "least_used" ? "least_used" : null;
+    const normalized = { type, scope, volumeId };
+    if (fallback) normalized.fallback = fallback;
+    return normalized;
+  }
+
+  function selectedStorageVolume(volumes) {
+    if (state.storageVolumeEditId === "") return null;
+    const selected = volumes.find((volume) => volume.id === state.storageVolumeEditId) || volumes[0] || null;
+    if (selected && state.storageVolumeEditId == null) state.storageVolumeEditId = selected.id;
+    if (selected && state.storageVolumeEditId && selected.id !== state.storageVolumeEditId) {
+      state.storageVolumeEditId = selected.id;
+    }
+    return selected;
+  }
+
+  function selectStorageVolumeForEdit(volumeId) {
+    state.storageVolumeEditId = volumeId || null;
+    renderStorageVolumes();
+  }
+
+  function startNewStorageVolume() {
+    state.storageVolumeEditId = "";
+    renderStorageVolumes();
+    if (els.storageVolumeIdInput) els.storageVolumeIdInput.focus();
+  }
+
+  function positiveInteger(value, fallback) {
+    const parsed = Number(value);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
+  function optionalInteger(value) {
+    if (value == null || String(value).trim() === "") return null;
+    const parsed = Number(value);
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+
   function syncPreviewJpegToggle() {
     const previewEnabled = document.querySelector('[data-global-config-field="previewEnabled"]');
     const previewJpegEnabled = document.querySelector('[data-global-config-field="previewJpegEnabled"]');
@@ -1665,6 +1974,7 @@
     const summary = storage.summary || {};
     const volumes = Array.isArray(storage.volumes) ? storage.volumes : [];
     const health = storageHealth(summary);
+    renderStorageConfigControls();
 
     if (els.storageStatusBadge) {
       els.storageStatusBadge.textContent = health.label;
@@ -1706,6 +2016,7 @@
   function storageVolumeItem(volume) {
     const item = document.createElement("div");
     item.className = "storage-volume-item";
+    item.classList.toggle("is-selected", volume.id && volume.id === state.storageVolumeEditId);
 
     const head = document.createElement("div");
     head.className = "storage-volume-item-head";
@@ -1784,6 +2095,9 @@
     const actions = document.createElement("div");
     actions.className = "storage-volume-actions";
     [
+      ["edit", tr("edit", "Изменить"), ""],
+      ["audit", tr("storageAudit", "Проверить"), ""],
+      ["drain", tr("storageDrain", "Вывести из записи"), ""],
       volume.enabled ? ["disable", tr("storageDisable", "Выключить"), "danger"] : ["enable", tr("storageEnable", "Включить"), ""],
       volume.configuredWritable
         ? ["writable-off", tr("storageWriteOffAction", "Выключить запись"), ""]
@@ -1796,7 +2110,7 @@
       button.dataset.storageVolumeId = volume.id || "";
       button.textContent = label;
       if (className) button.className = className;
-      button.disabled = Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
+      button.disabled = state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
       actions.appendChild(button);
     });
     item.appendChild(actions);
@@ -2126,6 +2440,10 @@
 
   async function runStorageVolumeAction(volumeId, action) {
     if (!volumeId || !action || state.storageVolumeBusy) return;
+    if (action === "edit") {
+      selectStorageVolumeForEdit(volumeId);
+      return;
+    }
     const confirmActions = new Set(["disable", "drain", "rebuild-catalog"]);
     if (
       confirmActions.has(action) &&
@@ -2239,6 +2557,8 @@
 
   function storageActionLabel(action) {
     switch (action) {
+      case "edit":
+        return tr("edit", "Изменить");
       case "disable":
         return tr("storageDisable", "Выключить");
       case "enable":
@@ -7814,6 +8134,18 @@
     }
     if (els.refreshStorageVolumes) {
       els.refreshStorageVolumes.addEventListener("click", () => guarded(loadStorageVolumes));
+    }
+    if (els.storageConfigForm) {
+      els.storageConfigForm.addEventListener("submit", (event) => guarded(() => saveStorageConfig(event)));
+    }
+    if (els.storageVolumeForm) {
+      els.storageVolumeForm.addEventListener("submit", (event) => guarded(() => saveStorageVolume(event)));
+    }
+    if (els.storageVolumeNew) {
+      els.storageVolumeNew.addEventListener("click", startNewStorageVolume);
+    }
+    if (els.storageVolumeDelete) {
+      els.storageVolumeDelete.addEventListener("click", () => guarded(deleteStorageVolume));
     }
     if (els.storageVolumeList) {
       els.storageVolumeList.addEventListener("click", (event) => {
