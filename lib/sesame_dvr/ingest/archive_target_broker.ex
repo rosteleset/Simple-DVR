@@ -10,6 +10,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Native.FFmpegIngest
 
@@ -120,20 +121,18 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            hour_path: Path.dirname(segment_path),
            segment_path: segment_path
          },
+         segment_metadata <- segment_metadata(duration),
          :ok <-
-           FileContract.register_archive_segment(target,
-             segment_duration: config.segment_duration,
-             segment_metadata: %{
-               duration: duration,
-               duration_exact: is_number(duration) and duration > 0
-             }
-           ) do
+           ArchiveIndexQueue.enqueue([
+             {target,
+              [segment_duration: config.segment_duration, segment_metadata: segment_metadata]}
+           ]) do
       SegmentIndex.segment_created(camera_name, segment_path, %{
         relative: relative,
         volume_id: volume_id,
         layout: :archive_fmp4,
-        duration: duration,
-        duration_exact: is_number(duration) and duration > 0
+        duration: Map.get(segment_metadata, :duration),
+        duration_exact: Map.get(segment_metadata, :duration_exact, false)
       })
 
       :ok
@@ -146,6 +145,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     error -> {:error, Exception.message(error)}
   catch
     kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp segment_metadata(duration) when is_number(duration) and duration > 0 do
+    %{
+      duration: duration,
+      duration_exact: true,
+      source_timing: %{source: "native_archive_fmp4_direct"},
+      debug: %{writer: "archive_fmp4_direct"}
+    }
+  end
+
+  defp segment_metadata(_duration) do
+    %{
+      duration_exact: false,
+      source_timing: %{source: "native_archive_fmp4_direct"},
+      debug: %{writer: "archive_fmp4_direct"}
+    }
   end
 
   defp fetch_volume(%Config{} = config, volume_id) do
