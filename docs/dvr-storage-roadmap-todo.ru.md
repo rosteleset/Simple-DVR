@@ -693,6 +693,9 @@ Legacy URLs may remain supported while old player/cache links exist:
   - last error.
 - [x] Add volume status fields:
   - active writes.
+- [x] Expose the same informational `productionReadiness` diagnostics through
+  `GET /api/storage/volumes` for UI warnings without blocking supported
+  same-filesystem or non-mountpoint layouts.
 - [x] Add actions:
   - [x] enable/disable volume;
   - [x] writable on/off;

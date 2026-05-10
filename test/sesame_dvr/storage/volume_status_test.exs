@@ -187,11 +187,67 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "includes non-blocking production readiness diagnostics" do
+    root = tmp_dir()
+    root_a = Path.join(root, "a")
+    root_b = Path.join(root, "b")
+    volume_a = %Volume{id: "dvr-a", root: root_a}
+    volume_b = %Volume{id: "dvr-b", root: root_b}
+
+    Enum.each([volume_a, volume_b], &File.mkdir_p!(&1.root))
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b]
+      }
+    }
+
+    mountinfo = """
+    1 0 8:1 / / rw,relatime - ext4 /dev/root rw
+    2 1 8:2 / #{volume_a.root} rw,relatime - ext4 /dev/sdb1 rw
+    3 1 8:3 / #{volume_b.root} rw,relatime - ext4 /dev/sdc1 rw
+    """
+
+    same_filesystem =
+      VolumeStatus.snapshot(config,
+        mountinfo: mountinfo,
+        df: fn
+          ^root_a -> {:ok, disk("/dev/shared", 200, 300, 40)}
+          ^root_b -> {:ok, disk("/dev/shared", 200, 300, 40)}
+        end
+      )
+
+    assert same_filesystem.summary.writable == 2
+    assert same_filesystem.productionReadiness.ready == false
+    assert "volumes_share_filesystem" in same_filesystem.productionReadiness.reasons
+    assert same_filesystem.productionReadiness.distinctFilesystems == 1
+
+    distinct_filesystems =
+      VolumeStatus.snapshot(config,
+        mountinfo: mountinfo,
+        df: fn
+          ^root_a -> {:ok, disk("/dev/sdb1", 200, 300, 40)}
+          ^root_b -> {:ok, disk("/dev/sdc1", 200, 300, 40)}
+        end
+      )
+
+    assert distinct_filesystems.productionReadiness.ready == true
+    assert distinct_filesystems.productionReadiness.reasons == []
+    assert distinct_filesystems.productionReadiness.distinctFilesystems == 2
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp volume(snapshot, id), do: Enum.find(snapshot.volumes, &(&1.id == id))
 
   defp disk(available, used, percent) do
+    disk("/dev/test", available, used, percent)
+  end
+
+  defp disk(filesystem, available, used, percent) do
     %{
-      filesystem: "/dev/test",
+      filesystem: filesystem,
       availableBytes: available,
       usedBytes: used,
       totalBytes: available + used,

@@ -35,7 +35,57 @@ defmodule SesameDvr.Storage.VolumeStatus do
       requireMountpoints: storage.require_mountpoints,
       writePolicy: write_policy(storage.write_policy),
       summary: summary(volumes),
+      productionReadiness: production_readiness(%{volumes: volumes}),
       volumes: volumes
+    }
+  end
+
+  def production_readiness(%{volumes: volumes}) when is_list(volumes) do
+    enabled = Enum.filter(volumes, &volume_enabled?/1)
+    online = Enum.filter(enabled, &Map.get(&1, :online))
+    writable = Enum.filter(enabled, &Map.get(&1, :writable))
+    exact_mountpoints = Enum.filter(enabled, &Map.get(&1, :exactMountpoint))
+    filesystem_groups = filesystem_groups(enabled)
+
+    shared_filesystems =
+      Enum.filter(filesystem_groups, &(length(Map.get(&1, :volumeIds, [])) > 1))
+
+    reasons =
+      []
+      |> maybe_reason(length(enabled) < 2, "less_than_two_enabled_volumes")
+      |> maybe_reason(length(online) < 2, "less_than_two_online_volumes")
+      |> maybe_reason(length(writable) < 2, "less_than_two_writable_volumes")
+      |> maybe_reason(
+        length(exact_mountpoints) < length(enabled),
+        "volumes_are_not_exact_mountpoints"
+      )
+      |> maybe_reason(shared_filesystems != [], "volumes_share_filesystem")
+      |> maybe_reason(filesystem_groups == [], "volume_filesystem_unknown")
+
+    %{
+      ready: reasons == [],
+      reasons: Enum.reverse(reasons),
+      requiredVolumes: 2,
+      enabledVolumes: length(enabled),
+      onlineVolumes: length(online),
+      writableVolumes: length(writable),
+      exactMountpointVolumes: length(exact_mountpoints),
+      distinctFilesystems: length(filesystem_groups),
+      sharedFilesystemGroups: shared_filesystems
+    }
+  end
+
+  def production_readiness(_status_snapshot) do
+    %{
+      ready: false,
+      reasons: ["volume_status_unavailable"],
+      requiredVolumes: 2,
+      enabledVolumes: 0,
+      onlineVolumes: 0,
+      writableVolumes: 0,
+      exactMountpointVolumes: 0,
+      distinctFilesystems: 0,
+      sharedFilesystemGroups: []
     }
   end
 
@@ -134,6 +184,24 @@ defmodule SesameDvr.Storage.VolumeStatus do
   end
 
   defp write_policy(_policy), do: nil
+
+  defp volume_enabled?(volume), do: Map.get(volume, :enabled, true)
+
+  defp filesystem_groups(volumes) do
+    volumes
+    |> Enum.group_by(&Map.get(&1, :filesystem))
+    |> Enum.reject(fn {filesystem, _volumes} -> is_nil(filesystem) or filesystem == "" end)
+    |> Enum.map(fn {filesystem, grouped} ->
+      %{
+        filesystem: filesystem,
+        volumeIds: grouped |> Enum.map(&Map.get(&1, :id)) |> Enum.reject(&is_nil/1) |> Enum.sort()
+      }
+    end)
+    |> Enum.sort_by(& &1.filesystem)
+  end
+
+  defp maybe_reason(reasons, true, reason), do: [reason | reasons]
+  defp maybe_reason(reasons, false, _reason), do: reasons
 
   defp mounted?(_root_exists?, mount, mounts, _disk_error) when mounts != [] do
     not is_nil(mount)

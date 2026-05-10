@@ -159,6 +159,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "storage" => %{
                "mode" => "multi_volume",
                "summary" => %{"total" => 1},
+               "productionReadiness" => %{
+                 "ready" => production_ready,
+                 "reasons" => production_reasons
+               },
                "volumes" => [
                  %{
                    "id" => "volume-a",
@@ -174,6 +178,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert is_integer(total_bytes)
     assert is_boolean(online)
+    assert is_boolean(production_ready)
+    assert is_list(production_reasons)
   end
 
   test "audits and rebuilds one storage volume catalog" do
