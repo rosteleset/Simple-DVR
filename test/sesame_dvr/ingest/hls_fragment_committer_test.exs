@@ -310,6 +310,46 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "commits second-level indexed fragments with distinct archive targets" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    volume = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    first_relative = "2026-05-09/12/20260509_120000_00001.m4s"
+    second_relative = "2026-05-09/12/20260509_120000_00002.m4s"
+
+    write_fragment(producer_dir, first_relative, "one")
+    write_fragment(producer_dir, second_relative, "two")
+    File.write!(Path.join(producer_dir, "init.mp4"), "init")
+
+    File.write!(Path.join(producer_dir, "index.m3u8"), """
+    #EXTM3U
+    #EXTINF:4.000,
+    #{first_relative}
+    #EXTINF:4.000,
+    #{second_relative}
+    """)
+
+    assert {_committed, events} =
+             HLSFragmentCommitter.commit_once(
+               config,
+               camera,
+               producer_dir,
+               "init.mp4",
+               MapSet.new(),
+               volume: volume
+             )
+
+    assert Enum.map(events, & &1.status) == [:committed, :committed]
+    assert [first_event, second_event] = events
+    assert first_event.target != second_event.target
+    assert String.ends_with?(first_event.target, "001.fmp4")
+    assert String.ends_with?(second_event.target, "002.fmp4")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "removes completed producer staging files on stop" do
     root = tmp_dir()
     producer_dir = Path.join(root, "producer/cam1")

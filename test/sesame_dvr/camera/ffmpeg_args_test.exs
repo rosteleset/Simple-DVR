@@ -39,8 +39,10 @@ defmodule SesameDvr.Camera.FFmpegArgsTest do
              "1",
              "-strftime_mkdir",
              "1",
+             "-hls_flags",
+             "second_level_segment_index",
              "-hls_segment_filename",
-             "/var/dvr/segments/cam1/%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s",
+             "/var/dvr/segments/cam1/%Y-%m-%d/%H/%Y%m%d_%H%M%S_%%05d.m4s",
              "/var/dvr/segments/cam1/index.m3u8"
            ]
   end

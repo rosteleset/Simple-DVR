@@ -1154,8 +1154,26 @@ fn parse_compact_segment_filename(filename: &str) -> Option<i64> {
         return None;
     }
 
-    let start = filename.len() - 19;
-    let candidate = &filename[start..];
+    let stem = &filename[..filename.len() - 4];
+    match stem.rsplit_once('_') {
+        Some((prefix, suffix))
+            if !suffix.is_empty() && suffix.as_bytes().iter().all(u8::is_ascii_digit) =>
+        {
+            parse_compact_timestamp_at_end(prefix).or_else(|| parse_compact_timestamp_at_end(stem))
+        }
+        _ => parse_compact_timestamp_at_end(stem),
+    }
+}
+
+fn parse_compact_timestamp_at_end(value: &str) -> Option<i64> {
+    if value.len() < 15 {
+        return None;
+    }
+
+    parse_compact_timestamp(&value[value.len() - 15..])
+}
+
+fn parse_compact_timestamp(candidate: &str) -> Option<i64> {
     let bytes = candidate.as_bytes();
 
     if bytes[8] != b'_'
@@ -1764,7 +1782,9 @@ mod tests {
     #[test]
     fn parses_compact_m4s_suffix() {
         assert!(parse_compact_segment_filename("20260504_120102.m4s").is_some());
+        assert!(parse_compact_segment_filename("20260504_120102_00042.m4s").is_some());
         assert!(parse_compact_segment_filename("prefix-20260504_120102.m4s").is_some());
+        assert!(parse_compact_segment_filename("prefix-20260504_120102_00042.m4s").is_some());
         assert_eq!(parse_compact_segment_filename("20260504_250102.m4s"), None);
     }
 
@@ -1775,6 +1795,7 @@ mod tests {
             Some(1_777_896_062)
         );
         assert!(parse_segment_filename("20260504_120102.m4s").is_some());
+        assert!(parse_segment_filename("20260504_120102_00042.m4s").is_some());
         assert_eq!(parse_segment_filename("bad.txt"), None);
     }
 

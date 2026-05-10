@@ -2684,6 +2684,7 @@ fn output_context(
     output_options.set("hls_fmp4_init_filename", &config.init_filename);
     output_options.set("strftime", "1");
     output_options.set("strftime_mkdir", "1");
+    output_options.set("hls_flags", "second_level_segment_index");
     output_options.set("hls_segment_filename", &config.segment_pattern);
 
     let octx = format::output_as(&config.playlist_path, "hls")

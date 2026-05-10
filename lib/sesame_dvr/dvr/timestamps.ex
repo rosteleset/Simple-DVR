@@ -13,6 +13,21 @@ defmodule SesameDvr.DVR.Timestamps do
     end
   end
 
+  def parse_segment_filename_unix_ms(filename) when is_binary(filename) do
+    case Regex.run(~r/^(\d+)\.fmp4$/i, filename, capture: :all_but_first) do
+      [unix_ms] ->
+        case Integer.parse(unix_ms) do
+          {unix_ms, ""} when unix_ms >= 0 -> {:ok, unix_ms}
+          _other -> {:error, :bad_filename}
+        end
+
+      _other ->
+        parse_compact_segment_filename_unix_ms(filename)
+    end
+  end
+
+  def parse_segment_filename_unix_ms(_filename), do: {:error, :bad_filename}
+
   defp parse_segment_filename_fallback(filename) do
     if SesameDvr.segment_index_elixir_fallback_allowed?() do
       parse_segment_filename_elixir(filename)
@@ -30,16 +45,26 @@ defmodule SesameDvr.DVR.Timestamps do
         end
 
       _other ->
-        parse_compact_segment_filename(filename)
+        case parse_compact_segment_filename_unix_ms(filename) do
+          {:ok, unix_ms} -> {:ok, div(unix_ms, 1_000)}
+          {:error, _reason} = error -> error
+        end
     end
   end
 
-  defp parse_compact_segment_filename(filename) do
-    case Regex.run(~r/(\d{8})_(\d{6})\.m4s$/i, filename, capture: :all_but_first) do
+  defp parse_compact_segment_filename_unix_ms(filename) do
+    case Regex.run(~r/(\d{8})_(\d{6})(?:_(\d+))?\.m4s$/i, filename, capture: :all_but_first) do
       [date, time] ->
         with {:ok, naive} <- naive_from_compact(date, time),
              {:ok, unix} <- local_naive_to_unix(naive) do
-          {:ok, unix}
+          {:ok, unix * 1_000}
+        end
+
+      [date, time, sequence] ->
+        with {:ok, naive} <- naive_from_compact(date, time),
+             {:ok, unix} <- local_naive_to_unix(naive),
+             {:ok, offset_ms} <- second_level_offset_ms(sequence) do
+          {:ok, unix * 1_000 + offset_ms}
         end
 
       _other ->
@@ -118,6 +143,13 @@ defmodule SesameDvr.DVR.Timestamps do
       {:ok, naive}
     else
       _other -> {:error, :bad_datetime}
+    end
+  end
+
+  defp second_level_offset_ms(sequence) do
+    case Integer.parse(sequence) do
+      {sequence, ""} when sequence >= 0 -> {:ok, rem(sequence, 1_000)}
+      _other -> {:error, :bad_filename}
     end
   end
 

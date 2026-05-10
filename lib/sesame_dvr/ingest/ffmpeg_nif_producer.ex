@@ -198,7 +198,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       camera_name: camera.name,
       source: camera.source,
       playlist_path: Path.join(output_dir, "index.m3u8"),
-      segment_pattern: Path.join(output_dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S.m4s"),
+      segment_pattern: Path.join(output_dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S_%%05d.m4s"),
       init_filename: init_filename,
       segment_duration: config.segment_duration,
       rtsp_transport_tcp: rtsp_source?(camera.source),

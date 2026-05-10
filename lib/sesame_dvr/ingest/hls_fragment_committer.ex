@@ -198,8 +198,8 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   end
 
   defp segment_unix_ms(path) do
-    case path |> Path.basename() |> Timestamps.parse_segment_filename() do
-      {:ok, unix} -> {:ok, unix * 1_000}
+    case path |> Path.basename() |> Timestamps.parse_segment_filename_unix_ms() do
+      {:ok, unix_ms} -> {:ok, unix_ms}
       {:error, _reason} = error -> error
     end
   end

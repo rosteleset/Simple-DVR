@@ -125,6 +125,7 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
 
       assert {:ok, unix} = SegmentIndex.parse_segment_filename("20260504_120102.m4s")
       assert is_integer(unix)
+      assert SegmentIndex.parse_segment_filename("20260504_120102_00042.m4s") == {:ok, unix}
       assert SegmentIndex.parse_segment_filename("bad.txt") == {:error, :bad_filename}
     else
       assert true
