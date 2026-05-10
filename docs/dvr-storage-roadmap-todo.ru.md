@@ -768,6 +768,17 @@ Legacy URLs may remain supported while old player/cache links exist:
       `segments=84680`;
     - live HLS `EXT-X-MAP` init and media segment URLs for `cam1` returned
       `200 OK` locally and through external HTTPS nginx.
+  - [x] `rbt.sesameware.com` simulated offline-volume smoke:
+    - `secondary` volume was temporarily disabled through `/api/config`;
+    - `default` stayed online/writable and all 4 active writes continued on it;
+    - live HLS for `cam1` continued to read current `default` segment URLs with
+      `200 OK`;
+    - smoke while `secondary` was disabled reported `status=warning`,
+      `online_volumes=1`, `writable_volumes=1`, `skipped_volumes=1`,
+      `cameras_with_gaps=4`, `missing_latest_files=0`;
+    - after re-enabling `secondary`, smoke returned to `status=ok`,
+      `online_volumes=2`, `writable_volumes=2`, `cameras_with_gaps=0`,
+      `missing_latest_files=0`.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
