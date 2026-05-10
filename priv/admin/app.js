@@ -754,7 +754,7 @@
 
     state.updateStarting = true;
     state.updateAwaitingCompletion = true;
-    showUpdateProgressPanel();
+    showUpdateProgressPanel({ focusSettings: true });
     renderUpdateStatus();
 
     try {
@@ -798,9 +798,9 @@
     }
   }
 
-  function showUpdateProgressPanel() {
+  function showUpdateProgressPanel(options = {}) {
     if (els.updateDetailsToggle) els.updateDetailsToggle.open = true;
-    if (state.activePage !== "settings") switchPage("settings");
+    if (options.focusSettings && state.activePage !== "settings") switchPage("settings");
   }
 
   function noteUpdateReconnect(error) {

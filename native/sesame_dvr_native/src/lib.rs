@@ -7,8 +7,9 @@ use ffmpeg::{
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, Error, NifResult, ResourceArc, Term};
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs;
+use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -856,6 +857,54 @@ fn positive_u32(value: i32) -> Option<u32> {
     u32::try_from(value).ok().filter(|value| *value > 0)
 }
 
+extern "C" fn ingest_interrupt_callback(opaque: *mut libc::c_void) -> libc::c_int {
+    if opaque.is_null() {
+        return 0;
+    }
+
+    let shared = unsafe { &*(opaque as *const SharedState) };
+    if shared.stop.load(Ordering::Relaxed) {
+        1
+    } else {
+        0
+    }
+}
+
+fn input_with_dictionary_interrupt(
+    source: &str,
+    options: Dictionary,
+    shared: &Arc<SharedState>,
+) -> Result<format::context::Input, ffmpeg::Error> {
+    unsafe {
+        let mut ps = ffi::avformat_alloc_context();
+        if ps.is_null() {
+            return Err(ffmpeg::Error::Bug);
+        }
+
+        (*ps).interrupt_callback = ffi::AVIOInterruptCB {
+            callback: Some(ingest_interrupt_callback),
+            opaque: Arc::as_ptr(shared) as *mut libc::c_void,
+        };
+
+        let source = CString::new(source).map_err(|_| ffmpeg::Error::InvalidData)?;
+        let mut opts = options.disown();
+        let res = ffi::avformat_open_input(&mut ps, source.as_ptr(), ptr::null_mut(), &mut opts);
+
+        Dictionary::own(opts);
+
+        match res {
+            0 => match ffi::avformat_find_stream_info(ps, ptr::null_mut()) {
+                r if r >= 0 => Ok(format::context::Input::wrap(ps)),
+                e => {
+                    ffi::avformat_close_input(&mut ps);
+                    Err(ffmpeg::Error::from(e))
+                }
+            },
+            e => Err(ffmpeg::Error::from(e)),
+        }
+    }
+}
+
 fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
     let mut input_options = Dictionary::new();
 
@@ -866,7 +915,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     }
 
     let input_open_start = Instant::now();
-    let mut ictx = format::input_with_dictionary(&config.source, input_options)
+    let mut ictx = input_with_dictionary_interrupt(&config.source, input_options, &shared)
         .map_err(|e| format!("input_open_failed:{e}"))?;
     add_elapsed_ns(&shared.stats.input_open_ns, input_open_start);
     store_metadata(&shared, input_metadata(&ictx));
