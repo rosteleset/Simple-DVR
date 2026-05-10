@@ -7,7 +7,6 @@
   const MOTION_VIEW_BUCKET_SECONDS = 10;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
   const MOTION_PLAYBACK_MERGE_GAP_SECONDS = 10;
-  const ARCHIVE_AUTO_CONTINUE_GAP_SECONDS = 15;
   const SEEK_STEP_SECONDS = 30;
   const KEYBOARD_SEEK_SECONDS = 15;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
@@ -828,7 +827,7 @@
     }
 
     const nextRange = nextArchiveRange(archiveEnd);
-    if (!nextRange || nextRange.from > archiveEnd + ARCHIVE_AUTO_CONTINUE_GAP_SECONDS) return;
+    if (!nextRange) return;
 
     playArchiveAt(nextRange.from).catch((error) => setStatus(error.message || String(error), "error"));
   }
