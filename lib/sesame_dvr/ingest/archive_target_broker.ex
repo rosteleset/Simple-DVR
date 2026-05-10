@@ -138,7 +138,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
              {target,
               [segment_duration: config.segment_duration, segment_metadata: segment_metadata]}
            ]) do
-      SegmentIndex.segment_created(camera_name, segment_path, %{
+      notify_segment_index(context, camera_name, segment_path, %{
         relative: relative,
         volume_id: volume_id,
         layout: :archive_fmp4,
@@ -185,6 +185,25 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp notify_segment_index(
+         %{segment_index_pids_by_name: pids_by_name},
+         camera_name,
+         path,
+         metadata
+       ) do
+    case Map.get(pids_by_name, camera_name) do
+      pid when is_pid(pid) ->
+        if Process.alive?(pid) do
+          SegmentIndex.segment_created_pid(pid, path, metadata)
+        else
+          SegmentIndex.segment_created(camera_name, path, metadata)
+        end
+
+      _other ->
+        SegmentIndex.segment_created(camera_name, path, metadata)
+    end
+  end
+
   defp config_context(%{config_cache: %{cached_at_ms: cached_at_ms} = cache} = state)
        when is_integer(cached_at_ms) do
     now_ms = System.monotonic_time(:millisecond)
@@ -212,8 +231,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     %{
       config: config,
       cameras_by_name: Map.new(config.cameras, &{&1.name, &1}),
-      volumes_by_id: config |> Config.storage_volumes() |> Map.new(&{&1.id, &1})
+      volumes_by_id: config |> Config.storage_volumes() |> Map.new(&{&1.id, &1}),
+      segment_index_pids_by_name: segment_index_pids_by_name(config)
     }
+  end
+
+  defp segment_index_pids_by_name(%Config{} = config) do
+    config.cameras
+    |> Enum.reduce(%{}, fn %Camera{name: camera_name}, acc ->
+      case SegmentIndex.pid(camera_name) do
+        {:ok, pid} -> Map.put(acc, camera_name, pid)
+        :error -> acc
+      end
+    end)
   end
 
   defp option_ms(opts, key, default, min) do

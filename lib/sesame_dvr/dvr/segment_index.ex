@@ -70,15 +70,27 @@ defmodule SesameDvr.DVR.SegmentIndex do
     GenServer.call(Names.segment_index(camera_name), :ranges)
   end
 
+  def pid(camera_name) when is_binary(camera_name) do
+    case lookup_segment_index(camera_name) do
+      [{pid, _value}] -> {:ok, pid}
+      [] -> :error
+    end
+  end
+
   def segment_created(camera_name, full_path, metadata \\ %{})
       when is_binary(camera_name) and is_binary(full_path) do
     case lookup_segment_index(camera_name) do
       [{pid, _value}] ->
-        GenServer.cast(pid, {:segment_created, full_path, segment_metadata(metadata)})
+        segment_created_pid(pid, full_path, metadata)
 
       [] ->
         :ok
     end
+  end
+
+  def segment_created_pid(pid, full_path, metadata \\ %{})
+      when is_pid(pid) and is_binary(full_path) do
+    GenServer.cast(pid, {:segment_created, full_path, segment_metadata(metadata)})
   end
 
   def archive_changed(camera_name, reason \\ :external) when is_binary(camera_name) do
