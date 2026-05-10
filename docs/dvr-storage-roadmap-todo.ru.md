@@ -457,11 +457,14 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Wire explicit-storage `ranges/1`, `entries_in_range/3`, and
   `archive_playlist/3` through `CatalogReader` while leaving legacy mode on the
   existing SegmentIndex path.
-- [ ] Replace full historical in-memory `entries_array` ownership with:
-  - in-memory global catalog view;
-  - hot live cache;
-  - LRU hour index cache;
-  - range cache per camera.
+- [x] Replace full historical in-memory `entries_array` ownership for explicit
+  storage mode:
+  - catalog view is loaded from per-volume catalogs;
+  - live/range/archive reads use `CatalogReader`;
+  - LRU hour index cache is keyed by `{volume_id, hour_path, generation}`;
+  - `entries_array` remains empty in explicit storage SegmentIndex processes.
+- [ ] Retire legacy SingleVolume `entries_array` after rollout switches
+  SingleVolume through explicit storage by default.
 - [x] Keep public API compatibility:
   - [x] `live_entries/2`;
   - [x] `live_playlist/2`;
@@ -541,7 +544,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 ### Phase 8: self-initializing fMP4 writer
 
 - [ ] Add native writer mode in `ffmpeg_nif` for self-initializing `.fmp4`
-  segments.
+  segments as a later optimization after the bridge is validated in production.
 - [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
   - write NIF fragments into DVR temp staging;
   - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;
