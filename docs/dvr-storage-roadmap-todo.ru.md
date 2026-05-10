@@ -423,7 +423,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Store one catalog per volume:
   - `<volume.root>/.sesame-dvr/global_segment_catalog.term`;
   - atomic temp + rename writes.
-- [ ] Implement startup load:
+- [x] Implement startup load:
   - read all online volume catalogs;
   - merge into in-memory catalog;
   - mark missing/offline volume placements unavailable.
@@ -444,7 +444,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Add tests:
   - merge catalogs from two volumes.
 - [ ] Add tests:
-  - recover lost catalog from hour indexes;
+  - [x] recover lost catalog from hour indexes;
   - [x] detect duplicate/collision.
 
 ### Phase 4: SegmentIndex rewrite around catalog/hour indexes

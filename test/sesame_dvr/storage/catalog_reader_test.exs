@@ -88,6 +88,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
         status_snapshot: %{volumes: [%{id: "dvr-a", online: true}, %{id: "dvr-b", online: false}]}
       )
 
+    assert [%{id: "dvr-b", state: "offline"}] = view.unavailableVolumes
+
     assert [%{from: 1_778_342_400, duration: 4}] =
              CatalogReader.ranges(config, "cam1", view: view)
 
@@ -95,6 +97,29 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
       CatalogReader.entries_in_range(config, "cam1", 1_778_342_000, 1_778_350_000, view: view)
 
     assert Enum.map(entries, & &1.volume_id) == ["dvr-a"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "recovers a missing volume catalog when requested" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+
+    config = config([volume])
+    status_snapshot = online_status([volume])
+
+    view =
+      CatalogReader.load(config,
+        status_snapshot: status_snapshot,
+        ensure_catalogs: true
+      )
+
+    assert [%{from: 1_778_342_400, duration: 4}] =
+             CatalogReader.ranges(config, "cam1", view: view)
+
+    assert File.regular?(Path.join(volume.root, ".sesame-dvr/global_segment_catalog.term"))
 
     on_exit(fn -> File.rm_rf(root) end)
   end

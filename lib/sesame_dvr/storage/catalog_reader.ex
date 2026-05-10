@@ -17,6 +17,7 @@ defmodule SesameDvr.Storage.CatalogReader do
       Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
 
     online_ids = online_volume_ids(status_snapshot)
+    unavailable_volumes = unavailable_volumes(storage.volumes, status_snapshot, online_ids)
 
     volumes =
       storage.volumes
@@ -24,16 +25,12 @@ defmodule SesameDvr.Storage.CatalogReader do
 
     catalogs =
       volumes
-      |> Enum.flat_map(fn volume ->
-        case GlobalCatalog.load(volume) do
-          {:ok, catalog} -> [catalog]
-          :error -> []
-        end
-      end)
+      |> Enum.flat_map(&load_volume_catalog(&1, opts))
 
     %{
       catalog: GlobalCatalog.merge(catalogs),
-      volumesById: Map.new(volumes, &{&1.id, &1})
+      volumesById: Map.new(volumes, &{&1.id, &1}),
+      unavailableVolumes: unavailable_volumes
     }
   end
 
@@ -95,6 +92,44 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   defp online_volume_ids(_status_snapshot), do: MapSet.new()
+
+  defp unavailable_volumes(volumes, status_snapshot, online_ids) do
+    status_by_id =
+      case status_snapshot do
+        %{volumes: statuses} when is_list(statuses) -> Map.new(statuses, &{&1.id, &1})
+        _other -> %{}
+      end
+
+    volumes
+    |> Enum.reject(&MapSet.member?(online_ids, &1.id))
+    |> Enum.map(fn volume ->
+      status = Map.get(status_by_id, volume.id, %{})
+
+      %{
+        id: volume.id,
+        root: volume.root,
+        state: Map.get(status, :state, "offline"),
+        reason: Map.get(status, :lastError) || Map.get(status, :state, "offline")
+      }
+    end)
+  end
+
+  defp load_volume_catalog(%Volume{} = volume, opts) do
+    case GlobalCatalog.load(volume) do
+      {:ok, catalog} ->
+        [catalog]
+
+      :error ->
+        if Keyword.get(opts, :ensure_catalogs, false) do
+          case GlobalCatalog.rebuild(volume, opts) do
+            {:ok, catalog} -> [catalog]
+            _other -> []
+          end
+        else
+          []
+        end
+    end
+  end
 
   defp summary_ranges(%{summary: %{ranges: ranges}}) when is_list(ranges), do: ranges
   defp summary_ranges(_placement), do: []
