@@ -230,6 +230,48 @@ defmodule SesameDvr.Storage.MigrationTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "reverse-merge refuses to run while writers are active" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
+    second_unix_ms = 1_778_342_404_000
+
+    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000, "left")
+    second = write_segment(volume_b.root, "cam1", "2026/05/09/12", second_unix_ms, "right")
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]}
+    }
+
+    assert {:ok, report} =
+             Migration.run(config, :reverse_merge,
+               target_volume_id: "dvr-a",
+               status_snapshot: online_status(volume_a, volume_b),
+               active_writes: [
+                 %{cameraName: "cam1", volumeId: "dvr-b", path: second, running: true}
+               ]
+             )
+
+    target_second =
+      Path.join([
+        volume_a.root,
+        "segments",
+        "cam1",
+        "2026",
+        "05",
+        "09",
+        "12",
+        "#{second_unix_ms}.fmp4"
+      ])
+
+    assert report.status == "active_writes"
+    assert [%{cameraName: "cam1", volumeId: "dvr-b"}] = report.activeWrites
+    assert report.copied == []
+    refute File.exists?(target_second)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp online_status(%Volume{} = volume) do
     online_status([volume])
   end

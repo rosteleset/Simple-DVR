@@ -22,6 +22,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     --path PATH         Config path. Defaults to SESAME_DVR_CONFIG or /etc/sesame-dvr/config.json
     --target-volume ID  Target volume id for reverse-merge commands
     --include-legacy   Also audit implicit legacy SingleVolume storage
+    --allow-active-writes  Allow reverse-merge while writers are active
     --dry-run          Do not write catalogs/indexes
     --json             Print full JSON report
   """
@@ -31,6 +32,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     path: :string,
     target_volume: :string,
     include_legacy: :boolean,
+    allow_active_writes: :boolean,
     dry_run: :boolean,
     json: :boolean
   ]
@@ -76,7 +78,8 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     [
       dry_run: Keyword.get(opts, :dry_run, false),
       include_implicit_legacy?: Keyword.get(opts, :include_legacy, false),
-      target_volume_id: Keyword.get(opts, :target_volume)
+      target_volume_id: Keyword.get(opts, :target_volume),
+      allow_active_writes: Keyword.get(opts, :allow_active_writes, false)
     ]
   end
 

@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.Migration do
   @moduledoc false
 
   alias SesameDvr.Config
+  alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
@@ -62,6 +63,17 @@ defmodule SesameDvr.Storage.Migration do
          report
          |> Map.put(:command, :reverse_merge)
          |> Map.put(:dryRun, false)
+         |> Map.put(:copied, [])
+         |> Map.put(:kept, [])
+         |> Map.put(:copyErrors, [])}
+
+      active_writes = blocking_active_writes(config, opts) ->
+        {:ok,
+         report
+         |> Map.put(:command, :reverse_merge)
+         |> Map.put(:dryRun, false)
+         |> Map.put(:status, "active_writes")
+         |> Map.put(:activeWrites, active_writes)
          |> Map.put(:copied, [])
          |> Map.put(:kept, [])
          |> Map.put(:copyErrors, [])}
@@ -295,6 +307,17 @@ defmodule SesameDvr.Storage.Migration do
   end
 
   defp count_result(results, status), do: results |> results_for_status(status) |> length()
+
+  defp blocking_active_writes(config, opts) do
+    if Keyword.get(opts, :allow_active_writes, false) do
+      false
+    else
+      case ActiveWrites.list(config, opts) do
+        [] -> false
+        writes -> writes
+      end
+    end
+  end
 
   defp file_sha256(path) do
     path

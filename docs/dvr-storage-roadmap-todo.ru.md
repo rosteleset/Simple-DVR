@@ -640,8 +640,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   - add additional writable volumes;
   - run audit;
   - enable self-initializing fMP4 writer.
-- [ ] Reverse merge MultiVolume -> SingleVolume:
-  - [ ] stop writer or enter maintenance mode;
+- [x] Reverse merge MultiVolume -> SingleVolume:
+  - [x] stop writer or enter maintenance mode;
   - [x] copy segment files from all volumes into one target volume;
   - [x] identical duplicate files: keep one;
   - [x] same filename/time but different content: stop this hour and write conflict
