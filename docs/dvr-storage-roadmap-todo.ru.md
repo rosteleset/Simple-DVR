@@ -630,11 +630,11 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ### Phase 11: migration and reverse merge
 
-- [ ] SingleVolume -> new storage layer:
-  - normalize legacy root as volume;
-  - build `.hour_index.term` from legacy `.segment_index.term` and filesystem;
-  - write per-volume catalog;
-  - switch read path to catalog/hour indexes.
+- [x] SingleVolume -> new storage layer:
+  - [x] normalize legacy root as volume;
+  - [x] build `.hour_index.term` from legacy `.segment_index.term` and filesystem;
+  - [x] write per-volume catalog;
+  - [x] switch read path to catalog/hour indexes.
 - [ ] MultiVolume enablement:
   - add additional writable volumes;
   - run audit;
@@ -694,11 +694,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - write policy;
   - retention partial cleanup.
 - [ ] Integration tests:
-  - legacy SingleVolume -> new storage layer;
+  - [x] legacy SingleVolume -> new storage layer;
   - two temp volumes with archive query spanning both;
   - offline volume produces playback/status gaps;
   - reverse merge into one volume;
-  - crash recovery with stale/missing catalogs.
+  - [x] crash recovery with stale/missing catalogs.
 - [ ] Production smoke:
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
