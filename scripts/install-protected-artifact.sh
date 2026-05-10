@@ -845,7 +845,36 @@ write_nginx_proxy_locations() {
   local segments_dir="$2"
 
   cat >> "$site_path" <<EOF
-    location ^~ /dvr/v/ {
+    location ~ ^/dvr/v/default/(.+)\\.m4s$ {
+        alias $segments_dir/\$1.fmp4;
+        types {
+            video/mp4 mp4 m4s fmp4;
+        }
+        access_log off;
+        add_header Cache-Control no-cache always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if (\$request_method = OPTIONS) { return 204; }
+    }
+
+    location /dvr/v/default/ {
+        alias $segments_dir/;
+        types {
+            application/vnd.apple.mpegurl m3u8;
+            video/mp4 mp4 m4s fmp4;
+        }
+        access_log off;
+        add_header Cache-Control no-cache always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if (\$request_method = OPTIONS) { return 204; }
+    }
+
+    location /dvr/v/ {
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;

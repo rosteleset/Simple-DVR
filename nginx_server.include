@@ -1,12 +1,45 @@
 server {
 
     listen 8080 default_server;
+    location ~ ^/dvr/v/default/(.+)\.m4s$ {
+        alias /var/dvr/segments/$1.fmp4;
+
+        types {
+            video/mp4 mp4 m4s fmp4;
+        }
+        access_log off;
+        add_header Cache-Control no-cache;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+    }
+    location /dvr/v/default/ {
+        alias /var/dvr/segments/;
+
+        types {
+            application/vnd.apple.mpegurl m3u8;
+            video/mp4 mp4 m4s fmp4;
+        }
+        access_log off;
+        add_header Cache-Control no-cache;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+    }
+    location /dvr/v/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
+        add_header Cache-Control no-cache;
+    }
     location /dvr/ {
 	    alias /var/dvr/segments/;
 
 	    types {
     		application/vnd.apple.mpegurl m3u8;
-    		video/mp4 mp4 m4s;
+    		video/mp4 mp4 m4s fmp4;
 	    }
 		access_log off;
 	    add_header Cache-Control no-cache;
@@ -28,12 +61,48 @@ server {
 
     client_max_body_size 100M;
 
+	location ~ ^/dvr/v/default/(.+)\.m4s$ {
+	    alias /var/dvr/segments/$1.fmp4;
+
+	    types {
+    		video/mp4 mp4 m4s fmp4;
+	    }
+		access_log off;
+	    add_header Cache-Control no-cache;
+	    add_header Access-Control-Allow-Origin "*" always;
+	    add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+	    add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+	    add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+	}
+
+	location /dvr/v/default/ {
+	    alias /var/dvr/segments/;
+
+	    types {
+    		application/vnd.apple.mpegurl m3u8;
+    		video/mp4 mp4 m4s fmp4;
+	    }
+		access_log off;
+	    add_header Cache-Control no-cache;
+	    add_header Access-Control-Allow-Origin "*" always;
+	    add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+	    add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+	    add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+	}
+
+	location /dvr/v/ {
+	    proxy_pass http://127.0.0.1:3000;
+	    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	    proxy_set_header X-Real-IP $remote_addr;
+	    add_header Cache-Control no-cache;
+	}
+
 	location /dvr/ {
 	    alias /var/dvr/segments/;
 
 	    types {
     		application/vnd.apple.mpegurl m3u8;
-    		video/mp4 mp4 m4s;
+    		video/mp4 mp4 m4s fmp4;
 	    }
 		access_log off;
 	    add_header Cache-Control no-cache;
