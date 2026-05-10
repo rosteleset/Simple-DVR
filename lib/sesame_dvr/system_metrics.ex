@@ -36,13 +36,17 @@ defmodule SesameDvr.SystemMetrics do
     %{
       cache_ttl_ms: Keyword.get(opts, :cache_ttl_ms, @snapshot_cache_ttl_ms),
       include_process_samples: Keyword.get(opts, :include_process_samples, false),
+      include_beam_processes: Keyword.get(opts, :include_beam_processes, true),
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false)
     }
   end
 
   defp cached_snapshot(opts) do
     now_ms = System.monotonic_time(:millisecond)
-    key = {opts.include_process_samples, opts.include_beam_state_size}
+
+    key =
+      {opts.include_process_samples, opts.include_beam_processes, opts.include_beam_state_size}
+
     cache = :persistent_term.get(@snapshot_cache_key, %{})
 
     case Map.get(cache, key) do
@@ -1028,6 +1032,14 @@ defmodule SesameDvr.SystemMetrics do
   defp nginx_process_sample?(_process), do: false
 
   defp beam_process_snapshot(opts) do
+    if opts.include_beam_processes do
+      beam_process_snapshot_full(opts)
+    else
+      beam_process_snapshot_summary()
+    end
+  end
+
+  defp beam_process_snapshot_full(opts) do
     samples = beam_process_samples()
     top_memory = top_by(samples, :memoryBytes, @beam_top_limit)
 
@@ -1047,6 +1059,19 @@ defmodule SesameDvr.SystemMetrics do
     else
       snapshot
     end
+  end
+
+  defp beam_process_snapshot_summary do
+    %{
+      summary: %{
+        total: :erlang.system_info(:process_count),
+        totalMemoryBytes: :erlang.memory(:processes),
+        totalMessageQueueLen: nil
+      },
+      topMemory: [],
+      byInitialCall: [],
+      countsByModule: []
+    }
   end
 
   defp beam_process_samples do
