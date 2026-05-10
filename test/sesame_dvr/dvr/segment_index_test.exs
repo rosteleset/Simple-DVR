@@ -241,6 +241,14 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              %{unix: ^second_unix, volume_id: "dvr-b"}
            ] = SegmentIndex.entries_in_range(camera.name, first_unix - 1, second_unix + 5)
 
+    assert %{
+             total_count: 2,
+             entries: [
+               %{unix: ^first_unix, volume_id: "dvr-a"},
+               %{unix: ^second_unix, volume_id: "dvr-b"}
+             ]
+           } = SegmentIndex.live_entries(camera.name, 2)
+
     assert {:ok, playlist} =
              SegmentIndex.archive_playlist(camera.name, first_unix - 1, second_unix + 5)
 

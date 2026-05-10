@@ -69,6 +69,45 @@ defmodule SesameDvr.Storage.CatalogReader do
     |> then(&PlaylistEntries.build(config, camera_name, &1))
   end
 
+  def live_entries(%Config{} = config, camera_name, window, opts \\ [])
+      when is_binary(camera_name) and is_integer(window) and window >= 0 do
+    view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
+
+    placements =
+      view.catalog.cameras
+      |> Map.get(camera_name, %{})
+      |> Map.values()
+      |> List.flatten()
+
+    total_count =
+      placements
+      |> Enum.map(&placement_count/1)
+      |> Enum.sum()
+
+    entries =
+      if window == 0 do
+        []
+      else
+        placements
+        |> Enum.sort_by(&placement_latest_ms/1, :desc)
+        |> Enum.reduce_while([], fn placement, acc ->
+          entries = placement_entries(view.volumesById, camera_name, placement, opts)
+          acc = entries ++ acc
+
+          if length(acc) >= window do
+            {:halt, acc}
+          else
+            {:cont, acc}
+          end
+        end)
+        |> dedupe_entries(camera_name, opts)
+        |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
+        |> take_recent(window)
+      end
+
+    %{entries: entries, total_count: total_count}
+  end
+
   def latest_entry(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
     view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
 
@@ -249,6 +288,18 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   defp placement_latest_ms(_placement), do: 0
+
+  defp placement_count(%{summary: %{count: count}}) when is_integer(count), do: count
+  defp placement_count(_placement), do: 0
+
+  defp take_recent(_entries, 0), do: []
+
+  defp take_recent(entries, window) do
+    entries
+    |> Enum.reverse()
+    |> Enum.take(window)
+    |> Enum.reverse()
+  end
 
   defp entry_intersects?(entry, from_unix, to_unix, segment_duration) do
     entry_from = entry.unix

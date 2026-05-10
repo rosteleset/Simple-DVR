@@ -724,16 +724,27 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp live_entries_reply(%{native_resource: resource} = state, window)
        when not is_nil(resource) do
-    case NativeSegmentIndex.live_entries(resource, window) do
-      %{"entries" => entries, "totalCount" => total_count} when is_list(entries) ->
-        %{entries: hydrate_entries(entries, state), total_count: total_count}
+    case catalog_live_entries(state, window) do
+      {:ok, reply} ->
+        reply
 
-      _other ->
-        live_entries_reply_elixir(state, window)
+      :error ->
+        case NativeSegmentIndex.live_entries(resource, window) do
+          %{"entries" => entries, "totalCount" => total_count} when is_list(entries) ->
+            %{entries: hydrate_entries(entries, state), total_count: total_count}
+
+          _other ->
+            live_entries_reply_elixir(state, window)
+        end
     end
   end
 
-  defp live_entries_reply(state, window), do: live_entries_reply_elixir(state, window)
+  defp live_entries_reply(state, window) do
+    case catalog_live_entries(state, window) do
+      {:ok, reply} -> reply
+      :error -> live_entries_reply_elixir(state, window)
+    end
+  end
 
   defp live_entries_reply_elixir(state, window) do
     entries =
@@ -875,6 +886,20 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_entries_in_range(state, from_unix, to_unix) do
     with {:ok, config} <- explicit_storage_config() do
       {:ok, CatalogReader.entries_in_range(config, state.camera.name, from_unix, to_unix)}
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp catalog_live_entries(state, window) do
+    with {:ok, config} <- explicit_storage_config(),
+         %{entries: entries, total_count: total_count} <-
+           CatalogReader.live_entries(config, state.camera.name, window) do
+      {:ok, %{entries: entries, total_count: total_count}}
+    else
+      _other -> :error
     end
   rescue
     _error -> :error

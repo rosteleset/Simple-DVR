@@ -67,6 +67,14 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert %{volume_id: "dvr-b", relative: "2026/05/09/13/1778346000000.fmp4"} =
              CatalogReader.latest_entry(config, "cam1", view: view)
 
+    assert %{
+             total_count: 3,
+             entries: [
+               %{relative: "2026/05/09/12/1778342404000.fmp4"},
+               %{relative: "2026/05/09/13/1778346000000.fmp4"}
+             ]
+           } = CatalogReader.live_entries(config, "cam1", 2, view: view)
+
     on_exit(fn -> File.rm_rf(root) end)
   end
 

@@ -463,12 +463,12 @@ Legacy URLs may remain supported while old player/cache links exist:
   - LRU hour index cache;
   - range cache per camera.
 - [ ] Keep public API compatibility:
-  - `live_entries/2`;
-  - `live_playlist/2`;
-  - `entries_in_range/3`;
-  - `archive_playlist/3`;
-  - `ranges/1`;
-  - `latest_entry/1`.
+  - [x] `live_entries/2`;
+  - [ ] `live_playlist/2`;
+  - [x] `entries_in_range/3`;
+  - [x] `archive_playlist/3`;
+  - [x] `ranges/1`;
+  - [x] `latest_entry/1`.
 - [x] Implement `ranges/1` from catalog summaries only.
 - [x] Implement `entries_in_range/3`:
   - find intersecting hours;
@@ -477,10 +477,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   - merge by `{unix_ms, filename, volume_id}`;
   - dedup identical segments.
 - [x] Implement archive playlist from merged entries.
-- [ ] Implement live restore after restart:
+- [x] Implement live restore after restart:
   - find newest online hours from catalog;
   - load needed hour indexes;
-  - fill hot live cache.
+  - return live window from catalog while hot cache is empty.
 - [ ] Keep legacy `.segment_index.term` only as migration input, not as the new
   primary snapshot.
 - [ ] Add tests:
@@ -488,6 +488,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - archive query across multiple volumes;
   - offline volume produces gaps;
   - duplicate segment dedup;
+  - [x] live entries from catalog after restart;
   - legacy archive read.
 
 ### Phase 5: HTTP router and nginx-friendly volume URLs
