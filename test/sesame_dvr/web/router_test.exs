@@ -930,16 +930,23 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
 
-    assert conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE="#{first.init_length}@0")
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}?init=1")
+    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}?init=1")
+    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE=)
 
-    assert conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}",BYTERANGE="#{second.init_length}@0")
+    refute conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}",BYTERANGE=)
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
+
+    init_conn = conn(:get, "/dvr/#{camera_name}/#{first_relative}?init=1") |> Router.call([])
+    assert init_conn.status == 200
+    assert byte_size(init_conn.resp_body) == first.init_length
+    assert get_resp_header(init_conn, "content-type") == ["video/mp4"]
+    assert get_resp_header(init_conn, "cache-control") == ["public, max-age=31536000, immutable"]
   end
 
   test "serves ranged preview response", %{camera_name: camera_name} do
