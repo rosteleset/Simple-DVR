@@ -113,6 +113,20 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
+  def move_archive_segment(target, source_path, opts \\ [])
+      when is_map(target) and is_binary(source_path) do
+    with :ok <- ensure_target_directory(target),
+         :ok <- ensure_target_absent(target),
+         {:ok, _staged} <- stage_archive_source(source_path, target.tmp_path),
+         {:ok, _target} = ok <- commit_archive_segment(target, opts) do
+      ok
+    else
+      {:error, _reason} = error ->
+        cleanup_failed_stage(source_path, target.tmp_path)
+        error
+    end
+  end
+
   def register_archive_segment(%{volume: %Volume{}} = target, opts \\ []) do
     register_archive_segments([{target, opts}], opts)
   end
@@ -263,5 +277,29 @@ defmodule SesameDvr.Ingest.FileContract do
       end)
 
     Path.join(Path.dirname(segment_path), ".#{Path.basename(segment_path)}.#{suffix}.tmp")
+  end
+
+  defp stage_archive_source(source_path, tmp_path) do
+    case File.rename(source_path, tmp_path) do
+      :ok ->
+        {:ok, :moved}
+
+      {:error, reason} when reason in [:exdev, :eacces, :eperm] ->
+        with :ok <- File.cp(source_path, tmp_path) do
+          {:ok, :copied}
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp cleanup_failed_stage(source_path, tmp_path) do
+    if File.exists?(tmp_path) and not File.exists?(source_path) do
+      _ = File.rename(tmp_path, source_path)
+    end
+
+    _ = File.rm(tmp_path)
+    :ok
   end
 end

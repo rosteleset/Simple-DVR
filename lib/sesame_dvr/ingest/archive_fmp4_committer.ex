@@ -138,7 +138,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     with {:ok, unix_ms} <- segment_unix_ms(path),
          {:ok, target} <- FileContract.archive_segment_target(config, camera, unix_ms, opts),
          {:ok, committed_target} <-
-           FileContract.copy_archive_segment(target, path,
+           commit_archive_segment(target, path,
              segment_duration: config.segment_duration,
              segment_metadata: segment_metadata,
              register_index: Keyword.get(opts, :register_index, true)
@@ -167,6 +167,14 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
       {:error, reason} = error ->
         log_commit_error(camera.name, path, reason)
         {:error, %{status: :error, source: path, reason: inspect(reason), error: error}}
+    end
+  end
+
+  defp commit_archive_segment(target, path, opts) do
+    if Keyword.get(opts, :register_index, true) do
+      FileContract.copy_archive_segment(target, path, opts)
+    else
+      FileContract.move_archive_segment(target, path, opts)
     end
   end
 

@@ -198,6 +198,38 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "moves staged archive fmp4 segment when index writes are deferred" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+    source_path = Path.join(root, "staging/#{unix_ms}.fmp4")
+
+    File.mkdir_p!(Path.dirname(source_path))
+    File.write!(source_path, "segment")
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "writer"
+             )
+
+    assert {:ok, ^target} =
+             FileContract.move_archive_segment(target, source_path,
+               register_index: false,
+               segment_metadata: %{duration: 4.0, duration_exact: true}
+             )
+
+    assert File.read!(target.segment_path) == "segment"
+    refute File.exists?(source_path)
+    refute File.exists?(target.tmp_path)
+    refute File.exists?(HourIndex.path(target.hour_path))
+    refute File.exists?(GlobalCatalog.path(volume))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "does not overwrite an existing archive fmp4 segment" do
     root = tmp_dir()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
