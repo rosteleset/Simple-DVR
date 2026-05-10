@@ -44,14 +44,27 @@ defmodule SesameDvr.Storage.HourIndex do
     case load(hour_path) do
       {:ok, index} ->
         if stale?(hour_path, index) do
-          rebuild(camera, hour_key, hour_path, opts)
+          ensure_rebuild(camera, hour_key, hour_path, opts)
         else
           {:ok, index}
         end
 
       :error ->
-        rebuild(camera, hour_key, hour_path, Keyword.put(opts, :quarantine_invalid_term, true))
+        opts = Keyword.put(opts, :quarantine_invalid_term, true)
+        ensure_rebuild(camera, hour_key, hour_path, opts)
     end
+  end
+
+  defp ensure_rebuild(camera, hour_key, hour_path, opts) do
+    if read_only?(opts) do
+      {:ok, build_index(camera, hour_key, hour_path, opts)}
+    else
+      rebuild(camera, hour_key, hour_path, opts)
+    end
+  end
+
+  defp read_only?(opts) do
+    Keyword.get(opts, :read_only_indexes, false) or Keyword.get(opts, :write, true) == false
   end
 
   def rebuild(camera, hour_key, hour_path, opts \\ [])

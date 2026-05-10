@@ -662,6 +662,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] `mix sesame_dvr.storage audit`;
   - [x] `mix sesame_dvr.storage rebuild-hour-indexes`;
   - [x] `mix sesame_dvr.storage rebuild-catalog`;
+  - [x] `mix sesame_dvr.storage smoke`;
   - [x] dry-run;
   - [x] `mix sesame_dvr.storage reverse-merge-report`;
   - [x] `mix sesame_dvr.storage reverse-merge`.
@@ -710,6 +711,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] offline volume produces playback/status gaps;
   - [x] reverse merge into one volume;
   - [x] crash recovery with stale/missing catalogs.
+- [x] Add read-only production smoke command:
+  - validates volume status;
+  - audits catalog/hour index health without writing catalogs/indexes;
+  - reports per-camera online ranges, latest segment path, gaps and stale
+    catalog/latest-file drift.
 - [ ] Production smoke:
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
@@ -743,11 +749,15 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] ONVIF events remain available independently of archive volume state.
 - [x] Reverse merge into one volume succeeds by copying folders, or produces a
   deterministic conflict report.
+- [x] `mix sesame_dvr.storage smoke` reports storage/catalog/camera health
+  before rollout without modifying catalog or hour-index files.
 
 ## Главные риски
 
-- Current FFmpeg HLS muxer cannot do true per-segment volume placement. The
-  self-initializing fMP4 writer is mandatory before enabling MultiVolume writes.
+- Native direct fMP4 writer in `ffmpeg_nif` remains a performance optimization.
+  The current HLS-fragment committer bridge already writes self-initializing
+  `.fmp4` segments through the storage target contract, but it should be watched
+  under production load before removing the bridge path.
 - Catalog and hour indexes are cache-like but operationally important. Startup
   audit and recovery must be reliable before production rollout.
 - Partial retention must not race active writer. Current/previous hour needs

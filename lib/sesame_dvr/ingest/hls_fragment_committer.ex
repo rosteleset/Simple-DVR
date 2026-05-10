@@ -68,7 +68,8 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
       producer_dir: producer_dir,
       init_filename: init_filename,
       opts: opts,
-      committed: MapSet.new()
+      committed: MapSet.new(),
+      source_fingerprint: nil
     }
 
     send(self(), :scan)
@@ -90,7 +91,17 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
   end
 
   defp scan(state) do
-    {committed, _events} =
+    source_fingerprint = source_fingerprint(state.producer_dir, state.init_filename)
+
+    if source_fingerprint == state.source_fingerprint do
+      state
+    else
+      scan_changed_source(state, source_fingerprint)
+    end
+  end
+
+  defp scan_changed_source(state, source_fingerprint) do
+    {committed, events} =
       commit_once(
         state.config,
         state.camera,
@@ -100,7 +111,28 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitter do
         state.opts
       )
 
-    %{state | committed: committed}
+    next_fingerprint =
+      if Enum.any?(events, &match?(%{status: :error}, &1)) do
+        nil
+      else
+        source_fingerprint
+      end
+
+    %{state | committed: committed, source_fingerprint: next_fingerprint}
+  end
+
+  defp source_fingerprint(producer_dir, init_filename) do
+    %{
+      playlist: file_fingerprint(Path.join(producer_dir, "index.m3u8")),
+      init: file_fingerprint(Path.join(producer_dir, init_filename))
+    }
+  end
+
+  defp file_fingerprint(path) do
+    case File.stat(path) do
+      {:ok, stat} -> {stat.size, stat.mtime, stat.ctime}
+      {:error, reason} -> {:missing, reason}
+    end
   end
 
   defp playlist_segments(playlist_path, producer_dir) do

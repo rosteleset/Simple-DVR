@@ -54,6 +54,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     assert expected_hour_key =~ ~r/^\d{4}\/\d{2}\/\d{2}\/\d{2}$/
 
     assert {:ok, hour_index} = HourIndex.load(Path.dirname(target_path))
+    refute compressed_external_term?(File.read!(HourIndex.path(Path.dirname(target_path))))
 
     assert [
              %{
@@ -70,6 +71,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
 
     assert {:ok, catalog} = GlobalCatalog.load(volume)
     assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"][expected_hour_key]
+    refute compressed_external_term?(File.read!(GlobalCatalog.path(volume)))
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -391,4 +393,7 @@ defmodule SesameDvr.Ingest.HLSFragmentCommitterTest do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, body)
   end
+
+  defp compressed_external_term?(<<131, 80, _rest::binary>>), do: true
+  defp compressed_external_term?(_binary), do: false
 end

@@ -64,7 +64,13 @@ defmodule SesameDvr.Storage.VolumeStatus do
         (not require_mountpoints or exact_mountpoint?) and is_nil(disk_error)
 
     writable? = online? and volume.writable and not read_only? and not full?
-    {catalog_shard_count, retention_pending_count} = catalog_counts(volume, online?)
+
+    {catalog_shard_count, retention_pending_count} =
+      if Keyword.get(opts, :include_catalog_counts, true) do
+        catalog_counts(volume, online?)
+      else
+        {0, 0}
+      end
 
     %{
       id: volume.id,

@@ -260,8 +260,10 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     assert playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
     assert playlist =~ "/dvr/v/dvr-b/#{camera.name}/"
-    assert playlist =~ "1778342400000.fmp4"
-    assert playlist =~ "1778342404000.fmp4"
+    assert playlist =~ "1778342400000.m4s"
+    assert playlist =~ "1778342404000.m4s"
+    refute playlist =~ "1778342400000.fmp4"
+    refute playlist =~ "1778342404000.fmp4"
 
     assert {:ok, live_playlist} = SegmentIndex.live_playlist(camera.name, 2)
     assert live_playlist =~ "#EXT-X-MEDIA-SEQUENCE:0\n"

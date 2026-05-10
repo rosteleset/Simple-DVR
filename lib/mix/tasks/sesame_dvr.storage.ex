@@ -15,6 +15,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
     mix sesame_dvr.storage audit [options]
     mix sesame_dvr.storage rebuild-hour-indexes [options]
     mix sesame_dvr.storage rebuild-catalog [options]
+    mix sesame_dvr.storage smoke [options]
     mix sesame_dvr.storage reverse-merge-report [options]
     mix sesame_dvr.storage reverse-merge [options]
 
@@ -70,6 +71,7 @@ defmodule Mix.Tasks.SesameDvr.Storage do
   defp command_atom("audit"), do: :audit
   defp command_atom("rebuild-catalog"), do: :rebuild_catalog
   defp command_atom("rebuild-hour-indexes"), do: :rebuild_hour_indexes
+  defp command_atom("smoke"), do: :smoke
   defp command_atom("reverse-merge-report"), do: :reverse_merge_report
   defp command_atom("reverse-merge"), do: :reverse_merge
   defp command_atom(other), do: Mix.raise("Unknown storage command: #{other}\n\n#{@usage}")
@@ -129,6 +131,16 @@ defmodule Mix.Tasks.SesameDvr.Storage do
       "identical_duplicates=#{report.summary.identicalDuplicates} conflicts=#{report.summary.conflicts} " <>
       "copied=#{Map.get(report.summary, :copied, 0)} kept=#{Map.get(report.summary, :kept, 0)} " <>
       "copy_errors=#{Map.get(report.summary, :copyErrors, 0)}"
+  end
+
+  defp compact_summary(%{command: :smoke} = report) do
+    "volumes=#{report.summary.volumes} online=#{report.summary.onlineVolumes} " <>
+      "writable=#{report.summary.writableVolumes} audited=#{report.summary.auditedVolumes} " <>
+      "cameras=#{report.summary.cameras} with_archive=#{report.summary.camerasWithArchive} " <>
+      "without_archive=#{report.summary.camerasWithoutArchive} " <>
+      "gaps=#{report.summary.camerasWithGaps} stale_catalog=#{report.summary.staleCatalogCameras} " <>
+      "missing_latest=#{report.summary.missingLatestFiles} " <>
+      "segments=#{report.summary.segments}"
   end
 
   defp compact_summary(report) do

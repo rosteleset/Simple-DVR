@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.Migration do
   alias SesameDvr.Config
   alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeStatus
@@ -12,6 +13,7 @@ defmodule SesameDvr.Storage.Migration do
     :audit,
     :rebuild_catalog,
     :rebuild_hour_indexes,
+    :smoke,
     :reverse_merge_report,
     :reverse_merge
   ]
@@ -20,6 +22,7 @@ defmodule SesameDvr.Storage.Migration do
 
   def run(%Config{} = config, command, opts) when command in @commands do
     case command do
+      :smoke -> storage_smoke(config, opts)
       :reverse_merge_report -> reverse_merge_report(config, opts)
       :reverse_merge -> reverse_merge(config, opts)
       _other -> run_catalog_command(config, command, opts)
@@ -49,6 +52,122 @@ defmodule SesameDvr.Storage.Migration do
     {:ok, %{report: report}} = reverse_merge_plan(config, opts)
     {:ok, report}
   end
+
+  defp storage_smoke(%Config{} = config, opts) do
+    started_at = DateTime.utc_now()
+
+    status_snapshot =
+      Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
+
+    opts =
+      opts
+      |> Keyword.put(:status_snapshot, status_snapshot)
+      |> Keyword.put(:write, false)
+      |> Keyword.put(:include_implicit_legacy?, true)
+
+    audit = CatalogAudit.audit(config, opts)
+    camera_reports = Enum.map(config.cameras, &smoke_camera(config, &1, opts))
+
+    volume_status_summary = volume_status_summary(status_snapshot)
+
+    report = %{
+      command: :smoke,
+      dryRun: true,
+      status: smoke_status(audit, camera_reports, status_snapshot),
+      startedAt: DateTime.to_iso8601(started_at),
+      completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      mode: Config.storage(config).mode,
+      volumeStatus: volume_status_summary,
+      summary: smoke_summary(audit, camera_reports, status_snapshot),
+      volumes: audit.volumes,
+      cameras: camera_reports
+    }
+
+    {:ok, report}
+  end
+
+  defp smoke_camera(%Config{} = config, camera, opts) do
+    ranges = CatalogReader.ranges(config, camera.name, opts)
+    latest = CatalogReader.latest_entry(config, camera.name, opts)
+    gaps = CatalogReader.gap_reasons(config, camera.name, opts)
+    latest_path = latest && Map.get(latest, :full_path)
+    latest_path_exists = is_binary(latest_path) and File.regular?(latest_path)
+
+    %{
+      name: camera.name,
+      enabled: camera.enabled,
+      status: smoke_camera_status(camera, ranges, latest, latest_path_exists),
+      ranges: length(ranges),
+      rangeSeconds: ranges |> Enum.map(&Map.get(&1, :duration, 0)) |> Enum.sum(),
+      latestUnix: latest && Map.get(latest, :unix),
+      latestRelative: latest && Map.get(latest, :relative),
+      latestVolumeId: latest && Map.get(latest, :volume_id),
+      latestPath: latest_path,
+      latestPathExists: latest_path_exists,
+      gapCount: length(gaps),
+      gaps: gaps
+    }
+  end
+
+  defp smoke_camera_status(%{enabled: false}, _ranges, _latest, _latest_path_exists),
+    do: "disabled"
+
+  defp smoke_camera_status(_camera, _ranges, %{full_path: full_path}, false)
+       when is_binary(full_path),
+       do: "missing_latest_file"
+
+  defp smoke_camera_status(_camera, ranges, nil, _latest_path_exists) do
+    if ranges == [], do: "no_archive", else: "stale_catalog"
+  end
+
+  defp smoke_camera_status(_camera, _ranges, _latest, _latest_path_exists), do: "ok"
+
+  defp smoke_status(%{status: "error"}, _camera_reports, _status_snapshot), do: "error"
+
+  defp smoke_status(_audit, camera_reports, _status_snapshot) do
+    cond do
+      Enum.any?(camera_reports, &(&1.status == "missing_latest_file")) -> "error"
+      Enum.any?(camera_reports, &(&1.status == "stale_catalog")) -> "error"
+      Enum.any?(camera_reports, &(&1.status == "no_archive")) -> "warning"
+      Enum.any?(camera_reports, &(&1.gapCount > 0)) -> "warning"
+      true -> "ok"
+    end
+  end
+
+  defp smoke_summary(audit, camera_reports, status_snapshot) do
+    volume_status_summary = volume_status_summary(status_snapshot)
+
+    %{
+      volumes: Map.get(volume_status_summary, :total, 0),
+      onlineVolumes: Map.get(volume_status_summary, :online, 0),
+      writableVolumes: Map.get(volume_status_summary, :writable, 0),
+      auditedVolumes: get_in(audit, [:summary, :audited]) || 0,
+      skippedVolumes: get_in(audit, [:summary, :skipped]) || 0,
+      auditErrors: get_in(audit, [:summary, :errors]) || 0,
+      hours: get_in(audit, [:summary, :hours]) || 0,
+      segments: get_in(audit, [:summary, :segments]) || 0,
+      retentionPending: get_in(audit, [:summary, :retentionPending]) || 0,
+      cameras: length(camera_reports),
+      enabledCameras: Enum.count(camera_reports, & &1.enabled),
+      camerasWithArchive: Enum.count(camera_reports, &(&1.ranges > 0)),
+      camerasWithoutArchive: Enum.count(camera_reports, &(&1.status == "no_archive")),
+      camerasWithGaps: Enum.count(camera_reports, &(&1.gapCount > 0)),
+      staleCatalogCameras: Enum.count(camera_reports, &(&1.status == "stale_catalog")),
+      missingLatestFiles: Enum.count(camera_reports, &(&1.status == "missing_latest_file"))
+    }
+  end
+
+  defp volume_status_summary(%{summary: summary}) when is_map(summary), do: summary
+
+  defp volume_status_summary(%{volumes: volumes}) when is_list(volumes) do
+    %{
+      total: length(volumes),
+      online: Enum.count(volumes, &Map.get(&1, :online)),
+      writable: Enum.count(volumes, &Map.get(&1, :writable))
+    }
+  end
+
+  defp volume_status_summary(_status_snapshot), do: %{}
 
   defp reverse_merge(%Config{} = config, opts) do
     {:ok, %{report: report, segments: segments, target_volume: target_volume}} =

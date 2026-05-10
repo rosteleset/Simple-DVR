@@ -1,4 +1,4 @@
-defmodule SesameDvr.Config.LoaderTest do
+defmodule SesameDvr.Config.StorageLoaderTest do
   use ExUnit.Case, async: true
 
   alias SesameDvr.Config.Loader

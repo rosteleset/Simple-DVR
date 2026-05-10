@@ -15,7 +15,9 @@ defmodule SesameDvr.Storage.CatalogReader do
     storage = Config.storage(config)
 
     status_snapshot =
-      Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
+      Keyword.get_lazy(opts, :status_snapshot, fn ->
+        VolumeStatus.snapshot(config, Keyword.put_new(opts, :include_catalog_counts, false))
+      end)
 
     online_ids = online_volume_ids(status_snapshot)
     unavailable_volumes = unavailable_volumes(storage.volumes, status_snapshot, online_ids)

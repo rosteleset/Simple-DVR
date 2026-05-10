@@ -2,11 +2,13 @@ defmodule SesameDvr.Storage.MigrationTest do
   use ExUnit.Case, async: true
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.Migration
 
   test "audit is read-only and rebuild-catalog writes catalog files" do
@@ -44,6 +46,116 @@ defmodule SesameDvr.Storage.MigrationTest do
 
     assert report.dryRun == true
     refute File.exists?(GlobalCatalog.path(volume))
+
+    refute File.exists?(
+             HourIndex.path(
+               Path.join([volume.root, "segments", "cam1", "2026", "05", "09", "12"])
+             )
+           )
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "smoke reports catalog-backed camera archive status" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    first = write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_404_000)
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume]},
+      cameras: [%Camera{name: "cam1", source: "rtsp://example.invalid"}]
+    }
+
+    assert {:ok, rebuild} =
+             Migration.run(config, :rebuild_catalog, status_snapshot: online_status(volume))
+
+    assert rebuild.status == "ok"
+
+    assert {:ok, report} =
+             Migration.run(config, :smoke, status_snapshot: online_status(volume))
+
+    assert report.status == "ok"
+    assert report.dryRun == true
+    assert report.volumeStatus == %{online: 1, total: 1, writable: 1}
+    assert report.summary.camerasWithArchive == 1
+    assert report.summary.camerasWithoutArchive == 0
+    assert report.summary.missingLatestFiles == 0
+
+    assert [
+             %{
+               name: "cam1",
+               status: "ok",
+               latestVolumeId: "dvr-a",
+               latestPathExists: true,
+               gapCount: 0
+             } = camera
+           ] = report.cameras
+
+    assert camera.latestPath != first
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "smoke reports stale catalog latest entry with missing segment file" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    latest = write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume]},
+      cameras: [%Camera{name: "cam1", source: "rtsp://example.invalid"}]
+    }
+
+    assert {:ok, rebuild} =
+             Migration.run(config, :rebuild_catalog, status_snapshot: online_status(volume))
+
+    assert rebuild.status == "ok"
+    File.rm!(latest)
+
+    assert {:ok, report} =
+             Migration.run(config, :smoke, status_snapshot: online_status(volume))
+
+    assert report.status == "error"
+    assert report.summary.missingLatestFiles == 1
+
+    assert [
+             %{
+               name: "cam1",
+               status: "missing_latest_file",
+               latestPath: ^latest,
+               latestPathExists: false
+             }
+           ] = report.cameras
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "smoke reports catalog range without readable hour entries" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    hour_path = Path.join([volume.root, "segments", "cam1", "2026", "05", "09", "12"])
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume]},
+      cameras: [%Camera{name: "cam1", source: "rtsp://example.invalid"}]
+    }
+
+    assert {:ok, rebuild} =
+             Migration.run(config, :rebuild_catalog, status_snapshot: online_status(volume))
+
+    assert rebuild.status == "ok"
+    File.rm!(HourIndex.path(hour_path))
+
+    assert {:ok, report} =
+             Migration.run(config, :smoke, status_snapshot: online_status(volume))
+
+    assert report.status == "error"
+    assert report.summary.staleCatalogCameras == 1
+    assert [%{name: "cam1", status: "stale_catalog"}] = report.cameras
+
+    refute File.exists?(HourIndex.path(hour_path))
 
     on_exit(fn -> File.rm_rf(root) end)
   end

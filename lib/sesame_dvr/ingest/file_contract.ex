@@ -103,13 +103,18 @@ defmodule SesameDvr.Ingest.FileContract do
     segment_duration = Keyword.get(opts, :segment_duration, 4)
     segment_metadata = segment_metadata(target, opts)
 
+    index_opts =
+      opts
+      |> Keyword.put_new(:compression_level, 0)
+      |> Keyword.put(:segment_duration, segment_duration)
+
     with {:ok, hour_index} <-
            HourIndex.upsert_segment(
              target.camera,
              target.hour_key,
              target.hour_path,
              segment_metadata,
-             segment_duration: segment_duration
+             index_opts
            ),
          {:ok, _catalog} <-
            GlobalCatalog.upsert_hour(
@@ -117,7 +122,8 @@ defmodule SesameDvr.Ingest.FileContract do
              target.camera,
              target.hour_key,
              target.hour_path,
-             hour_index
+             hour_index,
+             index_opts
            ) do
       :ok
     else

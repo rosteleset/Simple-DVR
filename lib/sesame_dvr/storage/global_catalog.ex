@@ -10,13 +10,29 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   @version 1
   @dir ".sesame-dvr"
   @filename "global_segment_catalog.term"
+  @cache_table :sesame_dvr_global_catalog_cache
+  @cache_max_size 64
 
   def path(%Volume{root: root}) when is_binary(root) do
     Path.join([root, @dir, @filename])
   end
 
   def load(%Volume{} = volume) do
-    with {:ok, body} <- File.read(path(volume)),
+    catalog_path = path(volume)
+
+    with {:ok, fingerprint} <- file_fingerprint(catalog_path),
+         :error <- cached_catalog(catalog_path, volume.id, fingerprint),
+         {:ok, catalog} <- load_uncached(volume, catalog_path),
+         :ok <- put_cached_catalog(catalog_path, volume.id, fingerprint, catalog) do
+      {:ok, catalog}
+    else
+      {:ok, catalog} -> {:ok, catalog}
+      _other -> load_uncached(volume, catalog_path)
+    end
+  end
+
+  defp load_uncached(%Volume{} = volume, catalog_path) do
+    with {:ok, body} <- File.read(catalog_path),
          {:ok, catalog} <- decode(body),
          :ok <- validate(catalog, volume.id) do
       {:ok, catalog}
@@ -34,7 +50,8 @@ defmodule SesameDvr.Storage.GlobalCatalog do
 
     with :ok <- File.mkdir_p(Path.dirname(catalog_path)),
          :ok <- File.write(tmp_path, payload),
-         :ok <- File.rename(tmp_path, catalog_path) do
+         :ok <- File.rename(tmp_path, catalog_path),
+         :ok <- refresh_cached_catalog(catalog_path, volume.id, catalog) do
       :ok
     else
       {:error, _reason} = error ->
@@ -224,5 +241,73 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
+  end
+
+  defp file_fingerprint(path) do
+    case File.stat(path) do
+      {:ok, stat} -> {:ok, {stat.size, stat.mtime, stat.ctime}}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp cached_catalog(catalog_path, volume_id, fingerprint) do
+    table = ensure_cache_table()
+    key = {catalog_path, volume_id}
+
+    case :ets.lookup(table, key) do
+      [{^key, ^fingerprint, catalog, _inserted_at_ms}] -> {:ok, catalog}
+      _other -> :error
+    end
+  end
+
+  defp put_cached_catalog(catalog_path, volume_id, fingerprint, catalog) do
+    table = ensure_cache_table()
+    key = {catalog_path, volume_id}
+    :ets.insert(table, {key, fingerprint, catalog, System.monotonic_time(:millisecond)})
+    prune_cache(table)
+    :ok
+  end
+
+  defp refresh_cached_catalog(catalog_path, volume_id, catalog) do
+    case file_fingerprint(catalog_path) do
+      {:ok, fingerprint} -> put_cached_catalog(catalog_path, volume_id, fingerprint, catalog)
+      {:error, _reason} -> :ok
+    end
+  end
+
+  defp ensure_cache_table do
+    case :ets.whereis(@cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@cache_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @cache_table
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp prune_cache(table) do
+    current_size = :ets.info(table, :size)
+
+    if current_size > @cache_max_size do
+      table
+      |> :ets.tab2list()
+      |> Enum.sort_by(fn {_key, _fingerprint, _catalog, inserted_at_ms} -> inserted_at_ms end)
+      |> Enum.take(current_size - @cache_max_size)
+      |> Enum.each(fn {key, _fingerprint, _catalog, _inserted_at_ms} ->
+        :ets.delete(table, key)
+      end)
+    end
+
+    :ok
   end
 end
