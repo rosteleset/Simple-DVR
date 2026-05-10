@@ -435,17 +435,17 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Start background catalog audit during boot when explicit `storage` is
   configured.
 - [ ] Implement conflict handling:
-  - duplicate identical segments across volumes dedup in read path;
-  - same `{camera, hour_key, filename, unix_ms}` with different size -> conflict
+  - [x] duplicate identical segments across volumes dedup in read path;
+  - [x] same `{camera, hour_key, filename, unix_ms}` with different size -> conflict
     report and warning event;
-  - checksum only when needed to resolve equal-size suspicious duplicates.
+  - [ ] checksum only when needed to resolve equal-size suspicious duplicates.
 - [ ] Implement catalog cache invalidation by `{volume_id, hour_path,
   generation}`.
 - [x] Add tests:
   - merge catalogs from two volumes.
 - [ ] Add tests:
   - recover lost catalog from hour indexes;
-  - detect duplicate/collision.
+  - [x] detect duplicate/collision.
 
 ### Phase 4: SegmentIndex rewrite around catalog/hour indexes
 

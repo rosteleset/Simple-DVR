@@ -8,6 +8,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.HourIndex
 
   test "reads online ranges and entries across volume catalogs" do
     root = tmp_dir()
@@ -131,6 +132,47 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "dedupes duplicate segments and marks size conflicts" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
+    unix_ms = 1_778_342_400_000
+
+    write_segment(volume_a.root, "cam1", "2026/05/09/12", unix_ms, "same")
+    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "same")
+
+    config = config([volume_a, volume_b])
+    status_snapshot = online_status([volume_a, volume_b])
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert [%{volume_id: "dvr-a", conflict: nil}] =
+             CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
+               log_conflicts: false
+             )
+             |> Enum.map(&Map.put_new(&1, :conflict, nil))
+
+    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "different-size")
+    _ = File.rm(HourIndex.path(hour_path(volume_b.root, "cam1", "2026/05/09/12")))
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert [
+             %{
+               volume_id: "dvr-a",
+               conflict: true,
+               conflict_alternatives: alternatives
+             }
+           ] =
+             CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
+               log_conflicts: false
+             )
+
+    assert Enum.map(alternatives, & &1.size) == [4, 14]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp config(volumes) do
     %Config{
       segment_duration: 4,
@@ -146,10 +188,14 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     %{volumes: Enum.map(volumes, &%{id: &1.id, online: true, writable: true})}
   end
 
-  defp write_segment(root, camera, hour_key, unix_ms) do
-    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
-    File.mkdir_p!(hour_path)
-    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+  defp write_segment(root, camera, hour_key, unix_ms, body \\ "segment") do
+    path = hour_path(root, camera, hour_key)
+    File.mkdir_p!(path)
+    File.write!(Path.join(path, "#{unix_ms}.fmp4"), body)
+  end
+
+  defp hour_path(root, camera, hour_key) do
+    Path.join([root, "segments", camera | String.split(hour_key, "/")])
   end
 
   defp tmp_dir do

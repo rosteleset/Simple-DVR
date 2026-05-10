@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.PlaylistEntries
+  alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
@@ -61,7 +62,7 @@ defmodule SesameDvr.Storage.CatalogReader do
       |> Enum.flat_map(&placement_entries(view.volumesById, camera_name, &1, opts))
     end)
     |> Enum.filter(&entry_intersects?(&1, from_unix, to_unix, segment_duration))
-    |> dedupe_entries()
+    |> dedupe_entries(camera_name, opts)
     |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
   end
 
@@ -220,18 +221,62 @@ defmodule SesameDvr.Storage.CatalogReader do
     entry_from < to_unix and entry_to > from_unix
   end
 
-  defp dedupe_entries(entries) do
+  defp dedupe_entries(entries, camera_name, opts) do
     entries
-    |> Enum.reduce(%{}, fn entry, acc ->
-      key = {
-        Map.get(entry, :unix_ms),
-        Path.basename(entry.relative),
-        Map.get(entry, :size)
-      }
-
-      Map.put_new(acc, key, entry)
+    |> Enum.group_by(&entry_identity/1)
+    |> Enum.flat_map(fn {_identity, group} ->
+      [dedupe_group(group, camera_name, opts)]
     end)
-    |> Map.values()
+  end
+
+  defp entry_identity(entry) do
+    {
+      Map.get(entry, :unix_ms, entry.unix * 1_000),
+      Path.basename(entry.relative)
+    }
+  end
+
+  defp dedupe_group([entry], _camera_name, _opts), do: entry
+
+  defp dedupe_group(entries, camera_name, opts) do
+    sorted = Enum.sort_by(entries, &{Map.get(&1, :volume_id, ""), Map.get(&1, :full_path, "")})
+    sizes = sorted |> Enum.map(&Map.get(&1, :size)) |> Enum.uniq()
+    selected = List.first(sorted)
+
+    if length(sizes) > 1 do
+      maybe_log_conflict(camera_name, sorted, opts)
+
+      selected
+      |> Map.put(:conflict, true)
+      |> Map.put(:conflict_alternatives, Enum.map(sorted, &conflict_alternative/1))
+    else
+      selected
+    end
+  end
+
+  defp maybe_log_conflict(camera_name, entries, opts) do
+    if Keyword.get(opts, :log_conflicts, true) do
+      EventLogStore.append(:warning, "Storage catalog segment conflict: #{camera_name}", %{
+        source: "storage",
+        event: "storage_catalog_segment_conflict",
+        camera: camera_name,
+        segment: entries |> List.first() |> Map.get(:relative),
+        alternatives: Enum.map(entries, &conflict_alternative/1)
+      })
+    end
+
+    :ok
+  end
+
+  defp conflict_alternative(entry) do
+    %{
+      volume_id: Map.get(entry, :volume_id),
+      relative: Map.get(entry, :relative),
+      unix_ms: Map.get(entry, :unix_ms),
+      size: Map.get(entry, :size),
+      full_path: Map.get(entry, :full_path)
+    }
+    |> drop_nil_values()
   end
 
   defp drop_nil_values(map) do
