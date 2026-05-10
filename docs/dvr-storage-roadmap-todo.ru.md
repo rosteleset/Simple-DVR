@@ -360,7 +360,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - legacy root can become an explicit volume;
   - validate duplicate ids;
   - validate absolute roots.
-- [ ] Add mount safety:
+- [x] Add mount safety:
   - parse `/proc/self/mountinfo`;
   - require exact mount point when configured;
   - reject `/`, `/var`, config dir and overlapping roots unless explicit dev

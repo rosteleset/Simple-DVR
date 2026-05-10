@@ -364,7 +364,10 @@ defmodule SesameDvr.Config.Loader do
   defp storage_volumes_value(raw, dvr_root) do
     case Map.get(raw, "volumes") do
       nil ->
-        {:ok, Config.default_storage(dvr_root).volumes}
+        dvr_root
+        |> Config.default_storage()
+        |> Map.fetch!(:volumes)
+        |> validate_storage_volumes(raw)
 
       volumes when is_list(volumes) ->
         volumes
@@ -376,7 +379,7 @@ defmodule SesameDvr.Config.Loader do
           end
         end)
         |> case do
-          {:ok, built} -> validate_storage_volumes(Enum.reverse(built))
+          {:ok, built} -> validate_storage_volumes(Enum.reverse(built), raw)
           {:error, _reason} = error -> error
         end
 
@@ -419,15 +422,62 @@ defmodule SesameDvr.Config.Loader do
 
   defp build_storage_volume(_raw), do: {:error, :invalid_volume}
 
-  defp validate_storage_volumes([]), do: {:error, :storage_volumes_required}
+  defp validate_storage_volumes([], _raw), do: {:error, :storage_volumes_required}
 
-  defp validate_storage_volumes(volumes) do
+  defp validate_storage_volumes(volumes, raw) do
     ids = Enum.map(volumes, & &1.id)
 
     cond do
       length(ids) != length(Enum.uniq(ids)) -> {:error, :duplicate_storage_volume_id}
+      not unsafe_storage_roots_allowed?(raw) -> validate_storage_volume_safety(volumes)
       true -> {:ok, volumes}
     end
+  end
+
+  defp unsafe_storage_roots_allowed?(raw) do
+    boolean_value(raw, "allowUnsafeRoots", false) or
+      System.get_env("SESAME_DVR_ALLOW_UNSAFE_STORAGE_ROOTS") in ["1", "true", "yes"]
+  end
+
+  defp validate_storage_volume_safety(volumes) do
+    roots = Enum.map(volumes, &Path.expand(&1.root))
+    config_dir = SesameDvr.config_path() |> Path.expand() |> Path.dirname()
+
+    cond do
+      Enum.any?(roots, &dangerous_storage_root?(&1, config_dir)) ->
+        {:error, :unsafe_storage_volume_root}
+
+      overlapping_roots?(roots) ->
+        {:error, :overlapping_storage_volume_roots}
+
+      true ->
+        {:ok, volumes}
+    end
+  end
+
+  defp dangerous_storage_root?("/", _config_dir), do: true
+  defp dangerous_storage_root?("/var", _config_dir), do: true
+
+  defp dangerous_storage_root?(root, config_dir) do
+    root == config_dir or path_contains?(root, config_dir) or path_contains?(config_dir, root)
+  end
+
+  defp overlapping_roots?(roots) do
+    roots
+    |> Enum.with_index()
+    |> Enum.any?(fn {root, index} ->
+      roots
+      |> Enum.with_index()
+      |> Enum.any?(fn {other, other_index} ->
+        index != other_index and (root == other or path_contains?(root, other))
+      end)
+    end)
+  end
+
+  defp path_contains?(parent, child) do
+    parent = Path.expand(parent)
+    child = Path.expand(child)
+    String.starts_with?(child, parent <> "/")
   end
 
   defp write_policy_value(raw, volumes) do
