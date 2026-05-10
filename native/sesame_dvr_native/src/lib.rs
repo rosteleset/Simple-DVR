@@ -937,6 +937,26 @@ fn input_watchdog_aborted(shared: &SharedState) -> bool {
     shared.input_watchdog_abort.load(Ordering::Relaxed)
 }
 
+fn input_read_error_reason(shared: &SharedState, error: ffmpeg::Error) -> String {
+    if input_watchdog_aborted(shared) {
+        "input_watchdog_timeout".to_string()
+    } else {
+        format!("input_read_failed:{error}")
+    }
+}
+
+fn read_input_packet(
+    ictx: &mut format::context::Input,
+) -> Result<Option<(usize, Packet)>, ffmpeg::Error> {
+    let mut packet = Packet::empty();
+
+    match packet.read(ictx) {
+        Ok(()) => Ok(Some((packet.stream(), packet))),
+        Err(ffmpeg::Error::Eof) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn input_with_dictionary_interrupt(
     source: &str,
     options: Dictionary,
@@ -1085,7 +1105,6 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
 
-    let mut packets = ictx.packets();
     let mut preheader_packets = Vec::new();
 
     if let Some((hevc_ist_index, hevc_ost_index)) =
@@ -1105,17 +1124,25 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             }
 
             let input_read_start = Instant::now();
-            let next_packet = packets.next();
+            let next_packet = match read_input_packet(&mut ictx) {
+                Ok(next_packet) => next_packet,
+                Err(error) => {
+                    if shared.stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+
+                    return Err(input_read_error_reason(&shared, error));
+                }
+            };
             add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
-            let Some((stream, packet)) = next_packet else {
+            let Some((ist_index, packet)) = next_packet else {
                 if input_watchdog_aborted(&shared) {
                     return Err("input_watchdog_timeout".to_string());
                 }
                 break;
             };
 
-            let ist_index = stream.index();
             let Some(info) = input_stream_infos.get(ist_index) else {
                 continue;
             };
@@ -1185,17 +1212,26 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         }
 
         let input_read_start = Instant::now();
-        let next_packet = packets.next();
+        let next_packet = match read_input_packet(&mut ictx) {
+            Ok(next_packet) => next_packet,
+            Err(error) => {
+                if shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                ingest_result = Err(input_read_error_reason(&shared, error));
+                break;
+            }
+        };
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
-        let Some((stream, packet)) = next_packet else {
+        let Some((ist_index, packet)) = next_packet else {
             if input_watchdog_aborted(&shared) {
                 ingest_result = Err("input_watchdog_timeout".to_string());
             }
             break;
         };
 
-        let ist_index = stream.index();
         let Some(info) = input_stream_infos.get(ist_index) else {
             continue;
         };
