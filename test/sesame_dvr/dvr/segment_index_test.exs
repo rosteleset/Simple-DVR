@@ -39,12 +39,16 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     snapshot_compression_level =
       Application.get_env(:sesame_dvr, :segment_index_snapshot_compression_level)
 
+    disable_default_storage_catalog =
+      Application.get_env(:sesame_dvr, :disable_default_storage_catalog)
+
     Application.put_env(:sesame_dvr, :segment_index_refresh_ms, 50)
     Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 120)
     Application.put_env(:sesame_dvr, :segment_index_event_driven, true)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_pause_ms, 1)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 50)
     Application.put_env(:sesame_dvr, :segment_index_snapshot_flush_segments, 1)
+    Application.delete_env(:sesame_dvr, :disable_default_storage_catalog)
 
     root =
       Path.join(System.tmp_dir!(), "sms_segment_index_#{System.unique_integer([:positive])}")
@@ -78,6 +82,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_recent_mtime_grace_ms, recent_mtime_grace_ms)
       restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
       restore_app_env(:segment_index_snapshot_compression_level, snapshot_compression_level)
+      restore_app_env(:disable_default_storage_catalog, disable_default_storage_catalog)
       rm_rf_retry!(root)
     end)
 
@@ -271,6 +276,72 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     assert live_playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
     assert live_playlist =~ "/dvr/v/dvr-b/#{camera.name}/"
     refute live_playlist =~ "#EXT-X-ENDLIST"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "can disable catalog storage mode for implicit default storage", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    current_hour = local_hour_dir(0)
+    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 0)
+
+    config =
+      Store.get()
+      |> Map.put(:storage, Config.default_storage(Path.dirname(dvr_root)))
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+    Application.put_env(:sesame_dvr, :disable_default_storage_catalog, true)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_total_count(camera.name, 1)
+
+    state = :sys.get_state(pid)
+
+    assert state.catalog_storage_mode == false
+    assert [%{relative: relative}] = :array.to_list(state.entries_array)
+    assert Path.basename(relative) == Path.basename(first_segment_path)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "does not disable catalog storage mode for multi-volume storage", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    segment_unix = 1_778_342_400
+
+    write_archive_fmp4_segment_at_unix(
+      Path.join(volume.root, "segments"),
+      camera.name,
+      segment_unix
+    )
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+    Application.put_env(:sesame_dvr, :disable_default_storage_catalog, true)
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status([volume]))
+
+    pid = start_supervised!({SegmentIndex, camera})
+
+    assert :sys.get_state(pid).catalog_storage_mode == true
+    assert SegmentIndex.ranges(camera.name) == [%{from: segment_unix, duration: 4}]
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

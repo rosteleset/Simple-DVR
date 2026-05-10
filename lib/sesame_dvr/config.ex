@@ -164,6 +164,10 @@ defmodule SesameDvr.Config do
     Enum.find(storage_volumes(config), &(&1.id == volume_id))
   end
 
+  def default_storage?(%__MODULE__{} = config) do
+    storage(config) == default_storage(config.dvr_root)
+  end
+
   def default_storage(dvr_root) when is_binary(dvr_root) do
     %Storage{
       mode: "single_volume",

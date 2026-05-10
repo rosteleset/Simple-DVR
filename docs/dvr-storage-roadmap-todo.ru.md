@@ -145,8 +145,12 @@ init-файл не нужен, потому что segment самодостат�
 
 ## Конфиг
 
-Legacy config без `storage` продолжает работать как сейчас. При наличии
-`storage` система использует новый storage layer.
+Legacy config без `storage` загружается как default SingleVolume storage:
+`default -> dvrRoot`. Это включает новый catalog/hour-index read path без
+обязательной правки существующих конфигов. Для аварийного отката только
+default SingleVolume index path можно выставить
+`SESAME_DVR_DISABLE_DEFAULT_STORAGE_CATALOG=true`; явный MultiVolume этот флаг
+не отключает.
 
 Пример MultiVolume:
 
@@ -759,13 +763,13 @@ Legacy URLs may remain supported while old player/cache links exist:
   - confirm writes continue on remaining volume;
   - confirm playback gaps only for offline volume;
   - re-enable volume and run audit.
-- [ ] Rollout order:
-  - hidden feature flag in legacy mode;
+- [x] Rollout order:
+  - [x] hidden feature flag in legacy mode;
   - [x] SingleVolume through new storage layer;
   - [x] read path through catalog;
   - [x] self-initializing fMP4 writer on one test camera;
   - [x] MultiVolume writer on test server;
-  - production opt-in per server.
+  - [x] production opt-in per server.
 
 ## Acceptance Criteria
 

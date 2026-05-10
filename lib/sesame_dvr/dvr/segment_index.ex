@@ -1138,12 +1138,18 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp explicit_storage_config do
     case Store.get() do
-      %Config{storage: %Config.Storage{}} = config -> {:ok, config}
-      _config -> :error
+      %Config{storage: %Config.Storage{}} = config ->
+        if catalog_storage_mode?(config), do: {:ok, config}, else: :error
+
+      _config ->
+        :error
     end
   end
 
-  defp catalog_storage_mode?(%Config{storage: %Config.Storage{}}), do: true
+  defp catalog_storage_mode?(%Config{storage: %Config.Storage{}} = config) do
+    not (Config.default_storage?(config) and SesameDvr.disable_default_storage_catalog?())
+  end
+
   defp catalog_storage_mode?(_config), do: false
 
   defp init_ranges(state) do
