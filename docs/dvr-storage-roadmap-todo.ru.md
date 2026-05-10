@@ -799,6 +799,18 @@ Legacy URLs may remain supported while old player/cache links exist:
       `distinct_filesystems=1`, `exact_mountpoint_volumes=0`. This is
       informational only: the test layout uses two directories on `/dev/vda2`,
       and runtime remains healthy.
+  - [x] `rbt.sesameware.com` devel protected build
+    `9e409f084aba-20260510104647Z` exposing readiness diagnostics through
+    `/api/storage/volumes`:
+    - update via protected updater succeeded;
+    - per-instance anchor `anc-9dc7387b671091c6dca3` loaded and valid;
+    - `sesame-dvr-storage smoke` reported `status=ok`,
+      `mode=multi_volume`, `online_volumes=2`, `writable_volumes=2`,
+      `cameras_with_gaps=0`, `missing_latest_files=0`, `segments=84809`;
+    - `/api/storage/volumes` returned `productionReadiness.ready=false` with
+      `volumes_are_not_exact_mountpoints` and `volumes_share_filesystem`, while
+      both configured volumes remained online/writable and 4 active writes kept
+      running on `default`.
   - 10-20 test streams on 2 mount points;
   - disable one mount point;
   - confirm writes continue on remaining volume;
