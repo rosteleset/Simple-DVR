@@ -55,6 +55,55 @@ defmodule SesameDvr.Ingest.ArchiveFMP4CommitterTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "uses native segment playlist duration before parsing archive fMP4" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    volume = %Volume{id: "archive-a", root: Path.join(root, "archive-a")}
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    first_ms = DateTime.to_unix(~U[2026-05-10 07:10:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    File.mkdir_p!(producer_dir)
+    File.write!(Path.join(producer_dir, "#{first_ms}.fmp4"), valid_duration_fmp4())
+    File.write!(Path.join(producer_dir, "#{second_ms}.fmp4"), valid_duration_fmp4())
+    File.write!(Path.join(producer_dir, "index.m3u8"), segment_playlist(first_ms, 4.25))
+
+    assert {_committed, [%{status: :committed}, %{status: :committed}]} =
+             ArchiveFMP4Committer.commit_once(
+               config,
+               camera,
+               producer_dir,
+               MapSet.new(),
+               min_age_ms: 0,
+               codecs: %{video: "h264"},
+               volume: volume
+             )
+
+    {:ok, hour_index} =
+      HourIndex.load(
+        Path.join([
+          volume.root,
+          "segments",
+          "cam1",
+          "2026",
+          "05",
+          "10",
+          "07"
+        ])
+      )
+
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+
+    assert [
+             %{filename: ^first_filename, duration: 4.25, duration_exact: true},
+             %{filename: ^second_filename, duration: 3.0, duration_exact: true}
+           ] = hour_index.segments
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "keeps source uncommitted when no writable volume is available" do
     root = tmp_dir()
     producer_dir = Path.join(root, "producer/cam1")
@@ -153,6 +202,15 @@ defmodule SesameDvr.Ingest.ArchiveFMP4CommitterTest do
       init_mp4(),
       media_fragment()
     ]
+  end
+
+  defp segment_playlist(unix_ms, duration) do
+    """
+    #EXTM3U
+    #EXT-X-VERSION:3
+    #EXTINF:#{duration},
+    #{unix_ms}.fmp4
+    """
   end
 
   defp mp4_placeholder do

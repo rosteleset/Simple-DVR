@@ -36,7 +36,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
       )
       when is_binary(producer_dir) do
     producer_dir
-    |> candidate_segments(opts)
+    |> candidate_segments(config, opts)
     |> Enum.reduce({committed, []}, fn {path, duration}, {committed_acc, events_acc} ->
       if MapSet.member?(committed_acc, path) do
         {committed_acc, events_acc}
@@ -102,35 +102,164 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     |> append_index_registrations(events)
   end
 
-  defp candidate_segments(producer_dir, opts) do
+  defp candidate_segments(producer_dir, config, opts) do
     min_age_ms = opts |> Keyword.get(:min_age_ms, 0) |> max(0)
+    segment_duration = config.segment_duration || 4
 
+    candidates =
+      producer_dir
+      |> timestamp_segment_candidates()
+
+    playlist_durations = playlist_segment_durations(Path.join(producer_dir, "index.m3u8"))
+
+    candidates
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {candidate, index} ->
+      ready_segment_candidate(
+        candidate,
+        Enum.at(candidates, index + 1),
+        min_age_ms,
+        segment_duration,
+        playlist_durations
+      )
+    end)
+  end
+
+  defp timestamp_segment_candidates(producer_dir) do
     producer_dir
     |> Path.join("*.fmp4")
     |> Path.wildcard()
-    |> Enum.filter(&timestamp_segment_name?/1)
-    |> Enum.flat_map(&ready_segment_candidate(&1, min_age_ms))
-    |> Enum.sort_by(fn {path, _duration} -> path end)
+    |> Enum.flat_map(fn path ->
+      case segment_unix_ms(path) do
+        {:ok, unix_ms} -> [%{path: path, unix_ms: unix_ms}]
+        {:error, _reason} -> []
+      end
+    end)
+    |> Enum.sort_by(& &1.unix_ms)
   end
 
-  defp timestamp_segment_name?(path) do
-    case Integer.parse(Path.basename(path, ".fmp4")) do
-      {_unix_ms, ""} -> true
-      _other -> false
-    end
-  end
+  defp ready_segment_candidate(
+         candidate,
+         next_candidate,
+         min_age_ms,
+         segment_duration,
+         playlist_durations
+       ) do
+    path = candidate.path
 
-  defp ready_segment_candidate(path, min_age_ms) do
     with {:ok, %{type: :regular, size: size, mtime: mtime}}
          when size >= @min_ready_segment_bytes <-
            File.stat(path, time: :posix),
          true <- System.system_time(:millisecond) - mtime * 1_000 >= min_age_ms,
-         {:ok, duration} when duration > 0 <- MP4SegmentInfo.duration(path) do
+         true <- probably_mp4_file?(path),
+         {:ok, duration} when duration > 0 <-
+           segment_duration(
+             candidate,
+             next_candidate,
+             segment_duration,
+             playlist_durations
+           ) do
       [{path, duration}]
     else
       _other -> []
     end
   end
+
+  defp probably_mp4_file?(path) do
+    case File.open(path, [:read, :binary], fn io -> IO.binread(io, 12) end) do
+      {:ok, <<size::32, "ftyp", _major_brand::binary-size(4)>>}
+      when size >= 8 and size < 128 * 1024 ->
+        true
+
+      _other ->
+        false
+    end
+  end
+
+  defp segment_duration(%{path: path} = candidate, next_candidate, fallback, playlist_durations) do
+    case Map.get(playlist_durations, Path.expand(path)) ||
+           filename_duration(candidate, next_candidate, fallback) do
+      {:ok, duration} -> {:ok, duration}
+      :fallback -> MP4SegmentInfo.duration(path)
+      duration when is_number(duration) and duration > 0 -> {:ok, duration}
+      _other -> MP4SegmentInfo.duration(path)
+    end
+  end
+
+  defp filename_duration(%{unix_ms: unix_ms}, %{unix_ms: next_unix_ms}, fallback)
+       when is_integer(unix_ms) and is_integer(next_unix_ms) and next_unix_ms > unix_ms do
+    duration = (next_unix_ms - unix_ms) / 1_000
+    max_duration = max(fallback * 3, 30)
+
+    if duration <= max_duration do
+      {:ok, duration}
+    else
+      :fallback
+    end
+  end
+
+  defp filename_duration(_candidate, _next_candidate, _fallback), do: :fallback
+
+  defp playlist_segment_durations(path) when is_binary(path) do
+    with {:ok, contents} <- File.read(path) do
+      parse_playlist_segment_durations(contents, Path.dirname(path))
+    else
+      {:error, _reason} -> %{}
+    end
+  end
+
+  defp parse_playlist_segment_durations(contents, playlist_dir) when is_binary(contents) do
+    contents
+    |> String.split(["\r\n", "\n", "\r"], trim: true)
+    |> Enum.reduce({nil, %{}}, fn line, {pending_duration, durations} ->
+      line = String.trim(line)
+
+      cond do
+        String.starts_with?(line, "#EXTINF:") ->
+          {playlist_extinf_duration(line), durations}
+
+        line == "" or String.starts_with?(line, "#") ->
+          {pending_duration, durations}
+
+        is_number(pending_duration) and pending_duration > 0 ->
+          {nil, Map.put(durations, playlist_uri_path(line, playlist_dir), pending_duration)}
+
+        true ->
+          {nil, durations}
+      end
+    end)
+    |> elem(1)
+  end
+
+  defp playlist_extinf_duration(line) do
+    line
+    |> String.replace_prefix("#EXTINF:", "")
+    |> String.split(",", parts: 2)
+    |> List.first()
+    |> parse_float()
+  end
+
+  defp playlist_uri_path(uri, playlist_dir) do
+    uri =
+      uri
+      |> String.split("?", parts: 2)
+      |> List.first()
+
+    if Path.type(uri) == :absolute do
+      Path.expand(uri)
+    else
+      Path.expand(Path.join(playlist_dir, uri))
+    end
+  end
+
+  defp parse_float(value) when is_binary(value) do
+    case Float.parse(value) do
+      {number, _rest} -> number
+      :error -> nil
+    end
+  end
+
+  defp parse_float(_value), do: nil
 
   defp commit_segment(config, camera, path, duration, opts) do
     segment_metadata = segment_metadata(config, camera, path, duration, opts)

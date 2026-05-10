@@ -2975,6 +2975,9 @@ fn output_context(
                 "segment_format_options",
                 "movflags=+frag_keyframe+empty_moov+default_base_moof",
             );
+            output_options.set("segment_list", &config.playlist_path);
+            output_options.set("segment_list_type", "m3u8");
+            output_options.set("segment_list_size", "0");
             output_options.set("reset_timestamps", "1");
             output_options.set("strftime", "1");
 
