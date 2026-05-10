@@ -26,6 +26,7 @@ SKIP_BUILDER_PREPARE=0
 SKIP_PUBLISH=0
 KEEP_REMOTE_STAGE=0
 REBUILD_NATIVE_IMAGES=0
+REBUILD_BEAM_IMAGES=0
 SKIP_SELF_TESTS=0
 RUN_MIX_TEST=0
 ALLOW_DIRTY_SOURCE=0
@@ -71,6 +72,7 @@ Options:
   --job-root PATH              Local job log/summary root. Default: $JOB_ROOT
   --lock-dir PATH              Local lock directory. Default: ${LOCK_DIR:-$JOB_ROOT/.lock}
   --skip-builder-prepare       Do not warm/pull builder images before build.
+  --rebuild-beam-images        Rebuild BEAM builder images during prepare.
   --rebuild-native-images      Rebuild native builder images during prepare.
   --skip-publish               Build and stage on ISDN, but do not publish.
   --keep-remote-stage          Keep the remote staged public tree for inspection.
@@ -171,6 +173,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --rebuild-native-images)
       REBUILD_NATIVE_IMAGES=1
+      shift
+      ;;
+    --rebuild-beam-images)
+      REBUILD_BEAM_IMAGES=1
       shift
       ;;
     --skip-publish)
@@ -607,6 +613,9 @@ if [[ "$SKIP_BUILDER_PREPARE" == "1" ]]; then
 fi
 if [[ "$REBUILD_NATIVE_IMAGES" == "1" ]]; then
   publish_args+=(--rebuild-native-images)
+fi
+if [[ "$REBUILD_BEAM_IMAGES" == "1" ]]; then
+  publish_args+=(--rebuild-beam-images)
 fi
 if [[ "$SKIP_PUBLISH" == "1" ]]; then
   publish_args+=(--skip-publish)

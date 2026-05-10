@@ -197,17 +197,29 @@ Protected artifact `channel` and update track are separate concepts:
 2. Configure `artifactRegistry.builder.licenseRepoPath` on the primary before
    using `Build Artifacts`; without it the portal shows builder `Ready: no` and
    blocks builds.
-3. Select `Update channel` (`release` or `devel`), then click `Build` for a
+3. Keep protected builder images warm on `license.sesameware.com`:
+
+   ```bash
+   scripts/prepare-isdn-protected-builder-images.sh \
+     --remote root@license.sesameware.com \
+     --remote-work-dir /opt/sesame-dvr-protected-build/builders \
+     --profiles "ubuntu22-amd64 ubuntu24-amd64 debian12-amd64 debian13-amd64" \
+     --skip-pull
+   ```
+
+   Add `--rebuild-beam-images` after BEAM Dockerfile changes. Add
+   `--rebuild-native-images` only after native builder Dockerfile changes.
+4. Select `Update channel` (`release` or `devel`), then click `Build` for a
    commit or use `Build Artifacts` with `Source commit`.
-4. Watch `Build Jobs`; each job writes `summary.json` and `job.log` under
+5. Watch `Build Jobs`; each job writes `summary.json` and `job.log` under
    `/var/lib/sesame-dvr-license-server/artifact-builder-jobs`.
-5. Promote only after the commit shows `artifacts complete`. Promotion updates
+6. Promote only after the commit shows `artifacts complete`. Promotion updates
    only the selected `updateChannel`; promoting `devel` does not move
    `release`.
-6. To allow a selected instance to see `devel`, convert/update its license in
+7. To allow a selected instance to see `devel`, convert/update its license in
    the admin portal with `Update channels = devel,release`. Leave ordinary
    customer licenses empty or `release`.
-7. Roll back by promoting a previously built commit on the same update track.
+8. Roll back by promoting a previously built commit on the same update track.
    Delete bad artifacts only after they are no longer current for any
    `updateChannel`.
 

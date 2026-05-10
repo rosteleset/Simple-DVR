@@ -24,6 +24,7 @@ SKIP_BUILDER_PREPARE=0
 SKIP_PUBLISH=0
 KEEP_REMOTE_STAGE=0
 REBUILD_NATIVE_IMAGES=0
+REBUILD_BEAM_IMAGES=0
 
 DEFAULT_PROFILES=(
   ubuntu22-amd64
@@ -63,6 +64,7 @@ Options:
   --artifact-signing-public-key PATH
                            Remote absolute path to matching public key PEM.
   --skip-builder-prepare    Do not warm/pull builder images before build.
+  --rebuild-beam-images     Rebuild BEAM builder images during prepare.
   --rebuild-native-images   Rebuild native builder images during prepare.
   --skip-publish            Build and stage on ISDN, but do not update remote root.
   --keep-remote-stage       Keep the remote staged public tree for inspection.
@@ -151,6 +153,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --rebuild-native-images)
       REBUILD_NATIVE_IMAGES=1
+      shift
+      ;;
+    --rebuild-beam-images)
+      REBUILD_BEAM_IMAGES=1
       shift
       ;;
     --skip-publish)
@@ -354,6 +360,9 @@ if [[ "$SKIP_BUILDER_PREPARE" != "1" ]]; then
   fi
   if [[ -n "$REQUIRE_DIGEST_LOCK_PATH" ]]; then
     prepare_args+=(--require-digest-lock "$REQUIRE_DIGEST_LOCK_PATH")
+  fi
+  if [[ "$REBUILD_BEAM_IMAGES" == "1" ]]; then
+    prepare_args+=(--rebuild-beam-images)
   fi
   if [[ "$REBUILD_NATIVE_IMAGES" == "1" ]]; then
     prepare_args+=(--rebuild-native-images)

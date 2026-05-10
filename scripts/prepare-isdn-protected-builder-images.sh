@@ -12,6 +12,7 @@ RESET_CACHE=0
 INSTALL_BINFMT=auto
 SKIP_PULL=0
 SKIP_NATIVE_BUILD=0
+REBUILD_BEAM_IMAGES=0
 REBUILD_NATIVE_IMAGES=0
 
 DEFAULT_PROFILES=(
@@ -41,6 +42,7 @@ Options:
   --no-install-binfmt       Do not install binfmt; fail if arm64 cannot run.
   --skip-pull               Do not pull BEAM images.
   --skip-native-build       Do not build native builder images.
+  --rebuild-beam-images     Rebuild BEAM builder images even when they validate.
   --rebuild-native-images   Rebuild native builder images even when they validate.
   -h, --help                Show this help.
 USAGE
@@ -95,6 +97,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-native-build)
       SKIP_NATIVE_BUILD=1
+      shift
+      ;;
+    --rebuild-beam-images)
+      REBUILD_BEAM_IMAGES=1
       shift
       ;;
     --rebuild-native-images)
@@ -180,7 +186,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT_DIR" -czf - docker/builder |
   ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
 
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' REQUIRE_DIGEST_LOCK_PATH='$REQUIRE_DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' REQUIRE_DIGEST_LOCK_PATH='$REQUIRE_DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_BEAM_IMAGES='$REBUILD_BEAM_IMAGES' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 CONTEXT="$REMOTE_WORK_DIR/context"
@@ -212,7 +218,9 @@ profile_config() {
   case "$profile" in
     ubuntu22-amd64|ubuntu22-arm64)
       arch="${profile##*-}"
-      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-jammy-20260410"
+      beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-jammy-20260410"
+      beam_image="sesame-dvr-beam-builder:ubuntu22-otp25-elixir1184-$arch"
+      beam_dockerfile="docker/builder/beam-ubuntu22-otp25-elixir1184/Dockerfile"
       native_image="sesame-dvr-native-builder:ubuntu22-ffmpeg4-$arch"
       native_dockerfile="docker/builder/native-ubuntu22-ffmpeg4/Dockerfile"
       cache_prefix="sesame-dvr-builder-ubuntu22-$arch"
@@ -220,7 +228,9 @@ profile_config() {
       ;;
     ubuntu24-amd64|ubuntu24-arm64)
       arch="${profile##*-}"
-      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-noble-20260410"
+      beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-noble-20260410"
+      beam_image="sesame-dvr-beam-builder:ubuntu24-otp25-elixir1184-$arch"
+      beam_dockerfile="docker/builder/beam-ubuntu24-otp25-elixir1184/Dockerfile"
       native_image="sesame-dvr-native-builder:ubuntu24-ffmpeg6-$arch"
       native_dockerfile="docker/builder/native-ubuntu24-ffmpeg6/Dockerfile"
       cache_prefix="sesame-dvr-builder-ubuntu24-$arch"
@@ -228,7 +238,9 @@ profile_config() {
       ;;
     debian12-amd64|debian12-arm64)
       arch="${profile##*-}"
-      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-bookworm-20260421"
+      beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-bookworm-20260421"
+      beam_image="sesame-dvr-beam-builder:debian12-otp25-elixir1184-$arch"
+      beam_dockerfile="docker/builder/beam-debian12-otp25-elixir1184/Dockerfile"
       native_image="sesame-dvr-native-builder:debian12-ffmpeg5-$arch"
       native_dockerfile="docker/builder/native-debian12-ffmpeg5/Dockerfile"
       cache_prefix="sesame-dvr-builder-debian12-$arch"
@@ -236,7 +248,9 @@ profile_config() {
       ;;
     debian13-amd64|debian13-arm64)
       arch="${profile##*-}"
-      beam_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-trixie-20260421"
+      beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-trixie-20260421"
+      beam_image="sesame-dvr-beam-builder:debian13-otp25-elixir1184-$arch"
+      beam_dockerfile="docker/builder/beam-debian13-otp25-elixir1184/Dockerfile"
       native_image="sesame-dvr-native-builder:debian13-ffmpeg7-$arch"
       native_dockerfile="docker/builder/native-debian13-ffmpeg7/Dockerfile"
       cache_prefix="sesame-dvr-builder-debian13-$arch"
@@ -355,6 +369,43 @@ warm_beam_image() {
       elixir --version
       erl -noshell -eval "io:format(\"otp=~s erts=~s~n\", [erlang:system_info(otp_release), erlang:system_info(version)]), halt()."
     '
+}
+
+beam_image_ready() {
+  local image="$1"
+  local platform="$2"
+  local actual
+
+  docker image inspect "$image" >/dev/null 2>&1 || return 1
+  actual="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
+  [[ "$actual" == "$platform" ]] || return 1
+
+  docker run --rm --platform "$platform" "$image" bash -lc '
+    set -euo pipefail
+    command -v elixir >/dev/null
+    command -v mix >/dev/null
+    command -v file >/dev/null
+    command -v strings >/dev/null
+    command -v git >/dev/null
+    command -v make >/dev/null
+    command -v gcc >/dev/null
+    test -f /etc/ssl/certs/ca-certificates.crt
+  '
+}
+
+build_beam_image() {
+  local image="$1"
+  local platform="$2"
+  local dockerfile="$3"
+
+  if [[ "$REBUILD_BEAM_IMAGES" != "1" ]] && beam_image_ready "$image" "$platform"; then
+    log "BEAM image $image ($platform) is already ready"
+    return 0
+  fi
+
+  log "building BEAM image $image ($platform)"
+  docker build --platform "$platform" -t "$image" -f "$CONTEXT/$dockerfile" "$CONTEXT"
+  beam_image_ready "$image" "$platform"
 }
 
 build_native_image() {
@@ -561,13 +612,14 @@ for profile in "${profiles[@]}"; do
   ensure_volumes "$cache_prefix"
 
   if [[ "$SKIP_PULL" != "1" ]]; then
-    log "pulling $beam_image ($platform)"
-    docker pull --platform "$platform" "$beam_image"
+    log "pulling $beam_base_image ($platform)"
+    docker pull --platform "$platform" "$beam_base_image"
   fi
 
+  build_beam_image "$beam_image" "$platform" "$beam_dockerfile"
   warm_beam_image "$beam_image" "$platform" "$cache_prefix"
   build_native_image "$native_image" "$platform" "$native_dockerfile" "$native_cache_prefix"
-  append_image_lock_record "$profile" "beam" "$beam_image" "$platform" "" "$cache_prefix"
+  append_image_lock_record "$profile" "beam" "$beam_image" "$platform" "$beam_dockerfile" "$cache_prefix"
   if [[ "$SKIP_NATIVE_BUILD" != "1" ]]; then
     append_image_lock_record "$profile" "native" "$native_image" "$platform" "$native_dockerfile" "$native_cache_prefix"
   fi

@@ -268,23 +268,58 @@ Backup-каталог `sesame-dvr-migration-*` держать только ес�
 Для protected customer deploy использовать один repeatable packer, а не ручную
 подгонку Docker-контейнеров.
 
-Профиль для Ubuntu 24/OTP 25 customer hosts:
+Сборка public protected matrix выполняется на trusted builder host
+`license.sesameware.com` без исходников на серверах клиентов. Для ускорения
+обычных сборок на builder host заранее готовятся BEAM images с системными
+build-пакетами (`file`, `binutils`, `git`, `make`, `gcc`, `libc6-dev`) и
+прогретыми Hex/Rebar volumes:
+
+```bash
+scripts/prepare-isdn-protected-builder-images.sh \
+  --remote root@license.sesameware.com \
+  --remote-work-dir /opt/sesame-dvr-protected-build/builders \
+  --profiles "ubuntu22-amd64 ubuntu24-amd64 debian12-amd64 debian13-amd64" \
+  --skip-pull
+```
+
+Если Dockerfile builder image поменялся или надо принудительно переложить apt
+слой в image, добавить `--rebuild-beam-images`. Native builder images обычно не
+пересобирать; `--rebuild-native-images` нужен только после изменения
+`docker/builder/native-*`.
+
+Default include-ERTS profiles используют prewarmed images:
+
+```text
+sesame-dvr-beam-builder:ubuntu22-otp25-elixir1184-amd64
+sesame-dvr-beam-builder:ubuntu24-otp25-elixir1184-amd64
+sesame-dvr-beam-builder:debian12-otp25-elixir1184-amd64
+sesame-dvr-beam-builder:debian13-otp25-elixir1184-amd64
+```
+
+Профиль для ручной dry-run проверки Ubuntu 24 include-ERTS artifact:
+
+```bash
+scripts/build-protected-artifact.sh \
+  --client onvif.mlzone.ru \
+  --license-json ../SimpleDVR-License-Keys/clients/onvif.mlzone.ru/license.json \
+  --license-public-key ../SimpleDVR-License-Keys/public/production/sesame-dvr-license-public.pem \
+  --fingerprint ../SimpleDVR-License-Keys/clients/onvif.mlzone.ru/fingerprint.txt \
+  --target-profile ubuntu24-amd64 \
+  --dry-run
+```
+
+Legacy no-ERTS profile `ubuntu24-otp25` остаётся отдельным ручным профилем:
 
 ```bash
 docker build --platform linux/arm64 \
-  -t sesame-dvr-builder:ubuntu24-otp25-elixir1184 \
+  -t sesame-dvr-builder:ubuntu24-otp25-elixir1184-amd64 \
   -f docker/builder/ubuntu24-otp25-elixir1184/Dockerfile .
 
 scripts/build-protected-artifact.sh \
   --client onvif.mlzone.ru \
-  --license-repo ../SimpleDVR-License-Keys \
-  --target-profile ubuntu24-otp25 \
-  --channel bootstrap-customer-specific \
-  --dry-run
-
-scripts/build-protected-artifact.sh \
-  --client onvif.mlzone.ru \
-  --license-repo ../SimpleDVR-License-Keys \
+  --license-json ../SimpleDVR-License-Keys/clients/onvif.mlzone.ru/license.json \
+  --license-public-key ../SimpleDVR-License-Keys/public/production/sesame-dvr-license-public.pem \
+  --fingerprint ../SimpleDVR-License-Keys/clients/onvif.mlzone.ru/fingerprint.txt \
   --target-profile ubuntu24-otp25 \
   --channel bootstrap-customer-specific
 ```
@@ -294,7 +329,9 @@ scripts/build-protected-artifact.sh \
 ```bash
 scripts/build-protected-artifact.sh \
   --client video-server.freedom1.ru \
-  --license-repo ../SimpleDVR-License-Keys \
+  --license-json ../SimpleDVR-License-Keys/clients/video-server.freedom1.ru/license.json \
+  --license-public-key ../SimpleDVR-License-Keys/public/production/sesame-dvr-license-public.pem \
+  --fingerprint ../SimpleDVR-License-Keys/clients/video-server.freedom1.ru/fingerprint.txt \
   --target-profile video-server \
   --channel bootstrap-customer-specific
 ```
@@ -322,10 +359,22 @@ SesameDVR-License-Keys/clients/<client>/artifacts/<ts>_<commit>_<artifact-kind>/
 Кэши Hex/Rebar/deps/_build живут в Docker volumes:
 
 ```text
-sesame-dvr-builder-mix
-sesame-dvr-builder-hex
-sesame-dvr-builder-deps
-sesame-dvr-builder-build
+sesame-dvr-builder-ubuntu22-amd64-mix
+sesame-dvr-builder-ubuntu22-amd64-hex
+sesame-dvr-builder-ubuntu22-amd64-deps
+sesame-dvr-builder-ubuntu22-amd64-build
+sesame-dvr-builder-ubuntu24-amd64-mix
+sesame-dvr-builder-ubuntu24-amd64-hex
+sesame-dvr-builder-ubuntu24-amd64-deps
+sesame-dvr-builder-ubuntu24-amd64-build
+sesame-dvr-builder-debian12-amd64-mix
+sesame-dvr-builder-debian12-amd64-hex
+sesame-dvr-builder-debian12-amd64-deps
+sesame-dvr-builder-debian12-amd64-build
+sesame-dvr-builder-debian13-amd64-mix
+sesame-dvr-builder-debian13-amd64-hex
+sesame-dvr-builder-debian13-amd64-deps
+sesame-dvr-builder-debian13-amd64-build
 sesame-dvr-builder-otp281-mix
 sesame-dvr-builder-otp281-hex
 sesame-dvr-builder-otp281-deps
@@ -482,7 +531,9 @@ repo, берёт lock от параллельного запуска, пишет
 `_build/private-builder-jobs/<job-id>/job.log` и `summary.json`, затем вызывает
 ISDN publisher. Подготовка builder images дополнительно пишет remote audit
 lock `.../builders/builder-images.lock.json` с image id/repo digest/platform
-для каждого profile. После утверждения lock можно включить strict mode:
+для каждого profile. Если нужно пересобрать prewarmed BEAM images, передать
+`--rebuild-beam-images`; если менялись native Dockerfiles, передать
+`--rebuild-native-images`. После утверждения lock можно включить strict mode:
 
 ```bash
 scripts/run-protected-artifact-builder-job.sh \

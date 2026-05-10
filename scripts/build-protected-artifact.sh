@@ -274,8 +274,9 @@ case "$PROFILE" in
   ubuntu22-amd64|ubuntu22-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-jammy-20260410}"
+    : "${IMAGE:=sesame-dvr-beam-builder:ubuntu22-otp25-elixir1184-$TARGET_ARCH}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/beam-ubuntu22-otp25-elixir1184/Dockerfile}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-ubuntu22-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
     : "${NIF_IMAGE:=sesame-dvr-native-builder:ubuntu22-ffmpeg4-$TARGET_ARCH}"
@@ -293,8 +294,9 @@ case "$PROFILE" in
   ubuntu24-amd64|ubuntu24-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-noble-20260410}"
+    : "${IMAGE:=sesame-dvr-beam-builder:ubuntu24-otp25-elixir1184-$TARGET_ARCH}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/beam-ubuntu24-otp25-elixir1184/Dockerfile}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-ubuntu24-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
     : "${NIF_IMAGE:=sesame-dvr-native-builder:ubuntu24-ffmpeg6-$TARGET_ARCH}"
@@ -312,8 +314,9 @@ case "$PROFILE" in
   debian12-amd64|debian12-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-bookworm-20260421}"
+    : "${IMAGE:=sesame-dvr-beam-builder:debian12-otp25-elixir1184-$TARGET_ARCH}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/beam-debian12-otp25-elixir1184/Dockerfile}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-debian12-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
     : "${NIF_IMAGE:=sesame-dvr-native-builder:debian12-ffmpeg5-$TARGET_ARCH}"
@@ -331,8 +334,9 @@ case "$PROFILE" in
   debian13-amd64|debian13-arm64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
-    : "${IMAGE:=hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-trixie-20260421}"
+    : "${IMAGE:=sesame-dvr-beam-builder:debian13-otp25-elixir1184-$TARGET_ARCH}"
     : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/beam-debian13-otp25-elixir1184/Dockerfile}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-debian13-$TARGET_ARCH}"
     : "${NIF_MODE:=build}"
     : "${NIF_IMAGE:=sesame-dvr-native-builder:debian13-ffmpeg7-$TARGET_ARCH}"
