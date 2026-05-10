@@ -1,33 +1,54 @@
 defmodule SesameDvr.Web.StatusController do
   @moduledoc false
 
+  alias SesameDvr.Config
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
+  alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
   def show(conn, camera_name) do
     Profiling.span("web.status_controller.show", %{camera: camera_name}, fn ->
       case ControllerHelpers.fetch_camera(camera_name) do
-        {:ok, _config, _camera} ->
-          ranges = SegmentIndex.ranges(camera_name)
+        {:ok, config, _camera} ->
+          case archive_status(config, camera_name) do
+            nil ->
+              Plug.Conn.send_resp(conn, 404, "No segments")
 
-          if is_nil(ranges) do
-            Plug.Conn.send_resp(conn, 404, "No segments")
-          else
-            ControllerHelpers.send_json(conn, 200, [
-              %{
-                stream: camera_name,
-                ranges: ranges
-              }
-            ])
+            status ->
+              ControllerHelpers.send_json(conn, 200, [status])
           end
 
         :error ->
           ControllerHelpers.send_json(conn, 404, %{error: "Camera not found"})
       end
     end)
+  end
+
+  defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name) do
+    view = CatalogReader.load(config)
+
+    %{
+      stream: camera_name,
+      ranges: CatalogReader.ranges(config, camera_name, view: view),
+      gapReasons: CatalogReader.gap_reasons(config, camera_name, view: view),
+      unavailableVolumes: view.unavailableVolumes
+    }
+  rescue
+    _error -> legacy_archive_status(camera_name)
+  catch
+    :exit, _reason -> legacy_archive_status(camera_name)
+  end
+
+  defp archive_status(_config, camera_name), do: legacy_archive_status(camera_name)
+
+  defp legacy_archive_status(camera_name) do
+    case SegmentIndex.ranges(camera_name) do
+      nil -> nil
+      ranges -> %{stream: camera_name, ranges: ranges, gapReasons: []}
+    end
   end
 
   def motion_events(conn, camera_name) do

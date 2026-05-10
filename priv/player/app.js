@@ -31,6 +31,7 @@
     hls: null,
     hlsContext: null,
     ranges: [],
+    archiveGapReasons: [],
     allStart: null,
     allEnd: null,
     viewStart: null,
@@ -334,7 +335,9 @@
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
-      const ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+      const status = Array.isArray(data) && data[0] ? data[0] : {};
+      const ranges = Array.isArray(status.ranges) ? status.ranges : [];
+      state.archiveGapReasons = Array.isArray(status.gapReasons) ? status.gapReasons : [];
       state.ranges = normalizeRanges(ranges);
       if (state.ranges.length === 0) {
         state.motionIntervals = [];
@@ -349,6 +352,7 @@
       state.loadedOnce = true;
     } catch (error) {
       state.ranges = [];
+      state.archiveGapReasons = [];
       state.motionIntervals = [];
       state.motionLoadedKey = null;
       state.motionLoadingKey = null;
@@ -502,6 +506,18 @@
       }, []);
   }
 
+  function archiveGapReasonText() {
+    if (!Array.isArray(state.archiveGapReasons) || state.archiveGapReasons.length === 0) return "";
+    const volumes = state.archiveGapReasons
+      .map((reason) => {
+        const id = reason.volumeId || "unknown";
+        const detail = reason.detail || reason.state || reason.reason || "unavailable";
+        return `${id} (${detail})`;
+      })
+      .join(", ");
+    return `возможны пропуски из-за недоступных томов: ${volumes}`;
+  }
+
   function updateTimelineBounds() {
     if (state.ranges.length === 0) {
       state.allStart = null;
@@ -542,7 +558,8 @@
     els.ticks.innerHTML = "";
 
     if (!state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) {
-      els.rangeLabel.textContent = "Архив недоступен";
+      const reasonText = archiveGapReasonText();
+      els.rangeLabel.textContent = reasonText ? `Архив недоступен; ${reasonText}` : "Архив недоступен";
       els.exportLabel.textContent = "-";
       els.playhead.classList.remove("is-visible");
       els.liveMarker.classList.remove("is-visible");
@@ -571,12 +588,12 @@
     ensureMotionIntervalsForView();
   }
 
-  function appendBar(className, start, end, span) {
+  function appendBar(className, start, end, span, titleSuffix = "") {
     const bar = document.createElement("div");
     bar.className = className;
     bar.style.left = `${((start - state.viewStart) / span) * 100}%`;
     bar.style.width = `${Math.max(((end - start) / span) * 100, 0.2)}%`;
-    bar.title = `${formatDateTime(start)} - ${formatDateTime(end)}`;
+    bar.title = `${formatDateTime(start)} - ${formatDateTime(end)}${titleSuffix}`;
     els.timelineTrack.appendChild(bar);
   }
 
@@ -834,8 +851,10 @@
 
   function appendGap(start, end, span) {
     const now = nowUnix();
+    const reasonText = archiveGapReasonText();
+    const reasonTitle = reasonText ? `; ${reasonText}` : "";
     if (end <= now) {
-      appendBar("gap-bar", start, end, span);
+      appendBar("gap-bar", start, end, span, reasonTitle);
       return;
     }
 
@@ -844,7 +863,7 @@
       return;
     }
 
-    appendBar("gap-bar", start, now, span);
+    appendBar("gap-bar", start, now, span, reasonTitle);
     appendBar("future-bar", now, end, span);
   }
 

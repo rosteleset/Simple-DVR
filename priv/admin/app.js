@@ -82,6 +82,7 @@
     streams: [],
     selectedName: null,
     ranges: [],
+    archiveGapReasons: [],
     timelineStart: null,
     timelineEnd: null,
     timelineViewStart: null,
@@ -180,6 +181,7 @@
     pendingSessionsRefresh: null,
     streamsSignature: "",
     rangesSignature: "",
+    archiveGapReasonsSignature: "",
     rangesStream: null,
     sessionsSignature: "",
     bulkJob: null,
@@ -2288,6 +2290,31 @@
     return ranges.map((range) => `${range.from}:${range.duration}`).join("|");
   }
 
+  function archiveGapReasonsSignature(reasons) {
+    return reasons
+      .map((reason) =>
+        [
+          reason.reason || "",
+          reason.volumeId || "",
+          reason.state || "",
+          reason.detail || ""
+        ].join(":")
+      )
+      .join("|");
+  }
+
+  function archiveGapReasonText() {
+    if (!Array.isArray(state.archiveGapReasons) || state.archiveGapReasons.length === 0) return "";
+    const volumes = state.archiveGapReasons
+      .map((reason) => {
+        const id = reason.volumeId || "unknown";
+        const detail = reason.detail || reason.state || reason.reason || "unavailable";
+        return `${id} (${detail})`;
+      })
+      .join(", ");
+    return `возможны пропуски из-за недоступных томов: ${volumes}`;
+  }
+
   function pageStreams(streams = filteredStreams()) {
     const start = (state.streamPage - 1) * state.streamPageSize;
     return streams.slice(start, start + state.streamPageSize);
@@ -3051,6 +3078,8 @@
     if (!stream) {
       state.ranges = [];
       state.rangesSignature = "";
+      state.archiveGapReasons = [];
+      state.archiveGapReasonsSignature = "";
       state.rangesStream = null;
       clearSelection();
       renderTimeline();
@@ -3060,19 +3089,32 @@
     try {
       const data = await api(`/${encodeURIComponent(stream.name)}/recording_status.json`);
       if (state.selectedName !== streamName) return;
-      const ranges = Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+      const status = Array.isArray(data) && data[0] ? data[0] : {};
+      const ranges = Array.isArray(status.ranges) ? status.ranges : [];
+      const gapReasons = Array.isArray(status.gapReasons) ? status.gapReasons : [];
       const nextSignature = rangesSignature(ranges);
-      const changed = state.rangesStream !== streamName || state.rangesSignature !== nextSignature;
+      const nextGapSignature = archiveGapReasonsSignature(gapReasons);
+      const changed =
+        state.rangesStream !== streamName ||
+        state.rangesSignature !== nextSignature ||
+        state.archiveGapReasonsSignature !== nextGapSignature;
       if (!changed && !forceRender) return;
       state.ranges = ranges;
       state.rangesSignature = nextSignature;
+      state.archiveGapReasons = gapReasons;
+      state.archiveGapReasonsSignature = nextGapSignature;
       state.rangesStream = streamName;
     } catch (_error) {
       if (state.selectedName !== streamName) return;
-      const changed = state.rangesStream !== streamName || state.rangesSignature !== "";
+      const changed =
+        state.rangesStream !== streamName ||
+        state.rangesSignature !== "" ||
+        state.archiveGapReasonsSignature !== "";
       if (!changed && !forceRender) return;
       state.ranges = [];
       state.rangesSignature = "";
+      state.archiveGapReasons = [];
+      state.archiveGapReasonsSignature = "";
       state.rangesStream = streamName;
     } finally {
       state.rangesLoading = false;
@@ -3152,6 +3194,8 @@
   function resetRangesState() {
     state.ranges = [];
     state.rangesSignature = "";
+    state.archiveGapReasons = [];
+    state.archiveGapReasonsSignature = "";
     state.rangesStream = null;
     clearSelection();
   }
@@ -3212,8 +3256,11 @@
 
   function renderTimeline() {
     els.timeline.innerHTML = "";
+    const gapReasonText = archiveGapReasonText();
     if (!state.timelineStart || !state.timelineEnd || state.timelineEnd <= state.timelineStart) {
-      els.rangeSummary.textContent = "Архивных диапазонов нет";
+      els.rangeSummary.textContent = gapReasonText
+        ? `Архивных диапазонов нет; ${gapReasonText}`
+        : "Архивных диапазонов нет";
       setTimelineControlButtons(false);
       return;
     }
@@ -3231,7 +3278,9 @@
       bar.className = "gap-bar";
       bar.style.left = `${((gap.start - viewStart) / span) * 100}%`;
       bar.style.width = `${Math.max(((gap.end - gap.start) / span) * 100, 0.4)}%`;
-      bar.title = `Пропуск ${formatDateTime(gap.start)} - ${formatDateTime(gap.end)}`;
+      bar.title = gapReasonText
+        ? `Пропуск ${formatDateTime(gap.start)} - ${formatDateTime(gap.end)}; ${gapReasonText}`
+        : `Пропуск ${formatDateTime(gap.start)} - ${formatDateTime(gap.end)}`;
       fragment.appendChild(bar);
     }
 
@@ -3254,7 +3303,8 @@
     els.rangeSummary.textContent =
       `${state.ranges.length} диапазон(ов), пропусков видно ${visibleGaps.length}, ` +
       `видно ${formatDateTime(viewStart)} - ${formatDateTime(viewEnd)} ` +
-      `(весь архив ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)})`;
+      `(весь архив ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)})` +
+      (gapReasonText ? `; ${gapReasonText}` : "");
     setTimelineControlButtons(true);
   }
 

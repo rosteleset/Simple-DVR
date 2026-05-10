@@ -98,6 +98,16 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
     assert [%{id: "dvr-b", state: "offline"}] = view.unavailableVolumes
 
+    assert [
+             %{
+               reason: "volume_offline",
+               camera: "cam1",
+               volumeId: "dvr-b",
+               state: "offline",
+               detail: "offline"
+             }
+           ] = CatalogReader.gap_reasons(config, "cam1", view: view)
+
     assert [%{from: 1_778_342_400, duration: 4}] =
              CatalogReader.ranges(config, "cam1", view: view)
 

@@ -668,11 +668,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] audit volume.
 - [x] Add Settings UI block for storage volumes and write policy.
 - [x] Add Dashboard storage health summary.
-- [ ] Add stream detail:
+- [x] Add stream detail:
   - [x] current write volume/path;
   - [x] latest indexed volume/relative path;
-  - [ ] archive gap reasons.
-- [ ] Add archive timeline gap reason for offline volume.
+  - [x] archive gap reasons.
+- [x] Add archive timeline gap reason for offline volume.
 
 ### Phase 13: testing and rollout
 
@@ -713,9 +713,9 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [ ] Server can rebuild catalogs from volumes after deleting all
   `global_segment_catalog.term` files.
 - [ ] Server can rebuild `.hour_index.term` for a stale/missing hour.
-- [ ] `recording_status.json` returns only online ranges.
+- [x] `recording_status.json` returns only online ranges.
 - [ ] Archive playlist across multiple volumes is time-ordered and deduped.
-- [ ] Offline volume creates gaps, not server errors.
+- [x] Offline volume creates gaps, not server errors.
 - [ ] Writer skips offline/read-only/full volumes.
 - [ ] Retention deletes full hours and partial boundary hours correctly.
 - [ ] Offline retention creates `retention_pending` and clears it when volume

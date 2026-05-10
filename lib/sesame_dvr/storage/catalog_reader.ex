@@ -46,6 +46,13 @@ defmodule SesameDvr.Storage.CatalogReader do
     |> merge_ranges(segment_duration)
   end
 
+  def gap_reasons(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
+
+    view.unavailableVolumes
+    |> Enum.map(&gap_reason(&1, camera_name))
+  end
+
   def entries_in_range(%Config{} = config, camera_name, from_unix, to_unix, opts \\ [])
       when is_binary(camera_name) and is_integer(from_unix) and is_integer(to_unix) do
     view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
@@ -151,6 +158,26 @@ defmodule SesameDvr.Storage.CatalogReader do
         reason: Map.get(status, :lastError) || Map.get(status, :state, "offline")
       }
     end)
+  end
+
+  defp gap_reason(%{state: "disabled"} = volume, camera_name) do
+    unavailable_gap_reason(volume, camera_name, "volume_disabled")
+  end
+
+  defp gap_reason(volume, camera_name) do
+    unavailable_gap_reason(volume, camera_name, "volume_offline")
+  end
+
+  defp unavailable_gap_reason(volume, camera_name, reason) do
+    %{
+      reason: reason,
+      camera: camera_name,
+      volumeId: Map.get(volume, :id),
+      root: Map.get(volume, :root),
+      state: Map.get(volume, :state),
+      detail: Map.get(volume, :reason)
+    }
+    |> drop_nil_values()
   end
 
   defp load_volume_catalog(%Volume{} = volume, opts) do

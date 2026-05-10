@@ -631,6 +631,59 @@ defmodule SesameDvr.Web.RouterTest do
              Jason.decode!(conn.resp_body)
   end
 
+  test "returns archive gap reasons for unavailable storage volumes", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    root = Path.join(dvr_root, "multi-volume")
+    volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "dvr-b", root: Path.join(root, "missing")}
+    hour_path = Path.join([volume_a.root, "segments", camera_name, "2026", "05", "09", "12"])
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "1778342400000.fmp4"), "segment-a")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume_a, volume_b],
+            write_policy: %WritePolicy{type: "single", volume_id: volume_a.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert %{status: "ok"} =
+             SesameDvr.Storage.CatalogAudit.audit(config,
+               status_snapshot: %{
+                 volumes: [
+                   %{id: volume_a.id, online: true, writable: true},
+                   %{id: volume_b.id, online: false, state: "offline", lastError: "root_missing"}
+                 ]
+               }
+             )
+
+    conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert [
+             %{
+               "stream" => ^camera_name,
+               "ranges" => [%{"from" => 1_778_342_400, "duration" => 4}],
+               "gapReasons" => [
+                 %{
+                   "reason" => "volume_offline",
+                   "volumeId" => "dvr-b",
+                   "detail" => "root_missing"
+                 }
+               ]
+             }
+           ] = Jason.decode!(conn.resp_body)
+  end
+
   test "serves preview file", %{camera_name: camera_name} do
     conn = conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.mp4") |> Router.call([])
 
