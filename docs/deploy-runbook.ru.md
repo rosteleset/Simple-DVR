@@ -92,6 +92,9 @@ SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
   сохранив UID/GID, а не делать рекурсивный `chown` по сотням гигабайт архива;
 - admin/browser token не коммитить. Для локальных smoke-check берите token из
   env file на сервере и передавайте header `X-Management-Token`.
+- protected update smoke не должен видеть CLI ingest. Preview/export `ffmpeg`,
+  которые читают `/var/dvr/segments` и пишут в `/var/dvr/previews`, не считаются
+  ingest-процессами.
 
 ### Protected deploy только через artifact
 

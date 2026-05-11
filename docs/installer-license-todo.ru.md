@@ -1577,6 +1577,11 @@ per-instance anchor не как bool-проверки, а как части runt
     большие инстансы с сотнями потоков не откатывали update из-за ложного
     8-секундного timeout; override:
     `--smoke-streams-max-time` или `SESAME_DVR_SMOKE_STREAMS_MAX_TIME`.
+  - [x] CLI `ffmpeg` smoke проверяется не только бинарным запретом, но и
+    числовым лимитом `--smoke-max-ffmpeg-cli-processes` /
+    `SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES`. По умолчанию лимит `0`;
+    preview/export `ffmpeg`, которые читают архивные segments и пишут в
+    `/var/dvr/previews`, не считаются CLI ingest.
 
 ## Phase 8: documentation и operational playbooks
 

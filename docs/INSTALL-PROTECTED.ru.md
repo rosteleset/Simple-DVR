@@ -427,4 +427,10 @@ status. На больших инстансах `/api/streams` может отв�
 system endpoints; installer по умолчанию ждёт этот smoke-запрос до 30 секунд.
 При необходимости лимит можно изменить флагом
 `--smoke-streams-max-time <seconds>` или env
-`SESAME_DVR_SMOKE_STREAMS_MAX_TIME=<seconds>`.
+`SESAME_DVR_SMOKE_STREAMS_MAX_TIME=<seconds>`. Если на конкретном инстансе
+временно допустимы отдельные CLI `ffmpeg` ingest-процессы, используйте
+точечный лимит `--smoke-max-ffmpeg-cli-processes <count>` или
+`SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES=<count>`. Это не отключает smoke
+полностью: rollback будет только если фактическое число CLI процессов превысит
+указанный лимит. Preview/export `ffmpeg`, которые читают архивные segments и
+пишут в `/var/dvr/previews`, не считаются CLI ingest.

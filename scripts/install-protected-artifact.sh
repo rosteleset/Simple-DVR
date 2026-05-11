@@ -47,6 +47,7 @@ PORT="3000"
 ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 SMOKE_STREAMS_MAX_TIME="${SESAME_DVR_SMOKE_STREAMS_MAX_TIME:-30}"
+SMOKE_MAX_FFMPEG_CLI_PROCESSES="${SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES:-0}"
 MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
 PUBLISH_HTTP_PORT="80"
@@ -215,6 +216,10 @@ Options:
   --smoke-streams-max-time <seconds>
                             Max time for /api/streams smoke call. Default: 30.
                             Can also be set by SESAME_DVR_SMOKE_STREAMS_MAX_TIME.
+  --smoke-max-ffmpeg-cli-processes <count>
+                            Max allowed ffmpeg CLI ingest processes during smoke.
+                            Default: 0. Can also be set by
+                            SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES.
   --skip-start               Install files but do not start services.
   --skip-smoke               Support-only unsafe flag. Requires
                              SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1.
@@ -636,6 +641,11 @@ while [[ $# -gt 0 ]]; do
     --smoke-streams-max-time)
       require_arg "$1" "${2:-}"
       SMOKE_STREAMS_MAX_TIME="$2"
+      shift 2
+      ;;
+    --smoke-max-ffmpeg-cli-processes)
+      require_arg "$1" "${2:-}"
+      SMOKE_MAX_FFMPEG_CLI_PROCESSES="$2"
       shift 2
       ;;
     --skip-start)
@@ -3308,6 +3318,20 @@ positive_seconds_or_default() {
   esac
 }
 
+nonnegative_integer_or_default() {
+  local value="${1:-}"
+  local default="${2:-0}"
+
+  case "$value" in
+    ''|*[!0-9]*)
+      printf '%s' "$default"
+      ;;
+    *)
+      printf '%s' "$value"
+      ;;
+  esac
+}
+
 smoke_inner() {
   set +e
   local failures=0
@@ -3322,6 +3346,8 @@ smoke_inner() {
   local subscriptions_body="$WORK_DIR/onvif-subscriptions.json"
   local streams_max_time
   streams_max_time="$(positive_seconds_or_default "$SMOKE_STREAMS_MAX_TIME" 30)"
+  local ffmpeg_cli_max
+  ffmpeg_cli_max="$(nonnegative_integer_or_default "$SMOKE_MAX_FFMPEG_CLI_PROCESSES" 0)"
   local curl_headers=()
 
   if [[ -z "$token" ]]; then
@@ -3552,10 +3578,16 @@ PY
   local ffmpeg_cli_count
   ffmpeg_cli_count="$(
     ps -eo comm=,args= |
-      awk -v root="$DVR_ROOT/segments/" '$1 == "ffmpeg" && index($0, root) > 0 { n++ } END { print n + 0 }'
+      awk -v root="$DVR_ROOT/segments/" '
+        $1 == "ffmpeg" &&
+        index($0, " -f hls ") > 0 &&
+        index($0, " -hls_segment_filename ") > 0 &&
+        index($0, root) > 0 { n++ }
+        END { print n + 0 }
+      '
   )"
-  echo "ingest_ffmpeg_cli_processes=$ffmpeg_cli_count"
-  if [[ "$ALLOW_FFMPEG_CLI" != "1" && "$ffmpeg_cli_count" -gt 0 ]]; then
+  echo "ingest_ffmpeg_cli_processes=$ffmpeg_cli_count max_allowed=$ffmpeg_cli_max"
+  if [[ "$ALLOW_FFMPEG_CLI" != "1" && "$ffmpeg_cli_count" -gt "$ffmpeg_cli_max" ]]; then
     failures=$((failures + 1))
   fi
 
