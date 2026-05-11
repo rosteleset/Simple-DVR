@@ -7,6 +7,7 @@ AUTO_CHANNEL="${SESAME_DVR_AUTO_BUILD_CHANNEL:-protected}"
 AUTO_UPDATE_CHANNEL="${SESAME_DVR_AUTO_BUILD_UPDATE_CHANNEL:-devel}"
 LOCK_DIR="${SESAME_DVR_AUTO_BUILD_LOCK_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build.lock}"
 STATE_DIR="${SESAME_DVR_AUTO_BUILD_STATE_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build}"
+CHECK_ARTIFACT_CHANGES="${SESAME_DVR_AUTO_BUILD_CHECK_ARTIFACT_CHANGES:-1}"
 SYNC_GIT=1
 FORCE=0
 DRY_RUN=0
@@ -26,6 +27,8 @@ Options:
   --lock-dir PATH        Local single-run lock dir. Default: $LOCK_DIR
   --state-dir PATH       Local state dir. Default: $STATE_DIR
   --force                Build even if the index already contains the commit.
+  --build-on-any-change  Build HEAD even when only non-artifact files changed
+                         since the latest built commit.
   --no-git-sync          Do not fetch/fast-forward the configured Git checkout.
   --dry-run              Print the resolved action without starting a build.
   -h, --help             Show this help.
@@ -60,6 +63,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --force)
       FORCE=1
+      shift
+      ;;
+    --build-on-any-change)
+      CHECK_ARTIFACT_CHANGES=0
       shift
       ;;
     --no-git-sync)
@@ -107,6 +114,97 @@ esac
 need_cmd git
 need_cmd python3
 need_cmd openssl
+
+artifact_path_affects_build() {
+  local path="$1"
+  case "$path" in
+    config/*|lib/*|native/*|priv/*|docker/*)
+      return 0
+      ;;
+    mix.exs|mix.lock|config.example.json|nginx_server.include)
+      return 0
+      ;;
+    scripts/auto-build-devel-artifact.sh|scripts/deploy-*|scripts/rbt-smoke-check.sh|scripts/segment-index-*|scripts/sesame-dvr-memory-soak.py)
+      return 1
+      ;;
+    scripts/*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+print_path_sample() {
+  local label="$1"
+  shift
+  local count=0
+  local path=""
+  for path in "$@"; do
+    if [[ "$count" -ge 20 ]]; then
+      log "$label: ... and $(($# - count)) more"
+      return
+    fi
+    log "$label: $path"
+    count=$((count + 1))
+  done
+}
+
+latest_built_ancestor_commit() {
+  local index_path="$1"
+  local profile="$2"
+  local update_channel="$3"
+  local head_sha="$4"
+  local candidate=""
+  local best_commit=""
+  local best_distance=""
+  local distance=""
+
+  while IFS= read -r candidate; do
+    [[ -n "$candidate" ]] || continue
+    if ! git "${safe_git[@]}" cat-file -e "$candidate^{commit}" 2>/dev/null; then
+      continue
+    fi
+    if ! git "${safe_git[@]}" merge-base --is-ancestor "$candidate" "$head_sha" 2>/dev/null; then
+      continue
+    fi
+    distance="$(git "${safe_git[@]}" rev-list --count "$candidate..$head_sha" 2>/dev/null || true)"
+    [[ "$distance" =~ ^[0-9]+$ ]] || continue
+    if [[ -z "$best_commit" || "$distance" -lt "$best_distance" ]]; then
+      best_commit="$candidate"
+      best_distance="$distance"
+    fi
+  done < <(
+    python3 - "$index_path" "$profile" "$update_channel" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+index_path, profile, update_channel = sys.argv[1:4]
+try:
+    doc = json.loads(Path(index_path).read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+seen = set()
+for item in doc.get("artifacts") or []:
+    if not isinstance(item, dict):
+        continue
+    if item.get("profile") != profile:
+        continue
+    if (item.get("updateChannel") or "release") != update_channel:
+        continue
+    commit = item.get("sourceCommit")
+    if not isinstance(commit, str) or not commit or commit in seen:
+        continue
+    seen.add(commit)
+    print(commit)
+PY
+  )
+
+  [[ -n "$best_commit" ]] || return 1
+  printf '%s\n' "$best_commit"
+}
 
 if mkdir "$LOCK_DIR" 2>/dev/null; then
   printf '%s\n' "$$" > "$LOCK_DIR/pid"
@@ -276,6 +374,40 @@ PY
   then
     log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $AUTO_PROFILE is already built for $HEAD_SHORT"
     exit 0
+  fi
+fi
+
+if [[ "$FORCE" != "1" && "$CHECK_ARTIFACT_CHANGES" != "0" && -f "$INDEX_PATH" ]]; then
+  if built_base="$(latest_built_ancestor_commit "$INDEX_PATH" "$AUTO_PROFILE" "$AUTO_UPDATE_CHANNEL" "$HEAD_SHA")"; then
+    changed_paths=()
+    relevant_paths=()
+    ignored_paths=()
+    while IFS= read -r changed_path; do
+      [[ -n "$changed_path" ]] || continue
+      changed_paths+=("$changed_path")
+      if artifact_path_affects_build "$changed_path"; then
+        relevant_paths+=("$changed_path")
+      else
+        ignored_paths+=("$changed_path")
+      fi
+    done < <(git "${safe_git[@]}" diff --name-only "$built_base" "$HEAD_SHA" --)
+
+    if [[ "${#relevant_paths[@]}" -eq 0 ]]; then
+      built_short="$(git "${safe_git[@]}" rev-parse --short=12 "$built_base")"
+      log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $AUTO_PROFILE is built at $built_short; $HEAD_SHORT has no artifact-relevant changes"
+      print_path_sample "non-artifact change" "${ignored_paths[@]}"
+      if [[ "$DRY_RUN" == "1" ]]; then
+        printf 'dry_run=1\n'
+        printf 'skipped_non_artifact_changes=1\n'
+        printf 'commit=%s\n' "$HEAD_SHA"
+        printf 'built_base=%s\n' "$built_base"
+        printf 'changed_paths=%s\n' "${#changed_paths[@]}"
+      fi
+      exit 0
+    fi
+
+    log "artifact-relevant changes since latest built commit:"
+    print_path_sample "artifact change" "${relevant_paths[@]}"
   fi
 fi
 

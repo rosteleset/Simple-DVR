@@ -238,7 +238,11 @@ or `Build Artifacts` manually.
 The timer runs two minutes after boot and then every five minutes, with up to
 30 seconds of randomized delay. Each run fetches/fast-forwards the configured
 checkout, checks the public protected index, and builds only when the latest
-commit has no matching `protected/devel ubuntu24-amd64` artifact yet.
+commit has no matching `protected/devel ubuntu24-amd64` artifact yet and the
+diff since the latest already built devel commit contains artifact-relevant
+paths. Pure docs/README/test/CI/runbook commits are skipped. Use `--force` or
+`--build-on-any-change` only when a rebuild is intentionally needed despite
+that filter.
 
 Install or refresh the timer from the synced SesameDVR checkout:
 
@@ -271,7 +275,9 @@ systemctl start sesame-dvr-auto-devel-build.service
 The script is idempotent: it fetches and fast-forwards the configured Git
 checkout, reads `/var/www/sesame-dvr-artifacts/protected/index.json`, and exits
 without a build when `ubuntu24-amd64` already has a `devel` artifact for HEAD.
-It also exits when another artifact builder job holds the shared builder lock.
+It also exits when HEAD differs from the latest built devel commit only by
+non-artifact files, or when another artifact builder job holds the shared
+builder lock.
 
 Use manual `Build Artifacts`, `scripts/run-protected-artifact-builder-job.sh`,
 or `scripts/publish-protected-artifact-matrix.sh` for `release`, full matrix,

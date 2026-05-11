@@ -1699,8 +1699,9 @@ per-instance anchor не как bool-проверки, а как части runt
   `license.sesameware.com`.
   - для `protected/devel ubuntu24-amd64` включён
     `sesame-dvr-auto-devel-build.timer`, поэтому после push свежий devel artifact
-    собирается автоматически; ручной запуск builder нужен только для release,
-    полной matrix, forced rebuild или support/debug.
+    собирается автоматически, но docs/README/test/CI/runbook-only commits
+    пропускаются фильтром artifact-relevant paths; ручной запуск builder нужен
+    только для release, полной matrix, forced rebuild или support/debug.
 - [x] 16c. Прогнать clean-machine public evaluation install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
 - [x] 16d. Сделать operator flow/runbook для activation keys.
