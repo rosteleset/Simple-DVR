@@ -98,9 +98,8 @@ writer берёт первый доступный fallback volume и пишет 
 использоваться как online archive source.
 
 `Выключить запись` оставляет volume читаемым, но writer больше не пишет на него.
-
-`Вывести из записи` выключает запись и показывает состояние drain. Уже открытый
-segment не удаляется.
+Если на volume ещё есть активные записи, UI покажет ожидание завершения; уже
+открытый segment не удаляется.
 
 ## Ручная настройка config
 
@@ -175,7 +174,7 @@ SingleVolume -> MultiVolume:
 
 MultiVolume -> SingleVolume:
 
-1. Переведите лишние volumes в `Вывести из записи`.
+1. Переведите лишние volumes в `Выключить запись`.
 2. Остановите writer или выполните операцию в maintenance window.
 3. Скопируйте `segments` и `previews` из всех volumes в один target volume.
 4. Запустите `reverse-merge-report`.

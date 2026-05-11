@@ -2088,10 +2088,9 @@
     [
       ["edit", tr("edit", "Изменить"), ""],
       ["audit", tr("storageAudit", "Проверить"), ""],
-      ["drain", tr("storageDrain", "Вывести из записи"), ""],
       volume.enabled ? ["disable", tr("storageDisable", "Выключить"), "danger"] : ["enable", tr("storageEnable", "Включить"), ""],
       volume.configuredWritable
-        ? ["writable-off", tr("storageWriteOffAction", "Выключить запись"), ""]
+        ? ["drain", tr("storageWriteOffAction", "Выключить запись"), ""]
         : ["writable-on", tr("storageWriteOnAction", "Включить запись"), ""],
       ["rebuild-catalog", tr("storageRebuildCatalog", "Пересобрать каталог"), ""]
     ].forEach(([action, label, className]) => {
@@ -2567,7 +2566,7 @@
       case "writable-on":
         return tr("storageWriteOnAction", "Включить запись");
       case "drain":
-        return tr("storageDrain", "Вывести из записи");
+        return tr("storageWriteOffAction", "Выключить запись");
       case "audit":
         return tr("storageAudit", "Проверить");
       case "rebuild-catalog":
@@ -2581,9 +2580,9 @@
   function storageDrainStatusLabel(status) {
     switch (status) {
       case "draining":
-        return tr("storageDrainStatusDraining", "выводится из записи");
+        return tr("storageDrainStatusDraining", "ждём завершения активных записей");
       case "drained":
-        return tr("storageDrainStatusDrained", "выведен из записи");
+        return tr("storageDrainStatusDrained", "запись выключена");
       default:
         return status || "-";
     }
