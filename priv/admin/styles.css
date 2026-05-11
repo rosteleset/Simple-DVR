@@ -2609,8 +2609,9 @@ video {
 
 .toast {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: calc(72px + env(safe-area-inset-bottom));
+  z-index: 120;
   max-width: min(460px, calc(100vw - 32px));
   border-radius: 7px;
   background: #1f2529;
