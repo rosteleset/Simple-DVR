@@ -43,6 +43,7 @@
     "restart": "Riavvia",
     "status": "Stato",
     "loading": "caricamento",
+    "ready": "pronto",
     "updated": "Aggiornato",
     "interval": "Intervallo",
     "charts": "Grafici",

@@ -32,6 +32,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert conn.resp_body =~ "Sesame DVR Player"
     refute conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
     assert conn.resp_body =~ ~s(id="player-video")
+    assert conn.resp_body =~ ~s(id="status-pill">ready)
     assert conn.resp_body =~ ~s(id="preview-canvas")
     assert conn.resp_body =~ ~s(id="timeline-selection")
     assert conn.resp_body =~ ~s(id="selection-start")
@@ -71,6 +72,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "formatDuration"
     assert js_conn.resp_body =~ "loadInitialPreview"
     assert js_conn.resp_body =~ "/preview.jpg"
+    assert js_conn.resp_body =~ ~s|setStatus("ready", "")|
     assert js_conn.resp_body =~ "webkitRequestFullscreen"
     assert js_conn.resp_body =~ "webkitEnterFullscreen"
     assert js_conn.resp_body =~ "is-fullscreen-fallback"

@@ -132,6 +132,7 @@
     updateSelectionToggle();
     updateArchivePlaybackToggle();
     updateClock();
+    if (!state.autoplay && !state.requestedStart) setStatus("ready", "");
 
     if (state.dvrEnabled) {
       loadRanges().finally(() => {

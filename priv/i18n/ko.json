@@ -43,6 +43,7 @@
     "restart": "재시작",
     "status": "상태",
     "loading": "로딩 중",
+    "ready": "준비됨",
     "updated": "업데이트됨",
     "interval": "간격",
     "charts": "그래프",

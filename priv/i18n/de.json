@@ -43,6 +43,7 @@
     "restart": "Neustart",
     "status": "Status",
     "loading": "Laden",
+    "ready": "bereit",
     "updated": "Aktualisiert",
     "interval": "Intervall",
     "charts": "Diagramme",

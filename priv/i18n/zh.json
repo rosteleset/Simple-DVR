@@ -43,6 +43,7 @@
     "restart": "重启",
     "status": "状态",
     "loading": "加载中",
+    "ready": "就绪",
     "updated": "已更新",
     "interval": "间隔",
     "charts": "图表",

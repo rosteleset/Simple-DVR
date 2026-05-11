@@ -67,6 +67,7 @@
     "restart": "Restart",
     "status": "Status",
     "loading": "loading",
+    "ready": "ready",
     "updated": "Updated",
     "interval": "Interval",
     "charts": "Charts",
