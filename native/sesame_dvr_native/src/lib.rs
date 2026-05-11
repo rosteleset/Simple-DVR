@@ -2610,7 +2610,8 @@ fn normalize_packet_timestamps(
     if plan.monotonic_dts {
         if let Some(previous_dts) = state.last_dts {
             if dts <= previous_dts {
-                let adjusted_dts = previous_dts.saturating_add(1);
+                let adjusted_dts =
+                    previous_dts.saturating_add(timestamp_monotonic_step(duration_step));
                 let delta = adjusted_dts.saturating_sub(dts);
                 dts = adjusted_dts;
                 pts = pts.saturating_add(delta);
@@ -2638,6 +2639,10 @@ fn normalize_packet_timestamps(
     if duration_step > 0 {
         state.last_duration = Some(duration_step);
     }
+}
+
+fn timestamp_monotonic_step(duration_step: i64) -> i64 {
+    duration_step.max(1)
 }
 
 fn timestamp_duration_step(packet: &ffmpeg::Packet, state: &TimestampState) -> i64 {
@@ -3907,6 +3912,33 @@ mod tests {
 
         assert_eq!(second.dts(), Some(1000));
         assert_eq!(second.pts(), Some(1010));
+    }
+
+    #[test]
+    fn normalize_packet_timestamps_stitches_reset_by_frame_duration() {
+        let plan = license_guard::IngestTimestampPlan {
+            rtp_wrap: false,
+            ..license_guard::IngestTimestampPlan::default()
+        };
+        let mut state = TimestampState::default();
+        let mut first = Packet::empty();
+        first.set_dts(Some(900));
+        first.set_pts(Some(930));
+        first.set_duration(30);
+
+        normalize_packet_timestamps(&mut first, &mut state, &plan, false);
+
+        let mut reset = Packet::empty();
+        reset.set_dts(Some(0));
+        reset.set_pts(Some(30));
+        reset.set_duration(30);
+
+        normalize_packet_timestamps(&mut reset, &mut state, &plan, false);
+
+        assert_eq!(first.dts(), Some(0));
+        assert_eq!(first.pts(), Some(30));
+        assert_eq!(reset.dts(), Some(30));
+        assert_eq!(reset.pts(), Some(60));
     }
 
     #[test]
