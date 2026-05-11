@@ -83,6 +83,7 @@
     centerPlay: document.getElementById("center-play"),
     controls: document.getElementById("controls"),
     timelinePanel: document.getElementById("timeline-panel"),
+    timelineHead: document.getElementById("timeline-head"),
     rangeLabel: document.getElementById("range-label"),
     exportLabel: document.getElementById("export-label"),
     timeline: document.getElementById("timeline"),
@@ -944,7 +945,7 @@
     renderExportSelection();
   }
 
-  function ensureExportSelection() {
+  function ensureExportSelection(options = {}) {
     if (state.ranges.length === 0) {
       state.exportStart = null;
       state.exportEnd = null;
@@ -953,9 +954,22 @@
 
     const min = state.ranges[0].from;
     const max = Math.floor(lastRangeEnd());
-    if (state.exportStart && state.exportEnd && state.exportEnd > min && state.exportStart < max) {
-      state.exportStart = Math.max(min, Math.min(state.exportStart, max - 1));
-      state.exportEnd = Math.min(max, Math.max(state.exportEnd, state.exportStart + 1));
+    const current = normalizeExportBounds(state.exportStart, state.exportEnd);
+    if (current && current.end > min && current.start < max) {
+      const start = Math.max(min, Math.min(current.start, max - 1));
+      const end = Math.min(max, Math.max(current.end, start + 1));
+      const bounds = normalizeExportBounds(start, end);
+      if (bounds && (!options.preferVisible || exportSelectionVisible(bounds))) {
+        state.exportStart = bounds.start;
+        state.exportEnd = bounds.end;
+        return;
+      }
+    }
+
+    const visibleBounds = options.preferVisible ? visibleExportSelectionBounds() : null;
+    if (visibleBounds) {
+      state.exportStart = visibleBounds.start;
+      state.exportEnd = visibleBounds.end;
       return;
     }
 
@@ -970,10 +984,12 @@
       hideExportSelection();
       return;
     }
+    setTimelineHeadVisible(true);
 
     const bounds = currentExportBounds();
     if (!bounds || !state.viewStart || !state.viewEnd) {
-      hideExportSelection();
+      hideExportSelectionVisuals();
+      els.exportLabel.textContent = "Выбор отрезка недоступен";
       return;
     }
 
@@ -1001,11 +1017,22 @@
   }
 
   function hideExportSelection() {
+    setTimelineHeadVisible(false);
+    hideExportSelectionVisuals();
+    els.exportLabel.textContent = "-";
+  }
+
+  function hideExportSelectionVisuals() {
     els.timelineSelection.classList.remove("is-visible");
     hideSelectionDuration();
     els.selectionStart.classList.remove("is-visible");
     els.selectionEnd.classList.remove("is-visible");
-    els.exportLabel.textContent = "-";
+  }
+
+  function setTimelineHeadVisible(visible) {
+    if (!els.timelineHead) return;
+    els.timelineHead.hidden = !visible;
+    els.timelineHead.setAttribute("aria-hidden", visible ? "false" : "true");
   }
 
   function renderSelectionDuration(bounds, visibleStart, visibleEnd, span) {
@@ -1049,6 +1076,34 @@
     if (!state.exportSelectionEnabled) return null;
     if (state.exportStart == null || state.exportEnd == null) return null;
     return normalizeExportBounds(state.exportStart, state.exportEnd);
+  }
+
+  function exportSelectionVisible(bounds) {
+    if (!bounds || !state.viewStart || !state.viewEnd) return false;
+    return bounds.start >= state.viewStart && bounds.end <= state.viewEnd;
+  }
+
+  function visibleExportSelectionBounds() {
+    if (!state.viewStart || !state.viewEnd) return null;
+
+    const visibleRanges = state.ranges
+      .map((range) => ({
+        start: Math.max(range.from, state.viewStart),
+        end: Math.min(range.from + range.duration, state.viewEnd)
+      }))
+      .filter((range) => range.end - range.start >= 1);
+
+    if (visibleRanges.length === 0) return null;
+
+    const playhead = Number(state.playheadUnix);
+    const range =
+      visibleRanges.find((candidate) => Number.isFinite(playhead) && playhead >= candidate.start && playhead <= candidate.end) ||
+      visibleRanges[visibleRanges.length - 1];
+    const anchor = Number.isFinite(playhead) && playhead >= range.start && playhead <= range.end ? playhead : range.end;
+    const end = Math.max(range.start + 1, Math.min(range.end, Math.floor(anchor)));
+    const duration = Math.min(900, Math.max(1, Math.floor(range.end - range.start)));
+    const start = Math.max(range.start, end - duration);
+    return normalizeExportBounds(start, end);
   }
 
   function normalizeExportBounds(start, end) {
@@ -1909,7 +1964,7 @@
   function setExportSelectionEnabled(enabled) {
     state.exportSelectionEnabled = Boolean(enabled && state.dvrEnabled);
     if (state.exportSelectionEnabled) {
-      ensureExportSelection();
+      ensureExportSelection({ preferVisible: true });
     } else {
       state.selectionDrag = null;
       hideTimelineTooltip();

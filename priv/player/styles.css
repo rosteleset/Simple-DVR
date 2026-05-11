@@ -464,6 +464,7 @@ video {
 
 .timeline-selection {
   top: 6px;
+  z-index: 6;
   height: 20px;
   border: 1px solid rgba(245, 184, 75, 0.9);
   border-radius: 4px;
