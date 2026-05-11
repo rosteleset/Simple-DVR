@@ -6,11 +6,13 @@ defmodule SesameDvr.Camera.RuntimeState do
   alias SesameDvr.Config.Camera
 
   @type override :: :started | :stopped
+  @override_table __MODULE__.Overrides
   @status_table __MODULE__.Status
 
   def start_link(_opts) do
     Agent.start_link(
       fn ->
+        ensure_override_table()
         ensure_status_table()
         %{}
       end,
@@ -19,24 +21,46 @@ defmodule SesameDvr.Camera.RuntimeState do
   end
 
   def get(camera_name) when is_binary(camera_name) do
-    Agent.get(__MODULE__, &Map.get(&1, camera_name))
+    case override_table() do
+      nil ->
+        nil
+
+      table ->
+        case :ets.lookup(table, camera_name) do
+          [{^camera_name, override}] -> override
+          [] -> nil
+        end
+    end
   end
 
   def overrides(camera_names) when is_list(camera_names) do
-    names = MapSet.new(camera_names)
+    case override_table() do
+      nil ->
+        %{}
 
-    Agent.get(__MODULE__, fn overrides ->
-      Map.filter(overrides, fn {camera_name, _override} -> MapSet.member?(names, camera_name) end)
-    end)
+      table ->
+        Enum.reduce(camera_names, %{}, fn camera_name, acc ->
+          case :ets.lookup(table, camera_name) do
+            [{^camera_name, override}] -> Map.put(acc, camera_name, override)
+            [] -> acc
+          end
+        end)
+    end
   end
 
   def set(camera_name, override)
       when is_binary(camera_name) and override in [:started, :stopped] do
-    Agent.update(__MODULE__, &Map.put(&1, camera_name, override))
+    with table when not is_nil(table) <- override_table() do
+      :ets.insert(table, {camera_name, override})
+      :ok
+    end
   end
 
   def clear(camera_name) when is_binary(camera_name) do
-    Agent.update(__MODULE__, &Map.delete(&1, camera_name))
+    with table when not is_nil(table) <- override_table() do
+      :ets.delete(table, camera_name)
+      :ok
+    end
   end
 
   def runtime_enabled?(camera_name, config_enabled)
@@ -199,6 +223,30 @@ defmodule SesameDvr.Camera.RuntimeState do
 
       _table ->
         :ok
+    end
+  end
+
+  defp ensure_override_table do
+    case :ets.whereis(@override_table) do
+      :undefined ->
+        :ets.new(@override_table, [
+          :named_table,
+          :public,
+          read_concurrency: true,
+          write_concurrency: true
+        ])
+
+        :ok
+
+      _table ->
+        :ok
+    end
+  end
+
+  defp override_table do
+    case :ets.whereis(@override_table) do
+      :undefined -> nil
+      table -> table
     end
   end
 

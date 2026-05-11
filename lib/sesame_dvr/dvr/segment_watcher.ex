@@ -353,6 +353,8 @@ defmodule SesameDvr.DVR.SegmentWatcher do
     Port.close(watcher_port)
   catch
     :exit, _reason -> :ok
+    :error, :badarg -> :ok
+    :error, %ArgumentError{} -> :ok
   end
 
   defp segment_event?(dvr_root, path, events)
