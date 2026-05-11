@@ -22,6 +22,9 @@ defmodule SesameDvr.Streams do
   @min_archive_stale_seconds 300
   @hevc_archive_stale_seconds 900
   @default_bulk_runtime_concurrency 20
+  @list_latest_entry_concurrency 100
+  @list_latest_entry_timeout_ms 50
+  @list_onvif_status_timeout_ms 750
 
   @camera_keys %{
     name: "name",
@@ -53,10 +56,18 @@ defmodule SesameDvr.Streams do
     ffprobe_summaries = FFprobeStore.summaries_current(config.cameras)
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
     onvif_statuses = onvif_statuses(config)
+    latest_entries = latest_archive_entries(config.cameras)
 
     Enum.map(
       config.cameras,
-      &stream_status(&1, config, ffprobe_summaries, runtime_statuses, onvif_statuses)
+      &stream_status(
+        &1,
+        config,
+        ffprobe_summaries,
+        runtime_statuses,
+        onvif_statuses,
+        latest_entries
+      )
     )
   end
 
@@ -273,7 +284,8 @@ defmodule SesameDvr.Streams do
          config,
          ffprobe_summaries,
          runtime_statuses,
-         onvif_statuses
+         onvif_statuses,
+         latest_entries \\ nil
        ) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
@@ -300,14 +312,14 @@ defmodule SesameDvr.Streams do
       onvifStatus: Map.get(onvif_statuses, camera.name),
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
-      archiveStatus: archive_status(camera, runtime, config, ffprobe_summary),
+      archiveStatus: archive_status(camera, runtime, config, ffprobe_summary, latest_entries),
       ffprobeSummary: ffprobe_summary
     }
   end
 
   defp onvif_statuses(config) do
     devices = Map.get(config, :onvif_devices, [])
-    collectors_by_device_id = event_collectors_by_device_id()
+    collectors_by_device_id = event_collectors_by_device_id_best_effort()
 
     Enum.reduce(devices, %{}, fn device, acc ->
       status = onvif_status(device, Map.get(collectors_by_device_id, device.id))
@@ -316,6 +328,18 @@ defmodule SesameDvr.Streams do
         Map.update(stream_acc, stream_name, status, &merge_onvif_status(&1, status))
       end)
     end)
+  end
+
+  defp event_collectors_by_device_id_best_effort do
+    task = Task.async(&event_collectors_by_device_id/0)
+
+    case Task.yield(task, @list_onvif_status_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, collectors_by_device_id} when is_map(collectors_by_device_id) ->
+        collectors_by_device_id
+
+      _other ->
+        %{}
+    end
   end
 
   defp event_collectors_by_device_id do
@@ -363,9 +387,16 @@ defmodule SesameDvr.Streams do
          %Camera{} = camera,
          runtime,
          config,
-         ffprobe_summary
+         ffprobe_summary,
+         latest_entries
        ) do
-    latest_entry = latest_archive_entry(camera.name)
+    latest_entry =
+      if is_map(latest_entries) do
+        Map.get(latest_entries, camera.name)
+      else
+        latest_archive_entry(camera.name)
+      end
+
     latest_unix = latest_entry_unix(latest_entry)
     current_write = current_archive_write(config, camera, runtime)
 
@@ -475,9 +506,26 @@ defmodule SesameDvr.Streams do
   defp problem_message(%{message: message}), do: message
   defp problem_message(_problem), do: nil
 
-  defp latest_archive_entry(camera_name) do
+  defp latest_archive_entries(cameras) do
+    cameras
+    |> Task.async_stream(
+      fn %Camera{name: name} ->
+        {name, latest_archive_entry(name, @list_latest_entry_timeout_ms)}
+      end,
+      max_concurrency: @list_latest_entry_concurrency,
+      timeout: @list_latest_entry_timeout_ms + 100,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.reduce(%{}, fn
+      {:ok, {name, entry}}, acc -> Map.put(acc, name, entry)
+      {:exit, _reason}, acc -> acc
+    end)
+  end
+
+  defp latest_archive_entry(camera_name, timeout_ms \\ 500) do
     case Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name}) do
-      [{pid, _value}] -> GenServer.call(pid, :latest_entry, 500)
+      [{pid, _value}] -> GenServer.call(pid, :latest_entry, timeout_ms)
       [] -> nil
     end
   catch
