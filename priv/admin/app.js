@@ -4646,13 +4646,13 @@
     els.name.value = stream ? stream.name : "";
     els.source.value = stream ? stream.source || "" : "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
-    els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
+    if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
     els.authToken.value = stream ? stream.authToken || "" : "";
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
-    els.inputArgs.value = stream ? lines(stream.ffmpegInputArgs) : "";
-    els.ffmpegArgs.value = stream ? lines(stream.ffmpegArgs) : "";
+    if (els.inputArgs) els.inputArgs.value = stream ? lines(stream.ffmpegInputArgs) : "";
+    if (els.ffmpegArgs) els.ffmpegArgs.value = stream ? lines(stream.ffmpegArgs) : "";
     updateAuthTokenState();
     updateFfmpegArgsVisibility();
   }
@@ -4662,12 +4662,12 @@
       source: els.source.value.trim(),
       enabled: els.enabled.checked,
       disableAudio: els.disableAudio.checked,
-      ingestProducer: els.ingestProducer.value || null,
+      ingestProducer: null,
       authMode: els.authMode.value,
-      authToken: els.authToken.value.trim() || null,
-      ffmpegInputArgs: listFromTextarea(els.inputArgs.value),
-      ffmpegArgs: listFromTextarea(els.ffmpegArgs.value)
+      authToken: els.authToken.value.trim() || null
     };
+    if (els.inputArgs) payload.ffmpegInputArgs = listFromTextarea(els.inputArgs.value);
+    if (els.ffmpegArgs) payload.ffmpegArgs = listFromTextarea(els.ffmpegArgs.value);
     if (includeName) payload.name = els.name.value.trim();
     const retention = els.retention.value.trim();
     payload.retentionDays = retention === "" ? null : retention;
@@ -4681,10 +4681,10 @@
   }
 
   function updateFfmpegArgsVisibility() {
-    const visible = els.ingestProducer.value === "ffmpeg";
+    const visible = Boolean(els.ingestProducer && els.ingestProducer.value === "ffmpeg");
     if (els.ffmpegArgsPanel) els.ffmpegArgsPanel.hidden = !visible;
-    els.inputArgs.disabled = !visible;
-    els.ffmpegArgs.disabled = !visible;
+    if (els.inputArgs) els.inputArgs.disabled = !visible;
+    if (els.ffmpegArgs) els.ffmpegArgs.disabled = !visible;
   }
 
   async function saveStream(event) {
@@ -8311,10 +8311,12 @@
     els.form.addEventListener("input", () => {
       state.formDirty = true;
     });
-    els.ingestProducer.addEventListener("change", () => {
-      updateFfmpegArgsVisibility();
-      state.formDirty = true;
-    });
+    if (els.ingestProducer) {
+      els.ingestProducer.addEventListener("change", () => {
+        updateFfmpegArgsVisibility();
+        state.formDirty = true;
+      });
+    }
     els.authMode.addEventListener("change", updateAuthTokenState);
     els.newStream.addEventListener("click", () => {
       resetPlayerState();

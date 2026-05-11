@@ -187,22 +187,16 @@ https://<domain>/admin?token=...
   `rtsp://user:password@10.0.0.10:554/stream1`.
 - `Retention` - срок хранения архива. Можно задавать числа в днях или строки
   `7d`, `6h`, `180m`.
-- `Ingest producer`:
-  - `inherit` - использовать глобальную настройку;
-  - `ffmpeg_nif` - встроенный native ingest, основной production-вариант;
-  - `ffmpeg` - внешний ffmpeg-процесс только для unprotected/dev-сборок.
-    В protected runtime он не поддерживается: config с явным `ffmpeg` будет
-    отклонён при сохранении/запуске. Для protected-установок используйте
-    `inherit` или `ffmpeg_nif`.
 - `Authorization`:
   - `none` - playback endpoints доступны без token;
   - `static` - playback требует query `?token=<token>`;
   - `auth backend` - доступ проверяется внешним backend URL из global config.
 - `Disable audio` - отключает аудио в ingest/playback для потока.
-- `FFmpeg input args` и `FFmpeg args` - legacy/dev-настройки для внешнего
-  ffmpeg producer. В protected-установке они не являются штатным способом
-  настройки ingest; используйте `ffmpeg_nif`.
 - `Enabled` - поток включён в config и должен запускаться после старта сервиса.
+
+В protected-версии producer не выбирается на уровне отдельного потока:
+используется global/default `ffmpeg_nif`. Внешний `ffmpeg` producer доступен
+только в unprotected/dev-сборках и будет отклонён protected runtime.
 
 ### Действия с потоком
 
@@ -620,12 +614,11 @@ https://dvr.example.com/cam1/live.m3u8?token=<token>
 1. Откройте `Потоки`.
 2. Нажмите `Новый поток`.
 3. Укажите `Имя`, `Source`, `Retention`.
-4. Оставьте `Ingest producer = inherit`, если нет причины менять producer.
-5. Включите `Enabled`.
-6. Нажмите `Сохранить`.
-7. Нажмите `Вкл` или `Старт`.
-8. Проверьте live в embed-плеере.
-9. Через несколько секунд проверьте timeline архива.
+4. Включите `Enabled`.
+5. Нажмите `Сохранить`.
+6. Нажмите `Вкл` или `Старт`.
+7. Проверьте live в embed-плеере.
+8. Через несколько секунд проверьте timeline архива.
 
 ### Добавить ONVIF-события к камере
 

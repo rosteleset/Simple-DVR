@@ -292,14 +292,6 @@
                     <input id="stream-retention" name="retentionDays" placeholder="3d / 6h / 180m" />
                   </label>
                   <label>
-                    Ingest producer
-                    <select id="stream-ingest-producer" name="ingestProducer">
-                      <option value="">inherit</option>
-                      <option value="ffmpeg_nif">ffmpeg_nif</option>
-                      <option value="ffmpeg">ffmpeg</option>
-                    </select>
-                  </label>
-                  <label>
                     <span data-i18n="authorization">Авторизация</span>
                     <select id="stream-auth-mode" name="authMode">
                       <option value="none">none</option>
@@ -316,29 +308,6 @@
                 <div class="checks">
                   <label><input id="stream-enabled" type="checkbox" /> Enabled</label>
                   <label><input id="stream-disable-audio" type="checkbox" /> Disable audio</label>
-                </div>
-
-                <div class="args-grid" id="stream-ffmpeg-args-panel" hidden>
-                  <label>
-                    FFmpeg input args
-                    <textarea
-                      id="stream-input-args"
-                      rows="4"
-                      spellcheck="false"
-                      placeholder='по одному аргументу на строку или ["-fflags","+genpts"]'
-                    ></textarea>
-                  </label>
-                  <div class="arg-field">
-                    <div class="field-head">
-                      <label for="stream-ffmpeg-args">FFmpeg args</label>
-                    </div>
-                    <textarea
-                      id="stream-ffmpeg-args"
-                      rows="4"
-                      spellcheck="false"
-                      placeholder='по одному аргументу на строку или ["-bsf:v","dump_extra"]'
-                    ></textarea>
-                  </div>
                 </div>
 
                 <div class="button-row form-actions">
