@@ -77,6 +77,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       restart_failures: 0,
       restart_delay_ms: config.ffmpeg_restart_delay_ms,
       camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+      stopping_for_restart: false,
       last_args: [],
       log_partial: "",
       metadata_persisted: false,
@@ -99,10 +100,19 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     state = refresh_runtime_state(state)
     config = Store.get()
 
-    if not state.recording_enabled do
-      noreply(%{state | restart_timer: nil})
-    else
-      do_start_ffmpeg(config, state)
+    cond do
+      not state.recording_enabled ->
+        noreply(state |> Map.put(:restart_timer, nil) |> Map.put(:stopping_for_restart, false))
+
+      Map.get(state, :stopping_for_restart) == true and producer_alive?(state) ->
+        timer = Process.send_after(self(), :start_ffmpeg, @signal_poll_ms)
+        noreply(%{state | restart_timer: timer})
+
+      producer_alive?(state) ->
+        noreply(%{state | restart_timer: nil})
+
+      true ->
+        do_start_ffmpeg(config, Map.put(state, :stopping_for_restart, false))
     end
   end
 
@@ -174,6 +184,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
             os_pid: os_pid,
             ffmpeg_started_at_unix: started_at_unix,
             restart_timer: nil,
+            stopping_for_restart: false,
             restart_delay_ms: config.ffmpeg_restart_delay_ms,
             camera_stop_timeout_ms: config.camera_stop_timeout_ms,
             last_args: last_args,
@@ -236,19 +247,42 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
       if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
-      stop_ffmpeg(state)
-      send(self(), :start_ffmpeg)
+      next_state =
+        case stop_ffmpeg(state) do
+          :ok ->
+            send(self(), :start_ffmpeg)
 
-      next_state = %{
-        state
-        | port: nil,
-          os_pid: nil,
-          producer_handle: nil,
-          ffmpeg_started_at_unix: nil,
-          restart_timer: nil,
-          metadata_persisted: false,
-          metadata_persist_attempt_ms: nil
-      }
+            state
+            |> Map.put(:port, nil)
+            |> Map.put(:os_pid, nil)
+            |> Map.put(:producer_handle, nil)
+            |> Map.put(:ffmpeg_started_at_unix, nil)
+            |> Map.put(:restart_timer, nil)
+            |> Map.put(:stopping_for_restart, false)
+            |> Map.put(:metadata_persisted, false)
+            |> Map.put(:metadata_persist_attempt_ms, nil)
+
+          {:error, stop_reason} ->
+            stop_reason = redacted_reason(stop_reason)
+
+            Logger.warning(
+              "#{state.camera.name} ingest producer stop still pending: #{stop_reason}"
+            )
+
+            log_event(
+              state.camera.name,
+              :warning,
+              "ingest producer stop still pending: #{stop_reason}"
+            )
+
+            timer = Process.send_after(self(), :start_ffmpeg, @signal_poll_ms)
+
+            state
+            |> Map.put(:restart_timer, timer)
+            |> Map.put(:stopping_for_restart, true)
+            |> Map.put(:metadata_persisted, false)
+            |> Map.put(:metadata_persist_attempt_ms, nil)
+        end
 
       noreply(next_state, :hibernate)
     else
@@ -283,6 +317,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     state
     |> Map.put(:restart_timer, timer)
     |> Map.put(:restart_failures, restart_failures)
+    |> Map.put(:stopping_for_restart, false)
   end
 
   defp schedule_health_check do
@@ -302,6 +337,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         producer_handle: nil,
         ffmpeg_started_at_unix: nil,
         restart_timer: nil,
+        stopping_for_restart: false,
         restart_failures: 0,
         log_partial: "",
         metadata_persisted: false,
@@ -314,6 +350,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         producer_handle: nil,
         ffmpeg_started_at_unix: nil,
         restart_timer: nil,
+        stopping_for_restart: false,
         restart_failures: 0,
         metadata_persisted: false,
         metadata_persist_attempt_ms: nil
@@ -327,7 +364,12 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         maybe_reset_restart_backoff(state)
 
       state.restart_timer ->
-        %{state | port: nil, os_pid: nil, producer_handle: nil, ffmpeg_started_at_unix: nil}
+        state
+        |> Map.put(:port, nil)
+        |> Map.put(:os_pid, nil)
+        |> Map.put(:producer_handle, nil)
+        |> Map.put(:ffmpeg_started_at_unix, nil)
+        |> Map.put(:stopping_for_restart, false)
 
       true ->
         reason = producer_failure_reason(state)
@@ -349,6 +391,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         |> Map.put(:os_pid, nil)
         |> Map.put(:producer_handle, nil)
         |> Map.put(:ffmpeg_started_at_unix, nil)
+        |> Map.put(:stopping_for_restart, false)
         |> Map.put(:log_partial, "")
         |> Map.put(:metadata_persisted, false)
         |> Map.put(:metadata_persist_attempt_ms, nil)
@@ -367,6 +410,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       |> Map.put(:os_pid, nil)
       |> Map.put(:producer_handle, nil)
       |> Map.put(:ffmpeg_started_at_unix, nil)
+      |> Map.put(:stopping_for_restart, false)
       |> Map.put(:log_partial, "")
       |> Map.put(:metadata_persisted, false)
       |> Map.put(:metadata_persist_attempt_ms, nil)
@@ -387,7 +431,12 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         module = producer_module(state)
         Logger.info("Stopping #{module.name()} for #{camera.name}")
         log_event(camera.name, :info, "Stopping #{module.name()}")
-        module.stop(handle, camera_stop_timeout_ms(state), @signal_poll_ms)
+
+        case module.stop(handle, camera_stop_timeout_ms(state), @signal_poll_ms) do
+          :ok -> :ok
+          {:error, reason} -> {:error, reason}
+          other -> {:error, {:unexpected_stop_result, other}}
+        end
     end
   end
 

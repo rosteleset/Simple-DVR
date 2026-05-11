@@ -292,7 +292,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
     error -> {:error, error}
   end
 
-  def stop(ref), do: nif_stop(ref)
+  def stop(ref, timeout_ms \\ 3_000) do
+    case nif_stop(ref, timeout_ms) do
+      {:ok, _message} -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def alive?(ref), do: nif_alive(ref)
   def status(ref), do: nif_status(ref)
   def stats(ref), do: decode_stats(nif_stats(ref))
@@ -747,7 +758,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
-  defp nif_stop(_ref), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_stop(_ref, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_ingest_threads, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_stop_ingest_thread(_native_thread_id), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_alive(_ref), do: :erlang.nif_error(:nif_not_loaded)

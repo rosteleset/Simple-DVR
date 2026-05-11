@@ -628,16 +628,13 @@ fn nif_webrtc_sessions() -> Vec<(String, String, u64, u64, bool, String, bool)> 
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
-fn nif_stop(resource: ResourceArc<IngestResource>) -> Atom {
+fn nif_stop(resource: ResourceArc<IngestResource>, timeout_ms: u64) -> (Atom, String) {
     resource.shared.stop.store(true, Ordering::Relaxed);
 
-    if let Ok(mut thread) = resource.thread.lock() {
-        if let Some(handle) = thread.take() {
-            let _ = wait_join(handle, Duration::from_millis(250));
-        }
+    match stop_ingest_resource_thread(&resource, Duration::from_millis(timeout_ms.min(60_000))) {
+        Ok(()) => (atoms::ok(), String::new()),
+        Err(reason) => (atoms::error(), reason),
     }
-
-    atoms::ok()
 }
 
 #[rustler::nif]
@@ -655,10 +652,15 @@ fn nif_stop_ingest_thread(native_thread_id: i64) -> (Atom, String) {
 
 #[rustler::nif]
 fn nif_alive(resource: ResourceArc<IngestResource>) -> bool {
+    if let Ok(thread) = resource.thread.lock() {
+        if let Some(handle) = thread.as_ref() {
+            return !handle.is_finished();
+        }
+    }
+
     if resource.shared.stop.load(Ordering::Relaxed) {
         return false;
     }
-
     matches!(status(&resource), IngestStatus::Running)
 }
 
@@ -1049,8 +1051,35 @@ fn request_ingest_thread_stop(native_thread_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+fn stop_ingest_resource_thread(
+    resource: &ResourceArc<IngestResource>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut thread = resource
+        .thread
+        .lock()
+        .map_err(|_| "ingest_thread_handle_lock_poisoned".to_string())?;
+
+    let Some(handle) = thread.take() else {
+        return Ok(());
+    };
+
+    match wait_join(handle, timeout) {
+        None => Ok(()),
+        Some(handle) => {
+            *thread = Some(handle);
+            Err("native_thread_still_running".to_string())
+        }
+    }
+}
+
 fn wait_join(handle: thread::JoinHandle<()>, timeout: Duration) -> Option<thread::JoinHandle<()>> {
     let start = Instant::now();
+
+    if handle.is_finished() {
+        let _ = handle.join();
+        return None;
+    }
 
     while start.elapsed() < timeout {
         if handle.is_finished() {
@@ -1609,7 +1638,6 @@ fn run_archive_fmp4_direct(
     let output_templates = output_stream_templates(&ictx, &stream_mapping, &bitstream_filters)?;
     add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
 
-    let mut packets = ictx.packets();
     let mut segment: Option<DirectArchiveSegment> = None;
     let mut ingest_result = Ok(());
 
@@ -1619,14 +1647,26 @@ fn run_archive_fmp4_direct(
         }
 
         let input_read_start = Instant::now();
-        let next_packet = packets.next();
+        let next_packet = match read_input_packet(&mut ictx) {
+            Ok(next_packet) => next_packet,
+            Err(error) => {
+                if shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                ingest_result = Err(input_read_error_reason(&shared, error));
+                break;
+            }
+        };
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
-        let Some((stream, packet)) = next_packet else {
+        let Some((ist_index, packet)) = next_packet else {
+            if input_watchdog_aborted(&shared) {
+                ingest_result = Err("input_watchdog_timeout".to_string());
+            }
             break;
         };
 
-        let ist_index = stream.index();
         let Some(info) = input_stream_infos.get(ist_index) else {
             continue;
         };
@@ -1656,7 +1696,7 @@ fn run_archive_fmp4_direct(
 
     if let Some(segment) = segment.take() {
         let finish_start = Instant::now();
-        let result = close_direct_archive_segment(&config, segment);
+        let result = close_direct_archive_segment(&config, &shared, segment);
         add_elapsed_ns(&shared.stats.finish_ns, finish_start);
 
         if ingest_result.is_ok() {
@@ -1837,7 +1877,7 @@ fn write_direct_archive_packet(
     } else if should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref()) {
         if let Some(closing) = segment.take() {
             let finish_start = Instant::now();
-            close_direct_archive_segment(config, closing)?;
+            close_direct_archive_segment(config, shared, closing)?;
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         }
 
@@ -1967,13 +2007,30 @@ fn open_direct_archive_segment(
 
 fn close_direct_archive_segment(
     config: &IngestConfig,
+    shared: &SharedState,
     mut segment: DirectArchiveSegment,
 ) -> Result<(), String> {
+    if should_discard_direct_archive_segment(shared) {
+        discard_direct_archive_segment(segment);
+        return Ok(());
+    }
+
     flush_pending_packets(&mut segment.pending_packets, &mut segment.octx)?;
+
+    if should_discard_direct_archive_segment(shared) {
+        discard_direct_archive_segment(segment);
+        return Ok(());
+    }
+
     segment
         .octx
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
+
+    if should_discard_direct_archive_segment(shared) {
+        discard_direct_archive_segment(segment);
+        return Ok(());
+    }
 
     fs::rename(&segment.target.tmp_path, &segment.target.segment_path)
         .map_err(|e| format!("direct_segment_rename_failed:{e}"))?;
@@ -1986,6 +2043,16 @@ fn close_direct_archive_segment(
     .max(0.001);
     notify_archive_segment_committed(config, &segment.target, segment.started_unix_ms, duration);
     Ok(())
+}
+
+fn should_discard_direct_archive_segment(shared: &SharedState) -> bool {
+    shared.stop.load(Ordering::Relaxed) || input_watchdog_aborted(shared)
+}
+
+fn discard_direct_archive_segment(segment: DirectArchiveSegment) {
+    let tmp_path = segment.target.tmp_path.clone();
+    drop(segment);
+    let _ = fs::remove_file(tmp_path);
 }
 
 fn update_direct_archive_duration(
