@@ -81,7 +81,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `PUT /api/onvif/devices/:id` or `PATCH /api/onvif/devices/:id`
 - `POST /api/onvif/devices/:id/check`
 - `DELETE /api/onvif/devices/:id`
-- `GET /api/onvif/devices/:id/events` (`from`/`to` filters the returned page; initial `motionTransition.from=null` samples are hidden from the list, while `timeline=true` adds full `timelineEvents` for the zoomable UI timeline without changing pagination)
+- `GET /api/onvif/devices/:id/events` (`from`/`to` filters the returned page; initial `motionTransition.from=null` samples are hidden from the list. `page`/`pageSize` and `before`/`after` load list chunks. `timeline=true` adds a bounded timeline chunk; use `timelineFrom`/`timelineTo` to choose the chunk, `timelineCarry=true` to include the last event before the chunk, and `events=false` for timeline-only reads.)
 - `GET /api/onvif/devices/:id/events/status`
 - `POST /api/onvif/devices/:id/events/subscribe`
 - `POST /api/onvif/devices/:id/events/unsubscribe`

@@ -294,7 +294,7 @@ defmodule SesameDvr.Onvif do
 
   defp motion_timeline_bounds(params) do
     now = DateTime.utc_now() |> DateTime.to_unix()
-    from = motion_unix_second_param(params["from"] || params[:from]) || now - 86_400
+    from = motion_unix_second_param(params["from"] || params[:from]) || now - 6 * 3_600
     to = motion_unix_second_param(params["to"] || params[:to]) || now
 
     if to > from do
@@ -307,7 +307,13 @@ defmodule SesameDvr.Onvif do
   defp motion_timeline_device_intervals(%OnvifDevice{} = device, from, to) do
     points =
       device.id
-      |> EventStore.list(%{"timeline" => "true", "limit" => "1"})
+      |> EventStore.list(%{
+        "events" => "false",
+        "timeline" => "true",
+        "timelineCarry" => "true",
+        "timelineFrom" => from * 1_000,
+        "timelineTo" => to * 1_000
+      })
       |> motion_timeline_events()
       |> Enum.flat_map(&motion_timeline_event_point/1)
       |> Enum.filter(&(&1.unix <= to))

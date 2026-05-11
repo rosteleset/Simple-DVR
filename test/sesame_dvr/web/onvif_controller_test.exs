@@ -430,7 +430,11 @@ defmodule SesameDvr.Web.OnvifControllerTest do
     refute Map.has_key?(response, "timelineEvents")
 
     timeline_conn =
-      conn(:get, "/api/onvif/devices/dev1/events?limit=1&timeline=true") |> Router.call([])
+      conn(
+        :get,
+        "/api/onvif/devices/dev1/events?limit=1&timeline=true&timelineFrom=2026-05-01T17:58:00Z&timelineTo=2026-05-01T18:01:00Z"
+      )
+      |> Router.call([])
 
     assert timeline_conn.status == 200
 
@@ -447,7 +451,7 @@ defmodule SesameDvr.Web.OnvifControllerTest do
     filtered_timeline_conn =
       conn(
         :get,
-        "/api/onvif/devices/dev1/events?pageSize=10&from=2026-05-01T18:00:05Z&to=2026-05-01T18:00:15Z&timeline=true"
+        "/api/onvif/devices/dev1/events?pageSize=10&from=2026-05-01T18:00:05Z&to=2026-05-01T18:00:15Z&timeline=true&timelineFrom=2026-05-01T17:58:00Z&timelineTo=2026-05-01T18:01:00Z"
       )
       |> Router.call([])
 

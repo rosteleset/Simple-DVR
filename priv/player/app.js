@@ -11,6 +11,8 @@
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
+  const INITIAL_TIMELINE_WINDOW_SECONDS = 12 * 3600;
+  const MOTION_PLAYBACK_LOOKAHEAD_SECONDS = 6 * 3600;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
   const MOTION_PLAYBACK_MERGE_GAP_SECONDS = 10;
   const SEEK_STEP_SECONDS = 30;
@@ -42,7 +44,7 @@
     allEnd: null,
     viewStart: null,
     viewEnd: null,
-    timelineWindow: "all",
+    timelineWindow: String(INITIAL_TIMELINE_WINDOW_SECONDS),
     archiveStart: null,
     archiveEnd: null,
     playheadUnix: null,
@@ -712,7 +714,7 @@
     const min = state.ranges[0].from;
     const max = Math.floor(lastRangeEnd());
     const safeFrom = Math.min(max, Math.max(min, Math.floor(Number(searchFrom) || min)));
-    const safeTo = max;
+    const safeTo = Math.min(max, safeFrom + MOTION_PLAYBACK_LOOKAHEAD_SECONDS);
 
     if (
       state.motionPlaybackLoadedFrom != null &&

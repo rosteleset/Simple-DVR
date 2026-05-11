@@ -373,6 +373,54 @@ defmodule SesameDvr.OnvifTest do
              EventStore.list(device_id, %{"limit" => "10"})
   end
 
+  test "streams ONVIF event timeline chunks without returning the list page" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_events_chunk_#{System.unique_integer([:positive])}"
+      )
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+
+    for {time, motion} <- [
+          {"2026-05-01T17:59:50Z", false},
+          {"2026-05-01T18:00:10Z", true},
+          {"2026-05-01T18:00:20Z", false},
+          {"2026-05-01T18:01:00Z", true}
+        ] do
+      assert :ok =
+               EventStore.append(
+                 "dev_chunk",
+                 %{topic: "motion", eventTime: time, motion: motion},
+                 7
+               )
+    end
+
+    assert %{
+             total: 0,
+             events: [],
+             timelineEvents: [
+               %{"eventTime" => "2026-05-01T17:59:50Z"},
+               %{"eventTime" => "2026-05-01T18:00:10Z"},
+               %{"eventTime" => "2026-05-01T18:00:20Z"}
+             ]
+           } =
+             EventStore.list("dev_chunk", %{
+               "events" => "false",
+               "timeline" => "true",
+               "timelineCarry" => "true",
+               "timelineFrom" => "2026-05-01T18:00:00Z",
+               "timelineTo" => "2026-05-01T18:00:30Z"
+             })
+  end
+
   test "normalizes unzoned ONVIF eventTime through camera time offset instead of receivedAt" do
     dir =
       Path.join(

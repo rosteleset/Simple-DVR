@@ -8,6 +8,7 @@ defmodule SesameDvr.Onvif.EventStore do
   @default_limit 200
   @max_limit 2_000
   @max_timeline_events 10_000
+  @default_timeline_window_ms 6 * 60 * 60 * 1_000
   @event_time_skew_ms 120_000
   @trim_interval_ms 60 * 60_000
 
@@ -22,9 +23,21 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   def list(device_id, params \\ %{}) when is_binary(device_id) do
-    GenServer.call(__MODULE__, {:list, device_id, params}, 10_000)
+    with {:ok, dir} <- event_dir() do
+      dir
+      |> event_path(device_id)
+      |> list_file(device_id, params)
+    else
+      _error -> empty_response(device_id)
+    end
   catch
     :exit, _reason -> empty_response(device_id)
+  end
+
+  defp event_dir do
+    {:ok, GenServer.call(__MODULE__, :dir, 5_000)}
+  catch
+    :exit, _reason -> {:error, :unavailable}
   end
 
   def clear(device_id) when is_binary(device_id) do
@@ -60,19 +73,8 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   @impl true
-  def handle_call({:list, device_id, params}, _from, state) do
-    events =
-      state.dir
-      |> event_path(device_id)
-      |> load_events()
-
-    response =
-      events
-      |> filter_events(params)
-      |> visible_list_events()
-      |> limited_response(device_id, params, events)
-
-    {:reply, response, state}
+  def handle_call(:dir, _from, state) do
+    {:reply, state.dir, state}
   end
 
   @impl true
@@ -138,15 +140,6 @@ defmodule SesameDvr.Onvif.EventStore do
     |> binary_part(0, 24)
   end
 
-  defp load_events(path) do
-    path
-    |> File.stream!([], :line)
-    |> Stream.flat_map(&decode_line/1)
-    |> Enum.to_list()
-  rescue
-    _error -> []
-  end
-
   defp decode_line(line) do
     case Jason.decode(String.trim(line)) do
       {:ok, event} when is_map(event) -> [event]
@@ -154,55 +147,199 @@ defmodule SesameDvr.Onvif.EventStore do
     end
   end
 
-  defp filter_events(events, params) do
-    from_ms = unix_ms_param(params["from"] || params[:from])
-    to_ms = unix_ms_param(params["to"] || params[:to])
+  defp list_file(path, device_id, params) do
+    query = list_query(params)
 
-    Enum.filter(events, fn event ->
-      unix_ms = event_unix_ms(event)
+    {total, timeline_events} =
+      if query.events? do
+        scan_file(path, query)
+      else
+        {0, collect_timeline(path, query)}
+      end
 
-      (is_nil(from_ms) or unix_ms >= from_ms) and
-        (is_nil(to_ms) or unix_ms <= to_ms)
-    end)
-  end
-
-  defp limited_response(events, device_id, params, timeline_source) do
-    timeline_events =
-      if timeline_requested?(params), do: timeline_events(timeline_source), else: nil
+    total_pages = max(1, ceil(total / query.page_size))
+    page = normalize_page(query.page, total_pages)
 
     events =
-      events
-      |> Enum.reverse()
-      |> Enum.map(&put_effective_unix_ms/1)
-
-    page_size =
-      normalize_limit(
-        params["pageSize"] || params[:page_size] || params["limit"] || params[:limit]
-      )
-
-    total = length(events)
-    total_pages = max(1, ceil(total / page_size))
-    page = normalize_page(params["page"] || params[:page], total_pages)
-    offset = (page - 1) * page_size
+      if query.events? do
+        collect_page(path, query, total, page)
+      else
+        []
+      end
 
     response = %{
       deviceId: device_id,
       total: total,
       page: page,
-      pageSize: page_size,
+      pageSize: query.page_size,
       totalPages: total_pages,
-      events: Enum.slice(events, offset, page_size)
+      events: events,
+      hasMoreBefore: page * query.page_size < total,
+      nextBeforeUnixMs: next_before_unix_ms(events, page, query.page_size, total)
     }
 
-    if is_nil(timeline_events) do
+    if query.timeline? do
       response
+      |> Map.put(:timelineEvents, timeline_events)
+      |> Map.put(:timelineFromUnixMs, query.timeline_from_ms)
+      |> Map.put(:timelineToUnixMs, query.timeline_to_ms)
     else
-      Map.put(response, :timelineEvents, timeline_events)
+      response
     end
   end
 
-  defp visible_list_events(events) do
-    Enum.reject(events, &initial_motion_transition?/1)
+  defp list_query(params) do
+    from_ms = unix_ms_param(params["from"] || params[:from])
+    to_ms = unix_ms_param(params["to"] || params[:to])
+    timeline? = timeline_requested?(params)
+    now = now_ms()
+    timeline_to_ms = unix_ms_param(params["timelineTo"] || params[:timeline_to]) || to_ms || now
+
+    timeline_from_ms =
+      unix_ms_param(params["timelineFrom"] || params[:timeline_from]) ||
+        from_ms ||
+        timeline_to_ms - @default_timeline_window_ms
+
+    %{
+      events?: events_requested?(params),
+      timeline?: timeline?,
+      timeline_carry?: timeline_carry_requested?(params),
+      from_ms: from_ms,
+      to_ms: to_ms,
+      before_ms: unix_ms_param(params["before"] || params[:before]),
+      after_ms: unix_ms_param(params["after"] || params[:after]),
+      timeline_from_ms: timeline_from_ms,
+      timeline_to_ms: max(timeline_to_ms, timeline_from_ms + 1),
+      page: params["page"] || params[:page],
+      page_size:
+        normalize_limit(
+          params["pageSize"] || params[:page_size] || params["limit"] || params[:limit]
+        )
+    }
+  end
+
+  defp scan_file(path, query) do
+    reduce_file(path, {0, empty_timeline_acc(query)}, fn event, {total, timeline_acc} ->
+      unix_ms = event_unix_ms(event)
+
+      total =
+        if list_event?(event, unix_ms, query) do
+          total + 1
+        else
+          total
+        end
+
+      {total, append_timeline_event(timeline_acc, event, unix_ms, query)}
+    end)
+    |> then(fn {total, timeline_acc} -> {total, timeline_acc_to_list(timeline_acc)} end)
+  end
+
+  defp collect_timeline(path, query) do
+    path
+    |> reduce_file(empty_timeline_acc(query), fn event, timeline_acc ->
+      append_timeline_event(timeline_acc, event, event_unix_ms(event), query)
+    end)
+    |> timeline_acc_to_list()
+  end
+
+  defp collect_page(path, query, total, page) do
+    offset = (page - 1) * query.page_size
+    first_index = max(total - offset - query.page_size, 0)
+    last_index = total - offset - 1
+
+    if last_index < first_index do
+      []
+    else
+      {_index, events} =
+        reduce_file(path, {0, []}, fn event, {index, events} ->
+          unix_ms = event_unix_ms(event)
+
+          if list_event?(event, unix_ms, query) do
+            events =
+              if index >= first_index and index <= last_index do
+                [put_effective_unix_ms(event, unix_ms) | events]
+              else
+                events
+              end
+
+            {index + 1, events}
+          else
+            {index, events}
+          end
+        end)
+
+      events
+    end
+  end
+
+  defp reduce_file(path, acc, fun) do
+    path
+    |> File.stream!([], :line)
+    |> Enum.reduce(acc, fn line, acc ->
+      case decode_line(line) do
+        [event] -> fun.(event, acc)
+        [] -> acc
+      end
+    end)
+  rescue
+    _error -> acc
+  end
+
+  defp list_event?(event, unix_ms, query) do
+    not initial_motion_transition?(event) and
+      (is_nil(query.from_ms) or unix_ms >= query.from_ms) and
+      (is_nil(query.to_ms) or unix_ms <= query.to_ms) and
+      (is_nil(query.before_ms) or unix_ms < query.before_ms) and
+      (is_nil(query.after_ms) or unix_ms > query.after_ms)
+  end
+
+  defp empty_timeline_acc(%{timeline?: false}), do: nil
+
+  defp empty_timeline_acc(%{timeline?: true}) do
+    %{carry: nil, queue: :queue.new(), size: 0}
+  end
+
+  defp append_timeline_event(nil, _event, _unix_ms, _query), do: nil
+
+  defp append_timeline_event(acc, event, unix_ms, query) do
+    cond do
+      unix_ms > query.timeline_to_ms ->
+        acc
+
+      unix_ms < query.timeline_from_ms ->
+        if query.timeline_carry? do
+          %{acc | carry: timeline_event(event, unix_ms)}
+        else
+          acc
+        end
+
+      true ->
+        append_bounded_timeline(acc, timeline_event(event, unix_ms))
+    end
+  end
+
+  defp append_bounded_timeline(acc, event) do
+    queue = :queue.in(event, acc.queue)
+    size = acc.size + 1
+
+    if size > @max_timeline_events do
+      {{:value, _oldest}, queue} = :queue.out(queue)
+      %{acc | queue: queue, size: size - 1}
+    else
+      %{acc | queue: queue, size: size}
+    end
+  end
+
+  defp timeline_acc_to_list(nil), do: []
+
+  defp timeline_acc_to_list(%{carry: carry, queue: queue}) do
+    events = :queue.to_list(queue)
+
+    if carry do
+      [carry | events]
+    else
+      events
+    end
   end
 
   defp initial_motion_transition?(%{"motionTransition" => %{"from" => nil, "to" => to}})
@@ -219,24 +356,49 @@ defmodule SesameDvr.Onvif.EventStore do
     value in [true, "true", "1", 1, "yes", "on"]
   end
 
-  defp timeline_events(events) do
-    events
-    |> Enum.take(-@max_timeline_events)
-    |> Enum.map(&put_effective_unix_ms/1)
-    |> Enum.map(
-      &Map.take(&1, [
-        "id",
-        "eventTime",
-        "receivedAt",
-        "unixMs",
-        "operation",
-        "motion",
-        "motionTransition",
-        "topic",
-        "source",
-        "data"
-      ])
-    )
+  defp timeline_carry_requested?(params) do
+    value =
+      params["timelineCarry"] || params[:timeline_carry] || params["includeTimelineCarry"] ||
+        params[:include_timeline_carry]
+
+    value in [true, "true", "1", 1, "yes", "on"]
+  end
+
+  defp events_requested?(params) do
+    value =
+      params["events"] || params[:events] || params["includeEvents"] || params[:include_events]
+
+    value not in [false, "false", "0", 0, "no", "off"]
+  end
+
+  defp timeline_event(event, unix_ms) do
+    event
+    |> put_effective_unix_ms(unix_ms)
+    |> Map.take([
+      "id",
+      "eventTime",
+      "receivedAt",
+      "unixMs",
+      "operation",
+      "motion",
+      "motionTransition",
+      "topic",
+      "source",
+      "data"
+    ])
+  end
+
+  defp next_before_unix_ms([], _page, _page_size, _total), do: nil
+
+  defp next_before_unix_ms(events, page, page_size, total) do
+    if page * page_size < total do
+      events
+      |> List.last()
+      |> event_unix_ms()
+      |> Kernel.-(1)
+    else
+      nil
+    end
   end
 
   defp maybe_trim_file(state, path, retention_days) do
@@ -275,15 +437,25 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   defp trim_file(path, cutoff_ms) do
-    events =
-      path
-      |> load_events()
-      |> Enum.filter(fn event ->
-        event_unix_ms(event) >= cutoff_ms
-      end)
-
     tmp_path = "#{path}.tmp"
-    File.write!(tmp_path, Enum.map_join(events, "", &(Jason.encode!(&1) <> "\n")))
+
+    File.open!(tmp_path, [:write], fn io ->
+      path
+      |> File.stream!([], :line)
+      |> Enum.each(fn line ->
+        case decode_line(line) do
+          [event] ->
+            if event_unix_ms(event) >= cutoff_ms do
+              IO.write(io, Jason.encode!(event))
+              IO.write(io, "\n")
+            end
+
+          [] ->
+            :ok
+        end
+      end)
+    end)
+
     File.rename!(tmp_path, path)
   rescue
     error ->
@@ -386,8 +558,8 @@ defmodule SesameDvr.Onvif.EventStore do
     end
   end
 
-  defp put_effective_unix_ms(event) when is_map(event) do
-    Map.put(event, "unixMs", event_unix_ms(event))
+  defp put_effective_unix_ms(event, unix_ms) when is_map(event) do
+    Map.put(event, "unixMs", unix_ms)
   end
 
   defp unix_ms(value) when is_integer(value), do: value
