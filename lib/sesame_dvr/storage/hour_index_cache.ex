@@ -109,9 +109,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp prune_expired(table, now_ms, ttl_ms) do
     table
-    |> :ets.tab2list()
+    |> cached_keys_with_inserted_at()
     |> Enum.each(fn
-      {key, _index, inserted_at_ms} when now_ms - inserted_at_ms > ttl_ms ->
+      {key, inserted_at_ms} when now_ms - inserted_at_ms > ttl_ms ->
         :ets.delete(table, key)
 
       _entry ->
@@ -124,14 +124,22 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
     if current_size > max_size do
       table
-      |> :ets.tab2list()
-      |> Enum.sort_by(fn {_key, _index, inserted_at_ms} -> inserted_at_ms end)
+      |> cached_keys_with_inserted_at()
+      |> Enum.sort_by(fn {_key, inserted_at_ms} -> inserted_at_ms end)
       |> Enum.take(current_size - max_size)
-      |> Enum.each(fn {key, _index, _inserted_at_ms} -> :ets.delete(table, key) end)
+      |> Enum.each(fn {key, _inserted_at_ms} -> :ets.delete(table, key) end)
     end
 
     :ok
   end
 
   defp prune_to_max_size(_table, _max_size), do: :ok
+
+  defp cached_keys_with_inserted_at(table) do
+    # Avoid :ets.tab2list/1 here: hour index values can be large, and copying them
+    # on every insert made catalog lookups allocate gigabytes under many cameras.
+    :ets.select(table, [
+      {{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}
+    ])
+  end
 end

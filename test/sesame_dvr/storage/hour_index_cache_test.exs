@@ -76,6 +76,49 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 1
   end
 
+  test "prunes oldest cached hour index entries by max size" do
+    parent = self()
+
+    loader = fn path ->
+      fn ->
+        send(parent, {:loaded, path})
+        {:ok, %{path: path, segments: []}}
+      end
+    end
+
+    assert {:ok, %{path: "12"}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader.("12"),
+               hour_index_cache_max_size: 2
+             )
+
+    Process.sleep(2)
+
+    assert {:ok, %{path: "13"}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/13", 1, loader.("13"),
+               hour_index_cache_max_size: 2
+             )
+
+    Process.sleep(2)
+
+    assert {:ok, %{path: "14"}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/14", 1, loader.("14"),
+               hour_index_cache_max_size: 2
+             )
+
+    assert HourIndexCache.size() == 2
+
+    assert_receive {:loaded, "12"}
+    assert_receive {:loaded, "13"}
+    assert_receive {:loaded, "14"}
+
+    assert {:ok, %{path: "12"}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader.("12"),
+               hour_index_cache_max_size: 2
+             )
+
+    assert_receive {:loaded, "12"}
+  end
+
   test "does not cache placements without a generation" do
     parent = self()
 

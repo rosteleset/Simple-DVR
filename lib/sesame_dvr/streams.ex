@@ -16,7 +16,10 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Onvif
+  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Storage.ActiveWrites
+  alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
 
   @min_archive_stale_seconds 300
@@ -56,7 +59,7 @@ defmodule SesameDvr.Streams do
     ffprobe_summaries = FFprobeStore.summaries_current(config.cameras)
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
     onvif_statuses = onvif_statuses(config)
-    latest_entries = latest_archive_entries(config.cameras)
+    latest_entries = latest_archive_entries(config, config.cameras)
 
     Enum.map(
       config.cameras,
@@ -82,7 +85,8 @@ defmodule SesameDvr.Streams do
            config,
            %{name => FFprobeStore.summary_current(camera)},
            RuntimeState.runtime_statuses([camera]),
-           onvif_statuses(config)
+           onvif_statuses(config),
+           latest_archive_entries(config, [camera])
          )}
 
       :error ->
@@ -394,7 +398,7 @@ defmodule SesameDvr.Streams do
       if is_map(latest_entries) do
         Map.get(latest_entries, camera.name)
       else
-        latest_archive_entry(camera.name)
+        latest_archive_entry(config, camera.name)
       end
 
     latest_unix = latest_entry_unix(latest_entry)
@@ -506,11 +510,48 @@ defmodule SesameDvr.Streams do
   defp problem_message(%{message: message}), do: message
   defp problem_message(_problem), do: nil
 
-  defp latest_archive_entries(cameras) do
+  defp latest_archive_entries(%Config{} = config, cameras) do
+    catalog_entries = catalog_latest_archive_entries(config, cameras)
+    hot_entries = hot_latest_archive_entries(cameras)
+
+    Map.merge(catalog_entries, hot_entries, fn _name, catalog_entry, hot_entry ->
+      newer_latest_entry(catalog_entry, hot_entry)
+    end)
+  end
+
+  defp catalog_latest_archive_entries(%Config{storage: %Config.Storage{}} = config, cameras) do
+    opts = catalog_reader_opts()
+
+    case CatalogReader.load(config, opts) do
+      %{catalog: _catalog} = view ->
+        opts = Keyword.put(opts, :view, view)
+
+        Map.new(cameras, fn %Camera{name: name} ->
+          {name, CatalogReader.latest_entry(config, name, opts)}
+        end)
+
+      _other ->
+        %{}
+    end
+  rescue
+    _error -> %{}
+  catch
+    :exit, _reason -> %{}
+  end
+
+  defp catalog_latest_archive_entries(_config, _cameras), do: %{}
+
+  defp catalog_reader_opts do
+    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
+  catch
+    :exit, _reason -> []
+  end
+
+  defp hot_latest_archive_entries(cameras) do
     cameras
     |> Task.async_stream(
       fn %Camera{name: name} ->
-        {name, latest_archive_entry(name, @list_latest_entry_timeout_ms)}
+        {name, hot_latest_archive_entry(name, @list_latest_entry_timeout_ms)}
       end,
       max_concurrency: @list_latest_entry_concurrency,
       timeout: @list_latest_entry_timeout_ms + 100,
@@ -523,14 +564,39 @@ defmodule SesameDvr.Streams do
     end)
   end
 
-  defp latest_archive_entry(camera_name, timeout_ms \\ 500) do
+  defp latest_archive_entry(%Config{storage: %Config.Storage{}} = config, camera_name) do
+    catalog_entry =
+      Map.get(catalog_latest_archive_entries(config, [%Camera{name: camera_name}]), camera_name)
+
+    hot_entry = hot_latest_archive_entry(camera_name)
+    newer_latest_entry(catalog_entry, hot_entry)
+  end
+
+  defp latest_archive_entry(_config, camera_name) do
     case Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name}) do
-      [{pid, _value}] -> GenServer.call(pid, :latest_entry, timeout_ms)
+      [{pid, _value}] -> GenServer.call(pid, :latest_entry, 500)
       [] -> nil
     end
   catch
     :exit, _reason -> nil
   end
+
+  defp hot_latest_archive_entry(camera_name, timeout_ms \\ 500) do
+    SegmentIndex.hot_latest_entry(camera_name, timeout_ms)
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp newer_latest_entry(nil, entry), do: entry
+  defp newer_latest_entry(entry, nil), do: entry
+
+  defp newer_latest_entry(left, right) do
+    if latest_entry_sort_key(right) > latest_entry_sort_key(left), do: right, else: left
+  end
+
+  defp latest_entry_sort_key(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+  defp latest_entry_sort_key(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+  defp latest_entry_sort_key(_entry), do: -1
 
   defp latest_entry_unix(%{unix: unix}) when is_integer(unix), do: unix
   defp latest_entry_unix(_entry), do: nil

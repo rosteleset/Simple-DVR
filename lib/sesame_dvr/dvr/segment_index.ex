@@ -66,6 +66,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
     GenServer.call(Names.segment_index(camera_name), :latest_entry)
   end
 
+  def hot_latest_entry(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
+    GenServer.call(Names.segment_index(camera_name), :hot_latest_entry, timeout_ms)
+  end
+
   def ranges(camera_name) when is_binary(camera_name) do
     GenServer.call(Names.segment_index(camera_name), :ranges)
   end
@@ -372,6 +376,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_call(:latest_entry, _from, state) do
     {:reply, latest_entry_reply(state), maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  @impl true
+  def handle_call(:hot_latest_entry, _from, state) do
+    {:reply, hydrate_entry(state.latest_entry, state), maybe_schedule_heap_shrink(state),
+     :hibernate}
   end
 
   @impl true
