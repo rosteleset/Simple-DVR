@@ -3,9 +3,10 @@ defmodule SesameDvr.Web.HLSSessionStore do
 
   use Agent
 
+  alias SesameDvr.Web.PlaybackClientIdentity
+
   @active_ttl_seconds 180
   @max_sessions 2_000
-  @max_user_agent_bytes 240
   @max_path_bytes 240
 
   def start_link(_opts) do
@@ -17,8 +18,8 @@ defmodule SesameDvr.Web.HLSSessionStore do
   def track(%Plug.Conn{} = conn, stream_name, request_type, path)
       when is_binary(stream_name) and is_binary(request_type) do
     now = System.system_time(:second)
-    ip = client_ip(conn)
-    user_agent = user_agent(conn)
+    ip = PlaybackClientIdentity.client_ip(conn)
+    user_agent = PlaybackClientIdentity.user_agent(conn)
     key = {ip, stream_name, user_agent}
     path = truncate(path || request_path(conn), @max_path_bytes)
 
@@ -50,6 +51,65 @@ defmodule SesameDvr.Web.HLSSessionStore do
 
   def track(_conn, _stream_name, _request_type, _path), do: :ok
 
+  def known?(%Plug.Conn{} = conn, stream_name) when is_binary(stream_name) do
+    now = System.system_time(:second)
+    key = session_key(conn, stream_name)
+
+    try do
+      Agent.get_and_update(__MODULE__, fn sessions ->
+        pruned = prune_sessions(sessions, now)
+        {Map.has_key?(pruned, key), pruned}
+      end)
+    catch
+      :exit, _reason -> false
+    end
+  end
+
+  def known?(_conn, _stream_name), do: false
+
+  def known_client?(%Plug.Conn{} = conn) do
+    key = PlaybackClientIdentity.key(conn)
+    MapSet.member?(client_keys(), key)
+  end
+
+  def known_client?(_conn), do: false
+
+  def count do
+    now = System.system_time(:second)
+
+    try do
+      Agent.get_and_update(__MODULE__, fn sessions ->
+        pruned = prune_sessions(sessions, now)
+        {map_size(pruned), pruned}
+      end)
+    catch
+      :exit, _reason -> 0
+    end
+  end
+
+  def client_keys do
+    now = System.system_time(:second)
+
+    try do
+      Agent.get_and_update(__MODULE__, fn sessions ->
+        pruned = prune_sessions(sessions, now)
+
+        keys =
+          pruned
+          |> Map.values()
+          |> Enum.map(&PlaybackClientIdentity.key_from_entry/1)
+          |> Enum.reject(&is_nil/1)
+          |> MapSet.new()
+
+        {keys, pruned}
+      end)
+    catch
+      :exit, _reason -> MapSet.new()
+    end
+  end
+
+  def client_count, do: client_keys() |> MapSet.size()
+
   def list do
     now = System.system_time(:second)
 
@@ -78,6 +138,10 @@ defmodule SesameDvr.Web.HLSSessionStore do
     catch
       :exit, _reason -> :ok
     end
+  end
+
+  defp session_key(%Plug.Conn{} = conn, stream_name) do
+    {PlaybackClientIdentity.client_ip(conn), stream_name, PlaybackClientIdentity.user_agent(conn)}
   end
 
   defp update_entry(entry, request_type, method, path, now) do
@@ -115,42 +179,6 @@ defmodule SesameDvr.Web.HLSSessionStore do
     |> Enum.sort_by(fn {_key, entry} -> entry.lastSeenUnix end, :desc)
     |> Enum.take(@max_sessions)
     |> Map.new()
-  end
-
-  defp client_ip(conn) do
-    forwarded_ip(conn, "x-forwarded-for") ||
-      forwarded_ip(conn, "x-real-ip") ||
-      remote_ip(conn.remote_ip)
-  end
-
-  defp forwarded_ip(conn, header) do
-    conn
-    |> Plug.Conn.get_req_header(header)
-    |> Enum.flat_map(fn value ->
-      value
-      |> String.split(",")
-      |> Enum.map(&String.trim/1)
-    end)
-    |> Enum.reject(&(&1 == ""))
-    |> List.first()
-  end
-
-  defp remote_ip(ip) do
-    ip
-    |> :inet.ntoa()
-    |> to_string()
-  rescue
-    _error -> "unknown"
-  end
-
-  defp user_agent(conn) do
-    conn
-    |> Plug.Conn.get_req_header("user-agent")
-    |> List.first()
-    |> case do
-      nil -> nil
-      value -> truncate(value, @max_user_agent_bytes)
-    end
   end
 
   defp request_path(conn) do

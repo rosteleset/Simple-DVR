@@ -347,6 +347,8 @@
     refreshNow: document.getElementById("refresh-now"),
     ffprobeInfo: document.getElementById("ffprobe-info"),
     refreshSessions: document.getElementById("refresh-sessions"),
+    clientUsers: document.getElementById("client-users"),
+    clientUserCount: document.getElementById("client-user-count"),
     webrtcSessions: document.getElementById("webrtc-sessions"),
     hlsSessions: document.getElementById("hls-sessions"),
     webrtcSessionCount: document.getElementById("webrtc-session-count"),
@@ -1230,6 +1232,7 @@
       [tr("server", "Сервер"), license.trusted ? license.serverName : ""],
       [tr("licenseValidUntil", "Действует до"), license.trusted ? formatIsoDateTime(license.expiresAt) : ""],
       [tr("streams", "Потоки"), licenseStreamLimitLabel(limits)],
+      [tr("clientUsers", "Клиенты"), licenseClientLimitLabel(limits)],
       [tr("retention", "Retention"), licenseRetentionLimitLabel(limits)],
       [tr("lease", "Lease"), lease.status ? licenseLeaseSummary(lease) : ""],
       [
@@ -1258,6 +1261,8 @@
       ["Features", license.trusted ? licenseFeatureLabel(license.features) : ""],
       [tr("maxStreams", "Max streams"), licenseLimitValue(limits, "maxStreams")],
       [tr("runningStreams", "Running streams"), licenseRunningStreamCount()],
+      [tr("maxClientUsers", "Max client users"), licenseClientLimitValue(limits)],
+      [tr("activeClientUsers", "Active client users"), licenseActiveClientCount()],
       [tr("retentionDays", "Retention days"), licenseLimitValue(limits, "retentionDays")],
       ["Limits", licenseLimitsLabel(limits)],
       ["Fingerprint", shortFingerprint(status.fingerprint), status.fingerprint],
@@ -1372,6 +1377,24 @@
     const maxStreams = licenseLimitValue(limits, "maxStreams");
     if (maxStreams === "") return "";
     return `${licenseRunningStreamCount()} / ${maxStreams}`;
+  }
+
+  function licenseClientLimitValue(limits) {
+    return licenseLimitValue(limits, "maxClientUsers") || licenseLimitValue(limits, "maxClientConnections");
+  }
+
+  function licenseClientLimitLabel(limits) {
+    const maxClientUsers = licenseClientLimitValue(limits);
+    if (maxClientUsers === "") return "";
+    const activeClientUsers = licenseActiveClientCount();
+    if (activeClientUsers === "") return `limit ${maxClientUsers}`;
+    return `${activeClientUsers} / ${maxClientUsers}`;
+  }
+
+  function licenseActiveClientCount() {
+    const clients = state.sessions && state.sessions.playbackClients;
+    if (clients && typeof clients.total === "number") return clients.total;
+    return "";
   }
 
   function licenseRunningStreamCount() {
@@ -5523,7 +5546,10 @@
       const changed = signature !== state.sessionsSignature;
       state.sessions = data || {};
       state.sessionsSignature = signature;
-      if (changed || options.forceRender) renderSessions();
+      if (changed || options.forceRender) {
+        renderSessions();
+        renderLicenseStatus();
+      }
     } finally {
       state.sessionsLoading = false;
       const pending = state.pendingSessionsRefresh;
@@ -5540,14 +5566,147 @@
     const hls = sessions.hls || {};
     const webrtcRows = Array.isArray(webrtc.sessions) ? webrtc.sessions : [];
     const hlsRows = Array.isArray(hls.sessions) ? hls.sessions : [];
+    const clientRows = aggregateClientSessionRows(webrtcRows, hlsRows);
 
+    els.clientUserCount.textContent = String(clientRows.length);
     els.webrtcSessionCount.textContent = String(webrtcRows.length);
     els.hlsSessionCount.textContent = String(hlsRows.length);
+    els.clientUsers.innerHTML = "";
     els.webrtcSessions.innerHTML = "";
     els.hlsSessions.innerHTML = "";
 
+    renderClientUserTable(els.clientUsers, clientRows);
     renderSessionTable(els.webrtcSessions, webrtcRows, "webrtc");
     renderSessionTable(els.hlsSessions, hlsRows, "hls");
+  }
+
+  function aggregateClientSessionRows(webrtcRows, hlsRows) {
+    const byClient = new Map();
+
+    for (const session of hlsRows) {
+      const client = ensureClientAggregate(byClient, session, "hls");
+      client.hls += 1;
+      client.requests += numberValue(session.requests);
+      if (session.stream) client.streams.add(session.stream);
+      updateClientLastSeen(client, session.lastSeenUnix);
+    }
+
+    for (const session of webrtcRows) {
+      const client = ensureClientAggregate(byClient, session, "webrtc");
+      client.webrtc += 1;
+      if (session.stream) client.streams.add(session.stream);
+      updateClientLastSeen(client, session.lastSeenUnix || unixFromMs(session.createdUnixMs));
+    }
+
+    return Array.from(byClient.values())
+      .map((client) => ({
+        ip: client.ip,
+        userAgent: client.userAgent,
+        hls: client.hls,
+        webrtc: client.webrtc,
+        sessions: client.hls + client.webrtc,
+        requests: client.requests,
+        streams: Array.from(client.streams).sort(),
+        lastSeenUnix: client.lastSeenUnix
+      }))
+      .sort((a, b) => (b.lastSeenUnix || 0) - (a.lastSeenUnix || 0) || String(a.ip || "").localeCompare(String(b.ip || "")));
+  }
+
+  function ensureClientAggregate(byClient, session, protocol) {
+    const key = clientSessionKey(session, protocol);
+    if (!byClient.has(key)) {
+      byClient.set(key, {
+        ip: session.ip || "",
+        userAgent: session.userAgent || "",
+        hls: 0,
+        webrtc: 0,
+        requests: 0,
+        streams: new Set(),
+        lastSeenUnix: 0
+      });
+    }
+    return byClient.get(key);
+  }
+
+  function clientSessionKey(session, protocol) {
+    const ip = session.ip || "";
+    const userAgent = session.userAgent || "";
+    if (ip) return `${ip}\u0000${userAgent}`;
+    return `${protocol}\u0000${session.id || session.stream || ""}\u0000${userAgent}`;
+  }
+
+  function updateClientLastSeen(client, value) {
+    const unix = Number(value);
+    if (Number.isFinite(unix) && unix > client.lastSeenUnix) client.lastSeenUnix = unix;
+  }
+
+  function unixFromMs(value) {
+    const ms = Number(value);
+    if (!Number.isFinite(ms) || ms <= 0) return 0;
+    return Math.floor(ms / 1000);
+  }
+
+  function renderClientUserTable(container, rows) {
+    if (rows.length === 0) {
+      container.appendChild(sessionNotice(tr("noActiveClients", "Активных клиентов нет")));
+      return;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.className = "session-table-wrap";
+    const table = document.createElement("table");
+    table.className = "session-table client-user-table";
+
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    [
+      "IP",
+      tr("protocols", "Протоколы"),
+      tr("streams", "Потоки"),
+      tr("sessions", "Сессии"),
+      tr("requests", "Запросы"),
+      tr("lastActivity", "Активность"),
+      "User-Agent"
+    ].forEach((label) => {
+      const th = document.createElement("th");
+      th.textContent = label;
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    rows.forEach((row) => tbody.appendChild(clientUserRow(row)));
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+  }
+
+  function clientUserRow(client) {
+    const row = document.createElement("tr");
+    [
+      client.ip,
+      clientProtocolLabel(client),
+      client.streams.join(", "),
+      client.sessions,
+      client.requests || "",
+      clientLastSeen(client),
+      client.userAgent
+    ].forEach((value, index) => row.appendChild(sessionCell(value, index >= 6 ? "session-detail" : "")));
+    return row;
+  }
+
+  function clientProtocolLabel(client) {
+    return [
+      client.hls ? `HLS ${client.hls}` : "",
+      client.webrtc ? `WebRTC ${client.webrtc}` : ""
+    ].filter(Boolean).join(" · ");
+  }
+
+  function clientLastSeen(client) {
+    const lastSeen = Number(client.lastSeenUnix);
+    if (!Number.isFinite(lastSeen) || lastSeen <= 0) return "";
+    return formatDateTime(lastSeen);
   }
 
   function renderSessionTable(container, rows, kind) {

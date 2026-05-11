@@ -3,7 +3,8 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
 
   use Agent
 
-  @max_user_agent_bytes 240
+  alias SesameDvr.Web.PlaybackClientIdentity
+
   @max_path_bytes 240
 
   def start_link(_opts) do
@@ -18,8 +19,8 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
       protocol: "webrtc",
       id: session_id,
       stream: stream_name,
-      ip: client_ip(conn),
-      userAgent: user_agent(conn),
+      ip: PlaybackClientIdentity.client_ip(conn),
+      userAgent: PlaybackClientIdentity.user_agent(conn),
       firstSeenUnix: now,
       lastSeenUnix: now,
       lastPath: truncate(request_path(conn), @max_path_bytes)
@@ -59,6 +60,43 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
 
   def list(_native_sessions), do: []
 
+  def known_client?(%Plug.Conn{} = conn) do
+    key = PlaybackClientIdentity.key(conn)
+
+    try do
+      Agent.get(__MODULE__, fn sessions ->
+        sessions
+        |> Map.values()
+        |> Enum.map(&PlaybackClientIdentity.key_from_entry/1)
+        |> Enum.any?(&(&1 == key))
+      end)
+    catch
+      :exit, _reason -> false
+    end
+  end
+
+  def known_client?(_conn), do: false
+
+  def count(native_sessions) when is_list(native_sessions) do
+    native_sessions
+    |> list()
+    |> Enum.count(&(Map.get(&1, :closed) != true))
+  end
+
+  def count(_native_sessions), do: 0
+
+  def client_keys(native_sessions) when is_list(native_sessions) do
+    native_sessions
+    |> list()
+    |> Enum.reject(&(Map.get(&1, :closed) == true))
+    |> Enum.map(&public_client_key/1)
+    |> MapSet.new()
+  end
+
+  def client_keys(_native_sessions), do: MapSet.new()
+
+  def client_count(native_sessions), do: native_sessions |> client_keys() |> MapSet.size()
+
   def clear do
     try do
       Agent.update(__MODULE__, fn _sessions -> %{} end)
@@ -86,40 +124,8 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
     }
   end
 
-  defp client_ip(conn) do
-    forwarded_ip(conn, "x-forwarded-for") ||
-      forwarded_ip(conn, "x-real-ip") ||
-      remote_ip(conn.remote_ip)
-  end
-
-  defp forwarded_ip(conn, header) do
-    conn
-    |> Plug.Conn.get_req_header(header)
-    |> Enum.flat_map(fn value ->
-      value
-      |> String.split(",")
-      |> Enum.map(&String.trim/1)
-    end)
-    |> Enum.reject(&(&1 == ""))
-    |> List.first()
-  end
-
-  defp remote_ip(ip) do
-    ip
-    |> :inet.ntoa()
-    |> to_string()
-  rescue
-    _error -> "unknown"
-  end
-
-  defp user_agent(conn) do
-    conn
-    |> Plug.Conn.get_req_header("user-agent")
-    |> List.first()
-    |> case do
-      nil -> nil
-      value -> truncate(value, @max_user_agent_bytes)
-    end
+  defp public_client_key(%{id: id} = entry) do
+    PlaybackClientIdentity.key_from_entry(entry) || {:webrtc_session, id}
   end
 
   defp request_path(conn) do

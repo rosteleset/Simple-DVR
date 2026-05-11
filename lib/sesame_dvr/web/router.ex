@@ -17,6 +17,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.LiveController
   alias SesameDvr.Web.LogController
   alias SesameDvr.Web.OnvifController
+  alias SesameDvr.Web.PlaybackClientLimit
   alias SesameDvr.Web.PreviewController
   alias SesameDvr.Web.PlayerController
   alias SesameDvr.Web.SessionController
@@ -470,14 +471,20 @@ defmodule SesameDvr.Web.Router do
         send_resp(conn, 404, "Not found")
 
       File.regular?(full_path) ->
-        track_dvr_request(conn, path_parts)
-        {:ok, %{size: size}} = File.stat(full_path)
+        case authorize_dvr_request(conn, path_parts) do
+          :ok ->
+            track_dvr_request(conn, path_parts)
+            {:ok, %{size: size}} = File.stat(full_path)
 
-        conn
-        |> put_dvr_content_type(full_path)
-        |> put_resp_header("cache-control", dvr_cache_control(full_path))
-        |> put_resp_header("accept-ranges", "bytes")
-        |> ControllerHelpers.send_ranged_file(full_path, size)
+            conn
+            |> put_dvr_content_type(full_path)
+            |> put_resp_header("cache-control", dvr_cache_control(full_path))
+            |> put_resp_header("accept-ranges", "bytes")
+            |> ControllerHelpers.send_ranged_file(full_path, size)
+
+          {:error, reason} ->
+            ControllerHelpers.send_license_error(conn, reason)
+        end
 
       true ->
         send_resp(conn, 404, "Not found")
@@ -485,6 +492,12 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
+
+  defp authorize_dvr_request(conn, [camera | _relative_parts]) do
+    PlaybackClientLimit.authorize_hls(conn, camera)
+  end
+
+  defp authorize_dvr_request(_conn, _path_parts), do: :ok
 
   defp maybe_log_request(conn, _opts) do
     if hot_media_request?(conn) do

@@ -472,6 +472,48 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "#EXTM3U"
   end
 
+  test "client user limit counts IP and user-agent instead of raw HLS requests", %{
+    camera_name: camera_name
+  } do
+    configure_license_guard!(["protected", "hls_playlist"],
+      lease: :none,
+      limits: %{"maxClientUsers" => 1}
+    )
+
+    first_conn =
+      conn(:get, "/#{camera_name}/live.m3u8")
+      |> put_req_header("x-forwarded-for", "198.51.100.10")
+      |> put_req_header("user-agent", "same-browser")
+      |> Router.call([])
+
+    assert first_conn.status == 200
+
+    same_client_segment_conn =
+      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      |> put_req_header("x-forwarded-for", "198.51.100.10")
+      |> put_req_header("user-agent", "same-browser")
+      |> Router.call([])
+
+    assert same_client_segment_conn.status == 200
+
+    same_client_playlist_conn =
+      conn(:get, "/#{camera_name}/live.m3u8")
+      |> put_req_header("x-forwarded-for", "198.51.100.10")
+      |> put_req_header("user-agent", "same-browser")
+      |> Router.call([])
+
+    assert same_client_playlist_conn.status == 200
+
+    other_client_conn =
+      conn(:get, "/#{camera_name}/live.m3u8")
+      |> put_req_header("x-forwarded-for", "198.51.100.11")
+      |> put_req_header("user-agent", "same-browser")
+      |> Router.call([])
+
+    assert other_client_conn.status == 403
+    assert other_client_conn.resp_body == "License blocked: max_client_users_exceeded"
+  end
+
   test "protected runtime does not use Elixir fallback for live playlist", %{
     camera_name: camera_name
   } do
@@ -591,6 +633,12 @@ defmodule SesameDvr.Web.RouterTest do
                    "requests" => 1
                  }
                ]
+             },
+             "playbackClients" => %{
+               "hls" => 1,
+               "identity" => "ip_user_agent",
+               "total" => 1,
+               "webrtc" => 0
              },
              "webrtc" => %{"sessions" => []}
            } = Jason.decode!(conn.resp_body)
@@ -1166,7 +1214,11 @@ defmodule SesameDvr.Web.RouterTest do
   defp configure_license_guard!(features, opts \\ []) do
     old_state = :sys.get_state(LicenseGuard)
     {private_key, public_key} = rsa_key_pair()
-    license_path = write_license_document(valid_license_document(private_key, features))
+
+    license_path =
+      write_license_document(
+        valid_license_document(private_key, features, Keyword.get(opts, :limits))
+      )
 
     lease_opts =
       case Keyword.get(opts, :lease, :not_configured) do
@@ -1231,8 +1283,8 @@ defmodule SesameDvr.Web.RouterTest do
     end)
   end
 
-  defp valid_license_document(private_key, features) do
-    License.build_document(
+  defp valid_license_document(private_key, features, limits) do
+    payload =
       %{
         "schema" => "sesame-dvr-license-v2",
         "licenseId" => "lic-router-test",
@@ -1243,10 +1295,16 @@ defmodule SesameDvr.Web.RouterTest do
         "keyId" => "production-test",
         "features" => features,
         "artifact" => %{"channels" => ["bootstrap-customer-specific"], "protected" => true}
-      },
-      private_key
-    )
+      }
+      |> maybe_put_limits(limits)
+
+    License.build_document(payload, private_key)
   end
+
+  defp maybe_put_limits(payload, limits) when is_map(limits),
+    do: Map.put(payload, "limits", limits)
+
+  defp maybe_put_limits(payload, _limits), do: payload
 
   defp valid_lease_document(private_key, features, valid_until) do
     License.build_document(

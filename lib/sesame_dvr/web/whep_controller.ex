@@ -7,6 +7,7 @@ defmodule SesameDvr.Web.WhepController do
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
+  alias SesameDvr.Web.PlaybackClientLimit
   alias SesameDvr.Web.WebRTCSessionStore
 
   @max_sdp_bytes 1_000_000
@@ -16,6 +17,7 @@ defmodule SesameDvr.Web.WhepController do
       {:ok, _config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["webrtc", "webrtc_whep"]),
+             :ok <- PlaybackClientLimit.authorize_webrtc(conn),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, answer} <-
                webrtc_whep_offer(camera, body) do
@@ -26,9 +28,17 @@ defmodule SesameDvr.Web.WhepController do
           |> put_resp_content_type("application/sdp")
           |> send_resp(201, answer.answer_sdp)
         else
-          {:error, conn, status, body} -> send_resp(conn, status, body)
-          {:error, reason, conn} -> send_error(conn, reason)
-          {:error, reason} -> send_error(conn, reason)
+          {:error, conn, status, body} ->
+            send_resp(conn, status, body)
+
+          {:error, :max_client_users_exceeded} ->
+            ControllerHelpers.send_license_error(conn, :max_client_users_exceeded)
+
+          {:error, reason, conn} ->
+            send_error(conn, reason)
+
+          {:error, reason} ->
+            send_error(conn, reason)
         end
 
       :error ->

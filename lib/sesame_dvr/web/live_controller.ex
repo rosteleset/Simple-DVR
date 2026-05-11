@@ -11,6 +11,7 @@ defmodule SesameDvr.Web.LiveController do
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.HLSMasterPlaylist
   alias SesameDvr.Web.PlaybackAuth
+  alias SesameDvr.Web.PlaybackClientLimit
 
   def show(conn, camera_name) do
     show(conn, camera_name, "live.m3u8")
@@ -22,12 +23,14 @@ defmodule SesameDvr.Web.LiveController do
         {:ok, config, camera} ->
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", false),
                {:ok, conn} <-
-                 ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]) do
+                 ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
+               :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name) do
             conn
             |> fetch_query_params()
             |> send_playlist(config, camera, camera_name, resource)
           else
             {:error, conn, status, body} -> send_resp(conn, status, body)
+            {:error, reason} -> ControllerHelpers.send_license_error(conn, reason)
           end
 
         :error ->

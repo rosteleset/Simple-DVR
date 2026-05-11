@@ -378,6 +378,11 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 
 If `license.json` exists at the configured path even without `SESAME_DVR_LICENSE_REQUIRED=true`, Sesame DVR still verifies it and refuses to start with a damaged or mismatched license.
 
+License `limits.maxClientUsers` can cap simultaneous playback users across HLS and WebRTC.
+The runtime counts unique client identities as IP plus User-Agent, so repeated HLS segment
+requests from the same browser do not consume extra slots. If the limit is absent, playback
+clients are not capped.
+
 ## rbt deploy
 
 `rbt.sesameware.com` is currently deployed as a protected artifact-only install:

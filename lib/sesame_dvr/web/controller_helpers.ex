@@ -133,6 +133,8 @@ defmodule SesameDvr.Web.ControllerHelpers do
 
   defp license_error_code({:feature_disabled, _feature}), do: "feature_disabled"
   defp license_error_code(:max_streams_exceeded), do: "max_streams_exceeded"
+  defp license_error_code(:max_client_users_exceeded), do: "max_client_users_exceeded"
+  defp license_error_code(:max_client_connections_exceeded), do: "max_client_users_exceeded"
   defp license_error_code("license_not_loaded"), do: "license_required"
   defp license_error_code("missing_license"), do: "license_required"
   defp license_error_code(:missing_license), do: "license_required"

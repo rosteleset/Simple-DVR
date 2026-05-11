@@ -2494,6 +2494,10 @@ video {
   min-width: 0;
 }
 
+.session-client-section {
+  margin-bottom: 16px;
+}
+
 .session-heading {
   display: flex;
   align-items: center;
@@ -2527,6 +2531,10 @@ video {
   width: 100%;
   min-width: 780px;
   border-collapse: collapse;
+}
+
+.client-user-table {
+  min-width: 920px;
 }
 
 .system-table {
