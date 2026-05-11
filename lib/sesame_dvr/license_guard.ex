@@ -12,6 +12,8 @@ defmodule SesameDvr.LicenseGuard do
 
   @default_refresh_interval_ms 60_000
   @renew_call_timeout_ms 60_000
+  @fast_reads Application.compile_env(:sesame_dvr, :license_guard_fast_reads, true)
+  @status_cache_key {__MODULE__, :status}
   @required_anchor_functions [
     "anchorCapabilities",
     "anchorChallengeResponse",
@@ -37,7 +39,7 @@ defmodule SesameDvr.LicenseGuard do
   def status(server \\ __MODULE__) do
     case resolve_server(server) do
       nil -> build_status([])
-      pid -> GenServer.call(pid, :status)
+      pid -> cached_status(server) || GenServer.call(pid, :status)
     end
   end
 
@@ -117,6 +119,7 @@ defmodule SesameDvr.LicenseGuard do
       anchor_opts: Keyword.get(opts, :anchor_opts, []),
       blocked_runtime: Keyword.get(opts, :blocked_runtime, default_blocked_runtime(name)),
       refresh_interval_ms: refresh_interval_ms(opts),
+      name: name,
       status: nil,
       timer: nil
     }
@@ -131,6 +134,7 @@ defmodule SesameDvr.LicenseGuard do
 
   @impl true
   def handle_call(:status, _from, state) do
+    publish_status_cache(state)
     {:reply, state.status, state}
   end
 
@@ -202,7 +206,28 @@ defmodule SesameDvr.LicenseGuard do
     state
     |> maybe_apply_blocked_runtime(status)
     |> Map.put(:status, status)
+    |> publish_status_cache()
   end
+
+  defp fast_reads?, do: @fast_reads
+
+  defp cached_status(__MODULE__) do
+    if fast_reads?() do
+      case :persistent_term.get(@status_cache_key, nil) do
+        status when is_map(status) -> status
+        _other -> nil
+      end
+    end
+  end
+
+  defp cached_status(_server), do: nil
+
+  defp publish_status_cache(%{name: __MODULE__, status: status} = state) when is_map(status) do
+    if fast_reads?(), do: :persistent_term.put(@status_cache_key, status)
+    state
+  end
+
+  defp publish_status_cache(state), do: state
 
   defp build_status(
          status_opts,
