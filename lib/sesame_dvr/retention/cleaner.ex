@@ -348,12 +348,10 @@ defmodule SesameDvr.Retention.Cleaner do
             case retention_hour_index_segments(hour_path) do
               {:ok, %{segments: segments}} ->
                 Enum.reduce_while(segments, result, fn segment, result ->
-                  file_name = Map.get(segment, :filename)
-
-                  case cleanup_storage_segment(
+                  case cleanup_storage_index_segment(
                          hour_key,
                          hour_path,
-                         file_name,
+                         segment,
                          retention_ms,
                          now_ms,
                          result,
@@ -372,6 +370,7 @@ defmodule SesameDvr.Retention.Cleaner do
                          hour_key,
                          hour_path,
                          file_name,
+                         nil,
                          retention_ms,
                          now_ms,
                          result,
@@ -440,10 +439,66 @@ defmodule SesameDvr.Retention.Cleaner do
     HourIndex.load(hour_path)
   end
 
+  defp cleanup_storage_index_segment(
+         hour_key,
+         hour_path,
+         segment,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths
+       )
+       when is_map(segment) do
+    segment_unix_ms =
+      case Map.get(segment, :unix_ms) do
+        unix_ms when is_integer(unix_ms) ->
+          unix_ms
+
+        _other ->
+          case Map.get(segment, :unix) do
+            unix when is_integer(unix) -> unix * 1_000
+            _other -> nil
+          end
+      end
+
+    cleanup_storage_segment(
+      hour_key,
+      hour_path,
+      Map.get(segment, :filename),
+      segment_unix_ms,
+      retention_ms,
+      now_ms,
+      result,
+      active_paths
+    )
+  end
+
+  defp cleanup_storage_index_segment(
+         hour_key,
+         hour_path,
+         file_name,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths
+       ) do
+    cleanup_storage_segment(
+      hour_key,
+      hour_path,
+      file_name,
+      nil,
+      retention_ms,
+      now_ms,
+      result,
+      active_paths
+    )
+  end
+
   defp cleanup_storage_segment(
          _hour_key,
          _hour_path,
          file_name,
+         _segment_unix_ms,
          _retention_ms,
          _now_ms,
          result,
@@ -457,13 +512,14 @@ defmodule SesameDvr.Retention.Cleaner do
          hour_key,
          hour_path,
          file_name,
+         segment_unix_ms,
          retention_ms,
          now_ms,
          result,
          active_paths
        ) do
-    case Timestamps.parse_segment_filename(file_name) do
-      {:ok, segment_unix} when now_ms - segment_unix * 1_000 > retention_ms ->
+    case retention_segment_unix_ms(file_name, segment_unix_ms) do
+      {:ok, segment_unix_ms} when now_ms - segment_unix_ms > retention_ms ->
         segment_path = Path.join(hour_path, file_name)
 
         if MapSet.member?(active_paths, Path.expand(segment_path)) do
@@ -481,11 +537,32 @@ defmodule SesameDvr.Retention.Cleaner do
           end
         end
 
-      {:ok, _segment_unix} ->
+      {:ok, _segment_unix_ms} ->
         {:halt, result}
 
       {:error, _reason} ->
         {:cont, result}
+    end
+  end
+
+  defp retention_segment_unix_ms(_file_name, unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
+    {:ok, unix_ms}
+  end
+
+  defp retention_segment_unix_ms(file_name, _unix_ms) do
+    case Timestamps.parse_segment_filename_unix_ms(file_name) do
+      {:ok, unix_ms} -> {:ok, unix_ms}
+      {:error, _reason} -> Timestamps.parse_segment_filename(file_name)
+    end
+    |> case do
+      {:ok, unix_ms} when is_integer(unix_ms) and unix_ms >= 1_000_000_000_000 ->
+        {:ok, unix_ms}
+
+      {:ok, unix} when is_integer(unix) and unix >= 0 ->
+        {:ok, unix * 1_000}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
