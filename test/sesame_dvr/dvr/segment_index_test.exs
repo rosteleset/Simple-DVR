@@ -425,6 +425,72 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "dedupes catalog entries and hot overlay entries by segment path", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    segment_unix_ms = 1_778_342_400_707
+    segment_unix = div(segment_unix_ms, 1_000)
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    segment_path =
+      write_archive_fmp4_segment_at_unix_ms(
+        Path.join(volume.root, "segments"),
+        camera.name,
+        segment_unix_ms
+      )
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status([volume]))
+
+    pid = start_supervised!({SegmentIndex, camera})
+    assert :sys.get_state(pid).catalog_storage_mode == true
+
+    relative =
+      Path.relative_to(segment_path, Path.join([volume.root, "segments", camera.name]))
+
+    SegmentIndex.segment_created(camera.name, segment_path, %{
+      writer_committed: true,
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      unix: segment_unix,
+      hour_key: Path.dirname(relative),
+      duration: 4,
+      duration_exact: true
+    })
+
+    wait_for_total_count(camera.name, 1)
+
+    assert %{total_count: 1, entries: [%{relative: ^relative}]} =
+             SegmentIndex.live_entries(camera.name, 6)
+
+    assert {:ok, playlist} = SegmentIndex.live_playlist(camera.name, 6)
+    media_basename = Path.basename(relative) |> String.replace_suffix(".fmp4", ".m4s")
+
+    assert playlist
+           |> String.split("\n", trim: true)
+           |> Enum.filter(&(not String.starts_with?(&1, "#")))
+           |> Enum.count(&String.contains?(&1, media_basename)) == 1
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "syncs lazy recent entries before inserting an out-of-order segment", %{
     dvr_root: dvr_root,
     camera: camera
@@ -1596,7 +1662,11 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   end
 
   defp write_archive_fmp4_segment_at_unix(dvr_root, camera_name, unix) do
-    segment_time = DateTime.from_unix!(unix)
+    write_archive_fmp4_segment_at_unix_ms(dvr_root, camera_name, unix * 1_000)
+  end
+
+  defp write_archive_fmp4_segment_at_unix_ms(dvr_root, camera_name, unix_ms) do
+    segment_time = DateTime.from_unix!(unix_ms, :millisecond)
 
     segment_dir =
       Path.join([
@@ -1610,7 +1680,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     File.mkdir_p!(segment_dir)
 
-    segment_path = Path.join(segment_dir, "#{DateTime.to_unix(segment_time, :millisecond)}.fmp4")
+    segment_path = Path.join(segment_dir, "#{unix_ms}.fmp4")
     File.write!(segment_path, valid_fmp4())
     segment_path
   end

@@ -401,6 +401,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
         layout: target.layout,
         writer_committed: true,
         unix: div(target.unix_ms, 1_000),
+        unix_ms: target.unix_ms,
         hour_key: target.hour_key
       })
 

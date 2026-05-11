@@ -146,6 +146,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       :layout,
       :writer_committed,
       :unix,
+      :unix_ms,
       :hour_key
     ])
     |> normalize_segment_metadata()
@@ -214,6 +215,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp maybe_put_entry_metadata(normalized, raw_metadata) do
     normalized
     |> maybe_put_integer_metadata(:unix, Map.get(raw_metadata, :unix))
+    |> maybe_put_integer_metadata(:unix_ms, Map.get(raw_metadata, :unix_ms))
     |> maybe_put_binary_metadata(:hour_key, Map.get(raw_metadata, :hour_key))
   end
 
@@ -1100,9 +1102,19 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_live_entries(state, window) do
     with {:ok, config} <- explicit_storage_config(),
+         opts <- catalog_reader_opts(),
+         view <- CatalogReader.load(config, opts),
+         opts <- Keyword.put(opts, :view, view),
          %{entries: entries, total_count: total_count} <-
-           CatalogReader.live_entries(config, state.camera.name, window, catalog_reader_opts()) do
-      {:ok, overlay_live_entries(%{entries: entries, total_count: total_count}, state, window)}
+           CatalogReader.live_entries(config, state.camera.name, window, opts) do
+      {:ok,
+       overlay_live_entries(
+         %{entries: entries, total_count: total_count},
+         state,
+         window,
+         config,
+         opts
+       )}
     else
       _other -> :error
     end
@@ -1114,10 +1126,19 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_live_playlist(state, window) do
     with {:ok, config} <- explicit_storage_config(),
+         opts <- catalog_reader_opts(),
+         view <- CatalogReader.load(config, opts),
+         opts <- Keyword.put(opts, :view, view),
          %{entries: entries, total_count: total_count} <-
-           CatalogReader.live_entries(config, state.camera.name, window, catalog_reader_opts()),
+           CatalogReader.live_entries(config, state.camera.name, window, opts),
          %{entries: entries, total_count: total_count} <-
-           overlay_live_entries(%{entries: entries, total_count: total_count}, state, window),
+           overlay_live_entries(
+             %{entries: entries, total_count: total_count},
+             state,
+             window,
+             config,
+             opts
+           ),
          playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
          media_sequence <- max(total_count - length(entries), 0),
          {:ok, playlist} <-
@@ -1199,7 +1220,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> []
   end
 
-  defp overlay_live_entries(%{entries: entries, total_count: total_count}, state, window) do
+  defp overlay_live_entries(
+         %{entries: entries, total_count: total_count},
+         state,
+         window,
+         config,
+         opts
+       ) do
     hot_all_entries =
       state.entries_array
       |> entries_array_to_list()
@@ -1210,7 +1237,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
       |> take_last_entries(state.total_count, window)
       |> hydrate_entries(state)
 
-    hot_missing_count = count_missing_entries(hot_all_entries, entries)
+    hot_missing_count =
+      count_hot_entries_missing_from_catalog(hot_all_entries, entries, state, config, opts)
 
     %{
       entries: merge_reply_entries(entries, hot_entries) |> take_recent_entries(window),
@@ -1238,6 +1266,88 @@ defmodule SesameDvr.DVR.SegmentIndex do
     Enum.count(entries, &(not MapSet.member?(existing_identities, reply_entry_identity(&1))))
   end
 
+  defp count_hot_entries_missing_from_catalog([], _visible_entries, _state, _config, _opts), do: 0
+
+  defp count_hot_entries_missing_from_catalog(
+         hot_entries,
+         visible_entries,
+         state,
+         %Config{} = config,
+         opts
+       ) do
+    case catalog_entries_for_hot_overlay(hot_entries, state, config, opts) do
+      {:ok, catalog_entries} -> count_missing_entries(hot_entries, catalog_entries)
+      :error -> count_missing_entries(hot_entries, visible_entries)
+    end
+  end
+
+  defp count_hot_entries_missing_from_catalog(
+         hot_entries,
+         visible_entries,
+         _state,
+         _config,
+         _opts
+       ) do
+    count_missing_entries(hot_entries, visible_entries)
+  end
+
+  defp catalog_entries_for_hot_overlay(hot_entries, state, %Config{} = config, opts) do
+    with {:ok, from_unix, to_unix} <- hot_entries_range(hot_entries, state.segment_duration) do
+      entries =
+        CatalogReader.entries_in_range(
+          config,
+          state.camera.name,
+          from_unix,
+          to_unix,
+          opts
+        )
+
+      {:ok, entries}
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp hot_entries_range(entries, segment_duration) do
+    ranges =
+      entries
+      |> Enum.flat_map(fn entry ->
+        case Map.get(entry, :unix) do
+          unix when is_integer(unix) and unix >= 0 ->
+            duration = hot_entry_duration(entry, segment_duration)
+            [{unix, unix + duration + 1}]
+
+          _other ->
+            []
+        end
+      end)
+
+    case ranges do
+      [] ->
+        :error
+
+      _non_empty ->
+        {from_unix, _from_to} = Enum.min_by(ranges, &elem(&1, 0))
+        {_to_from, to_unix} = Enum.max_by(ranges, &elem(&1, 1))
+        {:ok, max(from_unix - 1, 0), max(to_unix, from_unix + 1)}
+    end
+  end
+
+  defp hot_entry_duration(entry, fallback_duration) do
+    case Map.get(entry, :duration) do
+      duration when is_number(duration) and duration > 0 ->
+        max(1, ceil(duration))
+
+      _other when is_number(fallback_duration) and fallback_duration > 0 ->
+        max(1, ceil(fallback_duration))
+
+      _other ->
+        1
+    end
+  end
+
   defp merge_reply_entries(entries, []), do: entries
   defp merge_reply_entries([], entries), do: Enum.sort_by(entries, &reply_entry_sort_key/1)
 
@@ -1258,10 +1368,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> Enum.reverse()
   end
 
+  defp reply_entry_identity(%{relative: relative}) when is_binary(relative) do
+    {:relative, relative}
+  end
+
   defp reply_entry_identity(entry) do
     {
       Map.get(entry, :volume_id),
-      Map.get(entry, :relative),
       Map.get(entry, :unix_ms, Map.get(entry, :unix) && Map.get(entry, :unix) * 1_000)
     }
   end
@@ -2603,6 +2716,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
        layout: Map.get(metadata, :layout, :archive_fmp4),
        full_path: full_path
      }
+     |> maybe_put_entry_integer(:unix_ms, Map.get(metadata, :unix_ms))
      |> apply_storage_metadata(metadata)}
   end
 
@@ -2660,6 +2774,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
     do: Map.put(entry, key, value)
 
   defp maybe_put_entry_string(entry, _key, _value), do: entry
+
+  defp maybe_put_entry_integer(entry, key, value) when is_integer(value),
+    do: Map.put(entry, key, value)
+
+  defp maybe_put_entry_integer(entry, _key, _value), do: entry
 
   defp maybe_put_entry_layout(entry, value) when is_atom(value) and not is_nil(value),
     do: Map.put(entry, :layout, value)
