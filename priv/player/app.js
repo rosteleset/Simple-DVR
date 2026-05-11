@@ -1656,16 +1656,17 @@
       if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !validExportSelection()) return;
       event.preventDefault();
       event.stopPropagation();
-      state.selectionDrag = side;
+      const dragSide = selectionHandleDragSide(event, side);
+      state.selectionDrag = dragSide;
       handle.setPointerCapture(event.pointerId);
-      const grabbedUnix = side === "start" ? state.exportStart : state.exportEnd;
+      const grabbedUnix = dragSide === "start" ? state.exportStart : state.exportEnd;
       const grabOffset = grabbedUnix - timelineUnix(event);
 
       const move = (moveEvent) => {
         moveEvent.preventDefault();
         const rawUnix = timelineUnix(moveEvent) + grabOffset;
-        updateExportSelection(side, rawUnix);
-        updateSelectionTooltip(moveEvent, side === "start" ? state.exportStart : state.exportEnd);
+        updateExportSelection(dragSide, rawUnix);
+        updateSelectionTooltip(moveEvent, dragSide === "start" ? state.exportStart : state.exportEnd);
       };
       const done = () => {
         state.selectionDrag = null;
@@ -1695,6 +1696,27 @@
         updateExportSelection(side, (side === "start" ? state.exportStart : state.exportEnd) + largeStep);
       }
     });
+  }
+
+  function selectionHandleDragSide(event, fallbackSide) {
+    const startRect = els.selectionStart?.getBoundingClientRect();
+    const endRect = els.selectionEnd?.getBoundingClientRect();
+    if (!startRect || !endRect) return fallbackSide;
+
+    const horizontalOverlap =
+      Math.abs(rectCenterX(startRect) - rectCenterX(endRect)) < Math.max(startRect.width, endRect.width);
+    const verticalOverlap = startRect.bottom > endRect.top && endRect.bottom > startRect.top;
+    if (!horizontalOverlap || !verticalOverlap) return fallbackSide;
+
+    const top = Math.min(startRect.top, endRect.top);
+    const bottom = Math.max(startRect.bottom, endRect.bottom);
+    if (bottom <= top) return fallbackSide;
+
+    return event.clientY < top + (bottom - top) / 2 ? "start" : "end";
+  }
+
+  function rectCenterX(rect) {
+    return rect.left + rect.width / 2;
   }
 
   function updateExportSelection(side, unix) {
