@@ -243,7 +243,6 @@
     storageVolumeWeightInput: document.getElementById("storage-volume-weight-input"),
     storageVolumeMaxUsageInput: document.getElementById("storage-volume-max-usage-input"),
     storageVolumeMinFreeInput: document.getElementById("storage-volume-min-free-input"),
-    storageVolumeRoleInput: document.getElementById("storage-volume-role-input"),
     storageVolumeEnabledCheck: document.getElementById("storage-volume-enabled-check"),
     storageVolumeWritableCheck: document.getElementById("storage-volume-writable-check"),
     storageVolumeDelete: document.getElementById("storage-volume-delete"),
@@ -1760,7 +1759,6 @@
       els.storageVolumeWeightInput,
       els.storageVolumeMaxUsageInput,
       els.storageVolumeMinFreeInput,
-      els.storageVolumeRoleInput,
       els.storageVolumeEnabledCheck,
       els.storageVolumeWritableCheck,
       els.storageVolumeDelete,
@@ -1789,7 +1787,6 @@
       setFieldValue(els.storageVolumeWeightInput, "1");
       setFieldValue(els.storageVolumeMaxUsageInput, "");
       setFieldValue(els.storageVolumeMinFreeInput, "");
-      setFieldValue(els.storageVolumeRoleInput, "");
       if (els.storageVolumeEnabledCheck) els.storageVolumeEnabledCheck.checked = true;
       if (els.storageVolumeWritableCheck) els.storageVolumeWritableCheck.checked = true;
       return;
@@ -1800,7 +1797,6 @@
     setFieldValue(els.storageVolumeWeightInput, String(volume.weight || 1));
     setFieldValue(els.storageVolumeMaxUsageInput, volume.maxUsagePercent == null ? "" : String(volume.maxUsagePercent));
     setFieldValue(els.storageVolumeMinFreeInput, volume.minFreeBytes == null ? "" : String(volume.minFreeBytes));
-    setFieldValue(els.storageVolumeRoleInput, volume.role || "");
     if (els.storageVolumeEnabledCheck) els.storageVolumeEnabledCheck.checked = volume.enabled !== false;
     if (els.storageVolumeWritableCheck) {
       els.storageVolumeWritableCheck.checked =
@@ -1854,8 +1850,7 @@
       root,
       enabled: true,
       writable: true,
-      weight: 1,
-      role: "primary"
+      weight: 1
     };
   }
 
@@ -1870,10 +1865,8 @@
     };
     const minFreeBytes = optionalInteger(volume.minFreeBytes);
     const maxUsagePercent = optionalInteger(volume.maxUsagePercent);
-    const role = typeof volume.role === "string" ? volume.role.trim() : "";
     if (minFreeBytes != null) result.minFreeBytes = minFreeBytes;
     if (maxUsagePercent != null) result.maxUsagePercent = maxUsagePercent;
-    if (role) result.role = role;
     return result;
   }
 
@@ -1897,13 +1890,11 @@
     };
     const minFreeBytes = optionalInteger(els.storageVolumeMinFreeInput && els.storageVolumeMinFreeInput.value);
     const maxUsagePercent = optionalInteger(els.storageVolumeMaxUsageInput && els.storageVolumeMaxUsageInput.value);
-    const role = (els.storageVolumeRoleInput && els.storageVolumeRoleInput.value.trim()) || "";
     if (maxUsagePercent != null && (maxUsagePercent < 1 || maxUsagePercent > 100)) {
       throw new Error(tr("storageMaxUsageInvalid", "Max usage должен быть от 1 до 100"));
     }
     if (minFreeBytes != null) result.minFreeBytes = minFreeBytes;
     if (maxUsagePercent != null) result.maxUsagePercent = maxUsagePercent;
-    if (role) result.role = role;
     return result;
   }
 

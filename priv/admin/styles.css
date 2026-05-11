@@ -3059,8 +3059,7 @@ label {
 }
 
 .storage-config-form select,
-.storage-volume-form input:not([type="checkbox"]),
-.storage-volume-form select {
+.storage-volume-form input:not([type="checkbox"]) {
   width: 100%;
   min-width: 0;
 }

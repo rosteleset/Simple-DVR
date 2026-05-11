@@ -80,9 +80,6 @@ writer берёт первый доступный fallback volume и пишет 
 - `Weight`;
 - `Max usage %`;
 - `Min free bytes`;
-- `Role` - операторская метка volume. Сейчас поддерживаемые значения в UI:
-  `primary`, `archive`, `readonly`; runtime использует её как информационное
-  поле, а не как write-policy;
 - `включён`;
 - `запись включена`.
 
@@ -120,8 +117,7 @@ segment не удаляется.
         "root": "/var/dvr",
         "enabled": true,
         "writable": true,
-        "weight": 1,
-        "role": "primary"
+        "weight": 1
       },
       {
         "id": "archive-b",
