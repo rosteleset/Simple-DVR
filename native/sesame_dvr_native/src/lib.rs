@@ -26,6 +26,9 @@ mod webrtc_live;
 const HLS_LIST_SIZE: &str = "120";
 const NIF_THREAD_STACK_SIZE: usize = 1024 * 1024;
 const RTSP_IO_TIMEOUT_US: &str = "15000000";
+const HTTP_IO_TIMEOUT_US: &str = "15000000";
+const HTTP_RECONNECT_DELAY_MAX_SECONDS: &str = "5";
+const HTTP_RECONNECT_DELAY_TOTAL_MAX_SECONDS: &str = "30";
 const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
 const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
@@ -1242,6 +1245,16 @@ fn input_read_error_reason(shared: &SharedState, error: ffmpeg::Error) -> String
     }
 }
 
+fn input_eof_reason(config: &IngestConfig, shared: &SharedState) -> Option<String> {
+    if input_watchdog_aborted(shared) {
+        Some("input_watchdog_timeout".to_string())
+    } else if continuous_network_source(config) {
+        Some("input_eof".to_string())
+    } else {
+        None
+    }
+}
+
 fn read_input_packet(
     ictx: &mut format::context::Input,
 ) -> Result<Option<(usize, Packet)>, ffmpeg::Error> {
@@ -1252,6 +1265,38 @@ fn read_input_packet(
         Err(ffmpeg::Error::Eof) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn configure_http_input_options(options: &mut Dictionary) {
+    options.set("rw_timeout", HTTP_IO_TIMEOUT_US);
+    options.set("reconnect", "1");
+    options.set("reconnect_at_eof", "1");
+    options.set("reconnect_on_network_error", "1");
+    options.set("reconnect_on_http_error", "4xx,5xx");
+    options.set("reconnect_streamed", "1");
+    options.set("reconnect_delay_max", HTTP_RECONNECT_DELAY_MAX_SECONDS);
+    options.set(
+        "reconnect_delay_total_max",
+        HTTP_RECONNECT_DELAY_TOTAL_MAX_SECONDS,
+    );
+}
+
+fn http_source(source: &str) -> bool {
+    source_has_scheme(source, "http://") || source_has_scheme(source, "https://")
+}
+
+fn rtsp_source(source: &str) -> bool {
+    source_has_scheme(source, "rtsp://") || source_has_scheme(source, "rtsps://")
+}
+
+fn continuous_network_source(config: &IngestConfig) -> bool {
+    http_source(&config.source) || config.rtsp_transport_tcp || rtsp_source(&config.source)
+}
+
+fn source_has_scheme(source: &str, scheme: &str) -> bool {
+    source
+        .get(..scheme.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
 }
 
 fn input_with_dictionary_interrupt(
@@ -1296,6 +1341,10 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         input_options.set("rtsp_transport", "tcp");
         input_options.set("stimeout", RTSP_IO_TIMEOUT_US);
         input_options.set("rw_timeout", RTSP_IO_TIMEOUT_US);
+    }
+
+    if http_source(&config.source) {
+        configure_http_input_options(&mut input_options);
     }
 
     let input_open_start = Instant::now();
@@ -1438,8 +1487,8 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
             let Some((ist_index, packet)) = next_packet else {
-                if input_watchdog_aborted(&shared) {
-                    return Err("input_watchdog_timeout".to_string());
+                if let Some(reason) = input_eof_reason(&config, &shared) {
+                    return Err(reason);
                 }
                 break;
             };
@@ -1527,8 +1576,8 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
         let Some((ist_index, packet)) = next_packet else {
-            if input_watchdog_aborted(&shared) {
-                ingest_result = Err("input_watchdog_timeout".to_string());
+            if let Some(reason) = input_eof_reason(&config, &shared) {
+                ingest_result = Err(reason);
             }
             break;
         };
@@ -1663,8 +1712,8 @@ fn run_archive_fmp4_direct(
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
         let Some((ist_index, packet)) = next_packet else {
-            if input_watchdog_aborted(&shared) {
-                ingest_result = Err("input_watchdog_timeout".to_string());
+            if let Some(reason) = input_eof_reason(&config, &shared) {
+                ingest_result = Err(reason);
             }
             break;
         };
@@ -3865,6 +3914,34 @@ mod tests {
     }
 
     #[test]
+    fn http_source_detects_http_and_https_case_insensitively() {
+        assert!(http_source("http://example.test/live.ts"));
+        assert!(http_source("HTTPS://example.test/live.ts"));
+        assert!(!http_source("rtsp://example.test/live"));
+        assert!(!http_source("/var/dvr/live.ts"));
+    }
+
+    #[test]
+    fn continuous_network_source_detects_live_protocols() {
+        assert!(continuous_network_source(&ingest_config(
+            "https://example.test/live.ts",
+            false,
+        )));
+        assert!(continuous_network_source(&ingest_config(
+            "rtsps://example.test/live",
+            false,
+        )));
+        assert!(continuous_network_source(&ingest_config(
+            "/var/dvr/live.ts",
+            true,
+        )));
+        assert!(!continuous_network_source(&ingest_config(
+            "/var/dvr/live.ts",
+            false,
+        )));
+    }
+
+    #[test]
     fn normalize_packet_timestamps_clamps_large_forward_gaps_for_ingest() {
         let plan = license_guard::IngestTimestampPlan {
             rtp_wrap: false,
@@ -4243,6 +4320,22 @@ mod tests {
             .step_by(2)
             .map(|index| u8::from_str_radix(&clean[index..index + 2], 16).unwrap())
             .collect()
+    }
+
+    fn ingest_config(source: &str, rtsp_transport_tcp: bool) -> IngestConfig {
+        IngestConfig {
+            camera_name: "test".to_string(),
+            source: source.to_string(),
+            playlist_path: "/tmp/test.m3u8".to_string(),
+            segment_pattern: "/tmp/test-%03d.m4s".to_string(),
+            init_filename: "init.mp4".to_string(),
+            segment_duration: 4.0,
+            rtsp_transport_tcp,
+            copy_audio: false,
+            output_mode: IngestOutputMode::HlsFmp4Fragments,
+            target_request_pid: None,
+            timestamp_plan: license_guard::IngestTimestampPlan::default(),
+        }
     }
 }
 
