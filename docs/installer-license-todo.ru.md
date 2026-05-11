@@ -1574,9 +1574,9 @@ per-instance anchor не как bool-проверки, а как части runt
     anchor установлен;
   - [x] installer smoke проверяет native `license_capabilities()` через
     `/api/system/license.license.native.capabilities`;
-  - [x] `/api/streams` smoke использует отдельный timeout 30 секунд, чтобы
-    большие инстансы с сотнями потоков не откатывали update из-за ложного
-    8-секундного timeout; override:
+  - [x] `/api/streams` smoke использует отдельный timeout 30 секунд и является
+    диагностическим warning-check, чтобы большие инстансы с сотнями потоков не
+    откатывали update из-за долгой сборки полного списка потоков; override:
     `--smoke-streams-max-time` или `SESAME_DVR_SMOKE_STREAMS_MAX_TIME`.
   - [x] CLI `ffmpeg` smoke проверяется не только бинарным запретом, но и
     числовым лимитом `--smoke-max-ffmpeg-cli-processes` /

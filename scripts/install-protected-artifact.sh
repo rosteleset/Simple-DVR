@@ -3557,8 +3557,7 @@ PY
   if curl -fsS --max-time "$streams_max_time" "${curl_headers[@]}" "$api_base/api/streams" > "$streams_body"; then
     echo "streams=ok max_time=${streams_max_time}s"
   else
-    echo "streams=failed max_time=${streams_max_time}s"
-    failures=$((failures + 1))
+    echo "streams=warning_failed max_time=${streams_max_time}s"
   fi
 
   if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/system/history?range=1h" > "$history_body"; then
