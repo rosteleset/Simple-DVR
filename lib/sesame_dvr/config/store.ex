@@ -10,12 +10,19 @@ defmodule SesameDvr.Config.Store do
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ManagementToken
 
+  @fast_reads Application.compile_env(:sesame_dvr, :config_store_fast_reads, true)
+  @public_config_key {__MODULE__, :public_config}
+  @indexed_config_key {__MODULE__, :indexed_config}
+
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
 
   def get do
-    GenServer.call(__MODULE__, :get)
+    case cached_public_config() do
+      %Config{} = config -> config
+      nil -> GenServer.call(__MODULE__, :get)
+    end
   end
 
   def reload do
@@ -23,23 +30,38 @@ defmodule SesameDvr.Config.Store do
   end
 
   def cameras do
-    GenServer.call(__MODULE__, :cameras)
+    case cached_indexed_config() do
+      %Config{} = config -> config.cameras
+      nil -> GenServer.call(__MODULE__, :cameras)
+    end
   end
 
   def camera_names_set do
-    GenServer.call(__MODULE__, :camera_names_set)
+    case cached_indexed_config() do
+      %Config{} = config -> Map.fetch!(config, :camera_names_set)
+      nil -> GenServer.call(__MODULE__, :camera_names_set)
+    end
   end
 
   def onvif_devices do
-    GenServer.call(__MODULE__, :onvif_devices)
+    case cached_indexed_config() do
+      %Config{} = config -> config.onvif_devices
+      nil -> GenServer.call(__MODULE__, :onvif_devices)
+    end
   end
 
   def fetch_onvif_device(id) when is_binary(id) do
-    GenServer.call(__MODULE__, {:fetch_onvif_device, id})
+    case cached_indexed_config() do
+      %Config{} = config -> fetch_from_index(config, :onvif_by_id, id)
+      nil -> GenServer.call(__MODULE__, {:fetch_onvif_device, id})
+    end
   end
 
   def fetch_camera(name) when is_binary(name) do
-    GenServer.call(__MODULE__, {:fetch_camera, name})
+    case cached_indexed_config() do
+      %Config{} = config -> fetch_from_index(config, :camera_by_name, name)
+      nil -> GenServer.call(__MODULE__, {:fetch_camera, name})
+    end
   end
 
   def add_camera(%Config.Camera{} = camera) do
@@ -104,12 +126,13 @@ defmodule SesameDvr.Config.Store do
   def init(_state) do
     config = Loader.load!()
     Producer.validate_config!(config)
-    {:ok, indexed_config(config)}
+    {:ok, config |> indexed_config() |> publish_cache()}
   end
 
   @impl true
   def handle_call(:get, _from, state) do
     state = ensure_index(state)
+    state = publish_cache(state)
     {:reply, public_config(state), state}
   end
 
@@ -117,7 +140,7 @@ defmodule SesameDvr.Config.Store do
   def handle_call(:reload, _from, state) do
     config = Loader.load!()
     Producer.validate_config!(config)
-    state = indexed_config(config)
+    state = config |> indexed_config() |> publish_cache()
     {:reply, {:ok, public_config(state)}, state}
   rescue
     error -> {:reply, {:error, error}, state}
@@ -126,24 +149,28 @@ defmodule SesameDvr.Config.Store do
   @impl true
   def handle_call(:cameras, _from, state) do
     state = ensure_index(state)
+    state = publish_cache(state)
     {:reply, state.cameras, state}
   end
 
   @impl true
   def handle_call(:camera_names_set, _from, state) do
     state = ensure_index(state)
+    state = publish_cache(state)
     {:reply, Map.fetch!(state, :camera_names_set), state}
   end
 
   @impl true
   def handle_call(:onvif_devices, _from, state) do
     state = ensure_index(state)
+    state = publish_cache(state)
     {:reply, state.onvif_devices, state}
   end
 
   @impl true
   def handle_call({:fetch_camera, name}, _from, state) do
     state = ensure_index(state)
+    state = publish_cache(state)
 
     reply =
       case Map.fetch!(state, :camera_by_name) |> Map.fetch(name) do
@@ -157,6 +184,7 @@ defmodule SesameDvr.Config.Store do
   @impl true
   def handle_call({:fetch_onvif_device, id}, _from, state) do
     state = ensure_index(state)
+    state = publish_cache(state)
 
     reply =
       case Map.fetch!(state, :onvif_by_id) |> Map.fetch(id) do
@@ -673,7 +701,7 @@ defmodule SesameDvr.Config.Store do
 
     with :ok <- Producer.validate_config(next_config),
          :ok <- Writer.write(next_config) do
-      {:reply, reply, indexed_config(next_config)}
+      {:reply, reply, next_config |> indexed_config() |> publish_cache()}
     else
       {:error, {:protected_ingest_producer_unsupported, _locations} = reason} ->
         {:reply, {:error, reason}, previous_state}
@@ -723,5 +751,41 @@ defmodule SesameDvr.Config.Store do
       :onvif_dedupe_keys,
       :onvif_index_source
     ])
+  end
+
+  defp fast_reads?, do: @fast_reads
+
+  defp cached_public_config do
+    if fast_reads?() do
+      case :persistent_term.get(@public_config_key, nil) do
+        %Config{} = config -> config
+        _other -> nil
+      end
+    end
+  end
+
+  defp cached_indexed_config do
+    if fast_reads?() do
+      case :persistent_term.get(@indexed_config_key, nil) do
+        %Config{} = config -> config
+        _other -> nil
+      end
+    end
+  end
+
+  defp fetch_from_index(%Config{} = config, index_key, value) do
+    case config |> Map.fetch!(index_key) |> Map.fetch(value) do
+      {:ok, entry} -> {:ok, entry}
+      :error -> :error
+    end
+  end
+
+  defp publish_cache(%Config{} = state) do
+    if fast_reads?() do
+      :persistent_term.put(@indexed_config_key, state)
+      :persistent_term.put(@public_config_key, public_config(state))
+    end
+
+    state
   end
 end

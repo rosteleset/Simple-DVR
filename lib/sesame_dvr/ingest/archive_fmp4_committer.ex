@@ -76,7 +76,6 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
   @impl true
   def handle_call(:stop, _from, state) do
     state = scan(state)
-    _ = ArchiveIndexQueue.flush()
     cleanup_completed_staging(state)
     {:stop, :normal, :ok, state}
   end

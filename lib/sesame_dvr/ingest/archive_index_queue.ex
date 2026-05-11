@@ -30,21 +30,21 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def drain_once(timeout \\ 5_000) do
     case Process.whereis(__MODULE__) do
       nil -> :ok
-      _pid -> GenServer.call(__MODULE__, :drain_once, timeout)
+      _pid -> safe_call(:drain_once, timeout)
     end
   end
 
   def flush(timeout \\ 30_000) do
     case Process.whereis(__MODULE__) do
       nil -> :ok
-      _pid -> GenServer.call(__MODULE__, :flush, timeout)
+      _pid -> safe_call(:flush, timeout)
     end
   end
 
   def stats(timeout \\ 5_000) do
     case Process.whereis(__MODULE__) do
       nil -> %{pending: 0, running: false}
-      _pid -> GenServer.call(__MODULE__, :stats, timeout)
+      _pid -> safe_call(:stats, timeout, %{pending: 0, running: false, error: :timeout})
     end
   end
 
@@ -258,6 +258,13 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     opts
     |> Keyword.get(key, default)
     |> normalize_int(default, min)
+  end
+
+  defp safe_call(message, timeout, fallback \\ {:error, :timeout}) do
+    GenServer.call(__MODULE__, message, timeout)
+  catch
+    :exit, {:timeout, _call} -> fallback
+    :exit, reason -> {:error, reason}
   end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
