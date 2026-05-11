@@ -64,6 +64,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "motionTimelineNow"
     assert js_conn.resp_body =~ "Math.min(interval.to, state.viewEnd, motionTimelineNow)"
     assert js_conn.resp_body =~ "restorePlaybackStatus"
+    assert js_conn.resp_body =~ "handleVideoError"
+    assert js_conn.resp_body =~ "recoverLiveMediaError"
     assert js_conn.resp_body =~ "applySelectedPlaybackRate"
     assert js_conn.resp_body =~ "M13 3 6 13h5l-1 8 8-11h-5l1-7z"
     refute js_conn.resp_body =~ "нет событий движения"

@@ -6,6 +6,8 @@
   const PLAYBACK_STALL_TIMEOUT_MS = 12000;
   const PLAYBACK_PROGRESS_EPSILON = 0.25;
   const LIVE_STALL_MAX_RECOVERIES = 2;
+  const LIVE_MEDIA_ERROR_MAX_RECOVERIES = 3;
+  const MEDIA_ERROR_RECOVERY_DELAY_MS = 250;
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
@@ -229,7 +231,7 @@
     els.video.addEventListener("playing", () => notePlaybackProgress());
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
     els.video.addEventListener("volumechange", updateMuteButton);
-    els.video.addEventListener("error", () => setStatus("media error", "error"));
+    els.video.addEventListener("error", handleVideoError);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
     document.addEventListener("mozfullscreenchange", handleFullscreenChange);
@@ -1318,6 +1320,8 @@
       live: Boolean(options.live),
       restarts: 0,
       stallRecoveries: Math.max(0, Number(options.stallRecoveries) || 0),
+      mediaErrorRecoveries: Math.max(0, Number(options.mediaErrorRecoveries) || 0),
+      mediaErrorRecovering: false,
       lastProgressAt: Date.now(),
       lastMediaTime: progress.mediaTime,
       lastFrameCount: progress.frameCount,
@@ -1382,9 +1386,11 @@
     if (context.restarts < 2) {
       context.restarts += 1;
       const { url, label, live } = context;
-      const { stallRecoveries } = context;
+      const { mediaErrorRecoveries, stallRecoveries } = context;
       window.setTimeout(() => {
-        if (state.hlsContext === context) playHls(url, label, { live, stallRecoveries }).catch(() => {});
+        if (state.hlsContext === context) {
+          playHls(url, label, { live, mediaErrorRecoveries, stallRecoveries }).catch(() => {});
+        }
       }, 500);
     } else {
       setStatus("playback error", "error");
@@ -1420,6 +1426,9 @@
     context.lastMediaTime = progress.mediaTime;
     context.lastFrameCount = progress.frameCount;
     context.lastProgressAt = Date.now();
+    context.mediaErrorRecoveries = 0;
+    context.mediaErrorRecovering = false;
+    context.stallRecoveries = 0;
     if (context.stalled) {
       context.stalled = false;
       restorePlaybackStatus();
@@ -1461,6 +1470,7 @@
     if (state.hlsContext !== context) return;
 
     const stallRecoveries = context.stallRecoveries + 1;
+    const { mediaErrorRecoveries } = context;
     Object.assign(context, {
       stallRecoveries,
       stalled: true,
@@ -1471,9 +1481,58 @@
     const { url, label, live } = context;
     window.setTimeout(() => {
       if (state.hlsContext === context) {
-        playHls(url, label, { live, stallRecoveries }).catch(() => {});
+        playHls(url, label, { live, mediaErrorRecoveries, stallRecoveries }).catch(() => {});
       }
     }, 250);
+  }
+
+  function handleVideoError() {
+    const context = state.hlsContext;
+    if (!context || (!els.video.src && !els.video.srcObject)) return;
+
+    if (context.live) {
+      recoverLiveMediaError(context);
+      return;
+    }
+
+    setStatus("media error", "error");
+    updatePlayButton();
+  }
+
+  function recoverLiveMediaError(context) {
+    if (state.hlsContext !== context) return;
+    if (context.mediaErrorRecovering) return;
+
+    const mediaErrorRecoveries = context.mediaErrorRecoveries + 1;
+    if (mediaErrorRecoveries > LIVE_MEDIA_ERROR_MAX_RECOVERIES) {
+      failMediaPlayback(context);
+      return;
+    }
+
+    const { url, label, live, stallRecoveries } = context;
+    Object.assign(context, {
+      mediaErrorRecoveries,
+      mediaErrorRecovering: true,
+      lastProgressAt: Date.now(),
+      stalled: true
+    });
+    setStatus("media recovery", "");
+
+    window.setTimeout(() => {
+      if (state.hlsContext === context) {
+        playHls(url, label, { live, mediaErrorRecoveries, stallRecoveries }).catch(() => {});
+      }
+    }, MEDIA_ERROR_RECOVERY_DELAY_MS);
+  }
+
+  function failMediaPlayback(context) {
+    if (state.hlsContext !== context) return;
+
+    state.liveFollow = false;
+    stopHls();
+    setStatus("media error", "error");
+    updatePlayButton();
+    renderMarkers();
   }
 
   function failStalledPlayback(context) {
