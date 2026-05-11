@@ -2203,6 +2203,13 @@
       block.appendChild(storageCatalogJobProgress(job));
     }
 
+    const details = document.createElement("details");
+    details.className = "storage-volume-operation-details";
+    details.open = Boolean(job && job.status === "running");
+    const summary = document.createElement("summary");
+    summary.textContent = tr("storageCatalogDetails", "Детали проверки");
+    details.appendChild(summary);
+
     const grid = document.createElement("div");
     grid.className = "storage-volume-operation-grid";
     [
@@ -2234,7 +2241,8 @@
         row.append(labelEl, valueEl);
         grid.appendChild(row);
       });
-    block.appendChild(grid);
+    details.appendChild(grid);
+    block.appendChild(details);
 
     return block;
   }

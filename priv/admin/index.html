@@ -1027,17 +1027,17 @@
                 <label>
                   <span data-i18n="storageWritePolicy">Политика записи</span>
                   <select id="storage-policy-type-select">
-                    <option value="single">single</option>
-                    <option value="round_robin">round-robin</option>
-                    <option value="weighted_round_robin">weighted round-robin</option>
-                    <option value="least_used">least used</option>
+                    <option value="single" data-i18n="storagePolicySingle">один том</option>
+                    <option value="round_robin" data-i18n="storagePolicyRoundRobin">round-robin</option>
+                    <option value="weighted_round_robin" data-i18n="storagePolicyWeightedRoundRobin">взвешенный round-robin</option>
+                    <option value="least_used" data-i18n="storagePolicyLeastUsed">наименее заполненный</option>
                   </select>
                 </label>
                 <label>
                   <span data-i18n="storagePolicyScope">Scope</span>
                   <select id="storage-policy-scope-select">
-                    <option value="global">global</option>
-                    <option value="camera">camera</option>
+                    <option value="global" data-i18n="storagePolicyGlobal">глобально</option>
+                    <option value="camera" data-i18n="storagePolicyCamera">по камерам</option>
                   </select>
                 </label>
                 <label>
@@ -1047,8 +1047,8 @@
                 <label>
                   <span data-i18n="storagePolicyFallback">Fallback</span>
                   <select id="storage-policy-fallback-select">
-                    <option value="">default</option>
-                    <option value="least_used">least used</option>
+                    <option value="" data-i18n="defaultValue">по умолчанию</option>
+                    <option value="least_used" data-i18n="storagePolicyLeastUsed">наименее заполненный</option>
                   </select>
                 </label>
                 <label class="storage-config-check">

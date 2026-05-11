@@ -3033,33 +3033,33 @@ label {
 .storage-config-form,
 .storage-volume-form {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.58);
   padding: 12px;
 }
 
 .storage-config-grid,
 .storage-volume-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
 }
 
 .storage-config-form label,
 .storage-volume-form label {
   display: grid;
   min-width: 0;
-  gap: 5px;
+  gap: 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 750;
-  text-transform: uppercase;
+  text-transform: none;
 }
 
 .storage-config-form select,
-.storage-volume-form input {
+.storage-volume-form input:not([type="checkbox"]) {
   width: 100%;
   min-width: 0;
 }
@@ -3070,8 +3070,18 @@ label {
   display: flex !important;
   align-items: center;
   gap: 8px;
-  min-height: 38px;
+  min-height: 40px;
   text-transform: none !important;
+}
+
+.storage-config-check input,
+.storage-volume-form-checks input {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
 }
 
 .storage-config-actions,
@@ -3083,11 +3093,40 @@ label {
   gap: 8px;
 }
 
+.storage-config-actions {
+  justify-content: flex-end;
+}
+
 .storage-management-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(270px, 360px);
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 420px);
   gap: 12px;
   align-items: start;
+}
+
+.storage-volume-form {
+  position: sticky;
+  top: 12px;
+}
+
+.storage-volume-form-head strong {
+  color: var(--ink);
+  font-size: 16px;
+}
+
+.storage-volume-form-checks {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+
+.storage-volume-form-checks label {
+  justify-content: space-between;
+  min-height: 30px;
+  color: var(--muted);
+  font-weight: 700;
 }
 
 .storage-volume-list {
@@ -3199,6 +3238,18 @@ label {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 8px 12px;
+}
+
+.storage-volume-operation-details {
+  display: grid;
+  gap: 8px;
+}
+
+.storage-volume-operation-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
 }
 
 .storage-volume-operation-progress {
