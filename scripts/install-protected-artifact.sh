@@ -3579,7 +3579,7 @@ PY
   fi
 
   if [[ "$PUBLISH_SERVICE" == "1" && -s "$streams_body" ]] && command -v python3 >/dev/null 2>&1; then
-    local public_origin public_stream public_playlist public_segment
+    local public_origin public_stream public_playlist public_segment public_variant public_variant_url
     public_stream="$(
       python3 - "$streams_body" <<'PY'
 import json
@@ -3658,6 +3658,19 @@ PY
       public_playlist="$WORK_DIR/public-live.m3u8"
       if curl -kfsS --max-time 12 "$public_origin/$public_stream/live.m3u8" > "$public_playlist"; then
         public_segment="$(awk 'NF && $0 !~ /^#/ && $0 ~ /^\/dvr\// { print; exit }' "$public_playlist")"
+        if [[ -z "$public_segment" ]]; then
+          public_variant="$(awk 'NF && $0 !~ /^#/ && $0 !~ /^\/dvr\// { print; exit }' "$public_playlist")"
+          if [[ -n "$public_variant" ]]; then
+            case "$public_variant" in
+              http://*|https://*) public_variant_url="$public_variant" ;;
+              /*) public_variant_url="$public_origin$public_variant" ;;
+              *) public_variant_url="$public_origin/$public_stream/$public_variant" ;;
+            esac
+            if curl -kfsS --max-time 12 "$public_variant_url" > "$public_playlist.media"; then
+              public_segment="$(awk 'NF && $0 !~ /^#/ && $0 ~ /^\/dvr\// { print; exit }' "$public_playlist.media")"
+            fi
+          fi
+        fi
         if [[ -z "$public_segment" ]]; then
           echo "public_media=warning_no_dvr_segment origin=$public_origin stream=$public_stream"
         else
