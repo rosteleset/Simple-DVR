@@ -6,6 +6,15 @@ defmodule SesameDvr.Camera.Supervisor do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Names
 
+  def child_spec(%Camera{} = camera) do
+    %{
+      id: {__MODULE__, camera.name},
+      start: {__MODULE__, :start_link, [camera]},
+      restart: :transient,
+      type: :supervisor
+    }
+  end
+
   def start_link(%Camera{} = camera) do
     Supervisor.start_link(__MODULE__, camera, name: Names.camera_supervisor(camera.name))
   end

@@ -9,6 +9,10 @@ defmodule SesameDvr.Camera.Manager do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Storage.ArchiveStorage
 
+  @runtime_supervisor_stop_timeout_ms 15_000
+  @runtime_start_already_present_retry_ms 50
+  @runtime_start_already_present_retries 20
+
   def ensure_started(%Camera{} = camera) do
     :ok = ensure_camera_dir(camera.name)
     :ok = ensure_segment_index_started(camera)
@@ -33,6 +37,10 @@ defmodule SesameDvr.Camera.Manager do
   end
 
   defp ensure_runtime_started(%Camera{} = camera) do
+    ensure_runtime_started(camera, @runtime_start_already_present_retries)
+  end
+
+  defp ensure_runtime_started(%Camera{} = camera, retries_left) do
     child_spec = {SesameDvr.Camera.Supervisor, camera}
 
     case DynamicSupervisor.start_child(SesameDvr.CameraDynamicSupervisor, child_spec) do
@@ -48,8 +56,12 @@ defmodule SesameDvr.Camera.Manager do
       {:error, {:already_started, _pid}} ->
         :ok
 
+      {:error, :already_present} when retries_left > 0 ->
+        Process.sleep(@runtime_start_already_present_retry_ms)
+        ensure_runtime_started(camera, retries_left - 1)
+
       {:error, :already_present} ->
-        :ok
+        {:error, :already_present}
 
       {:error, reason} ->
         {:error, reason}
@@ -71,31 +83,40 @@ defmodule SesameDvr.Camera.Manager do
   def stop_runtime(camera_name) when is_binary(camera_name) do
     case Registry.lookup(SesameDvr.Registry, {:camera_supervisor, camera_name}) do
       [{pid, _value}] ->
-        case DynamicSupervisor.terminate_child(SesameDvr.CameraDynamicSupervisor, pid) do
+        case stop_runtime_supervisor(pid) do
           :ok ->
-            RuntimeState.clear_status(camera_name)
-            SegmentIndex.runtime_stopped(camera_name)
-
-            EventLogStore.append(:info, "Camera runtime supervisor stopped: #{camera_name}", %{
-              source: "manager",
-              event: "camera_supervisor_stopped",
-              camera: camera_name
-            })
-
-            :ok
-
-          {:error, :not_found} ->
-            :ok
+            mark_runtime_stopped(camera_name)
 
           {:error, reason} ->
             {:error, reason}
         end
 
       [] ->
-        RuntimeState.clear_status(camera_name)
-        SegmentIndex.runtime_stopped(camera_name)
-        :ok
+        mark_runtime_stopped(camera_name, log_event?: false)
     end
+  end
+
+  defp stop_runtime_supervisor(pid) when is_pid(pid) do
+    Supervisor.stop(pid, :normal, @runtime_supervisor_stop_timeout_ms)
+  catch
+    :exit, {:noproc, _reason} -> :ok
+    :exit, {:shutdown, _reason} -> :ok
+    :exit, reason -> {:error, reason}
+  end
+
+  defp mark_runtime_stopped(camera_name, opts \\ []) do
+    RuntimeState.clear_status(camera_name)
+    SegmentIndex.runtime_stopped(camera_name)
+
+    if Keyword.get(opts, :log_event?, true) do
+      EventLogStore.append(:info, "Camera runtime supervisor stopped: #{camera_name}", %{
+        source: "manager",
+        event: "camera_supervisor_stopped",
+        camera: camera_name
+      })
+    end
+
+    :ok
   end
 
   def ensure_segment_index_started(%Camera{} = camera) do
