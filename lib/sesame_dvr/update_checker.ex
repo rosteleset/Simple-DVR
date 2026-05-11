@@ -336,12 +336,16 @@ defmodule SesameDvr.UpdateChecker do
   end
 
   defp build_update_available?(version_info, latest) do
-    current_build_id = map_value(version_info || %{}, :buildId)
-    latest_build_id = latest[:buildId]
+    cond do
+      same_source_commit?(version_info, latest) ->
+        false
 
-    is_binary(current_build_id) and current_build_id != "" and
-      is_binary(latest_build_id) and latest_build_id != "" and
-      current_build_id != latest_build_id
+      source_commit_known?(version_info, latest) ->
+        true
+
+      true ->
+        build_id_update_available?(version_info, latest)
+    end
   end
 
   defp available_reason(version_info, latest, license_status) do
@@ -354,14 +358,12 @@ defmodule SesameDvr.UpdateChecker do
 
   defp availability_status(version_info, latest, license_status) do
     current_build_id = map_value(version_info || %{}, :buildId)
-    latest_build_id = latest[:buildId]
 
     cond do
       update_available?(version_info, latest, license_status) ->
         "available"
 
-      is_binary(current_build_id) and current_build_id != "" and
-          current_build_id == latest_build_id ->
+      same_source_commit?(version_info, latest) or same_build?(version_info, latest) ->
         "current"
 
       blank?(current_build_id) ->
@@ -385,6 +387,69 @@ defmodule SesameDvr.UpdateChecker do
     is_binary(current_build_id) and current_build_id != "" and
       is_binary(latest_build_id) and latest_build_id != "" and
       current_build_id == latest_build_id
+  end
+
+  defp build_id_update_available?(version_info, latest) do
+    current_build_id = map_value(version_info || %{}, :buildId)
+    latest_build_id = latest[:buildId]
+
+    is_binary(current_build_id) and current_build_id != "" and
+      is_binary(latest_build_id) and latest_build_id != "" and
+      current_build_id != latest_build_id
+  end
+
+  defp same_source_commit?(version_info, latest) do
+    case source_commits(version_info, latest) do
+      {current, latest} when is_binary(current) and is_binary(latest) ->
+        commits_match?(current, latest)
+
+      _other ->
+        false
+    end
+  end
+
+  defp source_commit_known?(version_info, latest) do
+    case source_commits(version_info, latest) do
+      {current, latest} -> is_binary(current) and is_binary(latest)
+    end
+  end
+
+  defp source_commits(version_info, latest) do
+    current =
+      map_value(version_info || %{}, :commitSha)
+      |> fallback_blank(map_value(version_info || %{}, :commit))
+      |> string_value()
+
+    latest =
+      latest[:sourceCommit]
+      |> fallback_blank(latest[:commitSha])
+      |> fallback_blank(latest[:commit])
+      |> string_value()
+
+    {empty_to_nil(current), empty_to_nil(latest)}
+  end
+
+  defp fallback_blank(value, fallback) do
+    if blank?(value), do: fallback, else: value
+  end
+
+  defp commits_match?(left, right) do
+    left = String.downcase(String.trim(left))
+    right = String.downcase(String.trim(right))
+
+    cond do
+      left == "" or right == "" ->
+        false
+
+      left == right ->
+        true
+
+      min(byte_size(left), byte_size(right)) >= 7 ->
+        String.starts_with?(left, right) or String.starts_with?(right, left)
+
+      true ->
+        false
+    end
   end
 
   defp target_anchor_required?(version_info, latest) do
@@ -688,6 +753,9 @@ defmodule SesameDvr.UpdateChecker do
   defp string_value(value) when is_binary(value), do: String.trim(value)
   defp string_value(value) when is_integer(value), do: Integer.to_string(value)
   defp string_value(_value), do: ""
+
+  defp empty_to_nil(""), do: nil
+  defp empty_to_nil(value), do: value
 
   defp blank?(value), do: string_value(value) == ""
 end

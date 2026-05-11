@@ -42,7 +42,7 @@ defmodule SesameDvr.UpdateCheckerTest do
            }
   end
 
-  test "reports available when matching artifact has a newer build id" do
+  test "reports current when matching artifact has same source commit and newer build id" do
     status =
       UpdateChecker.status(
         index: index("build-new"),
@@ -51,9 +51,25 @@ defmodule SesameDvr.UpdateCheckerTest do
         version_info: @current_version
       )
 
+    assert status.status == "current"
+    assert status.available == false
+    assert status.latest.buildId == "build-new"
+    assert status.latest.sourceCommit == "abc123456"
+  end
+
+  test "reports available when matching artifact has a newer source commit" do
+    status =
+      UpdateChecker.status(
+        index: index([artifact("build-new", source_commit: "def789")]),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version
+      )
+
     assert status.status == "available"
     assert status.available == true
     assert status.latest.buildId == "build-new"
+    assert status.latest.sourceCommit == "def789"
   end
 
   test "defaults to release update channel and hides devel artifacts" do
@@ -81,7 +97,7 @@ defmodule SesameDvr.UpdateCheckerTest do
         index:
           index([
             artifact("build-current", update_channel: "release"),
-            artifact("build-devel", update_channel: "devel")
+            artifact("build-devel", update_channel: "devel", source_commit: "def789")
           ]),
         os_release: @os_release,
         arch: "amd64",
@@ -202,6 +218,7 @@ defmodule SesameDvr.UpdateCheckerTest do
 
   defp artifact(build_id, opts \\ []) do
     update_channel = Keyword.get(opts, :update_channel)
+    source_commit = Keyword.get(opts, :source_commit, "abc123456")
 
     %{
       "os" => "ubuntu",
@@ -210,7 +227,7 @@ defmodule SesameDvr.UpdateCheckerTest do
       "profile" => "ubuntu24-amd64",
       "channel" => "protected",
       "buildId" => build_id,
-      "sourceCommit" => "abc123456",
+      "sourceCommit" => source_commit,
       "artifactJsonUrl" => "https://example.test/#{build_id}/artifact.json",
       "artifactSha256" => "sha256",
       "artifactBytes" => 123

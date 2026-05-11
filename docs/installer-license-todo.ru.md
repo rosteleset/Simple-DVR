@@ -1427,7 +1427,9 @@ per-instance anchor не как bool-проверки, а как части runt
   - `GET /api/system/update/status`;
   - `POST /api/system/update/check`;
   - читает artifact index, выбирает artifact по host OS/version/arch;
-  - сравнивает latest `buildId` с текущим `Version.info().buildId`;
+  - сравнивает latest `sourceCommit` с текущим `Version.info().commitSha`, а
+    `buildId` использует как fallback для старых artifact без `sourceCommit`;
+    повторная сборка того же commit не считается новой версией;
   - возвращает `current`, `available`, `unsupported_host`,
     `unknown_current` или `error`;
   - не запускает shell update из runtime process.

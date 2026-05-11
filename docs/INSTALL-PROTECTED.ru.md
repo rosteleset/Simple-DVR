@@ -220,6 +220,9 @@ Updater:
 - выбирает artifact по `/etc/os-release` и `uname -m`;
 - сравнивает target `buildId` с установленным
   `/var/lib/sesame-dvr/installed-artifact-contract.json`;
+- runtime update check в Web UI считает новой версией только artifact с другим
+  `sourceCommit`; повторная сборка того же commit с новым `buildId` не должна
+  показывать баннер обновления;
 - пишет план в `/var/lib/sesame-dvr/update/plan.json`;
 - пишет статус в `/var/lib/sesame-dvr/update/status.json`;
 - сохраняет `config.json`, `license.json`, `license-lease.json` и
