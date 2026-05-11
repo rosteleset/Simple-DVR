@@ -1090,7 +1090,12 @@
                   </label>
                   <label>
                     <span data-i18n="storageRole">Role</span>
-                    <input id="storage-volume-role-input" type="text" autocomplete="off" />
+                    <select id="storage-volume-role-input">
+                      <option value="" data-i18n="notConfigured">не задано</option>
+                      <option value="primary" data-i18n="storageRolePrimary">primary</option>
+                      <option value="archive" data-i18n="storageRoleArchive">archive</option>
+                      <option value="readonly" data-i18n="storageRoleReadonly">readonly</option>
+                    </select>
                   </label>
                 </div>
                 <div class="storage-volume-form-checks">
