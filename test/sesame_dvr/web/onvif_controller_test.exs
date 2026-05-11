@@ -279,6 +279,7 @@ defmodule SesameDvr.Web.OnvifControllerTest do
                }
              ],
              "candidates" => candidates,
+             "dryRun" => false,
              "failed" => 3,
              "skippedExisting" => 0
            } = Jason.decode!(conn.resp_body)
@@ -288,6 +289,35 @@ defmodule SesameDvr.Web.OnvifControllerTest do
     assert Enum.any?(Store.onvif_devices(), fn device ->
              device.host == "scan-ok.local" and device.port == 80 and
                device.source_streams == ["scan_ok"]
+           end)
+  end
+
+  test "scan stream endpoint can preview selected RTSP camera without persisting" do
+    conn =
+      conn(
+        :post,
+        "/api/onvif/devices/scan-stream",
+        Jason.encode!(%{"name" => "scan_ok", "dryRun" => true})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "added" => [],
+             "proposedAdded" => [
+               %{
+                 "host" => "scan-ok.local",
+                 "manufacturer" => "Scan",
+                 "sourceStreams" => ["scan_ok"]
+               }
+             ],
+             "dryRun" => true
+           } = Jason.decode!(conn.resp_body)
+
+    refute Enum.any?(Store.onvif_devices(), fn device ->
+             device.host == "scan-ok.local" and device.source_streams == ["scan_ok"]
            end)
   end
 

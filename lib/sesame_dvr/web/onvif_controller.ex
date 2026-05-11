@@ -21,7 +21,7 @@ defmodule SesameDvr.Web.OnvifController do
   def scan_stream(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          name when is_binary(name) <- Map.get(body, "name"),
-         {:ok, result} <- Onvif.scan_stream_from_config(name) do
+         {:ok, result} <- Onvif.scan_stream_from_config(name, persist?: scan_persist?(body)) do
       ControllerHelpers.send_json(conn, 200, result)
     else
       {:error, reason, conn} -> send_error(conn, reason)
@@ -29,6 +29,12 @@ defmodule SesameDvr.Web.OnvifController do
       _other -> send_error(conn, :invalid_stream_name)
     end
   end
+
+  defp scan_persist?(body) do
+    truthy?(Map.get(body, "confirm")) or not truthy?(Map.get(body, "dryRun"))
+  end
+
+  defp truthy?(value), do: value in [true, "true", 1, "1", "yes", "on"]
 
   def check_capabilities(conn) do
     with {:ok, body, conn} <- read_json_object(conn),

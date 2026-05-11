@@ -618,6 +618,7 @@ defmodule SesameDvr.Onvif do
          event_prefix,
          extra_metadata \\ %{}
        ) do
+    persist? = Keyword.get(opts, :persist?, true)
     candidates = candidates_from_cameras(cameras || [], opts)
 
     {existing_updates, new_candidates} =
@@ -640,15 +641,15 @@ defmodule SesameDvr.Onvif do
           skippedExisting: length(candidates) - length(new_candidates),
           updatedExisting: length(updated_existing)
         },
-        extra_metadata
+        Map.merge(extra_metadata, %{dryRun: not persist?})
       )
     )
 
     checked = probe_candidates(new_candidates, opts)
     successful = checked |> Enum.filter(&(&1.last_status == "ok")) |> Enum.map(&with_scan_id/1)
 
-    with {:ok, _updated} <- update_existing_scan_devices(updated_existing),
-         {:ok, added} <- Store.merge_onvif_devices(successful) do
+    with {:ok, updated} <- maybe_update_existing_scan_devices(updated_existing, persist?),
+         {:ok, added} <- maybe_merge_onvif_devices(successful, persist?) do
       EventLogStore.append(
         :info,
         "#{log_label} completed",
@@ -662,7 +663,7 @@ defmodule SesameDvr.Onvif do
             updatedExisting: length(updated_existing),
             failed: Enum.count(checked, &(&1.last_status != "ok"))
           },
-          extra_metadata
+          Map.merge(extra_metadata, %{dryRun: not persist?})
         )
       )
 
@@ -671,10 +672,14 @@ defmodule SesameDvr.Onvif do
          candidates: Enum.map(candidates, &device_json/1),
          tested: Enum.map(checked, &device_json/1),
          added: Enum.map(added, &device_json/1),
+         proposedAdded: Enum.map(successful, &device_json/1),
+         proposedUpdated: Enum.map(updated_existing, &device_json/1),
          skippedExisting: length(candidates) - length(new_candidates),
          updatedExisting: length(updated_existing),
+         updated: Enum.map(updated, &device_json/1),
          failed: Enum.count(checked, &(&1.last_status != "ok")),
-         devices: list_devices()
+         devices: list_devices(),
+         dryRun: not persist?
        }}
     end
   end
@@ -727,6 +732,14 @@ defmodule SesameDvr.Onvif do
 
   defp update_existing_scan_devices([]), do: {:ok, []}
   defp update_existing_scan_devices(devices), do: Store.update_onvif_devices(devices)
+
+  defp maybe_update_existing_scan_devices(devices, true),
+    do: update_existing_scan_devices(devices)
+
+  defp maybe_update_existing_scan_devices(devices, false), do: {:ok, devices}
+
+  defp maybe_merge_onvif_devices(devices, true), do: Store.merge_onvif_devices(devices)
+  defp maybe_merge_onvif_devices(_devices, false), do: {:ok, []}
 
   def device_json(%OnvifDevice{} = device), do: Writer.onvif_device_to_map(device)
 

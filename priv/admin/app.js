@@ -7721,7 +7721,26 @@
     setOnvifScanning(true);
 
     try {
-      const data = await jsonApi("/api/onvif/devices/scan-stream", "POST", { name: stream.name });
+      const preview = await jsonApi("/api/onvif/devices/scan-stream", "POST", {
+        name: stream.name,
+        dryRun: true
+      });
+      applyOnvifScanSummary(preview);
+
+      if (!onvifScanHasProposal(preview)) {
+        toast(`ONVIF автопоиск для ${stream.name} не нашёл endpoint, проверьте порт и путь вручную`);
+        return openOnvifDraft(draft);
+      }
+
+      if (!window.confirm(onvifScanConfirmMessage(stream, preview))) {
+        toast(`Добавление ONVIF устройства для ${stream.name} отменено`);
+        return openOnvifDraft(draft);
+      }
+
+      const data = await jsonApi("/api/onvif/devices/scan-stream", "POST", {
+        name: stream.name,
+        confirm: true
+      });
       applyOnvifScanSummary(data);
       await loadOnvifDevices();
 
@@ -7736,7 +7755,7 @@
         return;
       }
 
-      toast(`ONVIF автопоиск для ${stream.name} не нашёл endpoint, проверьте порт и путь вручную`);
+      toast(`ONVIF устройство для ${stream.name} сохранено, но не попало в текущий фильтр`);
     } catch (error) {
       console.warn("Selected stream ONVIF scan failed", error);
       toast(`ONVIF автопоиск для ${stream.name} не выполнен, заполните параметры вручную`);
@@ -7745,6 +7764,53 @@
     }
 
     openOnvifDraft(draft);
+  }
+
+  function onvifScanHasProposal(data) {
+    return onvifScanProposalDevices(data).length > 0;
+  }
+
+  function onvifScanProposalDevices(data) {
+    return []
+      .concat(Array.isArray(data && data.proposedAdded) ? data.proposedAdded : [])
+      .concat(Array.isArray(data && data.proposedUpdated) ? data.proposedUpdated : []);
+  }
+
+  function onvifScanConfirmMessage(stream, data) {
+    const added = Array.isArray(data && data.proposedAdded) ? data.proposedAdded : [];
+    const updated = Array.isArray(data && data.proposedUpdated) ? data.proposedUpdated : [];
+    const lines = [`Найдены ONVIF параметры для потока ${stream.name}.`];
+
+    if (added.length > 0) {
+      lines.push("");
+      lines.push("Добавить устройство:");
+      lines.push(...added.slice(0, 3).map((device) => `- ${onvifDeviceConfirmLabel(device)}`));
+    }
+
+    if (updated.length > 0) {
+      lines.push("");
+      lines.push("Привязать существующее устройство:");
+      lines.push(...updated.slice(0, 3).map((device) => `- ${onvifDeviceConfirmLabel(device)}`));
+    }
+
+    const displayed = Math.min(added.length, 3) + Math.min(updated.length, 3);
+    const hidden = added.length + updated.length - displayed;
+    if (hidden > 0) lines.push(`- и ещё ${hidden}`);
+
+    const failed = Number(data && data.failed) || 0;
+    if (failed > 0) lines.push(`\nНе подошло вариантов: ${failed}`);
+
+    lines.push("");
+    lines.push("Сохранить изменения?");
+    return lines.join("\n");
+  }
+
+  function onvifDeviceConfirmLabel(device) {
+    const name = device && device.name ? `${device.name} · ` : "";
+    const host = device && device.host ? device.host : "-";
+    const port = device && device.port ? device.port : 80;
+    const path = device && device.path ? device.path : "";
+    return `${name}${host}:${port}${path}`;
   }
 
   function openOnvifDraft(device) {
