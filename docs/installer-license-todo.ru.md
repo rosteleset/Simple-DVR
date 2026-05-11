@@ -620,8 +620,9 @@ fallback вместо protected NIF path.
 - [x] Перенести packer в CI/private builder job:
   `scripts/run-protected-artifact-builder-job.sh` можно запускать из cron/CI на
   доверенной машине; сам build/publish остаётся на ISDN builder host. Для
-  текущего `protected/devel ubuntu24-amd64` этот ручной cron/CI путь заменён
-  `sesame-dvr-auto-devel-build.timer` на `license.sesameware.com`.
+  текущих `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64`
+  этот ручной cron/CI путь заменён `sesame-dvr-auto-devel-build.timer` на
+  `license.sesameware.com`.
 - [x] Вручную сформировать customer-specific package для текущих первых
   protected hosts:
   - precompiled release;
@@ -1706,11 +1707,11 @@ per-instance anchor не как bool-проверки, а как части runt
 - [x] 16h. Добавить runtime/statistics telemetry ingest и отображение в portal.
 - [x] 16b. Собрать и опубликовать public protected artifact matrix на
   `license.sesameware.com`.
-  - для `protected/devel ubuntu24-amd64` включён
-    `sesame-dvr-auto-devel-build.timer`, поэтому после push свежий devel artifact
-    собирается автоматически, но docs/README/test/CI/runbook-only commits
-    пропускаются фильтром artifact-relevant paths; ручной запуск builder нужен
-    только для release, полной matrix, forced rebuild или support/debug.
+  - для `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64`
+    включён `sesame-dvr-auto-devel-build.timer`, поэтому после push свежие devel
+    artifacts собираются автоматически, но docs/README/test/CI/runbook-only
+    commits пропускаются фильтром artifact-relevant paths; ручной запуск builder
+    нужен только для release, полной matrix, forced rebuild или support/debug.
 - [x] 16c. Прогнать clean-machine public evaluation install на `rbt.rosintek.net` с
   backup текущего server и переносом stream settings.
 - [x] 16d. Сделать operator flow/runbook для activation keys.

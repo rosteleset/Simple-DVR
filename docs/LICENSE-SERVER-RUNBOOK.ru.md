@@ -230,7 +230,8 @@ Do not run artifact builds or target promotion on `license-2`; it is lease-only.
 ## Devel Auto Build
 
 Primary `license.sesameware.com` runs a systemd timer that keeps the latest
-configured Git commit available as `protected/devel` for `ubuntu24-amd64`.
+configured Git commit available as `protected/devel` for `ubuntu22-amd64` and
+`ubuntu24-amd64`.
 This is the normal path for devel artifacts: after pushing to the configured
 branch, wait for the timer instead of starting `run-protected-artifact-builder-job.sh`
 or `Build Artifacts` manually.
@@ -238,11 +239,11 @@ or `Build Artifacts` manually.
 The timer runs two minutes after boot and then every five minutes, with up to
 30 seconds of randomized delay. Each run fetches/fast-forwards the configured
 checkout, checks the public protected index, and builds only when the latest
-commit has no matching `protected/devel ubuntu24-amd64` artifact yet and the
-diff since the latest already built devel commit contains artifact-relevant
-paths. Pure docs/README/test/CI/runbook commits are skipped. Use `--force` or
-`--build-on-any-change` only when a rebuild is intentionally needed despite
-that filter.
+commit has no matching `protected/devel` artifact yet for at least one requested
+profile and the diff since that profile's latest already built devel commit
+contains artifact-relevant paths. Pure docs/README/test/CI/runbook commits are
+skipped. Use `--force` or `--build-on-any-change` only when a rebuild is
+intentionally needed despite that filter.
 
 Install or refresh the timer from the synced SesameDVR checkout:
 
@@ -274,10 +275,10 @@ systemctl start sesame-dvr-auto-devel-build.service
 
 The script is idempotent: it fetches and fast-forwards the configured Git
 checkout, reads `/var/www/sesame-dvr-artifacts/protected/index.json`, and exits
-without a build when `ubuntu24-amd64` already has a `devel` artifact for HEAD.
-It also exits when HEAD differs from the latest built devel commit only by
-non-artifact files, or when another artifact builder job holds the shared
-builder lock.
+without a build when all requested profiles already have `devel` artifacts for
+HEAD. It also skips a profile when HEAD differs from that profile's latest built
+devel commit only by non-artifact files, or exits when another artifact builder
+job holds the shared builder lock.
 
 Use manual `Build Artifacts`, `scripts/run-protected-artifact-builder-job.sh`,
 or `scripts/publish-protected-artifact-matrix.sh` for `release`, full matrix,

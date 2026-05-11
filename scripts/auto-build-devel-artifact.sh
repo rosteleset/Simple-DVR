@@ -2,12 +2,14 @@
 set -euo pipefail
 
 CONFIG_PATH="${SESAME_DVR_LICENSE_SERVER_CONFIG:-/etc/sesame-dvr-license-server/config.json}"
-AUTO_PROFILE="${SESAME_DVR_AUTO_BUILD_PROFILE:-ubuntu24-amd64}"
+AUTO_PROFILES_TEXT="${SESAME_DVR_AUTO_BUILD_PROFILES:-${SESAME_DVR_AUTO_BUILD_PROFILE:-ubuntu22-amd64 ubuntu24-amd64}}"
 AUTO_CHANNEL="${SESAME_DVR_AUTO_BUILD_CHANNEL:-protected}"
 AUTO_UPDATE_CHANNEL="${SESAME_DVR_AUTO_BUILD_UPDATE_CHANNEL:-devel}"
 LOCK_DIR="${SESAME_DVR_AUTO_BUILD_LOCK_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build.lock}"
 STATE_DIR="${SESAME_DVR_AUTO_BUILD_STATE_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build}"
 CHECK_ARTIFACT_CHANGES="${SESAME_DVR_AUTO_BUILD_CHECK_ARTIFACT_CHANGES:-1}"
+AUTO_PROFILES=()
+PROFILE_ARGS=()
 SYNC_GIT=1
 FORCE=0
 DRY_RUN=0
@@ -17,11 +19,12 @@ usage() {
 Usage:
   $0 [options]
 
-Keep one protected artifact profile built for the latest configured Git commit.
+Keep requested protected artifact profiles built for the latest configured Git commit.
 
 Options:
   --config PATH          License server config. Default: $CONFIG_PATH
-  --profile NAME         Builder profile. Default: $AUTO_PROFILE
+  --profile NAME         Builder profile. Can be repeated.
+  --profiles "A B"       Space-separated builder profiles. Default: $AUTO_PROFILES_TEXT
   --channel NAME         Artifact channel. Default: $AUTO_CHANNEL
   --update-channel NAME  Artifact update channel. Default: $AUTO_UPDATE_CHANNEL
   --lock-dir PATH        Local single-run lock dir. Default: $LOCK_DIR
@@ -42,7 +45,12 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --profile)
-      AUTO_PROFILE="${2:?}"
+      PROFILE_ARGS+=("${2:?}")
+      shift 2
+      ;;
+    --profiles)
+      # shellcheck disable=SC2206
+      PROFILE_ARGS+=(${2:?})
       shift 2
       ;;
     --channel)
@@ -206,6 +214,45 @@ PY
   printf '%s\n' "$best_commit"
 }
 
+profile_built_for_commit() {
+  local index_path="$1"
+  local profile="$2"
+  local update_channel="$3"
+  local commit="$4"
+
+  python3 - "$index_path" "$profile" "$update_channel" "$commit" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+index_path, profile, update_channel, commit = sys.argv[1:5]
+try:
+    doc = json.loads(Path(index_path).read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+for item in doc.get("artifacts") or []:
+    if not isinstance(item, dict):
+        continue
+    if (
+        item.get("profile") == profile
+        and (item.get("updateChannel") or "release") == update_channel
+        and item.get("sourceCommit") == commit
+    ):
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+if [[ "${#PROFILE_ARGS[@]}" -gt 0 ]]; then
+  AUTO_PROFILES=("${PROFILE_ARGS[@]}")
+else
+  # shellcheck disable=SC2206
+  AUTO_PROFILES=($AUTO_PROFILES_TEXT)
+fi
+if [[ "${#AUTO_PROFILES[@]}" -eq 0 ]]; then
+  die "at least one auto-build profile is required"
+fi
+
 if mkdir "$LOCK_DIR" 2>/dev/null; then
   printf '%s\n' "$$" > "$LOCK_DIR/pid"
 else
@@ -230,13 +277,13 @@ trap cleanup EXIT
 install -d -m 0750 "$STATE_DIR"
 
 eval "$(
-  python3 - "$CONFIG_PATH" "$AUTO_PROFILE" "$AUTO_CHANNEL" "$AUTO_UPDATE_CHANNEL" <<'PY'
+  python3 - "$CONFIG_PATH" "$AUTO_CHANNEL" "$AUTO_UPDATE_CHANNEL" <<'PY'
 import json
 import shlex
 import sys
 from pathlib import Path
 
-config_path, profile, channel, update_channel = sys.argv[1:5]
+config_path, channel, update_channel = sys.argv[1:4]
 config = json.loads(Path(config_path).read_text(encoding="utf-8"))
 registry = config.get("artifactRegistry") if isinstance(config.get("artifactRegistry"), dict) else {}
 builder = registry.get("builder") if isinstance(registry.get("builder"), dict) else {}
@@ -302,7 +349,6 @@ values = {
     "REBUILD_NATIVE_IMAGES": "1" if builder.get("rebuildNativeImages") is True else "0",
     "SKIP_SELF_TESTS": "1" if builder.get("skipSelfTests") is True else "0",
     "ALLOW_DIRTY_SOURCE": "1" if builder.get("allowDirtySource") is True else "0",
-    "AUTO_PROFILE": profile,
     "AUTO_CHANNEL": channel,
     "AUTO_UPDATE_CHANNEL": update_channel,
 }
@@ -349,36 +395,31 @@ HEAD_SHA="$(git "${safe_git[@]}" rev-parse HEAD)"
 HEAD_SHORT="$(git "${safe_git[@]}" rev-parse --short=12 HEAD)"
 INDEX_PATH="$REGISTRY_ROOT/$AUTO_CHANNEL/index.json"
 
-if [[ "$FORCE" != "1" && -f "$INDEX_PATH" ]]; then
-  if python3 - "$INDEX_PATH" "$AUTO_PROFILE" "$AUTO_UPDATE_CHANNEL" "$HEAD_SHA" <<'PY'
-import json
-import sys
-from pathlib import Path
+profiles_to_build=()
+if [[ "$FORCE" == "1" || ! -f "$INDEX_PATH" ]]; then
+  profiles_to_build=("${AUTO_PROFILES[@]}")
+else
+  for profile in "${AUTO_PROFILES[@]}"; do
+    if profile_built_for_commit "$INDEX_PATH" "$profile" "$AUTO_UPDATE_CHANNEL" "$HEAD_SHA"; then
+      log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $profile is already built for $HEAD_SHORT"
+    else
+      profiles_to_build+=("$profile")
+    fi
+  done
+fi
 
-index_path, profile, update_channel, commit = sys.argv[1:5]
-try:
-    doc = json.loads(Path(index_path).read_text(encoding="utf-8"))
-except Exception:
-    raise SystemExit(1)
-for item in doc.get("artifacts") or []:
-    if not isinstance(item, dict):
-        continue
-    if (
-        item.get("profile") == profile
-        and (item.get("updateChannel") or "release") == update_channel
-        and item.get("sourceCommit") == commit
-    ):
-        raise SystemExit(0)
-raise SystemExit(1)
-PY
-  then
-    log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $AUTO_PROFILE is already built for $HEAD_SHORT"
-    exit 0
-  fi
+if [[ "${#profiles_to_build[@]}" -eq 0 ]]; then
+  log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL all requested profiles are already built for $HEAD_SHORT: ${AUTO_PROFILES[*]}"
+  exit 0
 fi
 
 if [[ "$FORCE" != "1" && "$CHECK_ARTIFACT_CHANGES" != "0" && -f "$INDEX_PATH" ]]; then
-  if built_base="$(latest_built_ancestor_commit "$INDEX_PATH" "$AUTO_PROFILE" "$AUTO_UPDATE_CHANNEL" "$HEAD_SHA")"; then
+  filtered_profiles=()
+  for profile in "${profiles_to_build[@]}"; do
+    if ! built_base="$(latest_built_ancestor_commit "$INDEX_PATH" "$profile" "$AUTO_UPDATE_CHANNEL" "$HEAD_SHA")"; then
+      filtered_profiles+=("$profile")
+      continue
+    fi
     changed_paths=()
     relevant_paths=()
     ignored_paths=()
@@ -394,21 +435,28 @@ if [[ "$FORCE" != "1" && "$CHECK_ARTIFACT_CHANGES" != "0" && -f "$INDEX_PATH" ]]
 
     if [[ "${#relevant_paths[@]}" -eq 0 ]]; then
       built_short="$(git "${safe_git[@]}" rev-parse --short=12 "$built_base")"
-      log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $AUTO_PROFILE is built at $built_short; $HEAD_SHORT has no artifact-relevant changes"
+      log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $profile is built at $built_short; $HEAD_SHORT has no artifact-relevant changes"
       print_path_sample "non-artifact change" "${ignored_paths[@]}"
       if [[ "$DRY_RUN" == "1" ]]; then
-        printf 'dry_run=1\n'
-        printf 'skipped_non_artifact_changes=1\n'
-        printf 'commit=%s\n' "$HEAD_SHA"
-        printf 'built_base=%s\n' "$built_base"
-        printf 'changed_paths=%s\n' "${#changed_paths[@]}"
+        printf 'skipped_non_artifact_profile=%s\n' "$profile"
       fi
-      exit 0
+      continue
     fi
 
-    log "artifact-relevant changes since latest built commit:"
+    log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $profile has artifact-relevant changes since latest built commit:"
     print_path_sample "artifact change" "${relevant_paths[@]}"
+    filtered_profiles+=("$profile")
+  done
+  profiles_to_build=("${filtered_profiles[@]}")
+fi
+
+if [[ "${#profiles_to_build[@]}" -eq 0 ]]; then
+  if [[ "$DRY_RUN" == "1" ]]; then
+    printf 'dry_run=1\n'
+    printf 'skipped_non_artifact_changes=1\n'
+    printf 'commit=%s\n' "$HEAD_SHA"
   fi
+  exit 0
 fi
 
 builder_lock="$JOB_ROOT/.lock"
@@ -428,11 +476,13 @@ command=(
   --commit "$HEAD_SHA"
   --channel "$AUTO_CHANNEL"
   --update-channel "$AUTO_UPDATE_CHANNEL"
-  --profile "$AUTO_PROFILE"
   --job-root "$JOB_ROOT"
   --remote-root "$REGISTRY_ROOT"
   --public-base-url "$PUBLIC_BASE_URL"
 )
+for profile in "${profiles_to_build[@]}"; do
+  command+=(--profile "$profile")
+done
 
 if [[ -f "${FINGERPRINT_PATH:-}" ]]; then
   command+=(--fingerprint "$FINGERPRINT_PATH")
@@ -471,11 +521,11 @@ if [[ "$ALLOW_DIRTY_SOURCE" == "1" ]]; then
   command+=(--allow-dirty-source)
 fi
 
-log "missing $AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL $AUTO_PROFILE for $HEAD_SHORT; starting build"
+log "missing $AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL profiles for $HEAD_SHORT: ${profiles_to_build[*]}; starting build"
 if [[ "$DRY_RUN" == "1" ]]; then
   printf 'dry_run=1\n'
   printf 'commit=%s\n' "$HEAD_SHA"
-  printf 'profile=%s\n' "$AUTO_PROFILE"
+  printf 'profiles=%s\n' "${profiles_to_build[*]}"
   printf 'channel=%s\n' "$AUTO_CHANNEL"
   printf 'update_channel=%s\n' "$AUTO_UPDATE_CHANNEL"
   printf 'command='

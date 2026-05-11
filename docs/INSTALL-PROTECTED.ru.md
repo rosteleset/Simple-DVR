@@ -158,8 +158,8 @@ scripts/run-protected-artifact-builder-job.sh \
 Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`.
 `arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
 нет клиента на такой архитектуре.
-Обычный `protected/devel ubuntu24-amd64` не требует ручной сборки: на
-`license.sesameware.com` его поддерживает актуальным
+Обычные `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64` не
+требуют ручной сборки: на `license.sesameware.com` их поддерживает актуальными
 `sesame-dvr-auto-devel-build.timer`. Ручные builder-команды нужны для release,
 полной matrix, forced rebuild и support/debug случаев.
 

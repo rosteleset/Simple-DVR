@@ -277,12 +277,13 @@ Backup-каталог `sesame-dvr-migration-*` держать только ес�
 build-пакетами (`file`, `binutils`, `git`, `make`, `gcc`, `libc6-dev`) и
 прогретыми Hex/Rebar volumes:
 
-Штатный `protected/devel ubuntu24-amd64` больше не собирается вручную после
-каждого push. На `license.sesameware.com` включён
+Штатные `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64`
+больше не собираются вручную после каждого push. На `license.sesameware.com`
+включён
 `sesame-dvr-auto-devel-build.timer`: он примерно раз в пять минут fast-forward'ит
 checkout `SesameDVR`, проверяет public protected index и сам собирает devel
-artifact для самого свежего commit, если такого artifact ещё нет. Ручные builder
-команды ниже использовать для `release`, полной matrix, forced rebuild,
+artifacts для самого свежего commit, если хотя бы одного из них ещё нет. Ручные
+builder команды ниже использовать для `release`, полной matrix, forced rebuild,
 customer-specific или debug-сборок.
 
 ```bash
@@ -308,8 +309,8 @@ sesame-dvr-beam-builder:debian13-otp25-elixir1184-amd64
 ```
 
 Профиль для ручной dry-run проверки Ubuntu 24 include-ERTS artifact. Это не
-штатный способ получить новый `devel`: обычный `devel ubuntu24-amd64` делает
-auto-builder на license server.
+штатный способ получить новый `devel`: обычные `devel ubuntu22-amd64` и
+`devel ubuntu24-amd64` собирает auto-builder на license server.
 
 ```bash
 scripts/build-protected-artifact.sh \
