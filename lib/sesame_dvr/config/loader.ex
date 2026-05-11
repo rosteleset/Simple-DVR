@@ -487,7 +487,7 @@ defmodule SesameDvr.Config.Loader do
 
     write_policy = %WritePolicy{
       type: storage_policy_type_value(policy, "type", "single"),
-      scope: storage_policy_scope_value(policy, "scope", "global"),
+      scope: storage_policy_scope_value(policy, "scope", "camera"),
       volume_id: volume_id || default_volume_id,
       fallback: optional_string(policy, "fallback")
     }

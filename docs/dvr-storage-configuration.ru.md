@@ -50,8 +50,14 @@ writer берёт первый доступный fallback volume и пишет 
 `least_used` выбирает volume с меньшим `usedPercent`, затем с большим
 `freeBytes`.
 
-`scope=global` означает общий курсор policy для всех камер. `scope=camera`
-ведёт отдельный cursor на каждую камеру.
+`scope=camera` ведёт отдельный cursor на каждую камеру. Это режим по умолчанию:
+он распределяет архив каждой камеры по томам отдельно, поэтому при отказе одного
+из `n` дисков теряется примерно `1/n` архива каждой камеры, а не отдельные камеры
+целиком.
+
+`scope=global` означает один общий cursor policy для всех камер. Он может чуть
+ровнее размазывать мгновенную write-нагрузку по дискам, но хуже соответствует
+сценарию равномерной потери архива каждой камеры при отказе тома.
 
 `fallback=least_used` просит fallback выбирать наименее заполненный volume.
 Пустой fallback означает первый writable volume в порядке config.
@@ -129,7 +135,7 @@ writer берёт первый доступный fallback volume и пишет 
     ],
     "writePolicy": {
       "type": "round_robin",
-      "scope": "global",
+      "scope": "camera",
       "volumeId": "default",
       "fallback": "least_used"
     }

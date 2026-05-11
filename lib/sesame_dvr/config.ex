@@ -105,7 +105,7 @@ defmodule SesameDvr.Config do
       @moduledoc false
 
       defstruct type: "single",
-                scope: "global",
+                scope: "camera",
                 volume_id: "default",
                 fallback: nil
     end
@@ -182,7 +182,7 @@ defmodule SesameDvr.Config do
           role: "primary"
         }
       ],
-      write_policy: %WritePolicy{type: "single", scope: "global", volume_id: "default"}
+      write_policy: %WritePolicy{type: "single", scope: "camera", volume_id: "default"}
     }
   end
 end

@@ -342,7 +342,8 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
                File.exists?(VolumeWriteState.path(volume_b))
            end)
 
-    assert {:ok, %{cursors: %{global: "b"}}} = VolumeWriteState.load_latest([volume_a, volume_b])
+    assert {:ok, %{cursors: %{{:camera, "cam1"} => "b"}}} =
+             VolumeWriteState.load_latest([volume_a, volume_b])
   end
 
   defp config(volumes, policy) do

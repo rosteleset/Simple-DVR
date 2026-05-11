@@ -1648,7 +1648,7 @@
     storage.requireMountpoints = Boolean(els.storageRequireMountpointsCheck && els.storageRequireMountpointsCheck.checked);
     storage.writePolicy = normalizeStorageWritePolicy({
       type: els.storagePolicyTypeSelect ? els.storagePolicyTypeSelect.value : "single",
-      scope: els.storagePolicyScopeSelect ? els.storagePolicyScopeSelect.value : "global",
+      scope: els.storagePolicyScopeSelect ? els.storagePolicyScopeSelect.value : "camera",
       volumeId: els.storagePolicyVolumeSelect ? els.storagePolicyVolumeSelect.value : "",
       fallback: els.storagePolicyFallbackSelect ? els.storagePolicyFallbackSelect.value || null : null
     }, storage.volumes);
@@ -1739,7 +1739,7 @@
       els.storageRequireMountpointsCheck.checked = storage.requireMountpoints === true;
     }
     setSelectValue(els.storagePolicyTypeSelect, writePolicy.type || "single");
-    setSelectValue(els.storagePolicyScopeSelect, writePolicy.scope || "global");
+    setSelectValue(els.storagePolicyScopeSelect, writePolicy.scope || "camera");
     replaceStorageVolumeOptions(els.storagePolicyVolumeSelect, volumes, writePolicy.volumeId);
     setSelectValue(els.storagePolicyFallbackSelect, writePolicy.fallback === "least_used" ? "least_used" : "");
 
@@ -1904,7 +1904,7 @@
     const type = ["single", "round_robin", "weighted_round_robin", "least_used"].includes(policy && policy.type)
       ? policy.type
       : "single";
-    const scope = policy && policy.scope === "camera" ? "camera" : "global";
+    const scope = policy && policy.scope === "global" ? "global" : "camera";
     const requestedVolumeId = policy && policy.volumeId ? String(policy.volumeId) : firstId;
     const volumeId = volumeIds.includes(requestedVolumeId) ? requestedVolumeId : firstId;
     const fallback = policy && policy.fallback === "least_used" ? "least_used" : null;

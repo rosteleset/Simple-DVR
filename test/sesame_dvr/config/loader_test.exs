@@ -36,6 +36,7 @@ defmodule SesameDvr.Config.StorageLoaderTest do
 
     assert Enum.map(config.storage.volumes, & &1.id) == ["dvr-a", "dvr-b"]
     assert config.storage.write_policy.type == "round_robin"
+    assert config.storage.write_policy.scope == "camera"
   end
 
   test "rejects unsafe storage roots by default" do
