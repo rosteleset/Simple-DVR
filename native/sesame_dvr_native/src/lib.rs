@@ -28,6 +28,7 @@ const NIF_THREAD_STACK_SIZE: usize = 1024 * 1024;
 const RTSP_IO_TIMEOUT_US: &str = "15000000";
 const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
 const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
+const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
 const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
 const HEVC_HEADER_REPAIR_MAX_PACKETS: usize = 8192;
@@ -228,6 +229,7 @@ impl IngestStats {
 struct TimestampState {
     base_dts: Option<i64>,
     last_dts: Option<i64>,
+    last_duration: Option<i64>,
     last_raw_dts: Option<i64>,
     wrap_offset: i64,
 }
@@ -1921,6 +1923,7 @@ fn write_direct_archive_packet(
         &mut packet,
         &mut segment.timestamp_states[mapped],
         &config.timestamp_plan,
+        true,
     );
     update_direct_archive_duration(segment, &packet, output_time_base);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
@@ -2184,7 +2187,12 @@ fn write_mapped_ingest_packet(
     );
     packet.set_position(-1);
     packet.set_stream(mapped);
-    normalize_packet_timestamps(&mut packet, &mut timestamp_states[mapped], timestamp_plan);
+    normalize_packet_timestamps(
+        &mut packet,
+        &mut timestamp_states[mapped],
+        timestamp_plan,
+        true,
+    );
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
@@ -2390,6 +2398,7 @@ fn export_mp4(
             &mut packet,
             &mut timestamp_states[mapped as usize],
             timestamp_plan,
+            false,
         );
 
         write_packet_with_next_duration(packet, &mut pending_packets[mapped as usize], &mut octx)?;
@@ -2552,6 +2561,7 @@ fn normalize_packet_timestamps(
     packet: &mut ffmpeg::Packet,
     state: &mut TimestampState,
     plan: &license_guard::IngestTimestampPlan,
+    clamp_large_gaps: bool,
 ) {
     if !plan.timestamp_normalize {
         return;
@@ -2593,6 +2603,8 @@ fn normalize_packet_timestamps(
         .unwrap_or(unwrapped_dts)
         .saturating_sub(base_dts);
 
+    let duration_step = timestamp_duration_step(packet, state);
+
     if plan.monotonic_dts {
         if let Some(previous_dts) = state.last_dts {
             if dts <= previous_dts {
@@ -2600,6 +2612,16 @@ fn normalize_packet_timestamps(
                 let delta = adjusted_dts.saturating_sub(dts);
                 dts = adjusted_dts;
                 pts = pts.saturating_add(delta);
+            } else if clamp_large_gaps && duration_step > 0 {
+                let gap = dts.saturating_sub(previous_dts);
+                let max_gap = duration_step.saturating_mul(TIMESTAMP_GAP_CLAMP_MULTIPLIER);
+
+                if gap > max_gap {
+                    let adjusted_dts = previous_dts.saturating_add(duration_step);
+                    let delta = dts.saturating_sub(adjusted_dts);
+                    dts = adjusted_dts;
+                    pts = pts.saturating_sub(delta);
+                }
             }
         }
     }
@@ -2611,6 +2633,18 @@ fn normalize_packet_timestamps(
     packet.set_dts(Some(dts));
     packet.set_pts(Some(pts));
     state.last_dts = Some(dts);
+    if duration_step > 0 {
+        state.last_duration = Some(duration_step);
+    }
+}
+
+fn timestamp_duration_step(packet: &ffmpeg::Packet, state: &TimestampState) -> i64 {
+    let duration = packet.duration();
+    if duration > 0 {
+        duration
+    } else {
+        state.last_duration.unwrap_or(0)
+    }
 }
 
 fn write_packet_with_next_duration(
@@ -3821,6 +3855,81 @@ mod tests {
         assert!(hls_audio_codec_compatible(codec::Id::MP3));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_ALAW));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_MULAW));
+    }
+
+    #[test]
+    fn normalize_packet_timestamps_clamps_large_forward_gaps_for_ingest() {
+        let plan = license_guard::IngestTimestampPlan {
+            rtp_wrap: false,
+            ..license_guard::IngestTimestampPlan::default()
+        };
+        let mut state = TimestampState::default();
+        let mut first = Packet::empty();
+        first.set_dts(Some(0));
+        first.set_pts(Some(0));
+        first.set_duration(10);
+
+        normalize_packet_timestamps(&mut first, &mut state, &plan, true);
+
+        let mut second = Packet::empty();
+        second.set_dts(Some(1000));
+        second.set_pts(Some(1010));
+        second.set_duration(10);
+
+        normalize_packet_timestamps(&mut second, &mut state, &plan, true);
+
+        assert_eq!(second.dts(), Some(10));
+        assert_eq!(second.pts(), Some(20));
+    }
+
+    #[test]
+    fn normalize_packet_timestamps_preserves_export_gaps_when_clamp_disabled() {
+        let plan = license_guard::IngestTimestampPlan {
+            rtp_wrap: false,
+            ..license_guard::IngestTimestampPlan::default()
+        };
+        let mut state = TimestampState::default();
+        let mut first = Packet::empty();
+        first.set_dts(Some(0));
+        first.set_pts(Some(0));
+        first.set_duration(10);
+
+        normalize_packet_timestamps(&mut first, &mut state, &plan, false);
+
+        let mut second = Packet::empty();
+        second.set_dts(Some(1000));
+        second.set_pts(Some(1010));
+        second.set_duration(10);
+
+        normalize_packet_timestamps(&mut second, &mut state, &plan, false);
+
+        assert_eq!(second.dts(), Some(1000));
+        assert_eq!(second.pts(), Some(1010));
+    }
+
+    #[test]
+    fn normalize_packet_timestamps_keeps_normal_frame_spacing() {
+        let plan = license_guard::IngestTimestampPlan {
+            rtp_wrap: false,
+            ..license_guard::IngestTimestampPlan::default()
+        };
+        let mut state = TimestampState::default();
+        let mut first = Packet::empty();
+        first.set_dts(Some(0));
+        first.set_pts(Some(0));
+        first.set_duration(10);
+
+        normalize_packet_timestamps(&mut first, &mut state, &plan, true);
+
+        let mut second = Packet::empty();
+        second.set_dts(Some(40));
+        second.set_pts(Some(50));
+        second.set_duration(10);
+
+        normalize_packet_timestamps(&mut second, &mut state, &plan, true);
+
+        assert_eq!(second.dts(), Some(40));
+        assert_eq!(second.pts(), Some(50));
     }
 
     #[test]
