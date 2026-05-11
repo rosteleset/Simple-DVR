@@ -197,6 +197,18 @@ defmodule SesameDvr.Storage.CatalogReader do
     end)
   end
 
+  def latest_summary_entry(%Config{} = config, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
+
+    view.catalog.cameras
+    |> Map.get(camera_name, %{})
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.max_by(&placement_latest_ms/1, fn -> nil end)
+    |> placement_summary_entry()
+  end
+
   defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
     volumes
     |> Enum.filter(&Map.get(&1, :online))
@@ -444,6 +456,22 @@ defmodule SesameDvr.Storage.CatalogReader do
 
   defp placement_latest_ms(_placement), do: 0
 
+  defp placement_summary_entry(nil), do: nil
+
+  defp placement_summary_entry(placement) do
+    unix_ms = placement_latest_ms(placement)
+
+    if unix_ms > 0 do
+      %{
+        unix: div(unix_ms, 1_000),
+        unix_ms: unix_ms,
+        volume_id: Map.get(placement, :volume_id),
+        hour_path: Map.get(placement, :hour_path)
+      }
+      |> drop_nil_values()
+    end
+  end
+
   defp placement_count(%{summary: %{count: count}}) when is_integer(count), do: count
   defp placement_count(_placement), do: 0
 
@@ -583,6 +611,9 @@ defmodule SesameDvr.Storage.CatalogReader do
   defp drop_nil_values(map) do
     Map.reject(map, fn {_key, value} -> is_nil(value) end)
   end
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp view_cache_enabled?(opts) do
     Keyword.get(opts, :view_cache, true) and

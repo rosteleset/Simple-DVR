@@ -527,7 +527,7 @@ defmodule SesameDvr.Streams do
         opts = Keyword.put(opts, :view, view)
 
         Map.new(cameras, fn %Camera{name: name} ->
-          {name, CatalogReader.latest_entry(config, name, opts)}
+          {name, CatalogReader.latest_summary_entry(config, name, opts)}
         end)
 
       _other ->
