@@ -3786,28 +3786,44 @@ rollback_install() {
 
 cleanup_temp_dirs() {
   local path
-  for path in \
-    "$TMP_DIR"/sesame-dvr-artifact-* \
-    "$TMP_DIR"/sesame-dvr-release-test-* \
-    "$TMP_DIR"/sesame-dvr-install-backup-* \
-    "$TMP_DIR"/sesame-dvr-update.* \
-    "$TMP_DIR"/sesame-dvr-release-tmp-preflight-* \
-    "$TMP_DIR"/sesame-dvr-release-tmp-fingerprint-*; do
-    [[ -e "$path" ]] || continue
-    if [[ "$KEEP_BACKUP" == "1" && "$path" == "$BACKUP_DIR" ]]; then
+
+  while IFS= read -r -d '' path; do
+    if [[ "$path" == "$WORK_DIR" || "$path" == "$STAGE_DIR" || "$path" == "$BACKUP_DIR" ]]; then
       continue
     fi
-    rm -rf "$path"
-  done
+
+    rm_rf_best_effort "$path" "old temp dir"
+  done < <(
+    find "$TMP_DIR" -maxdepth 1 -mmin +1440 \
+      \( \
+      -name 'sesame-dvr-artifact-*' -o \
+      -name 'sesame-dvr-release-test-*' -o \
+      -name 'sesame-dvr-install-backup-*' -o \
+      -name 'sesame-dvr-update.*' -o \
+      -name 'sesame-dvr-release-tmp-preflight-*' -o \
+      -name 'sesame-dvr-release-tmp-fingerprint-*' \
+      \) -print0 2>/dev/null || true
+  )
 }
 
 cleanup_current_temp_dirs() {
-  rm -rf \
-    "$WORK_DIR" \
-    "$STAGE_DIR" \
-    "$BACKUP_DIR" \
-    "$TMP_DIR/sesame-dvr-release-tmp-preflight-$TS" \
-    "$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS"
+  rm_rf_best_effort "$WORK_DIR" "work dir"
+  rm_rf_best_effort "$STAGE_DIR" "staged release dir"
+  rm_rf_best_effort "$BACKUP_DIR" "backup dir"
+  rm_rf_best_effort "$TMP_DIR/sesame-dvr-release-tmp-preflight-$TS" "preflight release tmp"
+  rm_rf_best_effort "$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS" "fingerprint release tmp"
+}
+
+rm_rf_best_effort() {
+  local path="$1"
+  local label="${2:-temp path}"
+
+  [[ -n "$path" ]] || return 0
+  [[ -e "$path" || -L "$path" ]] || return 0
+
+  if ! rm -rf -- "$path"; then
+    warn "could not remove $label: $path"
+  fi
 }
 
 safe_rm_rf() {
@@ -3975,9 +3991,10 @@ finish() {
     update_manifest "success" "not_needed" || true
   fi
 
-  rm -rf "$NEW_INSTALL_DIR" "$OLD_INSTALL_DIR"
+  rm_rf_best_effort "$NEW_INSTALL_DIR" "new install staging dir"
+  rm_rf_best_effort "$OLD_INSTALL_DIR" "old install staging dir"
   if [[ "$KEEP_BACKUP" != "1" ]]; then
-    rm -rf "$BACKUP_DIR"
+    rm_rf_best_effort "$BACKUP_DIR" "backup dir"
   fi
   cleanup_temp_dirs
   exit 0
