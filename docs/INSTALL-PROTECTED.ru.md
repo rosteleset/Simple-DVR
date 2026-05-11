@@ -423,4 +423,8 @@ units вручную или запускать installer на реальном s
 `smoke failed`:
 смотреть `/var/dvr/tmp/sesame-dvr-artifact-*/smoke.log`, update log в
 `/var/lib/sesame-dvr/update/update.log`, journal primary service и license
-status.
+status. На больших инстансах `/api/streams` может отвечать дольше коротких
+system endpoints; installer по умолчанию ждёт этот smoke-запрос до 30 секунд.
+При необходимости лимит можно изменить флагом
+`--smoke-streams-max-time <seconds>` или env
+`SESAME_DVR_SMOKE_STREAMS_MAX_TIME=<seconds>`.

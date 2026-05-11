@@ -1572,7 +1572,11 @@ per-instance anchor не как bool-проверки, а как части runt
   - [x] installer smoke проверяет `/api/system/license.license.anchor`, если
     anchor установлен;
   - [x] installer smoke проверяет native `license_capabilities()` через
-    `/api/system/license.license.native.capabilities`.
+    `/api/system/license.license.native.capabilities`;
+  - [x] `/api/streams` smoke использует отдельный timeout 30 секунд, чтобы
+    большие инстансы с сотнями потоков не откатывали update из-за ложного
+    8-секундного timeout; override:
+    `--smoke-streams-max-time` или `SESAME_DVR_SMOKE_STREAMS_MAX_TIME`.
 
 ## Phase 8: documentation и operational playbooks
 

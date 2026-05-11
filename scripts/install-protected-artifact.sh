@@ -46,6 +46,7 @@ WRITE_UNITS="auto"
 PORT="3000"
 ONVIF_PORT="3001"
 WAIT_SECONDS="60"
+SMOKE_STREAMS_MAX_TIME="${SESAME_DVR_SMOKE_STREAMS_MAX_TIME:-30}"
 MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
 PUBLISH_HTTP_PORT="80"
@@ -211,6 +212,9 @@ Options:
                             Override support tool URL for offline installer.
   --no-install-support-tools Do not refresh /usr/local/sbin support tools.
   --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
+  --smoke-streams-max-time <seconds>
+                            Max time for /api/streams smoke call. Default: 30.
+                            Can also be set by SESAME_DVR_SMOKE_STREAMS_MAX_TIME.
   --skip-start               Install files but do not start services.
   --skip-smoke               Support-only unsafe flag. Requires
                              SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1.
@@ -627,6 +631,11 @@ while [[ $# -gt 0 ]]; do
     --wait-seconds)
       require_arg "$1" "${2:-}"
       WAIT_SECONDS="$2"
+      shift 2
+      ;;
+    --smoke-streams-max-time)
+      require_arg "$1" "${2:-}"
+      SMOKE_STREAMS_MAX_TIME="$2"
       shift 2
       ;;
     --skip-start)
@@ -3285,6 +3294,20 @@ read_token_from_env_file() {
   )
 }
 
+positive_seconds_or_default() {
+  local value="${1:-}"
+  local default="${2:-8}"
+
+  case "$value" in
+    ''|*[!0-9]*|0)
+      printf '%s' "$default"
+      ;;
+    *)
+      printf '%s' "$value"
+      ;;
+  esac
+}
+
 smoke_inner() {
   set +e
   local failures=0
@@ -3297,6 +3320,8 @@ smoke_inner() {
   local streams_body="$WORK_DIR/streams.json"
   local history_body="$WORK_DIR/system-history.json"
   local subscriptions_body="$WORK_DIR/onvif-subscriptions.json"
+  local streams_max_time
+  streams_max_time="$(positive_seconds_or_default "$SMOKE_STREAMS_MAX_TIME" 30)"
   local curl_headers=()
 
   if [[ -z "$token" ]]; then
@@ -3503,10 +3528,10 @@ PY
     failures=$((failures + 1))
   fi
 
-  if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/streams" > "$streams_body"; then
-    echo "streams=ok"
+  if curl -fsS --max-time "$streams_max_time" "${curl_headers[@]}" "$api_base/api/streams" > "$streams_body"; then
+    echo "streams=ok max_time=${streams_max_time}s"
   else
-    echo "streams=failed"
+    echo "streams=failed max_time=${streams_max_time}s"
     failures=$((failures + 1))
   fi
 
