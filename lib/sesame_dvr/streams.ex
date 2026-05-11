@@ -671,6 +671,49 @@ defmodule SesameDvr.Streams do
     end)
   end
 
+  defp run_bulk_names(job_id, action, names) when action in ["enable", "disable"] do
+    enabled = action == "enable"
+
+    case Store.set_cameras_enabled(names, enabled) do
+      {:ok, cameras, missing_names} ->
+        Enum.each(missing_names, fn name ->
+          BulkJobStore.append_result(job_id, %{
+            name: name,
+            status: "error",
+            error: error_code(:not_found)
+          })
+        end)
+
+        cameras
+        |> Task.async_stream(
+          fn camera -> bulk_one_config_runtime(action, camera) end,
+          max_concurrency: bulk_runtime_concurrency(),
+          timeout: :infinity,
+          ordered: false
+        )
+        |> Enum.each(fn
+          {:ok, result} ->
+            BulkJobStore.append_result(job_id, result)
+
+          {:exit, reason} ->
+            BulkJobStore.append_result(job_id, %{
+              name: nil,
+              status: "error",
+              error: error_code({:exit, reason})
+            })
+        end)
+
+      {:error, reason} ->
+        Enum.each(names, fn name ->
+          BulkJobStore.append_result(job_id, %{
+            name: name,
+            status: "error",
+            error: error_code(reason)
+          })
+        end)
+    end
+  end
+
   defp run_bulk_names(job_id, action, names) do
     Enum.each(names, fn name ->
       BulkJobStore.append_result(job_id, bulk_one(action, name))
@@ -691,6 +734,23 @@ defmodule SesameDvr.Streams do
     catch
       :exit, reason ->
         %{name: name, status: "error", error: error_code({:exit, reason})}
+    end
+  end
+
+  defp bulk_one_config_runtime(action, %Camera{} = camera) do
+    try do
+      action
+      |> run_bulk_config_runtime_action(camera)
+      |> case do
+        {:ok, result} -> %{name: camera.name, status: "ok", result: result}
+        {:error, reason} -> %{name: camera.name, status: "error", error: error_code(reason)}
+      end
+    rescue
+      exception ->
+        %{name: camera.name, status: "error", error: Exception.message(exception)}
+    catch
+      :exit, reason ->
+        %{name: camera.name, status: "error", error: error_code({:exit, reason})}
     end
   end
 
@@ -731,6 +791,26 @@ defmodule SesameDvr.Streams do
     else
       :error -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp run_bulk_config_runtime_action(action, %Camera{} = camera)
+       when action in ["enable", "disable"] do
+    clear_runtime_override(camera.name)
+
+    with :ok <- Manager.restart(camera) do
+      EventLogStore.append(
+        :info,
+        "Stream #{if(action == "enable", do: "enabled", else: "disabled")}: #{camera.name}",
+        %{
+          source: "streams",
+          event: if(action == "enable", do: "stream_enabled", else: "stream_disabled"),
+          camera: camera.name,
+          enabled: camera.enabled
+        }
+      )
+
+      {:ok, bulk_runtime_result(camera)}
     end
   end
 

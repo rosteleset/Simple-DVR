@@ -78,6 +78,10 @@ defmodule SesameDvr.Config.Store do
     GenServer.call(__MODULE__, {:set_camera_enabled, name, enabled})
   end
 
+  def set_cameras_enabled(names, enabled) when is_list(names) and is_boolean(enabled) do
+    GenServer.call(__MODULE__, {:set_cameras_enabled, names, enabled}, 30_000)
+  end
+
   def set_auth_backend_url(url) when is_binary(url) or is_nil(url) do
     GenServer.call(__MODULE__, {:set_auth_backend_url, normalize_optional_string(url)})
   end
@@ -370,6 +374,39 @@ defmodule SesameDvr.Config.Store do
 
       :error ->
         {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:set_cameras_enabled, names, enabled}, _from, state) do
+    state = ensure_index(state)
+    camera_by_name = Map.fetch!(state, :camera_by_name)
+
+    {updated_cameras, missing_names} =
+      names
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+      |> Enum.reduce({[], []}, fn name, {found, missing} ->
+        case Map.fetch(camera_by_name, name) do
+          {:ok, camera} -> {[%{camera | enabled: enabled} | found], missing}
+          :error -> {found, [name | missing]}
+        end
+      end)
+      |> then(fn {found, missing} -> {Enum.reverse(found), Enum.reverse(missing)} end)
+
+    if updated_cameras == [] do
+      {:reply, {:ok, [], missing_names}, state}
+    else
+      updated_by_name = Map.new(updated_cameras, &{&1.name, &1})
+
+      next_cameras =
+        Enum.map(state.cameras, fn camera ->
+          Map.get(updated_by_name, camera.name, camera)
+        end)
+
+      state
+      |> Map.put(:cameras, next_cameras)
+      |> persist_and_reply({:ok, updated_cameras, missing_names}, state)
     end
   end
 

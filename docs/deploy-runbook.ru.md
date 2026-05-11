@@ -866,10 +866,11 @@ SESAME_DVR_STREAM_BULK_CONCURRENCY=20
 ```
 
 `SESAME_DVR_STREAM_BULK_CONCURRENCY` ограничивает параллельность массового
-runtime start/stop через API/UI. Default в runtime тоже `20`; задавать её в
-env нужно только если конкретный сервер надо ускорить/замедлить без пересборки.
-Bulk enable/disable/delete остаются последовательными, потому что пишут
-persistent config.
+runtime start/stop/enable/disable через API/UI. Default в runtime тоже `20`;
+задавать её в env нужно только если конкретный сервер надо ускорить/замедлить
+без пересборки. Bulk enable/disable пишут persistent config один раз на пачку,
+а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete
+остаётся последовательным.
 
 ONVIF event JSONL по умолчанию хранится в `dvrRoot/onvif-events`, то есть на
 RBT в `/var/dvr/onvif-events`. `SESAME_DVR_ONVIF_EVENTS_DIR` обычно не нужен;
