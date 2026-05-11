@@ -2,6 +2,10 @@
   const HLS_JS_URL = "https://cdn.jsdelivr.net/npm/hls.js@1.6.7/dist/hls.min.js";
   const ARCHIVE_PLAY_WINDOW_SECONDS = 3600;
   const LIVE_REFRESH_MS = 10000;
+  const PLAYBACK_WATCHDOG_MS = 2000;
+  const PLAYBACK_STALL_TIMEOUT_MS = 12000;
+  const PLAYBACK_PROGRESS_EPSILON = 0.25;
+  const LIVE_STALL_MAX_RECOVERIES = 2;
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
@@ -65,6 +69,7 @@
     rangeTimer: null,
     rangeGrowthTimer: null,
     liveTimer: null,
+    playbackWatchdogTimer: null,
     loadedOnce: false,
     previewImage: null,
     fullscreenPointerY: null,
@@ -220,6 +225,7 @@
     els.video.addEventListener("play", hideInitialPreview);
     els.video.addEventListener("pause", updatePlayButton);
     els.video.addEventListener("ended", handleVideoEnded);
+    els.video.addEventListener("playing", () => notePlaybackProgress());
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
     els.video.addEventListener("volumechange", updateMuteButton);
     els.video.addEventListener("error", () => setStatus("media error", "error"));
@@ -1304,13 +1310,20 @@
   async function playHls(url, label, options = {}) {
     hideInitialPreview();
     stopHls();
+    const progress = playbackProgressSample();
     const context = {
       url,
       label,
       live: Boolean(options.live),
-      restarts: 0
+      restarts: 0,
+      stallRecoveries: Math.max(0, Number(options.stallRecoveries) || 0),
+      lastProgressAt: Date.now(),
+      lastMediaTime: progress.mediaTime,
+      lastFrameCount: progress.frameCount,
+      stalled: false
     };
     state.hlsContext = context;
+    startPlaybackWatchdog();
     setStatus("loading", "");
     try {
       if (els.video.canPlayType("application/vnd.apple.mpegurl")) {
@@ -1368,12 +1381,114 @@
     if (context.restarts < 2) {
       context.restarts += 1;
       const { url, label, live } = context;
+      const { stallRecoveries } = context;
       window.setTimeout(() => {
-        if (state.hlsContext === context) playHls(url, label, { live }).catch(() => {});
+        if (state.hlsContext === context) playHls(url, label, { live, stallRecoveries }).catch(() => {});
       }, 500);
     } else {
       setStatus("playback error", "error");
     }
+  }
+
+  function startPlaybackWatchdog() {
+    if (state.playbackWatchdogTimer) window.clearInterval(state.playbackWatchdogTimer);
+    state.playbackWatchdogTimer = window.setInterval(checkPlaybackProgress, PLAYBACK_WATCHDOG_MS);
+  }
+
+  function clearPlaybackWatchdog() {
+    if (!state.playbackWatchdogTimer) return;
+    window.clearInterval(state.playbackWatchdogTimer);
+    state.playbackWatchdogTimer = null;
+  }
+
+  function playbackProgressSample() {
+    const mediaTime = Number(els.video.currentTime) || 0;
+    const quality =
+      typeof els.video.getVideoPlaybackQuality === "function"
+        ? els.video.getVideoPlaybackQuality()
+        : null;
+    const frameCount =
+      quality && Number.isFinite(quality.totalVideoFrames) ? quality.totalVideoFrames : null;
+
+    return { mediaTime, frameCount };
+  }
+
+  function notePlaybackProgress(context = state.hlsContext) {
+    if (!context) return;
+    const progress = playbackProgressSample();
+    context.lastMediaTime = progress.mediaTime;
+    context.lastFrameCount = progress.frameCount;
+    context.lastProgressAt = Date.now();
+    if (context.stalled) {
+      context.stalled = false;
+      restorePlaybackStatus();
+    }
+  }
+
+  function checkPlaybackProgress() {
+    const context = state.hlsContext;
+    if (!context) return;
+
+    if (els.video.paused || els.video.ended || els.video.readyState === 0) {
+      notePlaybackProgress(context);
+      return;
+    }
+
+    const progress = playbackProgressSample();
+    const mediaAdvanced =
+      progress.mediaTime > context.lastMediaTime + PLAYBACK_PROGRESS_EPSILON;
+    const framesAdvanced =
+      progress.frameCount != null &&
+      context.lastFrameCount != null &&
+      progress.frameCount > context.lastFrameCount;
+
+    if (mediaAdvanced || framesAdvanced) {
+      notePlaybackProgress(context);
+      return;
+    }
+
+    if (Date.now() - context.lastProgressAt < PLAYBACK_STALL_TIMEOUT_MS) return;
+
+    if (context.live && context.stallRecoveries < LIVE_STALL_MAX_RECOVERIES) {
+      recoverStalledLive(context);
+    } else {
+      failStalledPlayback(context);
+    }
+  }
+
+  function recoverStalledLive(context) {
+    if (state.hlsContext !== context) return;
+
+    const stallRecoveries = context.stallRecoveries + 1;
+    Object.assign(context, {
+      stallRecoveries,
+      stalled: true,
+      lastProgressAt: Date.now()
+    });
+    setStatus("reconnecting", "");
+
+    const { url, label, live } = context;
+    window.setTimeout(() => {
+      if (state.hlsContext === context) {
+        playHls(url, label, { live, stallRecoveries }).catch(() => {});
+      }
+    }, 250);
+  }
+
+  function failStalledPlayback(context) {
+    if (state.hlsContext !== context) return;
+
+    state.liveFollow = false;
+
+    if (context.live) {
+      stopHls();
+    } else {
+      els.video.pause();
+    }
+
+    setStatus("playback stalled", "error");
+    updatePlayButton();
+    renderMarkers();
   }
 
   function loadHlsJs() {
@@ -1433,6 +1548,7 @@
   }
 
   function handleVideoTimeUpdate() {
+    notePlaybackProgress();
     if (state.playheadDrag) return;
     let timelineChanged = false;
     if (state.mode === "archive" && state.archiveStart) {
@@ -1454,6 +1570,7 @@
   function updateLiveState() {
     if (state.playheadDrag) return;
     if (state.mode === "live") {
+      if (els.video.paused || state.hlsContext?.stalled) return;
       state.playheadUnix = nowUnix();
       const timelineChanged = syncLiveTimelineBounds(state.playheadUnix, false);
       updateClock();
@@ -2203,6 +2320,7 @@
   }
 
   function stopHls() {
+    clearPlaybackWatchdog();
     if (state.hls) {
       state.hls.destroy();
       state.hls = null;
