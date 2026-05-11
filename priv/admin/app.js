@@ -81,6 +81,8 @@
   const state = {
     streams: [],
     selectedName: null,
+    preferredSelectedName: null,
+    optimisticStream: null,
     ranges: [],
     archiveGapReasons: [],
     timelineStart: null,
@@ -2676,7 +2678,7 @@
     const refreshRanges = options.refreshRanges !== false;
 
     try {
-      await doLoadStreams(keepSelection, forceRender, refreshRanges);
+      await doLoadStreams(keepSelection, forceRender, refreshRanges, options.selectName || "");
     } finally {
       state.streamsLoading = false;
       const pending = state.pendingStreamsRefresh;
@@ -2687,19 +2689,33 @@
     }
   }
 
-  async function doLoadStreams(keepSelection, forceRender, refreshRanges) {
+  async function doLoadStreams(keepSelection, forceRender, refreshRanges, selectName = "") {
     const data = await api("/api/streams");
-    const streams = data.streams || [];
+    let streams = data.streams || [];
+    const optimisticName = state.optimisticStream && state.optimisticStream.name;
+    const optimisticLoaded = Boolean(optimisticName && streams.some((stream) => stream.name === optimisticName));
+    if (state.optimisticStream && !optimisticLoaded) {
+      streams = [state.optimisticStream, ...streams];
+    }
+
+    const requestedSelection = String(selectName || state.preferredSelectedName || "").trim();
     const previousSelectedName = state.selectedName;
     const previousSignature = state.streamsSignature;
     const nextSignature = streamsSignature(streams);
     state.streams = streams;
     state.streamsSignature = nextSignature;
     pruneBulkSelection();
-    if (state.creatingNew) {
+    if (requestedSelection && state.streams.some((stream) => stream.name === requestedSelection)) {
+      state.selectedName = requestedSelection;
+      state.creatingNew = false;
+    } else if (state.creatingNew) {
       state.selectedName = null;
     } else if (!keepSelection || !state.streams.some((stream) => stream.name === state.selectedName)) {
       state.selectedName = state.streams[0] ? state.streams[0].name : null;
+    }
+    if (optimisticLoaded) {
+      if (state.preferredSelectedName === optimisticName) state.preferredSelectedName = null;
+      state.optimisticStream = null;
     }
 
     const selectionChanged = previousSelectedName !== state.selectedName;
@@ -3124,6 +3140,8 @@
     if (!stream) return;
     if (state.selectedName !== stream.name) resetPlayerState();
     state.selectedName = stream.name;
+    state.preferredSelectedName = null;
+    state.optimisticStream = null;
     state.creatingNew = false;
     state.formDirty = false;
     updateAdminRoute();
@@ -3423,6 +3441,8 @@
   async function quickStreamAction(name, action) {
     if (state.selectedName !== name) resetPlayerState();
     state.selectedName = name;
+    state.preferredSelectedName = null;
+    state.optimisticStream = null;
     state.creatingNew = false;
     updateAdminRoute();
     await jsonApi(`/api/streams/${encodeURIComponent(name)}/${action}`, "POST", {});
@@ -4657,6 +4677,31 @@
     updateFfmpegArgsVisibility();
   }
 
+  function upsertStream(stream) {
+    if (!stream || !stream.name) return;
+    const index = state.streams.findIndex((item) => item.name === stream.name);
+    if (index >= 0) {
+      state.streams.splice(index, 1, stream);
+    } else {
+      state.streams.unshift(stream);
+    }
+    state.streamsSignature = streamsSignature(state.streams);
+  }
+
+  function selectSavedStream(name, stream) {
+    if (stream && stream.name) upsertStream(stream);
+    state.selectedName = stream && stream.name ? stream.name : name;
+    state.preferredSelectedName = state.selectedName;
+    state.optimisticStream = stream && stream.name ? stream : null;
+    state.creatingNew = false;
+    state.formDirty = false;
+    state.lastFormKey = null;
+    resetRangesState();
+    renderStreams();
+    renderSelected();
+    renderTimeline();
+  }
+
   function formPayload(includeName) {
     const payload = {
       source: els.source.value.trim(),
@@ -4693,18 +4738,18 @@
     const name = els.name.value.trim();
     const payload = formPayload(!editing);
     if (!name || !payload.source) throw new Error("name and source are required");
+    let savedStream;
     if (editing) {
-      await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
+      savedStream = await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
       toast("Поток обновлён");
     } else {
-      await jsonApi("/api/streams", "POST", payload);
-      state.selectedName = name;
+      savedStream = await jsonApi("/api/streams", "POST", payload);
       toast("Поток добавлен");
     }
-    state.creatingNew = false;
-    state.formDirty = false;
+    const selectedName = savedStream && savedStream.name ? savedStream.name : name;
+    selectSavedStream(selectedName, savedStream);
     updateAdminRoute();
-    await loadStreams(true);
+    await loadStreams(true, { forceRender: true, selectName: selectedName });
   }
 
   function requireStream() {
@@ -8496,6 +8541,8 @@
     els.newStream.addEventListener("click", () => {
       resetPlayerState();
       state.selectedName = null;
+      state.preferredSelectedName = null;
+      state.optimisticStream = null;
       state.creatingNew = true;
       state.formDirty = false;
       state.lastFormKey = null;
@@ -8542,6 +8589,8 @@
       toast(tr("streamDeleted", "Поток удалён"));
       resetPlayerState();
       state.selectedName = null;
+      state.preferredSelectedName = null;
+      state.optimisticStream = null;
       state.creatingNew = false;
       state.formDirty = false;
       updateAdminRoute();
