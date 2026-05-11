@@ -6235,7 +6235,12 @@
   }
 
   function selectedOnvifDevice() {
-    if (!state.onvifEditingId) return null;
+    if (!state.onvifEditingId) {
+      return state.onvifSelectedDevice && !state.onvifSelectedDevice.id
+        ? state.onvifSelectedDevice
+        : null;
+    }
+
     return state.onvifDevices.find((device) => device.id === state.onvifEditingId) ||
       (state.onvifSelectedDevice && state.onvifSelectedDevice.id === state.onvifEditingId
         ? state.onvifSelectedDevice
@@ -7220,8 +7225,15 @@
       password: els.onvifPassword.value || null,
       enabled: els.onvifEnabled.checked,
       eventsRetentionDays: numberOrNull(els.onvifEventsRetentionDays.value),
-      eventsPullIntervalMs: onvifEventsPullIntervalMs()
+      eventsPullIntervalMs: onvifEventsPullIntervalMs(),
+      sourceStreams: onvifFormSourceStreams()
     };
+  }
+
+  function onvifFormSourceStreams() {
+    const device = state.onvifSelectedDevice || selectedOnvifDevice();
+    const streams = Array.isArray(device && device.sourceStreams) ? device.sourceStreams : [];
+    return Array.from(new Set(streams.map((value) => String(value || "").trim()).filter(Boolean)));
   }
 
   function onvifEventsPullIntervalMs() {
@@ -7251,18 +7263,22 @@
     setOnvifScanning(true);
     try {
       const data = await jsonApi("/api/onvif/devices/scan", "POST", {});
-      state.onvifScanSummary = {
-        candidates: Array.isArray(data.candidates) ? data.candidates.length : 0,
-        tested: Array.isArray(data.tested) ? data.tested.length : 0,
-        added: Array.isArray(data.added) ? data.added.length : 0,
-        skippedExisting: Number(data.skippedExisting) || 0,
-        failed: Number(data.failed) || 0
-      };
+      applyOnvifScanSummary(data);
       toast(`ONVIF скан завершён, добавлено: ${state.onvifScanSummary.added}`);
       await loadOnvifDevices();
     } finally {
       setOnvifScanning(false);
     }
+  }
+
+  function applyOnvifScanSummary(data) {
+    state.onvifScanSummary = {
+      candidates: Array.isArray(data && data.candidates) ? data.candidates.length : 0,
+      tested: Array.isArray(data && data.tested) ? data.tested.length : 0,
+      added: Array.isArray(data && data.added) ? data.added.length : 0,
+      skippedExisting: Number(data && data.skippedExisting) || 0,
+      failed: Number(data && data.failed) || 0
+    };
   }
 
   async function checkOnvifDevice(id = state.onvifEditingId) {
@@ -7673,6 +7689,7 @@
   async function openSelectedStreamOnvif() {
     const stream = selectedStream();
     if (!stream) throw new Error("Поток не выбран");
+    if (state.onvifScanning) throw new Error("Дождитесь завершения сканирования ONVIF");
 
     state.onvifFilter = stream.name;
     state.onvifPage = 1;
@@ -7686,8 +7703,100 @@
       return streams.includes(stream.name);
     }) || state.onvifDevices[0];
 
-    if (!device) throw new Error(`ONVIF камера для потока ${stream.name} не найдена`);
-    openOnvifDetail(device, { tab: "edit" });
+    if (device) {
+      openOnvifDetail(device, { tab: "edit" });
+      return;
+    }
+
+    await scanSelectedStreamOnvif(stream);
+  }
+
+  async function scanSelectedStreamOnvif(stream) {
+    const draft = onvifDraftFromStream(stream);
+    if (!draft) {
+      throw new Error(`У потока ${stream.name} нет RTSP URL, по которому можно заполнить ONVIF`);
+    }
+
+    state.onvifScanSummary = null;
+    setOnvifScanning(true);
+
+    try {
+      const data = await jsonApi("/api/onvif/devices/scan-stream", "POST", { name: stream.name });
+      applyOnvifScanSummary(data);
+      await loadOnvifDevices();
+
+      const device = state.onvifDevices.find((item) => {
+        const streams = Array.isArray(item.sourceStreams) ? item.sourceStreams : [];
+        return streams.includes(stream.name);
+      }) || state.onvifDevices[0];
+
+      if (device) {
+        toast(`ONVIF устройство для ${stream.name} найдено`);
+        openOnvifDetail(device, { tab: "edit" });
+        return;
+      }
+
+      toast(`ONVIF автопоиск для ${stream.name} не нашёл endpoint, проверьте порт и путь вручную`);
+    } catch (error) {
+      console.warn("Selected stream ONVIF scan failed", error);
+      toast(`ONVIF автопоиск для ${stream.name} не выполнен, заполните параметры вручную`);
+    } finally {
+      setOnvifScanning(false);
+    }
+
+    openOnvifDraft(draft);
+  }
+
+  function openOnvifDraft(device) {
+    state.onvifView = "detail";
+    state.onvifDetailTab = "edit";
+    fillOnvifForm(device, { loadEvents: false });
+  }
+
+  function onvifDraftFromStream(stream) {
+    const url = parseRtspUrl(stream && stream.source);
+    if (!url) return null;
+
+    return {
+      id: "",
+      name: stream.name || url.hostname,
+      host: url.hostname,
+      port: 80,
+      path: "/onvif/device_service",
+      username: decodeUrlPart(url.username),
+      password: decodeUrlPart(url.password),
+      enabled: true,
+      eventsRetentionDays: positiveNumberOrNull(stream.retentionDays),
+      eventsPullIntervalMs: null,
+      sourceStreams: stream.name ? [stream.name] : []
+    };
+  }
+
+  function parseRtspUrl(source) {
+    const text = String(source || "").trim();
+    if (!text) return null;
+
+    try {
+      const url = new URL(text);
+      if (!["rtsp:", "rtsps:"].includes(url.protocol)) return null;
+      if (!url.hostname) return null;
+      return url;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function decodeUrlPart(value) {
+    try {
+      return decodeURIComponent(value || "");
+    } catch (_error) {
+      return value || "";
+    }
+  }
+
+  function positiveNumberOrNull(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : null;
   }
 
   function handleOnvifCollectorsChange(event) {

@@ -18,6 +18,18 @@ defmodule SesameDvr.Web.OnvifController do
     end
   end
 
+  def scan_stream(conn) do
+    with {:ok, body, conn} <- read_json_object(conn),
+         name when is_binary(name) <- Map.get(body, "name"),
+         {:ok, result} <- Onvif.scan_stream_from_config(name) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_stream_name)
+    end
+  end
+
   def check_capabilities(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          ids when is_list(ids) <- Map.get(body, "ids"),
@@ -221,6 +233,14 @@ defmodule SesameDvr.Web.OnvifController do
 
   defp send_error(conn, :invalid_ids) do
     ControllerHelpers.send_json(conn, 400, %{error: "ids_array_required"})
+  end
+
+  defp send_error(conn, :invalid_stream_name) do
+    ControllerHelpers.send_json(conn, 400, %{error: "stream_name_required"})
+  end
+
+  defp send_error(conn, :camera_not_found) do
+    ControllerHelpers.send_json(conn, 404, %{error: "stream_not_found"})
   end
 
   defp send_error(conn, :invalid_bulk_request) do

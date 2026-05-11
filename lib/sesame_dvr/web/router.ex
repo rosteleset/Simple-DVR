@@ -215,6 +215,10 @@ defmodule SesameDvr.Web.Router do
     OnvifController.scan(conn)
   end
 
+  post "/api/onvif/devices/scan-stream" do
+    OnvifController.scan_stream(conn)
+  end
+
   post "/api/onvif/devices/capabilities/check" do
     OnvifController.check_capabilities(conn)
   end

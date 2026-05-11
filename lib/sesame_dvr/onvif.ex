@@ -583,7 +583,42 @@ defmodule SesameDvr.Onvif do
 
   def scan_from_config(opts \\ []) do
     config = Store.get()
-    candidates = candidates_from_cameras(config.cameras, opts)
+    scan_cameras_from_config(config, config.cameras, opts, "ONVIF scan", "onvif_scan")
+  end
+
+  def scan_stream_from_config(name, opts \\ [])
+
+  def scan_stream_from_config(name, opts) when is_binary(name) do
+    name = String.trim(name)
+    config = Store.get()
+
+    case Enum.find(config.cameras || [], &(&1.name == name)) do
+      %Camera{} = camera ->
+        scan_cameras_from_config(
+          config,
+          [camera],
+          opts,
+          "ONVIF stream scan",
+          "onvif_stream_scan",
+          %{camera: camera.name}
+        )
+
+      _other ->
+        {:error, :camera_not_found}
+    end
+  end
+
+  def scan_stream_from_config(_name, _opts), do: {:error, :invalid_stream_name}
+
+  defp scan_cameras_from_config(
+         config,
+         cameras,
+         opts,
+         log_label,
+         event_prefix,
+         extra_metadata \\ %{}
+       ) do
+    candidates = candidates_from_cameras(cameras || [], opts)
 
     {existing_updates, new_candidates} =
       split_existing_scan_candidates(config.onvif_devices, candidates)
@@ -593,29 +628,43 @@ defmodule SesameDvr.Onvif do
       |> Enum.filter(&onvif_scan_metadata_changed?/1)
       |> Enum.map(&elem(&1, 1))
 
-    EventLogStore.append(:info, "ONVIF scan started", %{
-      source: "onvif",
-      event: "onvif_scan_started",
-      candidates: length(candidates),
-      tested: length(new_candidates),
-      skippedExisting: length(candidates) - length(new_candidates),
-      updatedExisting: length(updated_existing)
-    })
+    EventLogStore.append(
+      :info,
+      "#{log_label} started",
+      Map.merge(
+        %{
+          source: "onvif",
+          event: "#{event_prefix}_started",
+          candidates: length(candidates),
+          tested: length(new_candidates),
+          skippedExisting: length(candidates) - length(new_candidates),
+          updatedExisting: length(updated_existing)
+        },
+        extra_metadata
+      )
+    )
 
     checked = probe_candidates(new_candidates, opts)
     successful = checked |> Enum.filter(&(&1.last_status == "ok")) |> Enum.map(&with_scan_id/1)
 
     with {:ok, _updated} <- update_existing_scan_devices(updated_existing),
          {:ok, added} <- Store.merge_onvif_devices(successful) do
-      EventLogStore.append(:info, "ONVIF scan completed", %{
-        source: "onvif",
-        event: "onvif_scan_completed",
-        candidates: length(candidates),
-        tested: length(new_candidates),
-        added: length(added),
-        updatedExisting: length(updated_existing),
-        failed: Enum.count(checked, &(&1.last_status != "ok"))
-      })
+      EventLogStore.append(
+        :info,
+        "#{log_label} completed",
+        Map.merge(
+          %{
+            source: "onvif",
+            event: "#{event_prefix}_completed",
+            candidates: length(candidates),
+            tested: length(new_candidates),
+            added: length(added),
+            updatedExisting: length(updated_existing),
+            failed: Enum.count(checked, &(&1.last_status != "ok"))
+          },
+          extra_metadata
+        )
+      )
 
       {:ok,
        %{

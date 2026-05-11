@@ -262,6 +262,45 @@ defmodule SesameDvr.Web.OnvifControllerTest do
            } = Jason.decode!(conn.resp_body)
   end
 
+  test "scan stream endpoint adds ONVIF device for selected RTSP camera" do
+    conn =
+      conn(:post, "/api/onvif/devices/scan-stream", Jason.encode!(%{"name" => "scan_ok"}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "added" => [
+               %{
+                 "host" => "scan-ok.local",
+                 "manufacturer" => "Scan",
+                 "sourceStreams" => ["scan_ok"]
+               }
+             ],
+             "candidates" => candidates,
+             "failed" => 3,
+             "skippedExisting" => 0
+           } = Jason.decode!(conn.resp_body)
+
+    assert Enum.all?(candidates, &(&1["sourceStreams"] == ["scan_ok"]))
+
+    assert Enum.any?(Store.onvif_devices(), fn device ->
+             device.host == "scan-ok.local" and device.port == 80 and
+               device.source_streams == ["scan_ok"]
+           end)
+  end
+
+  test "scan stream endpoint rejects missing stream name" do
+    conn =
+      conn(:post, "/api/onvif/devices/scan-stream", Jason.encode!(%{"name" => "missing"}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 404
+    assert %{"error" => "stream_not_found"} = Jason.decode!(conn.resp_body)
+  end
+
   test "bulk capabilities endpoint updates cached capabilities" do
     conn =
       conn(
