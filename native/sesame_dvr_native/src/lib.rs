@@ -1919,11 +1919,12 @@ fn write_direct_archive_packet(
     );
     packet.set_position(-1);
     packet.set_stream(mapped);
+    // Preserve source timestamp gaps in archive media duration; clamping them creates timeline holes.
     normalize_packet_timestamps(
         &mut packet,
         &mut segment.timestamp_states[mapped],
         &config.timestamp_plan,
-        true,
+        false,
     );
     update_direct_archive_duration(segment, &packet, output_time_base);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
@@ -2187,11 +2188,12 @@ fn write_mapped_ingest_packet(
     );
     packet.set_position(-1);
     packet.set_stream(mapped);
+    // Preserve source timestamp gaps in archive media duration; clamping them creates timeline holes.
     normalize_packet_timestamps(
         &mut packet,
         &mut timestamp_states[mapped],
         timestamp_plan,
-        true,
+        false,
     );
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
@@ -3883,7 +3885,7 @@ mod tests {
     }
 
     #[test]
-    fn normalize_packet_timestamps_preserves_export_gaps_when_clamp_disabled() {
+    fn normalize_packet_timestamps_preserves_archive_and_export_gaps_when_clamp_disabled() {
         let plan = license_guard::IngestTimestampPlan {
             rtp_wrap: false,
             ..license_guard::IngestTimestampPlan::default()
