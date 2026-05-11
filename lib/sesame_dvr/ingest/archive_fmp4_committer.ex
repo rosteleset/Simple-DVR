@@ -15,6 +15,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
   @scan_interval_ms 1_000
   @stable_age_ms 1_500
   @min_ready_segment_bytes 64
+  @compact_memory_threshold_bytes 1_000_000
 
   def start_link(%Config{} = config, %Camera{} = camera, producer_dir, opts \\ [])
       when is_binary(producer_dir) do
@@ -58,9 +59,11 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
 
   @impl true
   def init({config, camera, producer_dir, opts}) do
+    Process.flag(:fullsweep_after, 10)
+
     state = %{
-      config: config,
-      camera: camera,
+      config: compact_config(config),
+      camera: compact_camera(camera),
       producer_dir: producer_dir,
       opts: opts,
       committed: MapSet.new()
@@ -82,7 +85,12 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
   def handle_info(:scan, state) do
     state = scan(state)
     Process.send_after(self(), :scan, scan_interval_ms(state.opts))
-    {:noreply, state}
+
+    if large_process_heap?() do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
   end
 
   defp scan(state) do
@@ -503,5 +511,24 @@ defmodule SesameDvr.Ingest.ArchiveFMP4Committer do
     opts
     |> Keyword.get(:scan_interval_ms, @scan_interval_ms)
     |> max(100)
+  end
+
+  defp compact_config(%Config{} = config) do
+    %Config{config | cameras: [], onvif_devices: []}
+  end
+
+  defp compact_camera(%Camera{} = camera) do
+    %Camera{
+      name: camera.name,
+      source: camera.source,
+      ffmpeg_input_args: camera.ffmpeg_input_args
+    }
+  end
+
+  defp large_process_heap? do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when bytes >= @compact_memory_threshold_bytes -> true
+      _other -> false
+    end
   end
 end

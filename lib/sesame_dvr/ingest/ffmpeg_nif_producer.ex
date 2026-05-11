@@ -76,13 +76,21 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
         timeout_ms,
         _signal_poll_ms
       ) do
-    case FFmpegIngest.stop(ref, timeout_ms) do
-      :ok ->
-        stop_archive_committer(module, committer_pid)
+    stop_result = FFmpegIngest.stop(ref, timeout_ms)
+    committer_result = stop_archive_committer(module, committer_pid)
+
+    case {stop_result, committer_result} do
+      {:ok, :ok} ->
         :ok
 
-      {:error, reason} ->
+      {{:error, reason}, :ok} ->
         {:error, reason}
+
+      {:ok, {:error, reason}} ->
+        {:error, reason}
+
+      {{:error, ingest_reason}, {:error, committer_reason}} ->
+        {:error, {:ingest_stop_failed, ingest_reason, :committer_stop_failed, committer_reason}}
     end
   end
 

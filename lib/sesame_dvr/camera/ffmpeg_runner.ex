@@ -385,6 +385,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
           end
 
         log_event(state.camera.name, :warning, message)
+        cleanup_managed_producer_handle(state)
 
         state
         |> Map.put(:port, nil)
@@ -406,6 +407,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
     state =
       state
+      |> tap(&cleanup_managed_producer_handle/1)
       |> Map.put(:port, nil)
       |> Map.put(:os_pid, nil)
       |> Map.put(:producer_handle, nil)
@@ -441,6 +443,13 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp stop_ffmpeg(_state), do: :ok
+
+  defp cleanup_managed_producer_handle(%{producer_handle: handle} = state) when is_map(handle) do
+    _ = stop_ffmpeg(state)
+    :ok
+  end
+
+  defp cleanup_managed_producer_handle(_state), do: :ok
 
   defp producer_alive?(state) do
     state

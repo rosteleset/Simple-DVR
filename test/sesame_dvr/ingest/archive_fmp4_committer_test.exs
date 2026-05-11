@@ -3,6 +3,7 @@ defmodule SesameDvr.Ingest.ArchiveFMP4CommitterTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Ingest.ArchiveFMP4Committer
   alias SesameDvr.Storage.GlobalCatalog
@@ -186,6 +187,42 @@ defmodule SesameDvr.Ingest.ArchiveFMP4CommitterTest do
 
     refute File.exists?(source_path)
     refute File.exists?(producer_dir)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "stores compact config in process state" do
+    root = tmp_dir()
+    producer_dir = Path.join(root, "producer/cam1")
+    File.mkdir_p!(producer_dir)
+
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid",
+      ffmpeg_input_args: ["-rtsp_transport", "tcp"],
+      retention_days: 7
+    }
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      cameras: [camera, %Camera{name: "cam2", source: "rtsp://example.invalid/2"}],
+      onvif_devices: [%OnvifDevice{id: "dev1", name: "dev1"}]
+    }
+
+    {:ok, pid} =
+      ArchiveFMP4Committer.start_link(config, camera, producer_dir, scan_interval_ms: 10_000)
+
+    state = :sys.get_state(pid)
+
+    assert state.config.cameras == []
+    assert state.config.onvif_devices == []
+    assert state.config.dvr_root == config.dvr_root
+    assert state.camera.name == camera.name
+    assert state.camera.source == camera.source
+    assert state.camera.ffmpeg_input_args == camera.ffmpeg_input_args
+    assert state.camera.retention_days == nil
+
+    assert :ok = ArchiveFMP4Committer.stop(pid)
 
     on_exit(fn -> File.rm_rf(root) end)
   end
