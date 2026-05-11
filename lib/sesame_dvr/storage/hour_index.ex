@@ -77,6 +77,33 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  def delete_segments(camera, hour_key, hour_path, filenames, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_list(filenames) do
+    filenames =
+      filenames
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    if MapSet.size(filenames) == 0 do
+      load(hour_path)
+    else
+      case load(hour_path) do
+        {:ok, %{segments: existing_segments} = index} when is_list(existing_segments) ->
+          segments = Enum.reject(existing_segments, &MapSet.member?(filenames, &1.filename))
+
+          if length(segments) == length(existing_segments) do
+            rebuild(camera, hour_key, hour_path, opts)
+          else
+            persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts)
+          end
+
+        _error ->
+          rebuild(camera, hour_key, hour_path, opts)
+      end
+    end
+  end
+
   def upsert_segment(camera, hour_key, hour_path, segment_attrs, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_map(segment_attrs) do
@@ -168,6 +195,34 @@ defmodule SesameDvr.Storage.HourIndex do
         :summary,
         summary_for_upsert(index, segments, segments_to_upsert, ranges, merge_mode, segment_count)
       )
+      |> Map.put(:segments, segments)
+
+    with :ok <- save(hour_path, index, opts) do
+      {:ok, index}
+    end
+  end
+
+  defp persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts) do
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+    ranges = ranges_for_segments(hour_key, segments, segment_duration)
+    now = System.system_time(:second)
+    generation = generation_now()
+    segment_count = length(segments)
+
+    index =
+      index
+      |> Map.put(:version, @version)
+      |> Map.put(:camera, camera)
+      |> Map.put(:hour_key, hour_key)
+      |> Map.put(:layout, layout_for_segments(segments))
+      |> Map.put(:generation, generation)
+      |> Map.put_new(:created_at_unix, now)
+      |> Map.put(:updated_at_unix, now)
+      |> Map.put(
+        :folder_fingerprint,
+        folder_fingerprint(hour_path, segments, opts, segment_count)
+      )
+      |> Map.put(:summary, summary(segments, ranges))
       |> Map.put(:segments, segments)
 
     with :ok <- save(hour_path, index, opts) do

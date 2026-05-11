@@ -170,6 +170,42 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "deletes indexed segments without rescanning the whole hour" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    assert {:ok, _index} = HourIndex.rebuild("cam1", hour_key, hour_path, segment_duration: 4)
+
+    File.rm!(Path.join(hour_path, first_filename))
+
+    assert {:ok, index} =
+             HourIndex.delete_segments("cam1", hour_key, hour_path, [first_filename],
+               segment_duration: 4,
+               fingerprint_samples: false
+             )
+
+    assert Enum.map(index.segments, & &1.filename) == [second_filename]
+    assert index.summary.count == 1
+    assert index.summary.from_unix_ms == second_ms
+    assert index.summary.to_unix_ms == second_ms
+    assert index.folder_fingerprint.file_count == 1
+    assert index.folder_fingerprint.samples == []
+
+    assert {:ok, loaded} = HourIndex.load(hour_path)
+    assert loaded.segments == index.segments
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can skip fingerprint samples on hot upsert path" do
     root = tmp_dir()
     hour_key = "2026/05/09/15"
