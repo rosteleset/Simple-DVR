@@ -685,6 +685,13 @@ maybe_abs_path() {
   fi
 }
 
+is_public_temp_dir() {
+  case "$1" in
+    /tmp|/var/tmp|/dev/shm) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 write_env_setting() {
   local key="$1"
   local value="$2"
@@ -1689,7 +1696,12 @@ select_services() {
 }
 
 prepare_workspace() {
-  install -d -m 0755 "$TMP_DIR"
+  if is_public_temp_dir "$TMP_DIR"; then
+    [[ -d "$TMP_DIR" ]] || install -d -m 1777 "$TMP_DIR"
+  else
+    install -d -m 0755 "$TMP_DIR"
+  fi
+
   WORK_DIR="$TMP_DIR/sesame-dvr-artifact-$TS"
   STAGE_DIR="$TMP_DIR/sesame-dvr-release-test-$TS"
   BACKUP_DIR="$TMP_DIR/sesame-dvr-install-backup-$TS"
@@ -1757,6 +1769,36 @@ prepare_workspace() {
   fi
   WORK_MANIFEST="$WORK_DIR/manifest.json"
   : > "$SMOKE_LOG"
+}
+
+prepare_service_tmp_dir() {
+  local dir="$1"
+  local label="$2"
+
+  if [[ -z "$dir" || "$dir" != /* || "$dir" == "/" ]]; then
+    die "refusing to prepare unsafe $label path: ${dir:-<empty>}"
+  fi
+
+  if is_public_temp_dir "$dir"; then
+    [[ -d "$dir" ]] || install -d -m 1777 "$dir"
+    return 0
+  fi
+
+  if [[ -e "$dir" && ! -d "$dir" ]]; then
+    die "$label path exists but is not a directory: $dir"
+  fi
+
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$dir"
+}
+
+prepare_runtime_tmp_dirs() {
+  local archive_tmp_dir="$DVR_ROOT/tmp"
+
+  prepare_service_tmp_dir "$archive_tmp_dir" "archive tmp dir"
+
+  if [[ "$TMP_DIR" != "$archive_tmp_dir" ]]; then
+    prepare_service_tmp_dir "$TMP_DIR" "service TMPDIR"
+  fi
 }
 
 prepare_workspace_permissions() {
@@ -3975,6 +4017,7 @@ main() {
   need_artifact_decompressor
   check_archive_contents
   ensure_user_group
+  prepare_runtime_tmp_dirs
   prepare_workspace_permissions
 
   if [[ "$FINGERPRINT_ONLY" == "1" ]]; then

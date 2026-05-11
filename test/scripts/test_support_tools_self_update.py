@@ -36,6 +36,20 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn('support_tool_args+=(--support-tools-base-url "${INSTALLER_URL%/*}")', script)
         self.assertIn('"${support_tool_args[@]}"', script)
 
+    def test_installer_repairs_runtime_tmp_ownership(self):
+        script = INSTALLER.read_text(encoding="utf-8")
+
+        self.assertIn("prepare_runtime_tmp_dirs()", script)
+        self.assertIn('local archive_tmp_dir="$DVR_ROOT/tmp"', script)
+        self.assertIn('install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$dir"', script)
+        self.assertIn("/tmp|/var/tmp|/dev/shm", script)
+
+        ensure_user = script.index("ensure_user_group")
+        prepare_tmp = script.index("prepare_runtime_tmp_dirs", ensure_user)
+        workspace_permissions = script.index("prepare_workspace_permissions", prepare_tmp)
+        self.assertLess(ensure_user, prepare_tmp)
+        self.assertLess(prepare_tmp, workspace_permissions)
+
 
 if __name__ == "__main__":
     unittest.main()
