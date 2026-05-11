@@ -459,6 +459,12 @@ if [[ "${#profiles_to_build[@]}" -eq 0 ]]; then
   exit 0
 fi
 
+trigger_profiles=("${profiles_to_build[@]}")
+# The public index publish step is profile-set oriented for an update channel.
+# Once any requested devel profile needs a rebuild, publish the full requested
+# set so `devel` does not become a partial matrix.
+profiles_to_build=("${AUTO_PROFILES[@]}")
+
 builder_lock="$JOB_ROOT/.lock"
 if [[ -d "$builder_lock" ]]; then
   builder_pid="$(cat "$builder_lock/pid" 2>/dev/null || true)"
@@ -521,10 +527,11 @@ if [[ "$ALLOW_DIRTY_SOURCE" == "1" ]]; then
   command+=(--allow-dirty-source)
 fi
 
-log "missing $AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL profiles for $HEAD_SHORT: ${profiles_to_build[*]}; starting build"
+log "$AUTO_CHANNEL/$AUTO_UPDATE_CHANNEL trigger profiles for $HEAD_SHORT: ${trigger_profiles[*]}; building requested profiles: ${profiles_to_build[*]}"
 if [[ "$DRY_RUN" == "1" ]]; then
   printf 'dry_run=1\n'
   printf 'commit=%s\n' "$HEAD_SHA"
+  printf 'trigger_profiles=%s\n' "${trigger_profiles[*]}"
   printf 'profiles=%s\n' "${profiles_to_build[*]}"
   printf 'channel=%s\n' "$AUTO_CHANNEL"
   printf 'update_channel=%s\n' "$AUTO_UPDATE_CHANNEL"
