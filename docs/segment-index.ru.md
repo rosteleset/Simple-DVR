@@ -362,6 +362,12 @@ process memory. Если она выше порога, ставится отло
 новых тяжёлых операций timer делает `garbage_collect(self())` и возвращает
 GenServer в `:hibernate`.
 
+Даже когда delayed heap shrink не нужен, idle/API ветки (`init`, playlist/range
+calls, inactive refresh/reconcile checks, пустой apply queue) возвращают
+`:hibernate`. Это сохраняет поведение версии `619ab73cc149`: выключенные или
+runtime-stopped индексы остаются доступными для чтения архива, но не держат
+раздутые временные heap после загрузки snapshot или коротких API-запросов.
+
 Параметры:
 
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`, default `15000`;

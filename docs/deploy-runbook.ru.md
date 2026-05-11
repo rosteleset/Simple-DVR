@@ -862,7 +862,14 @@ installer/update мог безопасно переписывать managed syst
 SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true
 SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
 SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
+SESAME_DVR_STREAM_BULK_CONCURRENCY=20
 ```
+
+`SESAME_DVR_STREAM_BULK_CONCURRENCY` ограничивает параллельность массового
+runtime start/stop через API/UI. Default в runtime тоже `20`; задавать её в
+env нужно только если конкретный сервер надо ускорить/замедлить без пересборки.
+Bulk enable/disable/delete остаются последовательными, потому что пишут
+persistent config.
 
 ONVIF event JSONL по умолчанию хранится в `dvrRoot/onvif-events`, то есть на
 RBT в `/var/dvr/onvif-events`. `SESAME_DVR_ONVIF_EVENTS_DIR` обычно не нужен;

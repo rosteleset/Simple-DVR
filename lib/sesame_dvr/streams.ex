@@ -21,6 +21,7 @@ defmodule SesameDvr.Streams do
 
   @min_archive_stale_seconds 300
   @hevc_archive_stale_seconds 900
+  @default_bulk_runtime_concurrency 20
 
   @camera_keys %{
     name: "name",
@@ -607,9 +608,7 @@ defmodule SesameDvr.Streams do
     })
 
     try do
-      Enum.each(names, fn name ->
-        BulkJobStore.append_result(job_id, bulk_one(action, name))
-      end)
+      run_bulk_names(job_id, action, names)
 
       BulkJobStore.finish(job_id)
 
@@ -650,6 +649,116 @@ defmodule SesameDvr.Streams do
   defp run_bulk_action("stop", name), do: stop(name)
   defp run_bulk_action("disable", name), do: disable(name)
   defp run_bulk_action("delete", name), do: delete(name)
+
+  defp run_bulk_names(job_id, action, names) when action in ["start", "stop"] do
+    names
+    |> Task.async_stream(
+      fn name -> bulk_one_runtime(action, name) end,
+      max_concurrency: bulk_runtime_concurrency(),
+      timeout: :infinity,
+      ordered: false
+    )
+    |> Enum.each(fn
+      {:ok, result} ->
+        BulkJobStore.append_result(job_id, result)
+
+      {:exit, reason} ->
+        BulkJobStore.append_result(job_id, %{
+          name: nil,
+          status: "error",
+          error: error_code({:exit, reason})
+        })
+    end)
+  end
+
+  defp run_bulk_names(job_id, action, names) do
+    Enum.each(names, fn name ->
+      BulkJobStore.append_result(job_id, bulk_one(action, name))
+    end)
+  end
+
+  defp bulk_one_runtime(action, name) do
+    try do
+      action
+      |> run_bulk_runtime_action(name)
+      |> case do
+        {:ok, result} -> %{name: name, status: "ok", result: result}
+        {:error, reason} -> %{name: name, status: "error", error: error_code(reason)}
+      end
+    rescue
+      exception ->
+        %{name: name, status: "error", error: Exception.message(exception)}
+    catch
+      :exit, reason ->
+        %{name: name, status: "error", error: error_code({:exit, reason})}
+    end
+  end
+
+  defp run_bulk_runtime_action("start", name) do
+    with {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- temporarily_set_runtime(camera, :started),
+         :ok <- Manager.start_runtime(camera) do
+      EventLogStore.append(:info, "Stream runtime started: #{camera.name}", %{
+        source: "streams",
+        event: "stream_runtime_started",
+        camera: camera.name
+      })
+
+      {:ok, bulk_runtime_result(camera)}
+    else
+      :error ->
+        RuntimeState.clear(name)
+        {:error, :not_found}
+
+      {:error, reason} ->
+        RuntimeState.clear(name)
+        {:error, reason}
+    end
+  end
+
+  defp run_bulk_runtime_action("stop", name) do
+    with {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- Manager.stop_runtime(name) do
+      RuntimeState.set(name, :stopped)
+
+      EventLogStore.append(:info, "Stream runtime stopped: #{camera.name}", %{
+        source: "streams",
+        event: "stream_runtime_stopped",
+        camera: camera.name
+      })
+
+      {:ok, bulk_runtime_result(camera)}
+    else
+      :error -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp bulk_runtime_result(%Camera{} = camera) do
+    runtime = RuntimeState.runtime_status(camera)
+
+    %{
+      name: camera.name,
+      enabled: camera.enabled,
+      running: runtime.running,
+      runtimeDesired: runtime.runtime_desired,
+      runtimeOverride: runtime.runtime_override,
+      supervisorRunning: Manager.supervisor_running?(camera.name)
+    }
+  end
+
+  defp bulk_runtime_concurrency do
+    case System.get_env("SESAME_DVR_STREAM_BULK_CONCURRENCY") do
+      value when is_binary(value) ->
+        case Integer.parse(value) do
+          {parsed, ""} when parsed > 0 -> parsed
+          _other -> @default_bulk_runtime_concurrency
+        end
+
+      _other ->
+        @default_bulk_runtime_concurrency
+    end
+  end
 
   defp normalize_bulk_action(action) do
     action = String.trim(action)

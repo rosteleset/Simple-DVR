@@ -306,7 +306,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       schedule_reconcile_check(state)
     end
 
-    {:ok, state}
+    {:ok, state, :hibernate}
   end
 
   @impl true
@@ -320,7 +320,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         end
       )
 
-    {:reply, reply, maybe_schedule_heap_shrink(state)}
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
@@ -332,7 +332,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> live_playlist_reply(state, window) end
       )
 
-    {:reply, reply, maybe_schedule_heap_shrink(state)}
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
@@ -349,7 +349,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> entries_in_range_reply(state, from_unix, to_unix) end
       )
 
-    {:reply, reply, maybe_schedule_heap_shrink(state)}
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
@@ -366,17 +366,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
         fn -> archive_playlist_reply(state, from_unix, to_unix) end
       )
 
-    {:reply, reply, maybe_schedule_heap_shrink(state)}
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
   def handle_call(:latest_entry, _from, state) do
-    {:reply, latest_entry_reply(state), maybe_schedule_heap_shrink(state)}
+    {:reply, latest_entry_reply(state), maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
   def handle_call(:ranges, _from, state) do
-    {:reply, ranges_reply(state), maybe_schedule_heap_shrink(state)}
+    {:reply, ranges_reply(state), maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
@@ -402,12 +402,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast(:runtime_stopped, state) do
-    {:noreply, %{state | runtime_active: false}}
+    {:noreply, %{state | runtime_active: false}, :hibernate}
   end
 
   @impl true
   def handle_cast({:retention_deleted, _details}, %{catalog_storage_mode: true} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -481,13 +481,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:archive_changed, _reason}, %{catalog_storage_mode: true} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
   def handle_cast({:archive_changed, reason}, %{runtime_active: false} = state)
       when reason == :watcher_started or is_binary(reason) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -523,12 +523,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:refresh, %{catalog_storage_mode: true} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
   def handle_info(:refresh, %{runtime_active: false} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -734,22 +734,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:reconcile_check, %{catalog_storage_mode: true} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
   def handle_info(:reconcile_check, %{runtime_active: false} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
   def handle_info(:reconcile_check, %{recent_reconciliation_enabled: false} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
   def handle_info(:reconcile_check, %{event_driven: true, watcher_available: true} = state) do
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -2655,8 +2655,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
     {:noreply, state}
   end
 
-  defp segment_apply_reply(%{unsaved_segment_count: 0} = state) do
+  defp segment_apply_reply(%{catalog_storage_mode: true, runtime_active: true} = state) do
     {:noreply, state}
+  end
+
+  defp segment_apply_reply(%{unsaved_segment_count: 0} = state) do
+    {:noreply, state, :hibernate}
   end
 
   defp segment_apply_reply(state), do: {:noreply, state}

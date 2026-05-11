@@ -179,6 +179,9 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 
 - `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace-period перед `segment_index_recent_reconcile_needed` для свежего `mtime` текущей/предыдущей hour-директории, по умолчанию `2000`. Это даёт `SegmentWatcher` время доставить debounce-событие после записи сегмента и снижает ложные warning/reconcile при нормальной гонке `inotify`/debounce. `0` отключает grace-period.
 - `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: уровень сжатия `.segment_index.term`, `0..9`, по умолчанию `6`. Для CPU A/B можно поставить `0` или `1`, если размер snapshot менее важен, чем CPU на сохранение индекса.
+- `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`: idle-delay перед delayed GC/hibernate для раздутого `SegmentIndex`, по умолчанию `15000`. `0` отключает delayed heap shrink.
+- `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: порог памяти одного процесса `SegmentIndex` для delayed heap shrink, по умолчанию `67108864` bytes.
+- `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable/delete остаются последовательными, потому что меняют persistent config.
 
 `ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path, native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
 
