@@ -194,8 +194,9 @@ Options:
   --publish-server-name NAME nginx server_name for --publish-service. Default: _.
   --publish-acme             Issue and configure a Let's Encrypt certificate
                              for --publish-server-name using certbot webroot.
-                             Requires --acme-email and HTTP port 80.
+                             Requires HTTP port 80.
   --acme-email EMAIL         Email passed to Let's Encrypt/certbot.
+                             Required only when no existing certificate exists.
   --acme-staging             Use Let's Encrypt staging ACME endpoint.
   --license-server-url <url> Primary license server base URL.
   --license-server-urls <urls>
@@ -776,15 +777,25 @@ validate_public_service_settings() {
   if [[ "$PUBLISH_HTTP_PORT" != "80" ]]; then
     die "--publish-acme requires --publish-http-port 80 for HTTP-01 validation"
   fi
-  if [[ -z "$ACME_EMAIL" ]]; then
-    die "--publish-acme requires --acme-email"
-  fi
   if [[ ! "$PUBLISH_SERVER_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ || "$PUBLISH_SERVER_NAME" != *.* ]]; then
     die "--publish-server-name must be a single DNS hostname for --publish-acme"
   fi
   if [[ "$PUBLISH_SERVER_NAME" == "localhost" || "$PUBLISH_SERVER_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     die "--publish-server-name must not be localhost or an IP address for --publish-acme"
   fi
+  if [[ -z "$ACME_EMAIL" && "$ACME_STAGING" != "1" ]] && existing_acme_certificate_available; then
+    return 0
+  fi
+  if [[ -z "$ACME_EMAIL" ]]; then
+    die "--publish-acme requires --acme-email unless an existing certificate is already installed"
+  fi
+}
+
+existing_acme_certificate_available() {
+  [[ "$PUBLISH_SERVER_NAME" != "_" && -n "$PUBLISH_SERVER_NAME" ]] || return 1
+
+  local cert_dir="/etc/letsencrypt/live/$PUBLISH_SERVER_NAME"
+  [[ -f "$cert_dir/fullchain.pem" && -f "$cert_dir/privkey.pem" ]]
 }
 
 maybe_open_public_firewall() {
@@ -1141,12 +1152,19 @@ EOF
 configure_acme_certificate() {
   [[ "$PUBLISH_ACME" == "1" ]] || return 0
 
-  need_cmd certbot
   need_cmd nginx
   need_cmd systemctl
 
   install -d -m 0755 "$ACME_WEBROOT"
   install_acme_renewal_hook
+
+  if [[ "$ACME_STAGING" != "1" ]] && existing_acme_certificate_available; then
+    log "using existing Let's Encrypt certificate for $PUBLISH_SERVER_NAME"
+    return 0
+  fi
+
+  need_cmd certbot
+  [[ -n "$ACME_EMAIL" ]] || die "--publish-acme requires --acme-email unless an existing certificate is already installed"
 
   local certbot_args=(
     certonly
@@ -3558,6 +3576,108 @@ PY
     echo "streams=ok max_time=${streams_max_time}s"
   else
     echo "streams=warning_failed max_time=${streams_max_time}s"
+  fi
+
+  if [[ "$PUBLISH_SERVICE" == "1" && -s "$streams_body" ]] && command -v python3 >/dev/null 2>&1; then
+    local public_origin public_stream public_playlist public_segment
+    public_stream="$(
+      python3 - "$streams_body" <<'PY'
+import json
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+try:
+    doc = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+
+items = doc.get("streams") if isinstance(doc, dict) else doc
+if not isinstance(items, list):
+    raise SystemExit(0)
+
+def truthy(value):
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.lower() in {"true", "ok", "running", "started", "active", "writing"}
+    return False
+
+def score(item):
+    if not isinstance(item, dict):
+        return -1
+    value = 0
+    archive = item.get("archiveStatus") if isinstance(item.get("archiveStatus"), dict) else {}
+    runtime = item.get("runtime") if isinstance(item.get("runtime"), dict) else {}
+    ingest = item.get("ingest") if isinstance(item.get("ingest"), dict) else {}
+    status = item.get("status") if isinstance(item.get("status"), dict) else {}
+    for candidate in (
+        archive.get("writing"),
+        item.get("archiveWriting"),
+        runtime.get("enabled"),
+        runtime.get("running"),
+        status.get("running"),
+        item.get("runtimeEnabled"),
+    ):
+        if truthy(candidate):
+            value += 2
+    for candidate in (
+        ingest.get("status"),
+        status.get("ingest"),
+        item.get("ingestStatus"),
+    ):
+        if truthy(candidate):
+            value += 1
+    return value
+
+best = None
+best_score = -1
+for item in items:
+    if not isinstance(item, dict):
+        continue
+    name = item.get("name") or item.get("id")
+    if not isinstance(name, str) or not name:
+        continue
+    item_score = score(item)
+    if item_score > best_score:
+        best = name
+        best_score = item_score
+
+if best:
+    print(quote(best, safe=""))
+PY
+    )"
+    if [[ -n "$public_stream" ]]; then
+      if [[ "$PUBLISH_ACME" == "1" && "$PUBLISH_SERVER_NAME" != "_" ]]; then
+        public_origin="https://$PUBLISH_SERVER_NAME"
+      elif [[ "$PUBLISH_HTTP_PORT" == "80" ]]; then
+        public_origin="http://127.0.0.1"
+      else
+        public_origin="http://127.0.0.1:$PUBLISH_HTTP_PORT"
+      fi
+      public_playlist="$WORK_DIR/public-live.m3u8"
+      if curl -kfsS --max-time 12 "$public_origin/$public_stream/live.m3u8" > "$public_playlist"; then
+        public_segment="$(awk 'NF && $0 !~ /^#/ && $0 ~ /^\/dvr\// { print; exit }' "$public_playlist")"
+        if [[ -z "$public_segment" ]]; then
+          echo "public_media=warning_no_dvr_segment origin=$public_origin stream=$public_stream"
+        else
+          case "$public_segment" in
+            http://*|https://*) ;;
+            *) public_segment="$public_origin$public_segment" ;;
+          esac
+          if curl -kfsS --max-time 12 -r 0-1023 "$public_segment" >/dev/null; then
+            echo "public_media=ok origin=$public_origin stream=$public_stream"
+          else
+            echo "public_media=segment_failed origin=$public_origin stream=$public_stream segment=$public_segment"
+            failures=$((failures + 1))
+          fi
+        fi
+      else
+        echo "public_media=warning_playlist_failed origin=$public_origin stream=$public_stream"
+      fi
+    else
+      echo "public_media=warning_no_stream_candidate"
+    fi
   fi
 
   if curl -fsS --max-time 8 "${curl_headers[@]}" "$api_base/api/system/history?range=1h" > "$history_body"; then

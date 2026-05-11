@@ -38,6 +38,8 @@ KEEP_WORK_DIR=0
 SKIP_LICENSE_PRECHECK=0
 WAIT_SECONDS="60"
 INSTALLER_ARGS=()
+PUBLISH_SERVICE_MODE="auto"
+PUBLISH_SERVICE_ARGS_APPENDED=0
 
 WORK_DIR=""
 ARTIFACT_DIR=""
@@ -80,6 +82,16 @@ Options:
   --tmp-dir PATH                Default: $TMP_DIR
   --service NAME                Default: $SERVICE
   --port PORT                   Local runtime HTTP port. Default: $PORT
+  --publish-service             Refresh managed nginx publication during update.
+                                If omitted, an existing installer-managed
+                                /etc/nginx/sites-available/sesame-dvr.conf is
+                                detected and preserved automatically.
+  --no-publish-service          Do not auto-detect or refresh nginx publication.
+  --publish-http-port PORT      Public nginx HTTP port passed to installer.
+  --publish-server-name NAME    nginx server_name passed to installer.
+  --publish-acme                Preserve/configure certbot HTTPS publication.
+  --acme-email EMAIL            Email for new Let's Encrypt certificates.
+  --acme-staging                Use Let's Encrypt staging ACME endpoint.
   --wait-seconds SECONDS        Default: $WAIT_SECONDS
   --preflight-only              Verify the selected artifact without switching.
   --force                       Reinstall even if the selected build is already installed.
@@ -224,6 +236,109 @@ apply_install_profile() {
   INSTALLER_ARGS+=("--install-profile" "$profile")
 }
 
+append_publish_installer_arg() {
+  PUBLISH_SERVICE_MODE="explicit"
+  INSTALLER_ARGS+=("$@")
+}
+
+nginx_site_is_sesame_managed() {
+  local site_path="$1"
+  [[ -f "$site_path" ]] || return 1
+
+  if grep -q "Managed by Sesame DVR installer" "$site_path"; then
+    return 0
+  fi
+
+  grep -q "proxy_pass http://127\\.0\\.0\\.1:" "$site_path" &&
+    grep -q "alias .*segments/" "$site_path"
+}
+
+detect_nginx_http_port() {
+  local site_path="$1"
+  awk '
+    $1 == "listen" {
+      value = $2
+      gsub(/;.*/, "", value)
+      gsub(/[^0-9].*/, "", value)
+      if (value != "" && value != "443") {
+        print value
+        exit
+      }
+    }
+  ' "$site_path"
+}
+
+detect_nginx_server_name() {
+  local site_path="$1"
+  awk '
+    $1 == "server_name" {
+      for (i = 2; i <= NF; i++) {
+        value = $i
+        gsub(/;/, "", value)
+        if (value != "" && value != "_") {
+          print value
+          exit
+        }
+      }
+    }
+  ' "$site_path"
+}
+
+detect_nginx_acme_email() {
+  local server_name="$1"
+  local renewal="/etc/letsencrypt/renewal/$server_name.conf"
+  [[ -f "$renewal" ]] || return 0
+
+  awk -F= '
+    $1 ~ /^[[:space:]]*email[[:space:]]*$/ {
+      value = $2
+      sub(/^[[:space:]]+/, "", value)
+      sub(/[[:space:]]+$/, "", value)
+      if (value != "") {
+        print value
+        exit
+      }
+    }
+  ' "$renewal"
+}
+
+maybe_append_detected_publish_service_args() {
+  [[ "$PUBLISH_SERVICE_ARGS_APPENDED" == "0" ]] || return 0
+  PUBLISH_SERVICE_ARGS_APPENDED=1
+
+  [[ "$PUBLISH_SERVICE_MODE" == "auto" ]] || return 0
+
+  local site_path="/etc/nginx/sites-available/sesame-dvr.conf"
+  local enabled_path="/etc/nginx/sites-enabled/sesame-dvr.conf"
+  [[ -f "$site_path" ]] || return 0
+  [[ -e "$enabled_path" ]] || return 0
+  nginx_site_is_sesame_managed "$site_path" || return 0
+
+  local server_name http_port acme_email
+  server_name="$(detect_nginx_server_name "$site_path" || true)"
+  http_port="$(detect_nginx_http_port "$site_path" || true)"
+  acme_email=""
+
+  INSTALLER_ARGS+=(--publish-service)
+  if [[ -n "$http_port" && "$http_port" != "80" ]]; then
+    INSTALLER_ARGS+=(--publish-http-port "$http_port")
+  fi
+  if [[ -n "$server_name" ]]; then
+    INSTALLER_ARGS+=(--publish-server-name "$server_name")
+  fi
+  if grep -Eq 'ssl_certificate[[:space:]]+/etc/letsencrypt/live/' "$site_path"; then
+    INSTALLER_ARGS+=(--publish-acme)
+    if [[ -n "$server_name" ]]; then
+      acme_email="$(detect_nginx_acme_email "$server_name" || true)"
+      if [[ -n "$acme_email" ]]; then
+        INSTALLER_ARGS+=(--acme-email "$acme_email")
+      fi
+    fi
+  fi
+
+  log "detected installer-managed nginx publication; update will refresh it"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --artifact-index-url)
@@ -306,6 +421,37 @@ while [[ $# -gt 0 ]]; do
       PORT="$2"
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
+      ;;
+    --publish-service)
+      append_publish_installer_arg "$1"
+      shift
+      ;;
+    --no-publish-service)
+      PUBLISH_SERVICE_MODE="disabled"
+      shift
+      ;;
+    --publish-http-port)
+      require_arg "$1" "${2:-}"
+      append_publish_installer_arg "$1" "$2"
+      shift 2
+      ;;
+    --publish-server-name)
+      require_arg "$1" "${2:-}"
+      append_publish_installer_arg "$1" "$2"
+      shift 2
+      ;;
+    --publish-acme)
+      append_publish_installer_arg "$1"
+      shift
+      ;;
+    --acme-email)
+      require_arg "$1" "${2:-}"
+      append_publish_installer_arg "$1" "$2"
+      shift 2
+      ;;
+    --acme-staging)
+      append_publish_installer_arg "$1"
+      shift
       ;;
     --wait-seconds)
       require_arg "$1" "${2:-}"
@@ -1652,6 +1798,8 @@ run_installer() {
   else
     write_update_stage "installing" "Running protected artifact installer"
   fi
+
+  maybe_append_detected_publish_service_args
 
   log "running protected artifact ${action[0]}"
   local support_tool_args=()

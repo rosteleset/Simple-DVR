@@ -59,6 +59,9 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
 `--publish-acme`, DNS-имя и email. DNS A/AAAA запись уже должна указывать на
 сервер, а входящие TCP `80` и `443` должны быть открыты на firewall/NAT. ACME
 работает только с реальным доменом, не с `_`, `localhost` или IP-адресом.
+При повторном запуске на сервере с уже выпущенным certbot-сертификатом email
+можно не передавать: installer переиспользует существующие файлы
+`/etc/letsencrypt/live/<domain>/fullchain.pem` и `privkey.pem`.
 
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
@@ -201,6 +204,18 @@ sudo sesame-dvr-license fingerprint --raw
 ```bash
 sudo sesame-dvr-update
 ```
+
+Если сервис опубликован installer-managed nginx site
+`/etc/nginx/sites-available/sesame-dvr.conf`, updater автоматически
+распознаёт это и при update снова передаёт installer'у `--publish-service`.
+Так nginx-конфиг штатно обновляется вместе с runtime, включая новые `/dvr/v/...`
+location'ы для application-volume архива. Для явного управления можно передать
+`--publish-service`, `--publish-server-name`, `--publish-acme` или отключить
+автообнаружение через `--no-publish-service`.
+
+Smoke после update дополнительно проверяет публичный HLS playlist и первый DVR
+segment, если playlist доступен без дополнительной stream-авторизации. Ошибка
+скачивания segment считается проблемой публикации nginx.
 
 Только preflight без переключения release:
 

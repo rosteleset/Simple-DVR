@@ -556,6 +556,9 @@ sudo sesame-dvr-repair
 
 `sesame-dvr-repair` переустанавливает текущий build из artifact index и
 обновляет matching anchor, если он требуется.
+Если публичный доступ был настроен через `--publish-service`, обычный
+`sesame-dvr-update` автоматически обновляет installer-managed nginx site и
+проверяет публичный HLS/DVR segment в smoke.
 
 ### Проверка storage
 

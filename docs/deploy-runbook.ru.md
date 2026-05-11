@@ -508,6 +508,11 @@ Wrapper выбирает matching artifact из того же public
 `protected/index.json`, пропускает уже установленный `buildId`, если не передан
 `--force`, и вызывает `install-protected-artifact.sh --repair`, сохраняя
 `config.json`, `license.json`, `license-lease.json` и renewal state.
+Если на сервере включён installer-managed nginx site
+`/etc/nginx/sites-available/sesame-dvr.conf`, wrapper автоматически сохраняет
+этот режим публикации при update и заново прогоняет nginx config через installer.
+Это нужно, чтобы новые DVR locations вроде `/dvr/v/...` попадали в публичный
+nginx-конфиг без ручного патча.
 
 Публичные endpoints:
 
