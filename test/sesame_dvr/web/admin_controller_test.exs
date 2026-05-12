@@ -58,6 +58,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="delete-orphan-archives")
     assert conn.resp_body =~ "Осиротевшие архивы"
     assert conn.resp_body =~ ~s(src="/i18n/i18n.js")
+    assert conn.resp_body =~ ~s(<option value="hy">Հայերեն</option>)
     refute conn.resp_body =~ ~s(data-page="system")
     assert conn.resp_body =~ ~s(id="page-dashboard")
     assert conn.resp_body =~ ~s(id="page-settings")
