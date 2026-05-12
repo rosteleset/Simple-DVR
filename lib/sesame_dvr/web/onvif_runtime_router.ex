@@ -12,6 +12,7 @@ defmodule SesameDvr.Web.OnvifRuntimeRouter do
 
   plug(Plug.Head)
   plug(SesameDvr.Web.ManagementAuth)
+  plug(:maybe_authorize_onvif_license)
   plug(:match)
   plug(:dispatch)
 
@@ -42,6 +43,20 @@ defmodule SesameDvr.Web.OnvifRuntimeRouter do
   post "/api/onvif/runtime/devices/:id/events/unsubscribe" do
     OnvifController.unsubscribe_events_runtime(conn, id)
   end
+
+  defp maybe_authorize_onvif_license(%Plug.Conn{path_info: ["api", "onvif" | _]} = conn, _opts) do
+    case ControllerHelpers.authorize_license(conn, ["onvif"]) do
+      {:ok, conn} ->
+        conn
+
+      {:error, conn, status, message} ->
+        conn
+        |> send_resp(status, message)
+        |> halt()
+    end
+  end
+
+  defp maybe_authorize_onvif_license(conn, _opts), do: conn
 
   match _ do
     conn

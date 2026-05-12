@@ -411,6 +411,17 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "feature_disabled"
   end
 
+  test "license gate blocks disabled ONVIF feature" do
+    configure_license_guard!(["protected", "archive"])
+
+    conn =
+      conn(:get, "/api/onvif/devices")
+      |> Router.call([])
+
+    assert conn.status == 403
+    assert conn.resp_body =~ "feature_disabled"
+  end
+
   test "maps native WHEP license rejection to a license response", %{
     camera: camera,
     camera_name: camera_name

@@ -313,6 +313,8 @@ defmodule SesameDvr.Web.AdminControllerTest do
     refute js_conn.resp_body =~ "toggleOnvifCapabilities"
     assert js_conn.resp_body =~ "handleOnvifDetailWorkspaceClick"
     assert js_conn.resp_body =~ "openSelectedStreamOnvif"
+    assert js_conn.resp_body =~ "licenseFeatureEnabled(\"onvif\")"
+    assert js_conn.resp_body =~ "ONVIF is disabled by license"
     assert js_conn.resp_body =~ "openStreamFromOnvif"
     assert js_conn.resp_body =~ "/api/onvif/events/subscriptions"
     assert js_conn.resp_body =~ "/api/onvif/events/subscriptions/bulk"

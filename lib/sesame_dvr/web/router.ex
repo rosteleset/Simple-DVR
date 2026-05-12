@@ -46,6 +46,7 @@ defmodule SesameDvr.Web.Router do
   plug(:maybe_send_playback_cors_preflight)
   plug(Plug.Head)
   plug(SesameDvr.Web.ManagementAuth)
+  plug(:maybe_authorize_onvif_license)
   plug(:match)
   plug(:dispatch)
 
@@ -628,6 +629,20 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp track_dvr_request(_conn, _path_parts), do: :ok
+
+  defp maybe_authorize_onvif_license(%Plug.Conn{path_info: ["api", "onvif" | _]} = conn, _opts) do
+    case ControllerHelpers.authorize_license(conn, ["onvif"]) do
+      {:ok, conn} ->
+        conn
+
+      {:error, conn, status, message} ->
+        conn
+        |> send_resp(status, message)
+        |> halt()
+    end
+  end
+
+  defp maybe_authorize_onvif_license(conn, _opts), do: conn
 
   defp dvr_request_type(relative_parts) do
     basename =

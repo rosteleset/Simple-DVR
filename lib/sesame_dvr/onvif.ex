@@ -118,6 +118,26 @@ defmodule SesameDvr.Onvif do
       else: list_event_collectors_local()
   end
 
+  def stop_all_event_collectors(reason \\ :license_feature_disabled) do
+    ids =
+      Store.onvif_devices()
+      |> Enum.map(& &1.id)
+      |> Enum.concat(EventSubscriber.registered_ids())
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    Enum.each(ids, &EventSubscriber.stop/1)
+
+    EventLogStore.append(:warning, "ONVIF event collectors stopped", %{
+      source: "onvif",
+      event: "onvif_event_collectors_stopped",
+      reason: inspect(reason),
+      stopped: length(ids)
+    })
+
+    {:ok, %{stopped: length(ids), reason: inspect(reason)}}
+  end
+
   def bulk_event_collectors(action, ids) when is_list(ids) do
     ids = normalize_ids(ids, @max_event_subscription_batch_size)
 

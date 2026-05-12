@@ -1293,6 +1293,7 @@
         ? "Request license lease renewal now"
         : "Online license renewal is not configured";
     }
+    applyLicensedFeatureVisibility();
 
     const summaryRows = [
       [tr("customer", "Клиент"), license.trusted ? license.customerId : ""],
@@ -1425,6 +1426,45 @@
     if (Array.isArray(value)) return value.join(", ");
     if (value && typeof value === "object") return Object.keys(value).join(", ");
     return "";
+  }
+
+  function licenseEffectiveFeatures(license, lease) {
+    const leaseFeatures = lease && lease.lease && lease.lease.features;
+    if (Array.isArray(leaseFeatures) || (leaseFeatures && typeof leaseFeatures === "object")) return leaseFeatures;
+    if (license && (Array.isArray(license.features) || (license.features && typeof license.features === "object"))) {
+      return license.features;
+    }
+    return null;
+  }
+
+  function licenseFeatureEnabled(feature) {
+    const status = state.licenseStatus || {};
+    if (Object.keys(status).length === 0) return true;
+    if (status.status === "not_required" || (status.offline && status.offline.status === "not_required")) return true;
+    if (status.effective && status.effective.valid === false) return false;
+
+    const features = licenseEffectiveFeatures(status.license || {}, status.lease || {});
+    if (Array.isArray(features)) return features.includes(feature);
+    if (features && typeof features === "object") {
+      const value = features[feature];
+      return value === true || value === "true" || value === 1 || value === "1";
+    }
+    return false;
+  }
+
+  function applyLicensedFeatureVisibility() {
+    const onvifAllowed = licenseFeatureEnabled("onvif");
+    const onvifNav = Array.from(els.topNavItems || []).find((item) => item.dataset.page === "onvif");
+
+    if (onvifNav) {
+      onvifNav.hidden = !onvifAllowed;
+      onvifNav.disabled = !onvifAllowed;
+      onvifNav.setAttribute("aria-disabled", onvifAllowed ? "false" : "true");
+    }
+    if (els.pages && els.pages.onvif) els.pages.onvif.hidden = !onvifAllowed;
+    if (els.openStreamOnvif) els.openStreamOnvif.hidden = !onvifAllowed;
+
+    if (!onvifAllowed && state.activePage === "onvif") switchPage("main");
   }
 
   function licenseEffectiveLimits(license, lease) {
@@ -3872,13 +3912,17 @@
     const hasSelection = Boolean(stream);
     const liveAvailable = livePlaybackAvailable(stream);
     const webRtcReady = webRtcCodecReady(stream);
+    const onvifAllowed = licenseFeatureEnabled("onvif");
     els.startStream.disabled = !hasSelection;
     els.stopStream.disabled = !hasSelection;
     els.restartStream.disabled = !hasSelection;
     els.enableStream.disabled = !hasSelection;
     els.disableStream.disabled = !hasSelection;
     els.deleteStream.disabled = !hasSelection;
-    if (els.openStreamOnvif) els.openStreamOnvif.disabled = !hasSelection;
+    if (els.openStreamOnvif) {
+      els.openStreamOnvif.disabled = !hasSelection || !onvifAllowed;
+      els.openStreamOnvif.hidden = !onvifAllowed;
+    }
     els.playLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
     els.overlayPlayLiveWebrtc.disabled = !liveAvailable || !webRtcReady;
     const liveTitle = hasSelection && !liveAvailable ? liveUnavailableTitle(stream) : "";
@@ -7924,6 +7968,7 @@
   }
 
   async function openOnvifDeviceFromLog(context) {
+    if (!licenseFeatureEnabled("onvif")) throw new Error("ONVIF is disabled by license");
     const id = (context && context.id) || "";
     const host = (context && context.host) || "";
     const label = (context && context.label) || "";
@@ -7958,6 +8003,7 @@
   }
 
   async function openSelectedStreamOnvif() {
+    if (!licenseFeatureEnabled("onvif")) throw new Error("ONVIF is disabled by license");
     const stream = selectedStream();
     if (!stream) throw new Error("Поток не выбран");
     if (state.onvifScanning) throw new Error("Дождитесь завершения сканирования ONVIF");
@@ -9049,6 +9095,10 @@
 
   function switchPage(name) {
     if (!els.pages[name]) return;
+    if (name === "onvif" && !licenseFeatureEnabled("onvif")) {
+      toast("ONVIF is disabled by license");
+      name = "main";
+    }
     state.activePage = name;
     updatePageModeClasses();
     updateAdminRoute();

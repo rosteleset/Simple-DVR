@@ -7,6 +7,7 @@ defmodule SesameDvr.Onvif.Boot do
 
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif
 
   @compact_memory_threshold_bytes 1_000_000
@@ -25,20 +26,32 @@ defmodule SesameDvr.Onvif.Boot do
   def handle_info(:boot, state) do
     _ = Store.reload()
 
-    results = Onvif.start_configured_event_collectors()
-    started = Enum.count(results, & &1.ok)
-    failed = length(results) - started
+    case LicenseGuard.require_feature("onvif") do
+      :ok ->
+        results = Onvif.start_configured_event_collectors()
+        started = Enum.count(results, & &1.ok)
+        failed = length(results) - started
 
-    Logger.info(
-      "Sesame DVR ONVIF boot completed: #{started} event collectors started, #{failed} failed"
-    )
+        Logger.info(
+          "Sesame DVR ONVIF boot completed: #{started} event collectors started, #{failed} failed"
+        )
 
-    EventLogStore.append(:info, "Sesame DVR ONVIF boot completed", %{
-      source: "onvif",
-      event: "onvif_boot_completed",
-      onvifEventCollectors: started,
-      onvifEventCollectorFailures: failed
-    })
+        EventLogStore.append(:info, "Sesame DVR ONVIF boot completed", %{
+          source: "onvif",
+          event: "onvif_boot_completed",
+          onvifEventCollectors: started,
+          onvifEventCollectorFailures: failed
+        })
+
+      {:error, reason} ->
+        Logger.warning("Sesame DVR ONVIF boot skipped by license: #{inspect(reason)}")
+
+        EventLogStore.append(:warning, "Sesame DVR ONVIF boot skipped by license", %{
+          source: "onvif",
+          event: "onvif_boot_license_blocked",
+          reason: inspect(reason)
+        })
+    end
 
     if large_process_heap?() do
       {:noreply, state, :hibernate}

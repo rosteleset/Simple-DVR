@@ -205,6 +205,7 @@ defmodule SesameDvr.LicenseGuard do
 
     state
     |> maybe_apply_blocked_runtime(status)
+    |> maybe_apply_disabled_feature_runtime(status, "onvif")
     |> Map.put(:status, status)
     |> publish_status_cache()
   end
@@ -603,6 +604,42 @@ defmodule SesameDvr.LicenseGuard do
     _ =
       Task.start(fn ->
         invoke_blocked_runtime(blocked_runtime, status)
+      end)
+
+    :ok
+  end
+
+  defp maybe_apply_disabled_feature_runtime(state, status, feature) do
+    if disabled_feature_transition?(state.status, status, feature) do
+      start_disabled_feature_runtime_task(status, feature)
+    end
+
+    state
+  end
+
+  defp disabled_feature_transition?(old_status, new_status, feature) do
+    feature_allowed_for_status?(old_status, feature) != false and
+      feature_allowed_for_status?(new_status, feature) == false
+  end
+
+  defp feature_allowed_for_status?(nil, _feature), do: nil
+
+  defp feature_allowed_for_status?(status, feature) when is_map(status) do
+    with :ok <- require_valid_status(status),
+         :ok <- any_feature_allowed?(status, license_features(status), [to_string(feature)]) do
+      true
+    else
+      {:error, _reason} -> false
+      _other -> false
+    end
+  end
+
+  defp feature_allowed_for_status?(_status, _feature), do: nil
+
+  defp start_disabled_feature_runtime_task(status, feature) do
+    _ =
+      Task.start(fn ->
+        SesameDvr.LicenseBlockedRuntime.apply_disabled_feature(status, feature)
       end)
 
     :ok

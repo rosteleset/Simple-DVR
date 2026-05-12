@@ -4,6 +4,7 @@ defmodule SesameDvr.LicenseBlockedRuntime do
   alias SesameDvr.Camera.Manager
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Onvif
 
   def apply(status) when is_map(status) do
     reason = blocked_reason(status)
@@ -31,6 +32,23 @@ defmodule SesameDvr.LicenseBlockedRuntime do
 
   def apply(_status), do: :ok
 
+  def apply_disabled_feature(status, "onvif") when is_map(status) do
+    with true <- onvif_runtime_available?() do
+      EventLogStore.append(:warning, "ONVIF feature disabled; stopping event collectors", %{
+        source: "license_guard",
+        event: "license_feature_disabled_runtime",
+        feature: "onvif",
+        reason: blocked_reason(status)
+      })
+
+      _ = Onvif.stop_all_event_collectors(:license_feature_disabled)
+    end
+
+    :ok
+  end
+
+  def apply_disabled_feature(_status, _feature), do: :ok
+
   defp stop_camera(camera_name, reason) when is_binary(camera_name) do
     case Manager.stop_runtime(camera_name) do
       :ok ->
@@ -57,6 +75,12 @@ defmodule SesameDvr.LicenseBlockedRuntime do
     Process.whereis(SesameDvr.Config.Store) != nil and
       Process.whereis(SesameDvr.Registry) != nil and
       Process.whereis(SesameDvr.CameraDynamicSupervisor) != nil
+  end
+
+  defp onvif_runtime_available? do
+    Process.whereis(SesameDvr.Config.Store) != nil and
+      Process.whereis(SesameDvr.Registry) != nil and
+      Process.whereis(SesameDvr.OnvifEventDynamicSupervisor) != nil
   end
 
   defp blocked_reason(status) do
