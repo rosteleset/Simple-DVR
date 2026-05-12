@@ -21,6 +21,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.Router
+  alias SesameDvr.Web.StatusController
 
   @license_now ~U[2026-04-28 12:00:00Z]
   @license_version %{
@@ -730,8 +731,21 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
 
-    assert [%{"stream" => ^camera_name, "ranges" => [%{"from" => _, "duration" => _}]}] =
+    assert [%{"stream" => ^camera_name, "ranges" => [%{"from" => _, "duration" => duration}]}] =
              Jason.decode!(conn.resp_body)
+
+    assert is_integer(duration)
+  end
+
+  test "normalizes recording range durations for JSON response" do
+    assert [
+             %{from: 1000, duration: 5, extra: "kept"},
+             %{"from" => 2000, "duration" => 1}
+           ] =
+             StatusController.normalize_ranges_for_response([
+               %{from: 1000.9, duration: 4.75, extra: "kept"},
+               %{"from" => 2000.1, "duration" => 0.25}
+             ])
   end
 
   test "returns archive gap reasons for unavailable storage volumes", %{

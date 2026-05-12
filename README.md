@@ -122,6 +122,8 @@ Playback and media endpoints (`m3u8`, `/dvr/...`, `/dvr/v/...`, previews,
 recording status, and archive MP4 export) include CORS headers for cross-origin
 player pages.
 Management API endpoints under `/api/...` do not expose CORS headers.
+`recording_status.json` returns Flussonic-compatible archive ranges with integer
+Unix `from` values and integer `duration` values in seconds.
 
 For full API and deployment details, see [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md).
 

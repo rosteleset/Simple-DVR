@@ -36,7 +36,8 @@ defmodule SesameDvr.Web.StatusController do
 
     %{
       stream: camera_name,
-      ranges: CatalogReader.ranges(config, camera_name, view: view),
+      ranges:
+        normalize_ranges_for_response(CatalogReader.ranges(config, camera_name, view: view)),
       gapReasons: CatalogReader.gap_reasons(config, camera_name, view: view),
       unavailableVolumes: view.unavailableVolumes
     }
@@ -50,10 +51,43 @@ defmodule SesameDvr.Web.StatusController do
 
   defp legacy_archive_status(camera_name) do
     case SegmentIndex.ranges(camera_name) do
-      nil -> nil
-      ranges -> %{stream: camera_name, ranges: ranges, gapReasons: []}
+      nil ->
+        nil
+
+      ranges ->
+        %{stream: camera_name, ranges: normalize_ranges_for_response(ranges), gapReasons: []}
     end
   end
+
+  @doc false
+  def normalize_ranges_for_response(ranges) when is_list(ranges) do
+    Enum.map(ranges, &normalize_range/1)
+  end
+
+  def normalize_ranges_for_response(ranges), do: ranges
+
+  defp normalize_range(%{from: from, duration: duration} = range) do
+    %{range | from: integer_from(from), duration: integer_duration(duration)}
+  end
+
+  defp normalize_range(%{"from" => from, "duration" => duration} = range) do
+    %{range | "from" => integer_from(from), "duration" => integer_duration(duration)}
+  end
+
+  defp normalize_range(range), do: range
+
+  defp integer_from(value) when is_integer(value), do: value
+  defp integer_from(value) when is_float(value), do: floor(value)
+  defp integer_from(value), do: value
+
+  defp integer_duration(value) when is_integer(value), do: value
+
+  defp integer_duration(value) when is_float(value) and value > 0 do
+    max(1, round(value))
+  end
+
+  defp integer_duration(value) when is_number(value), do: max(0, round(value))
+  defp integer_duration(value), do: value
 
   def motion_events(conn, camera_name) do
     Profiling.span("web.status_controller.motion_events", %{camera: camera_name}, fn ->

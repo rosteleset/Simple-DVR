@@ -870,6 +870,9 @@ DELETE /<camera>/whep/<session_id>
 
 `/<camera>/motion_events.json` принимает `from`/`to` в Unix seconds и отдаёт только запрошенный кусок событий движения. Embed-плеер при первом открытии показывает окно 12 часов вокруг live-точки и загружает события только для видимой части шкалы, чтобы не читать всю ONVIF-историю.
 
+`/<camera>/recording_status.json` отдаёт совместимые с Flussonic диапазоны
+архива; в каждом range поля `from` и `duration` отдаются целыми Unix seconds.
+
 Для административного API `GET /api/onvif/devices/:id/events` параметры `page`/`pageSize` и `before`/`after` загружают список кусками. `timelineFrom`/`timelineTo` задают отдельный кусок `timelineEvents`, `timelineCarry=true` добавляет последнее событие перед началом окна для восстановления состояния, а `events=false` отключает выдачу страницы списка и используется для лёгких timeline-only запросов.
 
 Archive/data endpoints:

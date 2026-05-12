@@ -152,6 +152,8 @@ Playback/media endpoints (`m3u8`, `/dvr/...`, `/dvr/v/...`, previews,
 recording status и выгрузка archive MP4) отдают CORS headers для player-страниц
 на другом origin.
 Management API endpoints под `/api/...` CORS headers не отдают.
+`recording_status.json` отдаёт совместимые с Flussonic диапазоны архива, где
+Unix `from` и `duration` в секундах всегда являются integer.
 
 Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
 Миграция с `elexir-membrane` на native WebRTC ветку описана отдельно:
