@@ -3547,6 +3547,10 @@ label {
   margin-top: 18px;
 }
 
+.dashboard-chart-grid .chart-card + .chart-card {
+  margin-top: 0;
+}
+
 .section-head {
   margin-bottom: 16px;
 }
