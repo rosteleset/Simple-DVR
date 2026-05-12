@@ -30,15 +30,6 @@ defmodule SesameDvr.Ingest.FileContract do
     archive_camera_path(config, camera)
   end
 
-  def producer_staging_root(%Config{} = config) do
-    Path.join(config.dvr_root, "tmp/ingest")
-  end
-
-  def producer_staging_camera_path(%Config{} = config, %Camera{name: camera_name})
-      when is_binary(camera_name) do
-    Path.join(producer_staging_root(config), camera_name)
-  end
-
   def archive_segment_path(%Config{} = config, %Camera{} = camera, unix_ms)
       when is_integer(unix_ms) and unix_ms >= 0 do
     with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(unix_ms) do

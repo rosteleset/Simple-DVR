@@ -879,14 +879,9 @@ runtime start/stop/enable/disable через API/UI. Default в runtime тоже
 
 `ffmpeg_nif` по умолчанию пишет self-initializing `.fmp4` сразу в archive через
 native direct writer. Это важно для больших инсталляций: старый HLS-fragment
-bridge через `/var/dvr/tmp/ingest` больше не является runtime fallback,
-потому что он может накопить сотни гигабайт staging-файлов, если BEAM
-committer не успевает. Diagnostic fallback:
-
-```bash
-# Оставить native `.fmp4` staging, но коммитить его из BEAM.
-SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0
-```
+bridge и BEAM `.fmp4` committer fallback через `/var/dvr/tmp/ingest` больше не
+являются runtime path, потому что они могут накопить сотни гигабайт
+staging-файлов, если committer не успевает.
 
 ONVIF event JSONL по умолчанию хранится в `dvrRoot/onvif-events`, то есть на
 RBT в `/var/dvr/onvif-events`. `SESAME_DVR_ONVIF_EVENTS_DIR` обычно не нужен;

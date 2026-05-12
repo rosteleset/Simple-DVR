@@ -562,12 +562,12 @@ Legacy URLs may remain supported while old player/cache links exist:
   - NIF atomically renames the temp file to the final segment filename;
   - volume selection, fallback, index/catalog updates, and cleanup remain in
     the existing Elixir path;
-  - direct writer is the default production path for storage configs;
+  - direct writer is the production path;
   - the legacy HLS-fragment bridge through `/var/dvr/tmp/ingest` was removed
     from the runtime path after production staging growth exposed its failure
     mode;
-  - diagnostic fallback to the BEAM `.fmp4` committer is available with
-    `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
+  - the BEAM `.fmp4` committer staging fallback was removed too, so direct ingest
+    no longer writes runtime artifacts under `/var/dvr/tmp/ingest`.
 - [x] Remove the `ffmpeg_nif` HLS-fragment committer bridge from runtime:
   - the bridge used to write NIF fragments into DVR temp staging;
   - the bridge used to combine `init.mp4 + .m4s` into a self-initializing
@@ -904,10 +904,9 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ## Главные риски
 
-- Native direct fMP4 writer in `ffmpeg_nif` is the default production path for
-  storage configs. The legacy HLS-fragment committer bridge was removed from
-  the runtime path; the BEAM `.fmp4` committer fallback is available by setting
-  `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
+- Native direct fMP4 writer in `ffmpeg_nif` is the production path. The legacy
+  HLS-fragment bridge and BEAM `.fmp4` committer fallback through
+  `/var/dvr/tmp/ingest` were removed from the runtime path.
 - Catalog and hour indexes are cache-like but operationally important. Startup
   audit and recovery must be reliable before production rollout.
 - Partial retention must not race active writer. Current/previous hour needs

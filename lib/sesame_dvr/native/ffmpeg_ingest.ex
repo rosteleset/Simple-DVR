@@ -285,7 +285,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.fetch!(opts, :segment_duration),
       Map.get(opts, :rtsp_transport_tcp, false),
       Map.get(opts, :copy_audio, true),
-      Map.get(opts, :output_mode, "hls_fmp4_fragments"),
+      Map.get(opts, :output_mode, "archive_fmp4_direct"),
       Map.get(opts, :target_request_pid)
     )
   rescue
