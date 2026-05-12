@@ -404,6 +404,10 @@ defmodule SesameDvr.Web.Router do
     PlayerController.index(conn, camera)
   end
 
+  get "/:camera/playback_info.json" do
+    PlayerController.playback_info(conn, camera)
+  end
+
   post "/:camera/whep/" do
     WhepController.play(conn, camera)
   end
@@ -555,6 +559,7 @@ defmodule SesameDvr.Web.Router do
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "embed.html"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.mp4"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "playback_info.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "recording_status.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_events.json"]}), do: true
 

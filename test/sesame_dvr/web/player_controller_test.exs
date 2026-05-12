@@ -4,6 +4,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
   import Plug.Conn
   import Plug.Test
 
+  alias SesameDvr.Camera.FFprobeStore
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.OnvifDevice
@@ -21,6 +23,12 @@ defmodule SesameDvr.Web.PlayerControllerTest do
 
     :sys.replace_state(Store, fn _old_state -> config end)
 
+    on_exit(fn ->
+      FFprobeStore.clear("cam1")
+      RuntimeState.clear("cam1")
+      RuntimeState.clear_status("cam1")
+    end)
+
     :ok
   end
 
@@ -32,7 +40,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert conn.resp_body =~ "Sesame DVR Player"
     refute conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
     assert conn.resp_body =~ ~s(id="player-video")
-    assert conn.resp_body =~ ~s(id="status-pill">ready)
+    assert conn.resp_body =~ ~s(id="status-pill")
+    assert conn.resp_body =~ ~s(id="playback-mode-menu")
     assert conn.resp_body =~ ~s(id="preview-canvas")
     assert conn.resp_body =~ ~s(id="timeline-selection")
     assert conn.resp_body =~ ~s(id="selection-start")
@@ -53,6 +62,10 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "playArchiveAt"
     assert js_conn.resp_body =~ "recording_status.json"
     assert js_conn.resp_body =~ "motion_events.json"
+    assert js_conn.resp_body =~ "playback_info.json"
+    assert js_conn.resp_body =~ "playWebRtcLive"
+    assert js_conn.resp_body =~ "Live WebRTC"
+    assert js_conn.resp_body =~ "Live HLS"
     assert js_conn.resp_body =~ "withPlaybackToken"
     assert js_conn.resp_body =~ "updateExportSelection"
     assert js_conn.resp_body =~ "exportSelectionEnabled"
@@ -84,6 +97,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
+    assert css_conn.resp_body =~ ".playback-mode-menu"
     assert css_conn.resp_body =~ ".timeline-selection"
     assert css_conn.resp_body =~ ".selection-toggle.is-active"
     assert css_conn.resp_body =~ ".video-overlay-actions:hover .overlay-button"
@@ -95,6 +109,44 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".player-app:fullscreen"
     assert css_conn.resp_body =~ ".player-app.is-fullscreen-fallback"
     refute css_conn.resp_body =~ ".player-copyright"
+  end
+
+  test "serves public playback info for embed live mode selection" do
+    RuntimeState.put_status("cam1", %{running: true, ffmpeg_started_at_unix: 1_777_658_400})
+
+    FFprobeStore.complete("cam1", "rtsp://example.invalid/stream", [], %{
+      status: "ok",
+      timestamp: "2026-05-01T18:00:00Z",
+      streams: [
+        %{
+          "codec_type" => "video",
+          "codec_name" => "h264",
+          "width" => 1920,
+          "height" => 1080
+        },
+        %{
+          "codec_type" => "audio",
+          "codec_name" => "pcm_alaw"
+        }
+      ],
+      format: %{}
+    })
+
+    conn = conn(:get, "/cam1/playback_info.json") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "stream" => "cam1",
+             "live" => %{"hls" => true, "running" => true},
+             "webrtc" => %{
+               "available" => true,
+               "running" => true,
+               "videoCodec" => "h264",
+               "audioCodec" => "pcma",
+               "reason" => nil
+             }
+           } = Jason.decode!(conn.resp_body)
   end
 
   test "serves ONVIF motion intervals for embed player timeline" do
@@ -230,6 +282,11 @@ defmodule SesameDvr.Web.PlayerControllerTest do
 
     denied_conn = conn(:get, "/cam1/embed.html?dvr=true") |> Router.call([])
     allowed_conn = conn(:get, "/cam1/embed.html?dvr=true&token=secret-token") |> Router.call([])
+    denied_playback_info_conn = conn(:get, "/cam1/playback_info.json") |> Router.call([])
+
+    allowed_playback_info_conn =
+      conn(:get, "/cam1/playback_info.json?token=secret-token") |> Router.call([])
+
     denied_events_conn = conn(:get, "/cam1/motion_events.json") |> Router.call([])
 
     allowed_events_conn =
@@ -237,6 +294,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
 
     assert denied_conn.status == 403
     assert allowed_conn.status == 200
+    assert denied_playback_info_conn.status == 403
+    assert allowed_playback_info_conn.status == 200
     assert denied_events_conn.status == 403
     assert allowed_events_conn.status == 200
   end

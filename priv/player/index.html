@@ -16,7 +16,18 @@
             <h1 id="camera-title">Sesame DVR</h1>
             <p id="mode-label">Live</p>
           </div>
-          <div class="status-pill" id="status-pill">ready</div>
+          <div class="playback-mode-switch">
+            <button
+              class="status-pill"
+              id="status-pill"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >
+              ready
+            </button>
+            <div class="playback-mode-menu" id="playback-mode-menu" role="menu" hidden></div>
+          </div>
         </div>
         <button class="center-play is-visible" id="center-play" type="button" aria-label="Play">
           <span></span>

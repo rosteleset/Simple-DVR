@@ -167,6 +167,7 @@ video {
 }
 
 .status-pill {
+  display: block;
   max-width: 42vw;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -177,6 +178,53 @@ video {
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.playback-mode-switch {
+  position: relative;
+  pointer-events: auto;
+}
+
+.playback-mode-switch .status-pill {
+  cursor: pointer;
+}
+
+.playback-mode-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 10;
+  display: grid;
+  min-width: 142px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  background: rgba(12, 13, 16, 0.95);
+  box-shadow: var(--shadow);
+}
+
+.playback-mode-menu[hidden] {
+  display: none;
+}
+
+.playback-mode-option {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0;
+  background: transparent;
+  padding: 9px 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.playback-mode-option:last-child {
+  border-bottom: 0;
+}
+
+.playback-mode-option.is-active {
+  background: rgba(34, 181, 115, 0.22);
+  color: #d9ffec;
 }
 
 .status-pill.is-live {

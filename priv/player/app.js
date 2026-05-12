@@ -38,6 +38,12 @@
     mode: "idle",
     hls: null,
     hlsContext: null,
+    livePlaybackMode: "hls",
+    playbackInfo: null,
+    playbackInfoLoaded: false,
+    playbackInfoLoading: null,
+    webrtcContext: null,
+    webrtcRuntimeUnavailable: false,
     ranges: [],
     archiveGapReasons: [],
     allStart: null,
@@ -89,6 +95,7 @@
     cameraTitle: document.getElementById("camera-title"),
     modeLabel: document.getElementById("mode-label"),
     status: document.getElementById("status-pill"),
+    playbackModeMenu: document.getElementById("playback-mode-menu"),
     centerPlay: document.getElementById("center-play"),
     controls: document.getElementById("controls"),
     timelinePanel: document.getElementById("timeline-panel"),
@@ -138,19 +145,20 @@
     updateClock();
     if (!state.autoplay && !state.requestedStart) setStatus("ready", "");
 
+    const playbackInfoReady = loadPlaybackInfo().catch(() => {});
     if (state.dvrEnabled) {
       loadRanges().finally(() => {
         if (state.requestedStart) {
           guarded(() => playArchiveAt(state.requestedStart));
         } else if (state.autoplay) {
-          guarded(playLive);
+          playbackInfoReady.finally(() => guarded(playLive));
         }
       });
       state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
       state.rangeGrowthTimer = window.setInterval(optimisticGrowLatestRange, RANGE_GROWTH_MS);
       state.motionTimer = window.setInterval(() => guarded(invalidateMotionIntervals), RANGE_REFRESH_MS);
     } else if (state.autoplay) {
-      guarded(playLive);
+      playbackInfoReady.finally(() => guarded(playLive));
     }
 
     if (!state.autoplay && !state.requestedStart) guarded(loadInitialPreview);
@@ -183,6 +191,15 @@
     els.playToggle.addEventListener("click", () => guarded(togglePlayback));
     els.centerPlay.addEventListener("click", () => guarded(togglePlayback));
     els.liveButton.addEventListener("click", () => guarded(activateLive));
+    els.status?.addEventListener("click", (event) => {
+      event.stopPropagation();
+      togglePlaybackModeMenu();
+    });
+    els.playbackModeMenu?.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const button = event.target.closest("[data-playback-mode]");
+      if (button) guarded(() => selectPlaybackMode(button.dataset.playbackMode));
+    });
     els.seekBack.addEventListener("click", () => guarded(() => seekRelative(-SEEK_STEP_SECONDS)));
     els.seekForward.addEventListener("click", () => guarded(() => seekRelative(SEEK_STEP_SECONDS)));
     els.speedSelect.addEventListener("change", applySelectedPlaybackRate);
@@ -243,6 +260,7 @@
     document.addEventListener("pointermove", handleDocumentPointerMove, { passive: true });
     document.addEventListener("pointerup", handleDocumentPointerRelease, { passive: true });
     document.addEventListener("pointercancel", handleDocumentPointerRelease, { passive: true });
+    document.addEventListener("click", closePlaybackModeMenu);
     window.addEventListener("resize", redrawInitialPreview);
     window.addEventListener("resize", updateFullscreenControlsVisibility);
     window.addEventListener("beforeunload", cleanup);
@@ -337,6 +355,35 @@
     if (!els.previewCanvas) return;
     els.previewCanvas.classList.remove("is-visible");
     state.previewImage = null;
+  }
+
+  async function loadPlaybackInfo(force = false) {
+    if (state.playbackInfoLoading && !force) return state.playbackInfoLoading;
+
+    const request = fetch(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/playback_info.json`), {
+      headers: { accept: "application/json" }
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const info = await response.json();
+        state.playbackInfo = info && typeof info === "object" ? info : null;
+        state.playbackInfoLoaded = true;
+        state.webrtcRuntimeUnavailable = false;
+        renderPlaybackModeMenu();
+        return state.playbackInfo;
+      })
+      .catch((error) => {
+        state.playbackInfoLoaded = true;
+        state.playbackInfo = null;
+        renderPlaybackModeMenu();
+        throw error;
+      })
+      .finally(() => {
+        if (state.playbackInfoLoading === request) state.playbackInfoLoading = null;
+      });
+
+    state.playbackInfoLoading = request;
+    return request;
   }
 
   async function loadRanges() {
@@ -1241,7 +1288,83 @@
     setTimelineView(Math.round(anchorUnix - safeSpan * safeRatio), safeSpan);
   }
 
-  async function playLive() {
+  function togglePlaybackModeMenu() {
+    if (!els.playbackModeMenu) return;
+    if (els.playbackModeMenu.hidden) {
+      renderPlaybackModeMenu();
+      els.playbackModeMenu.hidden = false;
+      els.status?.setAttribute("aria-expanded", "true");
+    } else {
+      closePlaybackModeMenu();
+    }
+  }
+
+  function closePlaybackModeMenu() {
+    if (!els.playbackModeMenu || els.playbackModeMenu.hidden) return;
+    els.playbackModeMenu.hidden = true;
+    els.status?.setAttribute("aria-expanded", "false");
+  }
+
+  function renderPlaybackModeMenu() {
+    if (!els.playbackModeMenu) return;
+    const options = [];
+    if (state.dvrEnabled) options.push({ mode: "archive", label: "Archive" });
+    options.push({ mode: "live-hls", label: "Live HLS" });
+    if (webRtcLiveAvailable()) options.push({ mode: "live-webrtc", label: "Live WebRTC" });
+
+    const activeMode = currentPlaybackMode();
+    els.playbackModeMenu.replaceChildren(
+      ...options.map((option) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("role", "menuitem");
+        button.dataset.playbackMode = option.mode;
+        button.className = "playback-mode-option";
+        if (option.mode === activeMode) button.classList.add("is-active");
+        button.textContent = option.label;
+        return button;
+      })
+    );
+  }
+
+  function currentPlaybackMode() {
+    if (state.mode === "archive") return "archive";
+    if (state.mode === "live" && state.livePlaybackMode === "webrtc") return "live-webrtc";
+    return "live-hls";
+  }
+
+  async function selectPlaybackMode(mode) {
+    closePlaybackModeMenu();
+    if (mode === "archive") {
+      if (!state.dvrEnabled) return;
+      if (state.mode === "archive") return;
+      if (state.ranges.length === 0) await loadRanges();
+      const target = archiveMenuTarget();
+      if (!target) throw new Error("Нет записи на выбранное время");
+      return playArchiveAt(target);
+    }
+    if (mode === "live-webrtc") return playLive("webrtc");
+    return playLive("hls");
+  }
+
+  function archiveMenuTarget() {
+    if (!state.dvrEnabled) return null;
+    const current = currentPlaybackUnix();
+    const fromCurrent = Number.isFinite(current) ? availableArchiveTime(current - 5) : null;
+    if (fromCurrent) return fromCurrent;
+    const last = lastRangeEnd();
+    return Number.isFinite(last) ? availableArchiveTime(last - 5) : null;
+  }
+
+  function defaultLivePlaybackMode() {
+    return webRtcLiveAvailable() ? "webrtc" : "hls";
+  }
+
+  function livePlaybackActive() {
+    return Boolean(state.hlsContext?.live || state.webrtcContext?.live);
+  }
+
+  async function playLive(preferredMode = defaultLivePlaybackMode()) {
     state.mode = "live";
     state.archiveStart = null;
     state.archiveEnd = null;
@@ -1256,11 +1379,21 @@
     els.speedSelect.value = "1";
     els.video.playbackRate = 1;
     updateJumpInput();
-    await playHls(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/live.m3u8`), "Live", { live: true });
+    if (preferredMode === "webrtc" && webRtcLiveAvailable()) {
+      try {
+        await playWebRtcLive();
+        return;
+      } catch (error) {
+        state.webrtcRuntimeUnavailable = true;
+        renderPlaybackModeMenu();
+        setStatus(error.message || "WebRTC unavailable", "error");
+      }
+    }
+    await playLiveHls();
   }
 
   async function activateLive() {
-    if (state.mode !== "live" || !state.hlsContext?.live) return playLive();
+    if (state.mode !== "live" || !livePlaybackActive()) return playLive();
 
     state.archiveStart = null;
     state.archiveEnd = null;
@@ -1271,7 +1404,7 @@
     renderTimeline();
     updateClock();
     updateJumpInput();
-    els.modeLabel.textContent = "Live";
+    els.modeLabel.textContent = state.livePlaybackMode === "webrtc" ? "Live WebRTC" : "Live HLS";
     els.liveButton.classList.add("is-live");
     updateArchivePlaybackToggle();
     els.speedSelect.value = "1";
@@ -1293,6 +1426,7 @@
     state.mode = "archive";
     state.archiveStart = start;
     state.archiveEnd = end;
+    state.livePlaybackMode = "hls";
     if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) resetMotionPlaybackWindows();
     state.liveFollow = false;
     state.playheadUnix = start;
@@ -1312,8 +1446,186 @@
     }
   }
 
+  async function playLiveHls() {
+    state.livePlaybackMode = "hls";
+    els.modeLabel.textContent = "Live HLS";
+    await playHls(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/live.m3u8`), "Live HLS", { live: true });
+  }
+
+  async function playWebRtcLive() {
+    if (!webRtcLiveAvailable()) throw new Error("Live WebRTC недоступен");
+    hideInitialPreview();
+    stopHls();
+    stopWebRtc();
+    clearPlaybackWatchdog();
+    state.livePlaybackMode = "webrtc";
+    els.modeLabel.textContent = "Live WebRTC";
+    setStatus("loading", "");
+
+    const pc = new RTCPeerConnection();
+    const media = new MediaStream();
+    const context = {
+      pc,
+      media,
+      live: true,
+      label: "Live WebRTC",
+      sessionUrl: null
+    };
+    state.webrtcContext = context;
+    els.video.srcObject = media;
+
+    try {
+      const videoTransceiver = pc.addTransceiver("video", { direction: "recvonly" });
+      preferWebRtcVideoCodec(videoTransceiver);
+
+      const audioCodec = selectedWebRtcAudioCodec();
+      if (webRtcAudioAvailable(audioCodec)) {
+        const audioTransceiver = pc.addTransceiver("audio", { direction: "recvonly" });
+        preferWebRtcAudioCodec(audioTransceiver, audioCodec);
+      }
+
+      pc.ontrack = (event) => {
+        if (state.webrtcContext !== context) return;
+        media.addTrack(event.track);
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitIceComplete(pc);
+
+      const response = await fetch(whepUrl(), {
+        method: "POST",
+        headers: { "content-type": "application/sdp", accept: "application/sdp" },
+        body: pc.localDescription.sdp
+      });
+      if (!response.ok) throw new Error(whepError(response.status));
+
+      context.sessionUrl = response.headers.get("location");
+      const answer = await response.text();
+      await pc.setRemoteDescription({ type: "answer", sdp: answer });
+      await maybePlay();
+      setStatus("Live WebRTC", "live");
+      renderPlaybackModeMenu();
+    } catch (error) {
+      if (state.webrtcContext === context) stopWebRtc();
+      throw error;
+    }
+  }
+
+  function whepUrl() {
+    return withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/whep/`);
+  }
+
+  function selectedWebRtcVideoCodec() {
+    return normalizeCodec(state.playbackInfo?.webrtc?.videoCodec);
+  }
+
+  function selectedWebRtcAudioCodec() {
+    return webRtcAudioCodec(state.playbackInfo?.webrtc?.audioCodec);
+  }
+
+  function webRtcLiveAvailable() {
+    if (state.webrtcRuntimeUnavailable) return false;
+    if (!window.RTCPeerConnection) return false;
+    const info = state.playbackInfo?.webrtc;
+    if (!info || info.available !== true) return false;
+    return webRtcVideoAvailable(selectedWebRtcVideoCodec());
+  }
+
+  function webRtcVideoAvailable(videoCodec) {
+    if (["h264", "avc", "avc1"].includes(videoCodec)) return true;
+    if (hevcCodec(videoCodec)) return browserSupportsAnyWebRtcMime("video", ["video/h265", "video/hevc"]);
+    return false;
+  }
+
+  function webRtcAudioCodec(audioCodec) {
+    const codec = normalizeCodec(audioCodec);
+    if (["pcma", "pcm_alaw", "alaw", "g711a"].includes(codec)) return "pcma";
+    if (["pcmu", "pcm_mulaw", "mulaw", "g711u"].includes(codec)) return "pcmu";
+    return "";
+  }
+
+  function webRtcAudioAvailable(audioCodec) {
+    if (audioCodec === "pcma") return browserSupportsAnyWebRtcMime("audio", ["audio/pcma"]);
+    if (audioCodec === "pcmu") return browserSupportsAnyWebRtcMime("audio", ["audio/pcmu"]);
+    return false;
+  }
+
+  function hevcCodec(videoCodec) {
+    return ["hevc", "h265", "hvc1", "hev1"].includes(videoCodec);
+  }
+
+  function browserSupportsAnyWebRtcMime(kind, mimeTypes) {
+    const capabilities = window.RTCRtpReceiver?.getCapabilities?.(kind);
+    const codecs = Array.isArray(capabilities?.codecs) ? capabilities.codecs : [];
+    const normalizedMimeTypes = mimeTypes.map(normalizeCodec);
+    return codecs.some((codec) => normalizedMimeTypes.includes(normalizeCodec(codec.mimeType)));
+  }
+
+  function preferWebRtcVideoCodec(transceiver) {
+    const videoCodec = selectedWebRtcVideoCodec();
+    const preferredMimes = hevcCodec(videoCodec)
+      ? ["video/h265", "video/hevc"]
+      : ["video/h264"];
+    preferWebRtcCodec(transceiver, "video", preferredMimes);
+  }
+
+  function preferWebRtcAudioCodec(transceiver, audioCodec) {
+    const preferredMimes =
+      audioCodec === "pcma" ? ["audio/pcma"] : audioCodec === "pcmu" ? ["audio/pcmu"] : [];
+    preferWebRtcCodec(transceiver, "audio", preferredMimes);
+  }
+
+  function preferWebRtcCodec(transceiver, kind, preferredMimes) {
+    if (!transceiver.setCodecPreferences || !window.RTCRtpReceiver?.getCapabilities) return;
+    if (!Array.isArray(preferredMimes) || preferredMimes.length === 0) return;
+
+    const capabilities = window.RTCRtpReceiver.getCapabilities(kind);
+    const codecs = Array.isArray(capabilities?.codecs) ? capabilities.codecs : [];
+    const normalizedPreferred = preferredMimes.map(normalizeCodec);
+    const preferred = codecs.filter((codec) =>
+      normalizedPreferred.includes(normalizeCodec(codec.mimeType))
+    );
+    if (preferred.length === 0) return;
+
+    const rest = codecs.filter((codec) =>
+      !normalizedPreferred.includes(normalizeCodec(codec.mimeType))
+    );
+    try {
+      transceiver.setCodecPreferences([...preferred, ...rest]);
+    } catch (_error) {
+      // Some browsers expose receive codecs that they still reject in preferences.
+    }
+  }
+
+  function waitIceComplete(pc) {
+    if (pc.iceGatheringState === "complete") return Promise.resolve();
+    return new Promise((resolve) => {
+      const timeout = window.setTimeout(done, 3000);
+      pc.addEventListener("icegatheringstatechange", () => {
+        if (pc.iceGatheringState === "complete") done();
+      });
+      function done() {
+        window.clearTimeout(timeout);
+        resolve();
+      }
+    });
+  }
+
+  function whepError(status) {
+    if (status === 404) return "WHEP HTTP 404";
+    if (status === 415) return "WebRTC codec unsupported";
+    if (status === 503) return "WebRTC unavailable";
+    return `WHEP HTTP ${status}`;
+  }
+
+  function normalizeCodec(value) {
+    return String(value || "").trim().toLowerCase();
+  }
+
   async function playHls(url, label, options = {}) {
     hideInitialPreview();
+    stopWebRtc();
     stopHls();
     const progress = playbackProgressSample();
     const context = {
@@ -1490,6 +1802,11 @@
 
   function handleVideoError() {
     const context = state.hlsContext;
+    if (!context && state.webrtcContext?.live) {
+      state.webrtcRuntimeUnavailable = true;
+      playLive("hls").catch((error) => setStatus(error.message || String(error), "error"));
+      return;
+    }
     if (!context || (!els.video.src && !els.video.srcObject)) return;
 
     if (context.live) {
@@ -1969,6 +2286,12 @@
   }
 
   function handleDocumentKeyboard(event) {
+    if (event.key === "Escape" && !els.playbackModeMenu?.hidden) {
+      event.preventDefault();
+      closePlaybackModeMenu();
+      return;
+    }
+
     if (event.key === "Escape" && state.fullscreenFallback) {
       event.preventDefault();
       setFullscreenFallback(false);
@@ -2114,9 +2437,15 @@
     els.status.textContent = message;
     els.status.classList.toggle("is-live", type === "live");
     els.status.classList.toggle("is-error", type === "error");
+    renderPlaybackModeMenu();
   }
 
   function restorePlaybackStatus() {
+    if (state.webrtcContext?.label) {
+      setStatus(state.webrtcContext.label, state.webrtcContext.live ? "live" : "");
+      return;
+    }
+
     if (state.hlsContext?.label) {
       setStatus(state.hlsContext.label, state.hlsContext.live ? "live" : "");
       return;
@@ -2415,7 +2744,36 @@
     els.video.load();
   }
 
+  function stopWebRtc() {
+    const context = state.webrtcContext;
+    if (!context) return;
+    state.webrtcContext = null;
+
+    if (context.sessionUrl) {
+      fetch(withPlaybackToken(context.sessionUrl), { method: "DELETE", keepalive: true }).catch(() => {});
+    }
+
+    if (context.media && typeof context.media.getTracks === "function") {
+      context.media.getTracks().forEach((track) => track.stop());
+    }
+
+    if (context.pc) {
+      try {
+        context.pc.close();
+      } catch (_error) {
+        // Closing an already closed peer connection is harmless.
+      }
+    }
+
+    if (els.video.srcObject === context.media) {
+      els.video.pause();
+      els.video.srcObject = null;
+      els.video.load();
+    }
+  }
+
   function cleanup() {
+    stopWebRtc();
     stopHls();
     if (state.rangeTimer) window.clearInterval(state.rangeTimer);
     if (state.rangeGrowthTimer) window.clearInterval(state.rangeGrowthTimer);
@@ -2423,6 +2781,7 @@
     if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
     if (state.liveTimer) window.clearInterval(state.liveTimer);
     document.removeEventListener("keydown", handleDocumentKeyboard);
+    document.removeEventListener("click", closePlaybackModeMenu);
   }
 
   function guarded(fn) {

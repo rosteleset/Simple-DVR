@@ -3,6 +3,8 @@ defmodule SesameDvr.Web.PlayerController do
 
   import Plug.Conn
 
+  alias SesameDvr.Camera.FFprobeStore
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
@@ -40,6 +42,20 @@ defmodule SesameDvr.Web.PlayerController do
     end
   end
 
+  def playback_info(conn, camera_name) do
+    case ControllerHelpers.fetch_camera(camera_name) do
+      {:ok, _config, camera} ->
+        with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", false) do
+          ControllerHelpers.send_json(conn, 200, playback_info_payload(camera))
+        else
+          {:error, conn, status, body} -> send_resp(conn, status, body)
+        end
+
+      :error ->
+        ControllerHelpers.send_json(conn, 404, %{error: "Camera not found"})
+    end
+  end
+
   defp serve_file(conn, filename, content_type) do
     path = Application.app_dir(:sesame_dvr, Path.join(["priv", "player", filename]))
 
@@ -58,4 +74,72 @@ defmodule SesameDvr.Web.PlayerController do
   defp dvr_enabled?("no"), do: false
   defp dvr_enabled?("off"), do: false
   defp dvr_enabled?(_value), do: true
+
+  defp playback_info_payload(camera) do
+    runtime = RuntimeState.runtime_status(camera)
+    summary = FFprobeStore.summary_current(camera)
+    running? = Map.get(runtime, :running) == true
+    {video_codec, video_reason} = webrtc_video_codec(summary)
+    audio_codec = webrtc_audio_codec(summary)
+
+    webrtc_available? = running? and is_binary(video_codec)
+
+    reason =
+      cond do
+        webrtc_available? -> nil
+        not running? -> "not_running"
+        true -> video_reason
+      end
+
+    %{
+      stream: camera.name,
+      live: %{
+        hls: true,
+        running: running?
+      },
+      webrtc: %{
+        available: webrtc_available?,
+        running: running?,
+        videoCodec: video_codec,
+        audioCodec: audio_codec,
+        reason: reason
+      }
+    }
+  end
+
+  defp webrtc_video_codec(%{status: "ok", videoCodec: codec}), do: normalize_video_codec(codec)
+
+  defp webrtc_video_codec(%{"status" => "ok", "videoCodec" => codec}),
+    do: normalize_video_codec(codec)
+
+  defp webrtc_video_codec(nil), do: {nil, "codec_metadata_unavailable"}
+  defp webrtc_video_codec(_summary), do: {nil, "codec_metadata_unavailable"}
+
+  defp normalize_video_codec(codec) when is_binary(codec) do
+    case codec |> String.trim() |> String.downcase() do
+      codec when codec in ["h264", "avc", "avc1"] -> {"h264", nil}
+      codec when codec in ["hevc", "h265", "hvc1", "hev1"] -> {"h265", nil}
+      "" -> {nil, "codec_metadata_unavailable"}
+      _other -> {nil, "unsupported_video_codec"}
+    end
+  end
+
+  defp normalize_video_codec(_codec), do: {nil, "codec_metadata_unavailable"}
+
+  defp webrtc_audio_codec(%{status: "ok", audioCodec: codec}), do: normalize_audio_codec(codec)
+
+  defp webrtc_audio_codec(%{"status" => "ok", "audioCodec" => codec}),
+    do: normalize_audio_codec(codec)
+
+  defp webrtc_audio_codec(_summary), do: "none"
+
+  defp normalize_audio_codec(codec) when is_binary(codec) do
+    case codec |> String.trim() |> String.downcase() do
+      codec when codec in ["pcma", "pcm_alaw", "alaw", "g711a"] -> "pcma"
+      codec when codec in ["pcmu", "pcm_mulaw", "mulaw", "g711u"] -> "pcmu"
+      _other -> "none"
+    end
+  end
+
+  defp normalize_audio_codec(_codec), do: "none"
 end
