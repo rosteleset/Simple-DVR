@@ -1053,9 +1053,16 @@ maybe_detect_existing_nginx_publication() {
   [[ -e "$enabled_path" ]] || return 0
   nginx_site_is_sesame_managed "$site_path" || return 0
 
-  local http_port server_name
+  local http_port server_name custom_configs custom_summary
   http_port="$(detect_nginx_http_port "$site_path" || true)"
   server_name="$(detect_nginx_server_name "$site_path" || true)"
+  custom_configs="$(nginx_custom_enabled_configs "/etc/nginx/sites-enabled" || true)"
+
+  if [[ -z "$server_name" && -n "$custom_configs" ]]; then
+    custom_summary="$(printf '%s' "$custom_configs" | tr '\n' ' ')"
+    warn "detected existing Sesame DVR nginx publication without server_name alongside custom nginx configs; skipping nginx auto-refresh. Use --publish-server-name <domain> to refresh nginx explicitly or keep nginx configured manually. Existing config: $custom_summary"
+    return 0
+  fi
 
   PUBLISH_SERVICE=1
   if [[ -n "$http_port" ]]; then

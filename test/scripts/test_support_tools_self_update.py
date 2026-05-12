@@ -40,6 +40,19 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn('support_tool_args+=(--support-tools-base-url "${INSTALLER_URL%/*}")', script)
         self.assertIn('"${support_tool_args[@]}"', script)
 
+    def test_updater_skips_nginx_auto_refresh_when_server_name_is_ambiguous(self):
+        script = UPDATER.read_text(encoding="utf-8")
+
+        self.assertIn("nginx_other_enabled_configs()", script)
+        self.assertIn('other_configs="$(nginx_other_enabled_configs', script)
+        self.assertIn('[[ -z "$server_name" && -n "$other_configs" ]]', script)
+        self.assertIn("skipping nginx auto-refresh", script)
+
+        detect = script.index("maybe_append_detected_publish_service_args()")
+        guard = script.index('[[ -z "$server_name" && -n "$other_configs" ]]', detect)
+        append = script.index("INSTALLER_ARGS+=(--publish-service)", detect)
+        self.assertLess(guard, append)
+
     def test_installer_auto_refreshes_existing_managed_nginx_publication(self):
         script = INSTALLER.read_text(encoding="utf-8")
 
@@ -59,6 +72,18 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         configure = script.index("configure_nginx_public_service", main)
         self.assertLess(detect, validate)
         self.assertLess(validate, configure)
+
+    def test_installer_skips_nginx_auto_refresh_when_server_name_is_ambiguous(self):
+        script = INSTALLER.read_text(encoding="utf-8")
+
+        self.assertIn('custom_configs="$(nginx_custom_enabled_configs "/etc/nginx/sites-enabled" || true)', script)
+        self.assertIn('[[ -z "$server_name" && -n "$custom_configs" ]]', script)
+        self.assertIn("skipping nginx auto-refresh", script)
+
+        detect = script.index("maybe_detect_existing_nginx_publication()")
+        guard = script.index('[[ -z "$server_name" && -n "$custom_configs" ]]', detect)
+        enable = script.index("PUBLISH_SERVICE=1", detect)
+        self.assertLess(guard, enable)
 
     def test_installer_repairs_runtime_tmp_ownership(self):
         script = INSTALLER.read_text(encoding="utf-8")

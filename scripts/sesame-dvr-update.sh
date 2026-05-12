@@ -284,6 +284,25 @@ detect_nginx_server_name() {
   ' "$site_path"
 }
 
+nginx_other_enabled_configs() {
+  local enabled_dir="$1"
+  local site_resolved="$2"
+  local path resolved
+
+  [[ -d "$enabled_dir" ]] || return 0
+
+  for path in "$enabled_dir"/*; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    resolved="$(readlink -f "$path" 2>/dev/null || true)"
+
+    if [[ -n "$resolved" && "$resolved" == "$site_resolved" ]]; then
+      continue
+    fi
+
+    printf '%s\n' "$path"
+  done
+}
+
 detect_nginx_acme_email() {
   local server_name="$1"
   local renewal="/etc/letsencrypt/renewal/$server_name.conf"
@@ -314,10 +333,18 @@ maybe_append_detected_publish_service_args() {
   [[ -e "$enabled_path" ]] || return 0
   nginx_site_is_sesame_managed "$site_path" || return 0
 
-  local server_name http_port acme_email
+  local server_name http_port acme_email enabled_dir site_resolved other_configs
   server_name="$(detect_nginx_server_name "$site_path" || true)"
   http_port="$(detect_nginx_http_port "$site_path" || true)"
   acme_email=""
+  enabled_dir="$(dirname "$enabled_path")"
+  site_resolved="$(readlink -f "$site_path" 2>/dev/null || printf '%s\n' "$site_path")"
+  other_configs="$(nginx_other_enabled_configs "$enabled_dir" "$site_resolved" || true)"
+
+  if [[ -z "$server_name" && -n "$other_configs" ]]; then
+    warn "detected Sesame DVR nginx publication without server_name alongside other enabled nginx configs; skipping nginx auto-refresh. Use --publish-server-name <domain> to refresh nginx explicitly or --no-publish-service to keep nginx unchanged."
+    return 0
+  fi
 
   INSTALLER_ARGS+=(--publish-service)
   if [[ -n "$http_port" && "$http_port" != "80" ]]; then
