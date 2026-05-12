@@ -1923,14 +1923,12 @@ fn codec_parameters_ready_for_fmp4_header(
     parameters: &codec::Parameters,
     codec_id: codec::Id,
 ) -> bool {
-    let (width, height) = codec_parameters_dimensions(parameters);
-
-    if width.is_none() || height.is_none() {
-        return false;
-    }
-
     match codec_id {
-        codec::Id::H264 | codec::Id::HEVC => codec_parameters_extradata_size(parameters) > 0,
+        codec::Id::H264 | codec::Id::HEVC => {
+            let (width, height) = codec_parameters_dimensions(parameters);
+
+            width.is_some() && height.is_some() && codec_parameters_extradata_size(parameters) > 0
+        }
         _other => true,
     }
 }
@@ -5364,6 +5362,47 @@ mod tests {
         assert!(hls_audio_codec_compatible(codec::Id::MP3));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_ALAW));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_MULAW));
+    }
+
+    #[test]
+    fn fmp4_header_readiness_only_requires_dimensions_for_video() {
+        let audio = codec::Parameters::new();
+        assert!(codec_parameters_ready_for_fmp4_header(
+            &audio,
+            codec::Id::AAC
+        ));
+
+        let video = codec::Parameters::new();
+        assert!(!codec_parameters_ready_for_fmp4_header(
+            &video,
+            codec::Id::H264
+        ));
+    }
+
+    #[test]
+    fn direct_archive_aac_template_requires_extradata_but_not_dimensions() {
+        let mut parameters = codec::Parameters::new();
+        let empty_template = OutputStreamTemplate {
+            mapped: 1,
+            codec_id: codec::Id::AAC,
+            parameters: parameters.clone(),
+        };
+        assert!(!output_template_ready_for_direct_archive_header(
+            &empty_template
+        ));
+
+        unsafe {
+            replace_codecpar_extradata(parameters.as_mut_ptr(), &[0x15, 0x88]).unwrap();
+        }
+
+        let ready_template = OutputStreamTemplate {
+            mapped: 1,
+            codec_id: codec::Id::AAC,
+            parameters,
+        };
+        assert!(output_template_ready_for_direct_archive_header(
+            &ready_template
+        ));
     }
 
     #[test]
