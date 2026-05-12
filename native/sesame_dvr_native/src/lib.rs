@@ -251,6 +251,7 @@ struct InputStreamInfo {
     medium: media::Type,
     codec_id: codec::Id,
     audio_sample_rate: Option<u32>,
+    audio_channels: Option<u8>,
     h264_parameter_sets: Vec<Vec<u8>>,
     hevc_parameter_sets: Vec<Vec<u8>>,
 }
@@ -1239,6 +1240,15 @@ fn positive_u32(value: i32) -> Option<u32> {
     u32::try_from(value).ok().filter(|value| *value > 0)
 }
 
+fn audio_channels_from_parameters(parameters: &codec::Parameters) -> Option<u8> {
+    let context = codec::context::Context::from_parameters(parameters.clone()).ok()?;
+    let audio = context.decoder().audio().ok()?;
+
+    u8::try_from(audio.channels())
+        .ok()
+        .filter(|channels| (1..=7).contains(channels))
+}
+
 extern "C" fn ingest_interrupt_callback(opaque: *mut libc::c_void) -> libc::c_int {
     if opaque.is_null() {
         return 0;
@@ -1771,6 +1781,11 @@ fn run_archive_fmp4_direct(
     }
 
     let mut output_templates = output_stream_templates(&ictx, &stream_mapping, &bitstream_filters)?;
+    repair_direct_archive_aac_templates_from_stream_info(
+        &input_stream_infos,
+        &stream_mapping,
+        &mut output_templates,
+    )?;
     add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
 
     let mut timestamp_states = (0..output_templates.len())
@@ -1861,11 +1876,17 @@ fn input_stream_info(stream: &ffmpeg::format::stream::Stream<'_>) -> InputStream
     } else {
         None
     };
+    let audio_channels = if medium == media::Type::Audio {
+        audio_channels_from_parameters(&parameters)
+    } else {
+        None
+    };
 
     InputStreamInfo {
         medium,
         codec_id,
         audio_sample_rate,
+        audio_channels,
         h264_parameter_sets: h264_parameter_sets(stream),
         hevc_parameter_sets: hevc_parameter_sets(stream),
     }
@@ -2688,6 +2709,59 @@ fn repair_direct_archive_aac_template_from_packet(
     };
 
     let Some(extradata) = aac_audio_specific_config_from_adts(data) else {
+        return repair_direct_archive_aac_template_from_stream_info(info, mapped, output_templates);
+    };
+
+    unsafe {
+        replace_codecpar_extradata(template.parameters.as_mut_ptr(), &extradata)?;
+    }
+
+    Ok(true)
+}
+
+fn repair_direct_archive_aac_templates_from_stream_info(
+    input_stream_infos: &[InputStreamInfo],
+    stream_mapping: &[i32],
+    output_templates: &mut [OutputStreamTemplate],
+) -> Result<(), String> {
+    for (ist_index, info) in input_stream_infos.iter().enumerate() {
+        let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+
+        if mapped >= 0 {
+            repair_direct_archive_aac_template_from_stream_info(
+                info,
+                mapped as usize,
+                output_templates,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+fn repair_direct_archive_aac_template_from_stream_info(
+    info: &InputStreamInfo,
+    mapped: usize,
+    output_templates: &mut [OutputStreamTemplate],
+) -> Result<bool, String> {
+    if info.medium != media::Type::Audio || info.codec_id != codec::Id::AAC {
+        return Ok(true);
+    }
+
+    let Some(template) = output_templates
+        .iter_mut()
+        .find(|template| template.mapped == mapped)
+    else {
+        return Err("direct_archive_output_template_missing".to_string());
+    };
+
+    if codec_parameters_extradata_size(&template.parameters) > 0 {
+        return Ok(true);
+    }
+
+    let Some(extradata) = aac_audio_specific_config_from_parameters(&template.parameters)
+        .or_else(|| aac_audio_specific_config_from_stream_info(info))
+    else {
         return Ok(false);
     };
 
@@ -2720,7 +2794,22 @@ fn repair_direct_archive_aac_template_from_filter(
     }
 
     let candidate = filter.output_parameters()?;
-    merge_codec_extradata_from_candidate(&mut template.parameters, &candidate)
+
+    if merge_codec_extradata_from_candidate(&mut template.parameters, &candidate)? {
+        return Ok(true);
+    }
+
+    let Some(extradata) = aac_audio_specific_config_from_parameters(&candidate)
+        .or_else(|| aac_audio_specific_config_from_stream_info(info))
+    else {
+        return Ok(false);
+    };
+
+    unsafe {
+        replace_codecpar_extradata(template.parameters.as_mut_ptr(), &extradata)?;
+    }
+
+    Ok(true)
 }
 
 fn repair_direct_archive_video_template_from_keyframe(
@@ -3905,10 +3994,93 @@ fn aac_audio_specific_config_from_adts(data: &[u8]) -> Option<[u8; 2]> {
         return None;
     }
 
+    aac_audio_specific_config_from_parts(
+        audio_object_type,
+        sampling_frequency_index,
+        channel_configuration,
+    )
+}
+
+fn aac_audio_specific_config_from_parameters(parameters: &codec::Parameters) -> Option<[u8; 2]> {
+    let (sample_rate, profile) = unsafe {
+        let params = parameters.as_ptr();
+        (positive_u32((*params).sample_rate), (*params).profile)
+    };
+
+    aac_audio_specific_config_from_stream_values(
+        sample_rate?,
+        audio_channels_from_parameters(parameters),
+        Some(profile),
+    )
+}
+
+fn aac_audio_specific_config_from_stream_info(info: &InputStreamInfo) -> Option<[u8; 2]> {
+    aac_audio_specific_config_from_stream_values(info.audio_sample_rate?, info.audio_channels, None)
+}
+
+fn aac_audio_specific_config_from_stream_values(
+    sample_rate: u32,
+    channels: Option<u8>,
+    profile: Option<i32>,
+) -> Option<[u8; 2]> {
+    let sampling_frequency_index = aac_sampling_frequency_index(sample_rate)?;
+    let channel_configuration = channels
+        .filter(|channels| (1..=7).contains(channels))
+        .unwrap_or(1);
+    let audio_object_type = aac_audio_object_type_from_profile(profile);
+
+    aac_audio_specific_config_from_parts(
+        audio_object_type,
+        sampling_frequency_index,
+        channel_configuration,
+    )
+}
+
+fn aac_audio_specific_config_from_parts(
+    audio_object_type: u8,
+    sampling_frequency_index: u8,
+    channel_configuration: u8,
+) -> Option<[u8; 2]> {
+    if audio_object_type == 0
+        || audio_object_type > 31
+        || sampling_frequency_index > 12
+        || channel_configuration > 7
+    {
+        return None;
+    }
+
     Some([
         (audio_object_type << 3) | (sampling_frequency_index >> 1),
         ((sampling_frequency_index & 0x01) << 7) | (channel_configuration << 3),
     ])
+}
+
+fn aac_sampling_frequency_index(sample_rate: u32) -> Option<u8> {
+    match sample_rate {
+        96_000 => Some(0),
+        88_200 => Some(1),
+        64_000 => Some(2),
+        48_000 => Some(3),
+        44_100 => Some(4),
+        32_000 => Some(5),
+        24_000 => Some(6),
+        22_050 => Some(7),
+        16_000 => Some(8),
+        12_000 => Some(9),
+        11_025 => Some(10),
+        8_000 => Some(11),
+        7_350 => Some(12),
+        _ => None,
+    }
+}
+
+fn aac_audio_object_type_from_profile(profile: Option<i32>) -> u8 {
+    match profile {
+        Some(value) if value == ffi::FF_PROFILE_AAC_MAIN => 1,
+        Some(value) if value == ffi::FF_PROFILE_AAC_SSR => 3,
+        Some(value) if value == ffi::FF_PROFILE_AAC_LTP => 4,
+        _ => 2,
+    }
 }
 
 fn g711_passthrough_duration(
@@ -5219,6 +5391,66 @@ mod tests {
         assert_eq!(
             aac_audio_specific_config_from_adts(&[0xff, 0xf1, 0x7c, 0x80, 0, 0, 0]),
             None
+        );
+    }
+
+    #[test]
+    fn aac_audio_specific_config_is_derived_from_stream_values() {
+        assert_eq!(
+            aac_audio_specific_config_from_stream_values(8_000, Some(1), None),
+            Some([0x15, 0x88])
+        );
+        assert_eq!(
+            aac_audio_specific_config_from_stream_values(
+                44_100,
+                Some(2),
+                Some(ffi::FF_PROFILE_AAC_LOW)
+            ),
+            Some([0x12, 0x10])
+        );
+        assert_eq!(
+            aac_audio_specific_config_from_stream_values(
+                44_100,
+                Some(2),
+                Some(ffi::FF_PROFILE_AAC_MAIN)
+            ),
+            Some([0x0a, 0x10])
+        );
+        assert_eq!(
+            aac_audio_specific_config_from_stream_values(12_345, Some(1), None),
+            None
+        );
+    }
+
+    #[test]
+    fn aac_audio_specific_config_falls_back_to_stream_info() {
+        let info = InputStreamInfo {
+            medium: media::Type::Audio,
+            codec_id: codec::Id::AAC,
+            audio_sample_rate: Some(8_000),
+            audio_channels: None,
+            h264_parameter_sets: Vec::new(),
+            hevc_parameter_sets: Vec::new(),
+        };
+
+        assert_eq!(
+            aac_audio_specific_config_from_stream_info(&info),
+            Some([0x15, 0x88])
+        );
+    }
+
+    #[test]
+    fn aac_audio_specific_config_falls_back_to_parameters() {
+        let mut parameters = codec::Parameters::new();
+
+        unsafe {
+            (*parameters.as_mut_ptr()).sample_rate = 8_000;
+            (*parameters.as_mut_ptr()).profile = ffi::FF_PROFILE_UNKNOWN;
+        }
+
+        assert_eq!(
+            aac_audio_specific_config_from_parameters(&parameters),
+            Some([0x15, 0x88])
         );
     }
 
