@@ -898,20 +898,12 @@
 
     if (els.updateStatusDetails) {
       const rows = [
-        [tr("status", "Статус"), systemUpdateStatusLabel(statusName)],
-        [tr("currentVersion", "Текущая версия"), systemUpdateBuildLabel(status.current)],
-        [tr("availableVersion", "Доступная версия"), systemUpdateBuildLabel(status.latest)],
-        [tr("reason", "Причина"), systemUpdateAvailableReasonLabel(status.availableReason)],
         [tr("host", "Хост"), systemUpdateHostLabel(status.host)],
-        [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
-        ["Launcher", systemUpdateLauncherLabel(launcher)],
         ["Unit", launcher.unit || ""],
         ["Systemd", systemUpdateSystemdLabel(launcher.systemd)],
-        [tr("startedAt", "Запущено"), formatIsoDateTime(launcherState.startedAt)],
-        [tr("finishedAt", "Завершено"), formatIsoDateTime(launcherState.finishedAt)],
-        [tr("exitCode", "Код выхода"), launcherState.exitCode == null ? "" : launcherState.exitCode],
-        [tr("connection", "Соединение"), systemUpdateReconnectLabel()],
-        [tr("error", "Ошибка"), systemUpdateErrorLabel(status.error || launcher.startError)]
+        [tr("startedAt", "Запущено"), formatNonZeroIsoDateTime(launcherState.startedAt)],
+        [tr("finishedAt", "Завершено"), formatNonZeroIsoDateTime(launcherState.finishedAt)],
+        [tr("exitCode", "Код выхода"), launcherState.exitCode == null ? "" : launcherState.exitCode]
       ].filter(([, value]) => value != null && value !== "" && value !== "-");
 
       renderStatusRows(els.updateStatusDetails, rows, "update-status-row");
@@ -8336,6 +8328,14 @@
   function formatIsoDateTime(value) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value || "-";
+    return date.toLocaleString(currentLocale());
+  }
+
+  function formatNonZeroIsoDateTime(value) {
+    if (value == null || value === "" || value === 0 || value === "0") return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value || "";
+    if (date.getTime() <= 1000) return "";
     return date.toLocaleString(currentLocale());
   }
 
