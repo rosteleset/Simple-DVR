@@ -2967,7 +2967,8 @@ fn patch_traf_tfdt(
                 return Err("direct_tfdt_invalid_value_size".to_string());
             }
 
-            tfdt = Some((version[0], value_offset));
+            let current_ticks = read_tfdt_base_decode_time(file, value_offset, version[0])?;
+            tfdt = Some((version[0], value_offset, current_ticks));
         }
 
         if header.end <= offset {
@@ -2977,7 +2978,7 @@ fn patch_traf_tfdt(
         offset = header.end;
     }
 
-    let Some((version, value_offset)) = tfdt else {
+    let Some((version, value_offset, fragment_offset_ticks)) = tfdt else {
         return Ok(());
     };
 
@@ -2991,7 +2992,29 @@ fn patch_traf_tfdt(
         return Ok(());
     };
 
-    write_tfdt_base_decode_time(file, value_offset, version, (*ticks).max(0) as u64)
+    let base_ticks = (*ticks).max(0) as u64;
+    write_tfdt_base_decode_time(
+        file,
+        value_offset,
+        version,
+        base_ticks.saturating_add(fragment_offset_ticks),
+    )
+}
+
+fn read_tfdt_base_decode_time(
+    file: &mut fs::File,
+    offset: u64,
+    version: u8,
+) -> Result<u64, String> {
+    if version == 1 {
+        let mut value = [0_u8; 8];
+        read_exact_at(file, offset, &mut value)?;
+        Ok(u64::from_be_bytes(value))
+    } else {
+        let mut value = [0_u8; 4];
+        read_exact_at(file, offset, &mut value)?;
+        Ok(u64::from(u32::from_be_bytes(value)))
+    }
 }
 
 fn write_tfdt_base_decode_time(
@@ -5003,16 +5026,7 @@ mod tests {
     fn patch_direct_archive_tfdt_updates_fragment_decode_time() {
         let mut bytes = Vec::new();
         bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
-
-        let mut tfhd = vec![0, 0, 0, 0];
-        tfhd.extend(1_u32.to_be_bytes());
-        let mut tfdt = vec![1, 0, 0, 0];
-        tfdt.extend(0_u64.to_be_bytes());
-        let mut traf = Vec::new();
-        traf.extend(mp4_box_for_test(b"tfhd", &tfhd));
-        traf.extend(mp4_box_for_test(b"tfdt", &tfdt));
-        let moof = mp4_box_for_test(b"moof", &mp4_box_for_test(b"traf", &traf));
-        bytes.extend(moof);
+        bytes.extend(tfdt_moof_for_test(1, 0));
 
         let path = std::env::temp_dir().join(format!(
             "sesame-dvr-tfdt-test-{}-{}.mp4",
@@ -5032,6 +5046,52 @@ mod tests {
         let value = u64::from_be_bytes(patched[value_offset..value_offset + 8].try_into().unwrap());
 
         assert_eq!(value, 123_456);
+    }
+
+    #[test]
+    fn patch_direct_archive_tfdt_preserves_fragment_offsets() {
+        let mut bytes = Vec::new();
+        bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        bytes.extend(tfdt_moof_for_test(1, 0));
+        bytes.extend(tfdt_moof_for_test(1, 3_600));
+
+        let path = std::env::temp_dir().join(format!(
+            "sesame-dvr-tfdt-offset-test-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        fs::write(&path, bytes).unwrap();
+
+        patch_direct_archive_tfdt(path.to_str().unwrap(), &[Some(123_456)]).unwrap();
+        let patched = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        let values = patched
+            .windows(4)
+            .enumerate()
+            .filter_map(|(index, window)| {
+                if window == b"tfdt" {
+                    let value_offset = index + 4 + 4;
+                    Some(u64::from_be_bytes(
+                        patched[value_offset..value_offset + 8].try_into().unwrap(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(values, vec![123_456, 127_056]);
+    }
+
+    fn tfdt_moof_for_test(track_id: u32, base_decode_time: u64) -> Vec<u8> {
+        let mut tfhd = vec![0, 0, 0, 0];
+        tfhd.extend(track_id.to_be_bytes());
+        let mut tfdt = vec![1, 0, 0, 0];
+        tfdt.extend(base_decode_time.to_be_bytes());
+        let mut traf = Vec::new();
+        traf.extend(mp4_box_for_test(b"tfhd", &tfhd));
+        traf.extend(mp4_box_for_test(b"tfdt", &tfdt));
+        mp4_box_for_test(b"moof", &mp4_box_for_test(b"traf", &traf))
     }
 
     fn mp4_box_for_test(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
