@@ -24,6 +24,7 @@ fi
 UPDATE_STATUS_PATH="${SESAME_DVR_UPDATE_STATUS_PATH:-}"
 UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-}"
 UPDATE_PLAN_PATH="${SESAME_DVR_UPDATE_PLAN_PATH:-}"
+UPDATE_LOCK_PATH="${SESAME_DVR_UPDATE_LOCK_PATH:-}"
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
@@ -528,6 +529,21 @@ need_cmd() {
 check_root() {
   if [[ "$(id -u)" != "0" ]]; then
     die "must run as root"
+  fi
+}
+
+acquire_update_lock() {
+  local lock_dir
+  if [[ -z "$UPDATE_LOCK_PATH" ]]; then
+    UPDATE_LOCK_PATH="$STATE_DIR/update/update.lock"
+  fi
+
+  lock_dir="$(dirname "$UPDATE_LOCK_PATH")"
+  install -d -m 0755 "$lock_dir"
+
+  exec 9>"$UPDATE_LOCK_PATH"
+  if ! flock -n 9; then
+    die "another Sesame DVR update is already running (lock: $UPDATE_LOCK_PATH)"
   fi
 }
 
@@ -1854,10 +1870,12 @@ main() {
   need_cmd gzip
   need_cmd sha256sum
   need_cmd file
+  need_cmd flock
   if [[ "$ARTIFACT_PACKAGE_FORMAT" == "tar.zst" ]]; then
     need_cmd zstd
   fi
 
+  acquire_update_lock
   prepare_workspace
   write_update_stage "resolving" "Resolving matching artifact"
   resolve_artifact_json_url

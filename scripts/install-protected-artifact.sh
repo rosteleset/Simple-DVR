@@ -3186,7 +3186,7 @@ UNIT
 }
 
 write_update_sudoers_file() {
-  local sudo systemctl sudoers_tmp sudoers_path
+  local sudo systemctl sudoers_tmp sudoers_path sudoers_install_tmp
   sudo="$(command -v sudo || true)"
   systemctl="$(command -v systemctl || true)"
 
@@ -3210,7 +3210,22 @@ SUDOERS
     visudo -cf "$sudoers_tmp" >/dev/null
   fi
 
-  install -m 0440 -o root -g root "$sudoers_tmp" "$sudoers_path"
+  sudoers_install_tmp="/etc/sudoers.d/.$UPDATE_SERVICE.$$"
+  rm -f "$sudoers_install_tmp"
+  if ! install -m 0440 -o root -g root "$sudoers_tmp" "$sudoers_install_tmp"; then
+    rm -f "$sudoers_install_tmp"
+    return 1
+  fi
+  if command -v visudo >/dev/null 2>&1; then
+    if ! visudo -cf "$sudoers_install_tmp" >/dev/null; then
+      rm -f "$sudoers_install_tmp"
+      return 1
+    fi
+  fi
+  if ! mv -f "$sudoers_install_tmp" "$sudoers_path"; then
+    rm -f "$sudoers_install_tmp"
+    return 1
+  fi
 }
 
 write_update_launcher() {
