@@ -7957,24 +7957,96 @@
     if (!stream) throw new Error("Поток не выбран");
     if (state.onvifScanning) throw new Error("Дождитесь завершения сканирования ONVIF");
 
-    state.onvifFilter = stream.name;
+    const match = await findOnvifDeviceForStream(stream);
+    state.onvifFilter = match.filter || stream.name;
     state.onvifPage = 1;
-    if (els.onvifFilter) els.onvifFilter.value = stream.name;
+    if (els.onvifFilter) els.onvifFilter.value = state.onvifFilter;
     switchPage("onvif");
     showOnvifList();
     await loadOnvifDevices();
 
-    const device = state.onvifDevices.find((item) => {
-      const streams = Array.isArray(item.sourceStreams) ? item.sourceStreams : [];
-      return streams.includes(stream.name);
-    }) || state.onvifDevices[0];
+    const device = match.device
+      ? state.onvifDevices.find((item) => item.id === match.device.id) || match.device
+      : findOnvifDeviceInListForStream(state.onvifDevices, stream);
 
     if (device) {
-      openOnvifDetail(device, { tab: "edit" });
+      openOnvifDetail(device, { tab: "events" });
       return;
     }
 
     await scanSelectedStreamOnvif(stream);
+  }
+
+  async function findOnvifDeviceForStream(stream) {
+    const terms = onvifStreamLookupTerms(stream);
+
+    for (const term of terms) {
+      const query = new URLSearchParams({
+        q: term,
+        page: "1",
+        pageSize: "200"
+      });
+      const data = await api(`/api/onvif/devices?${query.toString()}`);
+      const devices = Array.isArray(data.devices) ? data.devices : [];
+      const device = findOnvifDeviceInListForStream(devices, stream);
+      if (device) return { device, filter: term };
+    }
+
+    return { device: null, filter: terms[0] || (stream && stream.name) || "" };
+  }
+
+  function onvifStreamLookupTerms(stream) {
+    const url = parseRtspUrl(stream && stream.source);
+    return uniqueNonEmpty([
+      stream && stream.name,
+      url && url.hostname,
+      url && url.host
+    ]);
+  }
+
+  function findOnvifDeviceInListForStream(devices, stream) {
+    if (!Array.isArray(devices) || devices.length === 0) return null;
+
+    let bestDevice = null;
+    let bestScore = 0;
+    for (const device of devices) {
+      const score = onvifDeviceStreamMatchScore(device, stream);
+      if (score > bestScore) {
+        bestDevice = device;
+        bestScore = score;
+      }
+    }
+    return bestDevice;
+  }
+
+  function onvifDeviceStreamMatchScore(device, stream) {
+    if (!device || !stream) return 0;
+    const streamName = String(stream.name || "").trim();
+    const streams = Array.isArray(device.sourceStreams) ? device.sourceStreams.map((value) => String(value || "").trim()) : [];
+
+    if (streamName && streams.includes(streamName)) return 100;
+    if (streamName && String(device.name || "").trim() === streamName) return 90;
+
+    const url = parseRtspUrl(stream.source);
+    if (url && sameHost(device.host, url.hostname)) return 50;
+    return 0;
+  }
+
+  function sameHost(left, right) {
+    return String(left || "").trim().toLowerCase() === String(right || "").trim().toLowerCase();
+  }
+
+  function uniqueNonEmpty(values) {
+    const seen = new Set();
+    const result = [];
+    for (const value of values) {
+      const text = String(value || "").trim();
+      const key = text.toLowerCase();
+      if (!text || seen.has(key)) continue;
+      seen.add(key);
+      result.push(text);
+    }
+    return result;
   }
 
   async function scanSelectedStreamOnvif(stream) {
