@@ -11,6 +11,7 @@ use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, Resource
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -34,10 +35,12 @@ const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
 const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
-const HEVC_HEADER_REPAIR_MAX_PACKETS: usize = 8192;
-const HEVC_HEADER_REPAIR_MAX_WAIT: Duration = Duration::from_secs(35);
+const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
+const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
 const INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 30_000;
+const H264_NAL_SPS: u8 = 7;
+const H264_NAL_PPS: u8 = 8;
 const HEVC_NAL_VPS: u8 = 32;
 const HEVC_NAL_SPS: u8 = 33;
 const HEVC_NAL_PPS: u8 = 34;
@@ -123,10 +126,16 @@ struct DirectArchiveSegment {
     target: ArchiveTarget,
     octx: format::context::Output,
     pending_packets: Vec<Option<ffmpeg::Packet>>,
-    timestamp_states: Vec<TimestampState>,
+    stream_start_ticks: Vec<Option<i64>>,
     opened_at: Instant,
     started_unix_ms: u64,
     duration_seconds: f64,
+}
+
+struct Mp4BoxHeader {
+    kind: [u8; 4],
+    header_size: u64,
+    end: u64,
 }
 
 struct SharedState {
@@ -283,28 +292,52 @@ unsafe extern "C" {
 
 struct BitstreamFilter {
     ctx: *mut AVBSFContextCompat,
+    error_prefix: &'static str,
 }
 
 impl BitstreamFilter {
     fn aac_adtstoasc(parameters: &codec::Parameters, time_base: Rational) -> Result<Self, String> {
+        Self::new("aac_adtstoasc", parameters, time_base, "aac_bsf")
+    }
+
+    fn extract_extradata(
+        parameters: &codec::Parameters,
+        time_base: Rational,
+    ) -> Result<Self, String> {
+        Self::new(
+            "extract_extradata",
+            parameters,
+            time_base,
+            "extract_extradata_bsf",
+        )
+    }
+
+    fn new(
+        name: &str,
+        parameters: &codec::Parameters,
+        time_base: Rational,
+        error_prefix: &'static str,
+    ) -> Result<Self, String> {
         unsafe {
-            let name = CStr::from_bytes_with_nul(b"aac_adtstoasc\0")
-                .map_err(|_| "aac_bsf_name_invalid".to_string())?;
+            let name = CString::new(name).map_err(|_| format!("{error_prefix}_name_invalid"))?;
             let filter = av_bsf_get_by_name(name.as_ptr());
 
             if filter.is_null() {
-                return Err("aac_adtstoasc_bsf_not_found".to_string());
+                return Err(format!("{error_prefix}_not_found"));
             }
 
             let mut ctx = std::ptr::null_mut();
             let alloc_result = av_bsf_alloc(filter, &mut ctx);
 
             if alloc_result < 0 {
-                return Err(format_av_error("aac_bsf_alloc_failed", alloc_result));
+                return Err(format_av_error(
+                    &format!("{error_prefix}_alloc_failed"),
+                    alloc_result,
+                ));
             }
 
             if ctx.is_null() {
-                return Err("aac_bsf_alloc_returned_null".to_string());
+                return Err(format!("{error_prefix}_alloc_returned_null"));
             }
 
             let copy_result = ffi::avcodec_parameters_copy((*ctx).par_in, parameters.as_ptr());
@@ -312,7 +345,7 @@ impl BitstreamFilter {
             if copy_result < 0 {
                 av_bsf_free(&mut ctx);
                 return Err(format_av_error(
-                    "aac_bsf_parameters_copy_failed",
+                    &format!("{error_prefix}_parameters_copy_failed"),
                     copy_result,
                 ));
             }
@@ -323,10 +356,13 @@ impl BitstreamFilter {
 
             if init_result < 0 {
                 av_bsf_free(&mut ctx);
-                return Err(format_av_error("aac_bsf_init_failed", init_result));
+                return Err(format_av_error(
+                    &format!("{error_prefix}_init_failed"),
+                    init_result,
+                ));
             }
 
-            Ok(Self { ctx })
+            Ok(Self { ctx, error_prefix })
         }
     }
 
@@ -338,7 +374,7 @@ impl BitstreamFilter {
 
             if copy_result < 0 {
                 return Err(format_av_error(
-                    "aac_bsf_output_parameters_copy_failed",
+                    &format!("{}_output_parameters_copy_failed", self.error_prefix),
                     copy_result,
                 ));
             }
@@ -352,7 +388,10 @@ impl BitstreamFilter {
             let send_result = av_bsf_send_packet(self.ctx, packet.as_mut_ptr());
 
             if send_result < 0 {
-                return Err(format_av_error("aac_bsf_send_packet_failed", send_result));
+                return Err(format_av_error(
+                    &format!("{}_send_packet_failed", self.error_prefix),
+                    send_result,
+                ));
             }
 
             let mut packets = Vec::new();
@@ -373,7 +412,7 @@ impl BitstreamFilter {
                 }
 
                 return Err(format_av_error(
-                    "aac_bsf_receive_packet_failed",
+                    &format!("{}_receive_packet_failed", self.error_prefix),
                     receive_result,
                 ));
             }
@@ -1366,27 +1405,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let output_setup_start = Instant::now();
     let (mut octx, output_options) = output_context(&config)?;
 
-    let input_stream_infos = ictx
-        .streams()
-        .map(|stream| {
-            let parameters = stream.parameters();
-            let medium = parameters.medium();
-            let codec_id = parameters.id();
-            let audio_sample_rate = if medium == media::Type::Audio {
-                unsafe { positive_u32((*parameters.as_ptr()).sample_rate) }
-            } else {
-                None
-            };
-
-            InputStreamInfo {
-                medium,
-                codec_id,
-                audio_sample_rate,
-                h264_parameter_sets: h264_parameter_sets(&stream),
-                hevc_parameter_sets: hevc_parameter_sets(&stream),
-            }
-        })
-        .collect::<Vec<_>>();
+    let input_stream_infos = input_stream_infos(&ictx);
 
     let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
     let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
@@ -1398,7 +1417,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     let mut ost_index = 0i32;
     let mut video_selected = false;
     let mut audio_selected = false;
-    let mut hevc_video_mapping = None;
+    let mut selected_video_mapping = None;
 
     for (ist_index, ist) in ictx.streams().enumerate() {
         let parameters = ist.parameters();
@@ -1444,8 +1463,9 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
         set_output_codec_tag(&mut ost, codec_id);
 
-        if medium == media::Type::Video && codec_id == codec::Id::HEVC {
-            hevc_video_mapping = Some((ist_index, stream_mapping[ist_index] as usize));
+        if medium == media::Type::Video {
+            selected_video_mapping =
+                Some((ist_index, stream_mapping[ist_index] as usize, codec_id));
         }
     }
 
@@ -1457,66 +1477,23 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     let mut preheader_packets = Vec::new();
 
-    if let Some((hevc_ist_index, hevc_ost_index)) =
-        hevc_video_mapping.filter(|(_, hevc_ost_index)| {
-            output_hevc_extradata_needs_packet_repair(&mut octx, *hevc_ost_index).unwrap_or(false)
+    if let Some((video_ist_index, video_ost_index, video_codec_id)) =
+        selected_video_mapping.filter(|(_, video_ost_index, video_codec_id)| {
+            output_stream_needs_video_header_probe(&octx, *video_ost_index, *video_codec_id)
+                .unwrap_or(false)
         })
     {
-        let scan_start = Instant::now();
-
-        // Some cameras expose truncated HEVC hvcC parameter sets in extradata, while full
-        // VPS/SPS/PPS arrive only in-band on the first keyframe.
-        while preheader_packets.len() < HEVC_HEADER_REPAIR_MAX_PACKETS
-            && scan_start.elapsed() < HEVC_HEADER_REPAIR_MAX_WAIT
-        {
-            if shared.stop.load(Ordering::Relaxed) {
-                return Ok(());
-            }
-
-            let input_read_start = Instant::now();
-            let next_packet = match read_input_packet(&mut ictx) {
-                Ok(next_packet) => next_packet,
-                Err(error) => {
-                    if shared.stop.load(Ordering::Relaxed) {
-                        return Ok(());
-                    }
-
-                    return Err(input_read_error_reason(&shared, error));
-                }
-            };
-            add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
-
-            let Some((ist_index, packet)) = next_packet else {
-                if let Some(reason) = input_eof_reason(&config, &shared) {
-                    return Err(reason);
-                }
-                break;
-            };
-
-            let Some(info) = input_stream_infos.get(ist_index) else {
-                continue;
-            };
-
-            count_packet_stats(&shared, info.medium);
-
-            let hevc_packet = ist_index == hevc_ist_index;
-            let repair_result = if hevc_packet {
-                match packet.data() {
-                    Some(data) => repair_output_hevc_extradata(&mut octx, hevc_ost_index, data)?,
-                    None => None,
-                }
-            } else {
-                None
-            };
-
-            if matches!(repair_result, Some(true)) {
-                preheader_packets.clear();
-                preheader_packets.push(BufferedPacket { ist_index, packet });
-                break;
-            }
-
-            preheader_packets.push(BufferedPacket { ist_index, packet });
-        }
+        probe_output_video_header_before_write(
+            &config,
+            &shared,
+            &mut ictx,
+            &input_stream_infos,
+            video_ist_index,
+            video_ost_index,
+            video_codec_id,
+            &mut octx,
+            &mut preheader_packets,
+        )?;
     }
 
     let write_header_start = Instant::now();
@@ -1626,6 +1603,103 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     ingest_result.and(cleanup_result)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn probe_output_video_header_before_write(
+    config: &IngestConfig,
+    shared: &SharedState,
+    ictx: &mut format::context::Input,
+    input_stream_infos: &[InputStreamInfo],
+    video_ist_index: usize,
+    video_ost_index: usize,
+    video_codec_id: codec::Id,
+    octx: &mut format::context::Output,
+    preheader_packets: &mut Vec<BufferedPacket>,
+) -> Result<(), String> {
+    let (input_time_base, input_parameters) = {
+        let input_stream = ictx
+            .stream(video_ist_index)
+            .ok_or_else(|| "video_header_probe_input_stream_missing".to_string())?;
+
+        (input_stream.time_base(), input_stream.parameters())
+    };
+    let mut working_parameters = output_stream_parameters(octx, video_ost_index)?;
+    let mut extractor =
+        BitstreamFilter::extract_extradata(&working_parameters, input_time_base).ok();
+    let mut decoder = maybe_open_video_header_decoder(&input_parameters);
+    let mut video_packets = 0usize;
+    let scan_start = Instant::now();
+
+    while preheader_packets.len() < VIDEO_HEADER_PROBE_MAX_PACKETS
+        && scan_start.elapsed() < VIDEO_HEADER_PROBE_MAX_WAIT
+    {
+        if output_stream_ready_for_fmp4_header(octx, video_ost_index, video_codec_id)? {
+            return Ok(());
+        }
+
+        if shared.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+
+        let input_read_start = Instant::now();
+        let next_packet = match read_input_packet(ictx) {
+            Ok(next_packet) => next_packet,
+            Err(error) => {
+                if shared.stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+
+                return Err(input_read_error_reason(shared, error));
+            }
+        };
+        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+
+        let Some((ist_index, packet)) = next_packet else {
+            if let Some(reason) = input_eof_reason(config, shared) {
+                return Err(reason);
+            }
+            break;
+        };
+
+        let Some(info) = input_stream_infos.get(ist_index) else {
+            continue;
+        };
+
+        count_packet_stats(shared, info.medium);
+
+        if ist_index == video_ist_index {
+            video_packets += 1;
+
+            if probe_video_header_parameters_from_packet(
+                &mut working_parameters,
+                video_codec_id,
+                &packet,
+                &mut extractor,
+                &mut decoder,
+            )? {
+                apply_output_stream_video_parameters(
+                    octx,
+                    video_ost_index,
+                    video_codec_id,
+                    working_parameters.clone(),
+                )?;
+            }
+        }
+
+        preheader_packets.push(BufferedPacket { ist_index, packet });
+    }
+
+    let parameters = output_stream_parameters(octx, video_ost_index)?;
+    let diagnostic = codec_parameters_header_diagnostic(&parameters, video_codec_id);
+
+    if video_packets == 0 {
+        Err(format!("video_header_probe_no_video_packets:{diagnostic}"))
+    } else {
+        Err(format!(
+            "video_header_probe_incomplete:{diagnostic},packets={video_packets}"
+        ))
+    }
+}
+
 fn run_archive_fmp4_direct(
     config: IngestConfig,
     shared: Arc<SharedState>,
@@ -1686,9 +1760,12 @@ fn run_archive_fmp4_direct(
         return Err("no_video_stream".to_string());
     }
 
-    let output_templates = output_stream_templates(&ictx, &stream_mapping, &bitstream_filters)?;
+    let mut output_templates = output_stream_templates(&ictx, &stream_mapping, &bitstream_filters)?;
     add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
 
+    let mut timestamp_states = (0..output_templates.len())
+        .map(|_| TimestampState::default())
+        .collect::<Vec<_>>();
     let mut segment: Option<DirectArchiveSegment> = None;
     let mut ingest_result = Ok(());
 
@@ -1735,7 +1812,8 @@ fn run_archive_fmp4_direct(
             &mut generated_next_dts,
             &stream_mapping,
             &mut bitstream_filters,
-            &output_templates,
+            &mut output_templates,
+            &mut timestamp_states,
             &mut segment,
         );
 
@@ -1760,25 +1838,359 @@ fn run_archive_fmp4_direct(
 
 fn input_stream_infos(ictx: &format::context::Input) -> Vec<InputStreamInfo> {
     ictx.streams()
-        .map(|stream| {
-            let parameters = stream.parameters();
-            let medium = parameters.medium();
-            let codec_id = parameters.id();
-            let audio_sample_rate = if medium == media::Type::Audio {
-                unsafe { positive_u32((*parameters.as_ptr()).sample_rate) }
-            } else {
-                None
-            };
-
-            InputStreamInfo {
-                medium,
-                codec_id,
-                audio_sample_rate,
-                h264_parameter_sets: h264_parameter_sets(&stream),
-                hevc_parameter_sets: hevc_parameter_sets(&stream),
-            }
-        })
+        .map(|stream| input_stream_info(&stream))
         .collect()
+}
+
+fn input_stream_info(stream: &ffmpeg::format::stream::Stream<'_>) -> InputStreamInfo {
+    let parameters = stream.parameters();
+    let medium = parameters.medium();
+    let codec_id = parameters.id();
+    let audio_sample_rate = if medium == media::Type::Audio {
+        unsafe { positive_u32((*parameters.as_ptr()).sample_rate) }
+    } else {
+        None
+    };
+
+    InputStreamInfo {
+        medium,
+        codec_id,
+        audio_sample_rate,
+        h264_parameter_sets: h264_parameter_sets(stream),
+        hevc_parameter_sets: hevc_parameter_sets(stream),
+    }
+}
+
+fn codec_parameters_dimensions(parameters: &codec::Parameters) -> (Option<u32>, Option<u32>) {
+    unsafe {
+        let params = parameters.as_ptr();
+
+        if params.is_null() {
+            return (None, None);
+        }
+
+        (
+            positive_u32((*params).width),
+            positive_u32((*params).height),
+        )
+    }
+}
+
+fn codec_parameters_extradata_size(parameters: &codec::Parameters) -> usize {
+    unsafe {
+        let params = parameters.as_ptr();
+
+        if params.is_null() || (*params).extradata.is_null() || (*params).extradata_size <= 0 {
+            0
+        } else {
+            (*params).extradata_size as usize
+        }
+    }
+}
+
+fn codec_parameters_ready_for_fmp4_header(
+    parameters: &codec::Parameters,
+    codec_id: codec::Id,
+) -> bool {
+    let (width, height) = codec_parameters_dimensions(parameters);
+
+    if width.is_none() || height.is_none() {
+        return false;
+    }
+
+    match codec_id {
+        codec::Id::H264 | codec::Id::HEVC => codec_parameters_extradata_size(parameters) > 0,
+        _other => true,
+    }
+}
+
+fn codec_parameters_header_diagnostic(
+    parameters: &codec::Parameters,
+    codec_id: codec::Id,
+) -> String {
+    let (width, height) = codec_parameters_dimensions(parameters);
+
+    format!(
+        "codec={},width={},height={},extradata={}",
+        codec_id.name(),
+        width
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "missing".to_string()),
+        height
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "missing".to_string()),
+        codec_parameters_extradata_size(parameters)
+    )
+}
+
+fn codec_parameters_hevc_extradata_needs_packet_repair(parameters: &codec::Parameters) -> bool {
+    unsafe {
+        let params = parameters.as_ptr();
+
+        if params.is_null()
+            || (*params).codec_id != codec::Id::HEVC.into()
+            || (*params).extradata.is_null()
+            || (*params).extradata_size <= 0
+        {
+            return false;
+        }
+
+        let extradata =
+            std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
+
+        hevc_extradata_needs_packet_repair(extradata)
+    }
+}
+
+fn output_stream_parameters(
+    octx: &format::context::Output,
+    output_stream_index: usize,
+) -> Result<codec::Parameters, String> {
+    octx.stream(output_stream_index)
+        .map(|stream| stream.parameters())
+        .ok_or_else(|| "output_stream_missing".to_string())
+}
+
+fn output_stream_ready_for_fmp4_header(
+    octx: &format::context::Output,
+    output_stream_index: usize,
+    codec_id: codec::Id,
+) -> Result<bool, String> {
+    let parameters = output_stream_parameters(octx, output_stream_index)?;
+
+    Ok(
+        codec_parameters_ready_for_fmp4_header(&parameters, codec_id)
+            && !codec_parameters_hevc_extradata_needs_packet_repair(&parameters),
+    )
+}
+
+fn output_stream_needs_video_header_probe(
+    octx: &format::context::Output,
+    output_stream_index: usize,
+    codec_id: codec::Id,
+) -> Result<bool, String> {
+    Ok(!output_stream_ready_for_fmp4_header(
+        octx,
+        output_stream_index,
+        codec_id,
+    )?)
+}
+
+fn apply_output_stream_video_parameters(
+    octx: &mut format::context::Output,
+    output_stream_index: usize,
+    codec_id: codec::Id,
+    parameters: codec::Parameters,
+) -> Result<(), String> {
+    let mut stream = octx
+        .stream_mut(output_stream_index)
+        .ok_or_else(|| "output_stream_missing".to_string())?;
+
+    stream.set_parameters(parameters);
+    set_output_codec_tag(&mut stream, codec_id);
+    Ok(())
+}
+
+fn output_template_ready_for_fmp4_header(template: &OutputStreamTemplate) -> bool {
+    codec_parameters_ready_for_fmp4_header(&template.parameters, template.codec_id)
+        && !codec_parameters_hevc_extradata_needs_packet_repair(&template.parameters)
+}
+
+fn output_template_needs_video_header_probe(template: &OutputStreamTemplate) -> bool {
+    !output_template_ready_for_fmp4_header(template)
+}
+
+fn maybe_open_video_header_decoder(
+    parameters: &codec::Parameters,
+) -> Option<ffmpeg::decoder::Video> {
+    let mut context = codec::context::Context::from_parameters(parameters.clone()).ok()?;
+
+    unsafe {
+        // Header probing is a compatibility path for bad streams. Keep it single-threaded so
+        // many broken cameras cannot create a large decoder CPU spike.
+        (*context.as_mut_ptr()).thread_count = 1;
+    }
+
+    context.decoder().video().ok()
+}
+
+fn probe_video_header_parameters_from_packet(
+    parameters: &mut codec::Parameters,
+    codec_id: codec::Id,
+    packet: &ffmpeg::Packet,
+    extractor: &mut Option<BitstreamFilter>,
+    decoder: &mut Option<ffmpeg::decoder::Video>,
+) -> Result<bool, String> {
+    let mut changed = false;
+
+    if let Some(data) = packet.data() {
+        if codec_id == codec::Id::H264
+            && matches!(
+                repair_h264_parameters_extradata(parameters, data)?,
+                Some(true)
+            )
+        {
+            changed = true;
+        }
+
+        if codec_id == codec::Id::HEVC {
+            if matches!(
+                repair_hevc_parameters_extradata(parameters, data)?,
+                Some(true)
+            ) {
+                changed = true;
+            }
+        }
+    }
+
+    if let Some(filter) = extractor.as_mut() {
+        let filter_result = filter
+            .filter_packet(packet.clone())
+            .and_then(|_| filter.output_parameters());
+
+        match filter_result {
+            Ok(candidate) => {
+                if merge_video_parameters_from_candidate(parameters, &candidate)? {
+                    changed = true;
+                }
+            }
+            Err(_reason) => {
+                *extractor = None;
+            }
+        }
+    }
+
+    if let Some(active_decoder) = decoder.as_mut() {
+        match active_decoder.send_packet(packet) {
+            Ok(()) => {
+                while let Some(candidate) = receive_video_header_probe_parameters(active_decoder)? {
+                    if merge_video_parameters_from_candidate(parameters, &candidate)? {
+                        changed = true;
+                    }
+                }
+            }
+            Err(ffmpeg::Error::Other {
+                errno: ffmpeg::error::EAGAIN,
+            }) => {}
+            Err(_reason) => {
+                *decoder = None;
+            }
+        }
+    }
+
+    Ok(changed)
+}
+
+fn receive_video_header_probe_parameters(
+    decoder: &mut ffmpeg::decoder::Video,
+) -> Result<Option<codec::Parameters>, String> {
+    let mut decoded = frame::Video::empty();
+
+    match decoder.receive_frame(&mut decoded) {
+        Ok(()) => {
+            let mut parameters = codec::Parameters::new();
+
+            unsafe {
+                let result =
+                    ffi::avcodec_parameters_from_context(parameters.as_mut_ptr(), decoder.as_ptr());
+
+                if result < 0 {
+                    return Err(format_av_error(
+                        "video_header_probe_decoder_parameters_failed",
+                        result,
+                    ));
+                }
+
+                let params = parameters.as_mut_ptr();
+                if (*params).width <= 0 {
+                    (*params).width = decoded.width() as i32;
+                }
+                if (*params).height <= 0 {
+                    (*params).height = decoded.height() as i32;
+                }
+            }
+
+            Ok(Some(parameters))
+        }
+
+        Err(ffmpeg::Error::Other {
+            errno: ffmpeg::error::EAGAIN,
+        })
+        | Err(ffmpeg::Error::Eof) => Ok(None),
+
+        Err(_reason) => Ok(None),
+    }
+}
+
+fn merge_video_parameters_from_candidate(
+    target: &mut codec::Parameters,
+    candidate: &codec::Parameters,
+) -> Result<bool, String> {
+    unsafe {
+        let target_params = target.as_mut_ptr();
+        let candidate_params = candidate.as_ptr();
+
+        if target_params.is_null() || candidate_params.is_null() {
+            return Ok(false);
+        }
+
+        let mut changed = false;
+
+        if (*target_params).width <= 0 && (*candidate_params).width > 0 {
+            (*target_params).width = (*candidate_params).width;
+            changed = true;
+        }
+
+        if (*target_params).height <= 0 && (*candidate_params).height > 0 {
+            (*target_params).height = (*candidate_params).height;
+            changed = true;
+        }
+
+        if (*target_params).format < 0 && (*candidate_params).format >= 0 {
+            (*target_params).format = (*candidate_params).format;
+            changed = true;
+        }
+
+        if (*target_params).profile == ffi::FF_PROFILE_UNKNOWN
+            && (*candidate_params).profile != ffi::FF_PROFILE_UNKNOWN
+        {
+            (*target_params).profile = (*candidate_params).profile;
+            changed = true;
+        }
+
+        if (*target_params).level < 0 && (*candidate_params).level >= 0 {
+            (*target_params).level = (*candidate_params).level;
+            changed = true;
+        }
+
+        if (*target_params).sample_aspect_ratio.num == 0
+            && (*candidate_params).sample_aspect_ratio.num > 0
+            && (*candidate_params).sample_aspect_ratio.den > 0
+        {
+            (*target_params).sample_aspect_ratio = (*candidate_params).sample_aspect_ratio;
+            changed = true;
+        }
+
+        if !(*candidate_params).extradata.is_null() && (*candidate_params).extradata_size > 0 {
+            let candidate_size = (*candidate_params).extradata_size as usize;
+            let target_size =
+                if (*target_params).extradata.is_null() || (*target_params).extradata_size <= 0 {
+                    0
+                } else {
+                    (*target_params).extradata_size as usize
+                };
+
+            if target_size == 0 || candidate_size > target_size {
+                let extradata =
+                    std::slice::from_raw_parts((*candidate_params).extradata, candidate_size)
+                        .to_vec();
+                replace_codecpar_extradata(target_params, &extradata)?;
+                changed = true;
+            }
+        }
+
+        Ok(changed)
+    }
 }
 
 fn output_stream_templates(
@@ -1823,7 +2235,8 @@ fn process_direct_archive_packet(
     generated_next_dts: &mut [Option<i64>],
     stream_mapping: &[i32],
     bitstream_filters: &mut [Option<BitstreamFilter>],
-    output_templates: &[OutputStreamTemplate],
+    output_templates: &mut [OutputStreamTemplate],
+    timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
@@ -1871,6 +2284,7 @@ fn process_direct_archive_packet(
                 ist_time_bases,
                 generated_durations,
                 output_templates,
+                timestamp_states,
                 segment,
             )?;
         }
@@ -1888,6 +2302,7 @@ fn process_direct_archive_packet(
         ist_time_bases,
         generated_durations,
         output_templates,
+        timestamp_states,
         segment,
     )
 }
@@ -1902,7 +2317,8 @@ fn write_direct_archive_packet(
     mut packet: ffmpeg::Packet,
     ist_time_bases: &[Rational],
     generated_durations: &[i64],
-    output_templates: &[OutputStreamTemplate],
+    output_templates: &mut [OutputStreamTemplate],
+    timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
     if segment.is_none() && !(info.medium == media::Type::Video && packet.is_key()) {
@@ -1911,6 +2327,20 @@ fn write_direct_archive_packet(
     }
 
     if segment.is_none() {
+        if info.medium == media::Type::Video
+            && packet.is_key()
+            && !repair_direct_archive_video_template_from_keyframe(
+                info,
+                mapped,
+                &packet,
+                ist_time_bases[ist_index],
+                output_templates,
+            )?
+        {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
         let hevc_repair_packet = if info.medium == media::Type::Video
             && info.codec_id == codec::Id::HEVC
             && packet.is_key()
@@ -1930,6 +2360,20 @@ fn write_direct_archive_packet(
             let finish_start = Instant::now();
             close_direct_archive_segment(config, shared, closing)?;
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
+        }
+
+        if info.medium == media::Type::Video
+            && packet.is_key()
+            && !repair_direct_archive_video_template_from_keyframe(
+                info,
+                mapped,
+                &packet,
+                ist_time_bases[ist_index],
+                output_templates,
+            )?
+        {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
         }
 
         let hevc_repair_packet = if info.medium == media::Type::Video
@@ -1971,11 +2415,11 @@ fn write_direct_archive_packet(
     // Preserve source timestamp gaps in archive media duration; clamping them creates timeline holes.
     normalize_packet_timestamps(
         &mut packet,
-        &mut segment.timestamp_states[mapped],
+        &mut timestamp_states[mapped],
         &config.timestamp_plan,
         false,
     );
-    update_direct_archive_duration(segment, &packet, output_time_base);
+    update_direct_archive_duration(segment, mapped, &packet, output_time_base);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
@@ -1992,6 +2436,39 @@ fn write_direct_archive_packet(
         add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
         reason
     })
+}
+
+fn repair_direct_archive_video_template_from_keyframe(
+    info: &InputStreamInfo,
+    mapped: usize,
+    packet: &ffmpeg::Packet,
+    input_time_base: Rational,
+    output_templates: &mut [OutputStreamTemplate],
+) -> Result<bool, String> {
+    let Some(template) = output_templates
+        .iter_mut()
+        .find(|template| template.mapped == mapped)
+    else {
+        return Err("direct_archive_output_template_missing".to_string());
+    };
+
+    if !output_template_needs_video_header_probe(template) {
+        return Ok(true);
+    }
+
+    let mut extractor =
+        BitstreamFilter::extract_extradata(&template.parameters, input_time_base).ok();
+    let mut decoder = maybe_open_video_header_decoder(&template.parameters);
+
+    let _changed = probe_video_header_parameters_from_packet(
+        &mut template.parameters,
+        info.codec_id,
+        packet,
+        &mut extractor,
+        &mut decoder,
+    )?;
+
+    Ok(output_template_ready_for_fmp4_header(template))
 }
 
 fn should_rotate_direct_archive_segment(
@@ -2049,9 +2526,7 @@ fn open_direct_archive_segment(
         target,
         octx,
         pending_packets: (0..output_templates.len()).map(|_| None).collect(),
-        timestamp_states: (0..output_templates.len())
-            .map(|_| TimestampState::default())
-            .collect(),
+        stream_start_ticks: (0..output_templates.len()).map(|_| None).collect(),
         opened_at: Instant::now(),
         started_unix_ms,
         duration_seconds: 0.0,
@@ -2079,6 +2554,8 @@ fn close_direct_archive_segment(
         .octx
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
+
+    patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -2110,22 +2587,252 @@ fn discard_direct_archive_segment(segment: DirectArchiveSegment) {
 
 fn update_direct_archive_duration(
     segment: &mut DirectArchiveSegment,
+    stream_index: usize,
     packet: &ffmpeg::Packet,
     time_base: Rational,
 ) {
-    let Some(timestamp) = packet.pts().or_else(|| packet.dts()) else {
+    let Some(seconds) = direct_archive_packet_elapsed_seconds(
+        &mut segment.stream_start_ticks,
+        stream_index,
+        packet,
+        time_base,
+    ) else {
         return;
     };
 
-    let duration = packet.duration().max(0);
-    let end_ticks = timestamp.saturating_add(duration).max(0);
-    let numerator = i64::from(time_base.0).max(1) as f64;
-    let denominator = i64::from(time_base.1).max(1) as f64;
-    let seconds = end_ticks as f64 * numerator / denominator;
-
-    if seconds.is_finite() && seconds > segment.duration_seconds {
+    if seconds > segment.duration_seconds {
         segment.duration_seconds = seconds;
     }
+}
+
+fn direct_archive_packet_elapsed_seconds(
+    stream_start_ticks: &mut [Option<i64>],
+    stream_index: usize,
+    packet: &ffmpeg::Packet,
+    time_base: Rational,
+) -> Option<f64> {
+    let timestamp = packet.dts().or_else(|| packet.pts())?;
+    let stream_start = stream_start_ticks.get_mut(stream_index)?;
+    let start_ticks = *stream_start.get_or_insert(timestamp);
+    let duration = packet.duration().max(0);
+    let end_ticks = timestamp.saturating_add(duration);
+    let elapsed_ticks = end_ticks.saturating_sub(start_ticks);
+    let numerator = i64::from(time_base.0).max(1) as f64;
+    let denominator = i64::from(time_base.1).max(1) as f64;
+    let seconds = elapsed_ticks as f64 * numerator / denominator;
+
+    if seconds.is_finite() {
+        Some(seconds)
+    } else {
+        None
+    }
+}
+
+fn patch_direct_archive_tfdt(path: &str, stream_start_ticks: &[Option<i64>]) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("direct_tfdt_open_failed:{e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("direct_tfdt_metadata_failed:{e}"))?
+        .len();
+
+    patch_mp4_tfdt_range(&mut file, 0, file_len, stream_start_ticks)
+}
+
+fn patch_mp4_tfdt_range(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    stream_start_ticks: &[Option<i64>],
+) -> Result<(), String> {
+    let mut offset = start;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"moof" {
+            patch_moof_tfdt(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                stream_start_ticks,
+            )?;
+        }
+
+        if header.end <= offset {
+            return Err("direct_tfdt_invalid_box_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(())
+}
+
+fn patch_moof_tfdt(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    stream_start_ticks: &[Option<i64>],
+) -> Result<(), String> {
+    let mut offset = start;
+    let mut traf_index = 0usize;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"traf" {
+            patch_traf_tfdt(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                traf_index,
+                stream_start_ticks,
+            )?;
+            traf_index = traf_index.saturating_add(1);
+        }
+
+        if header.end <= offset {
+            return Err("direct_tfdt_invalid_moof_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(())
+}
+
+fn patch_traf_tfdt(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    traf_index: usize,
+    stream_start_ticks: &[Option<i64>],
+) -> Result<(), String> {
+    let mut offset = start;
+    let mut track_id = None;
+    let mut tfdt = None;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+        let content_offset = offset.saturating_add(header.header_size);
+
+        if &header.kind == b"tfhd" && content_offset.saturating_add(8) <= header.end {
+            let mut payload = [0_u8; 8];
+            read_exact_at(file, content_offset, &mut payload)?;
+            track_id = Some(u32::from_be_bytes([
+                payload[4], payload[5], payload[6], payload[7],
+            ]));
+        } else if &header.kind == b"tfdt" && content_offset.saturating_add(8) <= header.end {
+            let mut version = [0_u8; 1];
+            read_exact_at(file, content_offset, &mut version)?;
+            let value_offset = content_offset.saturating_add(4);
+            let value_size = if version[0] == 1 { 8 } else { 4 };
+
+            if value_offset.saturating_add(value_size) > header.end {
+                return Err("direct_tfdt_invalid_value_size".to_string());
+            }
+
+            tfdt = Some((version[0], value_offset));
+        }
+
+        if header.end <= offset {
+            return Err("direct_tfdt_invalid_traf_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    let Some((version, value_offset)) = tfdt else {
+        return Ok(());
+    };
+
+    let stream_index = track_id
+        .and_then(|id| id.checked_sub(1))
+        .map(|id| id as usize)
+        .filter(|index| *index < stream_start_ticks.len())
+        .unwrap_or(traf_index);
+
+    let Some(Some(ticks)) = stream_start_ticks.get(stream_index) else {
+        return Ok(());
+    };
+
+    write_tfdt_base_decode_time(file, value_offset, version, (*ticks).max(0) as u64)
+}
+
+fn write_tfdt_base_decode_time(
+    file: &mut fs::File,
+    offset: u64,
+    version: u8,
+    ticks: u64,
+) -> Result<(), String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("direct_tfdt_seek_failed:{e}"))?;
+
+    if version == 1 {
+        file.write_all(&ticks.to_be_bytes())
+            .map_err(|e| format!("direct_tfdt_write_failed:{e}"))
+    } else {
+        let ticks =
+            u32::try_from(ticks).map_err(|_| "direct_tfdt_version0_overflow".to_string())?;
+        file.write_all(&ticks.to_be_bytes())
+            .map_err(|e| format!("direct_tfdt_write_failed:{e}"))
+    }
+}
+
+fn read_mp4_box_header(
+    file: &mut fs::File,
+    offset: u64,
+    limit: u64,
+) -> Result<Option<Mp4BoxHeader>, String> {
+    if offset.saturating_add(8) > limit {
+        return Ok(None);
+    }
+
+    let mut header = [0_u8; 8];
+    read_exact_at(file, offset, &mut header)?;
+    let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let kind = [header[4], header[5], header[6], header[7]];
+    let (size, header_size) = if size32 == 1 {
+        let mut largesize = [0_u8; 8];
+        read_exact_at(file, offset.saturating_add(8), &mut largesize)?;
+        (u64::from_be_bytes(largesize), 16)
+    } else if size32 == 0 {
+        (limit.saturating_sub(offset), 8)
+    } else {
+        (u64::from(size32), 8)
+    };
+
+    if size < header_size {
+        return Err("direct_tfdt_invalid_box_size".to_string());
+    }
+
+    let end = offset.saturating_add(size);
+    if end > limit || end <= offset {
+        return Err("direct_tfdt_box_out_of_bounds".to_string());
+    }
+
+    Ok(Some(Mp4BoxHeader {
+        kind,
+        header_size,
+        end,
+    }))
+}
+
+fn read_exact_at(file: &mut fs::File, offset: u64, buffer: &mut [u8]) -> Result<(), String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("direct_tfdt_seek_failed:{e}"))?;
+    file.read_exact(buffer)
+        .map_err(|e| format!("direct_tfdt_read_failed:{e}"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2957,12 +3664,6 @@ fn repair_output_hevc_extradata(
     output_stream_index: usize,
     packet_data: &[u8],
 ) -> Result<Option<bool>, String> {
-    let packet_sets = hevc_packet_parameter_sets(packet_data);
-
-    if packet_sets.is_empty() {
-        return Ok(None);
-    }
-
     let mut stream = octx
         .stream_mut(output_stream_index)
         .ok_or_else(|| "hevc_output_stream_missing".to_string())?;
@@ -2973,26 +3674,82 @@ fn repair_output_hevc_extradata(
             return Ok(None);
         }
 
-        let params = (*stream_ptr).codecpar;
-        if (*params).codec_id != codec::Id::HEVC.into()
-            || (*params).extradata.is_null()
-            || (*params).extradata_size <= 0
-        {
+        repair_hevc_codecpar_extradata((*stream_ptr).codecpar, packet_data)
+    }
+}
+
+fn repair_h264_parameters_extradata(
+    parameters: &mut codec::Parameters,
+    packet_data: &[u8],
+) -> Result<Option<bool>, String> {
+    let packet_sets = h264_packet_parameter_sets(packet_data);
+
+    if packet_sets.is_empty() {
+        return Ok(None);
+    }
+
+    let Some(avcc) = h264_avcc_from_parameter_sets(&packet_sets) else {
+        return Ok(None);
+    };
+
+    unsafe {
+        let params = parameters.as_mut_ptr();
+
+        if params.is_null() || (*params).codec_id != codec::Id::H264.into() {
             return Ok(None);
         }
 
-        let extradata =
-            std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
-        let Some(repair) = repair_hevc_extradata_parameter_sets(extradata, &packet_sets) else {
-            return Ok(None);
+        let existing_size = if (*params).extradata.is_null() || (*params).extradata_size <= 0 {
+            0
+        } else {
+            (*params).extradata_size as usize
         };
 
-        match repair {
-            HevcExtradataRepair::Unchanged => Ok(Some(false)),
-            HevcExtradataRepair::Repaired(repaired) => {
-                replace_codecpar_extradata(params, &repaired)?;
-                Ok(Some(true))
-            }
+        if existing_size >= avcc.len() {
+            return Ok(Some(false));
+        }
+
+        replace_codecpar_extradata(params, &avcc)?;
+        Ok(Some(true))
+    }
+}
+
+fn repair_hevc_parameters_extradata(
+    parameters: &mut codec::Parameters,
+    packet_data: &[u8],
+) -> Result<Option<bool>, String> {
+    unsafe { repair_hevc_codecpar_extradata(parameters.as_mut_ptr(), packet_data) }
+}
+
+unsafe fn repair_hevc_codecpar_extradata(
+    params: *mut ffi::AVCodecParameters,
+    packet_data: &[u8],
+) -> Result<Option<bool>, String> {
+    let packet_sets = hevc_packet_parameter_sets(packet_data);
+
+    if packet_sets.is_empty() {
+        return Ok(None);
+    }
+
+    if params.is_null()
+        || (*params).codec_id != codec::Id::HEVC.into()
+        || (*params).extradata.is_null()
+        || (*params).extradata_size <= 0
+    {
+        return Ok(None);
+    }
+
+    let extradata =
+        std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
+    let Some(repair) = repair_hevc_extradata_parameter_sets(extradata, &packet_sets) else {
+        return Ok(None);
+    };
+
+    match repair {
+        HevcExtradataRepair::Unchanged => Ok(Some(false)),
+        HevcExtradataRepair::Repaired(repaired) => {
+            replace_codecpar_extradata(params, &repaired)?;
+            Ok(Some(true))
         }
     }
 }
@@ -3034,11 +3791,11 @@ unsafe fn replace_codecpar_extradata(
     let allocation_size = extradata
         .len()
         .checked_add(padding)
-        .ok_or_else(|| "hevc_extradata_too_large".to_string())?;
+        .ok_or_else(|| "codecpar_extradata_too_large".to_string())?;
     let ptr = ffi::av_mallocz(allocation_size) as *mut u8;
 
     if ptr.is_null() {
-        return Err("hevc_extradata_alloc_failed".to_string());
+        return Err("codecpar_extradata_alloc_failed".to_string());
     }
 
     std::ptr::copy_nonoverlapping(extradata.as_ptr(), ptr, extradata.len());
@@ -3549,6 +4306,81 @@ fn avcc_parameter_sets(data: &[u8]) -> Vec<Vec<u8>> {
     sets
 }
 
+fn h264_packet_parameter_sets(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    h264_packet_nals(data)
+        .into_iter()
+        .filter_map(|nal| {
+            let nal_type = h264_nal_type(&nal)?;
+
+            if matches!(nal_type, H264_NAL_SPS | H264_NAL_PPS) {
+                Some((nal_type, nal))
+            } else {
+                None
+            }
+        })
+        .fold(Vec::new(), |mut acc, (nal_type, nal)| {
+            if !acc
+                .iter()
+                .any(|(existing_type, _)| *existing_type == nal_type)
+            {
+                acc.push((nal_type, nal));
+            }
+
+            acc
+        })
+}
+
+fn h264_avcc_from_parameter_sets(packet_sets: &[(u8, Vec<u8>)]) -> Option<Vec<u8>> {
+    let sps = packet_sets
+        .iter()
+        .find_map(|(nal_type, nal)| (*nal_type == H264_NAL_SPS).then_some(nal))?;
+    let pps = packet_sets
+        .iter()
+        .find_map(|(nal_type, nal)| (*nal_type == H264_NAL_PPS).then_some(nal))?;
+
+    if sps.len() < 4 || sps.len() > u16::MAX as usize || pps.len() > u16::MAX as usize {
+        return None;
+    }
+
+    let mut avcc = Vec::with_capacity(11 + sps.len() + pps.len());
+    avcc.push(1);
+    avcc.push(sps[1]);
+    avcc.push(sps[2]);
+    avcc.push(sps[3]);
+    avcc.push(0xff);
+    avcc.push(0xe1);
+    avcc.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+    avcc.extend_from_slice(sps);
+    avcc.push(1);
+    avcc.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+    avcc.extend_from_slice(pps);
+    Some(avcc)
+}
+
+fn h264_packet_nals(data: &[u8]) -> Vec<Vec<u8>> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+
+    if has_annex_b_start_code(data) {
+        return split_annex_b_nals(data);
+    }
+
+    for length_size in [4usize, 2, 3, 1] {
+        if let Some(nals) = length_prefixed_nals(data, length_size) {
+            return nals;
+        }
+    }
+
+    h264_nal_type(data)
+        .map(|_| vec![data.to_vec()])
+        .unwrap_or_default()
+}
+
+fn h264_nal_type(nal: &[u8]) -> Option<u8> {
+    nal.first().map(|header| header & 0x1f)
+}
+
 fn read_avcc_nal(data: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
     if *pos + 2 > data.len() {
         return None;
@@ -3882,6 +4714,82 @@ mod tests {
     }
 
     #[test]
+    fn direct_archive_duration_is_relative_to_segment_start() {
+        let mut stream_start_ticks = vec![None];
+        let mut first = Packet::empty();
+        first.set_dts(Some(90_000));
+        first.set_pts(Some(90_000));
+        first.set_duration(3_600);
+
+        let first_seconds = direct_archive_packet_elapsed_seconds(
+            &mut stream_start_ticks,
+            0,
+            &first,
+            Rational(1, 90_000),
+        )
+        .unwrap();
+
+        let mut second = Packet::empty();
+        second.set_dts(Some(450_000));
+        second.set_pts(Some(450_000));
+        second.set_duration(3_600);
+
+        let second_seconds = direct_archive_packet_elapsed_seconds(
+            &mut stream_start_ticks,
+            0,
+            &second,
+            Rational(1, 90_000),
+        )
+        .unwrap();
+
+        assert!((first_seconds - 0.04).abs() < 0.000_001);
+        assert!((second_seconds - 4.04).abs() < 0.000_001);
+    }
+
+    #[test]
+    fn patch_direct_archive_tfdt_updates_fragment_decode_time() {
+        let mut bytes = Vec::new();
+        bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+
+        let mut tfhd = vec![0, 0, 0, 0];
+        tfhd.extend(1_u32.to_be_bytes());
+        let mut tfdt = vec![1, 0, 0, 0];
+        tfdt.extend(0_u64.to_be_bytes());
+        let mut traf = Vec::new();
+        traf.extend(mp4_box_for_test(b"tfhd", &tfhd));
+        traf.extend(mp4_box_for_test(b"tfdt", &tfdt));
+        let moof = mp4_box_for_test(b"moof", &mp4_box_for_test(b"traf", &traf));
+        bytes.extend(moof);
+
+        let path = std::env::temp_dir().join(format!(
+            "sesame-dvr-tfdt-test-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        fs::write(&path, bytes).unwrap();
+
+        patch_direct_archive_tfdt(path.to_str().unwrap(), &[Some(123_456)]).unwrap();
+        let patched = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        let tfdt_pos = patched
+            .windows(4)
+            .position(|window| window == b"tfdt")
+            .unwrap();
+        let value_offset = tfdt_pos + 4 + 4;
+        let value = u64::from_be_bytes(patched[value_offset..value_offset + 8].try_into().unwrap());
+
+        assert_eq!(value, 123_456);
+    }
+
+    fn mp4_box_for_test(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(payload.len() + 8);
+        bytes.extend(((payload.len() + 8) as u32).to_be_bytes());
+        bytes.extend(kind);
+        bytes.extend(payload);
+        bytes
+    }
+
+    #[test]
     fn g711_duration_uses_packet_duration_when_available() {
         assert_eq!(
             g711_passthrough_duration(160, 160, Rational(1, 8000), 1, Some(8_000)),
@@ -4093,6 +5001,24 @@ mod tests {
             Some(vec![
                 0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0xaa
             ])
+        );
+    }
+
+    #[test]
+    fn h264_packet_parameter_sets_build_avcc_for_header_probe() {
+        let packet = [
+            0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0xaa, 0xbb, 0, 0, 0, 1, 0x68, 0xce, 0x06, 0, 0, 0,
+            1, 0x65, 0x88,
+        ];
+        let sets = h264_packet_parameter_sets(&packet);
+        let avcc = h264_avcc_from_parameter_sets(&sets).unwrap();
+
+        assert_eq!(
+            avcc,
+            vec![
+                1, 0x42, 0xe0, 0x1f, 0xff, 0xe1, 0, 6, 0x67, 0x42, 0xe0, 0x1f, 0xaa, 0xbb, 1, 0, 3,
+                0x68, 0xce, 0x06
+            ]
         );
     }
 
