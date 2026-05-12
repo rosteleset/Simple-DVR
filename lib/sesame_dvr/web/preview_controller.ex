@@ -84,12 +84,10 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp latest_preview_path(%Config{} = config, camera_name, format) do
-    case latest_preview_path_from_index(config, camera_name, format) do
-      {:ok, _preview_path} = ok ->
-        ok
-
-      {:error, _reason} ->
-        latest_preview_path_from_filesystem(Config.previews_root(config), camera_name, format)
+    with {:error, _reason} <- latest_preview_path_from_index(config, camera_name, format),
+         {:error, _reason} <-
+           latest_preview_path_from_recent_index_entries(config, camera_name, format) do
+      latest_preview_path_from_filesystem(Config.previews_root(config), camera_name, format)
     end
   end
 
@@ -100,6 +98,31 @@ defmodule SesameDvr.Web.PreviewController do
 
       entry ->
         preview_path_from_entry(config, camera_name, entry, format)
+    end
+  catch
+    :exit, _reason ->
+      {:error, :preview_not_found}
+  end
+
+  defp latest_preview_path_from_recent_index_entries(%Config{} = config, camera_name, format) do
+    with entry when is_map(entry) <- SegmentIndex.latest_entry(camera_name),
+         latest_unix when is_integer(latest_unix) <- entry_unix(entry),
+         entries when is_list(entries) <-
+           SegmentIndex.entries_in_range(
+             camera_name,
+             max(latest_unix - @preview_fallback_window_minutes * 60, 0),
+             latest_unix + max(config.segment_duration, 1)
+           ) do
+      entries
+      |> Enum.sort_by(&entry_sort_key/1, :desc)
+      |> Enum.reduce_while({:error, :preview_not_found}, fn entry, _acc ->
+        case preview_path_from_entry(config, camera_name, entry, format) do
+          {:ok, _preview_path} = ok -> {:halt, ok}
+          {:error, _reason} -> {:cont, {:error, :preview_not_found}}
+        end
+      end)
+    else
+      _other -> {:error, :preview_not_found}
     end
   catch
     :exit, _reason ->
@@ -155,6 +178,14 @@ defmodule SesameDvr.Web.PreviewController do
       {_minute_key, preview_path} -> {:ok, preview_path}
     end
   end
+
+  defp entry_unix(%{unix: unix}) when is_integer(unix), do: unix
+  defp entry_unix(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: div(unix_ms, 1_000)
+  defp entry_unix(_entry), do: nil
+
+  defp entry_sort_key(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+  defp entry_sort_key(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+  defp entry_sort_key(_entry), do: -1
 
   defp preview_parts_from_unix_safe(unix) do
     with {:ok, datetime} <- DateTime.from_unix(unix),
