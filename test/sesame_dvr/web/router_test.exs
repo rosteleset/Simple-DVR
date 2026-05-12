@@ -18,6 +18,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LicenseLease
   alias SesameDvr.Names
+  alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.Router
 
@@ -228,6 +229,38 @@ defmodule SesameDvr.Web.RouterTest do
     assert range_conn.resp_body == "seg"
     assert get_resp_header(range_conn, "accept-ranges") == ["bytes"]
     assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
+  end
+
+  test "admin session bypasses auth backend on HLS playlists", %{camera_name: camera_name} do
+    password_hash = AdminPassword.hash_password("admin-secret")
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera -> %{camera | auth_mode: "authBackend"}
+          camera -> camera
+        end)
+
+      %{
+        config
+        | admin_ui_password_hash: password_hash,
+          auth_backend_url: nil,
+          cameras: updated_cameras
+      }
+    end)
+
+    denied_conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+    assert denied_conn.status == 403
+
+    session_token = AdminPassword.issue_session_token(password_hash)
+
+    allowed_conn =
+      conn(:get, "/#{camera_name}/live.m3u8")
+      |> put_req_header("cookie", "#{AdminPassword.cookie_name()}=#{session_token}")
+      |> Router.call([])
+
+    assert allowed_conn.status == 200
+    assert allowed_conn.resp_body =~ "#EXTM3U"
   end
 
   test "serves volume-addressed DVR media through ArchiveStorage", %{

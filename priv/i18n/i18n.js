@@ -33,12 +33,18 @@
     return packs[DEFAULT_LANGUAGE] || null;
   }
 
+  function englishFallbackPack() {
+    return packs.en || null;
+  }
+
   function t(key, params = {}) {
     const source = String(key == null ? "" : key);
     const pack = currentPack();
     const fallback = fallbackPack();
+    const englishFallback = language === DEFAULT_LANGUAGE ? null : englishFallbackPack();
     let value =
       (pack && pack.strings && pack.strings[source]) ||
+      (englishFallback && englishFallback.strings && englishFallback.strings[source]) ||
       (fallback && fallback.strings && fallback.strings[source]) ||
       source;
 
@@ -228,7 +234,7 @@
   function rebuildSourceIndex() {
     sourceKeyByValue = new Map();
 
-    [fallbackPack(), currentPack()].forEach((pack) => {
+    [fallbackPack(), englishFallbackPack(), currentPack()].forEach((pack) => {
       if (!pack || !pack.strings) return;
       Object.entries(pack.strings).forEach(([key, value]) => {
         if (value == null || value === "") return;
@@ -269,6 +275,7 @@
     const previousLanguage = language;
     language = normalizeLanguage(nextLanguage || DEFAULT_LANGUAGE);
     await loadLanguagePack(DEFAULT_LANGUAGE);
+    if (DEFAULT_LANGUAGE !== "en") await loadLanguagePack("en");
     await loadLanguagePack(language);
     rebuildSourceIndex();
 

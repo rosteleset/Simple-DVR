@@ -3214,7 +3214,7 @@
         return `${id} (${detail})`;
       })
       .join(", ");
-    return `возможны пропуски из-за недоступных томов: ${volumes}`;
+    return tr("archiveGapUnavailableVolumes", "возможны пропуски из-за недоступных томов: {volumes}", { volumes });
   }
 
   function pageStreams(streams = filteredStreams()) {
@@ -3367,21 +3367,21 @@
           label: "onvif on",
           status: "good",
           filter: "onvif:on",
-          title: "Для потока есть ONVIF-сборщик, он включён и сейчас работает"
+          title: tr("streamOnvifCollectorRunning", "Для потока есть ONVIF-сборщик, он включён и сейчас работает")
         };
       case "off":
         return {
           label: "onvif off",
           status: "media",
           filter: "onvif:off",
-          title: "Для потока есть ONVIF-устройство, но сборщик событий отключён"
+          title: tr("streamOnvifCollectorOff", "Для потока есть ONVIF-устройство, но сборщик событий отключён")
         };
       case "err":
         return {
           label: "onvif err",
           status: "bad",
           filter: "onvif:err",
-          title: "Для потока есть ONVIF-сборщик, но он сейчас не работает"
+          title: tr("streamOnvifCollectorError", "Для потока есть ONVIF-сборщик, но он сейчас не работает")
         };
       default:
         return null;
@@ -3496,11 +3496,11 @@
     const archiveProblem = streamArchiveProblem(stream);
     if (summary && summary.status === "ok" && videoCodec && !hasWebRtcVideoCodec) {
       const title = hevcCodec(videoCodec)
-        ? "HEVC WebRTC требует браузер с video/H265 или video/HEVC в RTCRtpReceiver capabilities"
-        : `Видео codec ${summary.videoCodec} не подходит для браузерного WebRTC`;
+        ? tr("hevcWebrtcRequiresBrowser", "HEVC WebRTC требует браузер с video/H265 или video/HEVC в RTCRtpReceiver capabilities")
+        : tr("videoCodecNotSuitableForBrowserWebrtc", "Видео codec {codec} не подходит для браузерного WebRTC", { codec: summary.videoCodec });
 
       return {
-        label: "WebRTC codec нет",
+        label: tr("webrtcCodecMissing", "WebRTC codec нет"),
         status: "bad",
         filter: "webrtc:codec-missing",
         title
@@ -3520,15 +3520,15 @@
         status: "good",
         filter: hevcCodec(videoCodec) ? "webrtc:hevc" : "webrtc:ready",
         title: hevcCodec(videoCodec)
-          ? `Собственный WHEP endpoint Sesame DVR, HEVC/H.265${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
-          : `Собственный WHEP endpoint Sesame DVR${hasWebRtcAudioCodec ? ", audio passthrough" : ""}`
+          ? tr("sesameWhepEndpointHevc", "Собственный WHEP endpoint Sesame DVR, HEVC/H.265{audio}", { audio: hasWebRtcAudioCodec ? ", audio passthrough" : "" })
+          : tr("sesameWhepEndpoint", "Собственный WHEP endpoint Sesame DVR{audio}", { audio: hasWebRtcAudioCodec ? ", audio passthrough" : "" })
       };
     }
     return {
       label: "WebRTC ?",
       status: "warn",
       filter: "webrtc:unknown",
-      title: "Нужен H.264/AVC или HEVC/H.265 с поддержкой браузера"
+      title: tr("webrtcRequiresBrowserCodec", "Нужен H.264/AVC или HEVC/H.265 с поддержкой браузера")
     };
   }
 
@@ -3638,13 +3638,13 @@
 
   async function bulkAction(action) {
     const names = selectedBulkNames();
-    if (names.length === 0) throw new Error("Нет выбранных потоков");
-    if (action === "delete" && !window.confirm(`Удалить выбранные потоки (${names.length})?`)) return;
+    if (names.length === 0) throw new Error(tr("noSelectedStreams", "Нет выбранных потоков"));
+    if (action === "delete" && !window.confirm(tr("confirmDeleteSelectedStreams", "Удалить выбранные потоки ({count})?", { count: names.length }))) return;
 
     const initialJob = await jsonApi("/api/streams/bulk", "POST", { action, names });
     state.bulkJob = initialJob;
     updateBulkToolbar();
-    toast(`Задача ${bulkActionNoun(action)} поставлена: ${names.length} поток(ов)`);
+    toast(tr("bulkJobQueued", "Задача {action} поставлена: {count} поток(ов)", { action: bulkActionNoun(action), count: names.length }));
 
     let result;
     try {
@@ -3665,7 +3665,7 @@
     updateBulkToolbar();
 
     if (result.status === "failed") {
-      toast(`Задача ${bulkActionNoun(action)} завершилась с ошибкой: ${result.error || "unknown error"}`);
+      toast(tr("bulkJobFailed", "Задача {action} завершилась с ошибкой: {error}", { action: bulkActionNoun(action), error: result.error || "unknown error" }));
     } else {
       toast(bulkToast(action, names.length, failed.length));
     }
@@ -3696,27 +3696,27 @@
   function bulkToast(action, count, failedCount) {
     const actionText =
       {
-        start: "запущено",
-        stop: "остановлено",
-        enable: "включено",
-        disable: "отключено",
-        delete: "удалено"
-      }[action] || "обработано";
+        start: tr("bulkActionDoneStart", "запущено"),
+        stop: tr("bulkActionDoneStop", "остановлено"),
+        enable: tr("bulkActionDoneEnable", "включено"),
+        disable: tr("bulkActionDoneDisable", "отключено"),
+        delete: tr("bulkActionDoneDelete", "удалено")
+      }[action] || tr("bulkActionDoneProcessed", "обработано");
 
     return failedCount === 0
-      ? `${count} поток(ов) ${actionText}`
-      : `${count - failedCount} поток(ов) ${actionText}, ошибок: ${failedCount}`;
+      ? tr("bulkActionSuccess", "{count} поток(ов) {action}", { count, action: actionText })
+      : tr("bulkActionPartial", "{count} поток(ов) {action}, ошибок: {failed}", { count: count - failedCount, action: actionText, failed: failedCount });
   }
 
   function bulkActionNoun(action) {
     return (
       {
-        start: "запуска",
-        stop: "остановки",
-        enable: "включения",
-        disable: "отключения",
-        delete: "удаления"
-      }[action] || "обработки"
+        start: tr("bulkActionNounStart", "запуска"),
+        stop: tr("bulkActionNounStop", "остановки"),
+        enable: tr("bulkActionNounEnable", "включения"),
+        disable: tr("bulkActionNounDisable", "отключения"),
+        delete: tr("bulkActionNounDelete", "удаления")
+      }[action] || tr("bulkActionNounProcess", "обработки")
     );
   }
 
@@ -4169,8 +4169,8 @@
     const gapReasonText = archiveGapReasonText();
     if (!state.timelineStart || !state.timelineEnd || state.timelineEnd <= state.timelineStart) {
       els.rangeSummary.textContent = gapReasonText
-        ? `Архивных диапазонов нет; ${gapReasonText}`
-        : "Архивных диапазонов нет";
+        ? tr("archiveNoRangesWithReason", "Архивных диапазонов нет; {reason}", { reason: gapReasonText })
+        : tr("archiveNoRanges", "Архивных диапазонов нет");
       setTimelineControlButtons(false);
       return;
     }
@@ -4189,8 +4189,8 @@
       bar.style.left = `${((gap.start - viewStart) / span) * 100}%`;
       bar.style.width = `${Math.max(((gap.end - gap.start) / span) * 100, 0.4)}%`;
       bar.title = gapReasonText
-        ? `Пропуск ${formatDateTime(gap.start)} - ${formatDateTime(gap.end)}; ${gapReasonText}`
-        : `Пропуск ${formatDateTime(gap.start)} - ${formatDateTime(gap.end)}`;
+        ? tr("archiveGapWithReason", "Пропуск {start} - {end}; {reason}", { start: formatDateTime(gap.start), end: formatDateTime(gap.end), reason: gapReasonText })
+        : tr("archiveGap", "Пропуск {start} - {end}", { start: formatDateTime(gap.start), end: formatDateTime(gap.end) });
       fragment.appendChild(bar);
     }
 
@@ -4210,11 +4210,19 @@
     }
     els.timeline.appendChild(fragment);
     updateTimelineSelection();
-    els.rangeSummary.textContent =
-      `${state.ranges.length} диапазон(ов), пропусков видно ${visibleGaps.length}, ` +
-      `видно ${formatDateTime(viewStart)} - ${formatDateTime(viewEnd)} ` +
-      `(весь архив ${formatDateTime(state.timelineStart)} - ${formatDateTime(state.timelineEnd)})` +
-      (gapReasonText ? `; ${gapReasonText}` : "");
+    els.rangeSummary.textContent = tr(
+      "archiveTimelineSummary",
+      "{ranges} диапазон(ов), пропусков видно {gaps}, видно {viewStart} - {viewEnd} (весь архив {archiveStart} - {archiveEnd}){reason}",
+      {
+        ranges: state.ranges.length,
+        gaps: visibleGaps.length,
+        viewStart: formatDateTime(viewStart),
+        viewEnd: formatDateTime(viewEnd),
+        archiveStart: formatDateTime(state.timelineStart),
+        archiveEnd: formatDateTime(state.timelineEnd),
+        reason: gapReasonText ? `; ${gapReasonText}` : ""
+      }
+    );
     setTimelineControlButtons(true);
   }
 
@@ -4474,11 +4482,11 @@
 
       const type = String(data.type || "");
       if (type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-        setHlsStatus(context, `восстановление сети: ${detail}`);
+        setHlsStatus(context, tr("hlsNetworkRecovery", "восстановление сети: {detail}", { detail }));
         hls.startLoad(-1);
         scheduleHlsStallCheck(context, detail);
       } else if (type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-        setHlsStatus(context, `восстановление media: ${detail}`);
+        setHlsStatus(context, tr("hlsMediaRecovery", "восстановление media: {detail}", { detail }));
         hls.recoverMediaError();
         scheduleHlsStallCheck(context, detail);
       } else {
@@ -4551,7 +4559,7 @@
       return;
     }
 
-    setHlsStatus(context, `восстановление HLS: ${reason}`);
+    setHlsStatus(context, tr("hlsRecovery", "восстановление HLS: {reason}", { reason }));
     if (context.live) seekHlsLiveEdge();
 
     if (state.hls) {
@@ -4572,11 +4580,11 @@
 
     const nextRestartCount = context.restartCount + 1;
     if (nextRestartCount > HLS_MAX_AUTO_RESTARTS) {
-      setHlsStatus(context, `HLS не восстановился: ${reason}. Нажмите Live HLS ещё раз.`);
+      setHlsStatus(context, tr("hlsRecoveryFailed", "HLS не восстановился: {reason}. Нажмите Live HLS ещё раз.", { reason }));
       return;
     }
 
-    setHlsStatus(context, `переподключение HLS: ${reason}`);
+    setHlsStatus(context, tr("hlsReconnecting", "переподключение HLS: {reason}", { reason }));
     const { url, label, live } = context;
     window.setTimeout(() => {
       if (state.hlsContext !== context) return;
@@ -4626,10 +4634,10 @@
   async function playWebrtc() {
     const stream = requireStream();
     if (!livePlaybackAvailable(stream)) {
-      throw new Error(liveUnavailableTitle(stream) || "Live WebRTC недоступен");
+      throw new Error(liveUnavailableTitle(stream) || tr("liveWebrtcUnavailable", "Live WebRTC недоступен"));
     }
     if (!webRtcCodecReady(stream)) {
-      throw new Error("WebRTC недоступен: нужен H.264/AVC или HEVC/H.265 с поддержкой браузера");
+      throw new Error(tr("webrtcUnavailableCodec", "WebRTC недоступен: нужен H.264/AVC или HEVC/H.265 с поддержкой браузера"));
     }
     const url = whepUrl(stream);
     stopPlayback();
@@ -4718,7 +4726,7 @@
 
   function whepError(status) {
     if (status === 404) {
-      return "WHEP HTTP 404: Sesame DVR WHEP endpoint недоступен для выбранного потока";
+      return tr("whepEndpointUnavailable", "WHEP HTTP 404: Sesame DVR WHEP endpoint недоступен для выбранного потока");
     }
     return `WHEP HTTP ${status}`;
   }
@@ -4856,7 +4864,7 @@
   function updateAuthTokenState() {
     const isStatic = els.authMode.value === "static";
     els.authToken.disabled = !isStatic;
-    els.authToken.placeholder = isStatic ? "token для query ?token=..." : "";
+    els.authToken.placeholder = isStatic ? tr("tokenQueryPlaceholder", "token для query ?token=...") : "";
   }
 
   function updateFfmpegArgsVisibility() {
@@ -4875,10 +4883,10 @@
     let savedStream;
     if (editing) {
       savedStream = await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
-      toast("Поток обновлён");
+      toast(tr("streamUpdated", "Поток обновлён"));
     } else {
       savedStream = await jsonApi("/api/streams", "POST", payload);
-      toast("Поток добавлен");
+      toast(tr("streamAdded", "Поток добавлен"));
     }
     const selectedName = savedStream && savedStream.name ? savedStream.name : name;
     selectSavedStream(selectedName, savedStream);
@@ -5148,15 +5156,15 @@
     const logs = filteredFfmpegLogs();
     els.ffmpegLogs.innerHTML = "";
     if (!state.ffmpegLogs) {
-      renderLogEmpty("Выберите поток, чтобы увидеть логи потока");
+      renderLogEmpty(tr("selectStreamForLogs", "Выберите поток, чтобы увидеть логи потока"));
       return;
     }
     if (state.ffmpegLogs.length === 0) {
-      renderLogEmpty("Логов пока нет");
+      renderLogEmpty(tr("noStreamLogsYet", "Логов пока нет"));
       return;
     }
     if (logs.length === 0) {
-      renderLogEmpty("Нет логов потока для выбранных уровней");
+      renderLogEmpty(tr("noStreamLogsForSelectedLevels", "Нет логов потока для выбранных уровней"));
       return;
     }
 
@@ -5201,7 +5209,7 @@
     els.autoRefreshLogs.checked = false;
     state.ffmpegLogs = [];
     els.ffmpegLogs.innerHTML = "";
-    renderLogEmpty("Лог очищен локально. Нажмите Обновить, чтобы загрузить снова.");
+    renderLogEmpty(tr("logClearedRefreshAgain", "Лог очищен локально. Нажмите Обновить, чтобы загрузить снова."));
   }
 
   async function copyLogs() {
@@ -5253,12 +5261,12 @@
     els.eventLogs.innerHTML = "";
 
     if (state.eventLogs.length === 0) {
-      renderEventLogEmpty("Событий Sesame DVR пока нет");
+      renderEventLogEmpty(tr("noSesameDvrEventsYet", "Событий Sesame DVR пока нет"));
       return;
     }
 
     if (logs.length === 0) {
-      renderEventLogEmpty("Нет событий для выбранных фильтров");
+      renderEventLogEmpty(tr("noEventsForSelectedFilters", "Нет событий для выбранных фильтров"));
       return;
     }
 
@@ -5356,7 +5364,7 @@
     return {
       id,
       host,
-      label: label || "ONVIF камера",
+      label: label || tr("onvifCamera", "ONVIF камера"),
       title: endpoint || host || id || label
     };
   }
@@ -5366,7 +5374,7 @@
     link.href = "#onvif";
     link.className = "log-onvif-link";
     link.textContent = context.label;
-    link.title = `Открыть ONVIF устройство ${context.title || context.label}`;
+    link.title = tr("openOnvifDeviceNamed", "Открыть ONVIF устройство {name}", { name: context.title || context.label });
     if (context.id) link.dataset.eventOnvifDevice = context.id;
     if (context.host) link.dataset.eventOnvifHost = context.host;
     if (context.label) link.dataset.eventOnvifLabel = context.label;
@@ -5404,7 +5412,7 @@
     els.autoRefreshEvents.checked = false;
     state.eventLogs = [];
     els.eventLogs.innerHTML = "";
-    renderEventLogEmpty("Лог очищен локально. Нажмите Обновить, чтобы загрузить снова.");
+    renderEventLogEmpty(tr("logClearedRefreshAgain", "Лог очищен локально. Нажмите Обновить, чтобы загрузить снова."));
   }
 
   async function copyEvents() {
@@ -5449,7 +5457,7 @@
   }
 
   async function copyLogEntries(entries, formatEntry) {
-    if (!Array.isArray(entries) || entries.length === 0) throw new Error("Нет логов для копирования");
+    if (!Array.isArray(entries) || entries.length === 0) throw new Error(tr("noLogsToCopy", "Нет логов для копирования"));
     await copyToClipboard(entries.map(formatEntry).join("\n"));
   }
 
@@ -6012,13 +6020,13 @@
     els.onvifDetailMeta.innerHTML = "";
 
     if (!device) {
-      els.onvifDetailTitle.textContent = "ONVIF устройство";
-      els.onvifDetailMeta.textContent = "Устройство не выбрано";
+      els.onvifDetailTitle.textContent = tr("onvifDevice", "ONVIF устройство");
+      els.onvifDetailMeta.textContent = tr("deviceNotSelected", "Устройство не выбрано");
       return;
     }
 
     const streams = Array.isArray(device.sourceStreams) ? device.sourceStreams.filter(Boolean) : [];
-    els.onvifDetailTitle.textContent = device.name || streams[0] || device.host || "ONVIF устройство";
+    els.onvifDetailTitle.textContent = device.name || streams[0] || device.host || tr("onvifDevice", "ONVIF устройство");
     const endpoint = `${device.host || "-"}:${device.port || 80}${device.path || ""}`;
     els.onvifDetailMeta.appendChild(document.createTextNode(endpoint));
 
@@ -6031,7 +6039,7 @@
         link.className = "onvif-stream-link";
         link.dataset.onvifOpenStream = stream;
         link.textContent = stream;
-        link.title = `Открыть поток ${stream}`;
+        link.title = tr("openStreamNamed", "Открыть поток {name}", { name: stream });
         els.onvifDetailMeta.appendChild(link);
       });
     }
@@ -6084,7 +6092,9 @@
       const cell = document.createElement("td");
       cell.colSpan = 8;
       cell.className = "empty-cell";
-      cell.textContent = state.onvifFilter.trim() ? "По фильтру ничего не найдено" : "ONVIF устройств нет";
+      cell.textContent = state.onvifFilter.trim()
+        ? tr("noResultsForFilter", "По фильтру ничего не найдено")
+        : tr("noOnvifDevices", "ONVIF устройств нет");
       row.appendChild(cell);
       els.onvifDevices.appendChild(row);
       updateOnvifColumnScrollTops();
@@ -6107,12 +6117,18 @@
 
     if (els.onvifCollectorsSummary) {
       const suffix = state.onvifEventCollectorsLoading
-        ? " · загрузка"
+        ? ` · ${tr("loading", "загрузка")}`
         : state.onvifEventCollectorsBusy
-          ? " · операция выполняется"
+          ? ` · ${tr("operationInProgress", "операция выполняется")}`
           : "";
       els.onvifCollectorsSummary.textContent =
-        `Всего: ${summary.total || collectors.length}, запущено: ${summary.running || 0}, включено в конфиге: ${summary.desired || 0}, выбрано: ${selectedCount}${suffix}`;
+        tr("onvifCollectorsSummary", "Всего: {total}, запущено: {running}, включено в конфиге: {desired}, выбрано: {selected}{suffix}", {
+          total: summary.total || collectors.length,
+          running: summary.running || 0,
+          desired: summary.desired || 0,
+          selected: selectedCount,
+          suffix
+        });
     }
 
     renderOnvifEventCollectorsPagination(collectors.length, busy);
@@ -6131,8 +6147,8 @@
       cell.colSpan = 8;
       cell.className = "empty-cell";
       cell.textContent = state.onvifEventCollectorsLoading
-        ? "Загрузка сборщиков событий..."
-        : "Активных или включённых сборщиков событий нет";
+        ? tr("loadingEventCollectors", "Загрузка сборщиков событий...")
+        : tr("noActiveEventCollectors", "Активных или включённых сборщиков событий нет");
       row.appendChild(cell);
       els.onvifCollectors.appendChild(row);
       return;
@@ -6164,7 +6180,13 @@
     const end = hasRows ? Math.min(count, state.onvifEventCollectorsPage * state.onvifEventCollectorsPageSize) : 0;
 
     if (els.onvifCollectorsPaginationInfo) {
-      els.onvifCollectorsPaginationInfo.textContent = `${start}-${end} из ${count} · стр. ${state.onvifEventCollectorsPage}/${pages}`;
+      els.onvifCollectorsPaginationInfo.textContent = tr("paginationInfo", "{start}-{end} из {count} · стр. {page}/{pages}", {
+        start,
+        end,
+        count,
+        page: state.onvifEventCollectorsPage,
+        pages
+      });
     }
     if (els.firstOnvifCollectorsPage) els.firstOnvifCollectorsPage.disabled = !hasRows || state.onvifEventCollectorsPage <= 1 || busy;
     if (els.prevOnvifCollectorsPage) els.prevOnvifCollectorsPage.disabled = !hasRows || state.onvifEventCollectorsPage <= 1 || busy;
@@ -6188,7 +6210,7 @@
     checkbox.checked = state.onvifEventCollectorSelection.has(id);
     checkbox.disabled = busy;
     checkbox.dataset.onvifCollectorSelect = id;
-    checkbox.setAttribute("aria-label", `Выбрать сборщик ${collector.deviceName || id}`);
+    checkbox.setAttribute("aria-label", tr("selectCollectorNamed", "Выбрать сборщик {name}", { name: collector.deviceName || id }));
     selectCell.appendChild(checkbox);
     row.appendChild(selectCell);
 
@@ -6232,14 +6254,14 @@
     actionCell.className = "onvif-row-actions";
     const start = document.createElement("button");
     start.type = "button";
-    start.textContent = "Запустить";
+    start.textContent = tr("startAction", "Запустить");
     start.dataset.onvifCollectorAction = "start";
     start.dataset.onvifCollectorId = id;
     start.disabled = busy || (collector.eventsEnabled === true && onvifCollectorRunning(collector));
     actionCell.appendChild(start);
     const stop = document.createElement("button");
     stop.type = "button";
-    stop.textContent = "Остановить";
+    stop.textContent = tr("stopAction", "Остановить");
     stop.dataset.onvifCollectorAction = "stop";
     stop.dataset.onvifCollectorId = id;
     stop.disabled = busy || (collector.eventsEnabled !== true && onvifCollectorState(collector) === "stopped");
@@ -6275,7 +6297,7 @@
       link.className = "onvif-stream-link";
       link.dataset.onvifOpenStream = stream;
       link.textContent = stream;
-      link.title = `Открыть поток ${stream}`;
+      link.title = tr("openStreamNamed", "Открыть поток {name}", { name: stream });
       links.appendChild(link);
     }
     cell.appendChild(links);
@@ -6312,9 +6334,9 @@
     return onvifFilterBadge({
       status,
       text: stateName,
-      title: `События: ${stateName}`,
+      title: tr("eventsStateTitle", "События: {state}", { state: stateName }),
       filter: `events:${stateName}`,
-      label: `события ${stateName}`
+      label: tr("eventsStateLabel", "события {state}", { state: stateName })
     });
   }
 
@@ -6355,7 +6377,12 @@
     const stored = Number(subscription.stored) || 0;
     const dropped = Number(subscription.droppedRepeats) || 0;
     const last = subscription.lastEventAt ? ` · ${formatIsoDateTime(subscription.lastEventAt)}` : "";
-    return `получено ${received}, сохранено ${stored}, пропущено ${dropped}${last}`;
+    return tr("onvifCollectorCounters", "получено {received}, сохранено {stored}, пропущено {dropped}{last}", {
+      received,
+      stored,
+      dropped,
+      last
+    });
   }
 
   function onvifDeviceRow(device) {
@@ -6371,36 +6398,36 @@
     checkbox.type = "checkbox";
     checkbox.checked = state.onvifSelection.has(device.id);
     checkbox.dataset.onvifSelect = device.id || "";
-    checkbox.setAttribute("aria-label", `Выбрать ${device.name || device.host || device.id}`);
+    checkbox.setAttribute("aria-label", tr("selectNamed", "Выбрать {name}", { name: device.name || device.host || device.id }));
     selectCell.appendChild(checkbox);
     row.appendChild(selectCell);
 
-    appendOnvifTextCell(row, onvifDeviceLabel(device), "onvif-device-name-cell", "Название / URL");
+    appendOnvifTextCell(row, onvifDeviceLabel(device), "onvif-device-name-cell", tr("nameOrUrl", "Название / URL"));
     appendOnvifTextCell(row, device.username || "-", "onvif-device-login-cell", "Login");
     appendOnvifTextCell(
       row,
       [device.manufacturer, device.model].filter(Boolean).join(" ") || "-",
       "onvif-device-model-cell",
-      "Модель"
+      tr("model", "Модель")
     );
 
     const statusCell = document.createElement("td");
-    statusCell.dataset.label = "Статус";
+    statusCell.dataset.label = tr("status", "Статус");
     statusCell.appendChild(onvifStatusBadges(device));
     row.appendChild(statusCell);
 
     const eventsCell = document.createElement("td");
-    eventsCell.dataset.label = "События";
+    eventsCell.dataset.label = tr("events", "События");
     appendOnvifDeviceEventState(eventsCell, device);
     row.appendChild(eventsCell);
 
     const capabilitiesCell = document.createElement("td");
-    capabilitiesCell.dataset.label = "Возможности";
+    capabilitiesCell.dataset.label = tr("capabilities", "Возможности");
     capabilitiesCell.appendChild(onvifCapabilitiesBadge(device));
     row.appendChild(capabilitiesCell);
 
     const streamsCell = document.createElement("td");
-    streamsCell.dataset.label = "Потоки";
+    streamsCell.dataset.label = tr("streams", "Потоки");
     appendOnvifDeviceStreamLinks(streamsCell, device);
     row.appendChild(streamsCell);
 
@@ -6461,7 +6488,7 @@
       link.className = "onvif-stream-link";
       link.dataset.onvifOpenStream = stream;
       link.textContent = stream;
-      link.title = `Открыть поток ${stream}`;
+      link.title = tr("openStreamNamed", "Открыть поток {name}", { name: stream });
       links.appendChild(link);
     }
     cell.appendChild(links);
@@ -6483,7 +6510,7 @@
   function onvifStatusText(device) {
     if (device.lastStatus === "ok") return device.lastCheckedAt ? `ok · ${device.lastCheckedAt}` : "ok";
     if (device.lastStatus === "error") return device.lastError || "error";
-    return "не проверено";
+    return tr("notChecked", "не проверено");
   }
 
   function onvifStatusBadges(device) {
@@ -6500,7 +6527,7 @@
       text: device.lastStatus === "ok" ? "ok" : device.lastStatus === "error" ? "error" : "?",
       title: onvifStatusText(device),
       filter: device.lastStatus === "ok" ? "status:ok" : device.lastStatus === "error" ? "status:error" : "status:unchecked",
-      label: "статус устройства"
+      label: tr("deviceStatus", "статус устройства")
     });
   }
 
@@ -6508,7 +6535,7 @@
     const names = onvifCapabilityNames(device);
     if (names.length > 0) return names.join(", ");
     if (device.capabilitiesStatus === "error") return "error";
-    return "не проверено";
+    return tr("notChecked", "не проверено");
   }
 
   function onvifCapabilitiesBadge(device) {
@@ -6523,7 +6550,7 @@
         : device.capabilitiesStatus === "error"
           ? "capabilities:error"
           : "capabilities:unchecked",
-      label: "возможности"
+      label: tr("capabilities", "возможности")
     });
   }
 
@@ -6532,7 +6559,7 @@
     badge.type = "button";
     badge.className = `onvif-status onvif-status-filter is-${status}${onvifFilterActive(filter) ? " is-active" : ""}`;
     badge.textContent = text;
-    badge.title = `${title}. Нажмите, чтобы фильтровать: ${filter}`;
+    badge.title = tr("filterBadgeTitle", "{title}. Нажмите, чтобы фильтровать: {filter}", { title, filter });
     badge.dataset.onvifFilter = filter;
     badge.dataset.onvifFilterLabel = label || filter;
     return badge;
@@ -6586,15 +6613,15 @@
     els.onvifCapabilities.innerHTML = "";
 
     if (!device) {
-      els.onvifCapabilities.textContent = "Устройство не выбрано";
+      els.onvifCapabilities.textContent = tr("deviceNotSelected", "Устройство не выбрано");
       return;
     }
 
     const meta = document.createElement("div");
     meta.className = "onvif-capability-meta";
-    const status = device.capabilitiesStatus || "не проверено";
+    const status = device.capabilitiesStatus || tr("notChecked", "не проверено");
     const checkedAt = device.capabilitiesCheckedAt ? ` · ${device.capabilitiesCheckedAt}` : "";
-    meta.textContent = `Статус: ${status}${checkedAt}`;
+    meta.textContent = tr("statusLine", "Статус: {status}{suffix}", { status, suffix: checkedAt });
     if (device.capabilitiesError) meta.title = device.capabilitiesError;
     els.onvifCapabilities.appendChild(meta);
 
@@ -6602,7 +6629,7 @@
     if (names.length === 0) {
       const empty = document.createElement("div");
       empty.className = "muted-text";
-      empty.textContent = device.capabilitiesError || "Кеш возможностей пуст";
+      empty.textContent = device.capabilitiesError || tr("capabilitiesCacheEmpty", "Кеш возможностей пуст");
       els.onvifCapabilities.appendChild(empty);
       return;
     }
@@ -6643,13 +6670,13 @@
     els.onvifCapabilityWorkbench.innerHTML = "";
 
     if (!device) {
-      els.onvifCapabilityWorkbench.appendChild(mutedBlock("Выберите ONVIF устройство."));
+      els.onvifCapabilityWorkbench.appendChild(mutedBlock(tr("selectOnvifDevice", "Выберите ONVIF устройство.")));
       return;
     }
 
     const name = state.onvifActiveCapability;
     if (!name || !device.capabilities || !device.capabilities[name]) {
-      els.onvifCapabilityWorkbench.appendChild(mutedBlock("Выберите ONVIF возможность, чтобы открыть доступные действия."));
+      els.onvifCapabilityWorkbench.appendChild(mutedBlock(tr("selectOnvifCapability", "Выберите ONVIF возможность, чтобы открыть доступные действия.")));
       return;
     }
 
@@ -6668,27 +6695,27 @@
 
     const actions = document.createElement("div");
     actions.className = "button-row";
-    actions.appendChild(capabilityActionButton("copy-endpoint", "Копировать endpoint", !capability.xaddr));
-    actions.appendChild(capabilityActionButton("refresh-capabilities", "Обновить возможности", false));
-    if (name === "device") actions.appendChild(capabilityActionButton("check-device", "Проверить устройство", false));
+    actions.appendChild(capabilityActionButton("copy-endpoint", tr("copyEndpoint", "Копировать endpoint"), !capability.xaddr));
+    actions.appendChild(capabilityActionButton("refresh-capabilities", tr("refreshCapabilities", "Обновить возможности"), false));
+    if (name === "device") actions.appendChild(capabilityActionButton("check-device", tr("checkDevice", "Проверить устройство"), false));
     head.appendChild(actions);
     els.onvifCapabilityWorkbench.appendChild(head);
 
     const grid = document.createElement("div");
     grid.className = "onvif-workbench-grid";
     grid.appendChild(infoTile("Endpoint", capability.xaddr || "-"));
-    grid.appendChild(infoTile("Статус", capability.available === false ? "недоступна" : "доступна"));
+    grid.appendChild(infoTile(tr("status", "Статус"), capability.available === false ? tr("unavailable", "недоступна") : tr("available", "доступна")));
 
     const features = capability.features && typeof capability.features === "object" ? capability.features : {};
     const featureKeys = Object.keys(features).sort();
     grid.appendChild(infoTile("Features", featureKeys.length > 0 ? `${featureKeys.length}` : "-"));
-    grid.appendChild(infoTile("Устройство", `${device.host}:${device.port || 80}`));
+    grid.appendChild(infoTile(tr("device", "Устройство"), `${device.host}:${device.port || 80}`));
     els.onvifCapabilityWorkbench.appendChild(grid);
 
     if (name === "events") {
       const note = document.createElement("div");
       note.className = "onvif-workbench-note";
-      note.textContent = "Для Events ниже доступна подписка PullPoint, пагинация журнала и очистка сохранённых событий.";
+      note.textContent = tr("eventsCapabilityNote", "Для Events ниже доступна подписка PullPoint, пагинация журнала и очистка сохранённых событий.");
       els.onvifCapabilityWorkbench.appendChild(note);
     } else {
       const note = document.createElement("div");
@@ -6742,22 +6769,22 @@
   }
 
   function capabilitySubtitle(name, capability) {
-    const xaddr = capability && capability.xaddr ? capability.xaddr : "endpoint не указан";
+    const xaddr = capability && capability.xaddr ? capability.xaddr : tr("endpointMissing", "endpoint не указан");
     return `${name} · ${xaddr}`;
   }
 
   function capabilityUsageText(name) {
     const texts = {
-      analytics: "Кеш показывает поддержку analytics rules/modules. Следующий прикладной сценарий здесь: чтение и изменение правил аналитики камеры.",
-      analyticsDevice: "Кеш показывает поддержку analytics device service. Доступные операции зависят от модели камеры.",
-      device: "Можно быстро перепроверить Device service и обновить паспорт устройства.",
-      deviceIO: "Кеш показывает входы/выходы устройства: audio/video sources и relay outputs.",
-      imaging: "Кеш показывает Imaging endpoint. Через него обычно настраиваются параметры изображения камеры.",
-      media: "Кеш показывает Media profiles/transport support. Это основа для RTSP/profile discovery.",
-      media2: "Кеш показывает Media2 service, если камера поддерживает новый media API.",
-      ptz: "Кеш показывает PTZ endpoint. Управление PTZ можно добавить отдельным набором команд по этому endpoint."
+      analytics: tr("capabilityUsageAnalytics", "Кеш показывает поддержку analytics rules/modules. Следующий прикладной сценарий здесь: чтение и изменение правил аналитики камеры."),
+      analyticsDevice: tr("capabilityUsageAnalyticsDevice", "Кеш показывает поддержку analytics device service. Доступные операции зависят от модели камеры."),
+      device: tr("capabilityUsageDevice", "Можно быстро перепроверить Device service и обновить паспорт устройства."),
+      deviceIO: tr("capabilityUsageDeviceIo", "Кеш показывает входы/выходы устройства: audio/video sources и relay outputs."),
+      imaging: tr("capabilityUsageImaging", "Кеш показывает Imaging endpoint. Через него обычно настраиваются параметры изображения камеры."),
+      media: tr("capabilityUsageMedia", "Кеш показывает Media profiles/transport support. Это основа для RTSP/profile discovery."),
+      media2: tr("capabilityUsageMedia2", "Кеш показывает Media2 service, если камера поддерживает новый media API."),
+      ptz: tr("capabilityUsagePtz", "Кеш показывает PTZ endpoint. Управление PTZ можно добавить отдельным набором команд по этому endpoint.")
     };
-    return texts[name] || "Для этой возможности сейчас доступен просмотр кеша и endpoint; прикладные команды можно добавить поверх этого API.";
+    return texts[name] || tr("capabilityUsageDefault", "Для этой возможности сейчас доступен просмотр кеша и endpoint; прикладные команды можно добавить поверх этого API.");
   }
 
   function infoTile(label, value) {
@@ -6784,7 +6811,7 @@
     if (els.onvifEventsPanel) els.onvifEventsPanel.hidden = false;
 
     if (!device) {
-      els.onvifEventsStatus.textContent = "Выберите камеру";
+      els.onvifEventsStatus.textContent = tr("selectCamera", "Выберите камеру");
       clearOnvifEventsList();
       renderOnvifEventTimeline(null);
       updateOnvifEventButtons(false);
@@ -6803,7 +6830,9 @@
       ? state.onvifEventsStatus.subscription
       : {};
     const statusText = status.state || "stopped";
-    const lastEvent = status.lastEventAt ? ` · последнее событие ${formatIsoDateTime(status.lastEventAt)}` : "";
+    const lastEvent = status.lastEventAt
+      ? ` · ${tr("lastEventAt", "последнее событие {time}", { time: formatIsoDateTime(status.lastEventAt) })}`
+      : "";
     const error = status.lastError ? ` · ${status.lastError}` : "";
     const eventsXaddr = onvifEventsXaddr(device) || (state.onvifEventsStatus && state.onvifEventsStatus.eventsXaddr);
     const received = Number(status.received) || 0;
@@ -6812,11 +6841,21 @@
     const pullInterval = status.pullIntervalMs || (state.onvifEventsStatus && state.onvifEventsStatus.pullIntervalMs);
     const filter = onvifEventsFilterBounds();
     const filterText = filter
-      ? ` · фильтр ${formatDateTime(filter.start)} - ${formatDateTime(filter.end)}`
+      ? ` · ${tr("filterLower", "фильтр")} ${formatDateTime(filter.start)} - ${formatDateTime(filter.end)}`
       : "";
     els.onvifEventsStatus.textContent = supported
-      ? `Статус: ${statusText}, получено: ${received}, сохранено: ${stored}, пропущено: ${dropped}${pullInterval ? ` · pull ${formatDurationSeconds(Number(pullInterval) / 1000)}` : ""}${lastEvent}${error}${filterText}${eventsXaddr ? ` · ${eventsXaddr}` : ""}`
-      : "Events/PullPoint не найдены в кеше возможностей";
+      ? tr("onvifEventsStatusLine", "Статус: {status}, получено: {received}, сохранено: {stored}, пропущено: {dropped}{pull}{lastEvent}{error}{filter}{endpoint}", {
+          status: statusText,
+          received,
+          stored,
+          dropped,
+          pull: pullInterval ? ` · pull ${formatDurationSeconds(Number(pullInterval) / 1000)}` : "",
+          lastEvent,
+          error,
+          filter: filterText,
+          endpoint: eventsXaddr ? ` · ${eventsXaddr}` : ""
+        })
+      : tr("eventsPullPointNotFound", "Events/PullPoint не найдены в кеше возможностей");
     renderOnvifEventTimeline(device);
     renderOnvifEventsList(filter);
 
@@ -6831,7 +6870,7 @@
     if (state.onvifEventsLoading) {
       if (state.onvifEventsListKey === key && state.onvifEventsListSignature != null) return;
       clearOnvifEventsListState();
-      els.onvifEventsList.textContent = "Загрузка событий...";
+      els.onvifEventsList.textContent = tr("loadingEvents", "Загрузка событий...");
       return;
     }
 
@@ -6841,8 +6880,8 @@
     els.onvifEventsList.innerHTML = "";
     if (state.onvifEvents.length === 0) {
       els.onvifEventsList.textContent = filter
-        ? "Событий движения за выбранный интервал нет"
-        : "Событий движения пока нет";
+        ? tr("noMotionEventsForSelectedInterval", "Событий движения за выбранный интервал нет")
+        : tr("noMotionEventsYet", "Событий движения пока нет");
     } else {
       for (const event of state.onvifEvents) {
         els.onvifEventsList.appendChild(onvifEventItem(event));
@@ -6898,7 +6937,7 @@
 
     if (!device) {
       timeline.renderIntervalTimeline(els.onvifEventsTimeline, {
-        emptyText: "Выберите сборщик событий"
+        emptyText: tr("selectEventCollector", "Выберите сборщик событий")
       });
       return;
     }
@@ -6927,7 +6966,7 @@
       mode: state.onvifTimelineTool,
       label: onvifTimelineLabel(streamName, bounds),
       emptyText: onvifTimelineEmptyText(device),
-      ariaLabel: "Журнал событий движения",
+      ariaLabel: tr("motionEventLog", "Журнал событий движения"),
       onModeChange: (mode) => {
         state.onvifTimelineTool = mode;
       },
@@ -6942,19 +6981,19 @@
       lanes: [
         {
           id: "archive",
-          label: "Архив",
-          title: streamName ? `Связанный поток: ${streamName}` : "",
+          label: tr("archive", "Архив"),
+          title: streamName ? tr("linkedStream", "Связанный поток: {name}", { name: streamName }) : "",
           emptyText: state.onvifTimelineRangesLoading
-            ? "загрузка архива"
+            ? tr("loadingArchive", "загрузка архива")
             : streamName
-              ? "записей нет"
-              : "поток не связан",
+              ? tr("noRecords", "записей нет")
+              : tr("streamNotLinked", "поток не связан"),
           intervals: archiveIntervals
         },
         {
           id: "motion",
-          label: "Движение",
-          emptyText: state.onvifEventsLoading ? "загрузка событий" : "движения нет",
+          label: tr("motion", "Движение"),
+          emptyText: state.onvifEventsLoading ? tr("loadingEventsLower", "загрузка событий") : tr("noMotionLower", "движения нет"),
           intervals: motionIntervals
         }
       ]
@@ -7038,7 +7077,10 @@
         return {
           start,
           end,
-          title: `Архив: ${formatDateTime(start)} - ${formatDateTime(end)}\nДлительность: ${formatDurationSeconds(duration)}`
+          title: [
+            tr("archiveIntervalTitle", "Архив: {start} - {end}", { start: formatDateTime(start), end: formatDateTime(end) }),
+            tr("durationTitle", "Длительность: {duration}", { duration: formatDurationSeconds(duration) })
+          ].join("\n")
         };
       })
       .filter(Boolean);
@@ -7107,11 +7149,11 @@
     const end = endEntry.unix;
     const endEvent = endEntry.event;
     const title = [
-      `Движение: ${formatDateTime(start)} - ${formatDateTime(end)}`,
-      `Длительность: ${formatDurationSeconds(end - start)}`,
+      tr("motionIntervalTitle", "Движение: {start} - {end}", { start: formatDateTime(start), end: formatDateTime(end) }),
+      tr("durationTitle", "Длительность: {duration}", { duration: formatDurationSeconds(end - start) }),
       startEntry.event && startEntry.event.topic ? `Topic: ${startEntry.event.topic}` : "",
       startEntry.event ? onvifEventDetails(startEntry.event) : "",
-      endEvent ? `Окончание: ${onvifEventDetails(endEvent)}` : "Окончание: активный интервал"
+      endEvent ? tr("intervalEndDetails", "Окончание: {details}", { details: onvifEventDetails(endEvent) }) : tr("intervalEndActive", "Окончание: активный интервал")
     ]
       .filter(Boolean)
       .join("\n");
@@ -7121,17 +7163,17 @@
 
   function onvifTimelineLabel(streamName, bounds) {
     const parts = [];
-    if (streamName) parts.push(`Поток ${streamName}`);
-    if (state.onvifTimelineRangesLoading) parts.push("загрузка архива");
+    if (streamName) parts.push(tr("streamNameLabel", "Поток {name}", { name: streamName }));
+    if (state.onvifTimelineRangesLoading) parts.push(tr("loadingArchive", "загрузка архива"));
     return parts.join(" · ");
   }
 
   function onvifTimelineEmptyText(device) {
-    if (state.onvifEventsLoading || state.onvifTimelineRangesLoading) return "Загрузка timeline...";
+    if (state.onvifEventsLoading || state.onvifTimelineRangesLoading) return tr("loadingTimeline", "Загрузка timeline...");
     const streamName = onvifTimelineStreamName(device);
     return streamName
-      ? "Нет архивных интервалов и событий движения для timeline"
-      : "У ONVIF устройства нет связанного потока для строки архива";
+      ? tr("noArchiveAndMotionForTimeline", "Нет архивных интервалов и событий движения для timeline")
+      : tr("noLinkedStreamForArchiveLane", "У ONVIF устройства нет связанного потока для строки архива");
   }
 
   function onvifEventUnixSeconds(event) {
@@ -7201,9 +7243,9 @@
     if (connectionState) {
       const endpoint = [source.host, source.port].filter((part) => part != null && part !== "").join(":");
       return [
-        endpoint ? `камера: ${endpoint}` : "",
-        data.request ? `запрос: ${data.request}` : "",
-        data.reason ? `причина: ${data.reason}` : ""
+        endpoint ? tr("eventCameraEndpoint", "камера: {endpoint}", { endpoint }) : "",
+        data.request ? tr("eventRequest", "запрос: {request}", { request: data.request }) : "",
+        data.reason ? tr("eventReason", "причина: {reason}", { reason: data.reason }) : ""
       ].filter(Boolean).join(" · ") || "-";
     }
 
@@ -7223,8 +7265,8 @@
 
   function onvifEventTitle(event) {
     const connectionState = onvifConnectionEventState(event);
-    if (connectionState === "lost") return "связь с камерой потеряна";
-    if (connectionState === "restored") return "связь с камерой восстановлена";
+    if (connectionState === "lost") return tr("cameraConnectionLost", "связь с камерой потеряна");
+    if (connectionState === "restored") return tr("cameraConnectionRestored", "связь с камерой восстановлена");
     return onvifMotionText(event);
   }
 
@@ -7262,7 +7304,13 @@
     const end = hasRows ? Math.min(total, state.onvifEventsPage * state.onvifEventsPageSize) : 0;
 
     if (els.onvifEventsPaginationInfo) {
-      els.onvifEventsPaginationInfo.textContent = `${start}-${end} из ${total} · стр. ${state.onvifEventsPage}/${totalPages}`;
+      els.onvifEventsPaginationInfo.textContent = tr("paginationInfo", "{start}-{end} из {count} · стр. {page}/{pages}", {
+        start,
+        end,
+        count: total,
+        page: state.onvifEventsPage,
+        pages: totalPages
+      });
     }
     if (els.firstOnvifEventsPage) els.firstOnvifEventsPage.disabled = !hasRows || state.onvifEventsPage <= 1 || state.onvifEventsLoading;
     if (els.prevOnvifEventsPage) els.prevOnvifEventsPage.disabled = !hasRows || state.onvifEventsPage <= 1 || state.onvifEventsLoading;
@@ -7279,7 +7327,13 @@
     const loading = state.onvifDevicesLoading;
 
     els.onvifPaginationInfo.textContent =
-      `${start}-${end} из ${total} · стр. ${state.onvifPage}/${state.onvifTotalPages}${loading ? " · обновление" : ""}`;
+      tr("paginationInfo", "{start}-{end} из {count} · стр. {page}/{pages}", {
+        start,
+        end,
+        count: total,
+        page: state.onvifPage,
+        pages: state.onvifTotalPages
+      }) + (loading ? ` · ${tr("updating", "обновление")}` : "");
     els.firstOnvifPage.disabled = loading || !hasRows || state.onvifPage <= 1;
     els.prevOnvifPage.disabled = loading || !hasRows || state.onvifPage <= 1;
     els.nextOnvifPage.disabled = loading || !hasRows || state.onvifPage >= state.onvifTotalPages;
@@ -7296,14 +7350,14 @@
     if (state.onvifDevicesLoading) {
       els.onvifListStatus.hidden = false;
       els.onvifListStatus.textContent = filter
-        ? `Обновление списка по фильтру: ${filter}`
-        : "Обновление списка ONVIF устройств";
+        ? tr("updatingListByFilter", "Обновление списка по фильтру: {filter}", { filter })
+        : tr("updatingOnvifDeviceList", "Обновление списка ONVIF устройств");
       return;
     }
 
     if (filter) {
       els.onvifListStatus.hidden = false;
-      els.onvifListStatus.textContent = `Фильтр: ${filter} · найдено ${state.onvifTotal}`;
+      els.onvifListStatus.textContent = tr("filterFoundCount", "Фильтр: {filter} · найдено {count}", { filter, count: state.onvifTotal });
     } else {
       els.onvifListStatus.hidden = true;
       els.onvifListStatus.textContent = "";
@@ -7315,8 +7369,8 @@
     const busy = state.onvifCapabilitiesChecking || state.onvifScanning;
     if (els.onvifSelectionCount) {
       els.onvifSelectionCount.textContent = state.onvifCapabilitiesChecking
-        ? `${selectedCount} выбрано · проверяем возможности`
-        : `${selectedCount} выбрано`;
+        ? tr("selectedCheckingCapabilities", "{count} выбрано · проверяем возможности", { count: selectedCount })
+        : tr("selectedCount", "{count} выбрано", { count: selectedCount });
     }
 
     const visibleIds = state.onvifDevices.map((device) => device.id).filter(Boolean);
@@ -7336,14 +7390,14 @@
     if (els.checkOnvifCapabilities) {
       els.checkOnvifCapabilities.disabled = selectedCount === 0 || busy;
       els.checkOnvifCapabilities.textContent = state.onvifCapabilitiesChecking
-        ? "Проверяем..."
-        : "Проверить возможности";
+        ? tr("checkingEllipsis", "Проверяем...")
+        : tr("checkCapabilities", "Проверить возможности");
     }
     if (els.subscribeSelectedOnvifEvents) {
       els.subscribeSelectedOnvifEvents.disabled = selectedCount === 0 || busy || state.onvifEventCollectorsBusy;
       els.subscribeSelectedOnvifEvents.textContent = state.onvifEventCollectorsBusy
-        ? "Запускаем..."
-        : "Запустить события";
+        ? tr("startingEllipsis", "Запускаем...")
+        : tr("startEvents", "Запустить события");
     }
     if (els.stopSelectedOnvifCollectors) {
       els.stopSelectedOnvifCollectors.disabled = selectedCount === 0 || busy || state.onvifEventCollectorsBusy;
@@ -7408,13 +7462,19 @@
 
     if (state.onvifScanning) {
       const elapsed = state.onvifScanStartedAt ? (Date.now() - state.onvifScanStartedAt) / 1000 : 0;
-      els.onvifScanSummary.textContent = `Сканирование ONVIF идёт: проверяем кандидатов из RTSP URL, это может занять несколько минут · ${formatDurationSeconds(elapsed)}`;
+      els.onvifScanSummary.textContent = tr("onvifScanRunningSummary", "Сканирование ONVIF идёт: проверяем кандидатов из RTSP URL, это может занять несколько минут · {elapsed}", { elapsed: formatDurationSeconds(elapsed) });
       return;
     }
 
     const summary = state.onvifScanSummary;
     els.onvifScanSummary.textContent = summary
-      ? `Кандидатов: ${summary.candidates || 0}, проверено: ${summary.tested || 0}, добавлено: ${summary.added || 0}, уже были: ${summary.skippedExisting || 0}, ошибок: ${summary.failed || 0}`
+      ? tr("onvifScanSummary", "Кандидатов: {candidates}, проверено: {tested}, добавлено: {added}, уже были: {existing}, ошибок: {failed}", {
+          candidates: summary.candidates || 0,
+          tested: summary.tested || 0,
+          added: summary.added || 0,
+          existing: summary.skippedExisting || 0,
+          failed: summary.failed || 0
+        })
       : "";
   }
 
@@ -7452,7 +7512,7 @@
     state.onvifEditorExpanded = Boolean(expand);
     state.onvifView = expand ? "detail" : "list";
     state.onvifDetailTab = expand ? "edit" : state.onvifDetailTab;
-    els.onvifFormTitle.textContent = expand ? "Добавить устройство" : "Параметры устройства";
+    els.onvifFormTitle.textContent = expand ? tr("addDevice", "Добавить устройство") : tr("deviceParameters", "Параметры устройства");
     els.onvifId.value = "";
     els.onvifName.value = "";
     els.onvifHost.value = "";
@@ -7478,7 +7538,7 @@
     state.onvifEditingId = device.id || null;
     state.onvifSelectedDevice = device;
     state.onvifEditorExpanded = true;
-    els.onvifFormTitle.textContent = device.id ? "Редактировать устройство" : "Добавить устройство";
+    els.onvifFormTitle.textContent = device.id ? tr("editDevice", "Редактировать устройство") : tr("addDevice", "Добавить устройство");
     els.onvifId.value = device.id || "";
     els.onvifName.value = device.name || "";
     els.onvifHost.value = device.host || "";
@@ -7514,7 +7574,7 @@
       els.refreshOnvifCapabilities.disabled = !editing || state.onvifCapabilitiesChecking;
       setRefreshIconButton(
         els.refreshOnvifCapabilities,
-        state.onvifCapabilitiesChecking ? "Проверяем ONVIF возможности" : "Обновить ONVIF возможности"
+        state.onvifCapabilitiesChecking ? tr("checkingOnvifCapabilities", "Проверяем ONVIF возможности") : tr("refreshOnvifCapabilities", "Обновить ONVIF возможности")
       );
     }
   }
@@ -7563,11 +7623,11 @@
     const payload = onvifFormPayload();
     if (state.onvifEditingId) {
       await jsonApi(`/api/onvif/devices/${encodeURIComponent(state.onvifEditingId)}`, "PUT", payload);
-      toast("ONVIF устройство обновлено");
+      toast(tr("onvifDeviceUpdated", "ONVIF устройство обновлено"));
     } else {
       const created = await jsonApi("/api/onvif/devices", "POST", payload);
       state.onvifEditingId = created.id || null;
-      toast("ONVIF устройство добавлено");
+      toast(tr("onvifDeviceAdded", "ONVIF устройство добавлено"));
     }
     await loadOnvifDevices();
   }
@@ -7579,7 +7639,7 @@
     try {
       const data = await jsonApi("/api/onvif/devices/scan", "POST", {});
       applyOnvifScanSummary(data);
-      toast(`ONVIF скан завершён, добавлено: ${state.onvifScanSummary.added}`);
+      toast(tr("onvifScanComplete", "ONVIF скан завершён, добавлено: {added}", { added: state.onvifScanSummary.added }));
       await loadOnvifDevices();
     } finally {
       setOnvifScanning(false);
@@ -7597,24 +7657,26 @@
   }
 
   async function checkOnvifDevice(id = state.onvifEditingId) {
-    if (!id) throw new Error("ONVIF устройство не выбрано");
+    if (!id) throw new Error(tr("onvifDeviceNotSelected", "ONVIF устройство не выбрано"));
     const checked = await jsonApi(`/api/onvif/devices/${encodeURIComponent(id)}/check`, "POST", {});
-    toast(checked.lastStatus === "ok" ? "ONVIF устройство проверено" : "ONVIF проверка завершилась ошибкой");
+    toast(checked.lastStatus === "ok"
+      ? tr("onvifDeviceChecked", "ONVIF устройство проверено")
+      : tr("onvifDeviceCheckFailed", "ONVIF проверка завершилась ошибкой"));
     await loadOnvifDevices();
     const current = state.onvifDevices.find((device) => device.id === id) || checked;
     fillOnvifForm(current);
   }
 
   async function checkSelectedOnvifCapabilities() {
-    if (state.onvifScanning) throw new Error("Дождитесь завершения сканирования ONVIF");
+    if (state.onvifScanning) throw new Error(tr("waitForOnvifScan", "Дождитесь завершения сканирования ONVIF"));
     const ids = Array.from(state.onvifSelection);
-    if (ids.length === 0) throw new Error("ONVIF устройства не выбраны");
+    if (ids.length === 0) throw new Error(tr("onvifDevicesNotSelected", "ONVIF устройства не выбраны"));
     state.onvifCapabilitiesChecking = true;
     renderOnvifDevices();
     try {
       const result = await jsonApi("/api/onvif/devices/capabilities/check", "POST", { ids });
       const failed = Number(result.failed) || 0;
-      toast(`Проверка возможностей завершена: ok ${Number(result.ok) || 0}, ошибок ${failed}`);
+      toast(tr("capabilityCheckComplete", "Проверка возможностей завершена: ok {ok}, ошибок {failed}", { ok: Number(result.ok) || 0, failed }));
       const returned = Array.isArray(result.devices) ? result.devices : [];
       const returnedIds = new Set(returned.map((device) => device.id).filter(Boolean));
       for (const id of returnedIds) {
@@ -7638,26 +7700,26 @@
 
   async function subscribeSelectedOnvifEvents() {
     const ids = Array.from(state.onvifSelection);
-    if (ids.length === 0) throw new Error("ONVIF устройства не выбраны");
+    if (ids.length === 0) throw new Error(tr("onvifDevicesNotSelected", "ONVIF устройства не выбраны"));
     await bulkOnvifEventCollectors("start", ids);
   }
 
   async function stopSelectedOnvifCollectors() {
     const ids = Array.from(state.onvifSelection);
-    if (ids.length === 0) throw new Error("ONVIF устройства не выбраны");
+    if (ids.length === 0) throw new Error(tr("onvifDevicesNotSelected", "ONVIF устройства не выбраны"));
     await bulkOnvifEventCollectors("stop", ids);
   }
 
   async function stopAllOnvifCollectors() {
     const ids = state.onvifEventCollectors.map((collector) => collector.deviceId).filter(Boolean);
-    if (ids.length === 0) throw new Error("Сборщиков событий нет");
-    if (!window.confirm(`Остановить все сборщики событий (${ids.length})?`)) return;
+    if (ids.length === 0) throw new Error(tr("noEventCollectors", "Сборщиков событий нет"));
+    if (!window.confirm(tr("confirmStopAllCollectors", "Остановить все сборщики событий ({count})?", { count: ids.length }))) return;
     await bulkOnvifEventCollectors("stop", ids);
   }
 
   async function bulkOnvifEventCollectors(action, ids) {
     const selectedIds = Array.from(new Set(ids.filter(Boolean)));
-    if (selectedIds.length === 0) throw new Error("Сборщики событий не выбраны");
+    if (selectedIds.length === 0) throw new Error(tr("eventCollectorsNotSelected", "Сборщики событий не выбраны"));
 
     state.onvifEventCollectorsBusy = true;
     renderOnvifEventCollectors();
@@ -7669,7 +7731,11 @@
       });
       const ok = Number(result.ok) || 0;
       const failed = Number(result.failed) || 0;
-      toast(`${action === "start" ? "Запуск" : "Остановка"} сборщиков: ok ${ok}, ошибок ${failed}`);
+      toast(tr("collectorBulkResult", "{action} сборщиков: ok {ok}, ошибок {failed}", {
+        action: action === "start" ? tr("collectorActionStart", "Запуск") : tr("collectorActionStop", "Остановка"),
+        ok,
+        failed
+      }));
       if (action === "stop") {
         for (const id of selectedIds) state.onvifEventCollectorSelection.delete(id);
       }
@@ -7720,20 +7786,20 @@
     const device = selectedOnvifDevice();
     const capability = activeOnvifCapability(device);
     const endpoint = capability && capability.xaddr;
-    if (!endpoint) throw new Error("У выбранной возможности нет endpoint");
+    if (!endpoint) throw new Error(tr("selectedCapabilityHasNoEndpoint", "У выбранной возможности нет endpoint"));
     await copyToClipboard(endpoint);
-    toast("ONVIF endpoint скопирован");
+    toast(tr("onvifEndpointCopied", "ONVIF endpoint скопирован"));
   }
 
   async function checkSelectedOnvifDeviceCapabilities() {
-    if (!state.onvifEditingId) throw new Error("ONVIF устройство не выбрано");
+    if (!state.onvifEditingId) throw new Error(tr("onvifDeviceNotSelected", "ONVIF устройство не выбрано"));
     const id = state.onvifEditingId;
     state.onvifCapabilitiesChecking = true;
     renderOnvifDevices();
     try {
       const result = await jsonApi("/api/onvif/devices/capabilities/check", "POST", { ids: [id] });
       const failed = Number(result.failed) || 0;
-      toast(`Проверка возможностей завершена: ok ${Number(result.ok) || 0}, ошибок ${failed}`);
+      toast(tr("capabilityCheckComplete", "Проверка возможностей завершена: ok {ok}, ошибок {failed}", { ok: Number(result.ok) || 0, failed }));
       await loadOnvifDevices();
       const current = state.onvifDevices.find((device) => device.id === id);
       if (current) fillOnvifForm(current);
@@ -7820,7 +7886,7 @@
   }
 
   async function subscribeOnvifEvents() {
-    if (!state.onvifEditingId) throw new Error("ONVIF устройство не выбрано");
+    if (!state.onvifEditingId) throw new Error(tr("onvifDeviceNotSelected", "ONVIF устройство не выбрано"));
     state.onvifEventsLoading = true;
     renderOnvifEventsPanel(selectedOnvifDevice());
     try {
@@ -7830,7 +7896,7 @@
         {}
       );
       state.onvifEventsStatus = data.subscription ? { subscription: data.subscription } : data;
-      toast("Подписка на ONVIF события запущена");
+      toast(tr("onvifEventsSubscriptionStarted", "Подписка на ONVIF события запущена"));
       await loadOnvifDevices();
       await loadOnvifEventCollectors();
       await loadOnvifEvents();
@@ -7841,22 +7907,22 @@
   }
 
   async function unsubscribeOnvifEvents() {
-    if (!state.onvifEditingId) throw new Error("ONVIF устройство не выбрано");
+    if (!state.onvifEditingId) throw new Error(tr("onvifDeviceNotSelected", "ONVIF устройство не выбрано"));
     const data = await jsonApi(
       `/api/onvif/devices/${encodeURIComponent(state.onvifEditingId)}/events/unsubscribe`,
       "POST",
       {}
     );
     state.onvifEventsStatus = data.subscription ? { subscription: data.subscription } : data;
-    toast("Подписка на ONVIF события остановлена");
+    toast(tr("onvifEventsSubscriptionStopped", "Подписка на ONVIF события остановлена"));
     await loadOnvifDevices();
     await loadOnvifEventCollectors();
     await loadOnvifEvents();
   }
 
   async function clearOnvifEvents() {
-    if (!state.onvifEditingId) throw new Error("ONVIF устройство не выбрано");
-    if (!window.confirm("Очистить журнал ONVIF событий выбранной камеры?")) return;
+    if (!state.onvifEditingId) throw new Error(tr("onvifDeviceNotSelected", "ONVIF устройство не выбрано"));
+    if (!window.confirm(tr("confirmClearOnvifEvents", "Очистить журнал ONVIF событий выбранной камеры?"))) return;
     const data = await api(`/api/onvif/devices/${encodeURIComponent(state.onvifEditingId)}/events`, { method: "DELETE" });
     state.onvifEvents = [];
     state.onvifTimelineEvents = [];
@@ -7866,7 +7932,7 @@
     state.onvifEventsTotal = Number(data.total) || 0;
     state.onvifEventsTotalPages = Number(data.totalPages) || 1;
     state.onvifEventsStatus = data.status ? { subscription: data.status } : null;
-    toast("Журнал ONVIF событий очищен");
+    toast(tr("onvifEventsCleared", "Журнал ONVIF событий очищен"));
     renderOnvifEventsPanel(selectedOnvifDevice());
   }
 
@@ -7883,10 +7949,10 @@
   }
 
   async function deleteOnvifDevice() {
-    if (!state.onvifEditingId) throw new Error("ONVIF устройство не выбрано");
-    if (!window.confirm("Удалить ONVIF устройство?")) return;
+    if (!state.onvifEditingId) throw new Error(tr("onvifDeviceNotSelected", "ONVIF устройство не выбрано"));
+    if (!window.confirm(tr("confirmDeleteOnvifDevice", "Удалить ONVIF устройство?"))) return;
     await api(`/api/onvif/devices/${encodeURIComponent(state.onvifEditingId)}`, { method: "DELETE" });
-    toast("ONVIF устройство удалено");
+    toast(tr("onvifDeviceDeleted", "ONVIF устройство удалено"));
     resetOnvifForm();
     await loadOnvifDevices();
     await loadOnvifEventCollectors();
@@ -7963,7 +8029,7 @@
       await loadStreams(true, { refreshRanges: false });
     }
     const stream = state.streams.find((item) => item.name === name);
-    if (!stream) throw new Error(`Поток ${name} не найден`);
+    if (!stream) throw new Error(tr("streamNotFound", "Поток {name} не найден", { name }));
     await selectStream(name);
   }
 
@@ -7974,7 +8040,7 @@
     const label = (context && context.label) || "";
     const filter = host || label || id;
 
-    if (!filter) throw new Error("В логе нет ссылки на ONVIF устройство");
+    if (!filter) throw new Error(tr("logHasNoOnvifDeviceLink", "В логе нет ссылки на ONVIF устройство"));
 
     state.onvifFilter = filter;
     state.onvifPage = 1;
@@ -7986,7 +8052,7 @@
     const device = state.onvifDevices.find((item) => onvifDeviceMatchesLogContext(item, { id, host, label })) ||
       state.onvifDevices[0];
 
-    if (!device) throw new Error(`ONVIF устройство ${label || host || id} не найдено`);
+    if (!device) throw new Error(tr("onvifDeviceNamedNotFound", "ONVIF устройство {name} не найдено", { name: label || host || id }));
     openOnvifDetail(device, { tab: "events" });
   }
 
@@ -8005,8 +8071,8 @@
   async function openSelectedStreamOnvif() {
     if (!licenseFeatureEnabled("onvif")) throw new Error("ONVIF is disabled by license");
     const stream = selectedStream();
-    if (!stream) throw new Error("Поток не выбран");
-    if (state.onvifScanning) throw new Error("Дождитесь завершения сканирования ONVIF");
+    if (!stream) throw new Error(tr("streamNotSelected", "Поток не выбран"));
+    if (state.onvifScanning) throw new Error(tr("waitForOnvifScan", "Дождитесь завершения сканирования ONVIF"));
 
     const match = await findOnvifDeviceForStream(stream);
     state.onvifFilter = match.filter || stream.name;
@@ -8103,7 +8169,7 @@
   async function scanSelectedStreamOnvif(stream) {
     const draft = onvifDraftFromStream(stream);
     if (!draft) {
-      throw new Error(`У потока ${stream.name} нет RTSP URL, по которому можно заполнить ONVIF`);
+      throw new Error(tr("streamHasNoRtspForOnvif", "У потока {name} нет RTSP URL, по которому можно заполнить ONVIF", { name: stream.name }));
     }
 
     state.onvifScanSummary = null;
@@ -8117,12 +8183,12 @@
       applyOnvifScanSummary(preview);
 
       if (!onvifScanHasProposal(preview)) {
-        toast(`ONVIF автопоиск для ${stream.name} не нашёл endpoint, проверьте порт и путь вручную`);
+        toast(tr("onvifAutodiscoveryNoEndpoint", "ONVIF автопоиск для {name} не нашёл endpoint, проверьте порт и путь вручную", { name: stream.name }));
         return openOnvifDraft(draft);
       }
 
       if (!window.confirm(onvifScanConfirmMessage(stream, preview))) {
-        toast(`Добавление ONVIF устройства для ${stream.name} отменено`);
+        toast(tr("onvifDeviceAddCancelled", "Добавление ONVIF устройства для {name} отменено", { name: stream.name }));
         return openOnvifDraft(draft);
       }
 
@@ -8139,15 +8205,15 @@
       }) || state.onvifDevices[0];
 
       if (device) {
-        toast(`ONVIF устройство для ${stream.name} найдено`);
+        toast(tr("onvifDeviceForStreamFound", "ONVIF устройство для {name} найдено", { name: stream.name }));
         openOnvifDetail(device, { tab: "edit" });
         return;
       }
 
-      toast(`ONVIF устройство для ${stream.name} сохранено, но не попало в текущий фильтр`);
+      toast(tr("onvifDeviceSavedOutsideFilter", "ONVIF устройство для {name} сохранено, но не попало в текущий фильтр", { name: stream.name }));
     } catch (error) {
       console.warn("Selected stream ONVIF scan failed", error);
-      toast(`ONVIF автопоиск для ${stream.name} не выполнен, заполните параметры вручную`);
+      toast(tr("onvifAutodiscoveryFailed", "ONVIF автопоиск для {name} не выполнен, заполните параметры вручную", { name: stream.name }));
     } finally {
       setOnvifScanning(false);
     }
@@ -8168,29 +8234,29 @@
   function onvifScanConfirmMessage(stream, data) {
     const added = Array.isArray(data && data.proposedAdded) ? data.proposedAdded : [];
     const updated = Array.isArray(data && data.proposedUpdated) ? data.proposedUpdated : [];
-    const lines = [`Найдены ONVIF параметры для потока ${stream.name}.`];
+    const lines = [tr("onvifParametersFoundForStream", "Найдены ONVIF параметры для потока {name}.", { name: stream.name })];
 
     if (added.length > 0) {
       lines.push("");
-      lines.push("Добавить устройство:");
+      lines.push(tr("addDeviceColon", "Добавить устройство:"));
       lines.push(...added.slice(0, 3).map((device) => `- ${onvifDeviceConfirmLabel(device)}`));
     }
 
     if (updated.length > 0) {
       lines.push("");
-      lines.push("Привязать существующее устройство:");
+      lines.push(tr("linkExistingDeviceColon", "Привязать существующее устройство:"));
       lines.push(...updated.slice(0, 3).map((device) => `- ${onvifDeviceConfirmLabel(device)}`));
     }
 
     const displayed = Math.min(added.length, 3) + Math.min(updated.length, 3);
     const hidden = added.length + updated.length - displayed;
-    if (hidden > 0) lines.push(`- и ещё ${hidden}`);
+    if (hidden > 0) lines.push(tr("andMoreListItem", "- и ещё {count}", { count: hidden }));
 
     const failed = Number(data && data.failed) || 0;
-    if (failed > 0) lines.push(`\nНе подошло вариантов: ${failed}`);
+    if (failed > 0) lines.push(`\n${tr("unsuitableVariants", "Не подошло вариантов: {count}", { count: failed })}`);
 
     lines.push("");
-    lines.push("Сохранить изменения?");
+    lines.push(tr("saveChangesQuestion", "Сохранить изменения?"));
     return lines.join("\n");
   }
 
@@ -8483,7 +8549,7 @@
     const range = archiveRange(stream);
     if (!stream || !range) {
       els.mp4Link.href = "#";
-      els.mp4Link.textContent = "MP4 ссылка не выбрана";
+      els.mp4Link.textContent = tr("mp4LinkNotSelected", "MP4 ссылка не выбрана");
       return false;
     }
     const url = `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
@@ -8954,7 +9020,7 @@
     }));
     els.deleteStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
-      if (!window.confirm(`Удалить поток ${stream.name}?`)) return;
+      if (!window.confirm(tr("confirmDeleteStream", "Удалить поток {name}?", { name: stream.name }))) return;
       await api(`/api/streams/${encodeURIComponent(stream.name)}`, { method: "DELETE" });
       toast(tr("streamDeleted", "Поток удалён"));
       resetPlayerState();

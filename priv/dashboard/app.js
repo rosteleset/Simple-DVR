@@ -335,7 +335,7 @@
       .map((row) => `${beamComponentLabel(row.componentModule)} ${formatPercent(row.percent)}`);
 
     if (top.length === 0) {
-      setText(els.historyBeamBreakdownNote, "BEAM reductions: данных пока нет");
+      setText(els.historyBeamBreakdownNote, tr("beamReductionsNoData", "BEAM reductions: данных пока нет"));
       return;
     }
 
@@ -622,7 +622,10 @@
   }
 
   function historyMemoryNote(row) {
-    const base = `${formatBytes(row && row.memoryUsedBytes)} из ${formatBytes(row && row.memoryTotalBytes)}`;
+    const base = tr("bytesOf", "{used} из {total}", {
+      used: formatBytes(row && row.memoryUsedBytes),
+      total: formatBytes(row && row.memoryTotalBytes)
+    });
     const ingestNative = historyIngestNativeMemoryBytes(row);
     const ingestProcess = historyIngestProcessMemoryBytes(row);
     const parts = [
@@ -636,7 +639,7 @@
       ],
       ["ONVIF", historyOnvifMemoryBytes(row)],
       ["nginx", historyNginxMemoryBytes(row)],
-      ["остальная RAM", historyHostOtherMemoryBytes(row)]
+      [tr("hostOtherRam", "остальная RAM"), historyHostOtherMemoryBytes(row)]
     ]
       .filter(([_label, value]) => value != null)
       .map(([label, value, detail]) => `${label} ${formatBytes(value)}${detail ? ` (${detail})` : ""}`);
@@ -861,7 +864,7 @@
       disk.label,
       diskStatusText(disk),
       formatPercent(disk.usedPercent),
-      diskBytesText(disk, "из")
+      diskBytesText(disk, tr("bytesSeparatorOf", "из"))
     ].filter((part) => part && part !== "-");
 
     return parts.length === 0 ? "-" : parts.join(" · ");
@@ -973,8 +976,8 @@
       const button = document.createElement("button");
       button.type = "button";
       button.className = "chart-fullscreen-button";
-      button.setAttribute("aria-label", "Открыть график на весь экран");
-      button.title = "Открыть график на весь экран";
+      button.setAttribute("aria-label", tr("openChartFullscreen", "Открыть график на весь экран"));
+      button.title = tr("openChartFullscreen", "Открыть график на весь экран");
       button.innerHTML =
         '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h6v2H8.4l3.1 3.1-1.4 1.4L7 8.4V11H5V5zm8 0h6v6h-2V8.4l-3.1 3.1-1.4-1.4L15.6 7H13V5zM7 15.6l3.1-3.1 1.4 1.4L8.4 17H11v2H5v-6h2v2.6zm6.9-3.1 3.1 3.1V13h2v6h-6v-2h2.6l-3.1-3.1 1.4-1.4z"/></svg>';
       button.addEventListener("click", () => openChartFullscreen(canvas));
@@ -986,7 +989,7 @@
 
   function openChartFullscreen(sourceCanvas) {
     if (!sourceCanvas || !sourceCanvas._chartSamples || !sourceCanvas._chartOptions) {
-      toast("График ещё не загружен");
+      toast(tr("chartNotLoadedYet", "График ещё не загружен"));
       return;
     }
 
@@ -1012,8 +1015,8 @@
     const closeButton = document.createElement("button");
     closeButton.type = "button";
     closeButton.className = "chart-fullscreen-close";
-    closeButton.setAttribute("aria-label", "Закрыть");
-    closeButton.title = "Закрыть";
+    closeButton.setAttribute("aria-label", tr("close", "Закрыть"));
+    closeButton.title = tr("close", "Закрыть");
     closeButton.innerHTML =
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.4 5 5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4 6.4 5z"/></svg>';
     closeButton.addEventListener("click", () => closeChartFullscreen());
@@ -1087,21 +1090,21 @@
   function fullscreenChartTitle(canvas) {
     const card = canvas.closest(".chart-card");
     const title = card && card.querySelector(".chart-title h3");
-    const titleText = title ? title.textContent.trim() : "График";
+    const titleText = title ? title.textContent.trim() : tr("chart", "График");
     return `${titleText} · ${historyRangeLabel(state.historyRange)}`;
   }
 
   function historyRangeLabel(range) {
     switch (range) {
       case "7d":
-        return "Неделя";
+        return tr("rangeWeek", "Неделя");
       case "24h":
-        return "Сутки";
+        return tr("rangeDay", "Сутки");
       case "6h":
-        return "6 часов";
+        return tr("rangeSixHours", "6 часов");
       case "1h":
       default:
-        return "Час";
+        return tr("rangeHour", "Час");
     }
   }
 
@@ -1357,7 +1360,7 @@
     ctx.font = "13px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("История ещё собирается", width / 2, height / 2);
+    ctx.fillText(tr("historyCollecting", "История ещё собирается"), width / 2, height / 2);
   }
 
   function chartMaxY(rows, series, fixedMax) {
@@ -1465,7 +1468,7 @@
     if (sections.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "Данные о конфигурации сервера недоступны";
+      empty.textContent = tr("serverConfigUnavailable", "Данные о конфигурации сервера недоступны");
       els.hardwareInfo.appendChild(empty);
       return;
     }
@@ -1500,11 +1503,11 @@
 
   function hardwareSystemRows(system) {
     return {
-      title: "Система",
+      title: tr("system", "Система"),
       rows: [
-        rowIfPresent("Модель", [system.vendor, system.product].filter(Boolean).join(" ")),
-        rowIfPresent("Плата", system.board),
-        rowIfPresent("Архитектура", system.architecture),
+        rowIfPresent(tr("model", "Модель"), [system.vendor, system.product].filter(Boolean).join(" ")),
+        rowIfPresent(tr("board", "Плата"), system.board),
+        rowIfPresent(tr("architecture", "Архитектура"), system.architecture),
         rowIfPresent("Kernel", system.kernel)
       ].filter(Boolean)
     };
@@ -1515,10 +1518,10 @@
     return {
       title: "CPU",
       rows: [
-        rowIfPresent("Модель", cpu.model || models.map((item) => item.model).filter(Boolean).join(", ")),
-        rowIfPresent("Логические ядра", cpu.logicalCores),
-        rowIfPresent("Сокеты", cpu.physicalPackages),
-        ...models.map((item) => rowIfPresent("Конфигурация", `${item.count || 1}x ${item.model || "-"}`))
+        rowIfPresent(tr("model", "Модель"), cpu.model || models.map((item) => item.model).filter(Boolean).join(", ")),
+        rowIfPresent(tr("logicalCores", "Логические ядра"), cpu.logicalCores),
+        rowIfPresent(tr("sockets", "Сокеты"), cpu.physicalPackages),
+        ...models.map((item) => rowIfPresent(tr("configuration", "Конфигурация"), `${item.count || 1}x ${item.model || "-"}`))
       ].filter(Boolean)
     };
   }
@@ -1527,7 +1530,7 @@
     return {
       title: "RAM",
       rows: [
-        rowIfPresent("Всего", formatBytes(memory.totalBytes)),
+        rowIfPresent(tr("total", "Всего"), formatBytes(memory.totalBytes)),
         rowIfPresent("Swap", formatBytes(memory.swapTotalBytes))
       ].filter(Boolean)
     };
@@ -1588,9 +1591,9 @@
     const processText = load && load.runningProcesses != null ? `${load.runningProcesses}/${load.totalProcesses}` : "-";
 
     renderMetricGrid(els.cpuOverview, [
-      { label: "CPU", value: formatPercent(aggregateUsage), detail: "загрузка" },
-      { label: "Ядра", value: cpu.logicalCores || cores.length || "-", detail: `${cpu.schedulersOnline || "-"} schedulers` },
-      { label: "Load avg", value: loadText, detail: "1 / 5 / 15 мин" },
+      { label: "CPU", value: formatPercent(aggregateUsage), detail: tr("usage", "загрузка") },
+      { label: tr("cores", "Ядра"), value: cpu.logicalCores || cores.length || "-", detail: `${cpu.schedulersOnline || "-"} schedulers` },
+      { label: "Load avg", value: loadText, detail: tr("loadAvgMinutes", "1 / 5 / 15 мин") },
       { label: "Runnable", value: processText, detail: "processes" }
     ]);
 
@@ -1721,7 +1724,7 @@
   function renderProcesses(processes, cpu, previous) {
     const summary = processes.summary || {};
     renderMetricGrid(els.processSummary, [
-      { label: "Всего", value: summary.total || 0, detail: "processes" },
+      { label: tr("total", "Всего"), value: summary.total || 0, detail: "processes" },
       { label: "Running", value: summary.running || 0, detail: `sleeping ${summary.sleeping || 0}` },
       { label: "Threads", value: summary.threads || 0, detail: "total" },
       { label: "Zombie", value: summary.zombie || 0, detail: `D ${summary.diskSleep || 0}, T ${summary.stopped || 0}` }
@@ -1731,7 +1734,7 @@
     els.processTable.innerHTML = "";
 
     if (rows.length === 0) {
-      emptyRow(els.processTable, 6, "Нет данных по процессам");
+      emptyRow(els.processTable, 6, tr("noProcessData", "Нет данных по процессам"));
       return;
     }
 
@@ -1805,14 +1808,14 @@
     els.ingestTable.innerHTML = "";
 
     if (profile.error) {
-      emptyRow(els.ingestTable, 8, `Ошибка ingest profile: ${profile.error}`);
+      emptyRow(els.ingestTable, 8, tr("ingestProfileError", "Ошибка ingest profile: {error}", { error: profile.error }));
       return;
     }
 
     const rows = Array.isArray(profile.streams) ? profile.streams.slice(0, 50) : [];
 
     if (rows.length === 0) {
-      emptyRow(els.ingestTable, 8, "Нет running ingest streams с CPU sample");
+      emptyRow(els.ingestTable, 8, tr("noRunningIngestCpuSamples", "Нет running ingest streams с CPU sample"));
       return;
     }
 
@@ -1863,7 +1866,7 @@
     els.networkTable.innerHTML = "";
 
     if (interfaces.length === 0) {
-      emptyRow(els.networkTable, 4, "Нет данных по сети");
+      emptyRow(els.networkTable, 4, tr("noNetworkData", "Нет данных по сети"));
       return;
     }
 
@@ -1887,7 +1890,7 @@
     if (rows.length === 0 && !orphanArchives) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "Нет данных по дискам";
+      empty.textContent = tr("noDiskData", "Нет данных по дискам");
       els.diskList.appendChild(empty);
       return;
     }
@@ -1940,7 +1943,7 @@
     const summary = document.createElement("div");
     summary.className = "disk-orphan-summary";
     const label = document.createElement("span");
-    label.textContent = "Осиротевшие архивы";
+    label.textContent = tr("orphanArchives", "Осиротевшие архивы");
     const value = document.createElement("strong");
     value.textContent = orphanArchiveDiskValue(orphanArchives);
     summary.append(label, value);
@@ -1956,30 +1959,36 @@
   function orphanArchiveDiskValue(orphanArchives) {
     if (!orphanArchives) return "-";
     if (orphanArchives.status === "pending") {
-      return orphanArchives.refreshing ? "расчёт..." : "не считалось";
+      return orphanArchives.refreshing ? tr("calculating", "расчёт...") : tr("notCalculated", "не считалось");
     }
     if (orphanArchives.status === "unavailable") return "-";
     return formatBytes(orphanArchives.totalBytes);
   }
 
   function orphanArchiveDiskMeta(orphanArchives) {
-    if (!orphanArchives) return "нет данных";
+    if (!orphanArchives) return tr("noDataLower", "нет данных");
     if (orphanArchives.status === "pending") {
       return orphanArchives.refreshing
-        ? "размер считается в фоне, без блокировки обновления мониторинга"
-        : "расчёт запускается вручную в настройках";
+        ? tr("orphanSizeBackground", "размер считается в фоне, без блокировки обновления мониторинга")
+        : tr("orphanManualCalculation", "расчёт запускается вручную в настройках");
     }
-    if (orphanArchives.status === "unavailable") return "статистика недоступна";
+    if (orphanArchives.status === "unavailable") return tr("statisticsUnavailable", "статистика недоступна");
 
     const archiveCount = Number(orphanArchives.archiveDirectoryCount) || 0;
     const previewCount = Number(orphanArchives.previewDirectoryCount) || 0;
     const parts = [
-      `архив ${formatBytes(orphanArchives.archiveBytes)} / ${archiveCount} каталог(ов)`,
-      `превью ${formatBytes(orphanArchives.previewBytes)} / ${previewCount} каталог(ов)`
+      tr("archiveDirectoryCount", "архив {bytes} / {count} каталог(ов)", {
+        bytes: formatBytes(orphanArchives.archiveBytes),
+        count: archiveCount
+      }),
+      tr("previewDirectoryCount", "превью {bytes} / {count} каталог(ов)", {
+        bytes: formatBytes(orphanArchives.previewBytes),
+        count: previewCount
+      })
     ];
-    if (orphanArchives.refreshing) parts.push("обновляется");
-    if (orphanArchives.stale) parts.push("кэш устарел");
-    if (orphanArchives.scannedAt) parts.push(`скан ${formatDateTime(orphanArchives.scannedAt)}`);
+    if (orphanArchives.refreshing) parts.push(tr("updating", "обновляется"));
+    if (orphanArchives.stale) parts.push(tr("cacheStale", "кэш устарел"));
+    if (orphanArchives.scannedAt) parts.push(tr("scanAt", "скан {time}", { time: formatDateTime(orphanArchives.scannedAt) }));
     return parts.join(" · ");
   }
 
@@ -2041,7 +2050,7 @@
     if (!Array.isArray(rows) || rows.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "Нет данных";
+      empty.textContent = tr("noData", "Нет данных");
       container.appendChild(empty);
       return;
     }
@@ -2240,9 +2249,9 @@
     const days = Math.floor(seconds / 86400);
     const hours = Math.floor((seconds % 86400) / 3600);
     const minutes = Math.floor((seconds % 3600) / 60);
-    if (days > 0) return `${days}д ${hours}ч`;
-    if (hours > 0) return `${hours}ч ${minutes}м`;
-    return `${minutes}м`;
+    if (days > 0) return tr("durationDaysHours", "{days}д {hours}ч", { days, hours });
+    if (hours > 0) return tr("durationHoursMinutesShort", "{hours}ч {minutes}м", { hours, minutes });
+    return tr("durationMinutesOnly", "{minutes}м", { minutes });
   }
 
   function formatDateTime(value) {

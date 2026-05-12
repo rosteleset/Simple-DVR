@@ -6,6 +6,7 @@ defmodule SesameDvr.Web.PlaybackAuth do
 
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.Web.ManagementAuth
 
   def authorize(%Plug.Conn{} = conn, %Camera{auth_mode: "none"}, _proto, _dvr), do: {:ok, conn}
 
@@ -14,7 +15,7 @@ defmodule SesameDvr.Web.PlaybackAuth do
     expected = camera.auth_token || ""
     provided = conn.params["token"] || ""
 
-    if static_token_valid?(provided, expected) do
+    if management_playback_bypass?(conn) or static_token_valid?(provided, expected) do
       {:ok, conn}
     else
       {:error, conn, 403, "Forbidden"}
@@ -23,18 +24,21 @@ defmodule SesameDvr.Web.PlaybackAuth do
 
   def authorize(%Plug.Conn{} = conn, %Camera{auth_mode: "authBackend"} = camera, proto, dvr) do
     conn = Plug.Conn.fetch_query_params(conn)
-    config = Store.get()
 
-    case config.auth_backend_url do
-      url when is_binary(url) ->
-        call_auth_backend(url, auth_backend_params(conn, camera, proto, dvr))
-        |> case do
-          :ok -> {:ok, conn}
-          {:error, _reason} -> {:error, conn, 403, "Forbidden"}
-        end
+    if management_playback_bypass?(conn) do
+      {:ok, conn}
+    else
+      case Store.get().auth_backend_url do
+        url when is_binary(url) ->
+          call_auth_backend(url, auth_backend_params(conn, camera, proto, dvr))
+          |> case do
+            :ok -> {:ok, conn}
+            {:error, _reason} -> {:error, conn, 403, "Forbidden"}
+          end
 
-      _other ->
-        {:error, conn, 403, "Forbidden"}
+        _other ->
+          {:error, conn, 403, "Forbidden"}
+      end
     end
   end
 
@@ -72,6 +76,10 @@ defmodule SesameDvr.Web.PlaybackAuth do
   end
 
   defp static_token_valid?(_provided, _expected), do: false
+
+  defp management_playback_bypass?(%Plug.Conn{} = conn) do
+    ManagementAuth.admin_session_or_token_authorized?(conn)
+  end
 
   defp call_auth_backend(url, params) do
     with :ok <- ensure_http_client_started() do

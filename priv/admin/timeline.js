@@ -15,6 +15,18 @@
   const LANE_BAR_HEIGHT = 10;
   const LANE_BOTTOM_PADDING = 14;
 
+  function timelineTr(key, fallback, params = {}) {
+    const source = String(key == null ? "" : key);
+    const translated = window.SesameI18n ? window.SesameI18n.t(source, params) : source;
+    if (translated !== source) return translated;
+
+    let value = fallback == null ? source : String(fallback);
+    Object.entries(params || {}).forEach(([name, replacement]) => {
+      value = value.replaceAll(`{${name}}`, String(replacement));
+    });
+    return value;
+  }
+
   function renderIntervalTimeline(container, options = {}) {
     if (!container) return;
     container.innerHTML = "";
@@ -23,7 +35,7 @@
     const fullEnd = finiteNumber(options.end);
     const lanes = Array.isArray(options.lanes) ? options.lanes : [];
     if (fullStart == null || fullEnd == null || fullEnd <= fullStart || lanes.length === 0) {
-      container.appendChild(emptyTimeline(options.emptyText || "Интервалов нет"));
+      container.appendChild(emptyTimeline(options.emptyText || timelineTr("timelineNoIntervals", "Интервалов нет")));
       return;
     }
 
@@ -109,9 +121,7 @@
       const now = finiteNumber(options.now);
       const viewLabel = `${formatShortDateTime(view.start)} - ${formatShortDateTime(view.end)}`;
       rangeLabel.textContent = options.label ? `${options.label} · ${viewLabel}` : viewLabel;
-      selectionLabel.textContent = selection
-        ? `Фильтр: ${formatShortDateTime(selection.start)} - ${formatShortDateTime(selection.end)} (${formatDuration(selection.end - selection.start)})`
-        : "Фильтр не выбран";
+      selectionLabel.textContent = selectionText(selection);
       canvas.className = `interval-timeline-canvas is-tool-${mode}${drag && drag.type === "pan" ? " is-panning" : ""}`;
       track.innerHTML = "";
       ticks.innerHTML = "";
@@ -146,7 +156,7 @@
         marker.className = "interval-timeline-now";
         marker.style.left = `${((now - start) / span) * 100}%`;
         marker.style.height = `${height}px`;
-        marker.title = `Сейчас: ${formatDateTime(now)}`;
+        marker.title = timelineTr("timelineNowTitle", "Сейчас: {time}", { time: formatDateTime(now) });
         parent.appendChild(marker);
       }
     }
@@ -264,8 +274,8 @@
         selectionDuration.classList.remove("is-visible");
       }
 
-      positionSelectionHandle(startHandle, selection.start, `Начало фильтра: ${formatDateTime(selection.start)}`);
-      positionSelectionHandle(endHandle, selection.end, `Конец фильтра: ${formatDateTime(selection.end)}`);
+      positionSelectionHandle(startHandle, selection.start, timelineTr("timelineFilterStartTitle", "Начало фильтра: {time}", { time: formatDateTime(selection.start) }));
+      positionSelectionHandle(endHandle, selection.end, timelineTr("timelineFilterEndTitle", "Конец фильтра: {time}", { time: formatDateTime(selection.end) }));
     }
 
     function renderSelectionDuration(visibleStart, visibleEnd, span) {
@@ -421,8 +431,7 @@
         selection = normalizeSelection(selection.start, Math.max(value, selection.start + 1), fullStart, fullEnd);
       }
       updateSelectionOverlay();
-      selectionLabel.textContent =
-        `Фильтр: ${formatShortDateTime(selection.start)} - ${formatShortDateTime(selection.end)} (${formatDuration(selection.end - selection.start)})`;
+      selectionLabel.textContent = selectionText(selection);
       updateControlState();
     }
 
@@ -634,12 +643,12 @@
 
   function renderControls(container, mode, selection, windows) {
     const controls = [
-      { tool: "pan", text: "↔", title: "Перемещение по шкале" },
-      { tool: "select", text: "▭", title: "Выделить интервал для фильтра" },
-      { action: "pan-left", text: "‹", title: "Сдвинуть шкалу влево" },
-      { action: "zoom-out", text: "-", title: "Уменьшить масштаб" },
-      { action: "zoom-in", text: "+", title: "Увеличить масштаб" },
-      { action: "pan-right", text: "›", title: "Сдвинуть шкалу вправо" }
+      { tool: "pan", text: "↔", title: timelineTr("timelinePanTool", "Перемещение по шкале") },
+      { tool: "select", text: "▭", title: timelineTr("timelineSelectTool", "Выделить интервал для фильтра") },
+      { action: "pan-left", text: "‹", title: timelineTr("timelinePanLeft", "Сдвинуть шкалу влево") },
+      { action: "zoom-out", text: "-", title: timelineTr("timelineZoomOut", "Уменьшить масштаб") },
+      { action: "zoom-in", text: "+", title: timelineTr("timelineZoomIn", "Увеличить масштаб") },
+      { action: "pan-right", text: "›", title: timelineTr("timelinePanRight", "Сдвинуть шкалу вправо") }
     ];
 
     for (const item of controls) {
@@ -663,11 +672,11 @@
       container.appendChild(button);
     }
 
-    const reset = timelineButton("Все", "Показать весь диапазон");
+    const reset = timelineButton(timelineTr("all", "Все"), timelineTr("timelineShowFullRange", "Показать весь диапазон"));
     reset.dataset.timelineAction = "reset";
     container.appendChild(reset);
 
-    const clear = timelineButton("×", "Сбросить фильтр");
+    const clear = timelineButton("×", timelineTr("timelineClearFilter", "Сбросить фильтр"));
     clear.classList.add("is-clear-selection");
     clear.dataset.timelineAction = "clear-selection";
     clear.disabled = !selection;
@@ -688,7 +697,9 @@
     const handle = document.createElement("button");
     handle.className = `interval-timeline-handle interval-timeline-handle-${side}`;
     handle.type = "button";
-    handle.setAttribute("aria-label", side === "start" ? "Начало фильтра" : "Конец фильтра");
+    handle.setAttribute("aria-label", side === "start"
+      ? timelineTr("timelineFilterStart", "Начало фильтра")
+      : timelineTr("timelineFilterEnd", "Конец фильтра"));
     const label = document.createElement("span");
     label.className = "interval-timeline-handle-time";
     handle.appendChild(label);
@@ -811,17 +822,19 @@
   }
 
   function windowLabel(value) {
-    if (value === "all") return "All";
+    if (value === "all") return timelineTr("all", "Все");
     const seconds = Number(value);
-    if (seconds >= 604_800 && seconds % 604_800 === 0) return `${seconds / 604_800}д`;
-    if (seconds >= 86_400 && seconds % 86_400 === 0) return `${seconds / 86_400}д`;
-    if (seconds >= 3600 && seconds % 3600 === 0) return `${seconds / 3600}ч`;
-    if (seconds >= 60 && seconds % 60 === 0) return `${seconds / 60}м`;
-    return `${seconds}с`;
+    if (seconds >= 604_800 && seconds % 604_800 === 0) return timelineTr("durationWeeksShort", "{count}н", { count: seconds / 604_800 });
+    if (seconds >= 86_400 && seconds % 86_400 === 0) return timelineTr("durationDaysShort", "{count}д", { count: seconds / 86_400 });
+    if (seconds >= 3600 && seconds % 3600 === 0) return timelineTr("durationHoursShort", "{count}ч", { count: seconds / 3600 });
+    if (seconds >= 60 && seconds % 60 === 0) return timelineTr("durationMinutesShort", "{count}м", { count: seconds / 60 });
+    return timelineTr("durationSecondsShort", "{count}с", { count: seconds });
   }
 
   function windowTitle(value) {
-    return value === "all" ? "Весь диапазон" : `Окно ${windowLabel(value)}`;
+    return value === "all"
+      ? timelineTr("timelineWholeRange", "Весь диапазон")
+      : timelineTr("timelineWindowTitle", "Окно {label}", { label: windowLabel(value) });
   }
 
   function formatTick(unix, span, interval) {
@@ -862,9 +875,19 @@
     const hours = Math.floor(value / 3600);
     const minutes = Math.floor((value % 3600) / 60);
     const secs = value % 60;
-    if (hours > 0) return `${hours}ч ${String(minutes).padStart(2, "0")}м`;
-    if (minutes > 0) return `${minutes}м ${String(secs).padStart(2, "0")}с`;
-    return `${secs}с`;
+    if (hours > 0) return timelineTr("durationHoursMinutes", "{hours}ч {minutes}м", { hours, minutes: String(minutes).padStart(2, "0") });
+    if (minutes > 0) return timelineTr("durationMinutesSeconds", "{minutes}м {seconds}с", { minutes, seconds: String(secs).padStart(2, "0") });
+    return timelineTr("durationSecondsShort", "{count}с", { count: secs });
+  }
+
+  function selectionText(selection) {
+    return selection
+      ? timelineTr("timelineFilterSelected", "Фильтр: {start} - {end} ({duration})", {
+          start: formatShortDateTime(selection.start),
+          end: formatShortDateTime(selection.end),
+          duration: formatDuration(selection.end - selection.start)
+        })
+      : timelineTr("timelineFilterNotSelected", "Фильтр не выбран");
   }
 
   function emptyTimeline(text) {
