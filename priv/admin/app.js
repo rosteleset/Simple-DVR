@@ -37,6 +37,7 @@
   const ONVIF_FILTER_DEBOUNCE_MS = 250;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const ONVIF_SCAN_BUTTON_KEY = "scanRtsp";
+  const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
     ffmpegRestartDelayMs: "integer",
@@ -967,9 +968,13 @@
     }
     if (!els.updateLogTail) return;
 
-    if (logTail !== state.updateLastLogTail) {
+    const text = logTail
+      ? localizeLogTimestamps(logTail)
+      : tr("waitingForUpdateLog", "Ожидание вывода сервиса обновления...");
+
+    if (logTail !== state.updateLastLogTail || els.updateLogTail.textContent !== text) {
       state.updateLastLogTail = logTail;
-      els.updateLogTail.textContent = logTail || tr("waitingForUpdateLog", "Ожидание вывода сервиса обновления...");
+      els.updateLogTail.textContent = text;
       if (state.updateLogAutoScroll) {
         els.updateLogTail.scrollTop = els.updateLogTail.scrollHeight;
       }
@@ -8387,13 +8392,28 @@
   function formatLogTime(value) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "--:--:--";
-    return date.toLocaleTimeString();
+    return date.toLocaleTimeString(currentLocale(), {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
   }
 
   function formatLogDateTime(value) {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "";
-    return date.toISOString();
+    return date.toLocaleString(currentLocale(), {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+  }
+
+  function localizeLogTimestamps(value) {
+    return String(value || "").replace(LOG_ISO_TIMESTAMP_RE, (timestamp) => formatLogDateTime(timestamp) || timestamp);
   }
 
   function formatProbeDuration(value) {
