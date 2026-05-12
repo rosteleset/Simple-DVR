@@ -244,6 +244,18 @@ die() {
   exit 1
 }
 
+stdout_points_to_path() {
+  local path="$1"
+  local stdout_target
+  local path_target
+
+  [[ -e "/proc/$$/fd/1" ]] || return 1
+  stdout_target="$(readlink -f "/proc/$$/fd/1" 2>/dev/null || true)"
+  path_target="$(readlink -f "$path" 2>/dev/null || true)"
+
+  [[ -n "$stdout_target" && -n "$path_target" && "$stdout_target" == "$path_target" ]]
+}
+
 refuse_root_user() {
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     die "refusing to run as root; run this wrapper as a dedicated builder user, for example sesame-license"
@@ -558,7 +570,11 @@ trap finish EXIT
 trap 'echo "Received SIGTERM, stopping builder job" >&2; exit 143' TERM
 trap 'echo "Received SIGINT, stopping builder job" >&2; exit 130' INT
 trap 'echo "Received SIGHUP, stopping builder job" >&2; exit 129' HUP
-exec > >(tee -a "$JOB_LOG") 2>&1
+if stdout_points_to_path "$JOB_LOG"; then
+  exec 2>&1
+else
+  exec > >(tee -a "$JOB_LOG") 2>&1
+fi
 
 echo "Sesame DVR private builder job"
 echo "job_id=$JOB_ID"
