@@ -307,6 +307,7 @@ defmodule SesameDvr.Streams do
       osPid: runtime.os_pid,
       ffmpegStartedAtUnix: runtime.ffmpeg_started_at_unix,
       ffmpegUptimeSeconds: runtime.ffmpeg_uptime_seconds,
+      ingestStats: Map.get(runtime, :ingest_stats, %{}),
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
       ffmpegInputArgs: camera.ffmpeg_input_args,

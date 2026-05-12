@@ -922,6 +922,13 @@ Flussonic body, где `inputs[0].url` становится `source`, `disabled`
 `authMode=authBackend` для потока. Удаление в этом слое выполняется только через
 `PUT` с `disabled=true`; Flussonic `DELETE` намеренно не используется.
 
+`stats.bytes_in` в совместимом API берётся из native ingest счётчика входных
+байтов. Значение становится `0`, если поток остановлен или за последние 30
+секунд не было входных пакетов, поэтому фильтр
+`stats.alive=false&stats.running=true&stats.bytes_in=0` ищет запущенные потоки
+без текущего входного трафика от камеры. Накопленный счётчик текущего процесса
+доступен как `stats.bytes_in_total`.
+
 Для playback с `authMode=static` добавляйте query token:
 
 ```text

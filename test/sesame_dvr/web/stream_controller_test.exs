@@ -96,6 +96,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert stream["ffmpegUptimeSeconds"] == nil
     assert stream["ingestProducer"] == nil
     assert stream["effectiveIngestProducer"] == "ffmpeg_nif"
+    assert stream["ingestStats"] == %{}
     refute Map.has_key?(stream, legacy_key("MirrorEnabled"))
     refute Map.has_key?(stream, legacy_key("MirrorActive"))
     refute Map.has_key?(stream, legacy_key("MirrorStats"))
@@ -189,6 +190,31 @@ defmodule SesameDvr.Web.StreamControllerTest do
       os_pid: nil,
       ffmpeg_started_at_unix: System.system_time(:second),
       last_args: [],
+      ingest_stats: %{bytesIn: 8192, lastPacketUnixMs: System.system_time(:millisecond)},
+      runner_pid: self()
+    })
+
+    conn =
+      conn(
+        :get,
+        "/streamer/api/v3/streams?select=name&stats.alive=false&stats.running=true&limit=1000&stats.bytes_in=0"
+      )
+      |> Plug.Conn.put_req_header("authorization", "secret-token")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"streams" => streams} = Jason.decode!(conn.resp_body)
+    refute Enum.any?(streams, &(&1 == %{"name" => camera.name}))
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      last_args: [],
+      ingest_stats: %{bytesIn: 8192, lastPacketUnixMs: System.system_time(:millisecond) - 31_000},
       runner_pid: self()
     })
 
@@ -824,6 +850,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         Jason.encode!(%{
           "authBackendUrl" => "https://auth.example.test/play",
           "ingestProducer" => "ffmpeg",
+          "interfaceLanguage" => "hy",
           "onvifEventPullIntervalMs" => 7_000,
           "previewJpegEnabled" => true,
           "segmentDuration" => 6.5,
@@ -838,6 +865,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{
              "authBackendUrl" => "https://auth.example.test/play",
              "ingestProducer" => "ffmpeg",
+             "interfaceLanguage" => "hy",
              "onvifEventPullIntervalMs" => 7_000,
              "previewJpegEnabled" => true,
              "segmentDuration" => 6.5,
@@ -846,6 +874,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
     assert Store.get().ingest_producer == "ffmpeg"
+    assert Store.get().interface_language == "hy"
     assert Store.get().onvif_event_pull_interval_ms == 7_000
     assert Store.get().preview_jpeg_enabled == true
     assert Store.get().segment_duration == 6.5
@@ -854,6 +883,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
     assert persisted["ingestProducer"] == "ffmpeg"
+    assert persisted["interfaceLanguage"] == "hy"
     assert persisted["onvifEventPullIntervalMs"] == 7_000
     assert persisted["previewJpegEnabled"] == true
     assert persisted["segmentDuration"] == 6.5

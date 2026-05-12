@@ -6,6 +6,7 @@ defmodule SesameDvr.Web.FlussonicStreamController do
   alias SesameDvr.Web.ControllerHelpers
 
   @max_body_bytes 1_000_000
+  @input_bytes_recent_window_ms 30_000
 
   def index(conn) do
     conn = Plug.Conn.fetch_query_params(conn)
@@ -265,6 +266,11 @@ defmodule SesameDvr.Web.FlussonicStreamController do
     alive = Map.get(archive_status, :writing) == true
     retention_days = Map.get(stream, :retentionDays)
     segment_duration = Store.get().segment_duration
+    running = Map.get(stream, :running) == true
+    ingest_stats = Map.get(stream, :ingestStats, %{})
+    bytes_in_total = stat_non_negative_integer(ingest_stats, :bytesIn)
+    last_packet_unix_ms = stat_positive_integer(ingest_stats, :lastPacketUnixMs)
+    bytes_in = current_input_bytes(running, bytes_in_total, last_packet_unix_ms)
 
     %{
       name: Map.get(stream, :name),
@@ -280,8 +286,10 @@ defmodule SesameDvr.Web.FlussonicStreamController do
       segment_duration: round(segment_duration * 1_000),
       stats: %{
         alive: alive,
-        running: Map.get(stream, :running) == true,
-        bytes_in: if(alive, do: 1, else: 0)
+        running: running,
+        bytes_in: bytes_in,
+        bytes_in_total: bytes_in_total,
+        last_packet_unix_ms: last_packet_unix_ms
       },
       effective: %{
         name: Map.get(stream, :name),
@@ -290,6 +298,48 @@ defmodule SesameDvr.Web.FlussonicStreamController do
         section: "stream"
       }
     }
+  end
+
+  defp current_input_bytes(true, bytes_in_total, last_packet_unix_ms)
+       when is_integer(bytes_in_total) and bytes_in_total > 0 and is_integer(last_packet_unix_ms) do
+    if System.system_time(:millisecond) - last_packet_unix_ms <= @input_bytes_recent_window_ms do
+      bytes_in_total
+    else
+      0
+    end
+  end
+
+  defp current_input_bytes(_running, _bytes_in_total, _last_packet_unix_ms), do: 0
+
+  defp stat_non_negative_integer(stats, key) when is_map(stats) do
+    case stat_value(stats, key) do
+      value when is_integer(value) and value >= 0 -> value
+      value when is_float(value) and value >= 0 -> trunc(value)
+      value when is_binary(value) -> parse_non_negative_integer(value)
+      _other -> 0
+    end
+  end
+
+  defp stat_non_negative_integer(_stats, _key), do: 0
+
+  defp stat_positive_integer(stats, key) when is_map(stats) do
+    case stat_non_negative_integer(stats, key) do
+      value when value > 0 -> value
+      _other -> nil
+    end
+  end
+
+  defp stat_positive_integer(_stats, _key), do: nil
+
+  defp stat_value(stats, key) when is_atom(key) do
+    Map.get(stats, key) || Map.get(stats, Atom.to_string(key))
+  end
+
+  defp parse_non_negative_integer(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} when parsed >= 0 -> parsed
+      _other -> 0
+    end
   end
 
   defp on_play_config(%{authMode: "authBackend"}) do

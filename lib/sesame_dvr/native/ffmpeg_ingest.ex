@@ -1128,6 +1128,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       timestampAnchorBacked: get_stat(stats, "timestampAnchorBacked") == true,
       timestampNormalize: get_stat(stats, "timestampNormalize") == true,
       packetsTotal: non_negative_int(get_stat(stats, "packetsTotal")),
+      bytesIn: non_negative_int(get_stat(stats, "bytesIn")),
       videoPackets: non_negative_int(get_stat(stats, "videoPackets")),
       audioPackets: non_negative_int(get_stat(stats, "audioPackets")),
       skippedPackets: non_negative_int(get_stat(stats, "skippedPackets")),

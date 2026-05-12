@@ -346,6 +346,14 @@ per-stream `authMode=authBackend`. `segment_count`, per-stream
 accepted but not persisted because Sesame DVR keeps those settings globally or
 does not model them.
 
+`stats.bytes_in` is derived from the native ingest input byte counter. It is
+reported as `0` when the stream is stopped or no input packet was received in
+the last 30 seconds, so
+`stats.alive=false&stats.running=true&stats.bytes_in=0` finds running streams
+that are not currently receiving camera data rather than streams that merely
+stopped writing archive segments. `stats.bytes_in_total` exposes the cumulative
+native ingest byte counter for the current producer process.
+
 CLI examples:
 
 ```bash

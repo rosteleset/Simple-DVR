@@ -168,6 +168,7 @@ struct IngestStats {
     timestamp_anchor_backed: bool,
     timestamp_normalize: bool,
     packets_total: AtomicU64,
+    bytes_in: AtomicU64,
     video_packets: AtomicU64,
     audio_packets: AtomicU64,
     skipped_packets: AtomicU64,
@@ -221,6 +222,7 @@ impl IngestStats {
             timestamp_anchor_backed: timestamp_plan.anchor_backed,
             timestamp_normalize: timestamp_plan.timestamp_normalize,
             packets_total: AtomicU64::new(0),
+            bytes_in: AtomicU64::new(0),
             video_packets: AtomicU64::new(0),
             audio_packets: AtomicU64::new(0),
             skipped_packets: AtomicU64::new(0),
@@ -741,6 +743,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
         .map_put("timestampNormalize", stats.timestamp_normalize)?
         .map_put("packetsTotal", stats.packets_total.load(Ordering::Relaxed))?
+        .map_put("bytesIn", stats.bytes_in.load(Ordering::Relaxed))?
         .map_put("videoPackets", stats.video_packets.load(Ordering::Relaxed))?
         .map_put("audioPackets", stats.audio_packets.load(Ordering::Relaxed))?
         .map_put(
@@ -1583,7 +1586,11 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             continue;
         };
 
-        count_packet_stats(&shared, info.medium);
+        count_packet_stats(
+            &shared,
+            info.medium,
+            packet.data().map_or(0, |data| data.len()),
+        );
 
         let packet_result = process_ingest_packet(
             &config,
@@ -1684,7 +1691,11 @@ fn probe_output_video_header_before_write(
             continue;
         };
 
-        count_packet_stats(shared, info.medium);
+        count_packet_stats(
+            shared,
+            info.medium,
+            packet.data().map_or(0, |data| data.len()),
+        );
 
         if ist_index == video_ist_index {
             video_packets += 1;
@@ -1824,7 +1835,11 @@ fn run_archive_fmp4_direct(
             continue;
         };
 
-        count_packet_stats(&shared, info.medium);
+        count_packet_stats(
+            &shared,
+            info.medium,
+            packet.data().map_or(0, |data| data.len()),
+        );
 
         let packet_result = process_direct_archive_packet(
             &config,
@@ -2083,7 +2098,11 @@ fn probe_output_aac_header_before_write(
             continue;
         };
 
-        count_packet_stats(shared, info.medium);
+        count_packet_stats(
+            shared,
+            info.medium,
+            packet.data().map_or(0, |data| data.len()),
+        );
 
         maybe_repair_output_aac_header_from_packet(
             input_stream_infos,
@@ -3360,8 +3379,12 @@ fn write_mapped_ingest_packet(
         })
 }
 
-fn count_packet_stats(shared: &SharedState, medium: media::Type) {
+fn count_packet_stats(shared: &SharedState, medium: media::Type, bytes_in: usize) {
     shared.stats.packets_total.fetch_add(1, Ordering::Relaxed);
+    shared
+        .stats
+        .bytes_in
+        .fetch_add(bytes_in as u64, Ordering::Relaxed);
     shared
         .stats
         .last_packet_unix_ms
