@@ -1496,6 +1496,16 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         )?;
     }
 
+    probe_output_aac_header_before_write(
+        &config,
+        &shared,
+        &mut ictx,
+        &input_stream_infos,
+        &stream_mapping,
+        &mut octx,
+        &mut preheader_packets,
+    )?;
+
     let write_header_start = Instant::now();
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;
@@ -1676,7 +1686,7 @@ fn probe_output_video_header_before_write(
                 &mut extractor,
                 &mut decoder,
             )? {
-                apply_output_stream_video_parameters(
+                apply_output_stream_parameters(
                     octx,
                     video_ost_index,
                     video_codec_id,
@@ -1976,7 +1986,7 @@ fn output_stream_needs_video_header_probe(
     )?)
 }
 
-fn apply_output_stream_video_parameters(
+fn apply_output_stream_parameters(
     octx: &mut format::context::Output,
     output_stream_index: usize,
     codec_id: codec::Id,
@@ -1991,9 +2001,171 @@ fn apply_output_stream_video_parameters(
     Ok(())
 }
 
+fn probe_output_aac_header_before_write(
+    config: &IngestConfig,
+    shared: &SharedState,
+    ictx: &mut format::context::Input,
+    input_stream_infos: &[InputStreamInfo],
+    stream_mapping: &[i32],
+    octx: &mut format::context::Output,
+    preheader_packets: &mut Vec<BufferedPacket>,
+) -> Result<(), String> {
+    if output_aac_headers_ready(input_stream_infos, stream_mapping, octx)? {
+        return Ok(());
+    }
+
+    let mut index = 0usize;
+    while index < preheader_packets.len() {
+        let buffered = &preheader_packets[index];
+        maybe_repair_output_aac_header_from_packet(
+            input_stream_infos,
+            stream_mapping,
+            octx,
+            buffered.ist_index,
+            &buffered.packet,
+        )?;
+
+        if output_aac_headers_ready(input_stream_infos, stream_mapping, octx)? {
+            return Ok(());
+        }
+
+        index += 1;
+    }
+
+    let scan_start = Instant::now();
+    while preheader_packets.len() < VIDEO_HEADER_PROBE_MAX_PACKETS
+        && scan_start.elapsed() < VIDEO_HEADER_PROBE_MAX_WAIT
+    {
+        if shared.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+
+        let input_read_start = Instant::now();
+        let next_packet = match read_input_packet(ictx) {
+            Ok(next_packet) => next_packet,
+            Err(error) => {
+                if shared.stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+
+                return Err(input_read_error_reason(shared, error));
+            }
+        };
+        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+
+        let Some((ist_index, packet)) = next_packet else {
+            if let Some(reason) = input_eof_reason(config, shared) {
+                return Err(reason);
+            }
+            break;
+        };
+
+        let Some(info) = input_stream_infos.get(ist_index) else {
+            continue;
+        };
+
+        count_packet_stats(shared, info.medium);
+
+        maybe_repair_output_aac_header_from_packet(
+            input_stream_infos,
+            stream_mapping,
+            octx,
+            ist_index,
+            &packet,
+        )?;
+
+        preheader_packets.push(BufferedPacket { ist_index, packet });
+
+        if output_aac_headers_ready(input_stream_infos, stream_mapping, octx)? {
+            return Ok(());
+        }
+    }
+
+    Err("aac_header_probe_incomplete".to_string())
+}
+
+fn output_aac_headers_ready(
+    input_stream_infos: &[InputStreamInfo],
+    stream_mapping: &[i32],
+    octx: &format::context::Output,
+) -> Result<bool, String> {
+    for (ist_index, info) in input_stream_infos.iter().enumerate() {
+        if info.medium != media::Type::Audio || info.codec_id != codec::Id::AAC {
+            continue;
+        }
+
+        let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+        if mapped < 0 {
+            continue;
+        }
+
+        let parameters = output_stream_parameters(octx, mapped as usize)?;
+        if codec_parameters_extradata_size(&parameters) == 0 {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
+}
+
+fn maybe_repair_output_aac_header_from_packet(
+    input_stream_infos: &[InputStreamInfo],
+    stream_mapping: &[i32],
+    octx: &mut format::context::Output,
+    ist_index: usize,
+    packet: &ffmpeg::Packet,
+) -> Result<bool, String> {
+    let Some(info) = input_stream_infos.get(ist_index) else {
+        return Ok(false);
+    };
+
+    if info.medium != media::Type::Audio || info.codec_id != codec::Id::AAC {
+        return Ok(false);
+    }
+
+    let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+    if mapped < 0 {
+        return Ok(false);
+    }
+
+    let mut parameters = output_stream_parameters(octx, mapped as usize)?;
+    if codec_parameters_extradata_size(&parameters) > 0 {
+        return Ok(true);
+    }
+
+    let Some(data) = packet.data() else {
+        return Ok(false);
+    };
+
+    let Some(extradata) = aac_audio_specific_config_from_adts(data) else {
+        return Ok(false);
+    };
+
+    unsafe {
+        replace_codecpar_extradata(parameters.as_mut_ptr(), &extradata)?;
+    }
+
+    apply_output_stream_parameters(octx, mapped as usize, info.codec_id, parameters)?;
+    Ok(true)
+}
+
 fn output_template_ready_for_fmp4_header(template: &OutputStreamTemplate) -> bool {
     codec_parameters_ready_for_fmp4_header(&template.parameters, template.codec_id)
         && !codec_parameters_hevc_extradata_needs_packet_repair(&template.parameters)
+}
+
+fn output_template_ready_for_direct_archive_header(template: &OutputStreamTemplate) -> bool {
+    output_template_ready_for_fmp4_header(template)
+        && (template.codec_id != codec::Id::AAC
+            || codec_parameters_extradata_size(&template.parameters) > 0)
+}
+
+fn output_templates_ready_for_direct_archive_header(
+    output_templates: &[OutputStreamTemplate],
+) -> bool {
+    output_templates
+        .iter()
+        .all(output_template_ready_for_direct_archive_header)
 }
 
 fn output_template_needs_video_header_probe(template: &OutputStreamTemplate) -> bool {
@@ -2269,6 +2441,13 @@ fn process_direct_archive_packet(
         generated_durations[ist_index],
     );
 
+    repair_direct_archive_aac_template_from_packet(
+        info,
+        mapped as usize,
+        &packet,
+        output_templates,
+    )?;
+
     if let Some(filter) = bitstream_filters
         .get_mut(ist_index)
         .and_then(Option::as_mut)
@@ -2341,6 +2520,11 @@ fn write_direct_archive_packet(
             return Ok(());
         }
 
+        if !output_templates_ready_for_direct_archive_header(output_templates) {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
         let hevc_repair_packet = if info.medium == media::Type::Video
             && info.codec_id == codec::Id::HEVC
             && packet.is_key()
@@ -2372,6 +2556,11 @@ fn write_direct_archive_packet(
                 output_templates,
             )?
         {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
+        if !output_templates_ready_for_direct_archive_header(output_templates) {
             shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
@@ -2436,6 +2625,42 @@ fn write_direct_archive_packet(
         add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
         reason
     })
+}
+
+fn repair_direct_archive_aac_template_from_packet(
+    info: &InputStreamInfo,
+    mapped: usize,
+    packet: &ffmpeg::Packet,
+    output_templates: &mut [OutputStreamTemplate],
+) -> Result<bool, String> {
+    if info.medium != media::Type::Audio || info.codec_id != codec::Id::AAC {
+        return Ok(true);
+    }
+
+    let Some(template) = output_templates
+        .iter_mut()
+        .find(|template| template.mapped == mapped)
+    else {
+        return Err("direct_archive_output_template_missing".to_string());
+    };
+
+    if codec_parameters_extradata_size(&template.parameters) > 0 {
+        return Ok(true);
+    }
+
+    let Some(data) = packet.data() else {
+        return Ok(false);
+    };
+
+    let Some(extradata) = aac_audio_specific_config_from_adts(data) else {
+        return Ok(false);
+    };
+
+    unsafe {
+        replace_codecpar_extradata(template.parameters.as_mut_ptr(), &extradata)?;
+    }
+
+    Ok(true)
 }
 
 fn repair_direct_archive_video_template_from_keyframe(
@@ -3573,6 +3798,34 @@ fn hls_audio_codec_compatible(codec_id: codec::Id) -> bool {
         codec_id,
         codec::Id::AAC | codec::Id::AAC_LATM | codec::Id::MP3 | codec::Id::AC3 | codec::Id::EAC3
     )
+}
+
+fn aac_audio_specific_config_from_adts(data: &[u8]) -> Option<[u8; 2]> {
+    if data.len() < 7 {
+        return None;
+    }
+
+    if data[0] != 0xff || (data[1] & 0xf0) != 0xf0 {
+        return None;
+    }
+
+    let layer = (data[1] & 0x06) >> 1;
+    if layer != 0 {
+        return None;
+    }
+
+    let audio_object_type = ((data[2] & 0xc0) >> 6).saturating_add(1);
+    let sampling_frequency_index = (data[2] & 0x3c) >> 2;
+    let channel_configuration = ((data[2] & 0x01) << 2) | ((data[3] & 0xc0) >> 6);
+
+    if audio_object_type == 0 || audio_object_type > 31 || sampling_frequency_index == 0x0f {
+        return None;
+    }
+
+    Some([
+        (audio_object_type << 3) | (sampling_frequency_index >> 1),
+        ((sampling_frequency_index & 0x01) << 7) | (channel_configuration << 3),
+    ])
 }
 
 fn g711_passthrough_duration(
@@ -4819,6 +5072,34 @@ mod tests {
         assert!(hls_audio_codec_compatible(codec::Id::MP3));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_ALAW));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_MULAW));
+    }
+
+    #[test]
+    fn aac_audio_specific_config_is_derived_from_adts_header() {
+        let aac_lc_8khz_mono = [0xff, 0xf1, 0x6c, 0x40, 0, 0, 0];
+        assert_eq!(
+            aac_audio_specific_config_from_adts(&aac_lc_8khz_mono),
+            Some([0x15, 0x88])
+        );
+
+        let aac_lc_44khz_stereo = [0xff, 0xf1, 0x50, 0x80, 0, 0, 0];
+        assert_eq!(
+            aac_audio_specific_config_from_adts(&aac_lc_44khz_stereo),
+            Some([0x12, 0x10])
+        );
+    }
+
+    #[test]
+    fn aac_audio_specific_config_rejects_non_adts_payloads() {
+        assert_eq!(aac_audio_specific_config_from_adts(&[0; 7]), None);
+        assert_eq!(
+            aac_audio_specific_config_from_adts(&[0xff, 0xf7, 0x50, 0x80, 0, 0, 0]),
+            None
+        );
+        assert_eq!(
+            aac_audio_specific_config_from_adts(&[0xff, 0xf1, 0x7c, 0x80, 0, 0, 0]),
+            None
+        );
     }
 
     #[test]
