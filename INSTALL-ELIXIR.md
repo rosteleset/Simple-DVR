@@ -484,6 +484,8 @@ The quoted `ERL_AFLAGS` line is required for production deployments, especially 
 
 Production units should also set `ERL_CRASH_DUMP=/dev/null` by default. BEAM crash dumps can include process state, environment, config values, and license/runtime data; only override this to a private, short-lived diagnostic path when support explicitly needs it.
 
+For storage configs, `ffmpeg_nif` writes self-initializing `.fmp4` archive segments directly by default. The old HLS-fragment bridge through `/var/dvr/tmp/ingest` is no longer part of the runtime path. Set `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0` only to test the BEAM `.fmp4` committer fallback.
+
 `StateDirectory=sesame-dvr` creates `/var/lib/sesame-dvr` owned by the service user (`www-data` in this example). The Sesame DVR process must be able to write this directory: by default it stores `ffprobe-cache.json` and system metrics history there, and protected installs often keep `license.json` there too. ONVIF event JSONL files are data, not state, and default to `dvrRoot/onvif-events` (normally `/var/dvr/onvif-events`). If you do not use `StateDirectory`, create the directory manually, for example `sudo install -d -o www-data -g www-data -m 0750 /var/lib/sesame-dvr`, or point `SESAME_DVR_STATE_DIR` at a writable path.
 
 ## nginx

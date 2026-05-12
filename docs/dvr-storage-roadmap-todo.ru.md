@@ -562,15 +562,20 @@ Legacy URLs may remain supported while old player/cache links exist:
   - NIF atomically renames the temp file to the final segment filename;
   - volume selection, fallback, index/catalog updates, and cleanup remain in
     the existing Elixir path;
-  - rollout is guarded by `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`;
-  - direct writer is the default path when the native archive writer is enabled;
-  - emergency fallback is available with
+  - direct writer is the default production path for storage configs;
+  - the legacy HLS-fragment bridge through `/var/dvr/tmp/ingest` was removed
+    from the runtime path after production staging growth exposed its failure
+    mode;
+  - diagnostic fallback to the BEAM `.fmp4` committer is available with
     `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
-- [x] Add `ffmpeg_nif` HLS-fragment committer bridge:
-  - write NIF fragments into DVR temp staging;
-  - combine `init.mp4 + .m4s` into a self-initializing archive `.fmp4`;
-  - commit through the storage write target contract;
-  - clean completed producer staging files on producer stop.
+- [x] Remove the `ffmpeg_nif` HLS-fragment committer bridge from runtime:
+  - the bridge used to write NIF fragments into DVR temp staging;
+  - the bridge used to combine `init.mp4 + .m4s` into a self-initializing
+    archive `.fmp4`;
+  - the bridge used to commit through the storage write target contract and
+    clean completed producer staging files on producer stop;
+  - it was removed because old fragments can roll out of the live playlist before
+    BEAM commits them, leaving unbounded orphan staging.
 - [x] Target filename:
   - `YYYY/MM/DD/HH/<unix_ms>.fmp4`.
 - [x] Each `.fmp4` contains init boxes and media fragment.
@@ -899,9 +904,9 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 ## Главные риски
 
-- Native direct fMP4 writer in `ffmpeg_nif` is the default production path when
-  `SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER=1`. The HLS-fragment committer bridge
-  remains available as an emergency fallback by setting
+- Native direct fMP4 writer in `ffmpeg_nif` is the default production path for
+  storage configs. The legacy HLS-fragment committer bridge was removed from
+  the runtime path; the BEAM `.fmp4` committer fallback is available by setting
   `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0`.
 - Catalog and hour indexes are cache-like but operationally important. Startup
   audit and recovery must be reliable before production rollout.

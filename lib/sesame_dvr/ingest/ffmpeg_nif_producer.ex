@@ -12,7 +12,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.Ingest.FileContract
-  alias SesameDvr.Ingest.HLSFragmentCommitter
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LogRedactor
   alias SesameDvr.Native.FFmpegIngest
@@ -105,15 +104,28 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     FFmpegProducer.alive?(handle)
   end
 
-  def alive?(%{ref: ref}) do
+  def alive?(%{ref: ref, committer_pid: committer_pid}) do
+    ingest_alive?(ref) and committer_alive_or_not_required?(committer_pid)
+  end
+
+  def alive?(%{ref: ref}), do: ingest_alive?(ref)
+
+  def alive?(_handle), do: false
+
+  def failure_reason(%{ref: ref, committer_pid: committer_pid}) do
+    native_failure_reason(ref) || committer_failure_reason(committer_pid)
+  end
+
+  def failure_reason(%{ref: ref}), do: native_failure_reason(ref)
+  def failure_reason(_handle), do: nil
+
+  defp ingest_alive?(ref) do
     FFmpegIngest.alive?(ref)
   rescue
     _error -> false
   end
 
-  def alive?(_handle), do: false
-
-  def failure_reason(%{ref: ref}) do
+  defp native_failure_reason(ref) do
     case FFmpegIngest.status(ref) do
       {:failed, reason} when is_binary(reason) and reason != "" -> reason
       _other -> nil
@@ -122,7 +134,14 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     _error -> nil
   end
 
-  def failure_reason(_handle), do: nil
+  defp committer_alive_or_not_required?(pid) when is_pid(pid), do: Process.alive?(pid)
+  defp committer_alive_or_not_required?(_pid), do: true
+
+  defp committer_failure_reason(pid) when is_pid(pid) do
+    if Process.alive?(pid), do: nil, else: "archive_committer_not_running"
+  end
+
+  defp committer_failure_reason(_pid), do: nil
 
   @impl true
   def runtime_info(%{producer: :ffmpeg, handle: handle}) do
@@ -253,18 +272,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           committer: :archive_fmp4
         }
 
-      fragment_committer_enabled?(config) ->
-        dir = FileContract.producer_staging_camera_path(config, camera)
-
-        %{
-          root: FileContract.producer_staging_root(config),
-          dir: dir,
-          playlist_path: Path.join(dir, "index.m3u8"),
-          segment_pattern: Path.join(dir, "%Y-%m-%d/%H/%Y%m%d_%H%M%S_%%05d.m4s"),
-          output_mode: "hls_fmp4_fragments",
-          committer: :hls_fragment
-        }
-
       true ->
         dir = FileContract.producer_camera_path(config, camera)
 
@@ -279,12 +286,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     end
   end
 
-  defp fragment_committer_enabled?(%Config{storage: %Config.Storage{}}), do: true
-  defp fragment_committer_enabled?(_config), do: false
-
-  defp archive_fmp4_committer_enabled?(%Config{storage: %Config.Storage{}}) do
-    enabled_env?("SESAME_DVR_FFMPEG_NIF_ARCHIVE_WRITER")
-  end
+  defp archive_fmp4_committer_enabled?(%Config{storage: %Config.Storage{}}), do: true
 
   defp archive_fmp4_committer_enabled?(_config), do: false
 
@@ -297,17 +299,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     case System.get_env(name) do
       nil -> false
       value -> String.downcase(String.trim(value)) in ["0", "false", "no", "off"]
-    end
-  end
-
-  defp start_archive_committer(
-         config,
-         camera,
-         %{committer: :hls_fragment, dir: dir},
-         init_filename
-       ) do
-    with {:ok, pid} <- HLSFragmentCommitter.start_link(config, camera, dir, init_filename) do
-      {:ok, %{pid: pid, module: HLSFragmentCommitter}}
     end
   end
 
@@ -385,11 +376,4 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp rtsp_source?(source) when is_binary(source), do: String.match?(source, ~r/^rtsps?:\/\//i)
   defp rtsp_source?(_source), do: false
-
-  defp enabled_env?(name) do
-    case System.get_env(name) do
-      value when value in ["1", "true", "TRUE", "yes", "YES", "on", "ON"] -> true
-      _other -> false
-    end
-  end
 end

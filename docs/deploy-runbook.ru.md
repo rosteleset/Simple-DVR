@@ -877,6 +877,17 @@ runtime start/stop/enable/disable через API/UI. Default в runtime тоже
 а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete
 остаётся последовательным.
 
+`ffmpeg_nif` по умолчанию пишет self-initializing `.fmp4` сразу в archive через
+native direct writer. Это важно для больших инсталляций: старый HLS-fragment
+bridge через `/var/dvr/tmp/ingest` больше не является runtime fallback,
+потому что он может накопить сотни гигабайт staging-файлов, если BEAM
+committer не успевает. Diagnostic fallback:
+
+```bash
+# Оставить native `.fmp4` staging, но коммитить его из BEAM.
+SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0
+```
+
 ONVIF event JSONL по умолчанию хранится в `dvrRoot/onvif-events`, то есть на
 RBT в `/var/dvr/onvif-events`. `SESAME_DVR_ONVIF_EVENTS_DIR` обычно не нужен;
 если его задавать явно, он должен указывать на большой data-раздел, а не на

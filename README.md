@@ -414,6 +414,7 @@ If you run this as a service, verify:
 - `ExecStart` points to the release executable under `_build/prod/rel/sesame_dvr/bin/sesame_dvr`.
 - Production units must set `Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"`. This disables BEAM scheduler busy-wait; on hosts with hundreds of streams, leaving busy-wait enabled can make an idle `beam.smp` process consume noticeable CPU.
 - Production units should set `Environment=ERL_CRASH_DUMP=/dev/null` by default. Only override it to a private diagnostic path for short-lived support sessions.
+- `ffmpeg_nif` uses the native direct self-initializing `.fmp4` archive writer by default for storage configs. The old HLS-fragment bridge through `/var/dvr/tmp/ingest` is no longer part of the runtime path. Set `SESAME_DVR_FFMPEG_NIF_ARCHIVE_DIRECT_WRITER=0` only to test the BEAM `.fmp4` committer fallback.
 - Production units must provide a writable state directory for the service user: preferably `StateDirectory=sesame-dvr` with `StateDirectoryMode=0750`, or a manually created `/var/lib/sesame-dvr` owned by the service user. By default this directory contains `ffprobe-cache.json`, system metrics history, and often `license.json`; old installs can also have a legacy `ffmpeg-args-rules.json`, but current runtime no longer reads or edits FFmpeg args rules.
 - Run `scripts/write-version-info.sh` before production build/deploy. It writes `priv/server-version.json`, which is included in the release and shown in the admin UI through `/api/system/version`.
 
