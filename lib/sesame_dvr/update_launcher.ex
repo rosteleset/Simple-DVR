@@ -156,7 +156,7 @@ defmodule SesameDvr.UpdateLauncher do
             Application.get_env(:sesame_dvr, :update_systemctl_show) ->
         client.(unit) |> normalize_systemd_result()
 
-      systemctl = systemctl_path() ->
+      systemctl = systemctl_path(opts) ->
         case System.cmd(
                systemctl,
                [
@@ -232,11 +232,13 @@ defmodule SesameDvr.UpdateLauncher do
             Application.get_env(:sesame_dvr, :update_start_command) ->
         client.(unit) |> normalize_start_result()
 
-      sudo = sudo_path() ->
-        systemctl = systemctl_path() || "/bin/systemctl"
+      sudo = sudo_path(opts) ->
+        systemctl = systemctl_path(opts) || "/bin/systemctl"
 
-        case System.cmd(sudo, ["-n", systemctl, "start", unit], stderr_to_stdout: true) do
-          {output, 0} -> {:ok, %{exitStatus: 0, output: String.trim(output)}}
+        case system_cmd(opts, sudo, ["-n", systemctl, "--no-block", "start", unit],
+               stderr_to_stdout: true
+             ) do
+          {output, 0} -> {:ok, %{exitStatus: 0, output: String.trim(output), noBlock: true}}
           {output, status} -> {:error, {:start_failed, status, String.trim(output)}}
         end
 
@@ -261,12 +263,25 @@ defmodule SesameDvr.UpdateLauncher do
   defp start_error(reason) when is_atom(reason), do: %{code: Atom.to_string(reason)}
   defp start_error(reason), do: %{code: "start_failed", reason: inspect(reason)}
 
-  defp systemctl_path do
-    System.find_executable("systemctl")
+  defp system_cmd(opts, command, args, cmd_opts) do
+    runner =
+      Keyword.get(opts, :system_cmd) ||
+        Application.get_env(:sesame_dvr, :update_system_cmd) ||
+        (&System.cmd/3)
+
+    runner.(command, args, cmd_opts)
   end
 
-  defp sudo_path do
-    System.find_executable("sudo")
+  defp systemctl_path(opts) do
+    Keyword.get(opts, :systemctl_path) ||
+      Application.get_env(:sesame_dvr, :update_systemctl_path) ||
+      System.find_executable("systemctl")
+  end
+
+  defp sudo_path(opts) do
+    Keyword.get(opts, :sudo_path) ||
+      Application.get_env(:sesame_dvr, :update_sudo_path) ||
+      System.find_executable("sudo")
   end
 
   defp parse_int(value) when is_binary(value) do

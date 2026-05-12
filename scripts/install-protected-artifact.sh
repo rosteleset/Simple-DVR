@@ -1010,6 +1010,68 @@ nginx_site_is_sesame_managed() {
     grep -q "alias .*segments/" "$site_path"
 }
 
+detect_nginx_http_port() {
+  local site_path="$1"
+  awk '
+    $1 == "listen" {
+      value = $2
+      gsub(/;.*/, "", value)
+      gsub(/[^0-9].*/, "", value)
+      if (value != "" && value != "443") {
+        print value
+        exit
+      }
+    }
+  ' "$site_path"
+}
+
+detect_nginx_server_name() {
+  local site_path="$1"
+  awk '
+    $1 == "server_name" {
+      for (i = 2; i <= NF; i++) {
+        value = $i
+        gsub(/;/, "", value)
+        if (value != "" && value != "_") {
+          print value
+          exit
+        }
+      }
+    }
+  ' "$site_path"
+}
+
+maybe_detect_existing_nginx_publication() {
+  [[ "$PUBLISH_SERVICE" == "0" ]] || return 0
+  [[ "$FINGERPRINT_ONLY" == "0" ]] || return 0
+  [[ "$PREFLIGHT_ONLY" == "0" ]] || return 0
+  [[ "$UNINSTALL_MODE" == "0" ]] || return 0
+
+  local site_path="/etc/nginx/sites-available/sesame-dvr.conf"
+  local enabled_path="/etc/nginx/sites-enabled/sesame-dvr.conf"
+  [[ -f "$site_path" ]] || return 0
+  [[ -e "$enabled_path" ]] || return 0
+  nginx_site_is_sesame_managed "$site_path" || return 0
+
+  local http_port server_name
+  http_port="$(detect_nginx_http_port "$site_path" || true)"
+  server_name="$(detect_nginx_server_name "$site_path" || true)"
+
+  PUBLISH_SERVICE=1
+  if [[ -n "$http_port" ]]; then
+    PUBLISH_HTTP_PORT="$http_port"
+  fi
+  if [[ -n "$server_name" ]]; then
+    PUBLISH_SERVER_NAME="$server_name"
+    PUBLISH_SERVER_NAME_EXPLICIT=1
+  fi
+  if grep -Eq 'ssl_certificate[[:space:]]+/etc/letsencrypt/live/' "$site_path"; then
+    PUBLISH_ACME=1
+  fi
+
+  log "detected existing installer-managed nginx publication; installer will refresh it"
+}
+
 restore_nginx_public_site() {
   local site_path="$1"
   local enabled_path="$2"
@@ -3133,7 +3195,7 @@ write_update_sudoers_file() {
   cat > "$sudoers_tmp" <<SUDOERS
 # Managed by Sesame DVR installer.
 # Allows the Sesame DVR runtime user to start only the update one-shot unit.
-$SERVICE_USER ALL=(root) NOPASSWD: $systemctl start $UPDATE_SERVICE.service
+$SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $UPDATE_SERVICE.service
 SUDOERS
 
   chmod 0440 "$sudoers_tmp"
@@ -4201,6 +4263,7 @@ main() {
   resolve_inputs
   select_services
   adopt_existing_service_identity
+  maybe_detect_existing_nginx_publication
   validate_public_service_settings
 
   if [[ "$UNINSTALL_MODE" == "1" ]]; then

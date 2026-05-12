@@ -96,6 +96,36 @@ defmodule SesameDvr.UpdateLauncherTest do
     assert status.launcher.start.exitStatus == 0
   end
 
+  test "start queues systemd update unit without waiting for oneshot completion" do
+    test_pid = self()
+
+    assert {:ok, status} =
+             UpdateLauncher.start(
+               @opts ++
+                 [
+                   systemd: %{loadState: "loaded", activeState: "inactive", result: "success"},
+                   sudo_path: "/usr/bin/sudo",
+                   systemctl_path: "/usr/bin/systemctl",
+                   system_cmd: fn command, args, opts ->
+                     send(test_pid, {:system_cmd, command, args, opts})
+                     {"", 0}
+                   end
+                 ]
+             )
+
+    assert_receive {:system_cmd, "/usr/bin/sudo",
+                    [
+                      "-n",
+                      "/usr/bin/systemctl",
+                      "--no-block",
+                      "start",
+                      "sesame-dvr-update.service"
+                    ], [stderr_to_stdout: true]}
+
+    assert status.launcher.running == true
+    assert status.launcher.start.noBlock == true
+  end
+
   test "start rejects already running launcher" do
     assert {:error, :already_running, status} =
              UpdateLauncher.start(

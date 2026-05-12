@@ -21,6 +21,10 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         )
         self.assertIn('bash -n "$downloaded"', script)
         self.assertIn("--no-install-support-tools", script)
+        self.assertIn(
+            "$SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $UPDATE_SERVICE.service",
+            script,
+        )
 
         install_release = script.index("install_release_files")
         install_support = script.index("install_support_tools", install_release)
@@ -35,6 +39,26 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("--support-tools-base-url", script)
         self.assertIn('support_tool_args+=(--support-tools-base-url "${INSTALLER_URL%/*}")', script)
         self.assertIn('"${support_tool_args[@]}"', script)
+
+    def test_installer_auto_refreshes_existing_managed_nginx_publication(self):
+        script = INSTALLER.read_text(encoding="utf-8")
+
+        self.assertIn("maybe_detect_existing_nginx_publication()", script)
+        self.assertIn('site_path="/etc/nginx/sites-available/sesame-dvr.conf"', script)
+        self.assertIn('enabled_path="/etc/nginx/sites-enabled/sesame-dvr.conf"', script)
+        self.assertIn("nginx_site_is_sesame_managed \"$site_path\" || return 0", script)
+        self.assertIn('PUBLISH_SERVICE=1', script)
+        self.assertIn(
+            'detected existing installer-managed nginx publication; installer will refresh it',
+            script,
+        )
+
+        main = script.index("main() {")
+        detect = script.index("maybe_detect_existing_nginx_publication", main)
+        validate = script.index("validate_public_service_settings", main)
+        configure = script.index("configure_nginx_public_service", main)
+        self.assertLess(detect, validate)
+        self.assertLess(validate, configure)
 
     def test_installer_repairs_runtime_tmp_ownership(self):
         script = INSTALLER.read_text(encoding="utf-8")
