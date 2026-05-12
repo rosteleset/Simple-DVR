@@ -7,25 +7,58 @@ defmodule SesameDvr.Storage.HourIndex do
 
   @version 1
   @filename ".hour_index.term"
+  @filename_prefix ".hour_index."
+  @filename_suffix ".term"
   @fingerprint_sample_limit 3
 
   def filename, do: @filename
+
+  def filename(opts) when is_list(opts),
+    do: filename_for_writer_id(Keyword.get(opts, :hour_index_writer_id))
+
   def path(hour_path) when is_binary(hour_path), do: Path.join(hour_path, @filename)
 
-  def load(hour_path) when is_binary(hour_path) do
-    with {:ok, body} <- File.read(path(hour_path)),
-         {:ok, index} <- decode(body),
-         :ok <- validate(index) do
-      {:ok, index}
-    else
-      _other -> :error
+  def path(hour_path, opts) when is_binary(hour_path) and is_list(opts) do
+    Path.join(hour_path, filename(opts))
+  end
+
+  def paths(hour_path) when is_binary(hour_path), do: index_paths(hour_path)
+
+  def writer_id_for_volume(%{id: id, root: root}) when is_binary(root) do
+    id = writer_id_component(id || "volume")
+
+    root_hash =
+      root
+      |> Path.expand()
+      |> then(&:crypto.hash(:sha256, &1))
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 12)
+
+    "#{id}-#{root_hash}"
+  end
+
+  def writer_id_for_volume(%{id: id}), do: writer_id_component(id || "volume")
+
+  def load(hour_path, opts \\ []) when is_binary(hour_path) do
+    hour_path
+    |> index_paths()
+    |> Enum.flat_map(fn index_path ->
+      case load_index_path(index_path) do
+        {:ok, index} -> [{index_path, index}]
+        :error -> []
+      end
+    end)
+    |> case do
+      [] -> :error
+      [{_path, index}] -> {:ok, index}
+      loaded_indexes -> merge_loaded_indexes(hour_path, loaded_indexes, opts)
     end
   end
 
   def save(hour_path, index, opts \\ []) when is_binary(hour_path) and is_map(index) do
     index = Map.put(index, :version, @version)
     compression_level = Keyword.get(opts, :compression_level, 6)
-    index_path = path(hour_path)
+    index_path = path(hour_path, opts)
     tmp_path = index_path <> ".tmp"
     payload = encode(index, compression_level)
 
@@ -40,8 +73,173 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  defp filename_for_writer_id(nil), do: @filename
+  defp filename_for_writer_id(""), do: @filename
+
+  defp filename_for_writer_id(writer_id) do
+    case writer_id_component(writer_id) do
+      "" -> @filename
+      component -> @filename_prefix <> component <> @filename_suffix
+    end
+  end
+
+  defp writer_id_component(value) do
+    value
+    |> to_string()
+    |> String.trim()
+    |> String.replace(~r/[^A-Za-z0-9_.-]+/, "-")
+    |> String.trim("-")
+    |> case do
+      "" -> "volume"
+      component -> String.slice(component, 0, 96)
+    end
+  end
+
+  defp index_paths(hour_path) do
+    hour_path
+    |> Path.join(".hour_index*.term")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.filter(&hour_index_term_path?/1)
+    |> Enum.sort_by(&index_path_sort_key/1)
+  end
+
+  defp hour_index_term_path?(path) do
+    name = Path.basename(path)
+
+    name == @filename or
+      (String.starts_with?(name, @filename_prefix) and String.ends_with?(name, @filename_suffix))
+  end
+
+  defp index_path_sort_key(path) do
+    case Path.basename(path) do
+      @filename -> {0, @filename}
+      name -> {1, name}
+    end
+  end
+
+  defp load_index_path(index_path) do
+    with {:ok, body} <- File.read(index_path),
+         {:ok, index} <- decode(body),
+         :ok <- validate(index) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  end
+
+  defp merge_loaded_indexes(hour_path, loaded_indexes, opts) do
+    indexes =
+      loaded_indexes
+      |> Enum.map(fn {_path, index} -> index end)
+      |> compatible_indexes()
+
+    case indexes do
+      [] ->
+        :error
+
+      [index] ->
+        {:ok, index}
+
+      indexes ->
+        {:ok, merge_indexes(hour_path, indexes, opts)}
+    end
+  end
+
+  defp compatible_indexes(indexes) do
+    case Enum.sort_by(indexes, &index_generation/1, :desc) do
+      [%{camera: camera, hour_key: hour_key} | _rest] = sorted ->
+        Enum.filter(sorted, fn
+          %{camera: ^camera, hour_key: ^hour_key} -> true
+          _other -> false
+        end)
+
+      _other ->
+        []
+    end
+  end
+
+  defp merge_indexes(hour_path, indexes, opts) do
+    base = Enum.max_by(indexes, &index_generation/1)
+
+    segments =
+      indexes
+      |> Enum.flat_map(fn index -> Map.get(index, :segments, []) end)
+      |> merge_index_segments()
+      |> existing_segments(hour_path)
+
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+    ranges = ranges_for_segments(base.hour_key, segments, segment_duration)
+
+    base
+    |> Map.put(:version, @version)
+    |> Map.put(:layout, layout_for_segments(segments))
+    |> Map.put(:generation, max_generation(indexes))
+    |> Map.put(:created_at_unix, min_created_at(indexes))
+    |> Map.put(:updated_at_unix, max_updated_at(indexes))
+    |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments, opts))
+    |> Map.put(:summary, summary(segments, ranges))
+    |> Map.put(:segments, segments)
+  end
+
+  defp merge_index_segments(segments) do
+    segments
+    |> Enum.filter(&valid_segment?/1)
+    |> Enum.reduce(%{}, fn segment, acc ->
+      Map.update(acc, segment.filename, segment, &richer_segment(&1, segment))
+    end)
+    |> Map.values()
+    |> Enum.sort_by(&segment_sort_key/1)
+  end
+
+  defp valid_segment?(%{filename: filename, unix: unix})
+       when is_binary(filename) and is_integer(unix),
+       do: true
+
+  defp valid_segment?(_segment), do: false
+
+  defp richer_segment(left, right) do
+    if segment_metadata_score(right) > segment_metadata_score(left), do: right, else: left
+  end
+
+  defp segment_metadata_score(segment) do
+    map_size(segment) +
+      if(Map.get(segment, :duration_exact) == true, do: 4, else: 0) +
+      if(Map.has_key?(segment, :codecs), do: 2, else: 0) +
+      if(Map.has_key?(segment, :source_timing), do: 1, else: 0)
+  end
+
+  defp existing_segments(segments, hour_path) do
+    Enum.filter(segments, fn %{filename: filename} ->
+      File.regular?(Path.join(hour_path, filename))
+    end)
+  end
+
+  defp index_generation(%{generation: generation}) when is_integer(generation), do: generation
+
+  defp index_generation(%{updated_at_unix: updated_at}) when is_integer(updated_at),
+    do: updated_at
+
+  defp index_generation(_index), do: 0
+
+  defp max_generation(indexes),
+    do: indexes |> Enum.map(&index_generation/1) |> Enum.max(fn -> 0 end)
+
+  defp min_created_at(indexes) do
+    indexes
+    |> Enum.map(&Map.get(&1, :created_at_unix))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.min(fn -> System.system_time(:second) end)
+  end
+
+  defp max_updated_at(indexes) do
+    indexes
+    |> Enum.map(&Map.get(&1, :updated_at_unix))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> System.system_time(:second) end)
+  end
+
   def ensure(camera, hour_key, hour_path, opts \\ []) do
-    case load(hour_path) do
+    case load(hour_path, opts) do
       {:ok, index} ->
         if stale?(hour_path, index) do
           ensure_rebuild(camera, hour_key, hour_path, opts)
@@ -86,9 +284,9 @@ defmodule SesameDvr.Storage.HourIndex do
       |> MapSet.new()
 
     if MapSet.size(filenames) == 0 do
-      load(hour_path)
+      load(hour_path, opts)
     else
-      case load(hour_path) do
+      case load(hour_path, opts) do
         {:ok, %{segments: existing_segments} = index} when is_list(existing_segments) ->
           segments = Enum.reject(existing_segments, &MapSet.member?(filenames, &1.filename))
 
@@ -116,7 +314,7 @@ defmodule SesameDvr.Storage.HourIndex do
     with {:ok, segments_to_upsert} <-
            normalize_segment_attrs_list(hour_key, hour_path, segment_attrs_list) do
       index =
-        case load(hour_path) do
+        case load(hour_path, opts) do
           {:ok, index} -> index
           :error -> build(camera, hour_key, hour_path, opts)
         end
@@ -396,23 +594,28 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp maybe_quarantine_invalid_term(hour_path, opts) do
-    if Keyword.get(opts, :quarantine_invalid_term, false) and File.exists?(path(hour_path)) do
-      quarantine_invalid_term(hour_path)
+    if Keyword.get(opts, :quarantine_invalid_term, false) do
+      hour_path
+      |> index_paths()
+      |> Enum.reduce_while(:ok, fn index_path, :ok ->
+        case load_index_path(index_path) do
+          {:ok, _index} -> {:cont, :ok}
+          :error -> quarantine_invalid_term_path(index_path)
+        end
+      end)
     else
       :ok
     end
   end
 
-  defp quarantine_invalid_term(hour_path) do
-    source = path(hour_path)
-
+  defp quarantine_invalid_term_path(source) do
     target =
       source <> ".invalid-#{System.system_time(:second)}-#{System.unique_integer([:positive])}"
 
     case File.rename(source, target) do
-      :ok -> :ok
-      {:error, :enoent} -> :ok
-      {:error, _reason} = error -> error
+      :ok -> {:cont, :ok}
+      {:error, :enoent} -> {:cont, :ok}
+      {:error, _reason} = error -> {:halt, error}
     end
   end
 

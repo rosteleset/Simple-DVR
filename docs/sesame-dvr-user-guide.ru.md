@@ -427,6 +427,10 @@ volume `default`, root равным `dvrRoot`.
 Для каждого volume внутри root могут находиться:
 
 - `segments` - архивные self-initializing fMP4 сегменты;
+- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index*.term` - per-hour
+  индексы. Несколько таких файлов в одной часовой папке читаются вместе и
+  мержатся, что позволяет копировать `segments` между дисками без перезаписи
+  index-файла;
 - `previews` - cache preview, а также per-hour preview рядом с segment shard;
 - `.sesame-dvr/global_segment_catalog.term` - catalog volume;
 - `.sesame-dvr/volume_write_state.term` - состояние cursor записи.

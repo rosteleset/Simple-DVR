@@ -146,7 +146,7 @@ defmodule SesameDvr.Storage.MigrationTest do
              Migration.run(config, :rebuild_catalog, status_snapshot: online_status(volume))
 
     assert rebuild.status == "ok"
-    File.rm!(HourIndex.path(hour_path))
+    Enum.each(HourIndex.paths(hour_path), &File.rm!/1)
 
     assert {:ok, report} =
              Migration.run(config, :smoke, status_snapshot: online_status(volume))
@@ -155,7 +155,7 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert report.summary.staleCatalogCameras == 1
     assert [%{name: "cam1", status: "stale_catalog"}] = report.cameras
 
-    refute File.exists?(HourIndex.path(hour_path))
+    assert HourIndex.paths(hour_path) == []
 
     on_exit(fn -> File.rm_rf(root) end)
   end

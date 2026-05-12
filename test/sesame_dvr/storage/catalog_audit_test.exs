@@ -60,7 +60,7 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
                "05",
                "09",
                "12",
-               HourIndex.filename()
+               HourIndex.filename(hour_index_writer_id: HourIndex.writer_id_for_volume(volume_a))
              ])
            )
 

@@ -384,6 +384,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   defp load_hour_index(%Volume{} = volume, camera_name, %{hour_path: hour_path} = placement, opts) do
     full_path = Path.join(volume.root, hour_path)
     generation = Map.get(placement, :generation)
+    opts = Keyword.put_new(opts, :hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
 
     if Keyword.get(opts, :ensure_indexes, false) do
       hour_key = hour_path_to_key(hour_path, camera_name)
@@ -393,7 +394,7 @@ defmodule SesameDvr.Storage.CatalogReader do
         volume.id,
         hour_path,
         generation,
-        fn -> HourIndex.load(full_path) end,
+        fn -> HourIndex.load(full_path, opts) end,
         opts
       )
     end
@@ -611,9 +612,6 @@ defmodule SesameDvr.Storage.CatalogReader do
   defp drop_nil_values(map) do
     Map.reject(map, fn {_key, value} -> is_nil(value) end)
   end
-
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp view_cache_enabled?(opts) do
     Keyword.get(opts, :view_cache, true) and

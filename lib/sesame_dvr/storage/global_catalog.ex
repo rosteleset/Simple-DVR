@@ -263,7 +263,10 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       |> Enum.reduce({%{}, %{hours: 0, segments: 0}}, fn {%{hour_key: hour_key, path: hour_path},
                                                           hour_index},
                                                          {acc, counts} ->
-        hour_opts = Keyword.put(opts, :legacy_entries_by_hour, legacy_entries_by_hour)
+        hour_opts =
+          opts
+          |> Keyword.put(:legacy_entries_by_hour, legacy_entries_by_hour)
+          |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
 
         case HourIndex.ensure(camera, hour_key, hour_path, hour_opts) do
           {:ok, index} ->
@@ -354,10 +357,11 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     }
   end
 
-  defp hour_placement(%Volume{root: root}, hour_path, index) do
+  defp hour_placement(%Volume{root: root} = volume, hour_path, index) do
     %{
       hour_path: Path.relative_to(hour_path, root),
-      index_file: HourIndex.filename(),
+      index_file:
+        HourIndex.filename(hour_index_writer_id: HourIndex.writer_id_for_volume(volume)),
       generation: index.generation,
       status: :online,
       retention_pending: false,

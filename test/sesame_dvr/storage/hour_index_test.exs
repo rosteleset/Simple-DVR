@@ -36,6 +36,66 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "writes a volume-scoped hour index filename when writer id is provided" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+
+    writer_id = HourIndex.writer_id_for_volume(%{id: "archive/a", root: Path.join(root, "a")})
+    index = HourIndex.build("cam1", hour_key, hour_path)
+
+    assert :ok = HourIndex.save(hour_path, index, hour_index_writer_id: writer_id)
+    assert File.regular?(HourIndex.path(hour_path, hour_index_writer_id: writer_id))
+    refute File.exists?(HourIndex.path(hour_path))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "loads and merges multiple hour index term files" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    %{segments: [first_segment, second_segment]} =
+      index =
+      HourIndex.build("cam1", hour_key, hour_path, segment_duration: 4)
+
+    first_index = %{index | segments: [first_segment], summary: single_summary(first_segment)}
+    second_index = %{index | segments: [second_segment], summary: single_summary(second_segment)}
+
+    assert :ok = HourIndex.save(hour_path, first_index)
+    assert :ok = HourIndex.save(hour_path, second_index, hour_index_writer_id: "copied-volume")
+
+    assert Enum.map(HourIndex.paths(hour_path), &Path.basename/1) == [
+             ".hour_index.term",
+             ".hour_index.copied-volume.term"
+           ]
+
+    assert {:ok, loaded} = HourIndex.load(hour_path, segment_duration: 4)
+    assert Enum.map(loaded.segments, & &1.filename) == [first_filename, second_filename]
+    assert loaded.summary.count == 2
+
+    File.rm!(Path.join(hour_path, second_filename))
+
+    assert {:ok, loaded} = HourIndex.load(hour_path, segment_duration: 4)
+    assert Enum.map(loaded.segments, & &1.filename) == [first_filename]
+    assert loaded.summary.count == 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "rebuilds stale index when hour folder content changes" do
     root = tmp_dir()
     hour_key = "2026/05/09/13"
@@ -298,5 +358,9 @@ defmodule SesameDvr.Storage.HourIndexTest do
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_hour_index_#{System.unique_integer([:positive])}")
+  end
+
+  defp single_summary(%{unix_ms: unix_ms}) do
+    %{count: 1, from_unix_ms: unix_ms, to_unix_ms: unix_ms, ranges: []}
   end
 end

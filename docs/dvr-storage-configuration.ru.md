@@ -9,8 +9,10 @@
 
 - `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/*.fmp4` - самодостаточные fMP4
   segment files;
-- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index.term` - индекс одного
-  часа;
+- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index*.term` - индекс одного
+  часа. Старый `.hour_index.term` читается как legacy; новые записи пишутся в
+  volume-scoped файл вида `.hour_index.<volume-id>-<root-hash>.term`, чтобы при
+  копировании `segments` между дисками имена index-файлов не конфликтовали;
 - `previews/<camera>/...` - cache preview рядом с исходным segment shard;
 - `.sesame-dvr/global_segment_catalog.term` - per-volume catalog;
 - `.sesame-dvr/volume_write_state.term` - курсоры политики записи.

@@ -299,6 +299,7 @@ defmodule SesameDvr.Retention.Cleaner do
         |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
           result =
             cleanup_storage_hour(
+              volume,
               camera_name,
               base_dir,
               hour_dir,
@@ -327,6 +328,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp cleanup_storage_hour(
+         volume,
          camera_name,
          base_dir,
          %{hour_key: hour_key, path: hour_path},
@@ -408,11 +410,15 @@ defmodule SesameDvr.Retention.Cleaner do
               case index_update_mode do
                 :indexed ->
                   HourIndex.delete_segments(camera_name, hour_key, hour_path, deleted_filenames,
-                    fingerprint_samples: false
+                    fingerprint_samples: false,
+                    hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
                   )
 
                 :rebuild ->
-                  HourIndex.rebuild(camera_name, hour_key, hour_path, fingerprint_samples: false)
+                  HourIndex.rebuild(camera_name, hour_key, hour_path,
+                    fingerprint_samples: false,
+                    hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+                  )
               end
 
             remove_empty_dir(Path.join(hour_path, ".previews"))
@@ -629,17 +635,19 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp update_storage_catalog_hour(volume, camera_name, camera_path, hour_key) do
     with {:ok, %{path: hour_path}} <- StorageLayout.hour_dir_for_key(camera_path, hour_key),
-         {:ok, index} <- load_or_rebuild_hour_index(camera_name, hour_key, hour_path) do
+         {:ok, index} <- load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
       _ = GlobalCatalog.upsert_hour(volume, camera_name, hour_key, hour_path, index)
     else
       _other -> :ok
     end
   end
 
-  defp load_or_rebuild_hour_index(camera_name, hour_key, hour_path) do
-    case HourIndex.load(hour_path) do
+  defp load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
+    opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
+
+    case HourIndex.load(hour_path, opts) do
       {:ok, index} -> {:ok, index}
-      :error -> HourIndex.rebuild(camera_name, hour_key, hour_path)
+      :error -> HourIndex.rebuild(camera_name, hour_key, hour_path, opts)
     end
   end
 

@@ -150,6 +150,7 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:compression_level, 0)
       |> Keyword.put_new(:clear_reader_cache, false)
       |> Keyword.put_new(:fingerprint_samples, false)
+      |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
       |> Keyword.put(:segment_duration, segment_duration)
 
     with {:ok, hour_index} <-

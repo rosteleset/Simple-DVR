@@ -32,8 +32,8 @@
 
 - Source of truth:
   - segment files являются финальным источником истины;
-  - `.hour_index.term` является переносимой картой содержимого одной hour
-    folder;
+  - `.hour_index*.term` являются переносимой картой содержимого одной hour
+    folder; несколько файлов в одной папке читаются как один merged index;
   - per-volume `global_segment_catalog.term` является картой placement'а на
     конкретном volume;
   - in-memory catalog/ranges/live state являются cache и workspace для merge.
@@ -74,7 +74,7 @@
   - startup audit восстанавливает catalogs из volumes;
   - dirty active hours пересканируются.
 - Переход делаем сразу на новую storage model с поддержкой extraction из
-  legacy `.segment_index.term` и записью новых `.hour_index.term`.
+  legacy `.segment_index.term` и записью новых `.hour_index*.term`.
 
 ## Текущее состояние
 
@@ -117,8 +117,8 @@ placement и заставляет держать в памяти слишком 
             17/
               1778346000000.fmp4
               1778346004000.fmp4
-              .hour_index.term
-              .hour_index.term.tmp
+              .hour_index.dvr-a-3f2c1d0a9b8e.term
+              .hour_index.dvr-a-3f2c1d0a9b8e.term.tmp
               .previews/
                 1778346000000_preview.mp4
                 1778346000000_preview.jpg
@@ -208,7 +208,7 @@ Rules:
 
 ## Форматы данных
 
-### `.hour_index.term`
+### `.hour_index*.term`
 
 Пишется atomically рядом с hour folder.
 
@@ -249,10 +249,15 @@ Rules:
 
 Rules:
 
-- paths inside `.hour_index.term` are relative to the hour folder;
+- paths inside `.hour_index*.term` are relative to the hour folder;
 - no absolute path;
 - no `volume_id`;
 - no `shard_id`;
+- active writers use volume-scoped filenames
+  `.hour_index.<volume-id>-<root-hash>.term`; legacy `.hour_index.term` remains
+  readable;
+- if several hour indexes exist in one hour folder, reader merges them by
+  segment filename and ignores entries whose segment file is missing;
 - if index is missing/stale, server rebuilds it from segment files;
 - generation increments after local index content changes.
 
@@ -270,7 +275,7 @@ Each volume stores only placements that physically live on this volume.
       "2026/05/09/17" => [
         %{
           hour_path: "segments/cam-1/2026/05/09/17",
-          index_file: ".hour_index.term",
+          index_file: ".hour_index.dvr-a-3f2c1d0a9b8e.term",
           generation: 42,
           status: :online,
           retention_pending: false,
@@ -288,7 +293,7 @@ Rules:
 - catalog does not store all segment entries;
 - catalog stores hour placements and summaries;
 - in-memory global view is a merge of all online per-volume catalogs;
-- lost catalog is recoverable by scanning volumes and reading `.hour_index.term`;
+- lost catalog is recoverable by scanning volumes and reading `.hour_index*.term`;
 - stale catalog records are repaired by startup/background audit.
 
 ### `volume_write_state.term`
@@ -389,7 +394,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 ### Phase 2: local `HourIndex`
 
 - [x] Add `SesameDvr.Storage.HourIndex`.
-- [x] Implement `.hour_index.term` encode/decode with version validation.
+- [x] Implement `.hour_index*.term` encode/decode with version validation.
 - [x] Implement hour folder scanner for:
   - new self-initializing `.fmp4`;
   - legacy HLS fMP4 `.m4s`.
@@ -407,10 +412,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   - if invalid term -> quarantine/overwrite after successful scan.
 - [x] Add hour-index import from legacy snapshot entries:
   - group entries by hour;
-  - create `.hour_index.term` payload per hour.
+  - create `.hour_index*.term` payload per hour.
 - [x] Add full legacy `.segment_index.term` migration command:
   - read `.segment_index.term`;
-  - write `.hour_index.term` per hour;
+  - write `.hour_index*.term` per hour;
   - verify against real files;
   - fallback to filesystem scan for missing/stale entries.
 - [x] Add tests:
@@ -432,7 +437,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - mark missing/offline volume placements unavailable.
 - [x] Implement audit/rebuild foundation:
   - scan each online volume for hour folders;
-  - ensure `.hour_index.term`;
+  - ensure `.hour_index*.term`;
   - rebuild missing/stale local indexes;
   - rebuild volume catalog from local hour summaries.
 - [x] Start background catalog audit during boot when explicit `storage` is
@@ -455,7 +460,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Add `CatalogReader` foundation:
   - load online per-volume catalogs;
   - compute online ranges from catalog summaries;
-  - load needed `.hour_index.term` files for range queries;
+  - load needed `.hour_index*.term` files for range queries;
   - attach `volume_id` to returned segment entries.
 - [x] Wire explicit-storage `ranges/1`, `entries_in_range/3`, and
   `archive_playlist/3` through `CatalogReader` while leaving legacy mode on the
@@ -484,7 +489,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Implement `ranges/1` from catalog summaries only.
 - [x] Implement `entries_in_range/3`:
   - find intersecting hours;
-  - load only needed `.hour_index.term`;
+  - load only needed `.hour_index*.term`;
   - filter by range;
   - merge by `{unix_ms, filename, volume_id}`;
   - dedup identical segments.
@@ -584,7 +589,7 @@ Legacy URLs may remain supported while old player/cache links exist:
     final `.fmp4` path;
   - [x] write temp file on same filesystem;
   - [x] atomic rename to final filename;
-  - [x] accept exact per-segment metadata into `.hour_index.term`;
+  - [x] accept exact per-segment metadata into `.hour_index*.term`;
   - emit exact metadata:
     - [x] `unix_ms`;
     - [x] `duration`;
@@ -639,11 +644,11 @@ Legacy URLs may remain supported while old player/cache links exist:
   - delete hour folder;
   - rebuild per-volume catalog from remaining hours.
 - [x] Partial boundary cleanup:
-  - load `.hour_index.term`;
+  - load `.hour_index*.term`;
   - split expired/kept segments;
   - delete expired files;
   - delete adjacent previews;
-  - rewrite `.hour_index.term`;
+  - rewrite `.hour_index*.term`;
   - update generation/summary in volume catalog.
 - [x] Offline volume behavior:
   - mark placement `retention_pending`;
@@ -665,7 +670,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 - [x] SingleVolume -> new storage layer:
   - [x] normalize legacy root as volume;
-  - [x] build `.hour_index.term` from legacy `.segment_index.term` and filesystem;
+  - [x] build `.hour_index*.term` from legacy `.segment_index.term` and filesystem;
   - [x] write per-volume catalog;
   - [x] switch read path to catalog/hour indexes.
 - [x] MultiVolume enablement:
@@ -678,7 +683,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - [x] identical duplicate files: keep one;
   - [x] same filename/time but different content: stop this hour and write conflict
     report;
-  - [x] rebuild `.hour_index.term` on target;
+  - [x] rebuild `.hour_index*.term` on target;
   - [x] rebuild catalog for target;
   - [x] verify status ranges before/after.
 - [x] Add migration CLI:
@@ -885,7 +890,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   init files.
 - [x] Server can rebuild catalogs from volumes after deleting all
   `global_segment_catalog.term` files.
-- [x] Server can rebuild `.hour_index.term` for a stale/missing hour.
+- [x] Server can rebuild `.hour_index*.term` for a stale/missing hour.
 - [x] `recording_status.json` returns only online ranges.
 - [x] Archive playlist across multiple volumes is time-ordered and deduped.
 - [x] Offline volume creates gaps, not server errors.

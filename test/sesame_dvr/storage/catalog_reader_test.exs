@@ -199,7 +199,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              |> Enum.map(&Map.put_new(&1, :conflict, nil))
 
     write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "diff")
-    _ = File.rm(HourIndex.path(hour_path(volume_b.root, "cam1", "2026/05/09/12")))
+    remove_hour_indexes(hour_path(volume_b.root, "cam1", "2026/05/09/12"))
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
 
@@ -218,7 +218,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert equal_size_alternatives |> Enum.map(& &1.checksum) |> Enum.uniq() |> length() == 2
 
     write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "different-size")
-    _ = File.rm(HourIndex.path(hour_path(volume_b.root, "cam1", "2026/05/09/12")))
+    remove_hour_indexes(hour_path(volume_b.root, "cam1", "2026/05/09/12"))
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
 
@@ -261,6 +261,12 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
   defp hour_path(root, camera, hour_key) do
     Path.join([root, "segments", camera | String.split(hour_key, "/")])
+  end
+
+  defp remove_hour_indexes(hour_path) do
+    hour_path
+    |> HourIndex.paths()
+    |> Enum.each(&File.rm/1)
   end
 
   defp tmp_dir do
