@@ -7,7 +7,7 @@ defmodule SesameDvr.Config do
   alias __MODULE__.Storage.Volume
   alias __MODULE__.Storage.WritePolicy
 
-  @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar)
+  @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar hy)
 
   defstruct dvr_root: "/var/dvr",
             ffmpeg_restart_delay_ms: 5_000,

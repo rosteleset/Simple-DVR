@@ -184,6 +184,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     i18n_js_conn = conn(:get, "/i18n/i18n.js") |> Router.call([])
     i18n_index_conn = conn(:get, "/i18n/index.json") |> Router.call([])
     i18n_en_conn = conn(:get, "/i18n/en.json") |> Router.call([])
+    i18n_hy_conn = conn(:get, "/i18n/hy.json") |> Router.call([])
     css_conn = conn(:get, "/admin/styles.css") |> Router.call([])
     logo_conn = conn(:get, "/admin/logo.svg") |> Router.call([])
     icons_conn = conn(:get, "/admin/icons.svg") |> Router.call([])
@@ -196,6 +197,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert i18n_js_conn.status == 200
     assert i18n_index_conn.status == 200
     assert i18n_en_conn.status == 200
+    assert i18n_hy_conn.status == 200
     assert logo_conn.status == 200
     assert icons_conn.status == 200
     assert favicon_conn.status == 200
@@ -219,6 +221,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
            ]
 
     assert get_resp_header(i18n_en_conn, "content-type") == ["application/json; charset=utf-8"]
+    assert get_resp_header(i18n_hy_conn, "content-type") == ["application/json; charset=utf-8"]
 
     assert get_resp_header(logo_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
     assert get_resp_header(icons_conn, "content-type") == ["image/svg+xml; charset=utf-8"]
@@ -242,7 +245,9 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert dashboard_js_conn.resp_body =~ "archiveOrphans"
     assert i18n_js_conn.resp_body =~ "SesameI18n"
     assert i18n_index_conn.resp_body =~ ~s("en")
+    assert i18n_index_conn.resp_body =~ ~s("hy")
     assert i18n_en_conn.resp_body =~ ~s("streams": "Streams")
+    assert i18n_hy_conn.resp_body =~ ~s("nativeName": "Հայերեն")
     assert timeline_js_conn.resp_body =~ "renderIntervalTimeline"
     assert timeline_js_conn.resp_body =~ "intervalBounds"
     assert timeline_js_conn.resp_body =~ "onSelectionChange"

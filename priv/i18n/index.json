@@ -78,6 +78,12 @@
       "nativeName": "العربية",
       "locale": "ar",
       "dir": "rtl"
+    },
+    "hy": {
+      "name": "Armenian",
+      "nativeName": "Հայերեն",
+      "locale": "hy-AM",
+      "dir": "ltr"
     }
   }
 }
