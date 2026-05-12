@@ -192,6 +192,11 @@ defmodule SesameDvr.SystemMetricsHistory do
         nginx_cpu_percent
       ])
 
+    beam_runtime_bytes =
+      map_value(memory, :beamTotalBytes) || get_in_map(memory, [:erlangMemory, :total])
+
+    beam_rss_bytes = map_value(memory, :serviceBeamRssBytes)
+
     ingest_memory_bytes =
       map_value(memory, :ingestMemoryBytes) || map_value(memory, :ingestRssBytes) ||
         get_in_map(dvr_processes, [:ingestMemoryBytes]) ||
@@ -204,12 +209,13 @@ defmodule SesameDvr.SystemMetricsHistory do
       map_value(memory, :ingestProcessMemoryBytes) || map_value(memory, :ingestProcessRssBytes)
 
     dvr_memory_bytes =
-      map_value(memory, :dvrMemoryBytes) || map_value(memory, :dvrRssBytes) ||
-        subtract_bytes(
-          get_in_map(dvr_processes, [:totalMemoryBytes]) ||
-            get_in_map(dvr_processes, [:totalRssBytes]),
-          ingest_memory_bytes
-        )
+      (map_value(memory, :dvrMemoryBytes) || map_value(memory, :dvrRssBytes) ||
+         subtract_bytes(
+           get_in_map(dvr_processes, [:totalMemoryBytes]) ||
+             get_in_map(dvr_processes, [:totalRssBytes]),
+           ingest_memory_bytes
+         ))
+      |> service_memory_fallback(beam_rss_bytes, beam_runtime_bytes)
 
     onvif_memory_bytes =
       map_value(memory, :onvifMemoryBytes) || map_value(memory, :onvifRssBytes) ||
@@ -227,11 +233,6 @@ defmodule SesameDvr.SystemMetricsHistory do
         onvif_memory_bytes,
         nginx_memory_bytes
       ])
-
-    beam_runtime_bytes =
-      map_value(memory, :beamTotalBytes) || get_in_map(memory, [:erlangMemory, :total])
-
-    beam_rss_bytes = map_value(memory, :serviceBeamRssBytes)
 
     %{
       collectedAt: collected_at || DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -356,7 +357,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       SystemMetrics.snapshot(
         cache_ttl_ms: 0,
         include_process_samples: false,
-        include_os_processes: false,
+        include_os_processes: true,
         include_beam_processes: false,
         include_beam_state_size: false,
         include_archive_orphans: false
@@ -772,6 +773,17 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp subtract_bytes(_total, _subtract), do: nil
+
+  defp service_memory_fallback(value, beam_rss_bytes, beam_runtime_bytes) do
+    cond do
+      positive_number?(value) -> value
+      positive_number?(beam_rss_bytes) -> beam_rss_bytes
+      positive_number?(beam_runtime_bytes) -> beam_runtime_bytes
+      true -> value
+    end
+  end
+
+  defp positive_number?(value), do: is_number(value) and value > 0
 
   defp host_other_memory_bytes(used_bytes, components)
        when is_number(used_bytes) and is_list(components) do

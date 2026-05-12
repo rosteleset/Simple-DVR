@@ -1,6 +1,7 @@
 defmodule SesameDvr.SystemMetricsHistoryTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.SystemMetrics
   alias SesameDvr.SystemMetricsHistory
 
   test "builds compact sample with CPU, RAM, network rates and disks" do
@@ -160,6 +161,59 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.onvifCpuPercent == 10.0
     assert sample.beamOtherCpuPercent == 30.0
     assert sample.serviceCpuPercent == 40.0
+  end
+
+  test "attributes all-in-one runtime role to the DVR memory bucket" do
+    previous_role = Application.get_env(:sesame_dvr, :runtime_role)
+    Application.put_env(:sesame_dvr, :runtime_role, "all")
+
+    on_exit(fn ->
+      case previous_role do
+        nil -> Application.delete_env(:sesame_dvr, :runtime_role)
+        value -> Application.put_env(:sesame_dvr, :runtime_role, value)
+      end
+    end)
+
+    snapshot =
+      SystemMetrics.snapshot(
+        cache_ttl_ms: 0,
+        include_process_samples: false,
+        include_os_processes: false,
+        include_beam_processes: false,
+        include_beam_state_size: false,
+        include_archive_orphans: false
+      )
+
+    dvr_role = get_in(snapshot, [:processes, :sesameDvr, :byRole, :dvr])
+
+    assert dvr_role.total >= 1
+    assert snapshot.memory.dvrMemoryBytes > 0
+  end
+
+  test "uses BEAM RSS as DVR history memory when the role breakdown is empty" do
+    snapshot = %{
+      collectedAt: "1970-01-01T00:00:03Z",
+      cpu: %{aggregate: %{total: 200, busy: 75}},
+      memory: %{
+        usedBytes: 1_000,
+        totalBytes: 2_000,
+        beamTotalBytes: 300,
+        serviceBeamRssBytes: 400,
+        dvrMemoryBytes: 0,
+        ingestMemoryBytes: 0,
+        onvifMemoryBytes: 0,
+        nginxMemoryBytes: 0
+      },
+      network: %{interfaces: []},
+      disks: []
+    }
+
+    sample = SystemMetricsHistory.sample_from_snapshot(snapshot)
+
+    assert sample.beamRuntimeBytes == 300
+    assert sample.beamMemoryBytes == 400
+    assert sample.dvrMemoryBytes == 400
+    assert sample.hostOtherMemoryBytes == 600
   end
 
   test "keeps storage volume identity in compact disk history" do

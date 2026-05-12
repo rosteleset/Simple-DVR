@@ -513,14 +513,17 @@
 
   function historyDvrMemoryBytes(row) {
     const value = numberOrNull(row && row.dvrMemoryBytes);
-    if (value != null) return value;
+    if (value != null && value > 0) return value;
 
     const service = numberOrNull(row && row.serviceTotalRssBytes);
     const ingest = numberOrNull(row && row.ingestMemoryBytes) || 0;
     const onvif = numberOrNull(row && row.onvifMemoryBytes) || 0;
     if (service != null) return Math.max(service - ingest - onvif, 0);
 
-    return numberOrNull(row && row.beamMemoryBytes);
+    const beam = numberOrNull(row && row.beamMemoryBytes);
+    if (beam != null) return beam;
+
+    return value;
   }
 
   function historyIngestMemoryBytes(row) {
@@ -545,10 +548,8 @@
 
   function historyHostOtherMemoryBytes(row) {
     const value = numberOrNull(row && row.hostOtherMemoryBytes);
-    if (value != null) return value;
-
     const used = numberOrNull(row && row.memoryUsedBytes);
-    if (used == null) return null;
+    if (used == null) return value;
 
     const components = [
       historyDvrMemoryBytes(row),
@@ -557,7 +558,7 @@
       historyNginxMemoryBytes(row)
     ].filter((item) => item != null);
 
-    return components.length === 0 ? null : Math.max(used - components.reduce((sum, item) => sum + item, 0), 0);
+    return components.length === 0 ? value : Math.max(used - components.reduce((sum, item) => sum + item, 0), 0);
   }
 
   function historyBeamRuntimeBytes(row) {

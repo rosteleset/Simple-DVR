@@ -739,21 +739,25 @@ defmodule SesameDvr.SystemMetrics do
     status = proc_status(pid_text)
     stat = proc_pid_stat(pid_text)
 
-    [
-      %{
-        pid: parse_int(pid_text),
-        name: Map.get(status, "Name") || if(stat, do: stat.name, else: "beam.smp"),
-        state: status |> Map.get("State") |> state_code() || if(stat, do: stat.state),
-        stateLabel: Map.get(status, "State"),
-        rssBytes: status |> Map.get("VmRSS") |> bytes_from_kb(),
-        pssBytes: nil,
-        threads: status |> Map.get("Threads") |> parse_int(),
-        uid: status |> Map.get("Uid") |> first_integer(),
-        cpuTimeJiffies: if(stat, do: stat.cpu_time_jiffies),
-        serviceUnit: nil,
-        serviceRole: SesameDvr.runtime_role() |> Atom.to_string()
-      }
-    ]
+    if map_size(status) == 0 and is_nil(stat) do
+      fallback_process_samples()
+    else
+      [
+        %{
+          pid: parse_int(pid_text),
+          name: Map.get(status, "Name") || if(stat, do: stat.name, else: "beam.smp"),
+          state: status |> Map.get("State") |> state_code() || if(stat, do: stat.state),
+          stateLabel: Map.get(status, "State"),
+          rssBytes: status |> Map.get("VmRSS") |> bytes_from_kb(),
+          pssBytes: nil,
+          threads: status |> Map.get("Threads") |> parse_int(),
+          uid: status |> Map.get("Uid") |> first_integer(),
+          cpuTimeJiffies: if(stat, do: stat.cpu_time_jiffies),
+          serviceUnit: nil,
+          serviceRole: SesameDvr.runtime_role() |> Atom.to_string()
+        }
+      ]
+    end
   rescue
     _error -> fallback_process_samples()
   catch
@@ -993,7 +997,7 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp role_process_snapshot(processes, role) do
-    role_processes = Enum.filter(processes, &(&1.serviceRole == role))
+    role_processes = Enum.filter(processes, &service_role_matches?(&1.serviceRole, role))
     beam_processes = Enum.filter(role_processes, &beam_os_process?/1)
 
     %{
@@ -1013,6 +1017,10 @@ defmodule SesameDvr.SystemMetrics do
       beamCpuPercent: sum_key(beam_processes, :cpuPercent)
     }
   end
+
+  defp service_role_matches?("all", "dvr"), do: true
+  defp service_role_matches?(role, role), do: true
+  defp service_role_matches?(_service_role, _role), do: false
 
   defp ingest_rss_bytes(processes) do
     processes
