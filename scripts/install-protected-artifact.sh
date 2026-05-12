@@ -41,6 +41,7 @@ SERVICE_GROUP_EXPLICIT=0
 PRIMARY_SERVICE="sesame-dvr"
 ONVIF_SERVICE="sesame-dvr-onvif"
 UPDATE_SERVICE=""
+ROLLBACK_SERVICE=""
 ONVIF_MODE="auto"
 WRITE_UNITS="auto"
 PORT="3000"
@@ -63,6 +64,7 @@ LICENSE_SERVER_URL=""
 LICENSE_SERVER_URLS=""
 UPDATER_PATH="/usr/local/sbin/sesame-dvr-update"
 UPDATE_RUNNER_PATH="/usr/local/sbin/sesame-dvr-update-systemd-run"
+ROLLBACK_STATE_PATH="${SESAME_DVR_ROLLBACK_STATE_PATH:-}"
 SUPPORT_TOOLS_BASE_URL="${SESAME_DVR_SUPPORT_TOOLS_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
 UPDATER_URL="${SESAME_DVR_UPDATER_URL:-}"
 REPAIR_URL="${SESAME_DVR_REPAIR_URL:-}"
@@ -102,6 +104,8 @@ WORK_ARTIFACT_SIGNATURE=""
 WORK_ARTIFACT_SIGNING_PUBLIC_KEY=""
 INSTALLED_RELEASE_ID=""
 INSTALLED_RELEASE_DIR=""
+PREVIOUS_RELEASE_ID=""
+PREVIOUS_RELEASE_DIR=""
 INSTALLED_ANCHOR_ID=""
 INSTALLED_ANCHOR_SO=""
 INSTALLED_ANCHOR_METADATA=""
@@ -1435,6 +1439,7 @@ systemd_unit_needs_repair() {
     "Environment=SESAME_DVR_VERSION_INFO_REQUIRED=true"
     "Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json"
     "Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service"
+    "Environment=SESAME_DVR_ROLLBACK_UNIT=$ROLLBACK_SERVICE.service"
     "EnvironmentFile=-$ENV_FILE"
     "LimitNOFILE=65535"
   )
@@ -1607,6 +1612,10 @@ resolve_inputs() {
   STATE_DIR="$(maybe_abs_path "$STATE_DIR")"
   CONFIG_PATH="$(maybe_abs_path "$CONFIG_PATH")"
   ENV_FILE="$(maybe_abs_path "$ENV_FILE")"
+  if [[ -z "$ROLLBACK_STATE_PATH" ]]; then
+    ROLLBACK_STATE_PATH="$STATE_DIR/update/rollback.json"
+  fi
+  ROLLBACK_STATE_PATH="$(maybe_abs_path "$ROLLBACK_STATE_PATH")"
   TMP_DIR="$(maybe_abs_path "$TMP_DIR")"
   DVR_ROOT="$(maybe_abs_path "$DVR_ROOT")"
   UPDATER_PATH="$(maybe_abs_path "$UPDATER_PATH")"
@@ -1627,6 +1636,9 @@ resolve_inputs() {
   fi
   if [[ -z "$UPDATE_SERVICE" ]]; then
     UPDATE_SERVICE="$PRIMARY_SERVICE-update"
+  fi
+  if [[ -z "$ROLLBACK_SERVICE" ]]; then
+    ROLLBACK_SERVICE="$PRIMARY_SERVICE-rollback"
   fi
   if [[ -n "$FINGERPRINT_OUTPUT" ]]; then
     FINGERPRINT_OUTPUT="$(maybe_abs_path "$FINGERPRINT_OUTPUT")"
@@ -2647,8 +2659,28 @@ restore_systemd_unit() {
   fi
 }
 
+capture_previous_release() {
+  PREVIOUS_RELEASE_ID=""
+  PREVIOUS_RELEASE_DIR=""
+
+  local current_link="$INSTALL_DIR/current"
+  [[ -L "$current_link" ]] || return 0
+
+  local resolved
+  resolved="$(readlink -f "$current_link" 2>/dev/null || true)"
+  [[ -n "$resolved" && -d "$resolved" ]] || return 0
+
+  case "$resolved" in
+    "$INSTALL_DIR/releases/"*)
+      PREVIOUS_RELEASE_DIR="$resolved"
+      PREVIOUS_RELEASE_ID="$(basename "$resolved")"
+      ;;
+  esac
+}
+
 backup_current_install() {
   log "creating backup at $BACKUP_DIR"
+  capture_previous_release
   if [[ -e "$INSTALL_DIR" ]]; then
     cp -a "$INSTALL_DIR" "$BACKUP_DIR/opt-sesame-dvr"
   fi
@@ -2940,6 +2972,7 @@ Environment=SESAME_DVR_PROTECTED_RUNTIME=true
 Environment=SESAME_DVR_VERSION_INFO_REQUIRED=true
 Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json
 Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service
+Environment=SESAME_DVR_ROLLBACK_UNIT=$ROLLBACK_SERVICE.service
 Environment=SESAME_DVR_UPDATE_STATUS_PATH=$STATE_DIR/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH=$STATE_DIR/update/update.log
 Environment=ERL_CRASH_DUMP=/dev/null
@@ -2971,6 +3004,7 @@ UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-$UPDATE_STATE_DIR/update.log}"
 SERVICE_USER="${SESAME_DVR_UPDATE_SERVICE_USER:-sesame-dvr}"
 SERVICE_GROUP="${SESAME_DVR_UPDATE_SERVICE_GROUP:-sesame-dvr}"
 UPDATER="${SESAME_DVR_UPDATER:-/usr/local/sbin/sesame-dvr-update}"
+ACTION="${SESAME_DVR_UPDATE_ACTION:-update}"
 
 timestamp() {
   date -u '+%Y-%m-%dT%H:%M:%SZ'
@@ -3114,6 +3148,16 @@ main() {
   fi
 
   local args=()
+  if [[ "$ACTION" == "rollback" ]]; then
+    args+=(--rollback-previous)
+  elif [[ "$ACTION" != "update" ]]; then
+    {
+      printf '[%s] unsupported update action: %s\n' "$(timestamp)" "$ACTION"
+    } >> "$UPDATE_LOG_PATH" 2>&1
+    write_status failed 64
+    exit 64
+  fi
+
   if [[ -n "${SESAME_DVR_UPDATE_WAIT_SECONDS:-}" ]]; then
     args+=(--wait-seconds "$SESAME_DVR_UPDATE_WAIT_SECONDS")
   fi
@@ -3121,14 +3165,14 @@ main() {
   local rc
   set +e
   {
-    printf '\n[%s] starting Sesame DVR update\n' "$(timestamp)"
+    printf '\n[%s] starting Sesame DVR %s\n' "$(timestamp)" "$ACTION"
     if [[ "${#args[@]}" -gt 0 ]]; then
       "$UPDATER" "${args[@]}"
     else
       "$UPDATER"
     fi
     rc=$?
-    printf '[%s] Sesame DVR update exited rc=%s\n' "$(timestamp)" "$rc"
+    printf '[%s] Sesame DVR %s exited rc=%s\n' "$(timestamp)" "$ACTION" "$rc"
   } >> "$UPDATE_LOG_PATH" 2>&1
   set -e
 
@@ -3185,6 +3229,46 @@ WantedBy=multi-user.target
 UNIT
 }
 
+write_rollback_unit_file() {
+  local path="/etc/systemd/system/$ROLLBACK_SERVICE.service"
+  local update_state_dir="$STATE_DIR/update"
+
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$update_state_dir"
+  if [[ ! -e "$update_state_dir/update.log" ]]; then
+    install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" /dev/null "$update_state_dir/update.log"
+  fi
+
+  cat > "$path" <<UNIT
+[Unit]
+Description=Sesame DVR Rollback
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
+Environment=SESAME_DVR_UPDATE_ACTION=rollback
+Environment=SESAME_DVR_STATE_DIR=$STATE_DIR
+Environment=SESAME_DVR_UPDATE_STATE_DIR=$update_state_dir
+Environment=SESAME_DVR_UPDATE_STATUS_PATH=$update_state_dir/status.json
+Environment=SESAME_DVR_UPDATE_LOG_PATH=$update_state_dir/update.log
+Environment=SESAME_DVR_ROLLBACK_STATE_PATH=$ROLLBACK_STATE_PATH
+Environment=SESAME_DVR_UPDATE_SERVICE_USER=$SERVICE_USER
+Environment=SESAME_DVR_UPDATE_SERVICE_GROUP=$SERVICE_GROUP
+Environment=SESAME_DVR_UPDATER=$UPDATER_PATH
+EnvironmentFile=-$ENV_FILE
+ExecStart=$UPDATE_RUNNER_PATH
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
 write_update_sudoers_file() {
   local sudo systemctl sudoers_tmp sudoers_path sudoers_install_tmp
   sudo="$(command -v sudo || true)"
@@ -3201,8 +3285,9 @@ write_update_sudoers_file() {
 
   cat > "$sudoers_tmp" <<SUDOERS
 # Managed by Sesame DVR installer.
-# Allows the Sesame DVR runtime user to start only the update one-shot unit.
+# Allows the Sesame DVR runtime user to start only update/rollback one-shot units.
 $SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $UPDATE_SERVICE.service
+$SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $ROLLBACK_SERVICE.service
 SUDOERS
 
   chmod 0440 "$sudoers_tmp"
@@ -3238,6 +3323,7 @@ write_update_launcher() {
   log "writing update launcher $UPDATE_SERVICE.service"
   write_update_runner_file
   write_update_unit_file
+  write_rollback_unit_file
   write_update_sudoers_file
 }
 
@@ -4005,6 +4091,80 @@ PY
   copy_manifest_to_source || true
 }
 
+persist_rollback_state() {
+  [[ -n "$PREVIOUS_RELEASE_ID" && -n "$PREVIOUS_RELEASE_DIR" ]] || return 0
+  [[ -d "$PREVIOUS_RELEASE_DIR" ]] || return 0
+  [[ -n "$INSTALLED_RELEASE_ID" && -n "$INSTALLED_RELEASE_DIR" ]] || return 0
+
+  local rollback_dir rollback_state_dir tmp_state_dir state_source name target_tmp
+  rollback_dir="$(dirname "$ROLLBACK_STATE_PATH")"
+  rollback_state_dir="$rollback_dir/rollback-state"
+  tmp_state_dir="$rollback_dir/.rollback-state.new-$TS-$$"
+  target_tmp="$ROLLBACK_STATE_PATH.tmp-$TS-$$"
+
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$rollback_dir"
+  rm -rf "$tmp_state_dir" "$target_tmp"
+  install -d -m 0750 "$tmp_state_dir/state"
+
+  for name in \
+    installed-anchor.json \
+    current-anchor.json \
+    current_anchor.so \
+    license_anchor.so \
+    anchors-current.json \
+    installed-artifact-manifest.json \
+    installed-artifact-contract.json; do
+    state_source="$BACKUP_DIR/state/$name"
+    if [[ -e "$state_source" ]]; then
+      cp -a "$state_source" "$tmp_state_dir/state/$name"
+    elif [[ -e "$state_source.missing" ]]; then
+      : > "$tmp_state_dir/state/$name.missing"
+    fi
+  done
+
+  ROLLBACK_STATE_DIR="$rollback_state_dir" \
+  PREVIOUS_RELEASE_ID="$PREVIOUS_RELEASE_ID" \
+  PREVIOUS_RELEASE_DIR="$PREVIOUS_RELEASE_DIR" \
+  CURRENT_RELEASE_ID="$INSTALLED_RELEASE_ID" \
+  CURRENT_RELEASE_DIR="$INSTALLED_RELEASE_DIR" \
+  SERVICE_LIST="${SERVICES[*]}" \
+  python3 - "$target_tmp" <<'PY'
+import json
+import os
+import socket
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+path = Path(sys.argv[1])
+services = [item for item in os.environ["SERVICE_LIST"].split(" ") if item]
+doc = {
+    "schema": "sesame-dvr-rollback-state-v1",
+    "available": True,
+    "createdAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+    "createdBy": socket.gethostname(),
+    "stateDir": os.environ["ROLLBACK_STATE_DIR"],
+    "previous": {
+        "releaseId": os.environ["PREVIOUS_RELEASE_ID"],
+        "releasePath": os.environ["PREVIOUS_RELEASE_DIR"],
+    },
+    "current": {
+        "releaseId": os.environ["CURRENT_RELEASE_ID"],
+        "releasePath": os.environ["CURRENT_RELEASE_DIR"],
+    },
+    "services": services,
+}
+path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+PY
+
+  rm -rf "$rollback_state_dir"
+  mv "$tmp_state_dir" "$rollback_state_dir"
+  mv "$target_tmp" "$ROLLBACK_STATE_PATH"
+  chown -R "$SERVICE_USER:$SERVICE_GROUP" "$rollback_dir" 2>/dev/null || true
+  chmod 0640 "$ROLLBACK_STATE_PATH" 2>/dev/null || true
+  log "saved rollback target $PREVIOUS_RELEASE_ID at $ROLLBACK_STATE_PATH"
+}
+
 rollback_install() {
   log "rolling back install"
   set +e
@@ -4156,6 +4316,7 @@ uninstall_systemd_glue() {
   local service
 
   if systemd_available && [[ "$SKIP_START" != "1" ]]; then
+    disable_service_if_present "$ROLLBACK_SERVICE"
     disable_service_if_present "$UPDATE_SERVICE"
     for ((idx=${#SERVICES[@]}-1; idx>=0; idx--)); do
       service="${SERVICES[$idx]}"
@@ -4168,6 +4329,7 @@ uninstall_systemd_glue() {
   fi
 
   remove_systemd_unit_file "$UPDATE_SERVICE"
+  remove_systemd_unit_file "$ROLLBACK_SERVICE"
   for service in "${SERVICES[@]}"; do
     remove_systemd_unit_file "$service"
   done
@@ -4178,7 +4340,7 @@ uninstall_systemd_glue() {
 
   if systemd_available; then
     systemctl daemon-reload || true
-    systemctl reset-failed "$UPDATE_SERVICE" "${SERVICES[@]}" >/dev/null 2>&1 || true
+    systemctl reset-failed "$UPDATE_SERVICE" "$ROLLBACK_SERVICE" "${SERVICES[@]}" >/dev/null 2>&1 || true
   fi
 }
 
@@ -4339,6 +4501,7 @@ main() {
   configure_acme_certificate
   run_smoke
   update_manifest "success" "not_needed"
+  persist_rollback_state
 
   log "installed Sesame DVR artifact successfully"
   print_public_service_info

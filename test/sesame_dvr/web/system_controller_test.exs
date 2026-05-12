@@ -40,11 +40,18 @@ defmodule SesameDvr.Web.SystemControllerTest do
     old_update_status_path = Application.get_env(:sesame_dvr, :update_status_path)
     old_update_log_path = Application.get_env(:sesame_dvr, :update_log_path)
     old_update_unit = Application.get_env(:sesame_dvr, :update_unit)
+    old_rollback_systemd_status = Application.get_env(:sesame_dvr, :rollback_systemd_status)
+    old_rollback_state_path = Application.get_env(:sesame_dvr, :rollback_state_path)
+    old_rollback_unit = Application.get_env(:sesame_dvr, :rollback_unit)
     old_artifact_index_url_env = System.get_env("SESAME_DVR_ARTIFACT_INDEX_URL")
+    old_rollback_state_path_env = System.get_env("SESAME_DVR_ROLLBACK_STATE_PATH")
+    old_rollback_unit_env = System.get_env("SESAME_DVR_ROLLBACK_UNIT")
 
     System.delete_env("SESAME_DVR_MANAGEMENT_TOKEN")
     System.delete_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
     System.delete_env("SESAME_DVR_ARTIFACT_INDEX_URL")
+    System.delete_env("SESAME_DVR_ROLLBACK_STATE_PATH")
+    System.delete_env("SESAME_DVR_ROLLBACK_UNIT")
     Application.delete_env(:sesame_dvr, :management_token)
     Application.delete_env(:sesame_dvr, :management_allow_remote)
     Application.delete_env(:sesame_dvr, :artifact_index)
@@ -57,11 +64,16 @@ defmodule SesameDvr.Web.SystemControllerTest do
     Application.delete_env(:sesame_dvr, :update_status_path)
     Application.delete_env(:sesame_dvr, :update_log_path)
     Application.delete_env(:sesame_dvr, :update_unit)
+    Application.delete_env(:sesame_dvr, :rollback_systemd_status)
+    Application.delete_env(:sesame_dvr, :rollback_state_path)
+    Application.delete_env(:sesame_dvr, :rollback_unit)
 
     on_exit(fn ->
       restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
       restore_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
       restore_env("SESAME_DVR_ARTIFACT_INDEX_URL", old_artifact_index_url_env)
+      restore_env("SESAME_DVR_ROLLBACK_STATE_PATH", old_rollback_state_path_env)
+      restore_env("SESAME_DVR_ROLLBACK_UNIT", old_rollback_unit_env)
       restore_app_env(:management_token, old_management_token)
       restore_app_env(:management_allow_remote, old_management_allow_remote)
       restore_app_env(:artifact_index, old_artifact_index)
@@ -74,6 +86,9 @@ defmodule SesameDvr.Web.SystemControllerTest do
       restore_app_env(:update_status_path, old_update_status_path)
       restore_app_env(:update_log_path, old_update_log_path)
       restore_app_env(:update_unit, old_update_unit)
+      restore_app_env(:rollback_systemd_status, old_rollback_systemd_status)
+      restore_app_env(:rollback_state_path, old_rollback_state_path)
+      restore_app_env(:rollback_unit, old_rollback_unit)
     end)
   end
 
@@ -937,6 +952,78 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert conn.status == 202
     assert_receive {:update_started, "sesame-dvr-update.service"}
     assert %{"update" => %{"launcher" => %{"running" => true}}} = Jason.decode!(conn.resp_body)
+  end
+
+  test "starts rollback through configured launcher" do
+    test_pid = self()
+
+    release_dir =
+      Path.join([
+        System.tmp_dir!(),
+        "sms_system_update_rollback_release_#{System.unique_integer([:positive])}"
+      ])
+
+    File.mkdir_p!(release_dir)
+
+    rollback_state =
+      write_file(
+        [
+          System.tmp_dir!(),
+          "sms_system_update_rollback_#{System.unique_integer([:positive])}.json"
+        ],
+        Jason.encode!(%{
+          "available" => true,
+          "previous" => %{
+            "releaseId" => Path.basename(release_dir),
+            "releasePath" => release_dir
+          }
+        })
+      )
+
+    on_exit(fn ->
+      File.rm_rf(release_dir)
+      File.rm(rollback_state)
+    end)
+
+    Application.put_env(
+      :sesame_dvr,
+      :artifact_host_os_release,
+      %{"ID" => "ubuntu", "VERSION_ID" => "24.04", "PRETTY_NAME" => "Ubuntu 24.04 LTS"}
+    )
+
+    Application.put_env(:sesame_dvr, :artifact_host_arch, "amd64")
+    Application.put_env(:sesame_dvr, :artifact_index, %{"artifacts" => []})
+
+    Application.put_env(
+      :sesame_dvr,
+      :update_systemd_status,
+      %{loadState: "loaded", activeState: "inactive", result: "success"}
+    )
+
+    Application.put_env(
+      :sesame_dvr,
+      :rollback_systemd_status,
+      %{loadState: "loaded", activeState: "inactive", result: "success"}
+    )
+
+    Application.put_env(:sesame_dvr, :rollback_state_path, rollback_state)
+
+    Application.put_env(:sesame_dvr, :update_start_command, fn unit ->
+      send(test_pid, {:update_started, unit})
+      {:ok, %{exitStatus: 0, output: ""}}
+    end)
+
+    conn = conn(:post, "/api/system/update/rollback", Jason.encode!(%{})) |> Router.call([])
+
+    assert conn.status == 202
+    assert_receive {:update_started, "sesame-dvr-rollback.service"}
+
+    assert %{
+             "update" => %{
+               "launcher" => %{"running" => true, "status" => "rollback"},
+               "rollback" => %{"available" => true}
+             }
+           } = Jason.decode!(conn.resp_body)
   end
 
   test "serves system metrics history for dashboard charts" do

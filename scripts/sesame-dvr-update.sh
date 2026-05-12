@@ -25,6 +25,7 @@ UPDATE_STATUS_PATH="${SESAME_DVR_UPDATE_STATUS_PATH:-}"
 UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-}"
 UPDATE_PLAN_PATH="${SESAME_DVR_UPDATE_PLAN_PATH:-}"
 UPDATE_LOCK_PATH="${SESAME_DVR_UPDATE_LOCK_PATH:-}"
+ROLLBACK_STATE_PATH="${SESAME_DVR_ROLLBACK_STATE_PATH:-}"
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
@@ -35,6 +36,7 @@ ALLOW_UNSUPPORTED_OS=0
 PREFLIGHT_ONLY=0
 FORCE=0
 REPAIR_CURRENT=0
+ROLLBACK_PREVIOUS=0
 KEEP_WORK_DIR=0
 SKIP_LICENSE_PRECHECK=0
 WAIT_SECONDS="60"
@@ -97,6 +99,7 @@ Options:
   --preflight-only              Verify the selected artifact without switching.
   --force                       Reinstall even if the selected build is already installed.
   --repair-current              Select the currently installed build from the index.
+  --rollback-previous           Switch back to the previous release saved by the last update.
   --allow-unsupported-os        Continue host precheck on unsupported OS.
   --skip-license-precheck       Do not query current runtime license before update.
   --keep-work-dir               Keep downloaded files for debugging.
@@ -500,6 +503,10 @@ while [[ $# -gt 0 ]]; do
       FORCE=1
       shift
       ;;
+    --rollback-previous)
+      ROLLBACK_PREVIOUS=1
+      shift
+      ;;
     --allow-unsupported-os)
       ALLOW_UNSUPPORTED_OS=1
       shift
@@ -530,6 +537,13 @@ check_root() {
   if [[ "$(id -u)" != "0" ]]; then
     die "must run as root"
   fi
+}
+
+resolve_update_state_paths() {
+  [[ -n "$UPDATE_STATUS_PATH" ]] || UPDATE_STATUS_PATH="$STATE_DIR/update/status.json"
+  [[ -n "$UPDATE_LOG_PATH" ]] || UPDATE_LOG_PATH="$STATE_DIR/update/update.log"
+  [[ -n "$UPDATE_PLAN_PATH" ]] || UPDATE_PLAN_PATH="$STATE_DIR/update/plan.json"
+  [[ -n "$ROLLBACK_STATE_PATH" ]] || ROLLBACK_STATE_PATH="$STATE_DIR/update/rollback.json"
 }
 
 acquire_update_lock() {
@@ -1826,6 +1840,154 @@ print(f"anchor_id={anchor.get('anchorId')}")
 PY
 }
 
+load_rollback_state_env() {
+  [[ -f "$ROLLBACK_STATE_PATH" ]] || die "rollback state is missing: $ROLLBACK_STATE_PATH"
+
+  INSTALL_DIR="$INSTALL_DIR" \
+  FALLBACK_SERVICE="$SERVICE" \
+  python3 - "$ROLLBACK_STATE_PATH" <<'PY'
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+try:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+except Exception as exc:
+    raise SystemExit(f"invalid rollback state {path}: {exc}")
+
+if not isinstance(doc, dict):
+    raise SystemExit(f"invalid rollback state {path}: expected object")
+if doc.get("available") is False:
+    raise SystemExit("rollback target was already used or disabled")
+
+install_dir = Path(os.environ["INSTALL_DIR"]).resolve()
+releases_dir = (install_dir / "releases").resolve()
+previous = doc.get("previous") if isinstance(doc.get("previous"), dict) else {}
+release_id = previous.get("releaseId")
+release_path_raw = previous.get("releasePath")
+if not isinstance(release_path_raw, str) or not release_path_raw:
+    raise SystemExit("rollback state does not contain previous.releasePath")
+
+release_path = Path(release_path_raw).resolve()
+if not release_path.is_dir():
+    raise SystemExit(f"rollback release directory is missing: {release_path}")
+try:
+    release_path.relative_to(releases_dir)
+except ValueError:
+    raise SystemExit(f"rollback release is outside {releases_dir}: {release_path}")
+
+if not isinstance(release_id, str) or not release_id:
+    release_id = release_path.name
+if release_id != release_path.name:
+    raise SystemExit(
+        f"rollback release id/path mismatch: {release_id!r} vs {release_path.name!r}"
+    )
+if not re.fullmatch(r"[A-Za-z0-9._:+-]+", release_id):
+    raise SystemExit(f"unsafe rollback release id: {release_id!r}")
+
+state_dir_raw = doc.get("stateDir") or str(path.parent / "rollback-state")
+state_dir = Path(str(state_dir_raw)).resolve()
+if not (state_dir / "state").is_dir():
+    raise SystemExit(f"rollback state snapshot is missing: {state_dir / 'state'}")
+
+services = doc.get("services")
+if not isinstance(services, list) or not services:
+    services = [os.environ.get("FALLBACK_SERVICE") or "sesame-dvr"]
+safe_services = []
+for service in services:
+    if not isinstance(service, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]+", service):
+        raise SystemExit(f"unsafe rollback service name: {service!r}")
+    safe_services.append(service)
+
+print(f"ROLLBACK_TARGET_RELEASE_ID={shlex.quote(release_id)}")
+print(f"ROLLBACK_TARGET_RELEASE_PATH={shlex.quote(str(release_path))}")
+print(f"ROLLBACK_SAVED_STATE_DIR={shlex.quote(str(state_dir))}")
+print("ROLLBACK_RESTART_SERVICES=(" + " ".join(shlex.quote(item) for item in safe_services) + ")")
+PY
+}
+
+restore_rollback_state_file() {
+  local name="$1"
+  local target="$2"
+  local source="$ROLLBACK_SAVED_STATE_DIR/state/$name"
+
+  if [[ -e "$source" ]]; then
+    install -d -m 0755 "$(dirname "$target")"
+    rm -rf "$target"
+    cp -a "$source" "$target"
+  elif [[ -e "$source.missing" ]]; then
+    rm -f "$target"
+  fi
+}
+
+mark_rollback_state_used() {
+  python3 - "$ROLLBACK_STATE_PATH" "$ROLLBACK_TARGET_RELEASE_ID" <<'PY'
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+path = Path(sys.argv[1])
+target = sys.argv[2]
+try:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+except Exception:
+    doc = {}
+if not isinstance(doc, dict):
+    doc = {}
+doc["available"] = False
+doc["usedAt"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+doc["rolledBackTo"] = target
+tmp = path.with_name(path.name + ".tmp")
+tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+os.replace(tmp, path)
+PY
+}
+
+rollback_previous_release() {
+  write_update_stage "rollback" "Rolling back to previous release"
+
+  local rollback_env
+  rollback_env="$(load_rollback_state_env)" || die "rollback state validation failed"
+  eval "$rollback_env"
+
+  log "rolling back Sesame DVR to $ROLLBACK_TARGET_RELEASE_ID"
+
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    systemctl stop "${ROLLBACK_RESTART_SERVICES[@]}" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -e "$INSTALL_DIR/current" && ! -L "$INSTALL_DIR/current" ]]; then
+    rm -rf "$INSTALL_DIR/current"
+  fi
+  ln -sfn "releases/$ROLLBACK_TARGET_RELEASE_ID" "$INSTALL_DIR/current"
+  rm -rf "$INSTALL_DIR/bin"
+  ln -sfn "current/bin" "$INSTALL_DIR/bin"
+  chown -h root:root "$INSTALL_DIR/current" "$INSTALL_DIR/bin" 2>/dev/null || true
+
+  restore_rollback_state_file "installed-anchor.json" "$STATE_DIR/installed-anchor.json"
+  restore_rollback_state_file "current-anchor.json" "$STATE_DIR/current-anchor.json"
+  restore_rollback_state_file "current_anchor.so" "$STATE_DIR/current_anchor.so"
+  restore_rollback_state_file "license_anchor.so" "$STATE_DIR/license_anchor.so"
+  restore_rollback_state_file "anchors-current.json" "$STATE_DIR/anchors/current.json"
+  restore_rollback_state_file "installed-artifact-manifest.json" "$STATE_DIR/installed-artifact-manifest.json"
+  restore_rollback_state_file "installed-artifact-contract.json" "$STATE_DIR/installed-artifact-contract.json"
+
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    systemctl daemon-reload || true
+    systemctl restart "${ROLLBACK_RESTART_SERVICES[@]}"
+  fi
+
+  mark_rollback_state_used
+  write_update_stage "success" "Rollback completed" "0"
+  log "sesame-dvr rollback completed"
+}
+
 run_installer() {
   local action=(--repair)
   if [[ "$PREFLIGHT_ONLY" == "1" ]]; then
@@ -1864,18 +2026,26 @@ run_installer() {
 
 main() {
   check_root
-  need_cmd curl
   need_cmd python3
+  need_cmd flock
+  resolve_update_state_paths
+
+  acquire_update_lock
+
+  if [[ "$ROLLBACK_PREVIOUS" == "1" ]]; then
+    rollback_previous_release
+    return 0
+  fi
+
+  need_cmd curl
   need_cmd tar
   need_cmd gzip
   need_cmd sha256sum
   need_cmd file
-  need_cmd flock
   if [[ "$ARTIFACT_PACKAGE_FORMAT" == "tar.zst" ]]; then
     need_cmd zstd
   fi
 
-  acquire_update_lock
   prepare_workspace
   write_update_stage "resolving" "Resolving matching artifact"
   resolve_artifact_json_url

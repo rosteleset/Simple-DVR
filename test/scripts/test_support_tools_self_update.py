@@ -25,6 +25,12 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
             "$SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $UPDATE_SERVICE.service",
             script,
         )
+        self.assertIn(
+            "$SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $ROLLBACK_SERVICE.service",
+            script,
+        )
+        self.assertIn("write_rollback_unit_file()", script)
+        self.assertIn("Environment=SESAME_DVR_UPDATE_ACTION=rollback", script)
 
         install_release = script.index("install_release_files")
         install_support = script.index("install_support_tools", install_release)
@@ -37,6 +43,7 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
 
         self.assertIn("SUPPORT_TOOLS_BASE_URL", script)
         self.assertIn("--support-tools-base-url", script)
+        self.assertIn("--rollback-previous", script)
         self.assertIn('support_tool_args+=(--support-tools-base-url "${INSTALLER_URL%/*}")', script)
         self.assertIn('"${support_tool_args[@]}"', script)
 

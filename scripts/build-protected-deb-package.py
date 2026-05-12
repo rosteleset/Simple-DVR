@@ -186,6 +186,7 @@ Environment=SESAME_DVR_PROTECTED_RUNTIME=true
 Environment=SESAME_DVR_VERSION_INFO_REQUIRED=true
 Environment=SESAME_DVR_LICENSE_PATH={DEFAULT_STATE_DIR}/license.json
 Environment=SESAME_DVR_UPDATE_UNIT=sesame-dvr-update.service
+Environment=SESAME_DVR_ROLLBACK_UNIT=sesame-dvr-rollback.service
 Environment=SESAME_DVR_UPDATE_STATUS_PATH={DEFAULT_STATE_DIR}/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH={DEFAULT_STATE_DIR}/update/update.log
 Environment=ERL_CRASH_DUMP=/dev/null
@@ -206,9 +207,19 @@ WantedBy=multi-user.target
 """
 
 
-def update_service_unit() -> str:
+def update_service_unit(action: str = "update") -> str:
+    if action == "rollback":
+        description = "Sesame DVR Rollback"
+        action_env = (
+            "Environment=SESAME_DVR_UPDATE_ACTION=rollback\n"
+            f"Environment=SESAME_DVR_ROLLBACK_STATE_PATH={DEFAULT_STATE_DIR}/update/rollback.json"
+        )
+    else:
+        description = "Sesame DVR Update"
+        action_env = ""
+
     return f"""[Unit]
-Description=Sesame DVR Update
+Description={description}
 After=network-online.target
 Wants=network-online.target
 
@@ -221,6 +232,7 @@ Environment=SESAME_DVR_STATE_DIR={DEFAULT_STATE_DIR}
 Environment=SESAME_DVR_UPDATE_STATE_DIR={DEFAULT_STATE_DIR}/update
 Environment=SESAME_DVR_UPDATE_STATUS_PATH={DEFAULT_STATE_DIR}/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH={DEFAULT_STATE_DIR}/update/update.log
+{action_env}
 Environment=SESAME_DVR_UPDATE_SERVICE_USER=sesame-dvr
 Environment=SESAME_DVR_UPDATE_SERVICE_GROUP=sesame-dvr
 Environment=SESAME_DVR_UPDATER=/usr/sbin/sesame-dvr-update
@@ -247,6 +259,7 @@ UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-$UPDATE_STATE_DIR/update.log}"
 SERVICE_USER="${SESAME_DVR_UPDATE_SERVICE_USER:-sesame-dvr}"
 SERVICE_GROUP="${SESAME_DVR_UPDATE_SERVICE_GROUP:-sesame-dvr}"
 UPDATER="${SESAME_DVR_UPDATER:-/usr/sbin/sesame-dvr-update}"
+ACTION="${SESAME_DVR_UPDATE_ACTION:-update}"
 
 timestamp() {
   date -u '+%Y-%m-%dT%H:%M:%SZ'
@@ -315,12 +328,26 @@ main() {
     write_status failed 127
     exit 127
   fi
+
+  args=()
+  if [ "$ACTION" = "rollback" ]; then
+    args+=(--rollback-previous)
+  elif [ "$ACTION" != "update" ]; then
+    printf '[%s] unsupported update action: %s\\n' "$(timestamp)" "$ACTION" >> "$UPDATE_LOG_PATH"
+    write_status failed 64
+    exit 64
+  fi
+
   set +e
   {
-    printf '\\n[%s] starting Sesame DVR update\\n' "$(timestamp)"
-    "$UPDATER"
+    printf '\\n[%s] starting Sesame DVR %s\\n' "$(timestamp)" "$ACTION"
+    if [ "${#args[@]}" -gt 0 ]; then
+      "$UPDATER" "${args[@]}"
+    else
+      "$UPDATER"
+    fi
     rc=$?
-    printf '[%s] Sesame DVR update exited rc=%s\\n' "$(timestamp)" "$rc"
+    printf '[%s] Sesame DVR %s exited rc=%s\\n' "$(timestamp)" "$ACTION" "$rc"
   } >> "$UPDATE_LOG_PATH" 2>&1
   set -e
   if [ "$rc" = "0" ]; then
@@ -567,6 +594,7 @@ def build_data_tar(
             "./lib/systemd/system/sesame-dvr.service": service_unit("dvr", "Sesame DVR"),
             "./lib/systemd/system/sesame-dvr-onvif.service": service_unit("onvif", "Sesame DVR ONVIF runtime"),
             "./lib/systemd/system/sesame-dvr-update.service": update_service_unit(),
+            "./lib/systemd/system/sesame-dvr-rollback.service": update_service_unit("rollback"),
             "./usr/lib/tmpfiles.d/sesame-dvr.conf": tmpfiles_conf(),
             f"./usr/share/doc/{PACKAGE_NAME}/artifact.json": json.dumps(
                 sanitize_contract(contract), ensure_ascii=False, indent=2, sort_keys=True

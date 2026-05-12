@@ -80,6 +80,35 @@ defmodule SesameDvr.Web.SystemController do
     end
   end
 
+  def rollback_update(conn) do
+    case UpdateLauncher.rollback() do
+      {:ok, status} ->
+        ControllerHelpers.send_json(conn, 202, %{update: status})
+
+      {:error, :already_running, status} ->
+        ControllerHelpers.send_json(conn, 409, %{error: "update_already_running", update: status})
+
+      {:error, :not_configured, status} ->
+        ControllerHelpers.send_json(conn, 503, %{
+          error: "update_rollback_not_configured",
+          update: status
+        })
+
+      {:error, :not_available, status} ->
+        ControllerHelpers.send_json(conn, 409, %{
+          error: "update_rollback_not_available",
+          update: status
+        })
+
+      {:error, reason, status} ->
+        ControllerHelpers.send_json(conn, 503, %{
+          error: "update_rollback_start_failed",
+          reason: inspect(reason),
+          update: status
+        })
+    end
+  end
+
   def history(conn) do
     conn = fetch_query_params(conn)
 

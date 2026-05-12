@@ -96,6 +96,73 @@ defmodule SesameDvr.UpdateLauncherTest do
     assert status.launcher.start.exitStatus == 0
   end
 
+  test "status includes rollback availability" do
+    dir = tmp_dir()
+    release_dir = Path.join(dir, "previous-release")
+    rollback_path = Path.join(dir, "rollback.json")
+    File.mkdir_p!(release_dir)
+
+    File.write!(
+      rollback_path,
+      Jason.encode!(%{
+        "available" => true,
+        "previous" => %{"releasePath" => release_dir}
+      })
+    )
+
+    status =
+      UpdateLauncher.status(
+        @opts ++
+          [
+            rollback_state_path: rollback_path,
+            systemd: %{loadState: "loaded", activeState: "inactive", result: "success"},
+            rollback_systemd: %{loadState: "loaded", activeState: "inactive", result: "success"}
+          ]
+      )
+
+    assert status.rollback.configured == true
+    assert status.rollback.available == true
+    assert status.rollback.unit == "sesame-dvr-rollback.service"
+  end
+
+  test "rollback runs configured rollback unit" do
+    dir = tmp_dir()
+    release_dir = Path.join(dir, "previous-release")
+    rollback_path = Path.join(dir, "rollback.json")
+    test_pid = self()
+    File.mkdir_p!(release_dir)
+
+    File.write!(
+      rollback_path,
+      Jason.encode!(%{
+        "available" => true,
+        "previous" => %{"releasePath" => release_dir}
+      })
+    )
+
+    assert {:ok, status} =
+             UpdateLauncher.rollback(
+               @opts ++
+                 [
+                   rollback_state_path: rollback_path,
+                   systemd: %{loadState: "loaded", activeState: "inactive", result: "success"},
+                   rollback_systemd: %{
+                     loadState: "loaded",
+                     activeState: "inactive",
+                     result: "success"
+                   },
+                   start_command: fn unit ->
+                     send(test_pid, {:started, unit})
+                     {:ok, %{exitStatus: 0, output: ""}}
+                   end
+                 ]
+             )
+
+    assert_receive {:started, "sesame-dvr-rollback.service"}
+    assert status.launcher.running == true
+    assert status.launcher.status == "rollback"
+  end
+
   test "start queues systemd update unit without waiting for oneshot completion" do
     test_pid = self()
 
@@ -104,6 +171,7 @@ defmodule SesameDvr.UpdateLauncherTest do
                @opts ++
                  [
                    systemd: %{loadState: "loaded", activeState: "inactive", result: "success"},
+                   rollback_systemd: %{loadState: "unavailable"},
                    sudo_path: "/usr/bin/sudo",
                    systemctl_path: "/usr/bin/systemctl",
                    system_cmd: fn command, args, opts ->

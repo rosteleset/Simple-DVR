@@ -4,6 +4,7 @@ defmodule SesameDvr.UpdateLauncher do
   alias SesameDvr.UpdateChecker
 
   @default_unit "sesame-dvr-update.service"
+  @default_rollback_unit "sesame-dvr-rollback.service"
   @default_state_dir "/var/lib/sesame-dvr"
   @log_tail_bytes 16_384
   @log_tail_lines 80
@@ -12,6 +13,7 @@ defmodule SesameDvr.UpdateLauncher do
     opts
     |> UpdateChecker.status()
     |> Map.put(:launcher, launcher_status(opts))
+    |> Map.put(:rollback, rollback_status(opts))
   end
 
   def start(opts \\ []) do
@@ -26,7 +28,7 @@ defmodule SesameDvr.UpdateLauncher do
         {:error, :not_configured, current}
 
       true ->
-        case start_unit(opts) do
+        case start_unit(unit_name(opts), opts) do
           {:ok, result} ->
             {:ok,
              current
@@ -39,9 +41,39 @@ defmodule SesameDvr.UpdateLauncher do
     end
   end
 
+  def rollback(opts \\ []) do
+    current = status(opts)
+    launcher = current.launcher || %{}
+    rollback = current.rollback || %{}
+
+    cond do
+      launcher[:running] == true ->
+        {:error, :already_running, current}
+
+      rollback[:configured] != true ->
+        {:error, :not_configured, current}
+
+      rollback[:available] != true ->
+        {:error, :not_available, current}
+
+      true ->
+        case start_unit(rollback_unit_name(opts), opts) do
+          {:ok, result} ->
+            {:ok,
+             current
+             |> put_in([:launcher, :start], result)
+             |> put_in([:launcher, :running], true)
+             |> put_in([:launcher, :status], "rollback")}
+
+          {:error, reason} ->
+            {:error, reason, put_in(current, [:launcher, :startError], start_error(reason))}
+        end
+    end
+  end
+
   defp launcher_status(opts) do
     unit = unit_name(opts)
-    systemd = systemd_status(unit, opts)
+    systemd = systemd_status(unit, opts, :update)
     status_doc = read_status_doc(status_path(opts))
     log_tail = read_log_tail(log_path(opts))
     configured = configured?(systemd, opts)
@@ -56,6 +88,20 @@ defmodule SesameDvr.UpdateLauncher do
       state: status_doc,
       logPath: log_path(opts),
       logTail: log_tail
+    }
+  end
+
+  defp rollback_status(opts) do
+    unit = rollback_unit_name(opts)
+    systemd = systemd_status(unit, opts, :rollback)
+    configured = configured?(systemd, Keyword.put(opts, :configured, false))
+    state = read_status_doc(rollback_state_path(opts))
+
+    %{
+      configured: configured,
+      unit: unit,
+      available: rollback_available?(state),
+      state: state
     }
   end
 
@@ -92,11 +138,25 @@ defmodule SesameDvr.UpdateLauncher do
       @default_unit
   end
 
+  defp rollback_unit_name(opts) do
+    Keyword.get(opts, :rollback_unit) ||
+      env_value("SESAME_DVR_ROLLBACK_UNIT") ||
+      Application.get_env(:sesame_dvr, :rollback_unit) ||
+      @default_rollback_unit
+  end
+
   defp status_path(opts) do
     Keyword.get(opts, :status_path) ||
       env_value("SESAME_DVR_UPDATE_STATUS_PATH") ||
       Application.get_env(:sesame_dvr, :update_status_path) ||
       Path.join([state_dir(opts), "update", "status.json"])
+  end
+
+  defp rollback_state_path(opts) do
+    Keyword.get(opts, :rollback_state_path) ||
+      env_value("SESAME_DVR_ROLLBACK_STATE_PATH") ||
+      Application.get_env(:sesame_dvr, :rollback_state_path) ||
+      Path.join([state_dir(opts), "update", "rollback.json"])
   end
 
   defp log_path(opts) do
@@ -143,17 +203,26 @@ defmodule SesameDvr.UpdateLauncher do
   defp log_tail_data_to_string(:eof), do: ""
   defp log_tail_data_to_string(data) when is_binary(data), do: data
 
-  defp systemd_status(unit, opts) do
-    cond do
-      Keyword.has_key?(opts, :systemd) ->
-        normalize_systemd_status(Keyword.get(opts, :systemd))
+  defp rollback_available?(%{"available" => false}), do: false
 
-      systemd = Application.get_env(:sesame_dvr, :update_systemd_status) ->
+  defp rollback_available?(%{"previous" => %{"releasePath" => path}})
+       when is_binary(path) and path != "" do
+    File.dir?(path)
+  end
+
+  defp rollback_available?(_state), do: false
+
+  defp systemd_status(unit, opts, kind) do
+    cond do
+      Keyword.has_key?(opts, systemd_opt_key(kind)) ->
+        normalize_systemd_status(Keyword.get(opts, systemd_opt_key(kind)))
+
+      systemd = Application.get_env(:sesame_dvr, systemd_env_key(kind)) ->
         normalize_systemd_status(systemd)
 
       client =
-          Keyword.get(opts, :systemctl_show) ||
-            Application.get_env(:sesame_dvr, :update_systemctl_show) ->
+          Keyword.get(opts, systemctl_show_opt_key(kind)) ||
+            Application.get_env(:sesame_dvr, systemctl_show_env_key(kind)) ->
         client.(unit) |> normalize_systemd_result()
 
       systemctl = systemctl_path(opts) ->
@@ -177,6 +246,18 @@ defmodule SesameDvr.UpdateLauncher do
         %{loadState: "unavailable", error: "systemctl not found"}
     end
   end
+
+  defp systemd_opt_key(:rollback), do: :rollback_systemd
+  defp systemd_opt_key(_kind), do: :systemd
+
+  defp systemd_env_key(:rollback), do: :rollback_systemd_status
+  defp systemd_env_key(_kind), do: :update_systemd_status
+
+  defp systemctl_show_opt_key(:rollback), do: :rollback_systemctl_show
+  defp systemctl_show_opt_key(_kind), do: :systemctl_show
+
+  defp systemctl_show_env_key(:rollback), do: :rollback_systemctl_show
+  defp systemctl_show_env_key(_kind), do: :update_systemctl_show
 
   defp normalize_systemd_result({:ok, value}), do: normalize_systemd_status(value)
 
@@ -223,9 +304,7 @@ defmodule SesameDvr.UpdateLauncher do
     end)
   end
 
-  defp start_unit(opts) do
-    unit = unit_name(opts)
-
+  defp start_unit(unit, opts) do
     cond do
       client =
           Keyword.get(opts, :start_command) ||

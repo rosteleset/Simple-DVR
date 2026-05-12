@@ -120,6 +120,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.start_update(conn)
   end
 
+  post "/api/system/update/rollback" do
+    SystemController.rollback_update(conn)
+  end
+
   get "/api/system/history" do
     SystemController.history(conn)
   end

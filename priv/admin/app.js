@@ -115,6 +115,7 @@
     updateStatus: null,
     updateChecking: false,
     updateStarting: false,
+    updateRollbackStarting: false,
     updateRefreshTimer: null,
     updateAwaitingCompletion: false,
     updateReconnectError: null,
@@ -264,6 +265,7 @@
     updateStatusDetails: document.getElementById("update-status-details"),
     updateCheckNow: document.getElementById("update-check-now"),
     updateStart: document.getElementById("update-start"),
+    updateRollback: document.getElementById("update-rollback"),
     updateDetailsToggle: document.getElementById("update-details-toggle"),
     updateLogPanel: document.getElementById("update-log-panel"),
     updateLogAutoScroll: document.getElementById("update-log-autoscroll"),
@@ -808,6 +810,42 @@
     }
   }
 
+  async function rollbackUpdateNow() {
+    if (state.updateRollbackStarting) return;
+
+    const status = state.updateStatus || {};
+    if (!systemUpdateRollbackCanStart(status)) throw new Error(systemUpdateRollbackBlockedMessage(status));
+    if (!window.confirm(tr("confirmRollbackUpdate", "Откатиться на предыдущую версию SesameDVR? Сервис будет перезапущен."))) return;
+
+    state.updateRollbackStarting = true;
+    state.updateAwaitingCompletion = true;
+    showUpdateProgressPanel({ focusSettings: true });
+    renderUpdateStatus();
+
+    try {
+      const data = await jsonApi("/api/system/update/rollback", "POST", {});
+      state.updateStatus = data && data.update ? data.update : {};
+      state.updateReconnectError = null;
+      state.updateReconnectCount = 0;
+      renderUpdateStatus();
+      toast(tr("updateRollbackStarted", "Откат запущен"));
+    } catch (error) {
+      if (apiUnavailableError(error)) {
+        noteUpdateReconnect(error);
+        renderUpdateStatus();
+        scheduleUpdateStatusRefresh();
+        return;
+      }
+
+      state.updateAwaitingCompletion = false;
+      throw error;
+    } finally {
+      state.updateRollbackStarting = false;
+      renderUpdateStatus();
+      scheduleUpdateStatusRefresh();
+    }
+  }
+
   async function handleUpdateFinished(statusName) {
     state.updateAwaitingCompletion = false;
     state.updateReconnectError = null;
@@ -876,6 +914,14 @@
       els.updateCheckNow.textContent = state.updateChecking
         ? tr("checkingEllipsis", "Проверка...")
         : tr("check", "Проверить");
+    }
+
+    if (els.updateRollback) {
+      els.updateRollback.disabled = !systemUpdateRollbackCanStart(status) || state.updateRollbackStarting;
+      els.updateRollback.textContent = state.updateRollbackStarting
+        ? tr("startingEllipsis", "Запуск...")
+        : tr("rollback", "Откатить");
+      els.updateRollback.title = systemUpdateRollbackTitle(status);
     }
 
     if (els.updateStatusSummary) {
@@ -988,6 +1034,14 @@
       state.updateAwaitingCompletion !== true;
   }
 
+  function systemUpdateRollbackCanStart(status) {
+    const rollback = status && status.rollback ? status.rollback : {};
+    return rollback.configured === true &&
+      rollback.available === true &&
+      !systemUpdateRunning(status) &&
+      state.updateAwaitingCompletion !== true;
+  }
+
   function systemUpdateStatusName(status) {
     const launcher = status && status.launcher ? status.launcher : {};
     if (state.updateReconnectError && systemUpdatePollingActive(status)) return "reconnecting";
@@ -1009,7 +1063,7 @@
     if (status === "installing") return tr("updateStatusInstalling", "установка");
     if (status === "restarting") return tr("updateStatusRestarting", "рестарт");
     if (status === "reconnecting") return tr("updateStatusReconnecting", "ожидание сервиса");
-    if (status === "rollback") return "rollback";
+    if (status === "rollback") return tr("updateStatusRollback", "откат");
     if (status === "skipped") return tr("updateStatusSkipped", "пропущено");
     if (status === "success") return tr("updateStatusSuccess", "успешно");
     if (status === "failed") return tr("updateStatusFailed", "ошибка");
@@ -1068,10 +1122,26 @@
     return tr("updateUnavailable", "Обновление сейчас недоступно");
   }
 
+  function systemUpdateRollbackBlockedMessage(status) {
+    const rollback = status && status.rollback ? status.rollback : {};
+    if (systemUpdateRunning(status) || systemUpdatePollingActive(status)) {
+      return tr("updateAlreadyRunning", "Обновление уже выполняется");
+    }
+    if (rollback.configured !== true) return tr("updateRollbackNotConfigured", "Откат обновления не настроен");
+    if (rollback.available !== true) return tr("updateRollbackUnavailable", "Предыдущая версия недоступна");
+    return tr("updateUnavailable", "Обновление сейчас недоступно");
+  }
+
   function systemUpdateStartTitle(status) {
     return systemUpdateCanStart(status)
       ? tr("startUpdateViaSystemd", "Запустить обновление через systemd")
       : systemUpdateStartBlockedMessage(status);
+  }
+
+  function systemUpdateRollbackTitle(status) {
+    return systemUpdateRollbackCanStart(status)
+      ? tr("rollbackToPreviousVersion", "Откатиться на предыдущую версию")
+      : systemUpdateRollbackBlockedMessage(status);
   }
 
   function systemUpdateBuildLabel(build) {
@@ -8468,6 +8538,9 @@
     }
     if (els.updateStart) {
       els.updateStart.addEventListener("click", () => guarded(startUpdateNow));
+    }
+    if (els.updateRollback) {
+      els.updateRollback.addEventListener("click", () => guarded(rollbackUpdateNow));
     }
     if (els.updateBannerStart) {
       els.updateBannerStart.addEventListener("click", () => guarded(startUpdateNow));
