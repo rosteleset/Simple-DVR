@@ -894,6 +894,9 @@ GET /api/streams
 POST /api/streams
 PUT /api/streams/<name>
 DELETE /api/streams/<name>
+GET /streamer/api/v3/streams
+GET /streamer/api/v3/streams/<name>
+PUT /streamer/api/v3/streams/<name>
 GET /api/storage/volumes
 GET /api/storage/catalog-jobs/<job_id>
 POST /api/storage/volumes/<volume_id>/audit
@@ -908,6 +911,16 @@ POST /api/onvif/devices
 POST /api/onvif/devices/scan
 POST /api/onvif/devices/scan-stream
 ```
+
+Совместимый с Flussonic слой `/streamer/api/v3/streams` использует тот же
+management token. Для заголовка авторизации принимаются варианты
+`Authorization: Bearer <token>`, `Authorization: <token>` и
+`X-Management-Token: <token>`. `PUT /streamer/api/v3/streams/<name>` принимает
+Flussonic body, где `inputs[0].url` становится `source`, `disabled` становится
+обратным значением `enabled`, `dvr.expiration` в секундах превращается в
+`retentionDays`, а `on_play.url` задаёт глобальный `authBackendUrl` и
+`authMode=authBackend` для потока. Удаление в этом слое выполняется только через
+`PUT` с `disabled=true`; Flussonic `DELETE` намеренно не используется.
 
 Для playback с `authMode=static` добавляйте query token:
 

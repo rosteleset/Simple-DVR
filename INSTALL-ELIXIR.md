@@ -133,12 +133,26 @@ Runtime management endpoints:
 - `POST /api/streams/:name/enable`
 - `POST /api/streams/:name/disable`
 - `DELETE /api/streams/:name`
+- `GET /streamer/api/v3/streams`
+- `GET /streamer/api/v3/streams/:name`
+- `PUT /streamer/api/v3/streams/:name`
 
 That makes local loopback archive export work even without nginx, although nginx is still recommended in production.
 
 ## Runtime stream management
 
 Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, and `authToken`. `name` is used in API paths and archive paths; `/`, `.`, and `..` are rejected, so use `_` or `-` instead of path separators. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+
+For Flussonic-compatible integrations Sesame DVR also exposes
+`/streamer/api/v3/streams`. `PUT /streamer/api/v3/streams/<name>` accepts a
+Flussonic stream body: `inputs[0].url` becomes `source`, `disabled` becomes the
+inverse of `enabled`, `dvr.expiration` is converted from seconds to
+`retentionDays`, and `on_play.url` sets global `authBackendUrl` while marking the
+stream as `authMode=authBackend`. Deletion through this compatibility layer is
+done by `PUT` with `{"name":"<name>","disabled":true}`; the Flussonic `DELETE`
+endpoint is intentionally not implemented. `GET /streamer/api/v3/streams`
+supports the operational filter used to find broken running streams:
+`select=name&stats.alive=false&stats.running=true&limit=1000&stats.bytes_in=0`.
 
 ONVIF inventory is stored in `config.json` as `onvifDevices[]`. `POST /api/onvif/devices/scan` builds candidates from camera RTSP `source` URLs, reusing host, login, and password, then verifies `GetDeviceInformation` with WS-Security UsernameToken and adds only successful non-duplicates. If ONVIF capabilities advertise Events/Device XAddr on a different host, Sesame DVR rewrites that XAddr to the configured device host/port so PullPoint still works behind NAT/VPN and with cameras that publish an unreachable address. `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot, and the current collector list is available through `GET /api/onvif/events/subscriptions`. The global `onvifEventPullIntervalMs` setting defaults collector polling to 5000 ms; device-level `eventsPullIntervalMs` overrides it. A collector schedules its next PullMessages request only after the previous request finishes.
 
@@ -177,7 +191,7 @@ export SESAME_DVR_MANAGEMENT_TOKEN='change-this-token'
 export SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=false
 ```
 
-When `SESAME_DVR_MANAGEMENT_TOKEN` is set, every management request must include either `Authorization: Bearer <token>` or `X-Management-Token: <token>`. Remote clients are accepted only when `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` and the token is valid.
+When `SESAME_DVR_MANAGEMENT_TOKEN` is set, every management request must include `Authorization: Bearer <token>`, `Authorization: <token>`, or `X-Management-Token: <token>`. Remote clients are accepted only when `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` and the token is valid.
 
 Examples:
 
@@ -596,7 +610,7 @@ The final `find` in `segments` should normally print nothing: preview files shou
 ## Config behavior
 
 - `SESAME_DVR_CONFIG_PATH` changes the config file path
-- `SESAME_DVR_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, and `/api/system/*` with a bearer/header token
+- `SESAME_DVR_MANAGEMENT_TOKEN` protects `/api/streams*`, `/api/config`, `/api/logs`, `/api/sessions`, `/api/system/*`, and `/streamer/api/v3/*` with a bearer/raw/header token
 - `managementTokenHash` in `config.json`, created by Settings token rotation, takes precedence over `SESAME_DVR_MANAGEMENT_TOKEN` and stores no plaintext token
 - `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE` is `false` by default; remote management also requires a valid token
 - stream management API/CLI updates the in-memory config and writes the normalized `config.json`

@@ -114,6 +114,9 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `POST /api/streams/:name/enable`
 - `POST /api/streams/:name/disable`
 - `DELETE /api/streams/:name`
+- `GET /streamer/api/v3/streams`
+- `GET /streamer/api/v3/streams/:name`
+- `PUT /streamer/api/v3/streams/:name`
 
 Playback and media endpoints (`m3u8`, `/dvr/...`, `/dvr/v/...`, previews,
 recording status, and archive MP4 export) include CORS headers for cross-origin
@@ -278,7 +281,7 @@ Runtime stream management synchronizes the camera supervisor without restarting 
 Security defaults:
 
 - management API is local-only by default: direct loopback requests are accepted, proxied requests with non-local `X-Forwarded-For`/`X-Real-IP` are rejected
-- set `SESAME_DVR_MANAGEMENT_TOKEN` to require `Authorization: Bearer <token>` or `X-Management-Token: <token>`
+- set `SESAME_DVR_MANAGEMENT_TOKEN` to require `Authorization: Bearer <token>`, `Authorization: <token>`, or `X-Management-Token: <token>`
 - after token rotation from Settings, `managementTokenHash` in `config.json` takes precedence over `SESAME_DVR_MANAGEMENT_TOKEN`
 - remote management requires both `SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true` and a valid token
 
@@ -318,7 +321,30 @@ curl -X POST http://127.0.0.1:3000/api/storage/volumes/default/rebuild-catalog
 curl -X POST http://127.0.0.1:3000/api/onvif/devices/scan-stream \
   -H 'content-type: application/json' \
   -d '{"name":"cam1","dryRun":true}'
+
+# Flussonic-compatible stream management facade.
+curl -X PUT http://127.0.0.1:3000/streamer/api/v3/streams/sib.lenina18 \
+  -H 'content-type: application/json' \
+  -H 'authorization: <management-token>' \
+  -d '{"name":"sib.lenina18","disabled":false,"inputs":[{"url":"rtsp://camera/stream"}],"dvr":{"expiration":259200,"reference":"raid"},"on_play":{"url":"https://auth.example/check-token"}}'
+
+# Flussonic delete operation is intentionally represented as disable.
+curl -X PUT http://127.0.0.1:3000/streamer/api/v3/streams/sib.lenina18 \
+  -H 'content-type: application/json' \
+  -H 'authorization: <management-token>' \
+  -d '{"name":"sib.lenina18","disabled":true}'
+
+curl 'http://127.0.0.1:3000/streamer/api/v3/streams?select=name&stats.alive=false&stats.running=true&limit=1000&stats.bytes_in=0' \
+  -H 'authorization: <management-token>'
 ```
+
+The Flussonic-compatible `PUT /streamer/api/v3/streams/:name` maps
+`inputs[0].url` to `source`, `disabled` to `enabled`, `dvr.expiration` seconds
+to `retentionDays`, and `on_play.url` to the global `authBackendUrl` plus
+per-stream `authMode=authBackend`. `segment_count`, per-stream
+`segment_duration`, title, thumbnails, and other Flussonic-only metadata are
+accepted but not persisted because Sesame DVR keeps those settings globally or
+does not model them.
 
 CLI examples:
 

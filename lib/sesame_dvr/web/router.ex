@@ -12,6 +12,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.ConfigController
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.DashboardController
+  alias SesameDvr.Web.FlussonicStreamController
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.I18nController
   alias SesameDvr.Web.LiveController
@@ -338,6 +339,18 @@ defmodule SesameDvr.Web.Router do
 
   post "/api/streams/:name/disable" do
     StreamController.disable(conn, name)
+  end
+
+  get "/streamer/api/v3/streams" do
+    FlussonicStreamController.index(conn)
+  end
+
+  get "/streamer/api/v3/streams/:name" do
+    FlussonicStreamController.show(conn, name)
+  end
+
+  put "/streamer/api/v3/streams/:name" do
+    FlussonicStreamController.put(conn, name)
   end
 
   get "/dvr/v/:volume_id/:camera/*relative_parts" do

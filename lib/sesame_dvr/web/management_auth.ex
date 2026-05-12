@@ -38,6 +38,16 @@ defmodule SesameDvr.Web.ManagementAuth do
 
   def call(%Plug.Conn{path_info: ["api", api_group | _rest]} = conn, _opts)
       when api_group in ["streams", "system", "sessions", "config", "logs", "onvif", "admin"] do
+    require_authorized_management(conn)
+  end
+
+  def call(%Plug.Conn{path_info: ["streamer", "api", "v3" | _rest]} = conn, _opts) do
+    require_authorized_management(conn)
+  end
+
+  def call(conn, _opts), do: conn
+
+  defp require_authorized_management(conn) do
     cond do
       not remote_allowed?(conn) ->
         conn
@@ -53,8 +63,6 @@ defmodule SesameDvr.Web.ManagementAuth do
         conn
     end
   end
-
-  def call(conn, _opts), do: conn
 
   defp remote_allowed?(conn) do
     SesameDvr.management_allow_remote?() or local_request?(conn)
@@ -175,6 +183,17 @@ defmodule SesameDvr.Web.ManagementAuth do
 
   defp bearer_token("Bearer " <> token), do: [String.trim(token)]
   defp bearer_token("bearer " <> token), do: [String.trim(token)]
+
+  defp bearer_token(header) when is_binary(header) do
+    token = String.trim(header)
+
+    if token != "" and not String.contains?(token, " ") do
+      [token]
+    else
+      []
+    end
+  end
+
   defp bearer_token(_header), do: []
 
   defp secure_equal?(left, right)

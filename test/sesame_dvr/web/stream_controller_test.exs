@@ -129,6 +129,83 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert name == camera.name
   end
 
+  test "supports Flussonic-compatible stream PUT with raw authorization token" do
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    body = %{
+      "name" => "sib.lenina18",
+      "title" => "Сибай, Ленина 18",
+      "named_by" => "config",
+      "static" => true,
+      "disabled" => true,
+      "thumbnails" => %{"enabled" => "ondemand"},
+      "inputs" => [
+        %{
+          "url" => "rtsp://10.2.252.10/user=admin&password=1024&channel=1&stream=0.sdp"
+        }
+      ],
+      "on_play" => %{"url" => "https://ws-dev2.freedom1.ru/api/check-token"},
+      "dvr" => %{"expiration" => 259_200, "reference" => "raid"},
+      "segment_count" => 10,
+      "segment_duration" => 4_000
+    }
+
+    conn =
+      conn(:put, "/streamer/api/v3/streams/sib.lenina18", Jason.encode!(body))
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "secret-token")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "name" => "sib.lenina18",
+             "disabled" => true,
+             "inputs" => [%{"url" => input_url}],
+             "dvr" => %{"expiration" => 259_200, "reference" => "raid"},
+             "stats" => %{"alive" => false, "bytes_in" => 0}
+           } = Jason.decode!(conn.resp_body)
+
+    assert input_url == "rtsp://10.2.252.10/user=admin&password=1024&channel=1&stream=0.sdp"
+
+    assert {:ok, camera} = Store.fetch_camera("sib.lenina18")
+    assert camera.enabled == false
+    assert camera.source == input_url
+    assert camera.retention_days == 3
+    assert camera.auth_mode == "authBackend"
+    assert Store.get().auth_backend_url == "https://ws-dev2.freedom1.ru/api/check-token"
+  end
+
+  test "supports Flussonic-compatible problematic stream list filters", %{camera: camera} do
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      last_args: [],
+      runner_pid: self()
+    })
+
+    conn =
+      conn(
+        :get,
+        "/streamer/api/v3/streams?select=name&stats.alive=false&stats.running=true&limit=1000&stats.bytes_in=0"
+      )
+      |> Plug.Conn.put_req_header("authorization", "secret-token")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"streams" => streams} = Jason.decode!(conn.resp_body)
+    assert Enum.any?(streams, &(&1 == %{"name" => camera.name}))
+  end
+
   test "returns stream ffmpeg logs", %{camera: camera} do
     FFmpegLogStore.append(camera.name, :error, "sample ffmpeg error", %{source: "ffmpeg"})
 
