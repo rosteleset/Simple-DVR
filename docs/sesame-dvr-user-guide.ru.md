@@ -172,7 +172,8 @@ https://<domain>/admin?token=...
 - `Мониторинг` - текущие метрики и графики CPU, памяти, дисков, сети, ingest,
   BEAM/runtime и процессов.
 - `Журналы` - общий журнал событий Sesame DVR с фильтрами по уровню и source.
-- `Клиенты` - активные WebRTC-сессии и недавние HLS-клиенты.
+- `Клиенты` - активные playback client users, WebRTC-сессии и недавние
+  HLS-клиенты.
 - `ONVIF` - список ONVIF-устройств, проверка capabilities, подписка на events.
 - `Настройки` - лицензия, обновления, хранилище, tokens, orphan cleanup и
   global config.
@@ -195,8 +196,9 @@ https://<domain>/admin?token=...
 - `Enabled` - поток включён в config и должен запускаться после старта сервиса.
 
 В protected-версии producer не выбирается на уровне отдельного потока:
-используется global/default `ffmpeg_nif`. Внешний `ffmpeg` producer доступен
-только в unprotected/dev-сборках и будет отклонён protected runtime.
+используется global/default `ffmpeg_nif`. Он пишет self-initializing fMP4
+segments напрямую в выбранный storage volume. Внешний `ffmpeg` producer
+доступен только в unprotected/dev-сборках и будет отклонён protected runtime.
 
 ### Действия с потоком
 
@@ -261,6 +263,10 @@ https://dvr.example.com/cam1/embed.html
 - H.264 обычно поддерживается браузерами лучше всего;
 - HEVC зависит от браузера, ОС и аппаратной поддержки;
 - если WebRTC недоступен, используйте HLS/embed fallback.
+
+HLS и WebRTC также учитывают лицензионный лимит активных playback client users.
+Если лимит исчерпан, новый клиент получит ошибку `max_client_users_exceeded`,
+а уже активные клиенты продолжат работать.
 
 ### Архив HLS
 
@@ -328,11 +334,18 @@ ONVIF events хранятся отдельно от видеоархива, по
 
 Раздел `Клиенты` показывает:
 
+- сводку активных playback client users и лицензионный лимит;
 - активные WebRTC-сессии из native WHEP registry;
 - недавние HLS-клиенты по запросам к playlist/segment.
 
 Это полезно, чтобы понять, кто сейчас смотрит камеры и создаёт нагрузку на
 сервер.
+
+Playback client user считается по сочетанию IP-адреса клиента и `User-Agent`.
+Для HLS активность держится коротким TTL после последних playlist/segment
+запросов, для WebRTC используется live registry активных WHEP-сессий. Лицензия
+может задавать лимит `maxClientUsers`; для старых лицензий также учитывается
+legacy поле `maxClientConnections`.
 
 ## Мониторинг и журналы
 
@@ -375,7 +388,7 @@ ONVIF events хранятся отдельно от видеоархива, по
 
 - статус лицензии;
 - срок действия;
-- лимиты потоков и retention;
+- лимиты потоков, retention и playback client users;
 - fingerprint;
 - lease status и срок действия lease;
 - детали license/anchor.
@@ -413,13 +426,19 @@ volume `default`, root равным `dvrRoot`.
 
 Для каждого volume внутри root могут находиться:
 
-- `segments` - архивные fMP4/HLS сегменты;
-- `previews` - cache preview;
+- `segments` - архивные self-initializing fMP4 сегменты;
+- `previews` - cache preview, а также per-hour preview рядом с segment shard;
 - `.sesame-dvr/global_segment_catalog.term` - catalog volume;
 - `.sesame-dvr/volume_write_state.term` - состояние cursor записи.
 
 Источником истины остаются segment files. Catalog и indexes ускоряют работу и
 могут быть восстановлены пересканированием.
+
+Новые segments пишутся на volume, выбранный текущей write policy. Если запись
+на volume выключается, уже открытый segment завершается штатно, а следующие
+segments переходят на другой writable volume. Сводка archive status в списке
+потоков берётся из catalog summaries и не должна блокироваться медленными
+проверками каждого каталога.
 
 ### Политики записи
 
@@ -872,8 +891,14 @@ POST /api/streams
 PUT /api/streams/<name>
 DELETE /api/streams/<name>
 GET /api/storage/volumes
+GET /api/storage/catalog-jobs/<job_id>
 POST /api/storage/volumes/<volume_id>/audit
 POST /api/storage/volumes/<volume_id>/rebuild-catalog
+POST /api/storage/volumes/<volume_id>/enable
+POST /api/storage/volumes/<volume_id>/disable
+POST /api/storage/volumes/<volume_id>/writable-on
+POST /api/storage/volumes/<volume_id>/writable-off
+POST /api/storage/volumes/<volume_id>/drain
 GET /api/onvif/devices
 POST /api/onvif/devices
 POST /api/onvif/devices/scan

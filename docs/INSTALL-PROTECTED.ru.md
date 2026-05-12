@@ -36,7 +36,8 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
 Если установщик должен сразу опубликовать сервис наружу, добавьте
 `--publish-service`. В этом режиме bootstrap ставит `nginx`, direct runtime
 остаётся за `127.0.0.1:3000`, а публичный HTTP endpoint обслуживает nginx:
-`/dvr/` отдаётся alias'ом из `/var/dvr/segments/`, остальные пути
+legacy `/dvr/` отдаётся alias'ом из default volume `/var/dvr/segments/`,
+MultiVolume segments отдаются через `/dvr/v/<volume_id>/...`, остальные пути
 проксируются в Sesame DVR с `X-Forwarded-For` и `X-Real-IP`.
 Установщик также включает remote management, генерирует
 `SESAME_DVR_MANAGEMENT_TOKEN` и печатает ссылку `/admin?token=...` для первого
@@ -352,7 +353,8 @@ sudo bash install-protected-artifact.sh --uninstall --purge-state
 sudo bash install-protected-artifact.sh --uninstall --purge-archives
 ```
 
-`--purge-archives` удаляет только `/var/dvr/segments`, не весь DVR root.
+`--purge-archives` удаляет только default `/var/dvr/segments`, не весь DVR root
+и не дополнительные MultiVolume roots.
 
 ## Migration From Source Deploy
 
@@ -375,7 +377,8 @@ sudo tar -C / -czf /root/sesame-dvr-state-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.
 /var/lib/sesame-dvr/config.json         config
 /var/lib/sesame-dvr/license.json        offline license
 /var/lib/sesame-dvr/license-lease.json  online lease
-/var/dvr/segments                       archive
+/var/dvr/segments                       default archive volume
+/var/dvr/onvif-events                   centralized ONVIF events
 /var/dvr/tmp                            installer/update temp
 ```
 

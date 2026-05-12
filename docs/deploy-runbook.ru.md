@@ -1119,8 +1119,9 @@ ssh <server> '
 - Не создал `/tmp` с правами `1777`: rustup/mktemp могут падать даже при
   отдельном `TMPDIR`, если утилита внутри ожидает стандартный `/tmp`.
 - Собрал `sesame_dvr_native.so` после `mix release` или не проверил его наличие
-  внутри release: все потоки с `ffmpeg_nif` уйдут в CLI fallback и поднимут
-  память сервиса примерно на десятки MiB на поток.
+  внутри release: protected runtime с `ffmpeg_nif` fail-closed на старте
+  потоков, а dev/unprotected runtime может уйти в CLI `ffmpeg` и резко поднять
+  расход памяти.
 - Не записал `priv/server-version.json` с правильным commit на rsync-сервере
   без `.git`: UI покажет старую/пустую версию.
 - Не подставил management token в smoke-check: `/api/system/*` может вернуть

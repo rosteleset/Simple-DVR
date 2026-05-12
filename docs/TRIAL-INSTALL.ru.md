@@ -18,6 +18,12 @@
 - для HTTPS/Let's Encrypt также TCP `443`;
 - DNS A/AAAA запись домена должна указывать на этот сервер до запуска установки.
 
+Nginx ставится и настраивается самим инсталлятором. Отдельно готовить nginx не
+нужно. Если nginx уже установлен и содержит пользовательские сайты, инсталлятор
+не должен перезаписывать чужие site-файлы: укажите явный
+`--publish-server-name <domain>`, чтобы Sesame DVR получил отдельный managed
+site.
+
 ## Установка с публичным HTTPS
 
 ```bash
@@ -52,10 +58,16 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
 - устанавливает зависимости;
 - устанавливает Sesame DVR как `systemd` service;
 - активирует лицензию через license server;
+- создаёт default DVR root `/var/dvr`;
 - устанавливает `nginx` для публичного доступа;
 - проксирует приложение на внутренний `127.0.0.1:3000`;
-- отдаёт HLS-сегменты через nginx напрямую из `/var/dvr/segments`;
+- отдаёт DVR-сегменты через nginx напрямую с диска:
+  - default layout `/dvr/<camera>/...` из `/var/dvr/segments`;
+  - MultiVolume layout `/dvr/v/<volume_id>/<camera>/...` из настроенных
+    storage volumes;
 - при `--publish-acme` выпускает Let's Encrypt сертификат через `certbot`;
+- устанавливает support tools: `sesame-dvr-update`, `sesame-dvr-license`,
+  `sesame-dvr-storage`, `sesame-dvr-support-diagnostics`;
 - генерирует management token и выводит ссылку для первого входа.
 
 ## Первый вход
@@ -73,6 +85,8 @@ admin / admin
 ```
 
 После первого входа интерфейс потребует сменить пароль администратора.
+Ссылку с `token=...` считайте секретной: она даёт bootstrap-доступ к
+management UI.
 
 ## Важные пути
 
@@ -80,7 +94,10 @@ admin / admin
 - конфигурация: `/var/lib/sesame-dvr/config.json`;
 - license state: `/var/lib/sesame-dvr/license.json`;
 - env/token: `/var/lib/sesame-dvr/sesame-dvr.env`;
-- архив видео: `/var/dvr/segments`;
+- default архив видео: `/var/dvr/segments`;
+- preview cache: `/var/dvr/previews`;
+- ONVIF events: `/var/dvr/onvif-events`;
+- дополнительные MultiVolume roots: задаются в `Настройки -> Тома хранения`;
 - nginx site: `/etc/nginx/sites-available/sesame-dvr.conf`.
 
 ## Проверка
@@ -90,6 +107,7 @@ sudo systemctl status sesame-dvr --no-pager
 sudo systemctl status nginx --no-pager
 sudo nginx -t
 sudo sesame-dvr-license status
+sudo sesame-dvr-storage smoke
 ```
 
 Для HTTPS:
@@ -104,6 +122,10 @@ sudo certbot certificates
 sudo sesame-dvr-update
 ```
 
+Если публичный доступ был настроен инсталлятором, updater автоматически
+обновляет managed nginx site вместе с приложением, включая новые location'ы для
+MultiVolume архива `/dvr/v/...`.
+
 ## Если установка не открывается снаружи
 
 Проверьте:
@@ -111,4 +133,12 @@ sudo sesame-dvr-update
 - DNS домена указывает на IP сервера;
 - firewall/cloud security group пропускает TCP `80` и `443`;
 - `nginx -t` проходит без ошибок;
-- `systemctl status sesame-dvr nginx` показывает active.
+- `systemctl status sesame-dvr nginx` показывает active;
+- playlist открывается, а segment URL из него возвращает `200 OK`.
+
+## Что читать дальше
+
+- руководство пользователя: `docs/sesame-dvr-user-guide.ru.md`;
+- настройка SingleVolume/MultiVolume хранилища:
+  `docs/dvr-storage-configuration.ru.md`;
+- описание продукта: `docs/PRODUCT-DESCRIPTION.ru.md`.

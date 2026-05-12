@@ -12,12 +12,16 @@ part of the default build or runtime.
 Sesame DVR is an Elixir supervision tree around camera ingest, DVR indexing,
 HLS playlist synthesis, native WebRTC/WHEP, preview generation, retention
 cleanup, and the admin API. The filesystem under `dvrRoot`
-remains the source of truth; there is no database.
+remains the source of truth for the default volume, and in MultiVolume mode the
+segment files on each storage volume are the source of truth; there is no
+database.
 
 `ffmpeg_nif` is the default ingest producer. It uses FFmpeg libraries through a
-Rustler NIF for HLS/fMP4 ingest and native H.264 plus browser-supported HEVC
-WebRTC/WHEP without a separate `ffmpeg` OS process; when the `.so` is
-unavailable, startup delegates to the regular ffmpeg CLI producer. Manual
+Rustler NIF to write self-initializing fMP4 segments directly into the archive
+volume and to forward native H.264 plus browser-supported HEVC WebRTC/WHEP
+without a separate `ffmpeg` OS process. In protected runtime, an unavailable
+native `.so` fails startup with `ffmpeg_nif_unavailable`; CLI fallback remains
+available only for dev/unprotected scenarios. Manual
 `ffmpegInputArgs`/`ffmpegArgs` belong only to the CLI producer and do not affect
 `ffmpeg_nif` selection or startup: the NIF opens the source through libavformat,
 discovers video/audio codecs internally, and chooses compatible muxing itself.
@@ -52,7 +56,8 @@ SesameDvr.Supervisor
 
 Per configured camera, `Boot` ensures:
 
-- a camera archive directory under `dvrRoot/segments/<camera>`;
+- a camera archive directory under the default volume
+  `dvrRoot/segments/<camera>` or the selected storage volume;
 - a preview directory under `dvrRoot/previews/<camera>`;
 - one `DVR.SegmentIndex` process under `SegmentIndexDynamicSupervisor`.
 
@@ -73,7 +78,7 @@ reconciliation loops running.
 
 ## Filesystem Contract
 
-With the default `dvrRoot=/var/dvr`, durable archive and previews are split:
+With the default `dvrRoot=/var/dvr`, the default durable archive and previews are split:
 
 ```text
 /var/dvr/segments/<camera>/...
@@ -88,9 +93,10 @@ dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4
 
 Each `.fmp4` file is self-initializing: it contains the MP4 init boxes and the
 media fragment in the same immutable file. Public segment URLs still use
-`/dvr/<camera>/...`.
+`/dvr/<camera>/...` for the default volume and
+`/dvr/v/<volume_id>/<camera>/...` for MultiVolume.
 
-Current `ffmpeg_nif` and `ffmpeg` HLS/fMP4 output uses:
+The legacy CLI `ffmpeg` producer can still create the old HLS/fMP4 output:
 
 ```text
 YYYY-MM-DD/HH/YYYYMMDD_HHMMSS.m4s
@@ -100,10 +106,10 @@ init_map.json
 index.m3u8
 ```
 
-At this stage `ffmpeg_nif` writes the same HLS/fMP4 output through libavformat,
-but from a native thread inside the BEAM OS process instead of a separate
-`ffmpeg` process. H.264 and HEVC video packets can also be forwarded to the
-native WebRTC/WHEP broadcaster without transcoding.
+Production `ffmpeg_nif` no longer writes through the staging HLS/fMP4 committer
+path: it receives a target from `ArchiveTargetBroker` and passes
+`archive_fmp4_direct` to the native writer. H.264 and HEVC video packets can
+also be forwarded to the native WebRTC/WHEP broadcaster without transcoding.
 
 Preview files are separate from archive segments:
 
@@ -121,14 +127,15 @@ back to the nearest available JPEG preview when the exact minute is missing.
 
 1. `Camera.FFmpegRunner` refreshes config and chooses a producer via
    `Ingest.ProducerSelector`.
-2. `Ingest.FFmpegNifProducer` is the default path for simple HLS/fMP4 ingest
+2. `Ingest.FFmpegNifProducer` is the default path for direct fMP4 archive ingest
    and native H.264 plus browser-supported HEVC WebRTC/WHEP without custom
    input args or audio transcoding. `Ingest.FFmpegProducer` is used only when
-   the CLI producer is explicitly selected or when the native NIF is unavailable.
-3. `DVR.SegmentWatcher` runs once for the whole `dvrRoot/segments` tree. It
-   routes completed `.m4s`/`.fmp4` files and new hour-directory events to the
-   right camera.
-4. `DVR.SegmentIndex` applies normal monotonic append events through a fast
+   the CLI producer is explicitly selected in dev/unprotected runtime.
+3. `ArchiveTargetBroker` selects a writable storage volume and gives the
+   producer the target path for the next self-initializing `.fmp4` segment.
+4. `DVR.SegmentWatcher` routes completed `.fmp4` files and new hour-directory
+   events to the right camera.
+5. `DVR.SegmentIndex` applies normal monotonic append events through a fast
    path, updates recent ranges incrementally, and persists compact snapshots.
    Full or targeted reconciliation is still available for runtime start,
    retention/archive events, watcher fallback, and debug recovery.

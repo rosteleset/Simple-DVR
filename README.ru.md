@@ -16,14 +16,15 @@
 - Запускает и супервизит по одному ingest producer на каждую enabled-камеру из `config.json`.
 - Позволяет на горячую добавлять, удалять, запускать, останавливать и менять потоки через HTTP API или CLI.
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
-- Сохраняет durable archive-сегменты в `/var/dvr/segments/<camera>/...`.
-- Использует `ffmpeg_nif` как default ingest producer: FFmpeg libraries работают через Rustler NIF вместо отдельного OS-процесса `ffmpeg` на совместимый поток, а неподдержанные опции камеры или недоступная native library откатываются к обычному ffmpeg CLI producer.
-- Индексирует DVR-сегменты в памяти и сохраняет snapshot индекса для быстрых рестартов.
+- Сохраняет durable archive-сегменты в default volume `/var/dvr/segments/<camera>/...` или в настроенных `storage` volumes.
+- Использует `ffmpeg_nif` как default protected ingest producer: FFmpeg libraries работают через Rustler NIF вместо отдельного OS-процесса `ffmpeg` на совместимый поток и пишут self-initializing fMP4 segments сразу в archive volume.
+- Индексирует DVR-сегменты через hour indexes и per-volume catalogs для быстрых рестартов и дешёвых archive status checks.
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
   и, если включено, соответствующие JPEG preview.
 - Сохраняет JSONL-файлы ONVIF motion events в `/var/dvr/onvif-events`.
 - Выполняет retention cleanup внутри Elixir supervision tree.
+- Учитывает лицензионные лимиты камер, retention и активных playback client users.
 
 ## Быстрый старт
 
@@ -48,7 +49,8 @@ Runtime layout:
 /var/lib/sesame-dvr/config.json
 /var/lib/sesame-dvr/license.json
 /var/lib/sesame-dvr/license-lease.json
-/var/dvr/segments
+/var/dvr/segments        # default storage volume
+/var/dvr/onvif-events    # centralized ONVIF events
 ```
 
 Детали: [docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md).
@@ -90,11 +92,13 @@ mix run --no-halt
 - `POST /:camera/whep/` native WebRTC/WHEP SDP offer endpoint
 - `DELETE /:camera/whep/:session_id` native WebRTC/WHEP session cleanup
 - `GET /:camera/recording_status.json`
+- `GET /:camera/motion_events.json?from=<unix>&to=<unix>` ONVIF motion events для timeline
 - `GET /:camera/preview.mp4` самый свежий MP4 preview
 - `GET /:camera/preview.jpg` самый свежий JPEG preview при включенном `previewJpegEnabled`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /:camera/:timestamp-preview.jpg` JPEG preview, ближайший к Unix timestamp
 - `GET /dvr/...` прямой доступ к DVR-файлам
+- `GET /dvr/v/:volume_id/...` прямой доступ к DVR-файлам MultiVolume архива
 - `GET /admin` встроенная панель администрирования, мониторинга и dashboard состояния сервера
 - `GET /dashboard` совместимый redirect на `/admin#dashboard`
 - `GET /api/system/status`
@@ -106,8 +110,18 @@ mix run --no-halt
 - `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
+- `GET /api/storage/volumes`
+- `GET /api/storage/catalog-jobs/:job_id`
+- `POST /api/storage/volumes/:volume_id/audit`
+- `POST /api/storage/volumes/:volume_id/rebuild-catalog`
+- `POST /api/storage/volumes/:volume_id/enable`
+- `POST /api/storage/volumes/:volume_id/disable`
+- `POST /api/storage/volumes/:volume_id/writable-on`
+- `POST /api/storage/volumes/:volume_id/writable-off`
+- `POST /api/storage/volumes/:volume_id/drain`
 - `GET /api/onvif/devices`
 - `POST /api/onvif/devices/scan`
+- `POST /api/onvif/devices/scan-stream`
 - `POST /api/onvif/devices`
 - `PUT /api/onvif/devices/:id` или `PATCH /api/onvif/devices/:id`
 - `POST /api/onvif/devices/:id/check`
@@ -134,8 +148,9 @@ mix run --no-halt
 - `POST /api/streams/:name/disable`
 - `DELETE /api/streams/:name`
 
-Playback/media endpoints (`m3u8`, `/dvr/...`, previews, recording status и
-выгрузка archive MP4) отдают CORS headers для player-страниц на другом origin.
+Playback/media endpoints (`m3u8`, `/dvr/...`, `/dvr/v/...`, previews,
+recording status и выгрузка archive MP4) отдают CORS headers для player-страниц
+на другом origin.
 Management API endpoints под `/api/...` CORS headers не отдают.
 
 Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
@@ -150,7 +165,8 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 
 Ключевые параметры:
 
-- `dvrRoot`: базовая директория хранения DVR (по умолчанию `/var/dvr`); сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
+- `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для legacy/default SingleVolume сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
+- `storage`: опциональный блок SingleVolume/MultiVolume хранилища; без него автоматически используется volume `default` с root=`dvrRoot`. В MultiVolume режиме archive URLs используют `/dvr/v/<volume_id>/...`, а writer выбирает volume по policy `single`, `round_robin`, `weighted_round_robin` или `least_used`. Подробно: [docs/dvr-storage-configuration.ru.md](./docs/dvr-storage-configuration.ru.md).
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
@@ -158,7 +174,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `onvifEventPullIntervalMs`: глобальный интервал опроса ONVIF PullPoint событий по умолчанию в миллисекундах, по умолчанию `5000`. На уровне устройства его переопределяет `eventsPullIntervalMs`; в web UI оба значения редактируются в секундах.
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
-- `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; неподдержанные опции или недоступная native library откатываются к обычному ffmpeg CLI producer; `ffmpeg`/`ffmpeg_cli` можно задать глобально или на камере для принудительного CLI ffmpeg
+- `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; в protected runtime это production path и недоступная native library завершает старт ошибкой `ffmpeg_nif_unavailable`. CLI `ffmpeg`/`ffmpeg_cli` остаётся только для unprotected/dev-сборок.
 - `cleanupIntervalMinutes`: интервал запуска очистки
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
@@ -183,7 +199,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: порог памяти одного процесса `SegmentIndex` для delayed heap shrink, по умолчанию `67108864` bytes.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop/enable/disable в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable пишут persistent config один раз на пачку, а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete остаётся последовательным.
 
-`ffmpeg_nif` теперь является default backend. Он поддерживает простой HLS/fMP4 ingest path, native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. `ffmpeg_nif` всё ещё не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding; неподдержанные камеры автоматически выбирают обычный ffmpeg CLI producer. Если native `.so` не собрана или не загрузилась, `FFmpegNifProducer` также делегирует запуск обычному `ffmpeg`. Сборка локального NIF:
+`ffmpeg_nif` является default protected backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. `ffmpeg_nif` не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding. В protected runtime нет CLI fallback при недоступной native `.so`; dev/unprotected сборки могут использовать явный CLI `ffmpeg` producer для диагностики. Сборка локального NIF:
 
 ```bash
 scripts/build-sesame-dvr-native.sh
@@ -218,13 +234,17 @@ Admin UI поддерживает прямые ссылки на выбранн�
 - показывать ограниченный in-memory глобальный лог Sesame DVR по управлению потоками, lifecycle ingest, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
 - показывать ручные `ffmpegInputArgs`/`ffmpegArgs` только для потоков, явно переключённых на CLI producer `ffmpeg`
-- показывать клиентские сессии во вкладке `Клиенты`: активные native WebRTC/WHEP clients и недавние HLS playlist/segment clients, которые видел Sesame DVR
+- показывать клиентские сессии во вкладке `Клиенты`: активных playback client
+  users, активных native WebRTC/WHEP clients и недавних HLS playlist/segment
+  clients, которые видел Sesame DVR
 - сканировать ONVIF устройства из RTSP URL потоков и работать с ними в едином списке ONVIF камер; строки показывают runtime PullPoint сборщика, если у камеры включена запись событий
 - открывать отдельный detail экран ONVIF камеры с вкладками `Журнал событий движения`, `Редактировать устройство` и `ONVIF возможности`; связанные потоки можно открыть во вкладке `Потоки`, а выбранный поток может открыть соответствующий ONVIF detail экран
 - управлять PullPoint сборщиками событий из единого ONVIF списка: массовые операции запускают/останавливают выбранные сборщики и сохраняют `eventsEnabled`, чтобы подписка переживала restart сервиса
 - показывать в `Журнале событий движения` общий двухстрочный timeline: доступные интервалы архива связанного потока и интервалы motion=true из ONVIF событий в одном масштабе, с подсказками на каждом интервале
 - показывать ONVIF возможности в detail экране: список возможностей слева, а выбранная возможность открывает рабочий блок справа
 - показывать состояние сервера во вкладке `Dashboard`: режим `Графики` берёт 7-дневную историю из `GET /api/system/history` с масштабом неделя/сутки/6 часов/час, а режим `Текущее состояние` использует `GET /api/system/status` и `GET /api/system/ingest_profile` для CPU/ядер, load average, RAM/swap, top OS-процессов, per-stream ingest CPU/stage counters, сетевых counters/rates, дисков и BEAM diagnostics
+- управлять `storage` volumes в Settings: SingleVolume/MultiVolume, write
+  policy, audit, rebuild catalog, enable/disable volume и writable on/off/drain
 - включено `segmentWatcher`: `pendingSegments` (сколько сегментов сейчас в debounce-пула) и `staleMessageDrops` (сколько устаревших `segment_ready` сообщений сброшено, чтобы не раздувать mailbox при массовом старте потоков)
 - показывать таймлайн архива из `/:camera/recording_status.json`
 - воспроизводить live HLS из `/:camera/live.m3u8`
@@ -248,7 +268,9 @@ Native WHEP доступен на том же origin, с которого отк
 
 Sesame DVR больше не запускает ffprobe автоматически. Запущенные через `ffmpeg_nif` потоки заполняют ffprobe-compatible cache из metadata libavformat после открытия input, и cache переиспользуется, пока у потока не изменились `source` и `ffmpegInputArgs`. Web-панель или `POST /api/streams/:name/ffprobe` по-прежнему запускают настоящий ffprobe по требованию для ручной диагностики и подбора аргументов до запуска камеры. Глобальная настройка `ffprobeMaxConcurrency` ограничивает эти ручные ffprobe-задачи. Если ручной ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary`, пока её не заменит runtime metadata libavformat или следующий ручной ffprobe.
 
-Playback-авторизация применяется к HLS playlist endpoints и Sesame-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Sesame-DVR не отслеживает, передаются как `NonAvailable`.
+Playback-авторизация применяется к HLS playlist endpoints и Sesame-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` и `/dvr/v/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Sesame-DVR не отслеживает, передаются как `NonAvailable`.
+
+`GET /api/sessions` возвращает `playbackClients`: суммарное число активных playback client users, HLS/WebRTC breakdown и effective license limit. Client user считается по `client_ip + User-Agent`; HLS-активность живёт коротким TTL после последних playlist/segment запросов, WebRTC берётся из live WHEP registry. Если лицензия содержит `limits.maxClientUsers` или legacy `limits.maxClientConnections`, новый HLS/WHEP клиент сверх лимита получает `max_client_users_exceeded`.
 
 ## Горячее управление потоками
 
@@ -291,7 +313,14 @@ curl -X POST http://127.0.0.1:3000/api/streams/bulk \
 # POST /api/streams/bulk отвечает 202 и возвращает id задачи.
 curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
 
+curl http://127.0.0.1:3000/api/storage/volumes
+curl -X POST http://127.0.0.1:3000/api/storage/volumes/default/audit
+curl -X POST http://127.0.0.1:3000/api/storage/volumes/default/rebuild-catalog
+
 curl -X POST http://127.0.0.1:3000/api/onvif/devices/scan
+curl -X POST http://127.0.0.1:3000/api/onvif/devices/scan-stream \
+  -H 'content-type: application/json' \
+  -d '{"name":"cam1","dryRun":true}'
 curl 'http://127.0.0.1:3000/api/onvif/devices?page=1&pageSize=50'
 curl -X POST http://127.0.0.1:3000/api/onvif/devices \
   -H 'content-type: application/json' \

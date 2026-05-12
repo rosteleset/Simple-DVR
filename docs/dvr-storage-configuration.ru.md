@@ -18,6 +18,25 @@
 ONVIF events и config остаются централизованными в `dvrRoot`, потому что их
 проще бэкапить отдельно.
 
+## Публичные URL архива
+
+Default SingleVolume archive отдаётся по legacy URL:
+
+```text
+/dvr/<camera>/...
+```
+
+MultiVolume archive отдаётся с явным `volume_id`:
+
+```text
+/dvr/v/<volume_id>/<camera>/...
+```
+
+Если публичная публикация настроена installer'ом через `--publish-service`,
+managed nginx site отдаёт оба варианта напрямую с диска. Штатный
+`sesame-dvr-update` обновляет этот nginx-конфиг вместе с runtime, поэтому новые
+storage location'ы не нужно добавлять вручную.
+
 ## Режимы
 
 `SingleVolume`:
