@@ -882,6 +882,11 @@ fn build_native_playlist(
         playlist.push_str("#EXT-X-MEDIA-SEQUENCE:");
         playlist.push_str(&media_sequence.to_string());
         playlist.push('\n');
+        if media_sequence > 0 && native_continuous_live_discontinuities(&entries) {
+            playlist.push_str("#EXT-X-DISCONTINUITY-SEQUENCE:");
+            playlist.push_str(&media_sequence.to_string());
+            playlist.push('\n');
+        }
     } else {
         playlist.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
     }
@@ -918,6 +923,10 @@ fn build_native_playlist(
     }
 
     playlist
+}
+
+fn native_continuous_live_discontinuities(entries: &[NativePlaylistEntry]) -> bool {
+    entries.len() > 1 && entries.iter().skip(1).all(|entry| entry.discontinuity)
 }
 
 fn native_playlist_target_duration(entries: &[NativePlaylistEntry], segment_duration: f64) -> i64 {

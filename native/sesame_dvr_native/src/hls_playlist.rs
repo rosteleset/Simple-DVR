@@ -87,6 +87,11 @@ fn build_playlist(
         playlist.push_str("#EXT-X-MEDIA-SEQUENCE:");
         playlist.push_str(&media_sequence.to_string());
         playlist.push('\n');
+        if media_sequence > 0 && continuous_live_discontinuities(entries) {
+            playlist.push_str("#EXT-X-DISCONTINUITY-SEQUENCE:");
+            playlist.push_str(&media_sequence.to_string());
+            playlist.push('\n');
+        }
     } else {
         playlist.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
     }
@@ -150,6 +155,10 @@ fn append_map_line(playlist: &mut String, map: &InitMap) {
     }
 
     playlist.push('\n');
+}
+
+fn continuous_live_discontinuities(entries: &[PlaylistEntry]) -> bool {
+    entries.len() > 1 && entries.iter().skip(1).all(|entry| entry.discontinuity)
 }
 
 fn target_duration(entries: &[PlaylistEntry], fallback_duration: f64) -> i64 {
@@ -340,6 +349,41 @@ mod tests {
         assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1000.fmp4\",BYTERANGE=\"1200@0\"\n"));
         assert!(playlist.contains("#EXT-X-BYTERANGE:8100@1200\n"));
         assert!(!playlist.contains("#EXT-X-ENDLIST"));
+    }
+
+    #[test]
+    fn builds_live_playlist_with_discontinuity_sequence_for_sliding_discontinuities() {
+        let playlist = build_playlist(
+            &[
+                PlaylistEntry {
+                    segment_uri: "/dvr/cam1/1000.fmp4".to_string(),
+                    init_map: Some(InitMap {
+                        uri: "/dvr/cam1/1000.fmp4".to_string(),
+                        byterange: Some("1200@0".to_string()),
+                    }),
+                    segment_byterange: Some("8100@1200".to_string()),
+                    discontinuity_key: Some("entry:self_initializing_fmp4".to_string()),
+                    discontinuity: false,
+                    duration: Some(4.0),
+                },
+                PlaylistEntry {
+                    segment_uri: "/dvr/cam1/1004.fmp4".to_string(),
+                    init_map: Some(InitMap {
+                        uri: "/dvr/cam1/1004.fmp4".to_string(),
+                        byterange: Some("1190@0".to_string()),
+                    }),
+                    segment_byterange: Some("7900@1190".to_string()),
+                    discontinuity_key: Some("entry:self_initializing_fmp4".to_string()),
+                    discontinuity: true,
+                    duration: Some(4.0),
+                },
+            ],
+            "live",
+            4.0,
+            42,
+        );
+
+        assert!(playlist.contains("#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"));
     }
 
     #[test]

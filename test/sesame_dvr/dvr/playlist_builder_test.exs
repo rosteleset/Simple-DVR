@@ -57,6 +57,43 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     assert playlist =~ "#EXTINF:10.400,"
   end
 
+  test "emits live discontinuity sequence for sliding all-discontinuity windows" do
+    entries = [
+      %{
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461800000.m4s",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461800000.m4s",
+        init_byterange: %{length: 1200, offset: 0},
+        segment_byterange: %{length: 8100, offset: 1200},
+        init_discontinuity_key: :self_initializing_fmp4,
+        duration: 4
+      },
+      %{
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461804000.m4s",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461804000.m4s",
+        init_byterange: %{length: 1190, offset: 0},
+        segment_byterange: %{length: 7900, offset: 1190},
+        init_discontinuity_key: :self_initializing_fmp4,
+        discontinuity: true,
+        duration: 4
+      },
+      %{
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461808000.m4s",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461808000.m4s",
+        init_byterange: %{length: 1180, offset: 0},
+        segment_byterange: %{length: 7800, offset: 1180},
+        init_discontinuity_key: :self_initializing_fmp4,
+        discontinuity: true,
+        duration: 4
+      }
+    ]
+
+    playlist = PlaylistBuilder.build_entries(entries, :live, 4, 42)
+
+    assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"
+    assert {:ok, checked} = PlaylistBuilder.build_entries_checked(entries, :live, 4, 42)
+    assert checked == playlist
+  end
+
   test "checked build matches Elixir builder for media playlist entries" do
     entries = [
       %{

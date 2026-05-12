@@ -89,6 +89,7 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
       target_duration(entries, segment_duration),
       "\n",
       mode_line(mode, media_sequence),
+      live_discontinuity_sequence_line(mode, entries, media_sequence),
       build_entry_lines(entries, segment_duration),
       endlist_line(mode)
     ])
@@ -155,6 +156,23 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
       end
     )
   end
+
+  defp live_discontinuity_sequence_line(:live, entries, media_sequence)
+       when is_integer(media_sequence) and media_sequence > 0 do
+    if continuous_live_discontinuities?(entries) do
+      ["#EXT-X-DISCONTINUITY-SEQUENCE:", Integer.to_string(media_sequence), "\n"]
+    else
+      []
+    end
+  end
+
+  defp live_discontinuity_sequence_line(_mode, _entries, _media_sequence), do: []
+
+  defp continuous_live_discontinuities?([_entry | rest]) when rest != [] do
+    Enum.all?(rest, &(Map.get(&1, :discontinuity) == true))
+  end
+
+  defp continuous_live_discontinuities?(_entries), do: false
 
   defp prepend_discontinuity_chunks(acc, :first, _current_key, _entry), do: acc
 
