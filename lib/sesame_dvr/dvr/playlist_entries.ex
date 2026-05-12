@@ -123,7 +123,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
           |> Map.put(:init_uri, segment_uri)
           |> Map.put(:init_byterange, info.init)
           |> Map.put(:segment_byterange, info.media)
-          |> Map.put(:init_discontinuity_key, :self_initializing_fmp4)
+          |> Map.put(:init_discontinuity_key, self_initializing_init_key(info))
           |> maybe_put_exact_duration(info)
           |> maybe_put_base_decode_time(info.base_decode_time)
 
@@ -215,6 +215,13 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   defp maybe_put_base_decode_time(entry, base_decode_time) when is_integer(base_decode_time) do
     Map.put(entry, :base_decode_time, base_decode_time)
   end
+
+  defp self_initializing_init_key(%{init_signature: signature})
+       when is_binary(signature) and byte_size(signature) > 0 do
+    "self_initializing_fmp4:#{signature}"
+  end
+
+  defp self_initializing_init_key(_info), do: :self_initializing_fmp4
 
   defp maybe_put_exact_duration(entry, %{duration: duration})
        when is_number(duration) and duration > 0 do

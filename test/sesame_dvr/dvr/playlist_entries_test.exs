@@ -29,17 +29,20 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
                segment_uri: "/dvr/cam1/2024/06/15/14/1000.m4s",
                init_uri: "/dvr/cam1/2024/06/15/14/1000.m4s",
                init_byterange: %{offset: 0, length: ^first_init_length},
-               segment_byterange: %{offset: ^first_init_length, length: ^first_media_length},
-               init_discontinuity_key: :self_initializing_fmp4
+               segment_byterange: %{offset: ^first_init_length, length: ^first_media_length}
              },
              %{
                segment_uri: "/dvr/cam1/2024/06/15/14/1004.m4s",
                init_uri: "/dvr/cam1/2024/06/15/14/1004.m4s",
                init_byterange: %{offset: 0, length: ^second_init_length},
-               segment_byterange: %{offset: ^second_init_length, length: ^second_media_length},
-               init_discontinuity_key: :self_initializing_fmp4
+               segment_byterange: %{offset: ^second_init_length, length: ^second_media_length}
              }
            ] = entries
+
+    assert Enum.all?(
+             entries,
+             &String.starts_with?(&1.init_discontinuity_key, "self_initializing_fmp4:")
+           )
 
     refute Enum.any?(entries, &Map.get(&1, :discontinuity))
   end

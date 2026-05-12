@@ -132,8 +132,16 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
           Enum.reduce(entries, {[], :first, :first}, fn entry,
                                                         {acc, previous_map,
                                                          previous_discontinuity_key} ->
-            map = map_spec(entry)
-            discontinuity_key = discontinuity_key(entry, map)
+            requested_map = map_spec(entry)
+            discontinuity_key = discontinuity_key(entry, requested_map)
+
+            {map, next_map} =
+              effective_map(
+                previous_map,
+                previous_discontinuity_key,
+                requested_map,
+                discontinuity_key
+              )
 
             acc =
               acc
@@ -149,13 +157,36 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
                 Map.get(entry, :segment_byterange)
               )
 
-            {acc, map, discontinuity_key}
+            {acc, next_map, discontinuity_key}
           end)
 
         Enum.reverse(chunks)
       end
     )
   end
+
+  defp effective_map(:first, _previous_key, requested_map, _current_key),
+    do: {requested_map, requested_map}
+
+  defp effective_map(nil, _previous_key, requested_map, _current_key),
+    do: {requested_map, requested_map}
+
+  defp effective_map(previous_map, previous_key, requested_map, current_key) do
+    if self_initializing_key?(current_key) and previous_key == current_key and
+         not is_nil(requested_map) do
+      {previous_map, previous_map}
+    else
+      {requested_map, requested_map}
+    end
+  end
+
+  defp self_initializing_key?(:self_initializing_fmp4), do: true
+
+  defp self_initializing_key?(key) when is_binary(key) do
+    String.starts_with?(key, "self_initializing_fmp4")
+  end
+
+  defp self_initializing_key?(_key), do: false
 
   defp live_discontinuity_sequence_line(:live, entries, media_sequence)
        when is_integer(media_sequence) and media_sequence > 0 do

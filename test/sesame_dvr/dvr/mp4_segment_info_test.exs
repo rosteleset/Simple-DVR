@@ -31,11 +31,13 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
 
     init_length = byte_size(ftyp) + byte_size(moov)
     media_length = byte_size(styp) + byte_size(sidx) + byte_size(moof) + byte_size(mdat)
+    init_signature = init_signature([ftyp, moov])
 
     assert MP4SegmentInfo.for_file(path) ==
              {:ok,
               %{
                 init: %{offset: 0, length: init_length},
+                init_signature: init_signature,
                 media: %{offset: init_length, length: media_length},
                 base_decode_time: 123
               }}
@@ -143,6 +145,13 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
 
   defp restore_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp init_signature(iodata) do
+    iodata
+    |> IO.iodata_to_binary()
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+  end
 
   defp valid_duration_fmp4 do
     [

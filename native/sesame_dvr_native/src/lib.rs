@@ -2365,6 +2365,33 @@ fn merge_video_parameters_from_candidate(
     }
 }
 
+fn merge_codec_extradata_from_candidate(
+    target: &mut codec::Parameters,
+    candidate: &codec::Parameters,
+) -> Result<bool, String> {
+    unsafe {
+        let target_params = target.as_mut_ptr();
+        let candidate_params = candidate.as_ptr();
+
+        if target_params.is_null()
+            || candidate_params.is_null()
+            || (*target_params).extradata_size > 0
+            || (*candidate_params).extradata.is_null()
+            || (*candidate_params).extradata_size <= 0
+        {
+            return Ok(false);
+        }
+
+        let extradata = std::slice::from_raw_parts(
+            (*candidate_params).extradata,
+            (*candidate_params).extradata_size as usize,
+        )
+        .to_vec();
+        replace_codecpar_extradata(target_params, &extradata)?;
+        Ok(true)
+    }
+}
+
 fn output_stream_templates(
     ictx: &format::context::Input,
     stream_mapping: &[i32],
@@ -2452,7 +2479,15 @@ fn process_direct_archive_packet(
         .get_mut(ist_index)
         .and_then(Option::as_mut)
     {
-        for packet in filter.filter_packet(packet)? {
+        let filtered_packets = filter.filter_packet(packet)?;
+        repair_direct_archive_aac_template_from_filter(
+            info,
+            mapped as usize,
+            filter,
+            output_templates,
+        )?;
+
+        for packet in filtered_packets {
             write_direct_archive_packet(
                 config,
                 shared,
@@ -2661,6 +2696,31 @@ fn repair_direct_archive_aac_template_from_packet(
     }
 
     Ok(true)
+}
+
+fn repair_direct_archive_aac_template_from_filter(
+    info: &InputStreamInfo,
+    mapped: usize,
+    filter: &BitstreamFilter,
+    output_templates: &mut [OutputStreamTemplate],
+) -> Result<bool, String> {
+    if info.medium != media::Type::Audio || info.codec_id != codec::Id::AAC {
+        return Ok(true);
+    }
+
+    let Some(template) = output_templates
+        .iter_mut()
+        .find(|template| template.mapped == mapped)
+    else {
+        return Err("direct_archive_output_template_missing".to_string());
+    };
+
+    if codec_parameters_extradata_size(&template.parameters) > 0 {
+        return Ok(true);
+    }
+
+    let candidate = filter.output_parameters()?;
+    merge_codec_extradata_from_candidate(&mut template.parameters, &candidate)
 }
 
 fn repair_direct_archive_video_template_from_keyframe(
@@ -5160,6 +5220,27 @@ mod tests {
             aac_audio_specific_config_from_adts(&[0xff, 0xf1, 0x7c, 0x80, 0, 0, 0]),
             None
         );
+    }
+
+    #[test]
+    fn codec_extradata_merge_copies_missing_candidate_data() {
+        let mut target = codec::Parameters::new();
+        let mut candidate = codec::Parameters::new();
+
+        unsafe {
+            replace_codecpar_extradata(candidate.as_mut_ptr(), &[0x15, 0x88]).unwrap();
+        }
+
+        assert_eq!(codec_parameters_extradata_size(&target), 0);
+        assert!(merge_codec_extradata_from_candidate(&mut target, &candidate).unwrap());
+        assert_eq!(codec_parameters_extradata_size(&target), 2);
+
+        unsafe {
+            let params = target.as_ptr();
+            let extradata =
+                std::slice::from_raw_parts((*params).extradata, (*params).extradata_size as usize);
+            assert_eq!(extradata, &[0x15, 0x88]);
+        }
     }
 
     #[test]

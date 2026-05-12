@@ -225,6 +225,7 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
          true <- moov_end < size do
       info = %{
         init: %{offset: 0, length: moov_end},
+        init_signature: init_signature(io, moov_end),
         media: %{offset: moov_end, length: size - moov_end},
         base_decode_time: first_base_decode_time(io, boxes)
       }
@@ -292,6 +293,19 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
       nil -> {:error, :missing_moov}
     end
   end
+
+  defp init_signature(io, length) when is_integer(length) and length > 0 do
+    case pread(io, 0, length) do
+      {:ok, data} ->
+        :crypto.hash(:sha256, data)
+        |> Base.encode16(case: :lower)
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  defp init_signature(_io, _length), do: nil
 
   defp first_base_decode_time(io, boxes) do
     boxes

@@ -116,7 +116,17 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
             playlist.push_str("#EXT-X-DISCONTINUITY\n");
         }
 
-        match (&previous_map, &entry.init_map) {
+        let use_previous_map = is_self_initializing_key(entry.discontinuity_key.as_deref())
+            && previous_discontinuity_key == entry.discontinuity_key
+            && previous_map.is_some()
+            && entry.init_map.is_some();
+        let current_map = if use_previous_map {
+            previous_map.as_ref()
+        } else {
+            entry.init_map.as_ref()
+        };
+
+        match (&previous_map, current_map) {
             (None, None) if first => {}
             (None, Some(map)) if first => append_map_line(playlist, map),
             (Some(previous), Some(map)) if previous == map => {}
@@ -137,10 +147,22 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
         playlist.push_str(&entry.segment_uri);
         playlist.push('\n');
 
-        previous_map = entry.init_map.clone();
+        if !use_previous_map {
+            previous_map = entry.init_map.clone();
+        }
         previous_discontinuity_key = entry.discontinuity_key.clone();
         first = false;
     }
+}
+
+fn is_self_initializing_key(key: Option<&str>) -> bool {
+    key.map(|value| {
+        value == "entry:self_initializing_fmp4"
+            || value.starts_with("entry:self_initializing_fmp4:")
+            || value == "self_initializing_fmp4"
+            || value.starts_with("self_initializing_fmp4:")
+    })
+    .unwrap_or(false)
 }
 
 fn append_map_line(playlist: &mut String, map: &InitMap) {
@@ -384,6 +406,81 @@ mod tests {
         );
 
         assert!(playlist.contains("#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"));
+    }
+
+    #[test]
+    fn reuses_map_for_compatible_self_initializing_fmp4_segments() {
+        let playlist = build_playlist(
+            &[
+                PlaylistEntry {
+                    segment_uri: "/dvr/cam1/1000.fmp4".to_string(),
+                    init_map: Some(InitMap {
+                        uri: "/dvr/cam1/1000.fmp4".to_string(),
+                        byterange: Some("1200@0".to_string()),
+                    }),
+                    segment_byterange: Some("8100@1200".to_string()),
+                    discontinuity_key: Some("entry:self_initializing_fmp4:abc".to_string()),
+                    discontinuity: false,
+                    duration: Some(4.0),
+                },
+                PlaylistEntry {
+                    segment_uri: "/dvr/cam1/1004.fmp4".to_string(),
+                    init_map: Some(InitMap {
+                        uri: "/dvr/cam1/1004.fmp4".to_string(),
+                        byterange: Some("1190@0".to_string()),
+                    }),
+                    segment_byterange: Some("7900@1190".to_string()),
+                    discontinuity_key: Some("entry:self_initializing_fmp4:abc".to_string()),
+                    discontinuity: false,
+                    duration: Some(4.0),
+                },
+            ],
+            "live",
+            4.0,
+            42,
+        );
+
+        assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1000.fmp4\",BYTERANGE=\"1200@0\""));
+        assert!(!playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1004.fmp4\",BYTERANGE=\"1190@0\""));
+        assert!(playlist.contains("#EXT-X-BYTERANGE:8100@1200"));
+        assert!(playlist.contains("#EXT-X-BYTERANGE:7900@1190"));
+    }
+
+    #[test]
+    fn emits_new_map_when_self_initializing_fmp4_signature_changes() {
+        let playlist = build_playlist(
+            &[
+                PlaylistEntry {
+                    segment_uri: "/dvr/cam1/1000.fmp4".to_string(),
+                    init_map: Some(InitMap {
+                        uri: "/dvr/cam1/1000.fmp4".to_string(),
+                        byterange: Some("1200@0".to_string()),
+                    }),
+                    segment_byterange: Some("8100@1200".to_string()),
+                    discontinuity_key: Some("entry:self_initializing_fmp4:abc".to_string()),
+                    discontinuity: false,
+                    duration: Some(4.0),
+                },
+                PlaylistEntry {
+                    segment_uri: "/dvr/cam1/1004.fmp4".to_string(),
+                    init_map: Some(InitMap {
+                        uri: "/dvr/cam1/1004.fmp4".to_string(),
+                        byterange: Some("1190@0".to_string()),
+                    }),
+                    segment_byterange: Some("7900@1190".to_string()),
+                    discontinuity_key: Some("entry:self_initializing_fmp4:def".to_string()),
+                    discontinuity: false,
+                    duration: Some(4.0),
+                },
+            ],
+            "live",
+            4.0,
+            42,
+        );
+
+        assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1000.fmp4\",BYTERANGE=\"1200@0\""));
+        assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1004.fmp4\",BYTERANGE=\"1190@0\""));
+        assert!(playlist.contains("#EXT-X-DISCONTINUITY"));
     }
 
     #[test]
