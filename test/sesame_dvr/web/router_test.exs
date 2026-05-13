@@ -803,6 +803,55 @@ defmodule SesameDvr.Web.RouterTest do
            ] = Jason.decode!(conn.resp_body)
   end
 
+  test "recording status includes hot SegmentIndex tail before catalog catches up", %{
+    camera: camera,
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    assert :ok = stop_supervised(SegmentIndex)
+
+    :sys.replace_state(Store, fn config ->
+      %{config | storage: Config.default_storage(dvr_root)}
+    end)
+
+    config = Store.get()
+    status_snapshot = %{volumes: [%{id: "default", online: true, writable: true}]}
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+    CatalogReader.clear_cache()
+
+    pid = start_supervised!({SegmentIndex, camera})
+    assert :sys.get_state(pid).catalog_storage_mode == true
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    hot_unix = first_unix + 60
+
+    hot_path =
+      write_archive_fmp4_segment_at_unix(Path.join(dvr_root, "segments"), camera_name, hot_unix)
+
+    relative = Path.relative_to(hot_path, Path.join([dvr_root, "segments", camera_name]))
+
+    SegmentIndex.segment_created(camera_name, hot_path, %{
+      relative: relative,
+      volume_id: "default",
+      layout: :archive_fmp4,
+      unix: hot_unix,
+      hour_key: Path.dirname(relative),
+      duration: 4,
+      duration_exact: true,
+      writer_committed: true
+    })
+
+    assert :ok = wait_for_latest_basename(camera_name, Path.basename(hot_path))
+
+    conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert [%{"ranges" => ranges}] = Jason.decode!(conn.resp_body)
+    assert Enum.any?(ranges, &(&1["from"] == hot_unix and &1["duration"] == 4))
+  end
+
   test "serves preview file", %{camera_name: camera_name} do
     conn = conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.mp4") |> Router.call([])
 
@@ -1229,6 +1278,47 @@ defmodule SesameDvr.Web.RouterTest do
       wait_for_entries(camera_name, min_count, attempts - 1)
     end
   end
+
+  defp wait_for_latest_basename(camera_name, basename, attempts \\ 50)
+
+  defp wait_for_latest_basename(_camera_name, _basename, 0), do: :timeout
+
+  defp wait_for_latest_basename(camera_name, basename, attempts) do
+    case SegmentIndex.latest_entry(camera_name) do
+      %{relative: relative} ->
+        if Path.basename(relative) == basename do
+          :ok
+        else
+          Process.sleep(20)
+          wait_for_latest_basename(camera_name, basename, attempts - 1)
+        end
+
+      _other ->
+        Process.sleep(20)
+        wait_for_latest_basename(camera_name, basename, attempts - 1)
+    end
+  end
+
+  defp write_archive_fmp4_segment_at_unix(segments_root, camera_name, unix) do
+    datetime = DateTime.from_unix!(unix)
+
+    hour_path =
+      Path.join([
+        segments_root,
+        camera_name,
+        Integer.to_string(datetime.year),
+        pad2(datetime.month),
+        pad2(datetime.day),
+        pad2(datetime.hour)
+      ])
+
+    File.mkdir_p!(hour_path)
+    path = Path.join(hour_path, "#{unix * 1_000}.fmp4")
+    File.write!(path, "segment")
+    path
+  end
+
+  defp pad2(value), do: value |> Integer.to_string() |> String.pad_leading(2, "0")
 
   defp put_current_ffprobe(%Camera{} = camera) do
     FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{

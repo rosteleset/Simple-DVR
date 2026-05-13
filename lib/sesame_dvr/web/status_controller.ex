@@ -36,8 +36,7 @@ defmodule SesameDvr.Web.StatusController do
 
     %{
       stream: camera_name,
-      ranges:
-        normalize_ranges_for_response(CatalogReader.ranges(config, camera_name, view: view)),
+      ranges: archive_ranges_for_response(config, camera_name, view),
       gapReasons: CatalogReader.gap_reasons(config, camera_name, view: view),
       unavailableVolumes: view.unavailableVolumes
     }
@@ -65,6 +64,58 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   def normalize_ranges_for_response(ranges), do: ranges
+
+  defp archive_ranges_for_response(%Config{} = config, camera_name, view) do
+    config
+    |> CatalogReader.ranges(camera_name, view: view)
+    |> freshest_ranges(runtime_archive_ranges(camera_name))
+    |> normalize_ranges_for_response()
+  end
+
+  defp runtime_archive_ranges(camera_name) do
+    case SegmentIndex.ranges(camera_name) do
+      ranges when is_list(ranges) -> ranges
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp freshest_ranges(catalog_ranges, runtime_ranges) when not is_list(runtime_ranges) do
+    catalog_ranges
+  end
+
+  defp freshest_ranges(catalog_ranges, []), do: catalog_ranges
+  defp freshest_ranges([], runtime_ranges), do: runtime_ranges
+
+  defp freshest_ranges(catalog_ranges, runtime_ranges) do
+    if ranges_end(runtime_ranges) > ranges_end(catalog_ranges) do
+      runtime_ranges
+    else
+      catalog_ranges
+    end
+  end
+
+  defp ranges_end(ranges) when is_list(ranges) do
+    ranges
+    |> Enum.map(&range_end/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(fn -> -1 end)
+  end
+
+  defp range_end(%{from: from, duration: duration})
+       when is_number(from) and is_number(duration) do
+    from + duration
+  end
+
+  defp range_end(%{"from" => from, "duration" => duration})
+       when is_number(from) and is_number(duration) do
+    from + duration
+  end
+
+  defp range_end(_range), do: nil
 
   defp normalize_range(%{from: from, duration: duration} = range) do
     %{range | from: integer_from(from), duration: integer_duration(duration)}
