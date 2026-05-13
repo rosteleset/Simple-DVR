@@ -88,7 +88,9 @@
     previewImage: null,
     fullscreenPointerY: null,
     fullscreenFallback: false,
-    nativeVideoFullscreen: false
+    nativeVideoFullscreen: false,
+    mobileControlsCollapsed: false,
+    controlsResizeObserver: null
   };
 
   const els = {
@@ -104,6 +106,7 @@
     playbackModeMenu: document.getElementById("playback-mode-menu"),
     centerPlay: document.getElementById("center-play"),
     controls: document.getElementById("controls"),
+    mobileControlsToggle: document.getElementById("mobile-controls-toggle"),
     timelinePanel: document.getElementById("timeline-panel"),
     timelineHead: document.getElementById("timeline-head"),
     rangeLabel: document.getElementById("range-label"),
@@ -145,8 +148,10 @@
     els.app.classList.toggle("no-dvr", !state.dvrEnabled);
     configureBackButton();
     wireEvents();
+    observeControlsHeight();
     updatePlayButton();
     updateMuteButton();
+    updateMobileControlsToggle();
     updateSelectionToggle();
     updateArchivePlaybackToggle();
     updateClock();
@@ -224,6 +229,41 @@
     els.topOverlay?.classList.add("has-back-button");
   }
 
+  function observeControlsHeight() {
+    updateControlsPanelHeight();
+    if (!els.controls || typeof ResizeObserver !== "function") return;
+
+    state.controlsResizeObserver = new ResizeObserver(updateControlsPanelHeight);
+    state.controlsResizeObserver.observe(els.controls);
+  }
+
+  function updateControlsPanelHeight() {
+    if (!els.controls || !els.app) return;
+    const height = state.mobileControlsCollapsed ? 0 : Math.ceil(els.controls.offsetHeight || 0);
+    els.app.style.setProperty("--controls-panel-height", `${height}px`);
+  }
+
+  function toggleMobileControls() {
+    setMobileControlsCollapsed(!state.mobileControlsCollapsed);
+  }
+
+  function setMobileControlsCollapsed(collapsed) {
+    state.mobileControlsCollapsed = Boolean(collapsed);
+    els.app.classList.toggle("mobile-controls-collapsed", state.mobileControlsCollapsed);
+    hideTimelineTooltip();
+    updateControlsPanelHeight();
+    updateMobileControlsToggle();
+  }
+
+  function updateMobileControlsToggle() {
+    if (!els.mobileControlsToggle) return;
+    const expanded = !state.mobileControlsCollapsed;
+    const label = expanded ? "Скрыть панель управления" : "Показать панель управления";
+    els.mobileControlsToggle.setAttribute("aria-label", label);
+    els.mobileControlsToggle.setAttribute("title", label);
+    els.mobileControlsToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+  }
+
   function wireEvents() {
     els.playToggle.addEventListener("click", () => guarded(togglePlayback));
     els.centerPlay.addEventListener("click", () => guarded(togglePlayback));
@@ -242,6 +282,7 @@
     els.speedSelect.addEventListener("change", applySelectedPlaybackRate);
     els.selectionToggle.addEventListener("click", () => guarded(toggleExportSelectionMode));
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
+    els.mobileControlsToggle?.addEventListener("click", toggleMobileControls);
     [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
       button?.addEventListener("click", toggleMute);
     });
@@ -299,6 +340,7 @@
     document.addEventListener("pointercancel", handleDocumentPointerRelease, { passive: true });
     document.addEventListener("click", closePlaybackModeMenu);
     window.addEventListener("resize", redrawInitialPreview);
+    window.addEventListener("resize", updateControlsPanelHeight);
     window.addEventListener("resize", updateFullscreenControlsVisibility);
     window.addEventListener("beforeunload", cleanup);
   }
@@ -2929,6 +2971,7 @@
     if (state.motionTimer) window.clearInterval(state.motionTimer);
     if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
     if (state.liveTimer) window.clearInterval(state.liveTimer);
+    state.controlsResizeObserver?.disconnect();
     document.removeEventListener("keydown", handleDocumentKeyboard);
     document.removeEventListener("click", closePlaybackModeMenu);
   }
