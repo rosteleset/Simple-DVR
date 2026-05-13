@@ -238,13 +238,15 @@ defmodule SesameDvr.Retention.CleanerTest do
            ] = Map.fetch!(hours, "2026/04/27/09")
   end
 
-  test "keeps current and previous multi-volume hours during cleanup", %{dvr_root: dvr_root} do
+  test "cleans expired segments inside current and previous multi-volume hours", %{
+    dvr_root: dvr_root
+  } do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
     camera = %Camera{
-      name: "cam-active-hour",
+      name: "cam-active-hour-retention",
       source: "rtsp://example.invalid/stream",
-      retention_days: 0
+      retention_days: 0.01
     }
 
     config = storage_config(volume, [camera])
@@ -253,19 +255,25 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     old = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:59:00Z])
     previous = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 11:59:00Z])
-    current = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:01:00Z])
+    current_expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:01:00Z])
+
+    current_retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:20:00Z])
 
     assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
 
     Cleaner.cleanup(config, now_ms)
 
     refute File.exists?(old)
-    assert File.exists?(previous)
-    assert File.exists?(current)
+    refute File.exists?(previous)
+    refute File.exists?(current_expired)
+    assert File.exists?(current_retained)
 
-    assert {:ok, %{cameras: %{"cam-active-hour" => hours}}} = GlobalCatalog.load(volume)
+    assert {:ok, %{cameras: %{"cam-active-hour-retention" => hours}}} =
+             GlobalCatalog.load(volume)
+
     refute Map.has_key?(hours, "2026/04/27/10")
-    assert Map.has_key?(hours, "2026/04/27/11")
     assert Map.has_key?(hours, "2026/04/27/12")
   end
 

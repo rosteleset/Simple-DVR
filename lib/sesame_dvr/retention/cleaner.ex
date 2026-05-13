@@ -14,7 +14,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
-  @hour_ms 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
@@ -337,11 +336,21 @@ defmodule SesameDvr.Retention.Cleaner do
          result,
          active_paths
        ) do
-    if active_archive_hour?(hour_key, now_ms) or active_path_under?(active_paths, hour_path) do
-      result
-    else
-      case StorageLayout.hour_end_ms(hour_key) do
-        {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
+    case StorageLayout.hour_end_ms(hour_key) do
+      {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
+        if active_path_under?(active_paths, hour_path) do
+          cleanup_storage_hour_segments(
+            volume,
+            camera_name,
+            base_dir,
+            hour_key,
+            hour_path,
+            retention_ms,
+            now_ms,
+            result,
+            active_paths
+          )
+        else
           before_dirs_left = result.expired_dirs_left
           result = delete_expired_hour_dir(hour_key, hour_path, result)
 
@@ -350,95 +359,114 @@ defmodule SesameDvr.Retention.Cleaner do
           end
 
           result
+        end
 
-        {:ok, _hour_end_ms} ->
-          before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
-          before_deleted_segment_paths = result.deleted_segment_paths
-          preview_dir_exists? = File.dir?(Path.join(hour_path, ".previews"))
+      {:ok, _hour_end_ms} ->
+        cleanup_storage_hour_segments(
+          volume,
+          camera_name,
+          base_dir,
+          hour_key,
+          hour_path,
+          retention_ms,
+          now_ms,
+          result,
+          active_paths
+        )
 
-          {result, index_update_mode} =
-            case retention_hour_index_segments(hour_path) do
-              {:ok, %{segments: segments}} ->
-                result =
-                  Enum.reduce_while(segments, result, fn segment, result ->
-                    case cleanup_storage_index_segment(
-                           hour_key,
-                           hour_path,
-                           segment,
-                           retention_ms,
-                           now_ms,
-                           result,
-                           preview_dir_exists?
-                         ) do
-                      {:cont, result} -> {:cont, result}
-                      {:halt, result} -> {:halt, result}
-                    end
-                  end)
-
-                {result, :indexed}
-
-              _error ->
-                result =
-                  hour_path
-                  |> safe_ls()
-                  |> Enum.reduce_while(result, fn file_name, result ->
-                    case cleanup_storage_segment(
-                           hour_key,
-                           hour_path,
-                           file_name,
-                           nil,
-                           retention_ms,
-                           now_ms,
-                           result,
-                           preview_dir_exists?
-                         ) do
-                      {:cont, result} -> {:cont, result}
-                      {:halt, result} -> {:halt, result}
-                    end
-                  end)
-
-                {result, :rebuild}
-            end
-
-          if MapSet.member?(result.changed_hour_keys, hour_key) and not before_hour_changed? do
-            deleted_filenames =
-              result.deleted_segment_paths
-              |> MapSet.difference(before_deleted_segment_paths)
-              |> Enum.map(&Path.basename/1)
-
-            _ =
-              case index_update_mode do
-                :indexed ->
-                  HourIndex.delete_segments(camera_name, hour_key, hour_path, deleted_filenames,
-                    fingerprint_samples: false,
-                    hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
-                  )
-
-                :rebuild ->
-                  HourIndex.rebuild(camera_name, hour_key, hour_path,
-                    fingerprint_samples: false,
-                    hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
-                  )
-              end
-
-            remove_empty_dir(Path.join(hour_path, ".previews"))
-            remove_empty_dir(hour_path)
-            prune_empty_parent_dirs(hour_path, base_dir)
-          end
-
-          result
-
-        {:error, _reason} ->
-          result
-      end
+      {:error, _reason} ->
+        result
     end
   end
 
-  defp active_archive_hour?(hour_key, now_ms) do
-    case StorageLayout.hour_end_ms(hour_key) do
-      {:ok, hour_end_ms} -> now_ms - hour_end_ms <= @hour_ms
-      {:error, _reason} -> false
+  defp cleanup_storage_hour_segments(
+         volume,
+         camera_name,
+         base_dir,
+         hour_key,
+         hour_path,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths
+       ) do
+    before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
+    before_deleted_segment_paths = result.deleted_segment_paths
+    preview_dir_exists? = File.dir?(Path.join(hour_path, ".previews"))
+
+    {result, index_update_mode} =
+      case retention_hour_index_segments(hour_path) do
+        {:ok, %{segments: segments}} ->
+          result =
+            Enum.reduce_while(segments, result, fn segment, result ->
+              case cleanup_storage_index_segment(
+                     hour_key,
+                     hour_path,
+                     segment,
+                     retention_ms,
+                     now_ms,
+                     result,
+                     preview_dir_exists?,
+                     active_paths
+                   ) do
+                {:cont, result} -> {:cont, result}
+                {:halt, result} -> {:halt, result}
+              end
+            end)
+
+          {result, :indexed}
+
+        _error ->
+          result =
+            hour_path
+            |> safe_ls()
+            |> Enum.reduce_while(result, fn file_name, result ->
+              case cleanup_storage_segment(
+                     hour_key,
+                     hour_path,
+                     file_name,
+                     nil,
+                     retention_ms,
+                     now_ms,
+                     result,
+                     preview_dir_exists?,
+                     active_paths
+                   ) do
+                {:cont, result} -> {:cont, result}
+                {:halt, result} -> {:halt, result}
+              end
+            end)
+
+          {result, :rebuild}
+      end
+
+    if MapSet.member?(result.changed_hour_keys, hour_key) and not before_hour_changed? do
+      deleted_filenames =
+        result.deleted_segment_paths
+        |> MapSet.difference(before_deleted_segment_paths)
+        |> Enum.map(&Path.basename/1)
+
+      _ =
+        case index_update_mode do
+          :indexed ->
+            HourIndex.delete_segments(camera_name, hour_key, hour_path, deleted_filenames,
+              fingerprint_samples: false,
+              hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+            )
+
+          :rebuild ->
+            HourIndex.rebuild(camera_name, hour_key, hour_path,
+              fingerprint_samples: false,
+              hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+            )
+        end
+
+      remove_empty_dir(Path.join(hour_path, ".previews"))
+      remove_empty_dir(hour_path)
+      prune_empty_parent_dirs(hour_path, base_dir)
     end
+
+    result
   end
 
   defp active_write_paths_by_volume_camera(status_snapshot) do
@@ -484,7 +512,8 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         preview_dir_exists?
+         preview_dir_exists?,
+         active_paths
        )
        when is_map(segment) do
     segment_unix_ms =
@@ -507,7 +536,8 @@ defmodule SesameDvr.Retention.Cleaner do
       retention_ms,
       now_ms,
       result,
-      preview_dir_exists?
+      preview_dir_exists?,
+      active_paths
     )
   end
 
@@ -518,7 +548,8 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         preview_dir_exists?
+         preview_dir_exists?,
+         active_paths
        ) do
     cleanup_storage_segment(
       hour_key,
@@ -528,7 +559,8 @@ defmodule SesameDvr.Retention.Cleaner do
       retention_ms,
       now_ms,
       result,
-      preview_dir_exists?
+      preview_dir_exists?,
+      active_paths
     )
   end
 
@@ -540,7 +572,8 @@ defmodule SesameDvr.Retention.Cleaner do
          _retention_ms,
          _now_ms,
          result,
-         _preview_dir_exists?
+         _preview_dir_exists?,
+         _active_paths
        )
        when not is_binary(file_name) do
     {:cont, result}
@@ -554,16 +587,22 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         preview_dir_exists?
+         preview_dir_exists?,
+         active_paths
        ) do
     case retention_segment_unix_ms(file_name, segment_unix_ms) do
       {:ok, segment_unix_ms} when now_ms - segment_unix_ms > retention_ms ->
         segment_path = Path.join(hour_path, file_name)
 
-        deleted_count_before = MapSet.size(result.deleted_segment_paths)
-        result = delete_expired_file(segment_path, result)
-        delete_adjacent_previews(hour_path, file_name, preview_dir_exists?)
-        result = maybe_mark_changed_hour(result, hour_key, deleted_count_before)
+        result =
+          if active_path?(active_paths, segment_path) do
+            result
+          else
+            deleted_count_before = MapSet.size(result.deleted_segment_paths)
+            result = delete_expired_file(segment_path, result)
+            delete_adjacent_previews(hour_path, file_name, preview_dir_exists?)
+            maybe_mark_changed_hour(result, hour_key, deleted_count_before)
+          end
 
         if cleanup_budget_exhausted?(result) do
           {:halt, result}
@@ -577,6 +616,10 @@ defmodule SesameDvr.Retention.Cleaner do
       {:error, _reason} ->
         {:cont, result}
     end
+  end
+
+  defp active_path?(active_paths, path) do
+    MapSet.member?(active_paths, Path.expand(path))
   end
 
   defp retention_segment_unix_ms(_file_name, unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
