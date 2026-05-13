@@ -166,6 +166,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.storage_catalog_job(conn, job_id)
   end
 
+  post "/api/storage/catalog-jobs/:job_id/concurrency" do
+    SystemController.storage_catalog_job_concurrency(conn, job_id)
+  end
+
   post "/api/storage/volumes/:volume_id/audit" do
     SystemController.audit_storage_volume(conn, volume_id)
   end

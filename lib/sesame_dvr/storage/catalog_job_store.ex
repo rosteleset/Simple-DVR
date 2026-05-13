@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   alias SesameDvr.Config
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.GlobalCatalog
 
   @max_jobs 100
   @progress_log_interval_ms 5_000
@@ -27,6 +28,18 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     GenServer.call(__MODULE__, {:get, job_id})
   catch
     :exit, _reason -> {:error, :not_found}
+  end
+
+  def set_concurrency(job_id, value) when is_binary(job_id) do
+    GenServer.call(__MODULE__, {:set_concurrency, job_id, value})
+  catch
+    :exit, _reason -> {:error, :not_found}
+  end
+
+  def current_concurrency(job_id) when is_binary(job_id) do
+    GenServer.call(__MODULE__, {:current_concurrency, job_id}, 1_000)
+  catch
+    :exit, _reason -> nil
   end
 
   def update_progress(job_id, progress) when is_binary(job_id) and is_map(progress) do
@@ -94,6 +107,49 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   end
 
   @impl true
+  def handle_call({:set_concurrency, job_id, value}, _from, state) do
+    case Map.fetch(state.jobs, job_id) do
+      {:ok, %{status: "running"} = job} ->
+        case normalize_catalog_concurrency(value, Map.get(job, :progress, %{})) do
+          {:ok, concurrency} ->
+            now = now_iso()
+
+            job =
+              job
+              |> Map.put(:updatedAt, now)
+              |> Map.update(:progress, %{}, fn progress ->
+                (progress || %{})
+                |> Map.put(:catalogConcurrency, concurrency)
+                |> Map.put(:catalogConcurrencyTarget, concurrency)
+              end)
+
+            log_concurrency_changed(job)
+            {:reply, {:ok, public_job(job)}, put_job(state, job)}
+
+          {:error, reason} ->
+            {:reply, {:error, reason}, state}
+        end
+
+      {:ok, _job} ->
+        {:reply, {:error, :not_running}, state}
+
+      :error ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:current_concurrency, job_id}, _from, state) do
+    value =
+      case Map.fetch(state.jobs, job_id) do
+        {:ok, job} -> effective_catalog_concurrency(Map.get(job, :progress, %{}))
+        :error -> nil
+      end
+
+    {:reply, value, state}
+  end
+
+  @impl true
   def handle_cast({:update_progress, job_id, progress}, state) do
     case Map.fetch(state.jobs, job_id) do
       {:ok, %{status: "running"} = job} ->
@@ -135,7 +191,13 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       update_progress(job_id, update)
     end
 
-    opts = Keyword.put(opts, :progress, progress)
+    opts =
+      opts
+      |> Keyword.put(:progress, progress)
+      |> Keyword.put(:catalog_camera_concurrency_provider, fn ->
+        current_concurrency(job_id)
+      end)
+
     complete(job_id, CatalogAudit.audit_volume(config, volume_id, opts))
   rescue
     error ->
@@ -225,9 +287,35 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       cameraHoursDone: Map.get(progress, :cameraHoursDone),
       cameraHoursTotal: Map.get(progress, :cameraHoursTotal),
       catalogConcurrency: Map.get(progress, :catalogConcurrency),
+      catalogConcurrencyTarget: Map.get(progress, :catalogConcurrencyTarget),
+      catalogConcurrencyActive: Map.get(progress, :catalogConcurrencyActive),
+      catalogConcurrencyMin: Map.get(progress, :catalogConcurrencyMin),
+      catalogConcurrencyMax: Map.get(progress, :catalogConcurrencyMax),
       hours: Map.get(progress, :hours),
       segments: Map.get(progress, :segments)
     })
+  end
+
+  defp log_concurrency_changed(job) do
+    progress = Map.get(job, :progress, %{})
+
+    EventLogStore.append(
+      :info,
+      "Storage volume catalog job concurrency changed: #{job.volumeId}",
+      %{
+        source: "storage",
+        event: "storage_volume_catalog_job_concurrency_changed",
+        jobId: job.id,
+        action: job.action,
+        dryRun: job.dryRun,
+        volumeId: job.volumeId,
+        status: job.status,
+        catalogConcurrency: Map.get(progress, :catalogConcurrency),
+        catalogConcurrencyTarget: Map.get(progress, :catalogConcurrencyTarget),
+        catalogConcurrencyMin: Map.get(progress, :catalogConcurrencyMin),
+        catalogConcurrencyMax: Map.get(progress, :catalogConcurrencyMax)
+      }
+    )
   end
 
   defp log_completed(%{result: report} = job) do
@@ -324,6 +412,8 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   defp public_job(job), do: Map.drop(job, [:lastProgressLogMs])
 
   defp initial_progress(action, volume_id) do
+    limits = GlobalCatalog.concurrency_limits()
+
     %{
       phase: "queued",
       action: action,
@@ -333,10 +423,69 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       camerasTotal: 0,
       cameraHoursDone: 0,
       cameraHoursTotal: 0,
+      catalogConcurrency: limits.default,
+      catalogConcurrencyTarget: limits.default,
+      catalogConcurrencyMin: limits.min,
+      catalogConcurrencyMax: limits.max,
+      catalogConcurrencyActive: 0,
       hours: 0,
       segments: 0
     }
   end
+
+  defp normalize_catalog_concurrency(value, progress) do
+    limits = catalog_concurrency_limits(progress)
+
+    case parse_concurrency(value) do
+      nil ->
+        {:error, :invalid_concurrency}
+
+      parsed ->
+        {:ok, parsed |> min(limits.max) |> max(limits.min)}
+    end
+  end
+
+  defp effective_catalog_concurrency(progress) when is_map(progress) do
+    limits = catalog_concurrency_limits(progress)
+
+    (Map.get(progress, :catalogConcurrencyTarget) ||
+       Map.get(progress, :catalogConcurrency) ||
+       limits.default)
+    |> parse_concurrency()
+    |> case do
+      nil -> limits.default
+      parsed -> parsed |> min(limits.max) |> max(limits.min)
+    end
+  end
+
+  defp effective_catalog_concurrency(_progress) do
+    GlobalCatalog.concurrency_limits().default
+  end
+
+  defp catalog_concurrency_limits(progress) when is_map(progress) do
+    defaults = GlobalCatalog.concurrency_limits()
+    min_value = parse_concurrency(Map.get(progress, :catalogConcurrencyMin)) || defaults.min
+    max_value = parse_concurrency(Map.get(progress, :catalogConcurrencyMax)) || defaults.max
+
+    %{
+      min: max(min_value, 1),
+      max: max(max_value, max(min_value, 1)),
+      default: defaults.default
+    }
+  end
+
+  defp catalog_concurrency_limits(_progress), do: GlobalCatalog.concurrency_limits()
+
+  defp parse_concurrency(value) when is_integer(value), do: value
+
+  defp parse_concurrency(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> parsed
+      _other -> nil
+    end
+  end
+
+  defp parse_concurrency(_value), do: nil
 
   defp normalize_progress(progress) do
     progress

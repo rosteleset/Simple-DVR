@@ -89,6 +89,46 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
     end)
   end
 
+  test "rebuild camera concurrency can be changed while job is running" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    target_concurrency = min(2, GlobalCatalog.concurrency_limits(3).max)
+    {:ok, progress} = Agent.start(fn -> [] end)
+    {:ok, concurrency} = Agent.start(fn -> 1 end)
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam2", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam3", "2026/05/09/12", first_ms)
+
+    progress_fun = fn update ->
+      if Map.get(update, :phase) == "camera_done" and Map.get(update, :camerasDone) == 1 do
+        Agent.update(concurrency, fn _value -> target_concurrency end)
+      end
+
+      Agent.update(progress, &[update | &1])
+    end
+
+    assert {:ok, catalog} =
+             GlobalCatalog.rebuild(volume,
+               catalog_camera_concurrency: 1,
+               catalog_camera_concurrency_provider: fn -> Agent.get(concurrency, & &1) end,
+               progress: progress_fun
+             )
+
+    assert Map.keys(catalog.cameras) |> Enum.sort() == ["cam1", "cam2", "cam3"]
+
+    updates = Agent.get(progress, & &1)
+    assert Enum.any?(updates, &(Map.get(&1, :catalogConcurrency) == target_concurrency))
+    assert Enum.any?(updates, &(Map.get(&1, :camerasDone) == 1))
+
+    on_exit(fn ->
+      Agent.stop(progress)
+      Agent.stop(concurrency)
+      File.rm_rf(root)
+    end)
+  end
+
   test "upserts a single hour without rebuilding the whole catalog" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}

@@ -2323,6 +2323,8 @@
 
     if (job) {
       block.appendChild(storageCatalogJobProgress(job));
+      const concurrencyControl = storageCatalogJobConcurrencyControl(job);
+      if (concurrencyControl) block.appendChild(concurrencyControl);
     }
 
     const details = document.createElement("details");
@@ -2341,6 +2343,7 @@
         (job ? job.dryRun : report.dryRun) ? tr("storageOperationDryRun", "проверка без записи") : tr("storageOperationWrite", "пересборка с записью")
       ],
       [tr("storageOperationCameras", "Камеры"), storageCatalogCameraValue(volume, progress)],
+      job ? [tr("storageOperationCatalogConcurrency", "Шедуллеры"), storageCatalogConcurrencyValue(progress)] : null,
       [tr("storageOperationHours", "Часы"), formatNumber(volume.hours || progress.hours || 0)],
       [tr("storageOperationSegments", "Сегменты"), formatNumber(volume.segments || progress.segments || 0)],
       [tr("storageOperationRetentionPending", "Ожидает очистки"), formatNumber(volume.retentionPending || 0)],
@@ -2389,6 +2392,59 @@
     });
 
     wrap.append(bar, label);
+    return wrap;
+  }
+
+  function storageCatalogJobConcurrencyControl(job) {
+    if (!job || job.status !== "running" || !job.id) return null;
+    const progress = job.progress || {};
+    const min = boundedInteger(progress.catalogConcurrencyMin, 1, 1, Number.MAX_SAFE_INTEGER);
+    const max = boundedInteger(progress.catalogConcurrencyMax, min, min, Number.MAX_SAFE_INTEGER);
+    if (max <= min) return null;
+    const value = boundedInteger(
+      progress.catalogConcurrencyTarget || progress.catalogConcurrency,
+      min,
+      min,
+      max
+    );
+    const active = Number(progress.catalogConcurrencyActive);
+
+    const wrap = document.createElement("div");
+    wrap.className = "storage-volume-operation-concurrency";
+
+    const title = document.createElement("span");
+    title.textContent = tr("storageCatalogSchedulers", "Шедуллеры пересборки");
+
+    const input = document.createElement("input");
+    input.type = "range";
+    input.min = String(min);
+    input.max = String(max);
+    input.step = "1";
+    input.value = String(value);
+    input.setAttribute("aria-label", title.textContent);
+
+    const valueEl = document.createElement("strong");
+    const renderValue = () => {
+      const current = boundedInteger(input.value, value, min, max);
+      valueEl.textContent = tr("storageCatalogSchedulersValue", "{value} / {max}", {
+        value: current,
+        max
+      });
+      if (Number.isFinite(active) && active >= 0) {
+        valueEl.title = tr("storageCatalogSchedulersActiveValue", "{active} активно / {value} задано", {
+          active: formatNumber(active),
+          value: current
+        });
+      }
+    };
+    renderValue();
+
+    input.addEventListener("input", renderValue);
+    input.addEventListener("change", () => {
+      guarded(() => updateStorageCatalogJobConcurrency(job.id, input.value));
+    });
+
+    wrap.append(title, input, valueEl);
     return wrap;
   }
 
@@ -2469,6 +2525,32 @@
       return `${formatNumber(progress.camerasDone || 0)} / ${formatNumber(progress.camerasTotal)}`;
     }
     return "0";
+  }
+
+  function storageCatalogConcurrencyValue(progress) {
+    const target = Number(progress.catalogConcurrencyTarget || progress.catalogConcurrency);
+    const active = Number(progress.catalogConcurrencyActive);
+    const max = Number(progress.catalogConcurrencyMax);
+    if (!Number.isFinite(target) || target <= 0) return "-";
+    if (Number.isFinite(active) && active >= 0 && active !== target) {
+      return tr("storageCatalogSchedulersDetailValue", "{active} активно / {target} задано", {
+        active: formatNumber(active),
+        target: formatNumber(target)
+      });
+    }
+    if (Number.isFinite(max) && max > 0) {
+      return tr("storageCatalogSchedulersValue", "{value} / {max}", {
+        value: formatNumber(target),
+        max: formatNumber(max)
+      });
+    }
+    return formatNumber(target);
+  }
+
+  function boundedInteger(value, fallback, min, max) {
+    const parsed = Number.parseInt(value, 10);
+    const number = Number.isFinite(parsed) ? parsed : fallback;
+    return Math.max(min, Math.min(max, number));
   }
 
   function storageProgressPhaseLabel(phase) {
@@ -2660,6 +2742,25 @@
     }
 
     if (hasRunning) scheduleStorageCatalogJobPoll();
+  }
+
+  async function updateStorageCatalogJobConcurrency(jobId, value) {
+    if (!jobId) return;
+    const concurrency = boundedInteger(value, 1, 1, Number.MAX_SAFE_INTEGER);
+    const result = await jsonApi(`/api/storage/catalog-jobs/${encodeURIComponent(jobId)}/concurrency`, "POST", {
+      concurrency
+    });
+    if (result && result.storageCatalogJob) {
+      rememberStorageCatalogJob(result.storageCatalogJob);
+      renderStorageVolumes();
+      if (result.storageCatalogJob.status === "running") scheduleStorageCatalogJobPoll();
+      const progress = result.storageCatalogJob.progress || {};
+      toast(
+        tr("storageCatalogSchedulersUpdated", "Шедуллеры пересборки: {value}", {
+          value: progress.catalogConcurrencyTarget || progress.catalogConcurrency || concurrency
+        })
+      );
+    }
   }
 
   function storageVolumeActionToast(action, result) {

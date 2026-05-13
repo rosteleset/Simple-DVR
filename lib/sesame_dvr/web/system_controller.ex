@@ -19,6 +19,8 @@ defmodule SesameDvr.Web.SystemController do
 
   import Plug.Conn
 
+  @max_body_bytes 64 * 1024
+
   def show(conn) do
     conn = fetch_query_params(conn)
 
@@ -223,6 +225,40 @@ defmodule SesameDvr.Web.SystemController do
     end
   end
 
+  def storage_catalog_job_concurrency(conn, job_id) do
+    with {:ok, params, conn} <- read_json_body(conn),
+         concurrency when is_integer(concurrency) <-
+           parse_int(params["concurrency"]) ||
+             parse_int(params["catalogConcurrency"]) ||
+             parse_int(params["schedulers"]) do
+      case CatalogJobStore.set_concurrency(job_id, concurrency) do
+        {:ok, job} ->
+          ControllerHelpers.send_json(conn, 200, %{storageCatalogJob: job})
+
+        {:error, :not_found} ->
+          ControllerHelpers.send_json(conn, 404, %{
+            error: "storage_catalog_job_not_found",
+            jobId: job_id
+          })
+
+        {:error, :not_running} ->
+          ControllerHelpers.send_json(conn, 409, %{
+            error: "storage_catalog_job_not_running",
+            jobId: job_id
+          })
+
+        {:error, :invalid_concurrency} ->
+          ControllerHelpers.send_json(conn, 422, %{error: "invalid_catalog_concurrency"})
+      end
+    else
+      {:error, _reason, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+
+      _other ->
+        ControllerHelpers.send_json(conn, 422, %{error: "invalid_catalog_concurrency"})
+    end
+  end
+
   def audit_storage_volume(conn, volume_id) do
     storage_volume_catalog_action(conn, volume_id, write: false)
   end
@@ -255,6 +291,8 @@ defmodule SesameDvr.Web.SystemController do
     storage_volume_drain_action(conn, volume_id)
   end
 
+  defp parse_int(value) when is_integer(value), do: value
+
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do
       {int, ""} -> int
@@ -263,6 +301,35 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp parse_int(_value), do: nil
+
+  defp read_json_body(conn) do
+    with {:ok, body, conn} <- read_body_chunks(conn, ""),
+         {:ok, decoded} <- Jason.decode(body),
+         true <- is_map(decoded) do
+      {:ok, decoded, conn}
+    else
+      _other -> {:error, :invalid_json, conn}
+    end
+  end
+
+  defp read_body_chunks(conn, acc) do
+    case Plug.Conn.read_body(conn, length: @max_body_bytes) do
+      {:ok, chunk, conn} ->
+        {:ok, acc <> chunk, conn}
+
+      {:more, chunk, conn} ->
+        next_acc = acc <> chunk
+
+        if byte_size(next_acc) > @max_body_bytes do
+          {:error, :too_large, conn}
+        else
+          read_body_chunks(conn, next_acc)
+        end
+
+      {:error, reason} ->
+        {:error, reason, conn}
+    end
+  end
 
   defp storage_volume_catalog_action(conn, volume_id, opts) do
     case Store.get() |> CatalogJobStore.start_volume_job(volume_id, opts) do
