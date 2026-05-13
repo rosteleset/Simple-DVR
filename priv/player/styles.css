@@ -386,25 +386,28 @@ video {
 
 .mobile-controls-toggle {
   position: absolute;
-  right: 12px;
-  bottom: calc(var(--controls-panel-height) + max(10px, env(safe-area-inset-bottom)));
+  bottom: calc(var(--controls-panel-height) + max(4px, env(safe-area-inset-bottom)));
+  left: 50%;
   z-index: 12;
   display: none;
-  width: 42px;
-  height: 34px;
+  width: 48px;
+  height: 16px;
   place-items: center;
-  border-color: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.18);
   border-radius: 999px;
-  background: rgba(23, 25, 29, 0.78);
+  background: rgba(23, 25, 29, 0.62);
   color: #fff;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
   backdrop-filter: blur(8px);
+  transform: translateX(-50%);
 }
 
-.mobile-controls-toggle svg {
+.mobile-controls-toggle span {
   width: 24px;
-  height: 24px;
-  fill: currentColor;
+  height: 3px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.82;
 }
 
 .player-app.no-dvr .timeline-panel,
@@ -1080,10 +1083,10 @@ video {
   }
 
   .player-app.mobile-controls-collapsed .mobile-controls-toggle {
-    bottom: max(10px, env(safe-area-inset-bottom));
+    bottom: max(6px, env(safe-area-inset-bottom));
   }
 
-  .player-app.mobile-controls-collapsed .mobile-controls-toggle svg {
-    transform: rotate(180deg);
+  .player-app.mobile-controls-collapsed .mobile-controls-toggle {
+    height: 18px;
   }
 }
