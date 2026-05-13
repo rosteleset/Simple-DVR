@@ -11,8 +11,11 @@
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
+  const MOTION_AGGREGATION_TARGET_PX = 4;
+  const MOTION_AGGREGATION_MIN_SECONDS = 2;
+  const MOTION_AGGREGATION_MAX_SECONDS = 1800;
   const INITIAL_TIMELINE_WINDOW_SECONDS = 12 * 3600;
-  const MOTION_PLAYBACK_LOOKAHEAD_SECONDS = 6 * 3600;
+  const MOTION_PLAYBACK_LOOKAHEAD_SECONDS = 3600;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
   const MOTION_PLAYBACK_MERGE_GAP_SECONDS = 10;
   const SEEK_STEP_SECONDS = 30;
@@ -520,22 +523,32 @@
   function ensureMotionIntervalsForView() {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return;
     const key = motionViewKey();
-    if (!key || state.motionLoadedKey === key || state.motionLoadingKey === key) return;
+    if (!key) {
+      state.motionIntervals = [];
+      state.motionLoadedKey = null;
+      state.motionLoadingKey = null;
+      return;
+    }
+    if (state.motionLoadedKey === key || state.motionLoadingKey === key) return;
     if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
     state.motionLoadTimer = window.setTimeout(() => loadMotionIntervals(key), 120);
   }
 
   async function loadMotionIntervals(key = motionViewKey()) {
     if (!key || state.motionLoadingKey === key) return;
-    const [from, to] = key.split(":").map((value) => Number(value));
-    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return;
+    const view = parseMotionViewKey(key);
+    if (!view) return;
 
     state.motionLoadingKey = key;
     const requestSeq = ++state.motionRequestSeq;
 
     try {
-      const path =
-        `/${encodeURIComponent(state.cameraName)}/motion_events.json?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      const params = new URLSearchParams({
+        from: String(view.from),
+        to: String(view.to)
+      });
+      if (view.bucket > 0) params.set("bucket", String(view.bucket));
+      const path = `/${encodeURIComponent(state.cameraName)}/motion_events.json?${params.toString()}`;
       const intervals = await fetchMotionIntervals(path);
       if (requestSeq !== state.motionRequestSeq) return;
 
@@ -561,9 +574,46 @@
 
   function motionViewKey() {
     if (!state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return null;
-    const from = Math.floor(state.viewStart / MOTION_VIEW_BUCKET_SECONDS) * MOTION_VIEW_BUCKET_SECONDS;
-    const to = Math.ceil(state.viewEnd / MOTION_VIEW_BUCKET_SECONDS) * MOTION_VIEW_BUCKET_SECONDS;
-    return `${from}:${to}`;
+    const bounds = motionVisibleDayBounds();
+    if (!bounds) return null;
+    return `${bounds.from}:${bounds.to}:${motionAggregationSeconds()}`;
+  }
+
+  function parseMotionViewKey(key) {
+    const [from, to, bucket = 0] = String(key).split(":").map((value) => Number(value));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(bucket) || to <= from) return null;
+    return { from, to, bucket: Math.max(0, Math.floor(bucket)) };
+  }
+
+  function motionVisibleDayBounds() {
+    const nowBucket = Math.ceil(nowUnix() / MOTION_VIEW_BUCKET_SECONDS) * MOTION_VIEW_BUCKET_SECONDS;
+    const from = startOfLocalDayUnix(state.viewStart);
+    const dayTo = startOfNextLocalDayUnix(state.viewEnd);
+    const to = Math.min(dayTo, nowBucket);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+    return { from, to };
+  }
+
+  function startOfLocalDayUnix(unix) {
+    const date = new Date(Number(unix) * 1000);
+    date.setHours(0, 0, 0, 0);
+    return Math.floor(date.getTime() / 1000);
+  }
+
+  function startOfNextLocalDayUnix(unix) {
+    const date = new Date(Number(unix) * 1000);
+    date.setHours(0, 0, 0, 0);
+    date.setDate(date.getDate() + 1);
+    return Math.floor(date.getTime() / 1000);
+  }
+
+  function motionAggregationSeconds() {
+    if (!els.timeline || !state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return 0;
+    const width = Math.max(1, Math.floor(els.timeline.clientWidth || els.timelineTrack.clientWidth || 0));
+    const secondsPerPixel = (state.viewEnd - state.viewStart) / width;
+    const bucket = Math.round(secondsPerPixel * MOTION_AGGREGATION_TARGET_PX);
+    if (bucket < MOTION_AGGREGATION_MIN_SECONDS) return 0;
+    return Math.min(MOTION_AGGREGATION_MAX_SECONDS, bucket);
   }
 
   function invalidateMotionIntervals() {
@@ -899,16 +949,19 @@
   }
 
   async function findNextMotionPlaybackWindow(unix) {
-    await ensureMotionPlaybackWindows(unix);
-    let window = nextMotionPlaybackWindow(unix);
-    if (window) return window;
+    const max = Math.floor(lastRangeEnd());
+    let searchFrom = unix;
 
-    if (state.motionPlaybackLoadedTo != null && state.motionPlaybackLoadedTo < Math.floor(lastRangeEnd())) {
-      await ensureMotionPlaybackWindows(state.motionPlaybackLoadedTo + 1);
-      window = nextMotionPlaybackWindow(unix);
+    while (searchFrom <= max) {
+      await ensureMotionPlaybackWindows(searchFrom);
+      const window = nextMotionPlaybackWindow(unix);
+      if (window) return window;
+
+      if (state.motionPlaybackLoadedTo == null || state.motionPlaybackLoadedTo >= max) return null;
+      searchFrom = state.motionPlaybackLoadedTo + 1;
     }
 
-    return window;
+    return null;
   }
 
   async function jumpToMotionPlaybackWindow(window) {

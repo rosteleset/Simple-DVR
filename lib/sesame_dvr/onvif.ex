@@ -20,6 +20,7 @@ defmodule SesameDvr.Onvif do
   @max_page_size 200
   @max_capability_batch_size 200
   @max_event_subscription_batch_size 200
+  @max_motion_timeline_bucket_seconds 1_800
   @event_state_filters ~w(on off running error stopped)
   @capability_tags [
     {"Analytics", "analytics"},
@@ -293,6 +294,7 @@ defmodule SesameDvr.Onvif do
 
   def motion_timeline_for_stream(camera_name, params \\ %{}) when is_binary(camera_name) do
     {from, to} = motion_timeline_bounds(params)
+    bucket_seconds = motion_timeline_bucket_seconds(params)
 
     devices =
       Store.onvif_devices()
@@ -301,12 +303,14 @@ defmodule SesameDvr.Onvif do
     intervals =
       devices
       |> Enum.flat_map(&motion_timeline_device_intervals(&1, from, to))
+      |> aggregate_motion_timeline_intervals(bucket_seconds)
       |> Enum.sort_by(&{&1.from, &1.deviceId, &1.state})
 
     %{
       stream: camera_name,
       from: from,
       to: to,
+      bucketSeconds: bucket_seconds,
       devices: Enum.map(devices, &motion_timeline_device_json/1),
       intervals: intervals
     }
@@ -323,6 +327,31 @@ defmodule SesameDvr.Onvif do
       {from, from + 1}
     end
   end
+
+  defp motion_timeline_bucket_seconds(params) do
+    case integer_param(
+           params["bucket"] || params[:bucket] || params["bucketSeconds"] ||
+             params[:bucket_seconds]
+         ) do
+      value when is_integer(value) and value > 0 ->
+        min(value, @max_motion_timeline_bucket_seconds)
+
+      _other ->
+        0
+    end
+  end
+
+  defp integer_param(value) when is_integer(value), do: value
+  defp integer_param(value) when is_float(value), do: trunc(value)
+
+  defp integer_param(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {integer, ""} -> integer
+      _other -> nil
+    end
+  end
+
+  defp integer_param(_value), do: nil
 
   defp motion_timeline_device_intervals(%OnvifDevice{} = device, from, to) do
     points =
@@ -460,6 +489,99 @@ defmodule SesameDvr.Onvif do
     |> Enum.reverse()
     |> Enum.sort_by(&{&1.from, &1.deviceId, &1.state})
   end
+
+  defp aggregate_motion_timeline_intervals(intervals, bucket_seconds)
+       when not is_integer(bucket_seconds) or bucket_seconds <= 0,
+       do: intervals
+
+  defp aggregate_motion_timeline_intervals(intervals, bucket_seconds) do
+    intervals
+    |> aggregate_motion_timeline_state("unavailable", bucket_seconds, ["motion", "idle"])
+    |> aggregate_motion_timeline_state("motion", bucket_seconds, ["idle"])
+    |> merge_motion_timeline_intervals()
+  end
+
+  defp aggregate_motion_timeline_state(intervals, state, bucket_seconds, covered_states) do
+    blockers_by_device =
+      intervals
+      |> Enum.reject(&(&1.state == state or &1.state in covered_states))
+      |> Enum.group_by(& &1.deviceId)
+
+    targets =
+      intervals
+      |> Enum.filter(&(&1.state == state))
+      |> merge_motion_timeline_intervals_by_gap(bucket_seconds, blockers_by_device)
+
+    targets_by_device = Enum.group_by(targets, & &1.deviceId)
+
+    others =
+      intervals
+      |> Enum.reject(&(&1.state == state))
+      |> Enum.flat_map(fn interval ->
+        covers = Map.get(targets_by_device, interval.deviceId, [])
+
+        if interval.state in covered_states do
+          subtract_motion_timeline_covers(interval, covers)
+        else
+          [interval]
+        end
+      end)
+
+    targets ++ others
+  end
+
+  defp merge_motion_timeline_intervals_by_gap(intervals, gap_seconds, blockers_by_device) do
+    intervals
+    |> Enum.sort_by(&{&1.deviceId, &1.state, &1.from})
+    |> Enum.reduce([], fn interval, acc ->
+      case acc do
+        [last | rest] ->
+          blockers = Map.get(blockers_by_device, interval.deviceId, [])
+
+          if last.deviceId == interval.deviceId and last.state == interval.state and
+               interval.from <= last.to + gap_seconds and
+               not motion_timeline_blocked?(blockers, last.to, interval.from) do
+            end_unix = max(last.to, interval.to)
+            [%{last | to: end_unix, duration: end_unix - last.from} | rest]
+          else
+            [interval | acc]
+          end
+
+        [] ->
+          [interval]
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp motion_timeline_blocked?(_blockers, from, to) when to <= from, do: false
+
+  defp motion_timeline_blocked?(blockers, from, to) do
+    Enum.any?(blockers, &(&1.from < to and &1.to > from))
+  end
+
+  defp subtract_motion_timeline_covers(interval, covers) do
+    Enum.reduce(covers, [interval], fn cover, pieces ->
+      Enum.flat_map(pieces, &subtract_motion_timeline_cover(&1, cover))
+    end)
+  end
+
+  defp subtract_motion_timeline_cover(interval, cover) do
+    if cover.to <= interval.from or cover.from >= interval.to do
+      [interval]
+    else
+      [
+        motion_timeline_piece(interval, interval.from, min(interval.to, cover.from)),
+        motion_timeline_piece(interval, max(interval.from, cover.to), interval.to)
+      ]
+      |> Enum.reject(&is_nil/1)
+    end
+  end
+
+  defp motion_timeline_piece(_interval, from, to) when to <= from, do: nil
+
+  defp motion_timeline_piece(interval, from, to),
+    do: %{interval | from: from, to: to, duration: to - from}
 
   defp motion_timeline_device_json(%OnvifDevice{} = device) do
     %{
