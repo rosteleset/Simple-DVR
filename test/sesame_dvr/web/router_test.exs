@@ -849,6 +849,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.status == 200
 
     assert [%{"ranges" => ranges}] = Jason.decode!(conn.resp_body)
+    assert Enum.any?(ranges, &(&1["from"] == first_unix and &1["duration"] == 8))
     assert Enum.any?(ranges, &(&1["from"] == hot_unix and &1["duration"] == 4))
   end
 

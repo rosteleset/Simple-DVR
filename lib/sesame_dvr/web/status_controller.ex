@@ -83,20 +83,49 @@ defmodule SesameDvr.Web.StatusController do
     :exit, _reason -> nil
   end
 
-  defp freshest_ranges(catalog_ranges, runtime_ranges) when not is_list(runtime_ranges) do
-    catalog_ranges
-  end
+  defp freshest_ranges(catalog_ranges, runtime_ranges) when not is_list(runtime_ranges),
+    do: catalog_ranges
 
   defp freshest_ranges(catalog_ranges, []), do: catalog_ranges
   defp freshest_ranges([], runtime_ranges), do: runtime_ranges
 
   defp freshest_ranges(catalog_ranges, runtime_ranges) do
     if ranges_end(runtime_ranges) > ranges_end(catalog_ranges) do
-      runtime_ranges
+      merge_ranges(catalog_ranges, runtime_ranges)
     else
       catalog_ranges
     end
   end
+
+  defp merge_ranges(left_ranges, right_ranges) do
+    (left_ranges ++ right_ranges)
+    |> Enum.flat_map(&range_bounds/1)
+    |> Enum.sort_by(fn {from, to} -> {from, to} end)
+    |> Enum.reduce([], &merge_range_bounds/2)
+    |> Enum.reverse()
+    |> Enum.map(fn {from, to} -> %{from: from, duration: to - from} end)
+  end
+
+  defp merge_range_bounds({from, to}, []), do: [{from, to}]
+
+  defp merge_range_bounds({from, to}, [{current_from, current_to} | rest])
+       when from <= current_to + 1 do
+    [{current_from, max(current_to, to)} | rest]
+  end
+
+  defp merge_range_bounds(range, acc), do: [range | acc]
+
+  defp range_bounds(%{from: from, duration: duration})
+       when is_number(from) and is_number(duration) and duration > 0 do
+    [{from, from + duration}]
+  end
+
+  defp range_bounds(%{"from" => from, "duration" => duration})
+       when is_number(from) and is_number(duration) and duration > 0 do
+    [{from, from + duration}]
+  end
+
+  defp range_bounds(_range), do: []
 
   defp ranges_end(ranges) when is_list(ranges) do
     ranges
