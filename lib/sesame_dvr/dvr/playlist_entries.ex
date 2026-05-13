@@ -8,22 +8,28 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Storage.ArchiveStorage
 
-  def build(config, camera_name, segment_entries) when is_binary(camera_name) do
+  def build(config, camera_name, segment_entries, opts \\ []) when is_binary(camera_name) do
     segments_root = ArchiveStorage.segments_root(config)
     init_resolver = InitMap.resolver(segments_root, camera_name)
 
     segment_entries
-    |> Enum.flat_map(&playlist_entry(config, camera_name, segments_root, init_resolver, &1))
+    |> Enum.flat_map(&playlist_entry(config, camera_name, segments_root, init_resolver, &1, opts))
     |> normalize_playlist_durations(config.segment_duration)
     |> mark_discontinuities(config.segment_duration)
   end
 
-  def build_from_segments_root(segments_root, segment_duration, camera_name, segment_entries)
+  def build_from_segments_root(
+        segments_root,
+        segment_duration,
+        camera_name,
+        segment_entries,
+        opts \\ []
+      )
       when is_binary(segments_root) and is_binary(camera_name) do
     init_resolver = InitMap.resolver(segments_root, camera_name)
 
     segment_entries
-    |> Enum.flat_map(&playlist_entry(nil, camera_name, segments_root, init_resolver, &1))
+    |> Enum.flat_map(&playlist_entry(nil, camera_name, segments_root, init_resolver, &1, opts))
     |> normalize_playlist_durations(segment_duration)
     |> mark_discontinuities(segment_duration)
   end
@@ -47,7 +53,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     end)
   end
 
-  defp playlist_entry(config, camera_name, segments_root, init_resolver, entry) do
+  defp playlist_entry(config, camera_name, segments_root, init_resolver, entry, opts) do
     relative = Map.fetch!(entry, :relative)
     segment_uri = segment_uri(config, camera_name, relative, entry)
 
@@ -62,16 +68,27 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       :unix
     ])
     |> Map.put(:segment_uri, segment_uri)
-    |> put_duration(config, camera_name, segments_root, init_resolver, entry)
-    |> put_init(config, camera_name, segments_root, init_resolver, entry, segment_uri)
+    |> put_duration(config, camera_name, segments_root, init_resolver, entry, opts)
+    |> put_init(config, camera_name, segments_root, init_resolver, entry, segment_uri, opts)
     |> List.wrap()
   end
 
-  defp put_duration(playlist_entry, config, camera_name, segments_root, init_resolver, entry) do
+  defp put_duration(
+         playlist_entry,
+         config,
+         camera_name,
+         segments_root,
+         init_resolver,
+         entry,
+         opts
+       ) do
     full_path = segment_full_path(config, camera_name, segments_root, entry)
 
     cond do
       Map.get(playlist_entry, :duration_exact) == true ->
+        playlist_entry
+
+      not hydrate_media_metadata?(opts) ->
         playlist_entry
 
       StorageLayout.self_initializing?(entry) ->
@@ -120,7 +137,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
          segments_root,
          init_resolver,
          entry,
-         segment_uri
+         segment_uri,
+         opts
        ) do
     if StorageLayout.self_initializing?(entry) do
       put_self_initializing_init(
@@ -129,7 +147,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
         camera_name,
         segments_root,
         entry,
-        segment_uri
+        segment_uri,
+        opts
       )
     else
       init_uri =
@@ -146,7 +165,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
          _camera_name,
          _segments_root,
          _entry,
-         segment_uri
+         segment_uri,
+         _opts
        )
        when is_map(init_byterange) and is_map(segment_byterange) do
     playlist_entry
@@ -160,23 +180,32 @@ defmodule SesameDvr.DVR.PlaylistEntries do
          camera_name,
          segments_root,
          entry,
-         segment_uri
+         segment_uri,
+         opts
        ) do
-    full_path = segment_full_path(config, camera_name, segments_root, entry)
+    if hydrate_media_metadata?(opts) do
+      full_path = segment_full_path(config, camera_name, segments_root, entry)
 
-    case MP4SegmentInfo.for_file(full_path) do
-      {:ok, info} ->
-        playlist_entry
-        |> Map.put(:init_uri, segment_uri)
-        |> Map.put(:init_byterange, info.init)
-        |> Map.put(:segment_byterange, info.media)
-        |> Map.put(:init_discontinuity_key, self_initializing_init_key(info))
-        |> maybe_put_exact_duration(info)
-        |> maybe_put_base_decode_time(info.base_decode_time)
+      case MP4SegmentInfo.for_file(full_path) do
+        {:ok, info} ->
+          playlist_entry
+          |> Map.put(:init_uri, segment_uri)
+          |> Map.put(:init_byterange, info.init)
+          |> Map.put(:segment_byterange, info.media)
+          |> Map.put(:init_discontinuity_key, self_initializing_init_key(info))
+          |> maybe_put_exact_duration(info)
+          |> maybe_put_base_decode_time(info.base_decode_time)
 
-      {:error, _reason} ->
-        nil
+        {:error, _reason} ->
+          nil
+      end
+    else
+      nil
     end
+  end
+
+  defp hydrate_media_metadata?(opts) do
+    Keyword.get(opts, :hydrate_media_metadata, true)
   end
 
   defp segment_uri(%Config{} = config, camera_name, relative, entry) do

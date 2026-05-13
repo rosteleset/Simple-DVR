@@ -22,6 +22,8 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.Router
   alias SesameDvr.Web.StatusController
+  alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.CatalogReader
 
   @license_now ~U[2026-04-28 12:00:00Z]
   @license_version %{
@@ -1101,6 +1103,35 @@ defmodule SesameDvr.Web.RouterTest do
              "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00&end=2024-02-28T10:00:04&token=secret-token"
   end
 
+  test "serves explicit-storage archive media playlist from catalog without SegmentIndex actor",
+       %{
+         camera_name: camera_name,
+         dvr_root: dvr_root
+       } do
+    :sys.replace_state(Store, fn config ->
+      %{config | storage: Config.default_storage(dvr_root)}
+    end)
+
+    config = Store.get()
+    status_snapshot = %{volumes: [%{id: "default", online: true, writable: true}]}
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+    CatalogReader.clear_cache()
+
+    assert :ok = stop_supervised(SegmentIndex)
+
+    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+
+    conn =
+      conn(:get, "/#{camera_name}/index-#{first_unix}-8.fmp4.m3u8?media=1")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
+    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+  end
+
   test "serves archive playlist with byte ranges for self-initializing fmp4", %{
     camera_name: camera_name,
     segments_root: segments_root
@@ -1124,7 +1155,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~
              ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}",BYTERANGE="#{first.init_length}@0")
 
-    assert conn.resp_body =~
+    refute conn.resp_body =~
              ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}",BYTERANGE="#{second.init_length}@0")
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
