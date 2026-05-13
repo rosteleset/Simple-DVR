@@ -1572,7 +1572,7 @@
     const endIso = new Date(end * 1000).toISOString();
     const path =
       `/${encodeURIComponent(state.cameraName)}/dvr.m3u8?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
-    await playHls(withPlaybackToken(path), `Archive ${formatDateTime(start)}`, { live: false });
+    await playHls(withPlaybackToken(path), "Archive", { live: false });
     if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) {
       await alignMotionPlaybackToCurrent();
     }
@@ -2698,7 +2698,7 @@
     if (state.mode === "live") {
       setStatus("Live", "live");
     } else if (state.mode === "archive" && state.archiveStart) {
-      setStatus(`Archive ${formatDateTime(state.archiveStart)}`, "");
+      setStatus("Archive", "");
     }
   }
 
