@@ -868,6 +868,7 @@ SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true
 SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
 SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 SESAME_DVR_STREAM_BULK_CONCURRENCY=20
+SESAME_DVR_CATALOG_REBUILD_CONCURRENCY=18
 ```
 
 `SESAME_DVR_STREAM_BULK_CONCURRENCY` ограничивает параллельность массового
@@ -876,6 +877,13 @@ runtime start/stop/enable/disable через API/UI. Default в runtime тоже
 без пересборки. Bulk enable/disable пишут persistent config один раз на пачку,
 а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete
 остаётся последовательным.
+
+`SESAME_DVR_CATALOG_REBUILD_CONCURRENCY` ограничивает параллельность фоновой
+операции `Пересобрать каталог` по камерам. Если переменная не задана, сервер
+берёт консервативный auto default: `1` на инстансах до двух scheduler'ов, дальше
+примерно четверть scheduler'ов, но не больше `32`. На больших серверах значение
+можно поднять вручную, например до `35`, если storage выдерживает параллельное
+чтение старых fMP4.
 
 `ffmpeg_nif` по умолчанию пишет self-initializing `.fmp4` сразу в archive через
 native direct writer. Это важно для больших инсталляций: старый HLS-fragment

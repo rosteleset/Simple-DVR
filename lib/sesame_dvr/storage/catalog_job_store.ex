@@ -129,6 +129,8 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   end
 
   defp run_volume_job(job_id, config, volume_id, opts) do
+    _old_priority = Process.flag(:priority, :low)
+
     progress = fn update ->
       update_progress(job_id, update)
     end
@@ -222,6 +224,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       camerasTotal: Map.get(progress, :camerasTotal),
       cameraHoursDone: Map.get(progress, :cameraHoursDone),
       cameraHoursTotal: Map.get(progress, :cameraHoursTotal),
+      catalogConcurrency: Map.get(progress, :catalogConcurrency),
       hours: Map.get(progress, :hours),
       segments: Map.get(progress, :segments)
     })

@@ -12,6 +12,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   @filename "global_segment_catalog.term"
   @cache_table :sesame_dvr_global_catalog_cache
   @cache_max_size 64
+  @catalog_rebuild_concurrency_env "SESAME_DVR_CATALOG_REBUILD_CONCURRENCY"
 
   def path(%Volume{root: root}) when is_binary(root) do
     Path.join([root, @dir, @filename])
@@ -145,66 +146,39 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     segments_root = ArchiveStorage.segments_root(volume)
     progress = Keyword.get(opts, :progress)
 
-    camera_names =
+    camera_infos =
       segments_root
       |> safe_ls()
       |> Enum.filter(fn camera ->
         File.dir?(Path.join(segments_root, camera))
       end)
+      |> Enum.map(fn camera ->
+        camera_path = Path.join(segments_root, camera)
 
-    cameras_total = length(camera_names)
+        %{
+          camera: camera,
+          camera_path: camera_path,
+          hour_dirs: StorageLayout.list_hour_dirs(camera_path)
+        }
+      end)
+
+    cameras_total = length(camera_infos)
+    hours_total = Enum.reduce(camera_infos, 0, fn info, acc -> acc + length(info.hour_dirs) end)
+    concurrency = camera_concurrency(opts, cameras_total)
 
     emit_progress(progress, %{
       phase: "scan_started",
       volumeId: volume.id,
       camerasDone: 0,
       camerasTotal: cameras_total,
+      catalogConcurrency: concurrency,
       percent: 0,
       hours: 0,
       segments: 0
     })
 
     {cameras, _totals} =
-      camera_names
-      |> Enum.with_index()
-      |> Enum.reduce({%{}, %{hours: 0, segments: 0}}, fn {camera, index}, {acc, totals} ->
-        camera_path = Path.join(segments_root, camera)
-
-        camera_opts =
-          opts
-          |> Keyword.put(:progress_context, %{
-            camerasDone: index,
-            camerasTotal: cameras_total,
-            hoursOffset: totals.hours,
-            segmentsOffset: totals.segments
-          })
-
-        {camera_hours, camera_counts} = camera_catalog(volume, camera, camera_path, camera_opts)
-
-        totals = %{
-          hours: totals.hours + camera_counts.hours,
-          segments: totals.segments + camera_counts.segments
-        }
-
-        emit_progress(progress, %{
-          phase: "camera_done",
-          volumeId: volume.id,
-          currentCamera: camera,
-          camerasDone: index + 1,
-          camerasTotal: cameras_total,
-          cameraHoursDone: camera_counts.hours,
-          cameraHoursTotal: camera_counts.hours,
-          percent: progress_percent(index + 1, cameras_total),
-          hours: totals.hours,
-          segments: totals.segments
-        })
-
-        if camera_hours == %{} do
-          {acc, totals}
-        else
-          {Map.put(acc, camera, camera_hours), totals}
-        end
-      end)
+      build_camera_catalogs(volume, camera_infos, hours_total, concurrency, opts)
 
     %{
       version: @version,
@@ -234,10 +208,12 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   end
 
   defp camera_catalog(volume, camera, camera_path, opts) do
-    legacy_entries_by_hour = legacy_entries_by_hour(camera, camera_path, opts)
     progress = Keyword.get(opts, :progress)
     progress_context = Keyword.get(opts, :progress_context, %{})
-    hour_dirs = StorageLayout.list_hour_dirs(camera_path)
+
+    hour_dirs =
+      Keyword.get_lazy(opts, :hour_dirs, fn -> StorageLayout.list_hour_dirs(camera_path) end)
+
     camera_hours_total = length(hour_dirs)
 
     emit_progress(progress, %{
@@ -256,6 +232,169 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       hours: Map.get(progress_context, :hoursOffset, 0),
       segments: Map.get(progress_context, :segmentsOffset, 0)
     })
+
+    {hours, counts} =
+      do_camera_catalog(volume, camera, camera_path, hour_dirs, opts, fn phase,
+                                                                         camera_counts,
+                                                                         hour_index,
+                                                                         _segment_delta ->
+        emit_progress(progress, %{
+          phase: phase,
+          volumeId: volume.id,
+          currentCamera: camera,
+          camerasDone: Map.get(progress_context, :camerasDone, 0),
+          camerasTotal: Map.get(progress_context, :camerasTotal, 0),
+          cameraHoursDone: hour_index,
+          cameraHoursTotal: camera_hours_total,
+          percent:
+            progress_percent(
+              Map.get(progress_context, :camerasDone, 0),
+              Map.get(progress_context, :camerasTotal, 0),
+              hour_index,
+              max(camera_hours_total, 1)
+            ),
+          hours: Map.get(progress_context, :hoursOffset, 0) + camera_counts.hours,
+          segments: Map.get(progress_context, :segmentsOffset, 0) + camera_counts.segments
+        })
+      end)
+
+    hours =
+      Map.new(hours, fn {hour_key, placements} -> {hour_key, Enum.reverse(placements)} end)
+
+    {hours, counts}
+  end
+
+  defp build_camera_catalogs(volume, camera_infos, _hours_total, concurrency, opts)
+       when concurrency <= 1 do
+    progress = Keyword.get(opts, :progress)
+    cameras_total = length(camera_infos)
+
+    camera_infos
+    |> Enum.with_index()
+    |> Enum.reduce({%{}, %{hours: 0, segments: 0}}, fn {info, index}, {acc, totals} ->
+      camera_opts =
+        opts
+        |> Keyword.put(:hour_dirs, info.hour_dirs)
+        |> Keyword.put(:progress_context, %{
+          camerasDone: index,
+          camerasTotal: cameras_total,
+          hoursOffset: totals.hours,
+          segmentsOffset: totals.segments
+        })
+
+      {camera_hours, camera_counts} =
+        camera_catalog(volume, info.camera, info.camera_path, camera_opts)
+
+      totals = %{
+        hours: totals.hours + camera_counts.hours,
+        segments: totals.segments + camera_counts.segments
+      }
+
+      emit_progress(progress, %{
+        phase: "camera_done",
+        volumeId: volume.id,
+        currentCamera: info.camera,
+        camerasDone: index + 1,
+        camerasTotal: cameras_total,
+        cameraHoursDone: camera_counts.hours,
+        cameraHoursTotal: camera_counts.hours,
+        percent: progress_percent(index + 1, cameras_total),
+        hours: totals.hours,
+        segments: totals.segments
+      })
+
+      if camera_hours == %{} do
+        {acc, totals}
+      else
+        {Map.put(acc, info.camera, camera_hours), totals}
+      end
+    end)
+  end
+
+  defp build_camera_catalogs(volume, camera_infos, hours_total, concurrency, opts) do
+    progress = Keyword.get(opts, :progress)
+    cameras_total = length(camera_infos)
+    parent = self()
+
+    {:ok, counter} =
+      Agent.start_link(fn ->
+        %{
+          cameras_done: 0,
+          cameras_total: cameras_total,
+          hours_done: 0,
+          hours_total: hours_total,
+          segments: 0
+        }
+      end)
+
+    try do
+      results =
+        camera_infos
+        |> Task.async_stream(
+          fn info ->
+            _old_priority = Process.flag(:priority, :low)
+
+            camera_progress = fn phase, _camera_counts, hour_index, segment_delta ->
+              update_parallel_progress(
+                counter,
+                progress,
+                phase,
+                volume.id,
+                info.camera,
+                hour_index,
+                segment_delta,
+                length(info.hour_dirs),
+                concurrency
+              )
+            end
+
+            camera_progress.("camera_started", %{hours: 0, segments: 0}, 0, 0)
+
+            {camera_hours, camera_counts} =
+              do_camera_catalog(
+                volume,
+                info.camera,
+                info.camera_path,
+                info.hour_dirs,
+                opts,
+                camera_progress
+              )
+
+            send(parent, {:sesame_dvr_catalog_camera_done, info.camera, camera_counts})
+            {info.camera, camera_hours, camera_counts}
+          end,
+          max_concurrency: concurrency,
+          ordered: false,
+          timeout: :infinity
+        )
+        |> Enum.map(fn
+          {:ok, result} -> result
+          {:exit, reason} -> raise "catalog camera rebuild failed: #{inspect(reason)}"
+        end)
+
+      receive_parallel_camera_done(counter, progress, volume.id, concurrency)
+
+      Enum.reduce(results, {%{}, %{hours: 0, segments: 0}}, fn {camera, camera_hours,
+                                                                camera_counts},
+                                                               {acc, totals} ->
+        totals = %{
+          hours: totals.hours + camera_counts.hours,
+          segments: totals.segments + camera_counts.segments
+        }
+
+        if camera_hours == %{} do
+          {acc, totals}
+        else
+          {Map.put(acc, camera, camera_hours), totals}
+        end
+      end)
+    after
+      Agent.stop(counter)
+    end
+  end
+
+  defp do_camera_catalog(volume, camera, camera_path, hour_dirs, opts, progress_fun) do
+    legacy_entries_by_hour = legacy_entries_by_hour(camera, camera_path, opts)
 
     {hours, counts} =
       hour_dirs
@@ -278,40 +417,11 @@ defmodule SesameDvr.Storage.GlobalCatalog do
               segments: counts.segments + segment_count
             }
 
-            emit_progress(progress, %{
-              phase: "hour_done",
-              volumeId: volume.id,
-              currentCamera: camera,
-              camerasDone: Map.get(progress_context, :camerasDone, 0),
-              camerasTotal: Map.get(progress_context, :camerasTotal, 0),
-              cameraHoursDone: hour_index,
-              cameraHoursTotal: camera_hours_total,
-              percent:
-                progress_percent(
-                  Map.get(progress_context, :camerasDone, 0),
-                  Map.get(progress_context, :camerasTotal, 0),
-                  hour_index,
-                  max(camera_hours_total, 1)
-                ),
-              hours: Map.get(progress_context, :hoursOffset, 0) + counts.hours,
-              segments: Map.get(progress_context, :segmentsOffset, 0) + counts.segments
-            })
-
+            progress_fun.("hour_done", counts, hour_index, segment_count)
             {Map.update(acc, hour_key, [placement], &[placement | &1]), counts}
 
           {:error, _reason} ->
-            emit_progress(progress, %{
-              phase: "hour_skipped",
-              volumeId: volume.id,
-              currentCamera: camera,
-              camerasDone: Map.get(progress_context, :camerasDone, 0),
-              camerasTotal: Map.get(progress_context, :camerasTotal, 0),
-              cameraHoursDone: hour_index,
-              cameraHoursTotal: camera_hours_total,
-              hours: Map.get(progress_context, :hoursOffset, 0) + counts.hours,
-              segments: Map.get(progress_context, :segmentsOffset, 0) + counts.segments
-            })
-
+            progress_fun.("hour_skipped", counts, hour_index, 0)
             {acc, counts}
         end
       end)
@@ -321,6 +431,119 @@ defmodule SesameDvr.Storage.GlobalCatalog do
 
     {hours, counts}
   end
+
+  defp update_parallel_progress(
+         counter,
+         progress,
+         phase,
+         volume_id,
+         camera,
+         hour_index,
+         segment_delta,
+         camera_hours_total,
+         concurrency
+       ) do
+    snapshot =
+      Agent.get_and_update(counter, fn state ->
+        state = %{
+          state
+          | hours_done: state.hours_done + progress_hour_increment(phase),
+            segments: state.segments + progress_segment_increment(phase, segment_delta)
+        }
+
+        {state, state}
+      end)
+
+    emit_progress(progress, %{
+      phase: phase,
+      volumeId: volume_id,
+      currentCamera: camera,
+      camerasDone: snapshot.cameras_done,
+      camerasTotal: snapshot.cameras_total,
+      cameraHoursDone: hour_index,
+      cameraHoursTotal: camera_hours_total,
+      catalogConcurrency: concurrency,
+      percent: progress_percent(snapshot.hours_done, max(snapshot.hours_total, 1)),
+      hours: snapshot.hours_done,
+      segments: snapshot.segments
+    })
+  end
+
+  defp progress_hour_increment("hour_done"), do: 1
+  defp progress_hour_increment("hour_skipped"), do: 1
+  defp progress_hour_increment(_phase), do: 0
+
+  defp progress_segment_increment("hour_done", segment_delta) when is_integer(segment_delta),
+    do: segment_delta
+
+  defp progress_segment_increment(_phase, _segment_delta), do: 0
+
+  defp receive_parallel_camera_done(counter, progress, volume_id, concurrency) do
+    receive do
+      {:sesame_dvr_catalog_camera_done, camera, camera_counts} ->
+        snapshot =
+          Agent.get_and_update(counter, fn state ->
+            state = %{state | cameras_done: state.cameras_done + 1}
+            {state, state}
+          end)
+
+        emit_progress(progress, %{
+          phase: "camera_done",
+          volumeId: volume_id,
+          currentCamera: camera,
+          camerasDone: snapshot.cameras_done,
+          camerasTotal: snapshot.cameras_total,
+          cameraHoursDone: Map.get(camera_counts, :hours, 0),
+          cameraHoursTotal: Map.get(camera_counts, :hours, 0),
+          catalogConcurrency: concurrency,
+          percent: progress_percent(snapshot.hours_done, max(snapshot.hours_total, 1)),
+          hours: snapshot.hours_done,
+          segments: snapshot.segments
+        })
+
+        receive_parallel_camera_done(counter, progress, volume_id, concurrency)
+    after
+      0 ->
+        :ok
+    end
+  end
+
+  defp camera_concurrency(_opts, cameras_total) when cameras_total <= 1, do: 1
+
+  defp camera_concurrency(opts, cameras_total) do
+    (Keyword.get(opts, :catalog_camera_concurrency) ||
+       System.get_env(@catalog_rebuild_concurrency_env) ||
+       default_camera_concurrency())
+    |> normalize_concurrency()
+    |> min(cameras_total)
+    |> max(1)
+  end
+
+  defp default_camera_concurrency do
+    schedulers = System.schedulers_online()
+
+    if schedulers <= 2 do
+      1
+    else
+      schedulers
+      |> ceil_div(4)
+      |> max(2)
+      |> min(32)
+    end
+  end
+
+  defp ceil_div(value, divisor), do: div(value + divisor - 1, divisor)
+
+  defp normalize_concurrency(value) when is_integer(value), do: value
+
+  defp normalize_concurrency(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> parsed
+      _other -> default_camera_concurrency()
+    end
+  end
+
+  defp normalize_concurrency(_value), do: default_camera_concurrency()
 
   defp legacy_entries_by_hour(camera, camera_path, opts) do
     dvr_root = Keyword.get(opts, :dvr_root) || dvr_root_from_camera_path(camera_path)

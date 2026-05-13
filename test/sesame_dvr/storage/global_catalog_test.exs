@@ -31,6 +31,64 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "rebuild can scan independent cameras concurrently" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-09 13:00:00Z], :millisecond)
+    {:ok, progress} = Agent.start(fn -> [] end)
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam1", "2026/05/09/13", second_ms)
+    write_segment(volume.root, "cam2", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam2", "2026/05/09/13", second_ms)
+
+    assert {:ok, catalog} =
+             GlobalCatalog.rebuild(volume,
+               catalog_camera_concurrency: 2,
+               progress: fn update -> Agent.update(progress, &[update | &1]) end
+             )
+
+    assert Map.keys(catalog.cameras) |> Enum.sort() == ["cam1", "cam2"]
+    assert Enum.all?(Map.values(catalog.cameras), &(map_size(&1) == 2))
+
+    updates = Agent.get(progress, & &1)
+    assert Enum.any?(updates, &(Map.get(&1, :catalogConcurrency) == 2))
+    assert Enum.any?(updates, &(Map.get(&1, :phase) == "camera_done"))
+
+    on_exit(fn ->
+      Agent.stop(progress)
+      File.rm_rf(root)
+    end)
+  end
+
+  test "rebuild camera concurrency can be tuned from environment" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    previous = System.get_env("SESAME_DVR_CATALOG_REBUILD_CONCURRENCY")
+    System.put_env("SESAME_DVR_CATALOG_REBUILD_CONCURRENCY", "3")
+    {:ok, progress} = Agent.start(fn -> [] end)
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam2", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam3", "2026/05/09/12", first_ms)
+
+    assert {:ok, _catalog} =
+             GlobalCatalog.rebuild(volume,
+               progress: fn update -> Agent.update(progress, &[update | &1]) end
+             )
+
+    updates = Agent.get(progress, & &1)
+    assert Enum.any?(updates, &(Map.get(&1, :catalogConcurrency) == 3))
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_CATALOG_REBUILD_CONCURRENCY", previous)
+      Agent.stop(progress)
+      File.rm_rf(root)
+    end)
+  end
+
   test "upserts a single hour without rebuilding the whole catalog" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
@@ -103,4 +161,7 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_global_catalog_#{System.unique_integer([:positive])}")
   end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
 end
