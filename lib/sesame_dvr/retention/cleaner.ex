@@ -14,6 +14,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
+  @hour_ms 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
@@ -395,7 +396,7 @@ defmodule SesameDvr.Retention.Cleaner do
     preview_dir_exists? = File.dir?(Path.join(hour_path, ".previews"))
 
     {result, index_update_mode} =
-      case retention_hour_index_segments(hour_path) do
+      case retention_hour_segments(hour_path, retention_ms, active_paths) do
         {:ok, %{segments: segments}} ->
           result =
             Enum.reduce_while(segments, result, fn segment, result ->
@@ -503,6 +504,14 @@ defmodule SesameDvr.Retention.Cleaner do
     # existing hour index is enough here; HourIndex.ensure/3 would rescan the
     # whole folder to check staleness on every retention tick.
     HourIndex.load(hour_path)
+  end
+
+  defp retention_hour_segments(hour_path, retention_ms, active_paths) do
+    if retention_ms < @hour_ms or active_path_under?(active_paths, hour_path) do
+      :error
+    else
+      retention_hour_index_segments(hour_path)
+    end
   end
 
   defp cleanup_storage_index_segment(
