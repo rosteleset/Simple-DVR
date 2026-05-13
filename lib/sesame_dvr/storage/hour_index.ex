@@ -204,6 +204,12 @@ defmodule SesameDvr.Storage.HourIndex do
   defp segment_metadata_score(segment) do
     map_size(segment) +
       if(Map.get(segment, :duration_exact) == true, do: 4, else: 0) +
+      if(
+        Map.has_key?(segment, :init_byterange) and
+          Map.has_key?(segment, :segment_byterange),
+        do: 4,
+        else: 0
+      ) +
       if(Map.has_key?(segment, :codecs), do: 2, else: 0) +
       if(Map.has_key?(segment, :source_timing), do: 1, else: 0)
   end
@@ -672,6 +678,10 @@ defmodule SesameDvr.Storage.HourIndex do
             unix_ms: Map.get(entry, :unix_ms, unix * 1_000),
             duration: Map.get(entry, :duration),
             duration_exact: Map.get(entry, :duration_exact) == true,
+            init_byterange: Map.get(entry, :init_byterange),
+            segment_byterange: Map.get(entry, :segment_byterange),
+            init_signature: Map.get(entry, :init_signature),
+            base_decode_time: Map.get(entry, :base_decode_time),
             init_filename: Map.get(entry, :init_filename) || (scanned && scanned.init_filename),
             size: segment_size(entry, scanned),
             layout: Map.get(entry, :layout) || (scanned && scanned.layout)
@@ -756,7 +766,11 @@ defmodule SesameDvr.Storage.HourIndex do
       hour_key: hour_key,
       duration: Map.get(segment, :duration),
       init_filename: Map.get(segment, :init_filename),
-      layout: Map.get(segment, :layout)
+      layout: Map.get(segment, :layout),
+      init_byterange: Map.get(segment, :init_byterange),
+      segment_byterange: Map.get(segment, :segment_byterange),
+      init_signature: Map.get(segment, :init_signature),
+      base_decode_time: Map.get(segment, :base_decode_time)
     }
     |> drop_nil_values()
   end
@@ -781,6 +795,10 @@ defmodule SesameDvr.Storage.HourIndex do
          codecs: Map.get(attrs, :codecs),
          size: Map.get(attrs, :size, stat.size),
          layout: Map.get(attrs, :layout, entry.layout),
+         init_byterange: Map.get(attrs, :init_byterange),
+         segment_byterange: Map.get(attrs, :segment_byterange),
+         init_signature: Map.get(attrs, :init_signature),
+         base_decode_time: Map.get(attrs, :base_decode_time),
          source_timing: Map.get(attrs, :source_timing),
          debug: Map.get(attrs, :debug)
        }

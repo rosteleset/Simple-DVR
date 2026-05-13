@@ -52,7 +52,15 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     segment_uri = segment_uri(config, camera_name, relative, entry)
 
     entry
-    |> Map.take([:duration, :duration_exact, :unix])
+    |> Map.take([
+      :base_decode_time,
+      :duration,
+      :duration_exact,
+      :init_byterange,
+      :init_signature,
+      :segment_byterange,
+      :unix
+    ])
     |> Map.put(:segment_uri, segment_uri)
     |> put_duration(config, camera_name, segments_root, init_resolver, entry)
     |> put_init(config, camera_name, segments_root, init_resolver, entry, segment_uri)
@@ -115,26 +123,59 @@ defmodule SesameDvr.DVR.PlaylistEntries do
          segment_uri
        ) do
     if StorageLayout.self_initializing?(entry) do
-      full_path = segment_full_path(config, camera_name, segments_root, entry)
-
-      case MP4SegmentInfo.for_file(full_path) do
-        {:ok, info} ->
-          playlist_entry
-          |> Map.put(:init_uri, segment_uri)
-          |> Map.put(:init_byterange, info.init)
-          |> Map.put(:segment_byterange, info.media)
-          |> Map.put(:init_discontinuity_key, self_initializing_init_key(info))
-          |> maybe_put_exact_duration(info)
-          |> maybe_put_base_decode_time(info.base_decode_time)
-
-        {:error, _reason} ->
-          nil
-      end
+      put_self_initializing_init(
+        playlist_entry,
+        config,
+        camera_name,
+        segments_root,
+        entry,
+        segment_uri
+      )
     else
       init_uri =
         Map.get(entry, :init_uri) || InitMap.init_uri_for_segment(init_resolver, entry.unix)
 
       Map.put(playlist_entry, :init_uri, init_uri)
+    end
+  end
+
+  defp put_self_initializing_init(
+         %{init_byterange: init_byterange, segment_byterange: segment_byterange} =
+           playlist_entry,
+         _config,
+         _camera_name,
+         _segments_root,
+         _entry,
+         segment_uri
+       )
+       when is_map(init_byterange) and is_map(segment_byterange) do
+    playlist_entry
+    |> Map.put(:init_uri, segment_uri)
+    |> Map.put(:init_discontinuity_key, self_initializing_init_key(playlist_entry))
+  end
+
+  defp put_self_initializing_init(
+         playlist_entry,
+         config,
+         camera_name,
+         segments_root,
+         entry,
+         segment_uri
+       ) do
+    full_path = segment_full_path(config, camera_name, segments_root, entry)
+
+    case MP4SegmentInfo.for_file(full_path) do
+      {:ok, info} ->
+        playlist_entry
+        |> Map.put(:init_uri, segment_uri)
+        |> Map.put(:init_byterange, info.init)
+        |> Map.put(:segment_byterange, info.media)
+        |> Map.put(:init_discontinuity_key, self_initializing_init_key(info))
+        |> maybe_put_exact_duration(info)
+        |> maybe_put_base_decode_time(info.base_decode_time)
+
+      {:error, _reason} ->
+        nil
     end
   end
 

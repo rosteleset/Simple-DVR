@@ -47,6 +47,38 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
     refute Enum.any?(entries, &Map.get(&1, :discontinuity))
   end
 
+  test "uses persisted byte-range metadata for self-initializing fmp4 segments" do
+    {config, camera_name, _root} = config_fixture()
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{
+          relative: "2024/06/15/14/1000.fmp4",
+          unix: 1000,
+          duration: 4.25,
+          duration_exact: true,
+          layout: :archive_fmp4,
+          init_byterange: %{offset: 0, length: 24},
+          segment_byterange: %{offset: 24, length: 92},
+          init_signature: "abcdef",
+          base_decode_time: 123
+        }
+      ])
+
+    assert [
+             %{
+               segment_uri: "/dvr/cam1/2024/06/15/14/1000.m4s",
+               init_uri: "/dvr/cam1/2024/06/15/14/1000.m4s",
+               init_byterange: %{offset: 0, length: 24},
+               segment_byterange: %{offset: 24, length: 92},
+               init_discontinuity_key: "self_initializing_fmp4:abcdef",
+               base_decode_time: 123,
+               duration: 4.25,
+               duration_exact: true
+             }
+           ] = entries
+  end
+
   test "marks gaps and timeline resets as discontinuities" do
     {config, camera_name, root} = config_fixture()
 

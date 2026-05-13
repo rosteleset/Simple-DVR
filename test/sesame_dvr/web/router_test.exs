@@ -836,7 +836,8 @@ defmodule SesameDvr.Web.RouterTest do
   } do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
     hour_key = "2026/05/09/12"
-    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond) + 123
+    preview_unix_ms = div(unix_ms, 1_000) * 1_000
     missing_preview_unix_ms = unix_ms + 4_000
 
     hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
@@ -850,8 +851,8 @@ defmodule SesameDvr.Web.RouterTest do
       "segment-without-preview"
     )
 
-    File.write!(Path.join(preview_dir, "#{unix_ms}_preview.jpg"), "adjacent-jpeg")
-    File.write!(Path.join(preview_dir, "#{unix_ms}_preview.mp4"), "adjacent-mp4")
+    File.write!(Path.join(preview_dir, "#{preview_unix_ms}_preview.jpg"), "adjacent-jpeg")
+    File.write!(Path.join(preview_dir, "#{preview_unix_ms}_preview.mp4"), "adjacent-mp4")
 
     :sys.replace_state(Store, fn config ->
       %{

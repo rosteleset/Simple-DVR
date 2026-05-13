@@ -136,6 +136,50 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "persists self-initializing fmp4 byte ranges in the hour index" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "writer"
+             )
+
+    fmp4 = self_initializing_fmp4(123)
+    File.mkdir_p!(Path.dirname(target.tmp_path))
+    File.write!(target.tmp_path, fmp4)
+
+    assert {:ok, ^target} =
+             FileContract.commit_archive_segment(target,
+               segment_duration: 4,
+               segment_metadata: %{duration: 4.125, duration_exact: true}
+             )
+
+    ftyp = box("ftyp", "isom")
+    moov = box("moov", "metadata")
+    init_length = IO.iodata_length(ftyp) + IO.iodata_length(moov)
+    media_length = IO.iodata_length(fmp4) - init_length
+
+    assert {:ok, hour_index} = HourIndex.load(target.hour_path)
+
+    assert [
+             %{
+               init_byterange: %{offset: 0, length: ^init_length},
+               segment_byterange: %{offset: ^init_length, length: ^media_length},
+               base_decode_time: 123,
+               duration_exact: true
+             } = segment
+           ] = hour_index.segments
+
+    assert is_binary(segment.init_signature)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can defer archive index writes and register committed segments in a batch" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy")}
@@ -247,5 +291,20 @@ defmodule SesameDvr.Ingest.FileContractTest do
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_ingest_contract_#{System.unique_integer([:positive])}")
+  end
+
+  defp self_initializing_fmp4(base_decode_time) do
+    [
+      box("ftyp", "isom"),
+      box("moov", "metadata"),
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>))),
+      box("mdat", "media")
+    ]
+  end
+
+  defp box(type, payload) when is_binary(type) and byte_size(type) == 4 do
+    size = 8 + IO.iodata_length(payload)
+    [<<size::32, type::binary-size(4)>>, payload]
   end
 end

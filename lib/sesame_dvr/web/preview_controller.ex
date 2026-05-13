@@ -311,14 +311,30 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp preview_path_from_entry(%Config{} = config, camera_name, entry, format) do
-    case Generator.preview_path(config, camera_name, entry, format) do
-      path when is_binary(path) ->
-        if File.exists?(path), do: {:ok, path}, else: {:error, :preview_not_found}
-
-      _other ->
-        {:error, :preview_not_found}
+    config
+    |> preview_path_candidates_from_entry(camera_name, entry, format)
+    |> Enum.find(&File.exists?/1)
+    |> case do
+      path when is_binary(path) -> {:ok, path}
+      nil -> {:error, :preview_not_found}
     end
   end
+
+  defp preview_path_candidates_from_entry(%Config{} = config, camera_name, entry, format) do
+    [entry, second_aligned_preview_entry(entry)]
+    |> Enum.map(&Generator.preview_path(config, camera_name, &1, format))
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+  end
+
+  defp second_aligned_preview_entry(entry) when is_map(entry) do
+    case entry_unix(entry) do
+      unix when is_integer(unix) -> Map.put(entry, :unix_ms, unix * 1_000)
+      _other -> entry
+    end
+  end
+
+  defp second_aligned_preview_entry(entry), do: entry
 
   defp timestamp_preview_path_from_index(%Config{} = config, camera_name, unix, format) do
     window = @preview_fallback_window_minutes * 60
