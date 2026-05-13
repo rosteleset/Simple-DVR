@@ -386,7 +386,7 @@ video {
 
 .mobile-controls-toggle {
   position: absolute;
-  bottom: calc(var(--controls-panel-height) + max(4px, env(safe-area-inset-bottom)));
+  bottom: calc(var(--controls-panel-height) + 4px);
   left: 50%;
   z-index: 12;
   display: none;
