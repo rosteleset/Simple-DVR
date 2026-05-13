@@ -23,13 +23,15 @@ defmodule SesameDvr.Web.PreviewController do
          {day, ""} <- Integer.parse(day),
          {hour, ""} <- Integer.parse(hour),
          {minute, ""} <- Integer.parse(minute),
+         {:ok, requested_unix} <-
+           preview_unix_from_utc_parts(year, month, day, hour, minute, second),
          {:ok, preview_parts} <-
            Timestamps.preview_local_from_utc_parts(year, month, day, hour, minute, second) do
-      case resolve_preview_path(Config.previews_root(config), camera_name, preview_parts, format) do
+      case date_based_preview_path(config, camera_name, requested_unix, preview_parts, format) do
         {:ok, preview_path} ->
           serve_preview(conn, preview_path, format)
 
-        :error ->
+        {:error, _reason} ->
           send_resp(conn, 404, "Preview not found")
       end
     else
@@ -204,6 +206,28 @@ defmodule SesameDvr.Web.PreviewController do
     end
   end
 
+  defp preview_unix_from_utc_parts(year, month, day, hour, minute, second) do
+    with {:ok, date} <- Date.new(year, month, day),
+         {:ok, time} <- Time.new(hour, minute, second),
+         {:ok, datetime} <- DateTime.new(date, time, "Etc/UTC") do
+      {:ok, DateTime.to_unix(datetime)}
+    else
+      _other -> {:error, :bad_preview_datetime}
+    end
+  end
+
+  defp date_based_preview_path(%Config{} = config, camera_name, unix, preview_parts, format) do
+    with {:error, :preview_not_found} <-
+           timestamp_preview_path_from_index(config, camera_name, unix, format) do
+      Config.previews_root(config)
+      |> resolve_preview_path(camera_name, preview_parts, format)
+      |> case do
+        {:ok, _preview_path} = ok -> ok
+        :error -> {:error, :preview_not_found}
+      end
+    end
+  end
+
   defp resolve_preview_path(dvr_root, camera_name, preview_parts, format) do
     preview_dir =
       Path.join([
@@ -266,17 +290,22 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp timestamp_jpeg_preview_path(config, camera_name, unix) when is_integer(unix) do
+    timestamp_preview_path(config, camera_name, unix, :jpg)
+  end
+
+  defp timestamp_preview_path(config, camera_name, unix, format)
+       when is_integer(unix) and format in [:mp4, :jpg] do
     with {:error, :preview_not_found} <-
-           timestamp_preview_path_from_index(config, camera_name, unix, :jpg),
+           timestamp_preview_path_from_index(config, camera_name, unix, format),
          {:ok, preview_parts} <- preview_parts_from_unix_safe(unix) do
       dvr_root = Config.previews_root(config)
 
       preview_dir =
         Path.join([dvr_root, camera_name, preview_parts.day_dir, preview_parts.hour_dir])
 
-      case exact_preview_path(preview_dir, preview_parts.minute_key, :jpg) do
+      case exact_preview_path(preview_dir, preview_parts.minute_key, format) do
         {:ok, _preview_path} = ok -> ok
-        :error -> nearest_preview_path_from_filesystem(dvr_root, camera_name, unix, :jpg)
+        :error -> nearest_preview_path_from_filesystem(dvr_root, camera_name, unix, format)
       end
     end
   end
@@ -296,11 +325,15 @@ defmodule SesameDvr.Web.PreviewController do
 
     camera_name
     |> SegmentIndex.entries_in_range(max(unix - window, 0), unix + window + 1)
-    |> Enum.min_by(fn entry -> abs(Map.get(entry, :unix, 0) - unix) end, fn -> nil end)
-    |> case do
-      nil -> {:error, :preview_not_found}
-      entry -> preview_path_from_entry(config, camera_name, entry, format)
-    end
+    |> Enum.sort_by(fn entry ->
+      {abs((entry_unix(entry) || 0) - unix), -entry_sort_key(entry)}
+    end)
+    |> Enum.reduce_while({:error, :preview_not_found}, fn entry, _acc ->
+      case preview_path_from_entry(config, camera_name, entry, format) do
+        {:ok, _preview_path} = ok -> {:halt, ok}
+        {:error, _reason} -> {:cont, {:error, :preview_not_found}}
+      end
+    end)
   rescue
     _error -> {:error, :preview_not_found}
   catch

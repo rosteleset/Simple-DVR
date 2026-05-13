@@ -837,12 +837,19 @@ defmodule SesameDvr.Web.RouterTest do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
     hour_key = "2026/05/09/12"
     unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    missing_preview_unix_ms = unix_ms + 4_000
 
     hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
     preview_dir = Path.join(hour_path, ".previews")
 
     File.mkdir_p!(preview_dir)
     File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+
+    File.write!(
+      Path.join(hour_path, "#{missing_preview_unix_ms}.fmp4"),
+      "segment-without-preview"
+    )
+
     File.write!(Path.join(preview_dir, "#{unix_ms}_preview.jpg"), "adjacent-jpeg")
     File.write!(Path.join(preview_dir, "#{unix_ms}_preview.mp4"), "adjacent-mp4")
 
@@ -877,6 +884,24 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert timestamp_conn.status == 200
     assert timestamp_conn.resp_body == "adjacent-jpeg"
+
+    date_mp4_conn =
+      conn(:get, "/#{camera_name}/2026/05/09/12/00/00-preview.mp4") |> Router.call([])
+
+    assert date_mp4_conn.status == 200
+    assert date_mp4_conn.resp_body == "adjacent-mp4"
+
+    date_jpeg_conn =
+      conn(:get, "/#{camera_name}/2026/05/09/12/00/00-preview.jpg") |> Router.call([])
+
+    assert date_jpeg_conn.status == 200
+    assert date_jpeg_conn.resp_body == "adjacent-jpeg"
+
+    date_fallback_conn =
+      conn(:get, "/#{camera_name}/2026/05/09/12/00/04-preview.mp4") |> Router.call([])
+
+    assert date_fallback_conn.status == 200
+    assert date_fallback_conn.resp_body == "adjacent-mp4"
   end
 
   test "serves latest source-shard preview from recent indexed entry when newest entry is not ready",
