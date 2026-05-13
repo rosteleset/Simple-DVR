@@ -785,8 +785,9 @@ video {
 }
 
 .clock {
-  flex: 0 1 230px;
-  min-width: 120px;
+  flex: 0 1 190px;
+  min-width: 0;
+  max-width: 230px;
   overflow: hidden;
   color: #fff;
   font-variant-numeric: tabular-nums;
@@ -834,7 +835,7 @@ video {
 }
 
 .control-clock {
-  order: 6;
+  order: 12;
 }
 
 .control-jump {
@@ -859,6 +860,7 @@ video {
 }
 
 @media (max-width: 1180px) {
+  .control-clock,
   .control-live {
     display: none;
   }
