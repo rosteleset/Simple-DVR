@@ -76,6 +76,8 @@
     motionPlaybackSeenUntil: null,
     liveFollow: false,
     timelineDrag: null,
+    timelinePointers: new Map(),
+    timelinePinch: null,
     playheadDrag: null,
     selectionDrag: null,
     rangeTimer: null,
@@ -1439,7 +1441,7 @@
     renderTimeline();
     updateClock();
     updateJumpInput();
-    els.modeLabel.textContent = state.livePlaybackMode === "webrtc" ? "Live WebRTC" : "Live HLS";
+    els.modeLabel.textContent = "Live";
     els.liveButton.classList.add("is-live");
     updateArchivePlaybackToggle();
     els.speedSelect.value = "1";
@@ -1483,7 +1485,7 @@
 
   async function playLiveHls() {
     state.livePlaybackMode = "hls";
-    els.modeLabel.textContent = "Live HLS";
+    els.modeLabel.textContent = "Live";
     await playHls(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/live.m3u8`), "Live HLS", { live: true });
   }
 
@@ -1494,7 +1496,7 @@
     stopWebRtc();
     clearPlaybackWatchdog();
     state.livePlaybackMode = "webrtc";
-    els.modeLabel.textContent = "Live WebRTC";
+    els.modeLabel.textContent = "Live";
     setStatus("loading", "");
 
     const pc = new RTCPeerConnection();
@@ -2151,7 +2153,14 @@
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     event.preventDefault();
-    els.timeline.setPointerCapture(event.pointerId);
+    if (event.pointerType === "touch") {
+      rememberTimelinePointer(event);
+      setTimelinePointerCapture(event.pointerId);
+      if (state.timelinePointers.size >= 2 && beginTimelinePinch()) return;
+    } else {
+      setTimelinePointerCapture(event.pointerId);
+    }
+
     state.timelineDrag = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -2166,6 +2175,15 @@
 
   function handleTimelinePointerMove(event) {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd) return;
+    if (event.pointerType === "touch" && state.timelinePointers.has(event.pointerId)) {
+      rememberTimelinePointer(event);
+      if (state.timelinePinch?.pointerIds.includes(event.pointerId)) {
+        event.preventDefault();
+        handleTimelinePinchMove();
+        return;
+      }
+    }
+
     if (state.timelineDrag && state.timelineDrag.pointerId === event.pointerId) {
       event.preventDefault();
       handleTimelineDragMove(event);
@@ -2199,15 +2217,21 @@
   }
 
   function handleTimelinePointerUp(event) {
+    const wasPinching = state.timelinePinch?.pointerIds.includes(event.pointerId);
+    if (event.pointerType === "touch") rememberTimelinePointerEnd(event);
+    if (wasPinching) {
+      event.preventDefault();
+      endTimelinePinch();
+      return;
+    }
+
     const drag = state.timelineDrag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     event.preventDefault();
 
     state.timelineDrag = null;
     els.timeline.classList.remove("is-panning");
-    if (els.timeline.hasPointerCapture(event.pointerId)) {
-      els.timeline.releasePointerCapture(event.pointerId);
-    }
+    releaseTimelinePointerCapture(event.pointerId);
 
     hideTimelineTooltip();
     if (!drag.moved && lowerTimelineLane(event)) {
@@ -2216,10 +2240,100 @@
   }
 
   function cancelTimelineDrag(event) {
+    if (event?.pointerType === "touch") rememberTimelinePointerEnd(event);
+    if (!event || state.timelinePinch?.pointerIds.includes(event.pointerId)) {
+      endTimelinePinch();
+    }
     if (event && state.timelineDrag && event.pointerId !== state.timelineDrag.pointerId) return;
     state.timelineDrag = null;
     els.timeline.classList.remove("is-panning");
     hideTimelineTooltip();
+  }
+
+  function rememberTimelinePointer(event) {
+    state.timelinePointers.set(event.pointerId, {
+      pointerId: event.pointerId,
+      clientX: event.clientX,
+      clientY: event.clientY
+    });
+  }
+
+  function rememberTimelinePointerEnd(event) {
+    state.timelinePointers.delete(event.pointerId);
+    releaseTimelinePointerCapture(event.pointerId);
+  }
+
+  function setTimelinePointerCapture(pointerId) {
+    try {
+      els.timeline.setPointerCapture(pointerId);
+    } catch (_error) {
+      // Some mobile browsers can reject capture during multi-touch transitions.
+    }
+  }
+
+  function releaseTimelinePointerCapture(pointerId) {
+    try {
+      if (els.timeline.hasPointerCapture(pointerId)) els.timeline.releasePointerCapture(pointerId);
+    } catch (_error) {
+      // Ignore stale captures from cancelled touch gestures.
+    }
+  }
+
+  function beginTimelinePinch() {
+    if (!state.allStart || !state.allEnd) return false;
+    const points = Array.from(state.timelinePointers.values()).slice(0, 2);
+    if (points.length < 2) return false;
+    const distance = timelinePointerDistance(points);
+    if (distance < 8) return false;
+
+    const rect = els.timeline.getBoundingClientRect();
+    const centerX = (points[0].clientX + points[1].clientX) / 2;
+    const ratio = Math.min(Math.max((centerX - rect.left) / Math.max(rect.width, 1), 0), 1);
+    const span = state.viewEnd - state.viewStart;
+    state.timelinePinch = {
+      pointerIds: points.map((point) => point.pointerId),
+      startDistance: distance,
+      startSpan: span,
+      anchorUnix: state.viewStart + span * ratio,
+      anchorRatio: ratio,
+      liveFollow: state.mode === "live" && state.liveFollow
+    };
+    state.timelineDrag = null;
+    els.timeline.classList.remove("is-panning");
+    hideTimelineTooltip();
+    return true;
+  }
+
+  function handleTimelinePinchMove() {
+    const pinch = state.timelinePinch;
+    if (!pinch) return;
+    const points = pinch.pointerIds.map((pointerId) => state.timelinePointers.get(pointerId)).filter(Boolean);
+    if (points.length < 2) return;
+    const distance = timelinePointerDistance(points);
+    if (distance < 8) return;
+
+    const nextSpan = pinch.startSpan * (pinch.startDistance / distance);
+    if (pinch.liveFollow && state.mode === "live") {
+      setLiveTimelineSpan(nextSpan);
+      centerLiveTimeline(nowUnix());
+    } else {
+      state.liveFollow = false;
+      setTimelineViewAnchored(pinch.anchorUnix, nextSpan, pinch.anchorRatio);
+    }
+    renderTimeline();
+  }
+
+  function endTimelinePinch() {
+    if (!state.timelinePinch) return;
+    for (const pointerId of state.timelinePinch.pointerIds) releaseTimelinePointerCapture(pointerId);
+    state.timelinePinch = null;
+    state.timelinePointers.clear();
+    els.timeline.classList.remove("is-panning");
+    hideTimelineTooltip();
+  }
+
+  function timelinePointerDistance(points) {
+    return Math.hypot(points[1].clientX - points[0].clientX, points[1].clientY - points[0].clientY);
   }
 
   function handleTimelineWheel(event) {

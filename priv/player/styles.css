@@ -872,11 +872,11 @@ video {
 }
 
 .control-select {
-  order: 4;
+  order: 5;
 }
 
 .control-download {
-  order: 5;
+  order: 6;
 }
 
 .control-clock {
@@ -889,15 +889,15 @@ video {
 
 .control-mute,
 .control-fullscreen {
-  order: 8;
+  order: 12;
 }
 
 .control-seek {
-  order: 9;
+  order: 8;
 }
 
 .control-zoom {
-  order: 10;
+  order: 4;
 }
 
 .control-live {
@@ -924,8 +924,7 @@ video {
 
 @media (max-width: 560px) {
   .control-jump,
-  .control-seek,
-  .control-zoom {
+  .control-seek {
     display: none;
   }
 }
@@ -1032,6 +1031,12 @@ video {
 }
 
 @media (hover: none), (pointer: coarse) {
+  .top-overlay #mode-label,
+  .control-mute,
+  .control-fullscreen {
+    display: none;
+  }
+
   .overlay-button {
     opacity: 1;
     pointer-events: auto;
