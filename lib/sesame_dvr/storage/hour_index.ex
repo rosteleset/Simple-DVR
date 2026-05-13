@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.HourIndex do
   @moduledoc false
 
   alias SesameDvr.DVR.InitMap
+  alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
 
@@ -247,7 +248,7 @@ defmodule SesameDvr.Storage.HourIndex do
   def ensure(camera, hour_key, hour_path, opts \\ []) do
     case load(hour_path, opts) do
       {:ok, index} ->
-        if stale?(hour_path, index) do
+        if force_rebuild?(opts) or stale?(hour_path, index) do
           ensure_rebuild(camera, hour_key, hour_path, opts)
         else
           {:ok, index}
@@ -269,6 +270,11 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp read_only?(opts) do
     Keyword.get(opts, :read_only_indexes, false) or Keyword.get(opts, :write, true) == false
+  end
+
+  defp force_rebuild?(opts) do
+    Keyword.get(opts, :rebuild_hour_indexes, false) or
+      Keyword.get(opts, :force_hour_index_rebuild, false)
   end
 
   def rebuild(camera, hour_key, hour_path, opts \\ [])
@@ -336,7 +342,7 @@ defmodule SesameDvr.Storage.HourIndex do
   def build(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
     segment_duration = Keyword.get(opts, :segment_duration, 4)
-    segments = scan_segments(camera, hour_key, hour_path)
+    segments = scan_segments(camera, hour_key, hour_path, opts)
     entries = Enum.map(segments, &segment_to_entry(hour_key, &1))
     ranges = RangeBuilder.from_entries(entries, segment_duration)
     now = System.system_time(:second)
@@ -539,7 +545,7 @@ defmodule SesameDvr.Storage.HourIndex do
     hour_path = Keyword.get(opts, :hour_path)
 
     scanned_segments =
-      if is_binary(hour_path), do: scan_segments(camera, hour_key, hour_path), else: []
+      if is_binary(hour_path), do: scan_segments(camera, hour_key, hour_path, opts), else: []
 
     scanned_by_filename = Map.new(scanned_segments, &{&1.filename, &1})
 
@@ -625,7 +631,7 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp scan_segments(camera, hour_key, hour_path) do
+  defp scan_segments(camera, hour_key, hour_path, opts \\ []) do
     hour_path
     |> safe_ls()
     |> Enum.flat_map(fn filename ->
@@ -642,6 +648,7 @@ defmodule SesameDvr.Storage.HourIndex do
             size: stat.size,
             layout: entry.layout
           }
+          |> maybe_put_scanned_mp4_info(full_path, opts)
         ]
       else
         _other -> []
@@ -650,6 +657,40 @@ defmodule SesameDvr.Storage.HourIndex do
     |> decorate_legacy_init_segments(camera, hour_key, hour_path)
     |> Enum.sort_by(&{&1.unix_ms, &1.filename})
   end
+
+  defp maybe_put_scanned_mp4_info(%{layout: :archive_fmp4} = segment, full_path, opts) do
+    if Keyword.get(opts, :include_mp4_info, false) do
+      case MP4SegmentInfo.for_file(full_path) do
+        {:ok, info} ->
+          segment
+          |> Map.put(:init_byterange, info.init)
+          |> Map.put(:segment_byterange, info.media)
+          |> maybe_put_mp4_info(:init_signature, Map.get(info, :init_signature))
+          |> maybe_put_mp4_info(:base_decode_time, Map.get(info, :base_decode_time))
+          |> maybe_put_mp4_duration(info)
+
+        {:error, _reason} ->
+          segment
+      end
+    else
+      segment
+    end
+  end
+
+  defp maybe_put_scanned_mp4_info(segment, _full_path, _opts), do: segment
+
+  defp maybe_put_mp4_info(segment, _key, nil), do: segment
+
+  defp maybe_put_mp4_info(segment, key, value), do: Map.put(segment, key, value)
+
+  defp maybe_put_mp4_duration(segment, %{duration: duration})
+       when is_number(duration) and duration > 0 do
+    segment
+    |> Map.put_new(:duration, duration)
+    |> Map.put(:duration_exact, true)
+  end
+
+  defp maybe_put_mp4_duration(segment, _info), do: segment
 
   defp legacy_entries_for_hour(hour_key, opts) do
     opts

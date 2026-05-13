@@ -228,7 +228,11 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def rebuild_storage_volume_catalog(conn, volume_id) do
-    storage_volume_catalog_action(conn, volume_id, write: true)
+    storage_volume_catalog_action(conn, volume_id,
+      write: true,
+      rebuild_hour_indexes: true,
+      include_mp4_info: true
+    )
   end
 
   def enable_storage_volume(conn, volume_id) do

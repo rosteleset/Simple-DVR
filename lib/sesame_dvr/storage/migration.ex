@@ -39,6 +39,7 @@ defmodule SesameDvr.Storage.Migration do
       opts
       |> Keyword.put(:write, write?)
       |> Keyword.put(:include_implicit_legacy?, include_legacy?)
+      |> maybe_put_rebuild_hour_indexes(command)
       |> then(&CatalogAudit.audit(config, &1))
 
     {:ok,
@@ -480,4 +481,13 @@ defmodule SesameDvr.Storage.Migration do
   defp write?(:audit, _opts), do: false
   defp write?(:reverse_merge_report, _opts), do: false
   defp write?(_command, opts), do: not Keyword.get(opts, :dry_run, false)
+
+  defp maybe_put_rebuild_hour_indexes(opts, command)
+       when command in [:rebuild_catalog, :rebuild_hour_indexes] do
+    opts
+    |> Keyword.put(:rebuild_hour_indexes, true)
+    |> Keyword.put(:include_mp4_info, true)
+  end
+
+  defp maybe_put_rebuild_hour_indexes(opts, _command), do: opts
 end
