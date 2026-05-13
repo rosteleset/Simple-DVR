@@ -143,8 +143,7 @@ video {
   pointer-events: none;
 }
 
-.top-overlay h1,
-.top-overlay p {
+.top-overlay h1 {
   margin: 0;
 }
 
@@ -202,13 +201,6 @@ video {
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
-}
-
-.top-overlay p {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 12px;
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
 }
 
@@ -1058,7 +1050,6 @@ video {
 }
 
 @media (hover: none), (pointer: coarse) {
-  .top-overlay #mode-label,
   .control-mute,
   .control-fullscreen {
     display: none;

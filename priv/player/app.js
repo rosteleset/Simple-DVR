@@ -102,7 +102,6 @@
     video: document.getElementById("player-video"),
     previewCanvas: document.getElementById("preview-canvas"),
     cameraTitle: document.getElementById("camera-title"),
-    modeLabel: document.getElementById("mode-label"),
     topOverlay: document.getElementById("top-overlay"),
     backButton: document.getElementById("embed-back-button"),
     status: document.getElementById("status-pill"),
@@ -1505,7 +1504,6 @@
     state.playheadUnix = nowUnix();
     syncLiveTimelineBounds(state.playheadUnix, true);
     renderTimeline();
-    els.modeLabel.textContent = "Live";
     els.liveButton.classList.add("is-live");
     updateArchivePlaybackToggle();
     els.speedSelect.value = "1";
@@ -1536,7 +1534,6 @@
     renderTimeline();
     updateClock();
     updateJumpInput();
-    els.modeLabel.textContent = "Live";
     els.liveButton.classList.add("is-live");
     updateArchivePlaybackToggle();
     els.speedSelect.value = "1";
@@ -1562,7 +1559,6 @@
     if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) resetMotionPlaybackWindows();
     state.liveFollow = false;
     state.playheadUnix = start;
-    els.modeLabel.textContent = "Archive";
     els.liveButton.classList.remove("is-live");
     updateArchivePlaybackToggle();
     updateJumpInput();
@@ -1580,7 +1576,6 @@
 
   async function playLiveHls() {
     state.livePlaybackMode = "hls";
-    els.modeLabel.textContent = "Live";
     await playHls(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/live.m3u8`), "Live HLS", { live: true });
   }
 
@@ -1591,7 +1586,6 @@
     stopWebRtc();
     clearPlaybackWatchdog();
     state.livePlaybackMode = "webrtc";
-    els.modeLabel.textContent = "Live";
     setStatus("loading", "");
 
     const pc = new RTCPeerConnection();
