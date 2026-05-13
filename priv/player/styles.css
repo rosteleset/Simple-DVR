@@ -912,26 +912,27 @@ video {
 }
 
 @media (max-width: 1080px) {
+  .jump-input {
+    flex-basis: 180px;
+    min-width: 160px;
+  }
+
+  .jump-button {
+    min-width: 68px;
+  }
+}
+
+@media (max-width: 560px) {
+  .control-jump,
+  .control-seek,
   .control-zoom {
     display: none;
   }
 }
 
-@media (max-width: 980px) {
-  .control-seek {
-    display: none;
-  }
-}
-
-@media (max-width: 900px) {
+@media (max-width: 360px) {
   .control-mute,
   .control-fullscreen {
-    display: none;
-  }
-}
-
-@media (max-width: 760px) {
-  .control-jump {
     display: none;
   }
 }
