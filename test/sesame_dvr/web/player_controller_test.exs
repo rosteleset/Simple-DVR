@@ -41,6 +41,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     refute conn.resp_body =~ "Copyright Sesameware FZ-LLC 2026"
     assert conn.resp_body =~ ~s(id="player-video")
     assert conn.resp_body =~ ~s(id="status-pill")
+    assert conn.resp_body =~ ~s(id="embed-back-button")
+    assert conn.resp_body =~ ~s(target="_top")
     assert conn.resp_body =~ ~s(id="playback-mode-menu")
     assert conn.resp_body =~ ~s(id="preview-canvas")
     assert conn.resp_body =~ ~s(id="timeline-selection")
@@ -93,6 +95,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "is-fullscreen-fallback"
     assert js_conn.resp_body =~ "navigationUI"
     assert js_conn.resp_body =~ "syncFullscreenState"
+    assert js_conn.resp_body =~ "back_url"
+    assert js_conn.resp_body =~ "configureBackButton"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -108,6 +112,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".preview-canvas.is-visible"
     assert css_conn.resp_body =~ ".player-app:fullscreen"
     assert css_conn.resp_body =~ ".player-app.is-fullscreen-fallback"
+    assert css_conn.resp_body =~ ".embed-back-button"
     refute css_conn.resp_body =~ ".player-copyright"
   end
 

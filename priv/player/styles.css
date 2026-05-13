@@ -147,6 +147,51 @@ video {
   margin: 0;
 }
 
+.top-overlay-main {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.camera-heading {
+  min-width: 0;
+}
+
+.embed-back-button {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(23, 25, 29, 0.72);
+  color: #fff;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  text-decoration: none;
+}
+
+.embed-back-button[hidden] {
+  display: none;
+}
+
+.embed-back-button:hover,
+.embed-back-button:focus-visible {
+  border-color: rgba(255, 255, 255, 0.42);
+  background: rgba(43, 46, 52, 0.92);
+}
+
+.embed-back-button svg {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+}
+
 .top-overlay h1 {
   max-width: min(560px, 72vw);
   overflow: hidden;
@@ -922,6 +967,22 @@ video {
     top: 9px;
     left: 9px;
     right: 9px;
+    gap: 9px;
+  }
+
+  .top-overlay-main {
+    gap: 8px;
+  }
+
+  .embed-back-button {
+    width: 34px;
+    height: 34px;
+    flex-basis: 34px;
+  }
+
+  .embed-back-button svg {
+    width: 21px;
+    height: 21px;
   }
 
   .top-overlay h1 {

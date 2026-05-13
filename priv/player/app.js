@@ -42,6 +42,8 @@
     playbackInfo: null,
     playbackInfoLoaded: false,
     playbackInfoLoading: null,
+    backUrl: "",
+    backLabel: "Back",
     webrtcContext: null,
     webrtcRuntimeUnavailable: false,
     ranges: [],
@@ -94,6 +96,8 @@
     previewCanvas: document.getElementById("preview-canvas"),
     cameraTitle: document.getElementById("camera-title"),
     modeLabel: document.getElementById("mode-label"),
+    topOverlay: document.getElementById("top-overlay"),
+    backButton: document.getElementById("embed-back-button"),
     status: document.getElementById("status-pill"),
     playbackModeMenu: document.getElementById("playback-mode-menu"),
     centerPlay: document.getElementById("center-play"),
@@ -137,6 +141,7 @@
     document.title = `${state.cameraName} - Sesame DVR`;
     els.cameraTitle.textContent = state.cameraName;
     els.app.classList.toggle("no-dvr", !state.dvrEnabled);
+    configureBackButton();
     wireEvents();
     updatePlayButton();
     updateMuteButton();
@@ -171,6 +176,8 @@
     state.dvrEnabled = !["false", "0", "no", "off"].includes((params.get("dvr") || "true").toLowerCase());
     state.autoplay = !["false", "0", "no", "off"].includes((params.get("autoplay") || "true").toLowerCase());
     state.requestedStart = parseRequestTime(params.get("from") || params.get("start"));
+    state.backUrl = safeNavigationUrl(params.get("back_url") || params.get("return_url") || "");
+    state.backLabel = (params.get("back_label") || "Back").trim().slice(0, 40) || "Back";
 
     const duration = Number(params.get("play_duration") || params.get("duration"));
     if (Number.isFinite(duration) && duration > 0) {
@@ -185,6 +192,34 @@
     } catch (_error) {
       return part;
     }
+  }
+
+  function safeNavigationUrl(value) {
+    const candidate = String(value || "").trim();
+    if (!candidate) return "";
+
+    try {
+      const url = new URL(candidate, window.location.href);
+      return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+    } catch (_error) {
+      return "";
+    }
+  }
+
+  function configureBackButton() {
+    if (!els.backButton) return;
+
+    if (!state.backUrl) {
+      els.backButton.hidden = true;
+      els.topOverlay?.classList.remove("has-back-button");
+      return;
+    }
+
+    els.backButton.href = state.backUrl;
+    els.backButton.setAttribute("aria-label", state.backLabel);
+    els.backButton.setAttribute("title", state.backLabel);
+    els.backButton.hidden = false;
+    els.topOverlay?.classList.add("has-back-button");
   }
 
   function wireEvents() {

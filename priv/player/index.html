@@ -11,10 +11,23 @@
       <section class="stage" aria-label="Плеер">
         <video id="player-video" playsinline muted></video>
         <canvas class="preview-canvas" id="preview-canvas"></canvas>
-        <div class="top-overlay">
-          <div>
-            <h1 id="camera-title">Sesame DVR</h1>
-            <p id="mode-label">Live</p>
+        <div class="top-overlay" id="top-overlay">
+          <div class="top-overlay-main">
+            <a
+              class="embed-back-button"
+              id="embed-back-button"
+              href="#"
+              target="_top"
+              aria-label="Back"
+              title="Back"
+              hidden
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11H7.8l5.6-5.6L12 4 4 12l8 8 1.4-1.4L7.8 13H20v-2Z" /></svg>
+            </a>
+            <div class="camera-heading">
+              <h1 id="camera-title">Sesame DVR</h1>
+              <p id="mode-label">Live</p>
+            </div>
           </div>
           <div class="playback-mode-switch">
             <button
