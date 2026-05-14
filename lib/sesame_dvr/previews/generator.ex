@@ -17,6 +17,7 @@ defmodule SesameDvr.Previews.Generator do
 
   @ffmpeg_executable_key {__MODULE__, :ffmpeg_executable}
   @preview_minute_key_regex ~r/^\d{8}_\d{4}$/
+  @jpeg_preview_width 320
 
   def generate(camera_name) when is_binary(camera_name) do
     Profiling.span("previews.generator.generate", %{camera: camera_name}, fn ->
@@ -232,6 +233,8 @@ defmodule SesameDvr.Previews.Generator do
   defp preview_jpeg_output_args(preview_path) do
     [
       "-an",
+      "-vf",
+      "scale=#{@jpeg_preview_width}:-2",
       "-frames:v",
       "1",
       "-q:v",

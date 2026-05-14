@@ -39,6 +39,7 @@ const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
 const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
 const INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 30_000;
+const JPEG_PREVIEW_WIDTH: u32 = 320;
 const H264_NAL_SPS: u8 = 7;
 const H264_NAL_PPS: u8 = 8;
 const HEVC_NAL_VPS: u8 = 32;
@@ -3603,13 +3604,15 @@ fn export_jpeg(input_url: &str, output_path: &str) -> Result<(), String> {
         .video()
         .map_err(|e| format!("video_decoder_open_failed:{e}"))?;
 
+    let (jpeg_width, jpeg_height) = jpeg_preview_dimensions(decoder.width(), decoder.height())?;
+
     let mut scaler = software::scaling::context::Context::get(
         decoder.format(),
         decoder.width(),
         decoder.height(),
         format::Pixel::YUVJ420P,
-        decoder.width(),
-        decoder.height(),
+        jpeg_width,
+        jpeg_height,
         software::scaling::flag::Flags::BILINEAR,
     )
     .map_err(|e| format!("scaler_create_failed:{e}"))?;
@@ -3637,6 +3640,25 @@ fn export_jpeg(input_url: &str, output_path: &str) -> Result<(), String> {
     }
 
     Err("no_decoded_frame".to_string())
+}
+
+fn jpeg_preview_dimensions(input_width: u32, input_height: u32) -> Result<(u32, u32), String> {
+    if input_width == 0 || input_height == 0 {
+        return Err("invalid_video_dimensions".to_string());
+    }
+
+    let target_width = JPEG_PREVIEW_WIDTH;
+    let scaled_height = (u64::from(input_height) * u64::from(target_width)
+        + u64::from(input_width / 2))
+        / u64::from(input_width);
+    let max_even_height = u64::from(u32::MAX - 1);
+    let mut target_height = scaled_height.max(2).min(max_even_height) as u32;
+
+    if target_height % 2 != 0 {
+        target_height += 1;
+    }
+
+    Ok((target_width, target_height))
 }
 
 fn receive_jpeg_frame(
@@ -5240,6 +5262,25 @@ mod tests {
             3600
         );
         assert_eq!(duration_from_next_dts(None, Some(10_510), 3600), 3600);
+    }
+
+    #[test]
+    fn jpeg_preview_dimensions_scale_to_thumbnail_width() {
+        assert_eq!(jpeg_preview_dimensions(1920, 1080).unwrap(), (320, 180));
+        assert_eq!(jpeg_preview_dimensions(1280, 720).unwrap(), (320, 180));
+        assert_eq!(jpeg_preview_dimensions(704, 576).unwrap(), (320, 262));
+    }
+
+    #[test]
+    fn jpeg_preview_dimensions_reject_zero_dimensions() {
+        assert_eq!(
+            jpeg_preview_dimensions(0, 1080).unwrap_err(),
+            "invalid_video_dimensions"
+        );
+        assert_eq!(
+            jpeg_preview_dimensions(1920, 0).unwrap_err(),
+            "invalid_video_dimensions"
+        );
     }
 
     #[test]
