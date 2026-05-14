@@ -4,7 +4,7 @@
 
 Sesame DVR is an Elixir service that keeps:
 
-- `ffmpeg_nif` as the default ingest engine without one external `ffmpeg` OS process per compatible stream, with regular ffmpeg CLI as fallback/override
+- `ffmpeg_nif` as the default protected ingest engine without one external `ffmpeg` OS process per compatible stream; regular ffmpeg CLI is available only as an explicit override or dev/unprotected diagnostic path
 - `config.json` based configuration
 - the DVR file layout under `dvrRoot/segments` and `dvrRoot/previews`
 - HTTP endpoints for live, archive, preview, export, and status
@@ -14,8 +14,8 @@ Sesame DVR is an Elixir service that keeps:
 
 - Elixir 1.19+
 - Erlang/OTP 28+
-- `ffmpeg` for preview generation, explicit `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` streams, and fallback when `ffmpeg_nif` cannot handle a camera or MP4 archive export
-- for default `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` for bindgen, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); if the NIF is not built or cannot be loaded, the service falls back to the regular `ffmpeg` producer
+- `ffmpeg` for MP4 preview generation and explicit `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` streams in dev/unprotected diagnostics
+- for default `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` for bindgen, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); protected runtime fails closed when the native library is missing or cannot be loaded
 - `inotifywait` from `inotify-tools` on Linux for event-driven archive indexing
 - `nginx` for the usual production `/dvr/` alias setup
 
@@ -100,8 +100,6 @@ Runtime management endpoints:
 - `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
-- `GET /api/ffmpeg-args-rules`
-- `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
 - `GET /api/onvif/devices`
@@ -122,7 +120,6 @@ Runtime management endpoints:
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams/:name/ffprobe`
-- `GET /api/streams/:name/ffmpeg-args/recommendation`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -168,7 +165,7 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 Sesame DVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global Sesame DVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (300 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
 
-Sesame DVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process. It does not support custom `ffmpegInputArgs`, arbitrary `ffmpegArgs`, or audio transcoding, so those cameras select the regular ffmpeg CLI producer. If the `.so` is not built or cannot be loaded, `ffmpeg_nif` also delegates startup to regular ffmpeg. Set `ingestProducer: "ffmpeg"` or `"ffmpeg_cli"` globally or per camera to force the CLI ffmpeg producer. Public HLS segment URLs use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
+Sesame DVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process. It has internal codec discovery and does not need ffprobe-based `ffmpegArgs` recommendations. Manual `ffmpegInputArgs` and arbitrary `ffmpegArgs` are CLI-only advanced fields; set `ingestProducer: "ffmpeg"` or `"ffmpeg_cli"` globally or per camera to force the CLI ffmpeg producer. In protected runtime a missing or unloadable native `.so` returns an error instead of delegating to CLI ffmpeg. Public HLS segment URLs use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
 
 Sesame DVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by archive path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan. Segment indexes also check current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
 
@@ -269,7 +266,7 @@ The panel also reads monitoring and playback endpoints:
 - `GET /api/streams/:name/logs` for bounded in-memory stdout/stderr-style lines from the selected stream's ingest producer
 - `GET /api/logs` for the bounded in-memory global Sesame DVR event log: stream management, ingest lifecycle, retention cleanup, archive indexing, preview generation, and archive export events
 - `GET /api/streams/:name/ffprobe` for the cached `ffprobe` information matching the current stream source/input args; `POST /api/streams/:name/ffprobe` runs ffprobe on demand
-- `GET /api/streams/:name/ffmpeg-args/recommendation` returns recommended `ffmpegArgs`, HLS audio compatibility, and a warning from cached codec info and editable JSON rules; default audio rules do not rewrite camera audio settings, while HLS/fMP4 ingest skips incompatible audio without transcoding
+- ffprobe-based `ffmpegArgs` recommendation endpoints and editable FFmpeg args rules were removed from the normal admin surface; `ffprobe` remains an on-demand diagnostic endpoint only
 - `GET/PATCH /api/config` for global settings such as `authBackendUrl`
 - `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*` for saved ONVIF inventory, manual editing, RTSP URL based scans, and the ONVIF `Камеры` UI section with row selection and stream navigation
 - `GET /api/onvif/events/subscriptions` and `POST /api/onvif/events/subscriptions/bulk` for the ONVIF `События` UI section, persistent PullPoint event collectors, event-log row selection, and bulk start/stop through `eventsEnabled`
@@ -329,11 +326,10 @@ test -f _build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_n
 
 `sesame_dvr_native.so` must be built before `mix release`: the release copies
 `priv/native/sesame_dvr_native.so` at build time. If the NIF is missing from the
-release, `ffmpeg_nif` falls back to one external `/usr/bin/ffmpeg` per stream,
-which can add tens of MiB per stream to the service cgroup. Production deploy
-must fail if
+release, protected runtime must fail smoke/preflight instead of silently running
+external `/usr/bin/ffmpeg` ingest processes. Production deploy must fail if
 `_build/prod/rel/sesame_dvr/lib/sesame_dvr-0.1.0/priv/native/sesame_dvr_native.so`
-is missing instead of installing a fallback build.
+is missing instead of installing a degraded build.
 
 If `rustup` or `mktemp` fails while creating `/tmp/tmp.XXXXXXXXXX`, recreate the
 standard `/tmp` directory with `1777` permissions, but keep build/cache data in
