@@ -613,5 +613,6 @@ The final `find` in `segments` should normally print nothing: preview files shou
 - `enabled: false` keeps a stream configured and prevents it from auto-starting; `POST /start` can still run it temporarily until config changes or the service restarts
 - most global runtime settings are still read on application start
 - cleanup rereads `config.json` on each cycle to pick up `retentionDays` changes
+- retention normally follows `cleanupIntervalMinutes`, but if a cleanup deletes a large archive backlog or exhausts its budget it schedules up to three short catch-up passes before returning to the normal interval
 
 Camera, source, and per-stream changes no longer require a service restart when applied through the management API or CLI. Restart the service for global interval changes.

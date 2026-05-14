@@ -11,15 +11,19 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Retention.Cleaner
 
+  @catchup_delay_ms 1_000
+  @max_consecutive_catchups 3
+  @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
+
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
 
   @impl true
-  def init(state) do
+  def init(_state) do
     config = Store.get()
-    schedule_tick(config.cleanup_interval_minutes)
-    {:ok, state}
+    schedule_tick(config.cleanup_interval_minutes, 0)
+    {:ok, %{catchup_count: 0}}
   end
 
   @impl true
@@ -40,15 +44,19 @@ defmodule SesameDvr.Retention.Scheduler do
         )
       end)
 
+    {next_delay_ms, next_state} = next_schedule(latest_config, archive_report, state)
+
     log_retention_tick(latest_config, archive_report, preview_report, %{
       total_ms: elapsed_ms(started_at),
       config_ms: config_ms,
       archive_ms: archive_ms,
-      previews_ms: previews_ms
+      previews_ms: previews_ms,
+      next_delay_ms: next_delay_ms,
+      catchup_count: next_state.catchup_count
     })
 
-    schedule_tick(Store.get().cleanup_interval_minutes)
-    {:noreply, state}
+    schedule_tick_ms(next_delay_ms)
+    {:noreply, next_state}
   end
 
   defp load_latest_config do
@@ -92,6 +100,8 @@ defmodule SesameDvr.Retention.Scheduler do
         field(:archive_ms, timings.archive_ms),
         field(:previews_ms, timings.previews_ms),
         field(:cleanup_interval_minutes, config.cleanup_interval_minutes),
+        field(:next_cleanup_delay_ms, timings.next_delay_ms),
+        field(:catchup_count, timings.catchup_count),
         report_fields(:archive, archive_report),
         report_fields(:previews, preview_report)
       ]
@@ -125,7 +135,39 @@ defmodule SesameDvr.Retention.Scheduler do
   defp format_value(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 3)
   defp format_value(value), do: inspect(value)
 
-  defp schedule_tick(interval_minutes) do
-    Process.send_after(self(), :tick, interval_minutes * 60 * 1_000)
+  defp next_schedule(config, archive_report, state) do
+    normal_delay_ms = cleanup_interval_ms(config.cleanup_interval_minutes)
+    catchup_count = Map.get(state, :catchup_count, 0)
+
+    if catchup_needed?(archive_report) and catchup_count < @max_consecutive_catchups do
+      {@catchup_delay_ms, %{state | catchup_count: catchup_count + 1}}
+    else
+      {normal_delay_ms, %{state | catchup_count: 0}}
+    end
+  end
+
+  defp catchup_needed?(report) when is_map(report) do
+    Map.get(report, :budget_exhausted, 0) > 0 or
+      Map.get(report, :deleted_bytes, 0) >= @catchup_deleted_bytes_threshold
+  end
+
+  defp catchup_needed?(_report), do: false
+
+  defp cleanup_interval_ms(interval_minutes)
+       when is_integer(interval_minutes) and interval_minutes > 0 do
+    interval_minutes * 60 * 1_000
+  end
+
+  defp cleanup_interval_ms(_interval_minutes), do: 5 * 60 * 1_000
+
+  defp schedule_tick(interval_minutes, fallback_ms) do
+    interval_minutes
+    |> cleanup_interval_ms()
+    |> max(fallback_ms)
+    |> schedule_tick_ms()
+  end
+
+  defp schedule_tick_ms(delay_ms) when is_integer(delay_ms) and delay_ms > 0 do
+    Process.send_after(self(), :tick, delay_ms)
   end
 end

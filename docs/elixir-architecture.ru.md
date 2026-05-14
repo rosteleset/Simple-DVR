@@ -247,6 +247,10 @@ browser-friendly preview MP4. Генерацию preview можно отключ
 пределах per-camera budgets, прекращает сканирование текущего hour, когда
 filename показывает non-expired content, и отправляет
 `SegmentIndex.archive_changed/2` только если archive data реально удалялась.
+`Retention.Scheduler` работает по `cleanupIntervalMinutes`; если pass удалил
+большой backlog архива или упёрся в cleanup budget, он планирует ограниченную
+серию коротких catch-up проходов, чтобы почти заполненный диск не ждал полный
+интервал после каждой долгой очистки.
 
 ## Диагностика и Dashboard
 

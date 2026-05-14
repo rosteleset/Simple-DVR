@@ -244,6 +244,10 @@ files. Preview generation can be disabled globally with `previewEnabled`.
 within per-camera budgets, stops scanning a current hour once filenames show
 non-expired content, and sends `SegmentIndex.archive_changed/2` only when
 archive data was actually removed.
+`Retention.Scheduler` runs on `cleanupIntervalMinutes`; when a pass removes a
+large backlog or hits a cleanup budget, it schedules a bounded set of short
+catch-up passes so a disk that is near full can converge without waiting another
+full interval after each long cleanup.
 
 ## Diagnostics and Dashboard
 
