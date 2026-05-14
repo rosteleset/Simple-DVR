@@ -7,6 +7,26 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
 
+  defmodule TestProducer do
+    def name, do: "ffmpeg_nif"
+    def log_source, do: "ffmpeg_nif"
+    def start(_config, _camera, _start_unix), do: {:error, :not_used}
+    def stop(_handle, _timeout_ms, _signal_poll_ms), do: :ok
+    def alive?(%{alive: true}), do: true
+    def alive?(_handle), do: false
+
+    def runtime_info(_handle, _opts) do
+      %{
+        native_thread_id: nil,
+        native_thread_name: nil,
+        metadata_persist_result: :skipped,
+        ingest_stats: %{}
+      }
+    end
+
+    def runtime_info(handle), do: runtime_info(handle, [])
+  end
+
   test "ignores stale port messages" do
     state = %{port: nil, restart_timer: nil}
 
@@ -18,16 +38,14 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert {:noreply, ^state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
   end
 
-  test "reports ffmpeg started time and uptime while port is alive" do
-    cat = System.find_executable("cat")
-    assert is_binary(cat)
-
+  test "reports ingest started time and uptime while producer is alive" do
     started_at_unix = System.system_time(:second) - 65
-    port = Port.open({:spawn_executable, cat}, [:binary])
 
     state = %{
       recording_enabled: true,
-      port: port,
+      producer_module: TestProducer,
+      producer_handle: %{alive: true},
+      port: nil,
       restart_timer: nil,
       os_pid: 123,
       ffmpeg_started_at_unix: started_at_unix,
@@ -38,8 +56,6 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert status.running == true
     assert status.ffmpeg_started_at_unix == started_at_unix
     assert status.ffmpeg_uptime_seconds >= 65
-
-    Port.close(port)
   end
 
   test "redacts credentialed source URLs from captured ffmpeg logs" do
