@@ -787,12 +787,16 @@
   }
 
   function uniqueDisks(disks) {
-    const seen = new Set();
-    return disks.filter((disk) => {
-      if (!disk || !disk.id || seen.has(disk.id)) return false;
-      seen.add(disk.id);
-      return true;
-    });
+    const rows = [];
+
+    for (const disk of disks) {
+      if (!disk || !disk.id) continue;
+      const existingIndex = rows.findIndex((row) => row.id === disk.id || sameDiskIdentity(row, disk));
+      if (existingIndex >= 0) rows[existingIndex] = mergeDiskRows(rows[existingIndex], disk);
+      else rows.push(disk);
+    }
+
+    return rows;
   }
 
   function historyDiskSeries(samples, latestDisks) {
