@@ -46,6 +46,11 @@
     historyBeamCurrent: document.getElementById("history-beam-current"),
     historyBeamRuntimeCurrent: document.getElementById("history-beam-runtime-current"),
     historyDiskCurrent: document.getElementById("history-disk-current"),
+    historyDiskWriteCurrent: document.getElementById("history-disk-write-current"),
+    historyDiskDeleteCurrent: document.getElementById("history-disk-delete-current"),
+    historyStreamConfigOnCurrent: document.getElementById("history-stream-config-on-current"),
+    historyStreamRuntimeOnCurrent: document.getElementById("history-stream-runtime-on-current"),
+    historyStreamArchiveWritingCurrent: document.getElementById("history-stream-archive-writing-current"),
     historyCpuMeter: document.getElementById("history-cpu-meter"),
     historyBeamBreakdownNote: document.getElementById("history-beam-breakdown-note"),
     historyMemoryMeter: document.getElementById("history-memory-meter"),
@@ -55,11 +60,15 @@
     historyBeamNote: document.getElementById("history-beam-note"),
     historyDiskLegend: document.getElementById("history-disk-legend"),
     historyDiskNote: document.getElementById("history-disk-note"),
+    historyDiskFlowNote: document.getElementById("history-disk-flow-note"),
+    historyStreamCountNote: document.getElementById("history-stream-count-note"),
     networkHistoryChart: document.getElementById("network-history-chart"),
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
     memoryHistoryChart: document.getElementById("memory-history-chart"),
     beamHistoryChart: document.getElementById("beam-history-chart"),
     diskHistoryChart: document.getElementById("disk-history-chart"),
+    diskFlowHistoryChart: document.getElementById("disk-flow-history-chart"),
+    streamCountHistoryChart: document.getElementById("stream-count-history-chart"),
     hostSummary: document.getElementById("host-summary"),
     hardwareInfo: document.getElementById("hardware-info"),
     cpuOverview: document.getElementById("cpu-overview"),
@@ -267,6 +276,11 @@
     setText(els.historyBeamCurrent, formatBytes(historyBeamRssBytes(latest)));
     setText(els.historyBeamRuntimeCurrent, formatBytes(historyBeamRuntimeBytes(latest)));
     setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
+    setText(els.historyDiskWriteCurrent, formatRate(latest.diskWriteBytesPerSecond));
+    setText(els.historyDiskDeleteCurrent, formatRate(latest.diskDeleteBytesPerSecond));
+    setText(els.historyStreamConfigOnCurrent, formatCount(latest.streamConfigOn));
+    setText(els.historyStreamRuntimeOnCurrent, formatCount(latest.streamRuntimeOn));
+    setText(els.historyStreamArchiveWritingCurrent, formatCount(latest.streamArchiveWriting));
     setMeter(els.historyCpuMeter, latest.cpuPercent);
     setMeter(els.historyMemoryMeter, latest.memoryPercent);
     setMeter(els.historyDiskMeter, maxDiskPercent);
@@ -281,6 +295,8 @@
     setText(els.historyBeamNote, historyBeamNote(latest));
     renderDiskLegend(els.historyDiskLegend, diskSeries);
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
+    setText(els.historyDiskFlowNote, historyDiskFlowNote(latest));
+    setText(els.historyStreamCountNote, historyStreamCountNote(latest));
 
     drawTimeChart(els.networkHistoryChart, samples, {
       unit: "Mbps",
@@ -314,6 +330,24 @@
       unit: "%",
       maxY: 100,
       series: diskSeries
+    });
+    drawTimeChart(els.diskFlowHistoryChart, samples, {
+      unit: "MB/s",
+      series: [
+        { key: "diskWriteBytesPerSecond", label: tr("diskAdded", "Добавлено"), color: "#5b84ff", scale: bytesToMb, format: formatRate },
+        { key: "diskDeleteBytesPerSecond", label: tr("diskDeleted", "Удалено"), color: "#e06b2f", scale: bytesToMb, format: formatRate }
+      ]
+    });
+    drawTimeChart(els.streamCountHistoryChart, samples, {
+      unit: tr("streamsUnit", "потоков"),
+      series: [
+        { key: "streamConfigOn", label: "Config on", color: "#2aa876", format: formatCount },
+        { key: "streamConfigOff", label: "Config off", color: "#8b949e", format: formatCount },
+        { key: "streamRuntimeOn", label: "Runtime on", color: "#5b84ff", format: formatCount },
+        { key: "streamRuntimeOff", label: "Runtime off", color: "#7c5cff", format: formatCount },
+        { key: "streamArchiveWriting", label: tr("writingArchive", "Пишут архив"), color: "#b96500", format: formatCount },
+        { key: "streamArchiveNotWriting", label: tr("notWritingArchive", "Не пишут архив"), color: "#d6534a", format: formatCount }
+      ]
     });
 
     syncFullscreenChart();
@@ -863,6 +897,27 @@
     });
   }
 
+  function historyDiskFlowNote(row) {
+    const parts = [
+      [tr("totalAdded", "Всего добавлено"), row && row.diskWrittenBytes],
+      [tr("totalDeleted", "Всего удалено"), row && row.diskDeletedBytes]
+    ]
+      .filter(([_label, value]) => value != null)
+      .map(([label, value]) => `${label} ${formatBytes(value)}`);
+
+    return parts.length === 0 ? "-" : parts.join(" · ");
+  }
+
+  function historyStreamCountNote(row) {
+    if (!row) return "-";
+
+    return [
+      `Config on/off ${formatCount(row.streamConfigOn)} / ${formatCount(row.streamConfigOff)}`,
+      `Runtime on/off ${formatCount(row.streamRuntimeOn)} / ${formatCount(row.streamRuntimeOff)}`,
+      `${tr("archive", "Архив")} ${formatCount(row.streamArchiveWriting)} / ${formatCount(row.streamArchiveNotWriting)}`
+    ].join(" · ");
+  }
+
   function diskDetailText(disk) {
     const parts = [
       disk.label,
@@ -1130,7 +1185,7 @@
   }
 
   function chartPadding(ctx, unit, yMax) {
-    const baseLeft = unit === "Mbps" ? 70 : unit === "MB" ? 62 : 50;
+    const baseLeft = unit === "Mbps" || unit === "MB/s" ? 70 : unit === "MB" ? 62 : 50;
     ctx.font = "12px system-ui, sans-serif";
 
     const labelWidth = chartYAxisLabels(yMax, unit).reduce((maxWidth, label) => {
@@ -2224,6 +2279,11 @@
 
   function formatRate(value) {
     return value == null ? "-" : `${formatBytes(value)}/s`;
+  }
+
+  function formatCount(value) {
+    const number = numberOrNull(value);
+    return number == null ? "-" : Math.round(number).toLocaleString(currentLocale());
   }
 
   function formatPercent(value) {

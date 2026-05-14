@@ -233,7 +233,7 @@ The panel can:
 - manage persistent ONVIF PullPoint event collectors from the unified ONVIF list with bulk start/stop actions while preserving `eventsEnabled`
 - show a shared two-lane timeline in the motion event log: linked stream archive intervals and ONVIF motion=true intervals on the same scale, with hover tooltips for each interval
 - inspect ONVIF capabilities in the detail screen: the capability list stays on the left and the selected capability workbench opens on the right
-- show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, and BEAM memory/process diagnostics
+- show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, lightweight file write/delete rates, stream count gauges, and BEAM memory/process diagnostics
 - manage `storage` volumes in Settings: SingleVolume/MultiVolume, write policy, audit, rebuild catalog, enable/disable volume, and writable on/off/drain
 - includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
 - show the archive timeline from `/:camera/recording_status.json`

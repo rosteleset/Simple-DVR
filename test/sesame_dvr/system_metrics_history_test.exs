@@ -12,7 +12,9 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       beamCpuTimeJiffies: 10,
       nginxCpuTimeJiffies: 5,
       rxBytes: 1_000,
-      txBytes: 2_000
+      txBytes: 2_000,
+      diskWrittenBytes: 1_000,
+      diskDeletedBytes: 300
     }
 
     snapshot = %{
@@ -60,7 +62,16 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       disks: [
         %{path: "/", usedBytes: 10, totalBytes: 100},
         %{path: "/var/dvr", usedBytes: 25, totalBytes: 100}
-      ]
+      ],
+      diskFlow: %{writtenBytes: 3_000, deletedBytes: 900},
+      streams: %{
+        configOn: 8,
+        configOff: 2,
+        runtimeOn: 7,
+        runtimeOff: 3,
+        archiveWriting: 6,
+        archiveNotWriting: 1
+      }
     }
 
     sample = SystemMetricsHistory.sample_from_snapshot(snapshot, previous)
@@ -106,6 +117,16 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.txBytes == 3_000
     assert sample.rxBitsPerSecond == 4_000.0
     assert sample.txBitsPerSecond == 4_000.0
+    assert sample.diskWrittenBytes == 3_000
+    assert sample.diskDeletedBytes == 900
+    assert sample.diskWriteBytesPerSecond == 1_000.0
+    assert sample.diskDeleteBytesPerSecond == 300.0
+    assert sample.streamConfigOn == 8
+    assert sample.streamConfigOff == 2
+    assert sample.streamRuntimeOn == 7
+    assert sample.streamRuntimeOff == 3
+    assert sample.streamArchiveWriting == 6
+    assert sample.streamArchiveNotWriting == 1
     assert sample.processCount == 12
     assert sample.threadCount == 34
 

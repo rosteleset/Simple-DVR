@@ -3,6 +3,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
@@ -659,7 +660,7 @@ defmodule SesameDvr.Retention.Cleaner do
     preview_dir = Path.join(hour_path, ".previews")
 
     Enum.each(["mp4", "jpg"], fn extension ->
-      _ = File.rm(Path.join(preview_dir, "#{basename}_preview.#{extension}"))
+      _ = delete_file_for_disk_metrics(Path.join(preview_dir, "#{basename}_preview.#{extension}"))
     end)
   end
 
@@ -855,6 +856,7 @@ defmodule SesameDvr.Retention.Cleaner do
       changed_hour_keys: MapSet.new(),
       deleted_dir_count: 0,
       deleted_file_count: 0,
+      deleted_bytes: 0,
       expired_dirs_left:
         Application.get_env(
           :sesame_dvr,
@@ -880,6 +882,7 @@ defmodule SesameDvr.Retention.Cleaner do
       pending_placements: 0,
       deleted_dirs: 0,
       deleted_files: 0,
+      deleted_bytes: 0,
       deleted_hours: 0,
       deleted_segments: 0,
       changed_hours: 0,
@@ -930,6 +933,7 @@ defmodule SesameDvr.Retention.Cleaner do
     report
     |> increment_report(:deleted_dirs, Map.get(result, :deleted_dir_count, 0))
     |> increment_report(:deleted_files, Map.get(result, :deleted_file_count, 0))
+    |> increment_report(:deleted_bytes, Map.get(result, :deleted_bytes, 0))
     |> increment_report(:deleted_hours, MapSet.size(result.deleted_hour_keys))
     |> increment_report(:deleted_segments, deleted_segments)
     |> increment_report(:changed_hours, changed_hour_count)
@@ -948,12 +952,17 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp delete_expired_dir(path, result) do
+    bytes = regular_file_bytes_under(path)
+
     case File.rm_rf(path) do
       {:ok, [_deleted | _rest]} ->
+        DiskFlowMetrics.record_deleted_bytes(bytes)
+
         %{
           result
           | deleted?: true,
             deleted_dir_count: result.deleted_dir_count + 1,
+            deleted_bytes: result.deleted_bytes + bytes,
             expired_dirs_left: result.expired_dirs_left - 1
         }
 
@@ -979,16 +988,67 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp delete_expired_file(path, result) do
+    bytes = regular_file_bytes(path)
+
     case File.rm(path) do
       :ok ->
+        DiskFlowMetrics.record_deleted_bytes(bytes)
+
         result
         |> Map.put(:deleted?, true)
         |> Map.update!(:expired_files_left, &(&1 - 1))
         |> Map.update!(:deleted_file_count, &(&1 + 1))
+        |> Map.update!(:deleted_bytes, &(&1 + bytes))
         |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
 
       {:error, _reason} ->
         result
+    end
+  end
+
+  defp delete_file_for_disk_metrics(path) do
+    bytes = regular_file_bytes(path)
+
+    case File.rm(path) do
+      :ok ->
+        DiskFlowMetrics.record_deleted_bytes(bytes)
+        :ok
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp regular_file_bytes(path) do
+    case File.stat(path) do
+      {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
+      {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
+      _other -> 0
+    end
+  end
+
+  defp regular_file_bytes_under(path) do
+    do_regular_file_bytes_under([path], 0)
+  end
+
+  defp do_regular_file_bytes_under([], acc), do: acc
+
+  defp do_regular_file_bytes_under([path | rest], acc) do
+    case File.stat(path) do
+      {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 ->
+        do_regular_file_bytes_under(rest, acc + size)
+
+      {:ok, %{type: :directory}} ->
+        next =
+          Enum.reduce(safe_ls(path), rest, fn name, paths -> [Path.join(path, name) | paths] end)
+
+        do_regular_file_bytes_under(next, acc)
+
+      _other ->
+        do_regular_file_bytes_under(rest, acc)
     end
   end
 

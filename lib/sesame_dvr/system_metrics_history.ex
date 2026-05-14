@@ -37,6 +37,10 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "cpuPercent",
                  "cpuTotal",
                  "disks",
+                 "diskDeletedBytes",
+                 "diskDeleteBytesPerSecond",
+                 "diskWrittenBytes",
+                 "diskWriteBytesPerSecond",
                  "dvrDiskPath",
                  "dvrDiskPercent",
                  "dvrDiskTotalBytes",
@@ -78,6 +82,12 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "serviceCpuPercent",
                  "serviceOtherCpuPercent",
                  "serviceTotalRssBytes",
+                 "streamArchiveNotWriting",
+                 "streamArchiveWriting",
+                 "streamConfigOff",
+                 "streamConfigOn",
+                 "streamRuntimeOff",
+                 "streamRuntimeOn",
                  "hostOtherMemoryBytes",
                  "hostOtherCpuPercent",
                  "threadCount",
@@ -120,6 +130,8 @@ defmodule SesameDvr.SystemMetricsHistory do
     onvif_processes = get_in_map(service_processes, [:byRole, :onvif])
     network = map_value(snapshot, :network)
     disks = map_list(snapshot, :disks)
+    disk_flow = map_value(snapshot, :diskFlow)
+    streams = map_value(snapshot, :streams)
     network_totals = network_totals(network)
     root_disk = disk_for_path(disks, "/")
     dvr_disk = disks |> Enum.reject(&disk_path?(&1, "/")) |> List.first()
@@ -278,6 +290,22 @@ defmodule SesameDvr.SystemMetricsHistory do
       txBytes: network_totals.tx_bytes,
       rxBitsPerSecond: network_rate(:rx, unix_ms, network_totals, previous_sample),
       txBitsPerSecond: network_rate(:tx, unix_ms, network_totals, previous_sample),
+      diskWrittenBytes: integer_value(map_value(disk_flow, :writtenBytes)),
+      diskDeletedBytes: integer_value(map_value(disk_flow, :deletedBytes)),
+      diskWriteBytesPerSecond:
+        counter_rate(
+          integer_value(map_value(disk_flow, :writtenBytes)),
+          map_value(previous_sample, :diskWrittenBytes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      diskDeleteBytesPerSecond:
+        counter_rate(
+          integer_value(map_value(disk_flow, :deletedBytes)),
+          map_value(previous_sample, :diskDeletedBytes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
       serviceCpuPercent: service_cpu_percent,
       beamOtherCpuPercent: beam_other_cpu_percent,
       serviceOtherCpuPercent: service_other_cpu_percent,
@@ -291,7 +319,13 @@ defmodule SesameDvr.SystemMetricsHistory do
       dvrDiskPath: disk_path(dvr_disk),
       dvrDiskPercent: disk_percent(dvr_disk),
       dvrDiskUsedBytes: map_value(dvr_disk, :usedBytes),
-      dvrDiskTotalBytes: map_value(dvr_disk, :totalBytes)
+      dvrDiskTotalBytes: map_value(dvr_disk, :totalBytes),
+      streamConfigOn: integer_value(map_value(streams, :configOn)),
+      streamConfigOff: integer_value(map_value(streams, :configOff)),
+      streamRuntimeOn: integer_value(map_value(streams, :runtimeOn)),
+      streamRuntimeOff: integer_value(map_value(streams, :runtimeOff)),
+      streamArchiveWriting: integer_value(map_value(streams, :archiveWriting)),
+      streamArchiveNotWriting: integer_value(map_value(streams, :archiveNotWriting))
     }
   end
 
@@ -515,7 +549,9 @@ defmodule SesameDvr.SystemMetricsHistory do
       :nginxCpuPercent,
       :memoryPercent,
       :rootDiskPercent,
-      :dvrDiskPercent
+      :dvrDiskPercent,
+      :diskWriteBytesPerSecond,
+      :diskDeleteBytesPerSecond
     ]
     |> Enum.map(&(map_value(sample, &1) || 0))
     |> Enum.filter(&is_number/1)
@@ -604,7 +640,17 @@ defmodule SesameDvr.SystemMetricsHistory do
         beamOtherCpuPercent: nil,
         serviceOtherCpuPercent: nil,
         hostOtherMemoryBytes: nil,
-        hostOtherCpuPercent: nil
+        hostOtherCpuPercent: nil,
+        diskWrittenBytes: nil,
+        diskDeletedBytes: nil,
+        diskWriteBytesPerSecond: nil,
+        diskDeleteBytesPerSecond: nil,
+        streamConfigOn: nil,
+        streamConfigOff: nil,
+        streamRuntimeOn: nil,
+        streamRuntimeOff: nil,
+        streamArchiveWriting: nil,
+        streamArchiveNotWriting: nil
       },
       sample
     )
@@ -837,6 +883,14 @@ defmodule SesameDvr.SystemMetricsHistory do
     end
   end
 
+  defp counter_rate(current, previous, unix_ms, previous_unix_ms)
+       when is_integer(current) and is_integer(previous) and is_number(unix_ms) and
+              is_number(previous_unix_ms) and unix_ms > previous_unix_ms and current >= previous do
+    (current - previous) / ((unix_ms - previous_unix_ms) / 1000)
+  end
+
+  defp counter_rate(_current, _previous, _unix_ms, _previous_unix_ms), do: nil
+
   defp network_totals(network) do
     interfaces =
       network
@@ -1013,6 +1067,10 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp percent(_used, _total), do: nil
+
+  defp integer_value(value) when is_integer(value), do: value
+  defp integer_value(value) when is_float(value), do: round(value)
+  defp integer_value(_value), do: nil
 
   defp map_list(nil, _key), do: []
 

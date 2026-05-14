@@ -48,6 +48,7 @@ defmodule SesameDvr.Config.Loader do
          preview_enabled: boolean_value(raw, "previewEnabled", true),
          preview_duration: float_value(raw, "previewDuration", 0.2),
          preview_jpeg_enabled: boolean_value(raw, "previewJpegEnabled", false),
+         preview_jpeg_scale: preview_jpeg_scale_value(raw, "previewJpegScale", "320p"),
          preview_check_interval: integer_value(raw, "previewCheckInterval", 15_000),
          preview_max_concurrency: integer_value(raw, "previewMaxConcurrency", 1),
          preview_min_interval_ms: integer_value(raw, "previewMinIntervalMs", 60_000),
@@ -227,6 +228,18 @@ defmodule SesameDvr.Config.Loader do
       end
 
     if value in Config.supported_interface_languages(), do: value, else: default
+  end
+
+  defp preview_jpeg_scale_value(raw, key, default) do
+    value =
+      raw
+      |> optional_string(key)
+      |> case do
+        nil -> default
+        scale -> scale |> String.trim() |> String.downcase()
+      end
+
+    if value in Config.preview_jpeg_scales(), do: value, else: default
   end
 
   defp normalize_onvif_host(host) do

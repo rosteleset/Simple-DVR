@@ -275,6 +275,13 @@ compact samples в state dir и держит 7 суток истории для 
 - `Остальной CPU` — разница между total host CPU и измеренными слоями
   `Sesame DVR`/`nginx`;
 - `RX/TX` — bytes delta между соседними samples, переведённая в bit/s;
+- `Поток файлов` строится по монотонным ETS-счётчикам, которые инкрементятся
+  только при commit архивных сегментов/preview и при удалении данных через
+  retention/orphan cleanup. Sampler метрик не обходит дерево архива, поэтому
+  счётчики сбрасываются при рестарте сервиса;
+- `Потоки` — дешёвые gauges из config/runtime state плюс timestamp последнего
+  archive commit по каждому потоку. Этот график не вызывает `Streams.list/0` и
+  не перестраивает индексы архива;
 - RAM, BEAM runtime/RSS и disks — point-in-time gauges, а не средние
   значения. `BEAM runtime` берётся из `:erlang.memory(:total)`, а
   `BEAM RSS / native` — из summed RSS процессов `beam.smp` Sesame DVR. Разница

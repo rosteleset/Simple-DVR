@@ -282,6 +282,13 @@ have these meanings:
   `Sesame DVR`/`nginx` layers.
 - `RX/TX` are byte-counter deltas between neighboring samples, converted to
   bits/sec.
+- `Disk file flow` is based on monotonic ETS counters incremented only when the
+  runtime commits archive segments/previews or deletes data through retention
+  and orphan cleanup. It intentionally does not scan archive trees from the
+  metrics sampler, so counters reset on service restart.
+- `Stream counts` are cheap gauges from config/runtime state plus the last
+  archive commit timestamp per stream. They do not call `Streams.list/0` or
+  rebuild archive indexes.
 - RAM, BEAM runtime/RSS, and disk usage are point-in-time gauges, not averages.
   `Ingest RAM` includes exact RSS/PSS for external CLI `ffmpeg` processes and
   an estimated native `ffmpeg_nif` part inside the main DVR `beam.smp`

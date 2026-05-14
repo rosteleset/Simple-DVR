@@ -483,6 +483,49 @@
                   <div class="chart-meter"><span id="history-disk-meter"></span></div>
                   <div class="chart-note" id="history-disk-note">-</div>
                 </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-disk">⇅</span>
+                      <h3>Поток файлов</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-disk-write"><strong id="history-disk-write-current">-</strong><small>Добавлено</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-disk-delete-current">-</strong><small>Удалено</small></span>
+                    </div>
+                  </div>
+                  <canvas id="disk-flow-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-disk-write">Добавлено</span>
+                    <span class="legend-item is-disk-delete">Удалено</span>
+                  </div>
+                  <div class="chart-note" id="history-disk-flow-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-streams">▥</span>
+                      <h3>Потоки</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-stream-config"><strong id="history-stream-config-on-current">-</strong><small>Config on</small></span>
+                      <span class="chart-value is-stream-runtime"><strong id="history-stream-runtime-on-current">-</strong><small>Runtime on</small></span>
+                      <span class="chart-value is-stream-archive"><strong id="history-stream-archive-writing-current">-</strong><small>Пишут архив</small></span>
+                    </div>
+                  </div>
+                  <canvas id="stream-count-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-stream-config-on">Config on</span>
+                    <span class="legend-item is-stream-config-off">Config off</span>
+                    <span class="legend-item is-stream-runtime-on">Runtime on</span>
+                    <span class="legend-item is-stream-runtime-off">Runtime off</span>
+                    <span class="legend-item is-stream-archive-writing">Пишут архив</span>
+                    <span class="legend-item is-stream-archive-missing">Не пишут архив</span>
+                  </div>
+                  <div class="chart-note" id="history-stream-count-note">-</div>
+                </div>
               </div>
             </section>
           </div>

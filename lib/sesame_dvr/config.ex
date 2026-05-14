@@ -8,6 +8,7 @@ defmodule SesameDvr.Config do
   alias __MODULE__.Storage.WritePolicy
 
   @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar hy)
+  @preview_jpeg_scales ~w(240p 320p 480p 720p 1080p original)
 
   defstruct dvr_root: "/var/dvr",
             ffmpeg_restart_delay_ms: 5_000,
@@ -18,6 +19,7 @@ defmodule SesameDvr.Config do
             preview_enabled: true,
             preview_duration: 0.2,
             preview_jpeg_enabled: false,
+            preview_jpeg_scale: "320p",
             preview_check_interval: 15_000,
             preview_max_concurrency: 1,
             preview_min_interval_ms: 60_000,
@@ -35,6 +37,7 @@ defmodule SesameDvr.Config do
             onvif_devices: []
 
   def supported_interface_languages, do: @supported_interface_languages
+  def preview_jpeg_scales, do: @preview_jpeg_scales
 
   defmodule Camera do
     @moduledoc false

@@ -108,6 +108,7 @@ defmodule SesameDvr.Retention.Scheduler do
       field(:"#{prefix}_pending_placements", Map.get(report, :pending_placements)),
       field(:"#{prefix}_deleted_dirs", Map.get(report, :deleted_dirs)),
       field(:"#{prefix}_deleted_files", Map.get(report, :deleted_files)),
+      field(:"#{prefix}_deleted_bytes", Map.get(report, :deleted_bytes)),
       field(:"#{prefix}_deleted_hours", Map.get(report, :deleted_hours)),
       field(:"#{prefix}_deleted_segments", Map.get(report, :deleted_segments)),
       field(:"#{prefix}_changed_hours", Map.get(report, :changed_hours)),

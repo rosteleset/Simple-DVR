@@ -9,6 +9,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Store
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
@@ -69,6 +70,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            duration
          ) do
       :ok ->
+        DiskFlowMetrics.record_archive_segment(camera_name, segment_path, unix_ms)
         :ok
 
       {:error, reason} ->

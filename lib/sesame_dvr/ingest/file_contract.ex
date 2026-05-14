@@ -4,6 +4,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
@@ -72,12 +73,24 @@ defmodule SesameDvr.Ingest.FileContract do
     with :ok <- ensure_target_directory(target),
          :ok <- ensure_target_absent(target),
          :ok <- File.rename(target.tmp_path, target.segment_path),
+         :ok <- record_committed_archive_segment(target),
          :ok <- maybe_register_archive_segment(target, opts) do
       {:ok, target}
     else
       {:error, _reason} = error -> error
     end
   end
+
+  defp record_committed_archive_segment(%{
+         camera: camera_name,
+         segment_path: path,
+         unix_ms: unix_ms
+       })
+       when is_binary(camera_name) and is_binary(path) do
+    DiskFlowMetrics.record_archive_segment(camera_name, path, unix_ms)
+  end
+
+  defp record_committed_archive_segment(_target), do: :ok
 
   def write_archive_segment(target, data, opts \\ []) when is_map(target) do
     with :ok <- ensure_target_directory(target),

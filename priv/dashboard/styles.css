@@ -576,6 +576,11 @@ tr:last-child td {
   color: var(--warn);
 }
 
+.chart-icon.is-streams {
+  background: #eef6f1;
+  color: #2aa876;
+}
+
 .chart-values {
   min-width: 0;
   max-width: 100%;
@@ -648,6 +653,26 @@ tr:last-child td {
 }
 
 .chart-value.is-beam-rss strong {
+  color: #b96500;
+}
+
+.chart-value.is-disk-write strong {
+  color: #5b84ff;
+}
+
+.chart-value.is-disk-delete strong {
+  color: #e06b2f;
+}
+
+.chart-value.is-stream-config strong {
+  color: #2aa876;
+}
+
+.chart-value.is-stream-runtime strong {
+  color: #5b84ff;
+}
+
+.chart-value.is-stream-archive strong {
   color: #b96500;
 }
 
@@ -839,6 +864,38 @@ body.chart-fullscreen-open {
 
 .legend-item.is-dvr-disk {
   color: #2aa876;
+}
+
+.legend-item.is-disk-write {
+  color: #5b84ff;
+}
+
+.legend-item.is-disk-delete {
+  color: #e06b2f;
+}
+
+.legend-item.is-stream-config-on {
+  color: #2aa876;
+}
+
+.legend-item.is-stream-config-off {
+  color: #8b949e;
+}
+
+.legend-item.is-stream-runtime-on {
+  color: #5b84ff;
+}
+
+.legend-item.is-stream-runtime-off {
+  color: #7c5cff;
+}
+
+.legend-item.is-stream-archive-writing {
+  color: #b96500;
+}
+
+.legend-item.is-stream-archive-missing {
+  color: #d6534a;
 }
 
 .chart-meter {

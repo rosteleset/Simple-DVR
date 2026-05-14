@@ -6,6 +6,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
+  alias SesameDvr.DiskFlowMetrics
 
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
@@ -84,9 +85,11 @@ defmodule SesameDvr.SystemMetrics do
       cpu: cpu,
       memory: memory_snapshot(sesame_dvr_processes, processes),
       segmentWatcher: segment_watcher_snapshot(),
+      streams: stream_counts_snapshot(),
       processes: process_snapshot(processes, opts, sesame_dvr_processes),
       network: network_snapshot(),
       disks: disk_snapshot(opts),
+      diskFlow: DiskFlowMetrics.counters(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
   end
@@ -691,6 +694,65 @@ defmodule SesameDvr.SystemMetrics do
       _kind, _reason ->
         %{pendingSegments: 0, staleMessageDrops: 0, error: "unavailable"}
     end
+  end
+
+  defp stream_counts_snapshot do
+    config = Store.get()
+    statuses = RuntimeState.runtime_statuses(config.cameras)
+    stale_ms = archive_writing_stale_ms(config)
+
+    Enum.reduce(config.cameras, empty_stream_counts(), fn %Config.Camera{name: name} = camera,
+                                                          acc ->
+      status = Map.get(statuses, name, %{})
+      config_enabled? = camera.enabled == true
+      runtime_desired? = Map.get(status, :runtime_desired) == true
+      running? = Map.get(status, :running) == true
+      archive_writing? = running? and DiskFlowMetrics.archive_writing?(name, stale_ms)
+
+      acc
+      |> Map.update!(:total, &(&1 + 1))
+      |> increment_bool(:configOn, config_enabled?)
+      |> increment_bool(:configOff, not config_enabled?)
+      |> increment_bool(:runtimeOn, runtime_desired?)
+      |> increment_bool(:runtimeOff, not runtime_desired?)
+      |> increment_bool(:archiveWriting, runtime_desired? and archive_writing?)
+      |> increment_bool(:archiveNotWriting, runtime_desired? and not archive_writing?)
+    end)
+  rescue
+    _error -> Map.put(empty_stream_counts(), :error, "stream_counts_failed")
+  catch
+    _kind, _reason -> Map.put(empty_stream_counts(), :error, "stream_counts_unavailable")
+  end
+
+  defp empty_stream_counts do
+    %{
+      total: 0,
+      configOn: 0,
+      configOff: 0,
+      runtimeOn: 0,
+      runtimeOff: 0,
+      archiveWriting: 0,
+      archiveNotWriting: 0
+    }
+  end
+
+  defp increment_bool(map, key, true), do: Map.update!(map, key, &(&1 + 1))
+  defp increment_bool(map, _key, _value), do: map
+
+  defp archive_writing_stale_ms(%Config{} = config) do
+    segment_ms =
+      case config.segment_duration do
+        value when is_number(value) and value > 0 -> round(value * 1_000)
+        _other -> 4_000
+      end
+
+    configured_ms =
+      case config.archive_stale_restart_after_seconds do
+        value when is_number(value) and value > 0 -> round(value * 1_000)
+        _other -> 300_000
+      end
+
+    max(configured_ms, segment_ms * 3)
   end
 
   defp erlang_memory_snapshot do

@@ -6,6 +6,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
@@ -14,6 +15,8 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Storage.HourIndex
 
   setup do
+    DiskFlowMetrics.reset!()
+
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_retention_cleaner_#{System.unique_integer([:positive])}")
 
@@ -115,8 +118,11 @@ defmodule SesameDvr.Retention.CleanerTest do
              mode: :previews,
              cameras: 1,
              deleted_files: 2,
+             deleted_bytes: 14,
              deleted_segments: 0
            } = report
+
+    assert %{deletedBytes: 14} = DiskFlowMetrics.counters()
   end
 
   test "removes expired archive fmp4 segments", %{dvr_root: dvr_root} do
@@ -167,10 +173,13 @@ defmodule SesameDvr.Retention.CleanerTest do
              online_placements: 1,
              pending_placements: 0,
              deleted_files: 1,
+             deleted_bytes: 16,
              deleted_segments: 1,
              deleted_hours: 0,
              changed_hours: 1
            } = report
+
+    assert %{deletedBytes: 23} = DiskFlowMetrics.counters()
 
     hour_path = Path.dirname(retained)
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
@@ -255,6 +264,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     old = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:59:00Z])
     previous = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 11:59:00Z])
+
     current_expired =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:01:00Z])
 

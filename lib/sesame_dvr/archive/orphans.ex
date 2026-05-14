@@ -3,6 +3,7 @@ defmodule SesameDvr.Archive.Orphans do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.Storage.ArchiveStorage
 
   @table __MODULE__.State
@@ -410,10 +411,20 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp delete_entry(entry) do
     case remove_entry(entry) do
-      :ok -> {:ok, entry}
-      {:error, reason} -> {:error, Map.put(entry, :error, inspect(reason))}
+      :ok ->
+        record_deleted_entry_bytes(entry)
+        {:ok, entry}
+
+      {:error, reason} ->
+        {:error, Map.put(entry, :error, inspect(reason))}
     end
   end
+
+  defp record_deleted_entry_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0 do
+    DiskFlowMetrics.record_deleted_bytes(bytes)
+  end
+
+  defp record_deleted_entry_bytes(_entry), do: :ok
 
   defp remove_entry(%{entry_type: :file, path: path}) do
     case File.rm(path) do
