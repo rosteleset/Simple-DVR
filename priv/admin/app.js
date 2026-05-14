@@ -2312,7 +2312,9 @@
     [
       ["edit", tr("edit", "Изменить"), ""],
       ["audit", tr("storageAudit", "Проверить"), ""],
-      volume.enabled ? ["disable", tr("storageDisable", "Выключить"), "danger"] : ["enable", tr("storageEnable", "Включить"), ""],
+      volume.enabled
+        ? ["disable", tr("storageDisable", "Выключить чтение"), "danger"]
+        : ["enable", tr("storageEnable", "Включить чтение"), ""],
       volume.configuredWritable
         ? ["drain", tr("storageWriteOffAction", "Выключить запись"), ""]
         : ["writable-on", tr("storageWriteOnAction", "Включить запись"), ""],
@@ -2883,9 +2885,9 @@
       case "edit":
         return tr("edit", "Изменить");
       case "disable":
-        return tr("storageDisable", "Выключить");
+        return tr("storageDisable", "Выключить чтение");
       case "enable":
-        return tr("storageEnable", "Включить");
+        return tr("storageEnable", "Включить чтение");
       case "writable-off":
         return tr("storageWriteOffAction", "Выключить запись");
       case "writable-on":
