@@ -26,7 +26,9 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protect
 Для публичного evaluation-offer можно использовать evaluation wrapper. Он
 использует тот же protected artifact index и те же правила активации, но задаёт
 evaluation defaults для artifact channel/license activation, если policy
-discovery не включён:
+discovery не включён. URL wrapper'а исторически содержит `trial`, но отдельный
+`trial` artifact registry больше не используется: установка выбирает
+`protected/release` artifact из `protected/index.json`.
 
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
@@ -125,6 +127,10 @@ Bootstrap installer:
 ```text
 https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json
 ```
+
+Evaluation wrapper `bootstrap-trial-install.sh` тоже использует этот index.
+Каталог `/sesame-dvr-artifacts/trial/` не требуется для текущей one-line
+установки.
 
 По умолчанию bootstrap/updater берут backward-compatible `tar.gz` package из
 `latest`. Для проверки нового compressed package можно явно выбрать `tar.zst`:

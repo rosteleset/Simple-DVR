@@ -28,7 +28,10 @@ Repository: `https://gitap.ru/SesameWare/SesameDVR.git`
 
 ## Quick Start
 
-1. Install Elixir/Erlang and media tools. See [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md) for production details.
+1. Install Elixir/Erlang and media tools for source/dev runs. Production
+   protected installs use the artifact-only flow from
+   [docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md); customer
+   servers do not need source code, Mix, or Cargo.
 
 2. Copy the config template:
 
@@ -125,7 +128,10 @@ Management API endpoints under `/api/...` do not expose CORS headers.
 `recording_status.json` returns Flussonic-compatible archive ranges with integer
 Unix `from` values and integer `duration` values in seconds.
 
-For full API and deployment details, see [INSTALL-ELIXIR.md](./INSTALL-ELIXIR.md).
+Protected deployment is documented in
+[docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md). Public
+evaluation install is documented in
+[docs/TRIAL-INSTALL.ru.md](./docs/TRIAL-INSTALL.ru.md).
 
 The native Sesame DVR WHEP endpoint is served by the application itself.
 RTMP/SRS publishing is no longer part of the runtime path; legacy config keys

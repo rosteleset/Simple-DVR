@@ -1,5 +1,15 @@
 # Установка Sesame DVR Trial
 
+Trial/evaluation установка использует `bootstrap-trial-install.sh` только как
+удобный wrapper над protected bootstrap. Несмотря на слово `trial` в URL,
+инсталлятор выбирает текущий `protected/release` artifact из:
+
+```text
+https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json
+```
+
+Отдельный `/sesame-dvr-artifacts/trial/` registry для этой команды не нужен.
+
 ## Требования к серверу
 
 Поддерживаются:
@@ -66,8 +76,9 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
   - MultiVolume layout `/dvr/v/<volume_id>/<camera>/...` из настроенных
     storage volumes;
 - при `--publish-acme` выпускает Let's Encrypt сертификат через `certbot`;
-- устанавливает support tools: `sesame-dvr-update`, `sesame-dvr-license`,
-  `sesame-dvr-storage`, `sesame-dvr-support-diagnostics`;
+- устанавливает support tools: `sesame-dvr-update`, `sesame-dvr-repair`,
+  `sesame-dvr-license`, `sesame-dvr-storage`,
+  `sesame-dvr-support-diagnostics`, `sesame-dvr-offline-install`;
 - генерирует management token и выводит ссылку для первого входа.
 
 ## Первый вход
@@ -78,13 +89,16 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
 https://dvr.example.com/admin?token=...
 ```
 
-Откройте её в браузере. Если UI запросит логин, используйте:
+Откройте её в браузере. `token=...` даёт bootstrap-доступ к management UI и
+позволяет задать постоянный пароль панели. Если UI запросит пароль при
+локальном доступе или при уже переданном management token, временный пароль:
 
 ```text
 admin / admin
 ```
 
-После первого входа интерфейс потребует сменить пароль администратора.
+После первого входа интерфейс потребует сменить пароль администратора; новый
+пароль не может быть `admin`.
 Ссылку с `token=...` считайте секретной: она даёт bootstrap-доступ к
 management UI.
 

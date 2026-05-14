@@ -57,7 +57,10 @@ Runtime layout:
 
 ### Локальный запуск из исходников
 
-1. Установите Elixir/Erlang и media tools. Source/dev детали описаны в [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
+1. Установите Elixir/Erlang и media tools. Для production protected
+   установки используйте artifact-only flow из
+   [docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md); исходники,
+   Mix и Cargo на сервер клиента не ставятся.
 
 2. Скопируйте шаблон конфига:
 
@@ -155,7 +158,10 @@ Management API endpoints под `/api/...` CORS headers не отдают.
 `recording_status.json` отдаёт совместимые с Flussonic диапазоны архива, где
 Unix `from` и `duration` в секундах всегда являются integer.
 
-Полные детали API и развертывания: [INSTALL-ELIXIR.ru.md](./INSTALL-ELIXIR.ru.md).
+Protected-развертывание описано в
+[docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md), публичная
+evaluation-установка - в
+[docs/TRIAL-INSTALL.ru.md](./docs/TRIAL-INSTALL.ru.md).
 Миграция с `elexir-membrane` на native WebRTC ветку описана отдельно:
 [docs/migration-elexir-membrane-to-elexir-webrtc.ru.md](./docs/migration-elexir-membrane-to-elexir-webrtc.ru.md).
 
