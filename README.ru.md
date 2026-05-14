@@ -109,8 +109,6 @@ mix run --no-halt
 - `GET /api/system/ingest_profile`
 - `GET /api/system/version`
 - `GET /api/config`
-- `GET /api/ffmpeg-args-rules`
-- `PUT /api/ffmpeg-args-rules`
 - `GET /api/sessions`
 - `GET /api/logs`
 - `GET /api/storage/volumes`
@@ -140,7 +138,6 @@ mix run --no-halt
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams/:name/ffprobe`
-- `GET /api/streams/:name/ffmpeg-args/recommendation`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -312,7 +309,6 @@ curl -X POST http://127.0.0.1:3000/api/streams/cam3/disable
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/enable
 curl http://127.0.0.1:3000/api/streams/cam3/ffprobe
 curl -X POST http://127.0.0.1:3000/api/streams/cam3/ffprobe
-curl http://127.0.0.1:3000/api/streams/cam3/ffmpeg-args/recommendation
 curl -X DELETE http://127.0.0.1:3000/api/streams/cam3
 
 curl -X POST http://127.0.0.1:3000/api/streams/bulk \

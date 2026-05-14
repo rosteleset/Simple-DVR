@@ -189,10 +189,11 @@ requests do not copy or scan the full segment list.
 
 MP4 archive export uses `Native.FFmpegIngest.export_mp4/2` first: the Rustler
 NIF opens the generated archive HLS playlist through libavformat and remuxes it
-to MP4 with packet copy and `faststart`. If the NIF is unavailable or the remux
-fails, `Archive.Export` falls back to the regular CLI `ffmpeg` path. Export
-requests pass through the same `PlaybackAuth` check as archive HLS playlists and
-forward the original query string to the internal playlist URL.
+to MP4 with packet copy and `faststart`. Protected runtime fails closed on
+native/license errors; dev/unprotected builds can fall back to the regular CLI
+`ffmpeg` path for diagnostics. Export requests pass through the same
+`PlaybackAuth` check as archive HLS playlists and forward the original query
+string to the internal playlist URL.
 
 ## Native WebRTC/WHEP
 
@@ -297,11 +298,11 @@ have these meanings:
   separately from summed `BEAM RSS / native` for all Sesame DVR `beam.smp`
   processes.
 
-`ffmpeg`/`ffprobe` preview/probe/archive helpers are fallback or short-lived
-jobs in the normal runtime path, so the Dashboard does not split them into
-separate CPU layers. If their cost becomes relevant, accurate accounting should
-register PID and role at job start/stop; periodic `/proc` snapshots can miss
-short-lived processes.
+`ffmpeg`/`ffprobe` preview/probe/archive helpers are short-lived jobs in the
+normal runtime path, or dev/unprotected fallbacks. Dashboard does not split them
+into separate CPU layers. If their cost becomes relevant, accurate accounting
+should register PID and role at job start/stop; periodic `/proc` snapshots can
+miss short-lived processes.
 
 `BEAM other` is broken down with BEAM reductions, not OS CPU percent.
 `BeamProfiler` groups reductions/sec by component: `DVR index/archive`,

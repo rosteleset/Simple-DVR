@@ -191,10 +191,11 @@ playlist request не копирует и не сканирует весь сп�
 
 MP4 archive export сначала использует `Native.FFmpegIngest.export_mp4/2`: Rustler
 NIF открывает сгенерированный archive HLS playlist через libavformat и remux'ит
-его в MP4 с packet copy и `faststart`. Если NIF недоступен или remux падает,
-`Archive.Export` откатывается к обычному CLI `ffmpeg`. Export requests проходят
-тот же `PlaybackAuth`, что и archive HLS playlists, и передают исходный query
-string во внутренний playlist URL.
+его в MP4 с packet copy и `faststart`. Protected runtime падает fail-closed при
+native/license ошибках; dev/unprotected сборки могут откатиться к обычному CLI
+`ffmpeg` path для диагностики. Export requests проходят тот же `PlaybackAuth`,
+что и archive HLS playlists, и передают исходный query string во внутренний
+playlist URL.
 
 ## Native WebRTC/WHEP
 
@@ -297,10 +298,10 @@ metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
 включаются только debug query options.
 
 `ffmpeg`/`ffprobe` preview/probe/archive helpers в нормальном режиме являются
-fallback/короткими задачами, поэтому Dashboard не выделяет их отдельными CPU
-слоями. Если когда-нибудь их влияние станет заметным, для точного accounting
-нужно регистрировать PID/роль на start/stop; обычный periodic `/proc` snapshot
-может пропустить короткоживущий процесс.
+короткоживущими задачами или dev/unprotected fallback. Dashboard не выделяет их
+отдельными CPU слоями. Если когда-нибудь их влияние станет заметным, для точного
+accounting нужно регистрировать PID/роль на start/stop; обычный periodic `/proc`
+snapshot может пропустить короткоживущий процесс.
 
 Детализация `BEAM other` показывается не как OS CPU percent, а как proxy по
 BEAM reductions. `BeamProfiler` группирует reductions/sec по компонентам:
