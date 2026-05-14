@@ -284,6 +284,54 @@ Use manual `Build Artifacts`, `scripts/run-protected-artifact-builder-job.sh`,
 or `scripts/publish-protected-artifact-matrix.sh` for `release`, full matrix,
 customer-specific, forced rebuild, or emergency/debug cases only.
 
+### Если коммиты не видны в UI или auto-builder не стартует
+
+Web UI license server читает не Gitap напрямую, а synced checkout:
+`/var/lib/sesame-dvr-license-server/repos/SesameDVR`. Если после push новый
+commit не появился в списке или `protected/devel` не начал собираться:
+
+```bash
+cd /var/lib/sesame-dvr-license-server/repos/SesameDVR
+git status --short
+git log --oneline -5
+git fetch --dry-run origin elexir-webrtc
+systemctl status sesame-dvr-auto-devel-build.timer
+journalctl -u sesame-dvr-auto-devel-build.service -n 120 --no-pager
+```
+
+Если в UI виден `Builder lock active` или в логах есть `auto-build lock is
+busy`, проверьте текущий job и lock:
+
+```bash
+ls -lt /var/lib/sesame-dvr-license-server/artifact-builder-jobs | head
+find /var/lib/sesame-dvr-license-server/artifact-builder-jobs -maxdepth 2 \
+  -name job.log -o -name summary.json | sort | tail -20
+```
+
+Отдельно проверяйте место на root volume и artifact volume. Полный `/` ломает
+SQLite и UI может отвечать `sqlite3.OperationalError: disk I/O error`, а новые
+коммиты/задачи сборки не будут отображаться корректно:
+
+```bash
+df -h / /var/lib/sesame-dvr-license-server /var/www/sesame-dvr-artifacts
+du -xhd1 /var/log /var/lib/sesame-dvr-license-server 2>/dev/null | sort -h
+```
+
+Инцидентный паттерн: после заполнения диска ClickHouse может начать быстро
+раздувать `/var/log/syslog` сообщениями вида `OwnAsyncSplitChannel` /
+`File access error`. Для аварийного восстановления сначала освободите место и
+перезапустите ClickHouse, затем запустите auto-build service:
+
+```bash
+: > /var/log/syslog
+journalctl --vacuum-size=200M
+systemctl restart clickhouse-server
+systemctl start sesame-dvr-auto-devel-build.service
+```
+
+Это emergency cleanup для license host. Перед удалением других каталогов
+сборок/артефактов сначала проверьте, что они не используются активным job.
+
 ## Rotate Signing Key
 
 Signing key rotation делать отдельно от activation key rotation.
