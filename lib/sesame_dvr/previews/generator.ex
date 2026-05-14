@@ -295,8 +295,11 @@ defmodule SesameDvr.Previews.Generator do
     jpg_result =
       if config.preview_jpeg_enabled do
         case preview_path(config, camera_name, entry, :jpg) do
-          nil -> :ok
-          path -> maybe_run_preview_jpeg_ffmpeg(config, camera_name, init_path, segment_path, path)
+          nil ->
+            :ok
+
+          path ->
+            maybe_run_preview_jpeg_ffmpeg(config, camera_name, init_path, segment_path, path)
         end
       else
         :ok
@@ -327,7 +330,12 @@ defmodule SesameDvr.Previews.Generator do
                 :ok
 
               path ->
-                maybe_run_self_initializing_preview_jpeg_ffmpeg(config, camera_name, segment_path, path)
+                maybe_run_self_initializing_preview_jpeg_ffmpeg(
+                  config,
+                  camera_name,
+                  segment_path,
+                  path
+                )
             end
           else
             :ok
@@ -417,7 +425,9 @@ defmodule SesameDvr.Previews.Generator do
       segment_path,
       preview_path,
       jpeg_preview_width(config),
-      fn -> preview_jpeg_ffmpeg_args(init_path, segment_path, preview_path, config.preview_jpeg_scale) end
+      fn ->
+        preview_jpeg_ffmpeg_args(init_path, segment_path, preview_path, config.preview_jpeg_scale)
+      end
     )
   end
 
@@ -428,7 +438,13 @@ defmodule SesameDvr.Previews.Generator do
       segment_path,
       preview_path,
       jpeg_preview_width(config),
-      fn -> self_initializing_preview_jpeg_ffmpeg_args(segment_path, preview_path, config.preview_jpeg_scale) end
+      fn ->
+        self_initializing_preview_jpeg_ffmpeg_args(
+          segment_path,
+          preview_path,
+          config.preview_jpeg_scale
+        )
+      end
     )
   end
 

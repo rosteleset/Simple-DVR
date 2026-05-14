@@ -233,6 +233,39 @@ defmodule SesameDvr.Previews.GeneratorTest do
            ]
   end
 
+  test "builds jpeg preview ffmpeg args with configured scale" do
+    args =
+      Generator.preview_jpeg_ffmpeg_args(
+        "/var/dvr/segments/cam2/init.mp4",
+        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
+        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg",
+        "720p"
+      )
+
+    assert "-vf" in args
+    assert "scale=720:-2" in args
+
+    original_args =
+      Generator.preview_jpeg_ffmpeg_args(
+        "/var/dvr/segments/cam2/init.mp4",
+        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
+        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg",
+        "original"
+      )
+
+    refute "-vf" in original_args
+    refute Enum.any?(original_args, &String.starts_with?(&1, "scale="))
+  end
+
+  test "maps jpeg preview scale to target width" do
+    assert Generator.jpeg_preview_width("240p") == 240
+    assert Generator.jpeg_preview_width("480p") == 480
+    assert Generator.jpeg_preview_width("1080p") == 1080
+    assert Generator.jpeg_preview_width("original") == nil
+    assert Generator.jpeg_preview_width("unexpected") == 320
+    assert Generator.jpeg_preview_width(nil) == 320
+  end
+
   test "builds jpeg preview ffmpeg args for self-initializing fmp4 segments" do
     args =
       Generator.self_initializing_preview_jpeg_ffmpeg_args(

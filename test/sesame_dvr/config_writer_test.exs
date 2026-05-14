@@ -14,6 +14,7 @@ defmodule SesameDvr.Config.WriterTest do
       management_token_hash: "pbkdf2_sha256$1$c2FsdA$dmFsdWU",
       preview_enabled: false,
       preview_jpeg_enabled: true,
+      preview_jpeg_scale: "480p",
       preview_min_interval_ms: 45_000,
       ffprobe_max_concurrency: 4,
       onvif_event_pull_interval_ms: 7_000,
@@ -55,6 +56,7 @@ defmodule SesameDvr.Config.WriterTest do
     refute Map.has_key?(encoded, "rtmpPushEnabled")
     assert encoded["previewEnabled"] == false
     assert encoded["previewJpegEnabled"] == true
+    assert encoded["previewJpegScale"] == "480p"
     assert encoded["previewMinIntervalMs"] == 45_000
     assert encoded["ffprobeMaxConcurrency"] == 4
     assert encoded["onvifEventPullIntervalMs"] == 7_000
@@ -86,6 +88,7 @@ defmodule SesameDvr.Config.WriterTest do
     assert global["adminUiPasswordChangeRequired"] == true
     assert global["managementTokenConfigured"] == true
     assert global["managementTokenSource"] == "config"
+    assert global["previewJpegScale"] == "480p"
     refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))
     refute Map.has_key?(encoded, legacy_key("PruneMirroredLegacyEnabled"))
     refute Map.has_key?(encoded, legacy_key("PruneMirroredLegacyMinAgeSeconds"))

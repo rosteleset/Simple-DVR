@@ -171,6 +171,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `storage`: опциональный блок SingleVolume/MultiVolume хранилища; без него автоматически используется volume `default` с root=`dvrRoot`. В MultiVolume режиме archive URLs используют `/dvr/v/<volume_id>/...`, а writer выбирает volume по policy `single`, `round_robin`, `weighted_round_robin` или `least_used`. Подробно: [docs/dvr-storage-configuration.ru.md](./docs/dvr-storage-configuration.ru.md).
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
+- `previewJpegScale`: ширина JPEG preview, одно из `240p`, `320p`, `480p`, `720p`, `1080p` или `original`; по умолчанию `320p`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры
 - `ffprobeMaxConcurrency`: глобальный лимит одновременно запущенных задач ffprobe, по умолчанию 3
 - `onvifEventPullIntervalMs`: глобальный интервал опроса ONVIF PullPoint событий по умолчанию в миллисекундах, по умолчанию `5000`. На уровне устройства его переопределяет `eventsPullIntervalMs`; в web UI оба значения редактируются в секундах.

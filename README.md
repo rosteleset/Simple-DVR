@@ -141,6 +141,7 @@ Key parameters:
 - `storage`: optional SingleVolume/MultiVolume storage block; without it Sesame DVR uses volume `default` with root=`dvrRoot`. In MultiVolume mode archive URLs use `/dvr/v/<volume_id>/...`, and the writer selects a volume with policy `single`, `round_robin`, `weighted_round_robin`, or `least_used`.
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
 - `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`
+- `previewJpegScale`: JPEG preview width, one of `240p`, `320p`, `480p`, `720p`, `1080p`, or `original`; defaults to `320p`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera
 - `ffprobeMaxConcurrency`: global limit for concurrently running ffprobe tasks, defaults to 3
 - `onvifEventPullIntervalMs`: default ONVIF PullPoint event polling interval in milliseconds, defaults to `5000`. A device-level `eventsPullIntervalMs` overrides it; the admin UI edits both values in seconds.

@@ -135,6 +135,7 @@ defmodule SesameDvr.Config.LoaderTest do
         "dvrRoot" => "/var/custom",
         "previewEnabled" => false,
         "previewJpegEnabled" => true,
+        "previewJpegScale" => "720p",
         "previewMinIntervalMs" => 45_000,
         "ffprobeMaxConcurrency" => 4,
         "onvifEventPullIntervalMs" => 7_000,
@@ -215,6 +216,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Config.previews_root(config) == "/var/custom/previews"
     assert config.preview_enabled == false
     assert config.preview_jpeg_enabled == true
+    assert config.preview_jpeg_scale == "720p"
     assert config.preview_min_interval_ms == 45_000
     assert config.ffprobe_max_concurrency == 4
     assert config.onvif_event_pull_interval_ms == 7_000

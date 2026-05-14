@@ -838,6 +838,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "ingestProducer" => "ffmpeg_nif",
              "onvifEventPullIntervalMs" => 10_000,
              "previewJpegEnabled" => false,
+             "previewJpegScale" => "320p",
              "previewMaxConcurrency" => 1,
              "segmentDuration" => 4
            } = Jason.decode!(show_conn.resp_body)
@@ -853,6 +854,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "ingestProducer" => "ffmpeg",
           "onvifEventPullIntervalMs" => 7_000,
           "previewJpegEnabled" => true,
+          "previewJpegScale" => "480p",
           "previewMaxConcurrency" => 4,
           "segmentDuration" => 6.5,
           "previewEnabled" => false
@@ -868,6 +870,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "ingestProducer" => "ffmpeg",
              "onvifEventPullIntervalMs" => 7_000,
              "previewJpegEnabled" => true,
+             "previewJpegScale" => "480p",
              "previewMaxConcurrency" => 4,
              "segmentDuration" => 6.5,
              "previewEnabled" => false
@@ -877,6 +880,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Store.get().ingest_producer == "ffmpeg"
     assert Store.get().onvif_event_pull_interval_ms == 7_000
     assert Store.get().preview_jpeg_enabled == true
+    assert Store.get().preview_jpeg_scale == "480p"
     assert Store.get().preview_max_concurrency == 4
     assert Store.get().segment_duration == 6.5
     assert Store.get().preview_enabled == false
@@ -886,6 +890,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert persisted["ingestProducer"] == "ffmpeg"
     assert persisted["onvifEventPullIntervalMs"] == 7_000
     assert persisted["previewJpegEnabled"] == true
+    assert persisted["previewJpegScale"] == "480p"
     assert persisted["previewMaxConcurrency"] == 4
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false

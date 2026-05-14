@@ -3,6 +3,7 @@
   "previewEnabled": true,
   "previewCheckInterval": 15000,
   "previewMaxConcurrency": 1,
+  "previewJpegScale": "320p",
   "previewMinIntervalMs": 60000,
   "ffprobeMaxConcurrency": 3,
   "onvifEventPullIntervalMs": 5000,

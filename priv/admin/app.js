@@ -45,6 +45,7 @@
     previewEnabled: "boolean",
     previewDuration: "number",
     previewJpegEnabled: "boolean",
+    previewJpegScale: "string",
     previewCheckInterval: "integer",
     previewMaxConcurrency: "integer",
     previewMinIntervalMs: "integer",
