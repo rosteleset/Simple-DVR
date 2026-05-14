@@ -508,7 +508,7 @@ defmodule SesameDvr.Config.Store do
                        ])
 
   @enum_global_values %{
-    "ingestProducer" => ["ffmpeg_nif", "ffmpeg"],
+    "ingestProducer" => ["ffmpeg_nif"],
     "interfaceLanguage" => Config.supported_interface_languages(),
     "previewJpegScale" => Config.preview_jpeg_scales()
   }
@@ -704,8 +704,8 @@ defmodule SesameDvr.Config.Store do
          :ok <- Writer.write(next_config) do
       {:reply, reply, next_config |> indexed_config() |> publish_cache()}
     else
-      {:error, {:protected_ingest_producer_unsupported, _locations} = reason} ->
-        {:reply, {:error, reason}, previous_state}
+      {:error, :invalid_ingest_producer} ->
+        {:reply, {:error, {:invalid_global_config, :invalid_ingest_producer}}, previous_state}
 
       {:error, reason} ->
         {:reply, {:error, {:persist_failed, reason}}, previous_state}

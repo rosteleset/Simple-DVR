@@ -42,7 +42,7 @@ defmodule SesameDvr.Config.WriterTest do
         %Camera{
           name: "cam1",
           source: "rtsp://example.invalid/stream",
-          ingest_producer: "ffmpeg"
+          ingest_producer: "ffmpeg_nif"
         },
         %Camera{name: "cam2", source: "rtsp://example.invalid/stream2"}
       ]
@@ -60,7 +60,7 @@ defmodule SesameDvr.Config.WriterTest do
     assert encoded["previewMinIntervalMs"] == 45_000
     assert encoded["ffprobeMaxConcurrency"] == 4
     assert encoded["onvifEventPullIntervalMs"] == 7_000
-    assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg"
+    assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg_nif"
 
     assert [
              %{

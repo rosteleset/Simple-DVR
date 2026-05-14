@@ -20,12 +20,12 @@ database.
 Rustler NIF to write self-initializing fMP4 segments directly into the archive
 volume and to forward native H.264 plus browser-supported HEVC WebRTC/WHEP
 without a separate `ffmpeg` OS process. In protected runtime, an unavailable
-native `.so` fails startup with `ffmpeg_nif_unavailable`; CLI fallback remains
-available only for dev/unprotected scenarios. Manual
-`ffmpegInputArgs`/`ffmpegArgs` belong only to the CLI producer and do not affect
-`ffmpeg_nif` selection or startup: the NIF opens the source through libavformat,
+native `.so` fails startup with `ffmpeg_nif_unavailable`; the CLI fallback has
+been removed. Manual `ffmpegInputArgs`/`ffmpegArgs` do not affect `ffmpeg_nif`
+selection or startup: the NIF opens the source through libavformat,
 discovers video/audio codecs internally, and chooses compatible muxing itself.
-`ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` force the CLI producer. The module name
+`ingestProducer` supports only `ffmpeg_nif`; `ffmpeg`/`ffmpeg_cli` are invalid
+config values. The module name
 `SesameDvr.Camera.FFmpegRunner` is historical: it now owns the lifecycle
 of the selected ingest producer, not necessarily an `ffmpeg` OS process.
 
@@ -68,8 +68,7 @@ currently desired to run:
 Camera.Supervisor(<camera>)
 └─ Camera.FFmpegRunner
    └─ selected ingest producer:
-      ├─ Ingest.FFmpegNifProducer
-      └─ Ingest.FFmpegProducer
+      └─ Ingest.FFmpegNifProducer
 ```
 
 Disabled or runtime-stopped streams keep their `SegmentIndex` available for
@@ -129,8 +128,7 @@ back to the nearest available JPEG preview when the exact minute is missing.
    `Ingest.ProducerSelector`.
 2. `Ingest.FFmpegNifProducer` is the default path for direct fMP4 archive ingest
    and native H.264 plus browser-supported HEVC WebRTC/WHEP without custom
-   input args or audio transcoding. `Ingest.FFmpegProducer` is used only when
-   the CLI producer is explicitly selected in dev/unprotected runtime.
+   input args or audio transcoding.
 3. `ArchiveTargetBroker` selects a writable storage volume and gives the
    producer the target path for the next self-initializing `.fmp4` segment.
 4. `DVR.SegmentWatcher` routes completed `.fmp4` files and new hour-directory
@@ -354,11 +352,10 @@ noticeable CPU.
   that temporary status heap grows. Runtime libavformat metadata is persisted to
   `FFprobeStore` separately from frequent status reads, only until the cache is
   current for the running source.
-- `Ingest.ProducerSelector`: chooses default `ffmpeg_nif`, explicit CLI
-  `ffmpeg`, and normalizes removed/unknown producer names back to supported
-  values.
-- `Ingest.FFmpegProducer` and `Camera.FFmpegArgs`: explicit CLI `ffmpeg`
-  producer and manual CLI args builder.
+- `Ingest.ProducerSelector`: chooses `ffmpeg_nif` and rejects removed or
+  unknown producer names.
+- `Camera.FFmpegArgs`: legacy manual CLI args builder, not used by the current
+  ingest producer.
 - `Ingest.FFmpegNifProducer` and `Native.FFmpegIngest`: default
   libavformat/libavcodec ingest through Rustler NIF with internal codec
   discovery; also provides the first-choice MP4 archive export remuxer.

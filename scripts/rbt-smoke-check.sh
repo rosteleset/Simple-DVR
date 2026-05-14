@@ -90,7 +90,7 @@ effective_producer_from_config() {
       (.ingestProducer // "ffmpeg_nif") as $global |
       .cameras[]? | select(.name == $camera) |
       (.ingestProducer // $global) as $configured |
-      if $configured == "ffmpeg" or $configured == "ffmpeg_nif" then
+      if $configured == "ffmpeg_nif" then
         $configured
       else
         "ffmpeg_nif"

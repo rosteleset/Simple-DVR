@@ -13,7 +13,6 @@
     "archive-writing",
     "config-off",
     "config-on",
-    "ffmpeg",
     "ffmpeg-nif",
     "ingest-missing",
     "ingest-ok",
@@ -3289,14 +3288,6 @@
         icon: "ffmpeg-nif",
         title: tr("ffmpegNifTitle", "Потоки, которые пишутся через встроенный ffmpeg_nif ingest")
       },
-      {
-        label: tr("ffmpeg", "FFmpeg"),
-        value: stats.ffmpeg,
-        status: "producer",
-        filter: "producer-ffmpeg",
-        icon: "ffmpeg",
-        title: tr("ffmpegTitle", "Потоки, которые пишутся через внешний ffmpeg-процесс")
-      },
       { label: tr("restartAction", "Restart"), value: stats.restarting, status: "restarting", filter: "restarting", icon: "restart", title: tr("restartTitle", "Потоки, которые сейчас находятся в рестарте") }
     ];
 
@@ -3337,7 +3328,6 @@
       ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
       ffmpegNif: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
-      ffmpeg: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg").length,
       restarting: searched.filter((stream) => stream.restarting).length
     };
   }
@@ -3969,8 +3959,6 @@
         return Boolean(stream.runtimeDesired && !stream.running);
       case "producer-ffmpeg-nif":
         return effectiveIngestProducer(stream) === "ffmpeg_nif";
-      case "producer-ffmpeg":
-        return effectiveIngestProducer(stream) === "ffmpeg";
       case "restarting":
         return Boolean(stream.restarting);
       default:
@@ -5062,7 +5050,7 @@
   }
 
   function updateFfmpegArgsVisibility() {
-    const visible = Boolean(els.ingestProducer && els.ingestProducer.value === "ffmpeg");
+    const visible = false;
     if (els.ffmpegArgsPanel) els.ffmpegArgsPanel.hidden = !visible;
     if (els.inputArgs) els.inputArgs.disabled = !visible;
     if (els.ffmpegArgs) els.ffmpegArgs.disabled = !visible;

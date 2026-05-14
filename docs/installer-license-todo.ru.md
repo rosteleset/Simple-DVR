@@ -395,9 +395,8 @@ fallback вместо protected NIF path.
   - после удаления loader compatibility layer command подходит для canonical
     configs; старые config files надо привести к canonical schema старой
     сборкой или вручную до обновления.
-- protected runtime больше не подменяет `ingestProducer: "ffmpeg"` на NIF:
-  explicit CLI ingest rejected при config startup/reload/update, а
-  unprotected/dev режим продолжает поддерживать `ffmpeg`.
+- `ingestProducer` больше не поддерживает CLI backend: `ffmpeg`/`ffmpeg_cli`
+  rejected при config startup/reload/update в любом runtime.
 - HLS master playlist больше не строит guessed HEVC `hvc1...` из ffprobe
   metadata: для HEVC нужен `hvcC` из init segment, иначе live/archive request
   падает обратно на media playlist без потенциально неверного `CODECS`.
@@ -1867,9 +1866,9 @@ per-instance anchor не как bool-проверки, а как части runt
     `video-server.freedom1.ru`, `rbt.sesameware.com`, `onvif.mlzone.ru`,
     `rbt.rosintek.net`; loader/API compatibility layer удалён.
 - [x] 27. Убрать silent protected mapping `ingestProducer: "ffmpeg"` -> NIF.
-  - [x] protected startup/reload/update rejected explicit CLI ingest;
-  - [x] direct selector call в protected runtime тоже fail-closed с ошибкой;
-  - [x] unprotected/dev `ffmpeg` path сохранён.
+  - [x] startup/reload/update rejected explicit CLI ingest в любом runtime;
+  - [x] direct selector call fail-closed с ошибкой;
+  - [x] unprotected/dev `ffmpeg` path удалён.
 - [x] 28. Убрать guessed HEVC codec string из HLS master playlist.
   - [x] `hvc1...` берётся только из `hvcC` init segment metadata;
   - [x] при missing/invalid `hvcC` master playlist не строится;

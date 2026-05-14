@@ -10,15 +10,16 @@ WebRTC viewer'ов через Rust `webrtc-rs`.
 
 ## Что меняется
 
-- Активные ingest producers: default `ffmpeg_nif` и явный CLI `ffmpeg`/`ffmpeg_cli`.
+- Активный ingest producer: `ffmpeg_nif`.
 - Native WHEP работает on demand, без постоянного RTMP push в SRS.
 - SRS runtime, SRS monitor, SRS indicators и RTMP push URL больше не нужны.
 - Устаревшие SRS/RTMP и pre-canonical config поля должны быть удалены из config
   до обновления. Текущие сборки принимают только canonical schema и больше не
   нормализуют старые имена полей loader-ом.
 - Legacy `ffmpeg-args-rules.json` больше не используется текущим runtime:
-  `ffmpeg_nif` сам определяет codecs через libavformat, а ручные
-  `ffmpegInputArgs`/`ffmpegArgs` относятся только к явному CLI producer.
+  `ffmpeg_nif` сам определяет codecs через libavformat. Ручные
+  `ffmpegInputArgs`/`ffmpegArgs` остались только как legacy config поля и не
+  выбирают отдельный CLI ingest producer.
 - WebRTC playback сейчас рассчитан на active `ffmpeg_nif` stream и H.264/AVC
   или HEVC/H.265 video. HEVC выбирается только если browser offer содержит
   `H265/90000` или `HEVC/90000`; `pcm_alaw`/`pcm_mulaw` могут передаваться

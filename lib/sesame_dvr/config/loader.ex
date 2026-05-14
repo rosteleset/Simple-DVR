@@ -346,8 +346,6 @@ defmodule SesameDvr.Config.Loader do
 
   defp normalize_ingest_producer(value, _default) when is_binary(value) do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s-]+/, "_") do
-      "ffmpeg" -> {:ok, "ffmpeg"}
-      "ffmpeg_cli" -> {:ok, "ffmpeg"}
       "ffmpeg_nif" -> {:ok, "ffmpeg_nif"}
       _other -> {:error, :invalid_ingest_producer}
     end

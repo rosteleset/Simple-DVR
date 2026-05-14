@@ -177,7 +177,6 @@
     "ingestOkTitle": "Flujos cuyo ingest producer está activo y entrega datos",
     "ingestMissingTitle": "Flujos cuyo runtime es necesario, pero el ingest producer no está activo",
     "ffmpegNifTitle": "Flujos grabados mediante el ingest ffmpeg_nif integrado",
-    "ffmpegTitle": "Flujos grabados mediante un proceso ffmpeg externo",
     "restartTitle": "Flujos que están reiniciándose ahora",
     "noStreams": "No hay flujos",
     "nothingFound": "No se encontró nada",

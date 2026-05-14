@@ -175,7 +175,6 @@ defmodule SesameDvr.LicenseTelemetry do
       "archiveWriting" => count_archive_writing(streams),
       "archiveProblems" => count_archive_problems(streams),
       "ffmpegNif" => count_value(streams, :effectiveIngestProducer, "ffmpeg_nif"),
-      "ffmpegCli" => count_value(streams, :effectiveIngestProducer, "ffmpeg"),
       "onvifOn" => count_value(streams, :onvifStatus, "on"),
       "onvifErr" => count_value(streams, :onvifStatus, "err"),
       "ingestProducers" => ingest_producers,

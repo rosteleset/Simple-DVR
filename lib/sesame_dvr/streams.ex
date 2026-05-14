@@ -14,7 +14,6 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.Producer
   alias SesameDvr.LicenseGuard
-  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Onvif
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Storage.ActiveWrites
@@ -47,11 +46,6 @@ defmodule SesameDvr.Streams do
     :enabled,
     :disable_audio,
     :ingest_producer
-  ]
-
-  @ffmpeg_cli_ingest_affecting_camera_fields [
-    :ffmpeg_input_args,
-    :ffmpeg_args
   ]
 
   def list do
@@ -672,23 +666,9 @@ defmodule SesameDvr.Streams do
   end
 
   defp ingest_restart_required?(%Camera{} = existing, %Camera{} = updated) do
-    config = Store.get()
-
-    fields =
-      if ffmpeg_cli_args_affect_ingest?(config, existing, updated) do
-        @ingest_affecting_camera_fields ++ @ffmpeg_cli_ingest_affecting_camera_fields
-      else
-        @ingest_affecting_camera_fields
-      end
-
-    Enum.any?(fields, fn field ->
+    Enum.any?(@ingest_affecting_camera_fields, fn field ->
       Map.get(existing, field) != Map.get(updated, field)
     end)
-  end
-
-  defp ffmpeg_cli_args_affect_ingest?(config, existing, updated) do
-    Producer.name(config, existing) == "ffmpeg" or Producer.name(config, updated) == "ffmpeg" or
-      not FFmpegIngest.available?()
   end
 
   defp maybe_restart_ingest(%Camera{} = camera, true), do: Manager.restart(camera)

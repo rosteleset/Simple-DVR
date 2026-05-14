@@ -57,7 +57,7 @@ defmodule SesameDvr.LicenseTelemetryTest do
                runtimeDesired: true,
                running: false,
                restarting: true,
-               effectiveIngestProducer: "ffmpeg",
+               effectiveIngestProducer: "ffmpeg_nif",
                onvifStatus: "err",
                archiveStatus: %{writing: false, reason: "archive_stale"}
              }
@@ -74,7 +74,7 @@ defmodule SesameDvr.LicenseTelemetryTest do
     assert telemetry["streams"]["running"] == 1
     assert telemetry["streams"]["archiveWriting"] == 1
     assert telemetry["streams"]["archiveProblems"] == 1
-    assert telemetry["streams"]["ingestProducers"] == %{"ffmpeg" => 1, "ffmpeg_nif" => 1}
+    assert telemetry["streams"]["ingestProducers"] == %{"ffmpeg_nif" => 2}
     assert telemetry["streams"]["archiveProblemReasons"] == %{"archive_stale" => 1}
 
     encoded = Jason.encode!(telemetry)

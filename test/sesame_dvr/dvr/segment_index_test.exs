@@ -742,7 +742,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 25)
     Application.put_env(:sesame_dvr, :segment_index_recent_mtime_grace_ms, 0)
 
-    camera = %{camera | ingest_producer: "ffmpeg"}
+    camera = %{camera | ingest_producer: "ffmpeg_nif"}
     current_hour = local_hour_dir(0)
 
     write_segment(dvr_root, camera.name, current_hour, 0)
@@ -864,7 +864,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 60_000)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 25)
 
-    camera = %{camera | ingest_producer: "ffmpeg"}
+    camera = %{camera | ingest_producer: "ffmpeg_nif"}
     previous_hour = local_hour_dir(-3_600)
     current_hour = local_hour_dir(0)
 

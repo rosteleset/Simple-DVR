@@ -392,7 +392,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     refute js_conn.resp_body =~ removed_archive_mirror_label()
     refute js_conn.resp_body =~ removed_archive_mirror_key_prefix()
     assert js_conn.resp_body =~ "producer-ffmpeg-nif"
-    assert js_conn.resp_body =~ "producer-ffmpeg"
+    refute js_conn.resp_body =~ "producer-ffmpeg\""
     assert js_conn.resp_body =~ "formatDurationSeconds"
     assert js_conn.resp_body =~ "livePlaybackAvailable"
     assert js_conn.resp_body =~ "archive-writing"

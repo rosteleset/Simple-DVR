@@ -53,13 +53,16 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
-  test "normalizes ffmpeg_cli ingest producer alias" do
+  test "rejects removed ffmpeg_cli ingest producer alias" do
+    assert {:error, :invalid_ingest_producer} =
+             Loader.from_map(%{"ingestProducer" => "ffmpeg_cli", "cameras" => []})
+
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 
     File.write!(
       path,
       Jason.encode!(%{
-        "ingestProducer" => "ffmpeg_cli",
+        "ingestProducer" => "ffmpeg_nif",
         "cameras" => [
           %{
             "name" => "cam1",
@@ -70,9 +73,7 @@ defmodule SesameDvr.Config.LoaderTest do
       })
     )
 
-    assert {:ok, config} = Loader.load(path)
-    assert config.ingest_producer == "ffmpeg"
-    assert [%{ingest_producer: "ffmpeg"}] = config.cameras
+    assert {:error, {:invalid_camera, 0, :invalid_ingest_producer}} = Loader.load(path)
 
     File.rm(path)
   end
@@ -195,7 +196,7 @@ defmodule SesameDvr.Config.LoaderTest do
             "ffmpegInputArgs" => ["-re"],
             "ffmpegArgs" => ["-bsf:v", "dump_extra"],
             "rtmpPushUrl" => "rtmp://127.0.0.1/live/cam2",
-            "ingestProducer" => "ffmpeg",
+            "ingestProducer" => "ffmpeg_nif",
             "membraneStorage" => "archive",
             "membraneH265RepeatParameterSets" => true,
             legacy_key("MirrorEnabled") => false
@@ -264,7 +265,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
     assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
     refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :rtmp_push_url)
-    assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg"
+    assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg_nif"
 
     refute Map.has_key?(
              Map.from_struct(Enum.at(config.cameras, 1)),
@@ -286,6 +287,12 @@ defmodule SesameDvr.Config.LoaderTest do
   end
 
   test "rejects undocumented ingest producer aliases" do
+    assert {:error, :invalid_ingest_producer} =
+             Loader.from_map(%{"ingestProducer" => "ffmpeg"})
+
+    assert {:error, :invalid_ingest_producer} =
+             Loader.from_map(%{"ingestProducer" => "ffmpeg_cli"})
+
     assert {:error, :invalid_ingest_producer} =
              Loader.from_map(%{"ingestProducer" => "ffmpegcli"})
 

@@ -12,8 +12,7 @@ protected-сборке работать fail-closed.
 
 Часть критичных fallback уже закрыта для protected-режима:
 
-- `ffmpeg_nif` больше не уходит в CLI fallback при недоступном native ingest в
-  protected runtime.
+- `ffmpeg_nif` больше не уходит в CLI fallback при недоступном native ingest.
 - MP4 export больше не уходит в CLI fallback при license/native error в
   protected runtime.
 - HLS media playlist builder больше не уходит в Elixir fallback при
@@ -30,12 +29,13 @@ protected-сборке работать fail-closed.
 - `license_anchor.so` protected build теперь fail-fast без
   `SESAME_DVR_ANCHOR_SECRET_HEX`/`SESAME_DVR_ANCHOR_SECRET`; dev secret остаётся
   только для прямых локальных dev/test cargo-сборок без protected flag.
-- `FFmpegNifProducer.compatible?/2` удалён: явный `ffmpeg_nif` больше не имеет
-  selector-level CLI fallback, а protected fail-closed остаётся в `start/3`.
-- Undocumented ingest aliases `ffmpegcli`/`ffmpegnif` и unknown producer больше
-  не нормализуются молча в default: loader/selector возвращают явную ошибку.
-- Protected runtime больше не подменяет явный `ingestProducer: "ffmpeg"` на
-  NIF: такой config rejected при startup/reload/update с понятной ошибкой.
+- `FFmpegNifProducer.compatible?/2` удалён: `ffmpeg_nif` больше не имеет
+  selector-level CLI fallback, а fail-closed остаётся в `start/3`.
+- `ffmpeg`, `ffmpeg_cli`, undocumented ingest aliases `ffmpegcli`/`ffmpegnif` и
+  unknown producer больше не нормализуются молча в default: loader/selector
+  возвращают явную ошибку.
+- Runtime больше не подменяет явный `ingestProducer: "ffmpeg"` на NIF: такой
+  config rejected при startup/reload/update с понятной ошибкой.
 - HLS master playlist больше не угадывает HEVC `hvc1...` из ffprobe: если
   `hvcC` нельзя прочитать из init segment, master playlist не строится, а
   controller отдаёт media playlist.
@@ -79,7 +79,7 @@ ONVIF, ffmpeg и SRS/RTMP config поля.
 
 | Механизм | Где | Статус |
 | --- | --- | --- |
-| `ffmpeg_nif` unavailable -> CLI ingest | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex` | Protected runtime возвращает `{:error, :ffmpeg_nif_unavailable}`. CLI fallback остаётся только для dev/unprotected. |
+| `ffmpeg_nif` unavailable -> CLI ingest | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex` | CLI fallback удалён. Если native ingest недоступен, producer возвращает `{:error, :ffmpeg_nif_unavailable}`. |
 | MP4 export NIF error -> CLI export | `lib/sesame_dvr/archive/export.ex` | License error и любой NIF error в protected runtime fail-closed. CLI fallback остаётся только для dev/unprotected. |
 | HLS media playlist NIF error -> Elixir builder | `lib/sesame_dvr/dvr/playlist_builder.ex` | License/native error в protected runtime возвращает ошибку. Elixir fallback остаётся только для dev/unprotected. |
 | Unknown `authMode -> none` / playback catch-all allow | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/web/playback_auth.ex` | Unknown `authMode` теперь возвращает `:invalid_auth_mode`, а unknown runtime auth mode возвращает HTTP 403. |
@@ -88,8 +88,8 @@ ONVIF, ffmpeg и SRS/RTMP config поля.
 | `Version.info()` fallback для protected | `lib/sesame_dvr/version.ex`, `scripts/check-protected-artifact.py`, `scripts/install-protected-artifact.sh`, `scripts/build-protected-deb-package.py` | `SESAME_DVR_PROTECTED_RUNTIME=true` требует readable protected `server-version.json`; protected artifacts без такого файла теперь rejected до публикации/установки. |
 | `license_anchor.so` dev secret | `native/license_anchor/build.rs`, `scripts/build-license-anchor.sh` | Официальная release-сборка выставляет `SESAME_DVR_ANCHOR_PROTECTED_BUILD=true`; build script падает, если secret не передан. |
 | `FFmpegNifProducer.compatible?/2` | `lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex`, `lib/sesame_dvr/ingest/producer.ex` | Мёртвый `compatible?/2` удалён; `ffmpeg_nif` больше не выглядит как selector-level fallback на CLI. |
-| Undocumented ingest aliases | `lib/sesame_dvr/ingest/producer_selector.ex`, `lib/sesame_dvr/config/loader.ex` | Оставлены `ffmpeg`, `ffmpeg_nif` и документированный `ffmpeg_cli` alias; `ffmpegcli`/`ffmpegnif`/unknown producer теперь invalid config/runtime selector error. |
-| Protected `ingestProducer: "ffmpeg"` -> NIF | `lib/sesame_dvr/ingest/producer.ex`, `lib/sesame_dvr/config/store.ex` | Protected runtime больше не меняет semantics молча: explicit CLI ingest rejected при startup/reload/update, unprotected/dev режим сохраняет `ffmpeg`. |
+| Undocumented ingest aliases | `lib/sesame_dvr/ingest/producer_selector.ex`, `lib/sesame_dvr/config/loader.ex` | Поддерживается только `ffmpeg_nif`; `ffmpeg`, `ffmpeg_cli`, `ffmpegcli`, `ffmpegnif` и unknown producer теперь invalid config/runtime selector error. |
+| Protected `ingestProducer: "ffmpeg"` -> NIF | `lib/sesame_dvr/ingest/producer.ex`, `lib/sesame_dvr/config/store.ex` | Silent mapping удалён полностью: CLI ingest rejected при startup/reload/update и в protected, и в unprotected/dev режиме. |
 | HLS HEVC codec string guessing | `lib/sesame_dvr/web/hls_master_playlist.ex` | HEVC master playlist строится только по настоящему `hvcC` из init segment; если metadata нет, request падает обратно на media playlist без guessed `CODECS`. |
 | Config compatibility layer | `lib/sesame_dvr/config/loader.ex`, `lib/sesame_dvr/streams.ex`, `lib/sesame_dvr/onvif.ex`, `lib/sesame_dvr/config/store.ex` | После production config audit loader/API принимают только canonical config schema; silent compatibility behavior для pre-canonical camera, ONVIF, ffmpeg и SRS/RTMP полей удалён. |
 

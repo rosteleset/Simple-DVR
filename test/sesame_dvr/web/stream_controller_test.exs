@@ -580,7 +580,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "source" => Path.join(System.tmp_dir!(), "missing-new-input.mp4"),
           "enabled" => false,
           "retentionDays" => "6h",
-          "ingestProducer" => "ffmpeg",
+          "ingestProducer" => "ffmpeg_nif",
           "authMode" => "static",
           "authToken" => "stream-secret"
         })
@@ -594,8 +594,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "name" => ^name,
              "enabled" => false,
              "supervisorRunning" => false,
-             "ingestProducer" => "ffmpeg",
-             "effectiveIngestProducer" => "ffmpeg",
+             "ingestProducer" => "ffmpeg_nif",
+             "effectiveIngestProducer" => "ffmpeg_nif",
              "authMode" => "static",
              "authToken" => "stream-secret"
            } =
@@ -603,7 +603,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert {:ok, added} = Store.fetch_camera(name)
     assert added.retention_days == 0.25
-    assert added.ingest_producer == "ffmpeg"
+    assert added.ingest_producer == "ffmpeg_nif"
     assert added.auth_mode == "static"
     assert added.auth_token == "stream-secret"
 
@@ -851,7 +851,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         "/api/config",
         Jason.encode!(%{
           "authBackendUrl" => "https://auth.example.test/play",
-          "ingestProducer" => "ffmpeg",
+          "ingestProducer" => "ffmpeg_nif",
           "onvifEventPullIntervalMs" => 7_000,
           "previewJpegEnabled" => true,
           "previewJpegScale" => "480p",
@@ -867,7 +867,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "authBackendUrl" => "https://auth.example.test/play",
-             "ingestProducer" => "ffmpeg",
+             "ingestProducer" => "ffmpeg_nif",
              "onvifEventPullIntervalMs" => 7_000,
              "previewJpegEnabled" => true,
              "previewJpegScale" => "480p",
@@ -877,7 +877,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
            } = Jason.decode!(update_conn.resp_body)
 
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
-    assert Store.get().ingest_producer == "ffmpeg"
+    assert Store.get().ingest_producer == "ffmpeg_nif"
     assert Store.get().onvif_event_pull_interval_ms == 7_000
     assert Store.get().preview_jpeg_enabled == true
     assert Store.get().preview_jpeg_scale == "480p"
@@ -887,7 +887,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
-    assert persisted["ingestProducer"] == "ffmpeg"
+    assert persisted["ingestProducer"] == "ffmpeg_nif"
     assert persisted["onvifEventPullIntervalMs"] == 7_000
     assert persisted["previewJpegEnabled"] == true
     assert persisted["previewJpegScale"] == "480p"
@@ -963,22 +963,16 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Enum.map(persisted["storage"]["volumes"], & &1["id"]) == ["volume-a", "volume-b"]
   end
 
-  test "rejects CLI ingest producer in protected runtime" do
-    with_protected_version(fn ->
-      update_conn =
-        conn(:patch, "/api/config", Jason.encode!(%{"ingestProducer" => "ffmpeg"}))
-        |> put_json_content_type()
-        |> Router.call([])
+  test "rejects removed CLI ingest producer" do
+    update_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"ingestProducer" => "ffmpeg"}))
+      |> put_json_content_type()
+      |> Router.call([])
 
-      assert update_conn.status == 422
+    assert update_conn.status == 422
 
-      assert %{
-               "error" => "protected_ingest_producer_unsupported",
-               "locations" => ["global ingestProducer"]
-             } = Jason.decode!(update_conn.resp_body)
-
-      assert Store.get().ingest_producer == "ffmpeg_nif"
-    end)
+    assert %{"error" => "invalid_global_config_value"} = Jason.decode!(update_conn.resp_body)
+    assert Store.get().ingest_producer == "ffmpeg_nif"
   end
 
   test "stores admin ui password hash and allows cookie login", %{config_path: config_path} do
@@ -1305,34 +1299,6 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
-
-  defp with_protected_version(fun) when is_function(fun, 0) do
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "sms_stream_api_version_#{System.unique_integer([:positive])}.json"
-      )
-
-    old_path = System.get_env("SESAME_DVR_VERSION_INFO_PATH")
-
-    File.write!(
-      path,
-      Jason.encode!(%{
-        "buildId" => "build-protected-test",
-        "channel" => "protected",
-        "protected" => true
-      })
-    )
-
-    System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
-
-    try do
-      fun.()
-    after
-      restore_env("SESAME_DVR_VERSION_INFO_PATH", old_path)
-      File.rm(path)
-    end
-  end
 
   defp with_runtime_proxy(url, fun) do
     old_role_env_new = System.get_env("SESAME_DVR_ROLE")

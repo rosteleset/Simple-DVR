@@ -8,11 +8,9 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Ingest.ArchiveTargetBroker
-  alias SesameDvr.Ingest.FFmpegProducer
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LogRedactor
   alias SesameDvr.Native.FFmpegIngest
-  alias SesameDvr.Version
 
   @direct_archive_init_filename "self-initializing"
 
@@ -56,10 +54,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   @impl true
   def stop(nil, _timeout_ms, _signal_poll_ms), do: :ok
 
-  def stop(%{producer: :ffmpeg, handle: handle}, timeout_ms, signal_poll_ms) do
-    FFmpegProducer.stop(handle, timeout_ms, signal_poll_ms)
-  end
-
   def stop(
         %{ref: ref, committer_pid: committer_pid, committer_module: module},
         timeout_ms,
@@ -90,10 +84,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   def stop(_handle, _timeout_ms, _signal_poll_ms), do: :ok
 
   @impl true
-  def alive?(%{producer: :ffmpeg, handle: handle}) do
-    FFmpegProducer.alive?(handle)
-  end
-
   def alive?(%{ref: ref, committer_pid: committer_pid}) do
     ingest_alive?(ref) and committer_alive_or_not_required?(committer_pid)
   end
@@ -134,10 +124,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   defp committer_failure_reason(_pid), do: nil
 
   @impl true
-  def runtime_info(%{producer: :ffmpeg, handle: handle}) do
-    FFmpegProducer.runtime_info(handle)
-  end
-
   def runtime_info(%{ref: _ref, args: _args, started_at_unix: _started_at_unix} = handle) do
     runtime_info(handle, persist_metadata: true)
   end
@@ -153,10 +139,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       metadata_persist_result: :skipped,
       ingest_stats: %{}
     }
-  end
-
-  def runtime_info(%{producer: :ffmpeg, handle: handle}, _opts) do
-    FFmpegProducer.runtime_info(handle)
   end
 
   def runtime_info(%{ref: ref, args: args, started_at_unix: started_at_unix} = handle, opts) do
@@ -184,19 +166,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   def runtime_info(handle, _opts), do: runtime_info(handle)
 
-  defp start_ffmpeg_fallback(%Config{} = config, %Camera{} = camera, start_unix) do
-    with {:ok, handle} <- FFmpegProducer.start(config, camera, start_unix) do
-      {:ok, %{producer: :ffmpeg, handle: handle}}
-    end
-  end
-
-  defp start_native_unavailable(%Config{} = config, %Camera{} = camera, start_unix) do
-    if Version.protected?() do
-      {:error, :ffmpeg_nif_unavailable}
-    else
-      start_ffmpeg_fallback(config, camera, start_unix)
-    end
-  end
+  defp start_native_unavailable(%Config{}, %Camera{}, _start_unix),
+    do: {:error, :ffmpeg_nif_unavailable}
 
   defp native_available? do
     case Application.get_env(:sesame_dvr, :ffmpeg_ingest_available?) do

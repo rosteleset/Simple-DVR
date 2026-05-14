@@ -10,7 +10,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
-  alias SesameDvr.Ingest.FFmpegProducer
+  alias SesameDvr.Ingest.FFmpegNifProducer
   alias SesameDvr.Ingest.Producer
   alias SesameDvr.LogRedactor
   alias SesameDvr.Names
@@ -500,7 +500,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     producer_module
   end
 
-  defp producer_module(_state), do: FFmpegProducer
+  defp producer_module(_state), do: FFmpegNifProducer
 
   defp producer_module_for_state(_config, _camera, %{producer_handle: producer_handle} = state)
        when is_map(producer_handle) do

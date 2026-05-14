@@ -19,12 +19,12 @@ cleanup и admin API. Файловая система под `dvrRoot` оста�
 через Rustler NIF для прямой записи self-initializing fMP4 segments в archive
 volume и native H.264 плюс поддерживаемого браузером HEVC WebRTC/WHEP без
 отдельного OS-процесса `ffmpeg`. В protected runtime недоступная native `.so`
-завершает старт ошибкой `ffmpeg_nif_unavailable`; CLI fallback остаётся только
-для dev/unprotected сценариев.
-Ручные `ffmpegInputArgs`/`ffmpegArgs` относятся только к CLI producer и не
-участвуют в выборе или старте `ffmpeg_nif`: NIF сам открывает источник через
-libavformat, определяет video/audio codecs и выбирает совместимый muxing.
-`ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` принудительно включает CLI producer.
+завершает старт ошибкой `ffmpeg_nif_unavailable`; CLI fallback удалён.
+Ручные `ffmpegInputArgs`/`ffmpegArgs` не участвуют в выборе или старте
+`ffmpeg_nif`: NIF сам открывает источник через libavformat, определяет
+video/audio codecs и выбирает совместимый muxing.
+`ingestProducer` поддерживает только `ffmpeg_nif`; `ffmpeg`/`ffmpeg_cli`
+считаются invalid config.
 Имя модуля
 `SesameDvr.Camera.FFmpegRunner` историческое: сейчас он управляет
 жизненным циклом выбранного ingest producer, а не обязательно OS-процессом
@@ -69,8 +69,7 @@ Runtime-поддерево камеры отделено и существует
 Camera.Supervisor(<camera>)
 └─ Camera.FFmpegRunner
    └─ selected ingest producer:
-      ├─ Ingest.FFmpegNifProducer
-      └─ Ingest.FFmpegProducer
+      └─ Ingest.FFmpegNifProducer
 ```
 
 Disabled или runtime-stopped потоки сохраняют `SegmentIndex` для чтения архива,
@@ -130,8 +129,7 @@ JPEG preview генерируются только при включенном `
    `Ingest.ProducerSelector`.
 2. `Ingest.FFmpegNifProducer` является default path для direct fMP4 archive
    ingest и native H.264 плюс поддерживаемого браузером HEVC WebRTC/WHEP без
-   custom input args и аудио-транскодирования. `Ingest.FFmpegProducer`
-   используется только при явном выборе CLI producer в dev/unprotected runtime.
+   custom input args и аудио-транскодирования.
 3. `ArchiveTargetBroker` выбирает writable storage volume и выдаёт producer'у
    target path для следующего self-initializing `.fmp4` segment.
 4. `DVR.SegmentWatcher` маршрутизирует завершенные `.fmp4` файлы и события
@@ -346,11 +344,10 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
   bounded status/log state и hibernate'ится после idle work. Частые status/health
   reads не пишут runtime metadata в `FFprobeStore`; metadata из libavformat
   сохраняется отдельно и только пока cache не стал current для running source.
-- `Ingest.ProducerSelector`: выбирает default `ffmpeg_nif`, явный CLI
-  `ffmpeg` и нормализует удалённые/неизвестные producer names обратно к
-  поддерживаемым значениям.
-- `Ingest.FFmpegProducer` и `Camera.FFmpegArgs`: явный CLI `ffmpeg` producer и
-  builder ручных CLI args.
+- `Ingest.ProducerSelector`: выбирает `ffmpeg_nif` и rejects удалённые или
+  неизвестные producer names.
+- `Camera.FFmpegArgs`: legacy builder ручных CLI args, не используется текущим
+  ingest producer.
 - `Ingest.FFmpegNifProducer` и `Native.FFmpegIngest`: default
   libavformat/libavcodec ingest через Rustler NIF с внутренним codec discovery;
   также даёт основной MP4 archive export remuxer.

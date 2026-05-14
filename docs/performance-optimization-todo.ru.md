@@ -9,7 +9,7 @@ production runtime. Исторические заметки по удаленн�
 
 Текущее состояние:
 
-- активные ingest producers: `ffmpeg_nif` и `ffmpeg`/`ffmpeg_cli`;
+- активный ingest producer: `ffmpeg_nif`;
 - Membrane backend сохранен только в `experimental/membrane_ingest/`;
 - archive mirror/backfill/prune compatibility layer удален из build, runtime,
   API и admin UI;
