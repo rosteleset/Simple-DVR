@@ -31,23 +31,21 @@ defmodule SesameDvr.Archive.Orphans do
       fresh_cache?(cached, key, now_ms, ttl_ms) ->
         cached.stats
         |> Map.put(:stale, false)
-        |> Map.put(:refreshing, inflight?(key))
+        |> put_inflight_metadata(key)
 
       cache_for_key?(cached, key) ->
-        refreshing? =
-          if auto_refresh?, do: start_background_scan(config, key), else: inflight?(key)
+        if auto_refresh?, do: start_background_scan(config, key)
 
         cached.stats
         |> Map.put(:stale, true)
-        |> Map.put(:refreshing, refreshing?)
+        |> put_inflight_metadata(key)
 
       true ->
-        refreshing? =
-          if auto_refresh?, do: start_background_scan(config, key), else: inflight?(key)
+        if auto_refresh?, do: start_background_scan(config, key)
 
         config
         |> pending_stats()
-        |> Map.put(:refreshing, refreshing?)
+        |> put_inflight_metadata(key)
     end
   end
 
@@ -472,7 +470,14 @@ defmodule SesameDvr.Archive.Orphans do
   defp start_background_scan(config, key) do
     table = ensure_table()
 
-    case :ets.insert_new(table, {{:inflight, key}, System.monotonic_time(:millisecond)}) do
+    started_monotonic_ms = System.monotonic_time(:millisecond)
+
+    inflight = %{
+      started_at: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
+      started_monotonic_ms: started_monotonic_ms
+    }
+
+    case :ets.insert_new(table, {{:inflight, key}, inflight}) do
       true ->
         case Task.start(fn ->
                try do
@@ -495,6 +500,30 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp inflight?(key), do: :ets.member(ensure_table(), {:inflight, key})
+
+  defp put_inflight_metadata(stats, key) do
+    Map.merge(stats, inflight_metadata(key))
+  end
+
+  defp inflight_metadata(key) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :ets.lookup(ensure_table(), {:inflight, key}) do
+      [{{:inflight, ^key}, %{started_at: started_at, started_monotonic_ms: started_ms}}]
+      when is_integer(started_ms) ->
+        %{
+          refreshing: true,
+          refreshStartedAt: started_at,
+          refreshElapsedMs: max(now_ms - started_ms, 0)
+        }
+
+      [{{:inflight, ^key}, started_ms}] when is_integer(started_ms) ->
+        %{refreshing: true, refreshElapsedMs: max(now_ms - started_ms, 0)}
+
+      _other ->
+        %{refreshing: false}
+    end
+  end
 
   defp cached_stats do
     case :ets.lookup(ensure_table(), :stats) do

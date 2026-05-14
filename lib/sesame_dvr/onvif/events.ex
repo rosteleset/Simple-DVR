@@ -231,7 +231,10 @@ defmodule SesameDvr.Onvif.Events do
         client.(:soap_post, %{url: url, body: body, timeout_ms: timeout_ms})
 
       true ->
-        headers = [{~c"accept", ~c"application/soap+xml, text/xml"}]
+        headers = [
+          {~c"accept", ~c"application/soap+xml, text/xml"},
+          {~c"connection", ~c"close"}
+        ]
 
         request =
           {String.to_charlist(url), headers, ~c"application/soap+xml; charset=utf-8", body}

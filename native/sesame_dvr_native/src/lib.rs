@@ -436,7 +436,7 @@ impl Drop for BitstreamFilter {
 static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
     ffmpeg::init().map_err(|e| format!("ffmpeg_init_failed:{e}"))?;
     ffmpeg::format::network::init();
-    log::set_level(log::Level::Warning);
+    log::set_level(log::Level::Error);
     Ok(())
 });
 

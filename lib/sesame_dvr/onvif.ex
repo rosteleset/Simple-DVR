@@ -1513,7 +1513,12 @@ defmodule SesameDvr.Onvif do
   defp soap_probe(%OnvifDevice{} = device, timeout_ms) do
     url = onvif_url(device)
     body = device_information_envelope(device.username, device.password)
-    headers = [{~c"accept", ~c"application/soap+xml, text/xml"}]
+
+    headers = [
+      {~c"accept", ~c"application/soap+xml, text/xml"},
+      {~c"connection", ~c"close"}
+    ]
+
     request = {String.to_charlist(url), headers, ~c"application/soap+xml; charset=utf-8", body}
     http_options = [timeout: timeout_ms, connect_timeout: timeout_ms]
     options = [body_format: :binary]
@@ -1538,7 +1543,12 @@ defmodule SesameDvr.Onvif do
   defp soap_capabilities_probe(%OnvifDevice{} = device, timeout_ms) do
     url = onvif_url(device)
     body = capabilities_envelope(device.username, device.password)
-    headers = [{~c"accept", ~c"application/soap+xml, text/xml"}]
+
+    headers = [
+      {~c"accept", ~c"application/soap+xml, text/xml"},
+      {~c"connection", ~c"close"}
+    ]
+
     request = {String.to_charlist(url), headers, ~c"application/soap+xml; charset=utf-8", body}
     http_options = [timeout: timeout_ms, connect_timeout: timeout_ms]
     options = [body_format: :binary]

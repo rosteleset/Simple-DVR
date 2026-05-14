@@ -672,12 +672,17 @@ defmodule SesameDvr.Web.SystemControllerTest do
     scan_conn = conn(:post, "/api/system/orphan-archives/scan") |> Router.call([])
     assert scan_conn.status == 200
 
-    scan_status =
+    scan_body =
       scan_conn.resp_body
       |> Jason.decode!()
-      |> get_in(["archiveOrphans", "status"])
 
-    assert scan_status in ["pending", "ready"]
+    scan_orphans = scan_body["archiveOrphans"]
+    assert scan_orphans["status"] in ["pending", "ready"]
+
+    if scan_orphans["refreshing"] do
+      assert is_binary(scan_orphans["refreshStartedAt"])
+      assert is_integer(scan_orphans["refreshElapsedMs"])
+    end
 
     assert wait_until(fn -> Orphans.stats(config).status == "ready" end)
 

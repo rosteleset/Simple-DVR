@@ -191,7 +191,9 @@
     bulkJob: null,
     ffprobeRefreshTimer: null,
     orphanArchiveRefreshTimer: null,
+    orphanArchiveRefreshTickTimer: null,
     orphanArchivesRefreshing: false,
+    orphanArchiveRefreshStartedAtMs: null,
     orphanArchivesDeleting: false,
     orphanArchivesStatus: null,
     storageStatus: null,
@@ -228,6 +230,7 @@
     globalConfigForm: document.getElementById("global-config-form"),
     globalConfigFields: document.querySelectorAll("[data-global-config-field]"),
     orphanArchivesStatus: document.getElementById("orphan-archives-status"),
+    orphanArchivesMaintenance: document.getElementById("orphan-archives-maintenance"),
     refreshOrphanArchives: document.getElementById("refresh-orphan-archives"),
     deleteOrphanArchives: document.getElementById("delete-orphan-archives"),
     storageStatusBadge: document.getElementById("storage-status-badge"),
@@ -1634,6 +1637,7 @@
   async function loadOrphanArchiveStatus() {
     const data = await api("/api/system/orphan-archives");
     const orphanArchives = data && data.archiveOrphans ? data.archiveOrphans : null;
+    syncOrphanArchiveRefreshState(orphanArchives);
     renderOrphanArchiveStatus(orphanArchives);
     scheduleOrphanArchiveStatusRefresh(orphanArchives);
   }
@@ -1641,15 +1645,22 @@
   async function refreshOrphanArchives() {
     if (state.orphanArchivesRefreshing || state.orphanArchivesDeleting) return;
     state.orphanArchivesRefreshing = true;
+    state.orphanArchiveRefreshStartedAtMs = Date.now();
     renderOrphanArchiveStatus({ status: "pending", refreshing: true });
+    scheduleOrphanArchiveStatusRefresh({ refreshing: true });
+    await nextPaint();
 
     let orphanArchives = null;
     try {
       const data = await api("/api/system/orphan-archives/scan", { method: "POST" });
       orphanArchives = data && data.archiveOrphans ? data.archiveOrphans : null;
+      syncOrphanArchiveRefreshState(orphanArchives, { keepPending: true });
       toast(tr("orphanArchiveScanStarted", "Расчёт осиротевших архивов запущен"));
-    } finally {
+    } catch (error) {
       state.orphanArchivesRefreshing = false;
+      state.orphanArchiveRefreshStartedAtMs = null;
+      throw error;
+    } finally {
       renderOrphanArchiveStatus(orphanArchives);
       scheduleOrphanArchiveStatusRefresh(orphanArchives);
     }
@@ -1665,7 +1676,10 @@
     if (!window.confirm(prompt)) return;
 
     state.orphanArchivesDeleting = true;
+    state.orphanArchivesRefreshing = false;
+    state.orphanArchiveRefreshStartedAtMs = null;
     renderOrphanArchiveStatus(null);
+    await nextPaint();
 
     let orphanArchives = null;
     try {
@@ -1680,33 +1694,74 @@
 
   function renderOrphanArchiveStatus(orphanArchives) {
     state.orphanArchivesStatus = orphanArchives || null;
-    if (els.orphanArchivesStatus) {
-      els.orphanArchivesStatus.textContent = orphanArchiveStatusText(orphanArchives);
-    }
     const refreshRunning =
       state.orphanArchivesRefreshing || Boolean(orphanArchives && orphanArchives.refreshing);
+    const busy = refreshRunning || state.orphanArchivesDeleting;
+    if (els.orphanArchivesMaintenance) {
+      els.orphanArchivesMaintenance.setAttribute("aria-busy", busy ? "true" : "false");
+      els.orphanArchivesMaintenance.classList.toggle("is-working", busy);
+    }
+    if (refreshRunning) {
+      startOrphanArchiveRefreshTick();
+    } else if (!state.orphanArchivesDeleting) {
+      stopOrphanArchiveRefreshTick();
+    }
+    if (els.orphanArchivesStatus) {
+      els.orphanArchivesStatus.textContent = orphanArchiveStatusText(orphanArchives);
+      els.orphanArchivesStatus.classList.toggle("is-working", busy);
+    }
     if (els.refreshOrphanArchives) {
       els.refreshOrphanArchives.disabled = refreshRunning || state.orphanArchivesDeleting;
+      els.refreshOrphanArchives.classList.toggle("is-loading", refreshRunning);
+      els.refreshOrphanArchives.textContent = refreshRunning
+        ? tr("calculatingEllipsis", "Считаю...")
+        : tr("calculateSize", "Посчитать размер");
     }
     if (els.deleteOrphanArchives) {
       els.deleteOrphanArchives.disabled = state.orphanArchivesDeleting || refreshRunning;
+      els.deleteOrphanArchives.classList.toggle("is-loading", state.orphanArchivesDeleting);
     }
+  }
+
+  function nextPaint() {
+    return new Promise((resolve) => {
+      window.requestAnimationFrame(() => window.requestAnimationFrame(resolve));
+    });
   }
 
   function scheduleOrphanArchiveStatusRefresh(orphanArchives) {
     window.clearTimeout(state.orphanArchiveRefreshTimer);
     state.orphanArchiveRefreshTimer = null;
-    if (!orphanArchives || !orphanArchives.refreshing) return;
+    if (!state.orphanArchivesRefreshing && (!orphanArchives || !orphanArchives.refreshing)) return;
 
     state.orphanArchiveRefreshTimer = window.setTimeout(() => {
       if (state.activePage === "settings") guarded(loadOrphanArchiveStatus);
     }, 2500);
   }
 
+  function startOrphanArchiveRefreshTick() {
+    if (state.orphanArchiveRefreshTickTimer) return;
+    state.orphanArchiveRefreshTickTimer = window.setInterval(() => {
+      if (!state.orphanArchivesRefreshing) {
+        stopOrphanArchiveRefreshTick();
+        return;
+      }
+      renderOrphanArchiveStatus(state.orphanArchivesStatus || { status: "pending", refreshing: true });
+    }, 1000);
+  }
+
+  function stopOrphanArchiveRefreshTick() {
+    window.clearInterval(state.orphanArchiveRefreshTickTimer);
+    state.orphanArchiveRefreshTickTimer = null;
+  }
+
   function orphanArchiveStatusText(orphanArchives) {
     if (state.orphanArchivesDeleting) return tr("deleteInProgress", "Удаление выполняется...");
     if (state.orphanArchivesRefreshing || (orphanArchives && orphanArchives.refreshing)) {
-      return tr("sizeCalculationInBackground", "Расчёт размера выполняется в фоне");
+      const elapsed = orphanArchiveRefreshElapsedSeconds(orphanArchives);
+      return tr("sizeCalculationInBackgroundElapsed", "Расчёт размера выполняется в фоне · {elapsed}", {
+        elapsed: formatDurationSeconds(elapsed)
+      });
     }
     if (!orphanArchives) return tr("orphanArchiveStatsUnavailable", "Статистика осиротевших архивов недоступна");
     if (orphanArchives.status === "pending") return tr("sizeNotCalculatedYet", "Размер ещё не посчитан");
@@ -1753,6 +1808,43 @@
     }
 
     return parts.join(" · ");
+  }
+
+  function syncOrphanArchiveRefreshState(orphanArchives, options = {}) {
+    const backendRefreshing = Boolean(orphanArchives && orphanArchives.refreshing);
+    if (backendRefreshing) {
+      state.orphanArchivesRefreshing = true;
+      const startedAtMs = orphanArchiveRefreshStartedAtMs(orphanArchives);
+      if (startedAtMs) state.orphanArchiveRefreshStartedAtMs = startedAtMs;
+      return;
+    }
+
+    const status = orphanArchives && orphanArchives.status;
+    const pending = status === "pending";
+    if (pending && options.keepPending) {
+      state.orphanArchivesRefreshing = true;
+      if (!state.orphanArchiveRefreshStartedAtMs) state.orphanArchiveRefreshStartedAtMs = Date.now();
+      return;
+    }
+
+    state.orphanArchivesRefreshing = false;
+    state.orphanArchiveRefreshStartedAtMs = null;
+  }
+
+  function orphanArchiveRefreshStartedAtMs(orphanArchives) {
+    const startedAt = orphanArchives && orphanArchives.refreshStartedAt;
+    const parsed = startedAt ? Date.parse(startedAt) : NaN;
+    if (Number.isFinite(parsed)) return parsed;
+    return state.orphanArchiveRefreshStartedAtMs || null;
+  }
+
+  function orphanArchiveRefreshElapsedSeconds(orphanArchives) {
+    const elapsedMs = Number(orphanArchives && orphanArchives.refreshElapsedMs);
+    if (Number.isFinite(elapsedMs) && elapsedMs >= 0) return Math.floor(elapsedMs / 1000);
+
+    const startedAtMs = orphanArchiveRefreshStartedAtMs(orphanArchives);
+    if (!startedAtMs) return 0;
+    return Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
   }
 
   function orphanArchiveDeleteToast(orphanArchives) {
