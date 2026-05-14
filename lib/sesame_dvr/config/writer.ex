@@ -76,8 +76,7 @@ defmodule SesameDvr.Config.Writer do
       "source" => camera.source,
       "enabled" => camera.enabled,
       "disableAudio" => camera.disable_audio,
-      "ffmpegInputArgs" => camera.ffmpeg_input_args,
-      "ffmpegArgs" => camera.ffmpeg_args
+      "ffmpegInputArgs" => camera.ffmpeg_input_args
     }
     |> put_optional("retentionDays", camera.retention_days)
     |> put_optional("ingestProducer", camera.ingest_producer)

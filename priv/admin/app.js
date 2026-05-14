@@ -2309,24 +2309,27 @@
 
     const actions = document.createElement("div");
     actions.className = "storage-volume-actions";
+    const volumeEnabled = volume.enabled !== false;
     [
       ["edit", tr("edit", "Изменить"), ""],
       ["audit", tr("storageAudit", "Проверить"), ""],
-      volume.enabled
-        ? ["disable", tr("storageDisable", "Выключить чтение"), "danger"]
-        : ["enable", tr("storageEnable", "Включить чтение"), ""],
-      volume.configuredWritable
+      volumeEnabled
+        ? ["disable", tr("storageDisable", "Выключить"), "danger"]
+        : ["enable", tr("storageEnable", "Включить"), ""],
+      !volumeEnabled
+        ? ["drain", tr("storageWriteOffAction", "Выключить запись"), "", true]
+        : volume.configuredWritable
         ? ["drain", tr("storageWriteOffAction", "Выключить запись"), ""]
         : ["writable-on", tr("storageWriteOnAction", "Включить запись"), ""],
       ["rebuild-catalog", tr("storageRebuildCatalog", "Пересобрать каталог"), ""]
-    ].forEach(([action, label, className]) => {
+    ].forEach(([action, label, className, forceDisabled]) => {
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.storageVolumeAction = action;
       button.dataset.storageVolumeId = volume.id || "";
       button.textContent = label;
       if (className) button.className = className;
-      button.disabled = state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
+      button.disabled = Boolean(forceDisabled) || state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
       actions.appendChild(button);
     });
     item.appendChild(actions);
@@ -2885,9 +2888,9 @@
       case "edit":
         return tr("edit", "Изменить");
       case "disable":
-        return tr("storageDisable", "Выключить чтение");
+        return tr("storageDisable", "Выключить");
       case "enable":
-        return tr("storageEnable", "Включить чтение");
+        return tr("storageEnable", "Включить");
       case "writable-off":
         return tr("storageWriteOffAction", "Выключить запись");
       case "writable-on":

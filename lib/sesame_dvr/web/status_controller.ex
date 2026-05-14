@@ -10,6 +10,9 @@ defmodule SesameDvr.Web.StatusController do
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
+  @timeline_ranges_max_exact 2_000
+  @timeline_ranges_max_bucket 4_000
+
   def show(conn, camera_name) do
     Profiling.span("web.status_controller.show", %{camera: camera_name}, fn ->
       case ControllerHelpers.fetch_camera(camera_name) do
@@ -49,12 +52,12 @@ defmodule SesameDvr.Web.StatusController do
   defp archive_status(_config, camera_name), do: legacy_archive_status(camera_name)
 
   defp legacy_archive_status(camera_name) do
-    case SegmentIndex.ranges(camera_name) do
-      nil ->
-        nil
-
-      ranges ->
+    case runtime_archive_ranges(camera_name) do
+      ranges when is_list(ranges) ->
         %{stream: camera_name, ranges: normalize_ranges_for_response(ranges), gapReasons: []}
+
+      _other ->
+        nil
     end
   end
 
@@ -168,6 +171,176 @@ defmodule SesameDvr.Web.StatusController do
 
   defp integer_duration(value) when is_number(value), do: max(0, round(value))
   defp integer_duration(value), do: value
+
+  def timeline_ranges(conn, camera_name) do
+    Profiling.span("web.status_controller.timeline_ranges", %{camera: camera_name}, fn ->
+      case ControllerHelpers.fetch_camera(camera_name) do
+        {:ok, config, camera} ->
+          with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
+            conn = Plug.Conn.fetch_query_params(conn)
+
+            case timeline_archive_status(config, camera_name, conn.params) do
+              nil -> ControllerHelpers.send_json(conn, 200, empty_timeline_ranges(camera_name))
+              status -> ControllerHelpers.send_json(conn, 200, status)
+            end
+          else
+            {:error, conn, status, body} -> Plug.Conn.send_resp(conn, status, body)
+          end
+
+        :error ->
+          ControllerHelpers.send_json(conn, 404, %{error: "Camera not found"})
+      end
+    end)
+  end
+
+  defp timeline_archive_status(%Config{} = config, camera_name, params) do
+    case archive_status(config, camera_name) do
+      nil ->
+        nil
+
+      %{ranges: ranges} = status ->
+        bounds = normalized_range_bounds(ranges)
+        {archive_start, archive_end} = archive_bounds(bounds)
+        {window_from, window_to} = timeline_window(params, archive_start, archive_end)
+        requested_bucket = non_negative_integer_param(params, "bucket")
+
+        bucket =
+          timeline_bucket_seconds(bounds, window_from, window_to, requested_bucket)
+
+        %{
+          stream: camera_name,
+          ranges: timeline_ranges_for_response(bounds, window_from, window_to, bucket),
+          archiveStart: archive_start,
+          archiveEnd: archive_end,
+          rangeCount: length(bounds),
+          bucketSeconds: bucket,
+          gapReasons: Map.get(status, :gapReasons, []),
+          unavailableVolumes: Map.get(status, :unavailableVolumes, [])
+        }
+    end
+  end
+
+  defp empty_timeline_ranges(camera_name) do
+    %{
+      stream: camera_name,
+      ranges: [],
+      archiveStart: nil,
+      archiveEnd: nil,
+      rangeCount: 0,
+      bucketSeconds: 0,
+      gapReasons: [],
+      unavailableVolumes: []
+    }
+  end
+
+  defp normalized_range_bounds(ranges) when is_list(ranges) do
+    ranges
+    |> Enum.flat_map(&range_bounds/1)
+    |> Enum.map(fn {from, to} -> {floor(from), max(floor(from), ceil(to))} end)
+    |> Enum.filter(fn {from, to} -> to > from end)
+    |> Enum.sort_by(fn {from, to} -> {from, to} end)
+    |> Enum.reduce([], &merge_range_bounds/2)
+    |> Enum.reverse()
+  end
+
+  defp normalized_range_bounds(_ranges), do: []
+
+  defp archive_bounds([]), do: {nil, nil}
+
+  defp archive_bounds([{first_from, _first_to} | _rest] = bounds) do
+    {_last_from, last_to} = List.last(bounds)
+    {first_from, last_to}
+  end
+
+  defp timeline_window(_params, nil, nil), do: {nil, nil}
+
+  defp timeline_window(params, archive_start, archive_end) do
+    from = integer_param(params, "from") || archive_start
+    to = integer_param(params, "to") || archive_end
+    {max(archive_start, from), min(archive_end, max(from, to))}
+  end
+
+  defp timeline_bucket_seconds(_bounds, nil, nil, _requested_bucket), do: 0
+
+  defp timeline_bucket_seconds(bounds, window_from, window_to, requested_bucket) do
+    clipped_count = clipped_range_count(bounds, window_from, window_to)
+
+    cond do
+      requested_bucket > 0 ->
+        requested_bucket
+
+      clipped_count <= @timeline_ranges_max_exact ->
+        0
+
+      window_to > window_from ->
+        max(1, ceil((window_to - window_from) / @timeline_ranges_max_bucket))
+
+      true ->
+        0
+    end
+  end
+
+  defp clipped_range_count(bounds, window_from, window_to) do
+    Enum.count(bounds, fn {from, to} -> to > window_from and from < window_to end)
+  end
+
+  defp timeline_ranges_for_response(_bounds, nil, nil, _bucket), do: []
+
+  defp timeline_ranges_for_response(bounds, window_from, window_to, bucket) do
+    bounds
+    |> Enum.flat_map(fn {from, to} ->
+      start = max(from, window_from)
+      finish = min(to, window_to)
+
+      if finish > start do
+        [{start, finish}]
+      else
+        []
+      end
+    end)
+    |> maybe_bucket_ranges(bucket, window_from, window_to)
+    |> Enum.map(fn {from, to} -> %{from: from, duration: max(0, to - from)} end)
+  end
+
+  defp maybe_bucket_ranges(bounds, bucket, window_from, window_to)
+       when is_integer(bucket) and bucket > 0 do
+    bounds
+    |> Enum.map(fn {from, to} ->
+      {
+        max(window_from, div(from, bucket) * bucket),
+        min(window_to, ceil_div(to, bucket) * bucket)
+      }
+    end)
+    |> Enum.filter(fn {from, to} -> to > from end)
+    |> Enum.reduce([], &merge_range_bounds/2)
+    |> Enum.reverse()
+  end
+
+  defp maybe_bucket_ranges(bounds, _bucket, _window_from, _window_to), do: bounds
+
+  defp ceil_div(value, divisor) when divisor > 0 do
+    div(value + divisor - 1, divisor)
+  end
+
+  defp integer_param(params, key) do
+    case Map.get(params, key) do
+      value when is_integer(value) ->
+        value
+
+      value when is_binary(value) ->
+        case Float.parse(value) do
+          {number, ""} -> floor(number)
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp non_negative_integer_param(params, key) do
+    max(0, integer_param(params, key) || 0)
+  end
 
   def motion_events(conn, camera_name) do
     Profiling.span("web.status_controller.motion_events", %{camera: camera_name}, fn ->

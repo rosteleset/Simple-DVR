@@ -424,6 +424,10 @@ defmodule SesameDvr.Web.Router do
     StatusController.show(conn, camera)
   end
 
+  get "/:camera/timeline_ranges.json" do
+    StatusController.timeline_ranges(conn, camera)
+  end
+
   get "/:camera/motion_events.json" do
     StatusController.motion_events(conn, camera)
   end
@@ -565,6 +569,7 @@ defmodule SesameDvr.Web.Router do
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "playback_info.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "recording_status.json"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "timeline_ranges.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_events.json"]}), do: true
 
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, resource]}) do

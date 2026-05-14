@@ -10,6 +10,10 @@
   const MEDIA_ERROR_RECOVERY_DELAY_MS = 250;
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
+  const RANGE_LOAD_DEBOUNCE_MS = 120;
+  const RANGE_AGGREGATION_TARGET_PX = 3;
+  const RANGE_AGGREGATION_MIN_SECONDS = 2;
+  const RANGE_AGGREGATION_MAX_SECONDS = 3600;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
   const MOTION_AGGREGATION_TARGET_PX = 4;
   const MOTION_AGGREGATION_MIN_SECONDS = 2;
@@ -51,6 +55,13 @@
     webrtcRuntimeUnavailable: false,
     ranges: [],
     archiveGapReasons: [],
+    recordingStart: null,
+    recordingEnd: null,
+    rangesLoadedKey: null,
+    rangesLoadingKey: null,
+    rangesLoadTimer: null,
+    rangesRequestSeq: 0,
+    rangesBucketSeconds: 0,
     allStart: null,
     allEnd: null,
     viewStart: null,
@@ -469,16 +480,47 @@
 
   async function loadRanges() {
     if (!state.dvrEnabled) return;
+    const key = rangeViewKey() || "initial";
+    await loadTimelineRanges(key, { force: true });
+    const viewKey = rangeViewKey();
+    if (viewKey && viewKey !== state.rangesLoadedKey) {
+      await loadTimelineRanges(viewKey, { force: true });
+    }
+  }
+
+  function ensureRangesForView() {
+    if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return;
+    const key = rangeViewKey();
+    if (!key || state.rangesLoadedKey === key || state.rangesLoadingKey === key) return;
+    if (state.rangesLoadTimer) window.clearTimeout(state.rangesLoadTimer);
+    state.rangesLoadTimer = window.setTimeout(() => {
+      state.rangesLoadTimer = null;
+      loadTimelineRanges(key);
+    }, RANGE_LOAD_DEBOUNCE_MS);
+  }
+
+  async function loadTimelineRanges(key = rangeViewKey() || "initial", options = {}) {
+    if (!options.force && state.rangesLoadedKey === key) return;
+    if (!key || (!options.force && state.rangesLoadingKey === key)) return;
+    const view = parseRangeViewKey(key);
+    if (!view) return;
+
+    state.rangesLoadingKey = key;
+    const requestSeq = ++state.rangesRequestSeq;
+
     try {
-      const response = await fetch(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/recording_status.json`), {
-        headers: { accept: "application/json" }
-      });
+      const response = await fetch(withPlaybackToken(timelineRangesPath(view)), { headers: { accept: "application/json" } });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
-      const status = Array.isArray(data) && data[0] ? data[0] : {};
-      const ranges = Array.isArray(status.ranges) ? status.ranges : [];
-      state.archiveGapReasons = Array.isArray(status.gapReasons) ? status.gapReasons : [];
+      if (requestSeq !== state.rangesRequestSeq) return;
+
+      const ranges = Array.isArray(data.ranges) ? data.ranges : [];
+      state.archiveGapReasons = Array.isArray(data.gapReasons) ? data.gapReasons : [];
+      state.recordingStart = finiteNumber(data.archiveStart);
+      state.recordingEnd = finiteNumber(data.archiveEnd);
       state.ranges = normalizeRanges(ranges);
+      state.rangesLoadedKey = key;
+      state.rangesBucketSeconds = Math.max(0, Math.floor(Number(data.bucketSeconds) || 0));
       if (state.ranges.length === 0) {
         state.motionIntervals = [];
         state.motionLoadedKey = null;
@@ -491,8 +533,13 @@
       ensureMotionIntervalsForView();
       state.loadedOnce = true;
     } catch (error) {
+      if (requestSeq !== state.rangesRequestSeq) return;
       state.ranges = [];
       state.archiveGapReasons = [];
+      state.recordingStart = null;
+      state.recordingEnd = null;
+      state.rangesLoadedKey = null;
+      state.rangesBucketSeconds = 0;
       state.motionIntervals = [];
       state.motionLoadedKey = null;
       state.motionLoadingKey = null;
@@ -501,7 +548,65 @@
       ensureExportSelection();
       renderTimeline();
       if (!state.loadedOnce) setStatus(error.message || "archive unavailable", "error");
+    } finally {
+      if (state.rangesLoadingKey === key) state.rangesLoadingKey = null;
     }
+  }
+
+  function rangeViewKey() {
+    if (!state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return null;
+    return `${Math.floor(state.viewStart)}:${Math.ceil(state.viewEnd)}:${rangeAggregationSeconds()}`;
+  }
+
+  function parseRangeViewKey(key) {
+    if (key === "initial") return { initial: true, bucket: 0 };
+    const [from, to, bucket = 0] = String(key).split(":").map((value) => Number(value));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(bucket) || to <= from) return null;
+    return { from: Math.floor(from), to: Math.ceil(to), bucket: Math.max(0, Math.floor(bucket)) };
+  }
+
+  function timelineRangesPath(view) {
+    const params = new URLSearchParams();
+    if (!view.initial) {
+      params.set("from", String(view.from));
+      params.set("to", String(view.to));
+    }
+    if (view.bucket > 0) params.set("bucket", String(view.bucket));
+    const query = params.toString();
+    return `/${encodeURIComponent(state.cameraName)}/timeline_ranges.json${query ? `?${query}` : ""}`;
+  }
+
+  function rangeAggregationSeconds() {
+    if (!els.timeline || !state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return 0;
+    const width = Math.max(1, Math.floor(els.timeline.clientWidth || els.timelineTrack.clientWidth || 0));
+    const secondsPerPixel = (state.viewEnd - state.viewStart) / width;
+    const bucket = Math.round(secondsPerPixel * RANGE_AGGREGATION_TARGET_PX);
+    if (bucket < RANGE_AGGREGATION_MIN_SECONDS) return 0;
+    return Math.min(RANGE_AGGREGATION_MAX_SECONDS, bucket);
+  }
+
+  async function ensureExactRangesForUnix(unix) {
+    const target = Number(unix);
+    if (!Number.isFinite(target)) return;
+    if (state.rangesBucketSeconds === 0 && findRange(target)) return;
+
+    const span = Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.min(ARCHIVE_PLAY_WINDOW_SECONDS, liveTimelineSpan(target)));
+    const min = Number.isFinite(state.recordingStart) ? state.recordingStart : target - span;
+    const max = Number.isFinite(state.recordingEnd) ? state.recordingEnd : target + span;
+    const from = Math.max(min, Math.floor(target - span / 2));
+    const to = Math.min(max, Math.ceil(target + span));
+    if (to <= from) return;
+
+    await loadTimelineRanges(`${from}:${to}:0`, { force: true });
+    if (state.rangesLoadTimer) {
+      window.clearTimeout(state.rangesLoadTimer);
+      state.rangesLoadTimer = null;
+    }
+  }
+
+  function finiteNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
   }
 
   function optimisticGrowLatestRange() {
@@ -511,10 +616,13 @@
     const last = state.ranges[state.ranges.length - 1];
     const now = nowUnix();
     const currentEnd = last.from + last.duration;
+    if (Number.isFinite(state.recordingEnd) && currentEnd < state.recordingEnd - 2) return;
     if (currentEnd >= now) return;
     if (state.mode !== "live" && currentEnd < now - RANGE_REFRESH_MS / 1000 - 5) return;
 
-    last.duration = Math.min(now, currentEnd + 1) - last.from;
+    const nextEnd = Math.min(now, currentEnd + 1);
+    last.duration = nextEnd - last.from;
+    state.recordingEnd = Math.max(state.recordingEnd || 0, nextEnd);
     updateTimelineBounds();
     renderTimeline();
   }
@@ -706,7 +814,14 @@
   }
 
   function updateTimelineBounds() {
-    if (state.ranges.length === 0) {
+    const recordingStart = Number.isFinite(state.recordingStart)
+      ? state.recordingStart
+      : state.ranges[0]?.from;
+    const recordingEnd = Number.isFinite(state.recordingEnd)
+      ? state.recordingEnd
+      : rangeListEnd(state.ranges);
+
+    if (!Number.isFinite(recordingStart) || !Number.isFinite(recordingEnd) || recordingEnd <= recordingStart) {
       state.allStart = null;
       state.allEnd = null;
       state.viewStart = null;
@@ -714,8 +829,8 @@
       return;
     }
 
-    state.allStart = state.ranges[0].from;
-    state.allEnd = Math.max(lastRangeEnd(), nowUnix());
+    state.allStart = recordingStart;
+    state.allEnd = Math.max(recordingEnd, nowUnix());
     const currentSpan = state.viewStart && state.viewEnd ? state.viewEnd - state.viewStart : null;
     state.allEnd = timelineFutureMaxEnd(currentSpan || liveTimelineSpan(nowUnix()));
 
@@ -735,7 +850,7 @@
       const configuredSpan = Number(state.timelineWindow);
       setTimelineView(state.viewStart, Number.isFinite(configuredSpan) ? configuredSpan : currentSpan);
     } else {
-      setFixedViewAround(state.playheadUnix || state.requestedStart || lastRangeEnd());
+      setFixedViewAround(state.playheadUnix || state.requestedStart || recordingEnd);
     }
   }
 
@@ -772,6 +887,7 @@
     renderMarkers();
     els.rangeLabel.textContent = `${formatShortDateTime(state.viewStart)} - ${formatShortDateTime(state.viewEnd)}`;
     updateZoomButtons();
+    ensureRangesForView();
     ensureMotionIntervalsForView();
   }
 
@@ -1544,6 +1660,7 @@
   async function playArchiveAt(unix, options = {}) {
     if (!state.dvrEnabled) throw new Error("DVR disabled");
     if (state.ranges.length === 0) await loadRanges();
+    await ensureExactRangesForUnix(unix);
 
     const start = availableArchiveTime(unix);
     if (!start) throw new Error("Нет записи на выбранное время");
@@ -3015,6 +3132,7 @@
     stopHls();
     if (state.rangeTimer) window.clearInterval(state.rangeTimer);
     if (state.rangeGrowthTimer) window.clearInterval(state.rangeGrowthTimer);
+    if (state.rangesLoadTimer) window.clearTimeout(state.rangesLoadTimer);
     if (state.motionTimer) window.clearInterval(state.motionTimer);
     if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
     if (state.liveTimer) window.clearInterval(state.liveTimer);
@@ -3032,8 +3150,14 @@
   }
 
   function lastRangeEnd() {
-    const last = state.ranges[state.ranges.length - 1];
-    return last ? last.from + last.duration : nowUnix();
+    if (Number.isFinite(state.recordingEnd)) return state.recordingEnd;
+    const end = rangeListEnd(state.ranges);
+    return Number.isFinite(end) ? end : nowUnix();
+  }
+
+  function rangeListEnd(ranges) {
+    const last = ranges[ranges.length - 1];
+    return last ? last.from + last.duration : null;
   }
 
   function nowUnix() {

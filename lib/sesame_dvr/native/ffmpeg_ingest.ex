@@ -682,16 +682,14 @@ defmodule SesameDvr.Native.FFmpegIngest do
     case :code.priv_dir(:sesame_dvr) do
       priv when is_list(priv) ->
         [
-          :filename.join(priv, ~c"native/sesame_dvr_native"),
-          :filename.join(priv, ~c"native/ffmpeg_ingest_nif")
+          :filename.join(priv, ~c"native/sesame_dvr_native")
         ]
 
       _other ->
         root = Path.expand("../../..", __DIR__)
 
         [
-          Path.join(root, "priv/native/sesame_dvr_native"),
-          Path.join(root, "priv/native/ffmpeg_ingest_nif")
+          Path.join(root, "priv/native/sesame_dvr_native")
         ]
         |> Enum.map(&String.to_charlist/1)
     end

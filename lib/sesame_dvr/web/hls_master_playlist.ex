@@ -19,7 +19,6 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
                         "index.fmp4.m3u8",
                         "video.fmp4.m3u8"
                       ])
-  @video_codec_options ["-c:v", "-codec:v", "-vcodec"]
 
   def master_request?(%Plug.Conn{} = conn, resource) do
     playlist_resource?(resource) and conn.params["media"] != "1"
@@ -35,8 +34,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   def build(camera, child_uri, opts \\ [])
 
   def build(%Camera{} = camera, child_uri, opts) when is_binary(child_uri) and is_list(opts) do
-    with true <- output_video_copied?(camera),
-         %{status: "ok"} = info <- FFprobeStore.get_current(camera),
+    with %{status: "ok"} = info <- FFprobeStore.get_current(camera),
          {:ok, attributes} <- stream_inf_attributes(camera, info, opts) do
       {:ok,
        IO.iodata_to_binary([
@@ -247,27 +245,6 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
 
   defp audio_disabled?(%Camera{disable_audio: true}), do: true
   defp audio_disabled?(_camera), do: false
-
-  defp output_video_copied?(%Camera{ffmpeg_args: args}) when is_list(args) do
-    case last_option_value(args, @video_codec_options) do
-      nil -> true
-      value -> normalize_codec(value) == "copy"
-    end
-  end
-
-  defp output_video_copied?(_camera), do: true
-
-  defp last_option_value(args, option_names) do
-    args
-    |> Enum.chunk_every(2, 1, :discard)
-    |> Enum.reduce(nil, fn [option, value], acc ->
-      if option in option_names do
-        value
-      else
-        acc
-      end
-    end)
-  end
 
   defp bandwidth(format, streams) do
     format_bitrate(format) || stream_bitrate(streams) || @fallback_bandwidth

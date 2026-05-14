@@ -534,6 +534,12 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert persisted_volume_field(config_path, "writable") == false
 
+    writable_on_before_disable_conn =
+      conn(:post, "/api/storage/volumes/#{volume.id}/writable-on") |> Router.call([])
+
+    assert writable_on_before_disable_conn.status == 200
+    assert persisted_volume_field(config_path, "writable") == true
+
     disable_conn = conn(:post, "/api/storage/volumes/#{volume.id}/disable") |> Router.call([])
     assert disable_conn.status == 200
 
@@ -542,16 +548,22 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "volume" => %{
                "id" => "volume-a",
                "enabled" => false,
+               "configuredWritable" => false,
+               "writable" => false,
                "state" => "disabled"
              }
            } = Jason.decode!(disable_conn.resp_body)
 
     assert persisted_volume_field(config_path, "enabled") == false
+    assert persisted_volume_field(config_path, "writable") == false
 
     enable_conn = conn(:post, "/api/storage/volumes/#{volume.id}/enable") |> Router.call([])
     assert enable_conn.status == 200
 
-    assert %{"action" => "enable", "volume" => %{"enabled" => true}} =
+    assert %{
+             "action" => "enable",
+             "volume" => %{"enabled" => true, "configuredWritable" => false}
+           } =
              Jason.decode!(enable_conn.resp_body)
 
     writable_on_conn =

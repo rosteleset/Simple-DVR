@@ -739,6 +739,28 @@ defmodule SesameDvr.Web.RouterTest do
     assert is_integer(duration)
   end
 
+  test "returns timeline ranges json for player without changing recording_status shape", %{
+    camera_name: camera_name
+  } do
+    conn = conn(:get, "/#{camera_name}/timeline_ranges.json?bucket=60") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "stream" => ^camera_name,
+             "archiveStart" => archive_start,
+             "archiveEnd" => archive_end,
+             "bucketSeconds" => 60,
+             "ranges" => [%{"from" => range_from, "duration" => duration}]
+           } = Jason.decode!(conn.resp_body)
+
+    assert is_integer(archive_start)
+    assert is_integer(archive_end)
+    assert is_integer(range_from)
+    assert is_integer(duration)
+    assert archive_end > archive_start
+  end
+
   test "normalizes recording range durations for JSON response" do
     assert [
              %{from: 1000, duration: 5, extra: "kept"},

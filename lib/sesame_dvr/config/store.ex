@@ -113,6 +113,10 @@ defmodule SesameDvr.Config.Store do
     GenServer.call(__MODULE__, {:set_storage_volume_enabled, volume_id, enabled})
   end
 
+  def disable_storage_volume(volume_id) when is_binary(volume_id) do
+    GenServer.call(__MODULE__, {:disable_storage_volume, volume_id})
+  end
+
   def set_storage_volume_writable(volume_id, writable)
       when is_binary(volume_id) and is_boolean(writable) do
     GenServer.call(__MODULE__, {:set_storage_volume_writable, volume_id, writable})
@@ -448,6 +452,13 @@ defmodule SesameDvr.Config.Store do
   @impl true
   def handle_call({:set_storage_volume_enabled, volume_id, enabled}, _from, state) do
     update_storage_volume(state, volume_id, fn volume -> %{volume | enabled: enabled} end)
+  end
+
+  @impl true
+  def handle_call({:disable_storage_volume, volume_id}, _from, state) do
+    update_storage_volume(state, volume_id, fn volume ->
+      %{volume | enabled: false, writable: false}
+    end)
   end
 
   @impl true

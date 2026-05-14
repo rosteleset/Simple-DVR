@@ -62,7 +62,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.status == 200
     assert get_resp_header(js_conn, "content-type") == ["application/javascript; charset=utf-8"]
     assert js_conn.resp_body =~ "playArchiveAt"
-    assert js_conn.resp_body =~ "recording_status.json"
+    assert js_conn.resp_body =~ "timeline_ranges.json"
     assert js_conn.resp_body =~ "motion_events.json"
     assert js_conn.resp_body =~ "playback_info.json"
     assert js_conn.resp_body =~ "playWebRtcLive"
@@ -355,6 +355,11 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     allowed_playback_info_conn =
       conn(:get, "/cam1/playback_info.json?token=secret-token") |> Router.call([])
 
+    denied_ranges_conn = conn(:get, "/cam1/timeline_ranges.json") |> Router.call([])
+
+    allowed_ranges_conn =
+      conn(:get, "/cam1/timeline_ranges.json?token=secret-token") |> Router.call([])
+
     denied_events_conn = conn(:get, "/cam1/motion_events.json") |> Router.call([])
 
     allowed_events_conn =
@@ -364,6 +369,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert allowed_conn.status == 200
     assert denied_playback_info_conn.status == 403
     assert allowed_playback_info_conn.status == 200
+    assert denied_ranges_conn.status == 403
+    assert allowed_ranges_conn.status == 200
     assert denied_events_conn.status == 403
     assert allowed_events_conn.status == 200
   end

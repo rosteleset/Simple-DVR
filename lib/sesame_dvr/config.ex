@@ -48,7 +48,6 @@ defmodule SesameDvr.Config do
               retention_days: nil,
               disable_audio: false,
               ffmpeg_input_args: [],
-              ffmpeg_args: [],
               ingest_producer: nil,
               auth_mode: "none",
               auth_token: nil
