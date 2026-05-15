@@ -766,8 +766,16 @@ video {
   position: relative;
   height: 20px;
   color: var(--muted);
+  cursor: grab;
   font-size: 11px;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.timeline-ticks.is-panning {
+  cursor: grabbing;
 }
 
 .timeline-tick,
