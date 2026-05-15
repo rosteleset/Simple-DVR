@@ -100,6 +100,7 @@
     liveTimer: null,
     playbackWatchdogTimer: null,
     osdHideTimer: null,
+    osdPointerType: "mouse",
     loadedOnce: false,
     previewImage: null,
     fullscreenPointerY: null,
@@ -282,6 +283,7 @@
 
   function handleStagePointerActivity(event) {
     if (event.type === "pointermove" && event.pointerType && event.pointerType !== "mouse") return;
+    state.osdPointerType = event.pointerType === "mouse" ? "mouse" : "touch";
     showOsd();
     scheduleOsdHide();
   }
@@ -326,6 +328,7 @@
 
   function osdInteractionActive() {
     if (els.playbackModeMenu && !els.playbackModeMenu.hidden) return true;
+    if (state.osdPointerType !== "mouse") return false;
     return [els.topOverlay, els.videoOverlayActions, els.mobileControlsToggle].some((element) => {
       if (!element) return false;
       return element.matches(":hover") || element.matches(":focus-within");
