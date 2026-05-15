@@ -5,6 +5,7 @@
   const PLAYBACK_WATCHDOG_MS = 2000;
   const PLAYBACK_STALL_TIMEOUT_MS = 12000;
   const PLAYBACK_PROGRESS_EPSILON = 0.25;
+  const OSD_HIDE_DELAY_MS = 5000;
   const LIVE_STALL_MAX_RECOVERIES = 2;
   const LIVE_MEDIA_ERROR_MAX_RECOVERIES = 3;
   const MEDIA_ERROR_RECOVERY_DELAY_MS = 250;
@@ -98,6 +99,7 @@
     rangeGrowthTimer: null,
     liveTimer: null,
     playbackWatchdogTimer: null,
+    osdHideTimer: null,
     loadedOnce: false,
     previewImage: null,
     fullscreenPointerY: null,
@@ -118,6 +120,7 @@
     status: document.getElementById("status-pill"),
     playbackModeMenu: document.getElementById("playback-mode-menu"),
     centerPlay: document.getElementById("center-play"),
+    videoOverlayActions: document.querySelector(".video-overlay-actions"),
     controls: document.getElementById("controls"),
     mobileControlsToggle: document.getElementById("mobile-controls-toggle"),
     timelinePanel: document.getElementById("timeline-panel"),
@@ -277,6 +280,64 @@
     els.mobileControlsToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
   }
 
+  function handleStagePointerActivity(event) {
+    if (event.type === "pointermove" && event.pointerType && event.pointerType !== "mouse") return;
+    showOsd();
+    scheduleOsdHide();
+  }
+
+  function handlePlaybackOsdState() {
+    showOsd();
+    scheduleOsdHide();
+  }
+
+  function showOsd() {
+    els.app.classList.remove("osd-hidden");
+  }
+
+  function scheduleOsdHide() {
+    clearOsdHideTimer();
+    if (!osdCanAutoHide()) return;
+    state.osdHideTimer = window.setTimeout(hideOsdWhenIdle, OSD_HIDE_DELAY_MS);
+  }
+
+  function hideOsdWhenIdle() {
+    state.osdHideTimer = null;
+    if (!videoPlaybackActive()) return;
+    if (osdInteractionActive()) {
+      state.osdHideTimer = window.setTimeout(hideOsdWhenIdle, OSD_HIDE_DELAY_MS);
+      return;
+    }
+    els.app.classList.add("osd-hidden");
+  }
+
+  function osdCanAutoHide() {
+    return videoPlaybackActive() && !osdInteractionActive();
+  }
+
+  function videoPlaybackActive() {
+    if (!["archive", "live"].includes(state.mode)) return false;
+    return (
+      !els.video.paused &&
+      !els.video.ended &&
+      (Boolean(els.video.src) || Boolean(els.video.srcObject))
+    );
+  }
+
+  function osdInteractionActive() {
+    if (els.playbackModeMenu && !els.playbackModeMenu.hidden) return true;
+    return [els.topOverlay, els.videoOverlayActions, els.mobileControlsToggle].some((element) => {
+      if (!element) return false;
+      return element.matches(":hover") || element.matches(":focus-within");
+    });
+  }
+
+  function clearOsdHideTimer() {
+    if (!state.osdHideTimer) return;
+    window.clearTimeout(state.osdHideTimer);
+    state.osdHideTimer = null;
+  }
+
   function wireEvents() {
     els.playToggle.addEventListener("click", () => guarded(togglePlayback));
     els.centerPlay.addEventListener("click", () => guarded(togglePlayback));
@@ -296,6 +357,8 @@
     els.selectionToggle.addEventListener("click", () => guarded(toggleExportSelectionMode));
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
     els.mobileControlsToggle?.addEventListener("click", toggleMobileControls);
+    els.stage?.addEventListener("pointermove", handleStagePointerActivity, { passive: true });
+    els.stage?.addEventListener("pointerdown", handleStagePointerActivity, { passive: true });
     [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
       button?.addEventListener("click", toggleMute);
     });
@@ -337,13 +400,17 @@
     bindSelectionHandle(els.selectionStart, "start");
     bindSelectionHandle(els.selectionEnd, "end");
     els.video.addEventListener("play", updatePlayButton);
+    els.video.addEventListener("play", handlePlaybackOsdState);
     els.video.addEventListener("play", hideInitialPreview);
     els.video.addEventListener("pause", updatePlayButton);
+    els.video.addEventListener("pause", handlePlaybackOsdState);
     els.video.addEventListener("ended", handleVideoEnded);
+    els.video.addEventListener("ended", handlePlaybackOsdState);
     els.video.addEventListener("playing", () => notePlaybackProgress());
     els.video.addEventListener("timeupdate", handleVideoTimeUpdate);
     els.video.addEventListener("volumechange", updateMuteButton);
     els.video.addEventListener("error", handleVideoError);
+    els.video.addEventListener("error", handlePlaybackOsdState);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
     document.addEventListener("mozfullscreenchange", handleFullscreenChange);
@@ -3157,6 +3224,7 @@
     if (state.motionTimer) window.clearInterval(state.motionTimer);
     if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
     if (state.liveTimer) window.clearInterval(state.liveTimer);
+    clearOsdHideTimer();
     state.controlsResizeObserver?.disconnect();
     document.removeEventListener("keydown", handleDocumentKeyboard);
     document.removeEventListener("click", closePlaybackModeMenu);

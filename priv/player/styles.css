@@ -141,6 +141,9 @@ video {
   justify-content: space-between;
   gap: 16px;
   pointer-events: none;
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
 }
 
 .top-overlay h1 {
@@ -316,6 +319,9 @@ video {
   justify-content: flex-end;
   gap: 8px;
   padding: 6px;
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
 }
 
 .overlay-button {
@@ -392,6 +398,29 @@ video {
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
   backdrop-filter: blur(8px);
   transform: translateX(-50%);
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease,
+    bottom 160ms ease;
+}
+
+.player-app.osd-hidden .top-overlay,
+.player-app.osd-hidden .video-overlay-actions,
+.player-app.osd-hidden .mobile-controls-toggle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.player-app.osd-hidden .top-overlay {
+  transform: translateY(-6px);
+}
+
+.player-app.osd-hidden .video-overlay-actions {
+  transform: translateY(6px);
+}
+
+.player-app.osd-hidden .mobile-controls-toggle {
+  transform: translate(-50%, 6px);
 }
 
 .mobile-controls-toggle span {
