@@ -43,6 +43,7 @@ const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
 const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
 const INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 30_000;
+const HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 10_000;
 const HLS_LIVE_EOF_RETRY_DELAY_MS: u64 = 250;
 const H264_NAL_SPS: u8 = 7;
 const H264_NAL_PPS: u8 = 8;
@@ -146,6 +147,8 @@ struct Mp4BoxHeader {
 struct SharedState {
     stop: AtomicBool,
     input_watchdog_abort: AtomicBool,
+    input_watchdog_reset_unix_ms: AtomicU64,
+    input_stall_timeout_ms: u64,
     status: Mutex<IngestStatus>,
     metadata: Mutex<Option<IngestMetadata>>,
     stats: IngestStats,
@@ -553,6 +556,8 @@ fn nif_start<'a>(
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
         input_watchdog_abort: AtomicBool::new(false),
+        input_watchdog_reset_unix_ms: AtomicU64::new(unix_epoch_ms()),
+        input_stall_timeout_ms: input_stall_timeout_ms_for_source(&config.source),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
         stats: IngestStats::new(
@@ -1323,13 +1328,22 @@ fn input_watchdog_timed_out(shared: &SharedState, now_ms: u64) -> bool {
     }
 
     let last_packet_ms = shared.stats.last_packet_unix_ms.load(Ordering::Relaxed);
+    let reset_ms = shared.input_watchdog_reset_unix_ms.load(Ordering::Relaxed);
     if last_packet_ms == 0 {
         let started_ms = shared.stats.started_unix_ms.load(Ordering::Relaxed);
-        return started_ms > 0
-            && now_ms.saturating_sub(started_ms) > INGEST_NO_PACKET_OPEN_TIMEOUT_MS;
+        let base_ms = started_ms.max(reset_ms);
+        return base_ms > 0 && now_ms.saturating_sub(base_ms) > INGEST_NO_PACKET_OPEN_TIMEOUT_MS;
     }
 
-    now_ms.saturating_sub(last_packet_ms) > INGEST_NO_PACKET_STALL_TIMEOUT_MS
+    let activity_ms = last_packet_ms.max(reset_ms);
+    now_ms.saturating_sub(activity_ms) > shared.input_stall_timeout_ms
+}
+
+fn reset_input_watchdog(shared: &SharedState) {
+    shared.input_watchdog_abort.store(false, Ordering::Relaxed);
+    shared
+        .input_watchdog_reset_unix_ms
+        .store(unix_epoch_ms(), Ordering::Relaxed);
 }
 
 fn input_watchdog_aborted(shared: &SharedState) -> bool {
@@ -1423,6 +1437,14 @@ fn hls_playlist_source(source: &str) -> bool {
         .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".m3u8"))
 }
 
+fn input_stall_timeout_ms_for_source(source: &str) -> u64 {
+    if hls_playlist_source(source) {
+        HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS
+    } else {
+        INGEST_NO_PACKET_STALL_TIMEOUT_MS
+    }
+}
+
 fn rtsp_source(source: &str) -> bool {
     source_has_scheme(source, "rtsp://") || source_has_scheme(source, "rtsps://")
 }
@@ -1472,7 +1494,7 @@ fn input_with_dictionary_interrupt(
     }
 }
 
-fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
+fn input_options_for_config(config: &IngestConfig) -> Dictionary<'_> {
     let mut input_options = Dictionary::new();
 
     if config.rtsp_transport_tcp {
@@ -1485,17 +1507,33 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         configure_http_input_options(&mut input_options, hls_playlist_source(&config.source));
     }
 
+    input_options
+}
+
+fn open_ingest_input(
+    config: &IngestConfig,
+    shared: &Arc<SharedState>,
+) -> Result<format::context::Input, String> {
+    reset_input_watchdog(shared);
+
+    let input_options = input_options_for_config(config);
     let input_open_start = Instant::now();
-    let mut ictx = input_with_dictionary_interrupt(&config.source, input_options, &shared)
-        .map_err(|e| {
-            if input_watchdog_aborted(&shared) {
+    let ictx =
+        input_with_dictionary_interrupt(&config.source, input_options, shared).map_err(|e| {
+            if input_watchdog_aborted(shared) {
                 "input_watchdog_timeout".to_string()
             } else {
                 format!("input_open_failed:{e}")
             }
         })?;
     add_elapsed_ns(&shared.stats.input_open_ns, input_open_start);
-    store_metadata(&shared, input_metadata(&ictx));
+    store_metadata(shared, input_metadata(&ictx));
+
+    Ok(ictx)
+}
+
+fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
+    let mut ictx = open_ingest_input(&config, &shared)?;
 
     if matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct) {
         return run_archive_fmp4_direct(config, shared, ictx);
@@ -1919,6 +1957,26 @@ fn run_archive_fmp4_direct(
                     break;
                 }
 
+                if hls_playlist_source(&config.source) && input_watchdog_aborted(&shared) {
+                    match reopen_hls_direct_archive_input(
+                        &config,
+                        &shared,
+                        &mut segment,
+                        &input_stream_infos,
+                        &mut ist_time_bases,
+                        &mut generated_durations,
+                    ) {
+                        Ok(reopened) => {
+                            ictx = reopened;
+                            continue;
+                        }
+                        Err(reason) => {
+                            ingest_result = Err(format!("hls_reopen_failed:{reason}"));
+                            break;
+                        }
+                    }
+                }
+
                 ingest_result = Err(input_read_error_reason(&shared, error));
                 break;
             }
@@ -1930,6 +1988,26 @@ fn run_archive_fmp4_direct(
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(reason) => {
+                    if hls_playlist_source(&config.source) && reason == "input_watchdog_timeout" {
+                        match reopen_hls_direct_archive_input(
+                            &config,
+                            &shared,
+                            &mut segment,
+                            &input_stream_infos,
+                            &mut ist_time_bases,
+                            &mut generated_durations,
+                        ) {
+                            Ok(reopened) => {
+                                ictx = reopened;
+                                continue;
+                            }
+                            Err(reason) => {
+                                ingest_result = Err(format!("hls_reopen_failed:{reason}"));
+                                break;
+                            }
+                        }
+                    }
+
                     ingest_result = Err(reason);
                     break;
                 }
@@ -1971,6 +2049,26 @@ fn run_archive_fmp4_direct(
             ingest_result = Err(reason);
             break;
         }
+
+        if hls_direct_archive_segment_stale(&config, segment.as_ref()) {
+            match reopen_hls_direct_archive_input(
+                &config,
+                &shared,
+                &mut segment,
+                &input_stream_infos,
+                &mut ist_time_bases,
+                &mut generated_durations,
+            ) {
+                Ok(reopened) => {
+                    ictx = reopened;
+                    continue;
+                }
+                Err(reason) => {
+                    ingest_result = Err(format!("hls_reopen_failed:{reason}"));
+                    break;
+                }
+            }
+        }
     }
 
     if let Some(segment) = segment.take() {
@@ -1984,6 +2082,52 @@ fn run_archive_fmp4_direct(
     }
 
     ingest_result
+}
+
+fn reopen_hls_direct_archive_input(
+    config: &IngestConfig,
+    shared: &Arc<SharedState>,
+    segment: &mut Option<DirectArchiveSegment>,
+    input_stream_infos: &[InputStreamInfo],
+    ist_time_bases: &mut [Rational],
+    generated_durations: &mut [i64],
+) -> Result<format::context::Input, String> {
+    reset_input_watchdog(shared);
+
+    if let Some(closing) = segment.take() {
+        let finish_start = Instant::now();
+        let result = close_direct_archive_segment(config, shared, closing);
+        add_elapsed_ns(&shared.stats.finish_ns, finish_start);
+        result?;
+    }
+
+    thread::sleep(Duration::from_millis(HLS_LIVE_EOF_RETRY_DELAY_MS));
+
+    let ictx = open_ingest_input(config, shared)?;
+    refresh_reopened_input_stream_timings(
+        &ictx,
+        input_stream_infos,
+        ist_time_bases,
+        generated_durations,
+    )?;
+
+    Ok(ictx)
+}
+
+fn hls_direct_archive_segment_stale(
+    config: &IngestConfig,
+    segment: Option<&DirectArchiveSegment>,
+) -> bool {
+    let Some(segment) = segment else {
+        return false;
+    };
+
+    if !hls_playlist_source(&config.source) {
+        return false;
+    }
+
+    let max_open_seconds = (config.segment_duration * 8.0).max(30.0);
+    segment.opened_at.elapsed().as_secs_f64() > max_open_seconds
 }
 
 fn input_stream_infos(ictx: &format::context::Input) -> Vec<InputStreamInfo> {
@@ -2015,6 +2159,47 @@ fn input_stream_info(stream: &ffmpeg::format::stream::Stream<'_>) -> InputStream
         h264_parameter_sets: h264_parameter_sets(stream),
         hevc_parameter_sets: hevc_parameter_sets(stream),
     }
+}
+
+fn refresh_reopened_input_stream_timings(
+    ictx: &format::context::Input,
+    expected_infos: &[InputStreamInfo],
+    ist_time_bases: &mut [Rational],
+    generated_durations: &mut [i64],
+) -> Result<(), String> {
+    if ictx.nb_streams() as usize != expected_infos.len() {
+        return Err(format!(
+            "hls_reopen_stream_count_changed:{}:{}",
+            expected_infos.len(),
+            ictx.nb_streams()
+        ));
+    }
+
+    for (ist_index, ist) in ictx.streams().enumerate() {
+        let Some(expected) = expected_infos.get(ist_index) else {
+            return Err("hls_reopen_stream_index_missing".to_string());
+        };
+
+        let parameters = ist.parameters();
+        if parameters.medium() != expected.medium || parameters.id() != expected.codec_id {
+            return Err(format!(
+                "hls_reopen_stream_changed:{}:{}:{}",
+                ist_index,
+                codec_type_name(parameters.medium()),
+                parameters.id().name()
+            ));
+        }
+
+        if let Some(time_base) = ist_time_bases.get_mut(ist_index) {
+            *time_base = ist.time_base();
+        }
+
+        if let Some(duration) = generated_durations.get_mut(ist_index) {
+            *duration = estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
+        }
+    }
+
+    Ok(())
 }
 
 fn codec_parameters_dimensions(parameters: &codec::Parameters) -> (Option<u32>, Option<u32>) {
@@ -5784,6 +5969,18 @@ mod tests {
         assert!(!hls_playlist_source(
             "https://example.test/live.m3u8/segment.ts"
         ));
+    }
+
+    #[test]
+    fn hls_playlist_source_uses_shorter_stall_timeout() {
+        assert_eq!(
+            input_stall_timeout_ms_for_source("https://example.test/live.m3u8"),
+            HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS
+        );
+        assert_eq!(
+            input_stall_timeout_ms_for_source("https://example.test/live.ts"),
+            INGEST_NO_PACKET_STALL_TIMEOUT_MS
+        );
     }
 
     #[test]
