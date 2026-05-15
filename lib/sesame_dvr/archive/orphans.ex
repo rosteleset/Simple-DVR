@@ -1,10 +1,14 @@
 defmodule SesameDvr.Archive.Orphans do
   @moduledoc false
 
+  use GenServer
+
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.Storage.ArchiveStorage
+
+  require Logger
 
   @table __MODULE__.State
   @stats_ttl_ms 5 * 60_000
@@ -20,6 +24,21 @@ defmodule SesameDvr.Archive.Orphans do
   @stale_camera_root_archive_files MapSet.new([".segment_index.term", "index.m3u8"])
   @legacy_epoch_init_regex ~r/^init-\d+\.mp4$/
   @legacy_media_extensions MapSet.new([".m4s"])
+
+  def start_link(_opts) do
+    GenServer.start_link(__MODULE__, [], name: __MODULE__)
+  end
+
+  @impl true
+  def init(_opts) do
+    {:ok, %{table: create_table()}}
+  end
+
+  @impl true
+  def handle_call(:ensure_table, _from, state) do
+    table = create_table()
+    {:reply, table, %{state | table: table}}
+  end
 
   def stats(%Config{} = config, opts \\ []) do
     ttl_ms = Keyword.get(opts, :ttl_ms, @stats_ttl_ms)
@@ -490,13 +509,7 @@ defmodule SesameDvr.Archive.Orphans do
 
     case :ets.insert_new(table, {{:inflight, key}, inflight}) do
       true ->
-        case Task.start(fn ->
-               try do
-                 put_cached_stats(key, scan(config))
-               after
-                 :ets.delete(table, {:inflight, key})
-               end
-             end) do
+        case start_scan_task(config, key, table, inflight) do
           {:ok, _pid} ->
             true
 
@@ -508,6 +521,54 @@ defmodule SesameDvr.Archive.Orphans do
       false ->
         true
     end
+  end
+
+  defp start_scan_task(config, key, table, inflight) do
+    fun = fn -> run_background_scan(config, key, table, inflight) end
+
+    case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
+      nil -> Task.start(fun)
+      _pid -> Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, fun)
+    end
+  end
+
+  defp run_background_scan(config, key, table, inflight) do
+    try do
+      put_cached_stats(key, scan(config))
+    rescue
+      error ->
+        Logger.warning("orphan archive scan failed: #{Exception.message(error)}")
+        put_cached_stats(key, failed_scan_stats(config, inflight, Exception.message(error)))
+    catch
+      kind, reason ->
+        Logger.warning("orphan archive scan failed: #{inspect({kind, reason})}")
+        put_cached_stats(key, failed_scan_stats(config, inflight, inspect({kind, reason})))
+    after
+      :ets.delete(table, {:inflight, key})
+    end
+  end
+
+  defp failed_scan_stats(%Config{} = config, inflight, error) do
+    started_at =
+      inflight
+      |> Map.get(:started_at)
+      |> case do
+        value when is_binary(value) -> value
+        _other -> DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+      end
+
+    started_monotonic_ms =
+      Map.get(inflight, :started_monotonic_ms, System.monotonic_time(:millisecond))
+
+    config
+    |> pending_stats()
+    |> Map.put(:status, "unavailable")
+    |> Map.put(:scannedAt, started_at)
+    |> Map.put(
+      :scanDurationMs,
+      max(System.monotonic_time(:millisecond) - started_monotonic_ms, 0)
+    )
+    |> Map.put(:error, error)
   end
 
   defp inflight?(key), do: :ets.member(ensure_table(), {:inflight, key})
@@ -678,6 +739,21 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp ensure_table do
+    case :ets.whereis(@table) do
+      :undefined ->
+        case Process.whereis(__MODULE__) do
+          nil -> create_table()
+          _pid -> GenServer.call(__MODULE__, :ensure_table)
+        end
+
+      table ->
+        table
+    end
+  rescue
+    ArgumentError -> :ets.whereis(@table)
+  end
+
+  defp create_table do
     case :ets.whereis(@table) do
       :undefined ->
         :ets.new(@table, [

@@ -67,6 +67,26 @@ defmodule SesameDvr.Archive.OrphansTest do
     assert stats.totalBytes > 0
   end
 
+  test "background scan survives the caller process exit", %{root: root, config: config} do
+    write_file([root, "segments", "cam-old", "2026-05-05", "10", "old.m4s"], "old")
+    delete_state_table()
+
+    parent = self()
+
+    spawn(fn ->
+      send(parent, {:started, Orphans.start_refresh(config)})
+    end)
+
+    assert_receive {:started, initial}, 1_000
+    assert initial.status in ["pending", "ready"]
+    assert wait_until(fn -> Orphans.stats(config).status == "ready" end)
+
+    stats = Orphans.stats(config)
+    assert stats.archiveDirectoryCount == 1
+    assert stats.archiveNames == ["cam-old"]
+    assert stats.totalBytes > 0
+  end
+
   test "deletes orphan archive and preview directories without touching active cameras or staging",
        %{
          root: root,
@@ -165,6 +185,13 @@ defmodule SesameDvr.Archive.OrphansTest do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, content)
     path
+  end
+
+  defp delete_state_table do
+    case :ets.whereis(SesameDvr.Archive.Orphans.State) do
+      :undefined -> :ok
+      table -> :ets.delete(table)
+    end
   end
 
   defp wait_until(fun, attempts \\ 40)

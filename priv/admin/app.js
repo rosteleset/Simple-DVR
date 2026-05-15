@@ -1744,7 +1744,11 @@
     if (!orphanArchives) return tr("orphanArchiveStatsUnavailable", "Статистика осиротевших архивов недоступна");
     if (orphanArchives.status === "pending") return tr("sizeNotCalculatedYet", "Размер ещё не посчитан");
     if (orphanArchives.status === "unavailable") {
-      return tr("orphanArchiveStatsUnavailable", "Статистика осиротевших архивов недоступна");
+      const error = orphanArchives.error ? String(orphanArchives.error) : "";
+      return [
+        tr("orphanArchiveStatsUnavailable", "Статистика осиротевших архивов недоступна"),
+        error
+      ].filter(Boolean).join(" · ");
     }
 
     const totalBytes = Number(orphanArchives.totalBytes) || 0;

@@ -701,6 +701,17 @@ defmodule SesameDvr.Web.SystemControllerTest do
     stats = Orphans.stats(config)
     assert stats.archiveDirectoryCount == 1
     assert stats.archiveNames == ["cam-old"]
+
+    status_conn = conn(:get, "/api/system/orphan-archives") |> Router.call([])
+    assert status_conn.status == 200
+
+    assert %{
+             "archiveOrphans" => %{
+               "status" => "ready",
+               "archiveDirectoryCount" => 1,
+               "archiveNames" => ["cam-old"]
+             }
+           } = Jason.decode!(status_conn.resp_body)
   end
 
   test "serves server version info" do

@@ -50,6 +50,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Web.HLSSessionStore, []},
       {SesameDvr.Web.WebRTCSessionStore, []},
       {SesameDvr.ReconciliationProfiler, []},
+      {SesameDvr.Archive.Orphans, []},
       {SesameDvr.Storage.VolumeManager, []},
       {SesameDvr.Storage.CatalogJobStore, []},
       {SesameDvr.Ingest.ArchiveTargetBroker, []},
