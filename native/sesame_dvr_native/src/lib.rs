@@ -1361,22 +1361,37 @@ fn read_input_packet(
     }
 }
 
-fn configure_http_input_options(options: &mut Dictionary) {
+fn configure_http_input_options(options: &mut Dictionary, hls_playlist: bool) {
     options.set("rw_timeout", HTTP_IO_TIMEOUT_US);
     options.set("reconnect", "1");
-    options.set("reconnect_at_eof", "1");
     options.set("reconnect_on_network_error", "1");
     options.set("reconnect_on_http_error", "4xx,5xx");
-    options.set("reconnect_streamed", "1");
     options.set("reconnect_delay_max", HTTP_RECONNECT_DELAY_MAX_SECONDS);
     options.set(
         "reconnect_delay_total_max",
         HTTP_RECONNECT_DELAY_TOTAL_MAX_SECONDS,
     );
+
+    if !hls_playlist {
+        options.set("reconnect_at_eof", "1");
+        options.set("reconnect_streamed", "1");
+    }
 }
 
 fn http_source(source: &str) -> bool {
     source_has_scheme(source, "http://") || source_has_scheme(source, "https://")
+}
+
+fn hls_playlist_source(source: &str) -> bool {
+    let without_fragment = source.split('#').next().unwrap_or(source);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+
+    without_query
+        .get(without_query.len().saturating_sub(5)..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".m3u8"))
 }
 
 fn rtsp_source(source: &str) -> bool {
@@ -1438,7 +1453,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
     }
 
     if http_source(&config.source) {
-        configure_http_input_options(&mut input_options);
+        configure_http_input_options(&mut input_options, hls_playlist_source(&config.source));
     }
 
     let input_open_start = Instant::now();
@@ -5698,6 +5713,18 @@ mod tests {
         assert!(http_source("HTTPS://example.test/live.ts"));
         assert!(!http_source("rtsp://example.test/live"));
         assert!(!http_source("/var/dvr/live.ts"));
+    }
+
+    #[test]
+    fn hls_playlist_source_detects_m3u8_with_query_or_fragment() {
+        assert!(hls_playlist_source("https://example.test/live.m3u8"));
+        assert!(hls_playlist_source(
+            "https://example.test/live.M3U8?token=abc#frag"
+        ));
+        assert!(!hls_playlist_source("https://example.test/live.ts"));
+        assert!(!hls_playlist_source(
+            "https://example.test/live.m3u8/segment.ts"
+        ));
     }
 
     #[test]
