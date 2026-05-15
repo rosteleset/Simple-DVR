@@ -981,7 +981,48 @@ fn nif_export_mp4<'a>(env: Env<'a>, input_url: String, output_path: String) -> N
         }
     };
 
-    match export_mp4(&input_url, &output_path, &timestamp_plan) {
+    match export_mp4(&input_url, &output_path, &timestamp_plan, None, false) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_export_mp4_preview<'a>(
+    env: Env<'a>,
+    input_url: String,
+    output_path: String,
+    duration_seconds: f64,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["mp4_export", "archive"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    let timestamp_plan = match license_guard::mp4_export_timestamp_plan(&input_url) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => license_guard::IngestTimestampPlan::default(),
+        Err(error) => {
+            return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+        }
+    };
+
+    let max_duration = if duration_seconds.is_finite() && duration_seconds > 0.0 {
+        Some(duration_seconds)
+    } else {
+        None
+    };
+
+    match export_mp4(
+        &input_url,
+        &output_path,
+        &timestamp_plan,
+        max_duration,
+        true,
+    ) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
@@ -3491,6 +3532,8 @@ fn export_mp4(
     input_url: &str,
     output_path: &str,
     timestamp_plan: &license_guard::IngestTimestampPlan,
+    max_duration_seconds: Option<f64>,
+    video_only: bool,
 ) -> Result<(), String> {
     let mut input_options = Dictionary::new();
     input_options.set("fflags", "+genpts");
@@ -3506,6 +3549,7 @@ fn export_mp4(
     let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
     let mut ost_index = 0i32;
     let mut video_selected = false;
+    let mut video_output_index = None;
 
     for (ist_index, ist) in ictx.streams().enumerate() {
         let include = match ist.parameters().medium() {
@@ -3513,7 +3557,7 @@ fn export_mp4(
                 video_selected = true;
                 true
             }
-            media::Type::Audio => true,
+            media::Type::Audio => !video_only,
             _ => false,
         };
 
@@ -3522,6 +3566,11 @@ fn export_mp4(
         }
 
         stream_mapping[ist_index] = ost_index;
+
+        if ist.parameters().medium() == media::Type::Video && video_output_index.is_none() {
+            video_output_index = Some(ost_index as usize);
+        }
+
         ist_time_bases[ist_index] = ist.time_base();
         generated_durations[ist_index] =
             estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
@@ -3549,6 +3598,13 @@ fn export_mp4(
         .map(|_| TimestampState::default())
         .collect::<Vec<_>>();
     let mut pending_packets = (0..ost_index).map(|_| None).collect::<Vec<_>>();
+    let video_limit_ticks = match (
+        max_duration_seconds,
+        video_output_index.and_then(|index| octx.stream(index)),
+    ) {
+        (Some(seconds), Some(stream)) => duration_limit_ticks(seconds, stream.time_base()),
+        _ => None,
+    };
 
     for (stream, mut packet) in ictx.packets() {
         let ist_index = stream.index();
@@ -3578,6 +3634,14 @@ fn export_mp4(
             false,
         );
 
+        if Some(mapped as usize) == video_output_index {
+            if let (Some(limit_ticks), Some(dts)) = (video_limit_ticks, packet.dts()) {
+                if dts >= limit_ticks {
+                    break;
+                }
+            }
+        }
+
         write_packet_with_next_duration(packet, &mut pending_packets[mapped as usize], &mut octx)?;
     }
 
@@ -3587,6 +3651,27 @@ fn export_mp4(
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
 
     Ok(())
+}
+
+fn duration_limit_ticks(seconds: f64, time_base: Rational) -> Option<i64> {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return None;
+    }
+
+    let numerator = time_base.numerator();
+    let denominator = time_base.denominator();
+
+    if numerator <= 0 || denominator <= 0 {
+        return None;
+    }
+
+    let ticks = seconds * f64::from(denominator) / f64::from(numerator);
+
+    if !ticks.is_finite() || ticks <= 0.0 {
+        return None;
+    }
+
+    Some(ticks.ceil().clamp(1.0, i64::MAX as f64) as i64)
 }
 
 fn export_jpeg(input_url: &str, output_path: &str, target_width: u32) -> Result<(), String> {
@@ -5300,6 +5385,16 @@ mod tests {
             jpeg_preview_dimensions(1920, 0, 320).unwrap_err(),
             "invalid_video_dimensions"
         );
+    }
+
+    #[test]
+    fn duration_limit_ticks_uses_output_time_base() {
+        assert_eq!(duration_limit_ticks(0.2, Rational(1, 1000)), Some(200));
+        assert_eq!(
+            duration_limit_ticks(1.25, Rational(1, 90_000)),
+            Some(112_500)
+        );
+        assert_eq!(duration_limit_ticks(0.0, Rational(1, 1000)), None);
     }
 
     #[test]

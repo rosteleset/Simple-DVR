@@ -125,6 +125,61 @@ defmodule SesameDvr.Previews.GeneratorTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "uses native mp4 preview export with configured duration" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+    camera = %Camera{name: "cam-native-preview", source: "rtsp://example.invalid/stream"}
+    unix_ms = 1_778_342_400_000
+    segment_path = write_archive_fmp4_segment(volume.root, camera.name, "2026/05/09/12", unix_ms)
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      segment_duration: 4,
+      preview_duration: 1.25,
+      preview_jpeg_enabled: false,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    old_config = :sys.get_state(Store)
+    old_export_fun = Application.fetch_env(:sesame_dvr, :preview_mp4_export_fun)
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :preview_mp4_export_fun, fn input_url,
+                                                                 output_path,
+                                                                 duration_seconds ->
+      send(test_pid, {:preview_export, input_url, output_path, duration_seconds})
+      File.mkdir_p!(Path.dirname(output_path))
+      File.write!(output_path, "native-preview")
+      :ok
+    end)
+
+    on_exit(fn ->
+      restore_app_env(:preview_mp4_export_fun, old_export_fun)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status(volume))
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_latest_entry(camera.name)
+
+    entry = SegmentIndex.latest_entry(camera.name)
+    preview_path = Generator.preview_path(config, camera.name, entry, :mp4)
+
+    assert :ok = Generator.generate(camera.name)
+    assert_receive {:preview_export, ^segment_path, ^preview_path, 1.25}
+    assert File.read!(preview_path) == "native-preview"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "formats float duration arguments without scientific notation" do
     assert Generator.format_duration_arg(0.2) == "0.2"
     assert Generator.format_duration_arg(1.25) == "1.25"
@@ -339,6 +394,9 @@ defmodule SesameDvr.Previews.GeneratorTest do
 
   defp restore_env(key, nil), do: System.delete_env(key)
   defp restore_env(key, value), do: System.put_env(key, value)
+
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_preview_generator_#{System.unique_integer([:positive])}")

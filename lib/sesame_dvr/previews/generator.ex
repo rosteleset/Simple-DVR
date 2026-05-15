@@ -277,6 +277,19 @@ defmodule SesameDvr.Previews.Generator do
   end
 
   defp generate_previews(config, camera_name, init_path, segment_path, entry) do
+    jpg_result =
+      if config.preview_jpeg_enabled do
+        case preview_path(config, camera_name, entry, :jpg) do
+          nil ->
+            :ok
+
+          path ->
+            maybe_run_preview_jpeg_ffmpeg(config, camera_name, init_path, segment_path, path)
+        end
+      else
+        :ok
+      end
+
     mp4_result =
       case preview_path(config, camera_name, entry, :mp4) do
         nil ->
@@ -292,19 +305,6 @@ defmodule SesameDvr.Previews.Generator do
           )
       end
 
-    jpg_result =
-      if config.preview_jpeg_enabled do
-        case preview_path(config, camera_name, entry, :jpg) do
-          nil ->
-            :ok
-
-          path ->
-            maybe_run_preview_jpeg_ffmpeg(config, camera_name, init_path, segment_path, path)
-        end
-      else
-        :ok
-      end
-
     combined_result([mp4_result, jpg_result])
   end
 
@@ -315,14 +315,6 @@ defmodule SesameDvr.Previews.Generator do
       :ok
     else
       with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
-        mp4_result =
-          maybe_run_self_initializing_preview_ffmpeg(
-            camera_name,
-            config.preview_duration,
-            segment_path,
-            preview_path
-          )
-
         jpg_result =
           if config.preview_jpeg_enabled do
             case preview_path(config, camera_name, entry, :jpg) do
@@ -340,6 +332,14 @@ defmodule SesameDvr.Previews.Generator do
           else
             :ok
           end
+
+        mp4_result =
+          maybe_run_self_initializing_preview_ffmpeg(
+            camera_name,
+            config.preview_duration,
+            segment_path,
+            preview_path
+          )
 
         combined_result([mp4_result, jpg_result])
       end
@@ -404,8 +404,14 @@ defmodule SesameDvr.Previews.Generator do
   end
 
   defp run_preview_ffmpeg(camera_name, preview_duration, init_path, segment_path, preview_path) do
-    args = preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path)
-    run_ffmpeg_args(camera_name, args, segment_path, preview_path)
+    run_mp4_export(
+      camera_name,
+      "concat:#{init_path}|#{segment_path}",
+      segment_path,
+      preview_path,
+      preview_duration,
+      fn -> preview_ffmpeg_args(preview_duration, init_path, segment_path, preview_path) end
+    )
   end
 
   defp run_self_initializing_preview_ffmpeg(
@@ -414,8 +420,16 @@ defmodule SesameDvr.Previews.Generator do
          segment_path,
          preview_path
        ) do
-    args = self_initializing_preview_ffmpeg_args(preview_duration, segment_path, preview_path)
-    run_ffmpeg_args(camera_name, args, segment_path, preview_path)
+    run_mp4_export(
+      camera_name,
+      segment_path,
+      segment_path,
+      preview_path,
+      preview_duration,
+      fn ->
+        self_initializing_preview_ffmpeg_args(preview_duration, segment_path, preview_path)
+      end
+    )
   end
 
   defp run_preview_jpeg_ffmpeg(config, camera_name, init_path, segment_path, preview_path) do
@@ -446,6 +460,71 @@ defmodule SesameDvr.Previews.Generator do
         )
       end
     )
+  end
+
+  defp run_mp4_export(
+         camera_name,
+         input_url,
+         segment_path,
+         preview_path,
+         preview_duration,
+         fallback_args_fun
+       ) do
+    cond do
+      preview_mp4_export_available?() ->
+        Profiling.span(
+          "previews.generator.ffmpeg_nif_mp4",
+          %{segment_path: segment_path, preview_path: preview_path},
+          fn ->
+            case preview_mp4_export(input_url, preview_path, preview_duration) do
+              :ok ->
+                DiskFlowMetrics.record_file_written(preview_path)
+                :ok
+
+              {:error, reason} ->
+                if FFmpegIngest.license_error?(reason) or protected_runtime?() do
+                  Logger.debug(
+                    "preview ffmpeg_nif mp4 blocked for #{camera_name}: #{inspect(reason)}"
+                  )
+
+                  _ = File.rm(preview_path)
+                  :error
+                else
+                  Logger.debug(
+                    "preview ffmpeg_nif mp4 failed for #{camera_name}, falling back to CLI: #{inspect(reason)}"
+                  )
+
+                  _ = File.rm(preview_path)
+                  run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+                end
+            end
+          end
+        )
+
+      protected_runtime?() ->
+        Logger.debug("preview ffmpeg_nif mp4 unavailable in protected runtime for #{camera_name}")
+
+        _ = File.rm(preview_path)
+        :error
+
+      true ->
+        run_ffmpeg_args(camera_name, fallback_args_fun.(), segment_path, preview_path)
+    end
+  end
+
+  defp preview_mp4_export_available? do
+    match?(
+      fun when is_function(fun, 3),
+      Application.get_env(:sesame_dvr, :preview_mp4_export_fun)
+    ) or
+      FFmpegIngest.available?()
+  end
+
+  defp preview_mp4_export(input_url, preview_path, preview_duration) do
+    case Application.get_env(:sesame_dvr, :preview_mp4_export_fun) do
+      fun when is_function(fun, 3) -> fun.(input_url, preview_path, preview_duration)
+      _other -> FFmpegIngest.export_mp4_preview(input_url, preview_path, preview_duration)
+    end
   end
 
   defp run_jpeg_export(

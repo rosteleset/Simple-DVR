@@ -275,8 +275,8 @@ production runtime. Исторические заметки по удаленн�
   массовые rescans при чистом restart.
 - `P2`: проверить preview generation на production. Если preview не критичен,
   увеличить `previewCheckInterval`, уменьшить `previewMaxConcurrency` или
-  выключить `previewEnabled`, потому что preview использует отдельный `ffmpeg`
-  с H.264 encode и напрямую тратит CPU.
+  выключить `previewEnabled`. MP4/JPG preview теперь должны идти через
+  `ffmpeg_nif`; CLI `ffmpeg` допускается только как unprotected/dev fallback.
 - `P2`: упростить retention scheduler. Сейчас cleanup tick перечитывает config
   через `Loader.load()`; можно читать текущий config из `Config.Store`, если не
   требуется поддерживать внешнее редактирование файла без API.
