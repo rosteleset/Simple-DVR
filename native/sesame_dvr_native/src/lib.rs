@@ -30,6 +30,10 @@ const RTSP_IO_TIMEOUT_US: &str = "15000000";
 const HTTP_IO_TIMEOUT_US: &str = "15000000";
 const HTTP_RECONNECT_DELAY_MAX_SECONDS: &str = "5";
 const HTTP_RECONNECT_DELAY_TOTAL_MAX_SECONDS: &str = "30";
+const HLS_LIVE_START_INDEX: &str = "-1";
+const HLS_MAX_RELOAD: &str = "1000";
+const HLS_M3U8_HOLD_COUNTERS: &str = "1000";
+const HLS_SEG_MAX_RETRY: &str = "3";
 const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
 const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
@@ -1391,7 +1395,13 @@ fn configure_http_input_options(options: &mut Dictionary, hls_playlist: bool) {
         HTTP_RECONNECT_DELAY_TOTAL_MAX_SECONDS,
     );
 
-    if !hls_playlist {
+    if hls_playlist {
+        options.set("live_start_index", HLS_LIVE_START_INDEX);
+        options.set("max_reload", HLS_MAX_RELOAD);
+        options.set("m3u8_hold_counters", HLS_M3U8_HOLD_COUNTERS);
+        options.set("seg_max_retry", HLS_SEG_MAX_RETRY);
+        options.set("http_seekable", "0");
+    } else {
         options.set("reconnect_at_eof", "1");
         options.set("reconnect_streamed", "1");
     }
@@ -5774,6 +5784,23 @@ mod tests {
         assert!(!hls_playlist_source(
             "https://example.test/live.m3u8/segment.ts"
         ));
+    }
+
+    #[test]
+    fn hls_http_input_options_use_live_playlist_retries() {
+        let mut options = Dictionary::new();
+        configure_http_input_options(&mut options, true);
+
+        assert_eq!(options.get("live_start_index"), Some(HLS_LIVE_START_INDEX));
+        assert_eq!(options.get("max_reload"), Some(HLS_MAX_RELOAD));
+        assert_eq!(
+            options.get("m3u8_hold_counters"),
+            Some(HLS_M3U8_HOLD_COUNTERS)
+        );
+        assert_eq!(options.get("seg_max_retry"), Some(HLS_SEG_MAX_RETRY));
+        assert_eq!(options.get("http_seekable"), Some("0"));
+        assert_eq!(options.get("reconnect_at_eof"), None);
+        assert_eq!(options.get("reconnect_streamed"), None);
     }
 
     #[test]
