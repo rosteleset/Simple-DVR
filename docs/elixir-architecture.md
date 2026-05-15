@@ -21,8 +21,7 @@ Rustler NIF to write self-initializing fMP4 segments directly into the archive
 volume and to forward native H.264 plus browser-supported HEVC WebRTC/WHEP
 without a separate `ffmpeg` OS process. In protected runtime, an unavailable
 native `.so` fails startup with `ffmpeg_nif_unavailable`; the CLI fallback has
-been removed. Manual `ffmpegInputArgs`/`ffmpegArgs` do not affect `ffmpeg_nif`
-selection or startup: the NIF opens the source through libavformat,
+been removed. Per-camera `ffmpegInputArgs` have been removed; the NIF opens the source through libavformat,
 discovers video/audio codecs internally, and chooses compatible muxing itself.
 `ingestProducer` supports only `ffmpeg_nif`; `ffmpeg`/`ffmpeg_cli` are invalid
 config values. The module name
@@ -354,8 +353,6 @@ noticeable CPU.
   current for the running source.
 - `Ingest.ProducerSelector`: chooses `ffmpeg_nif` and rejects removed or
   unknown producer names.
-- `Camera.FFmpegArgs`: legacy manual CLI args builder, not used by the current
-  ingest producer.
 - `Ingest.FFmpegNifProducer` and `Native.FFmpegIngest`: default
   libavformat/libavcodec ingest through Rustler NIF with internal codec
   discovery; also provides the first-choice MP4 archive export remuxer.

@@ -180,19 +180,17 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `onvifEventPullIntervalMs`: глобальный интервал опроса ONVIF PullPoint событий по умолчанию в миллисекундах, по умолчанию `5000`. На уровне устройства его переопределяет `eventsPullIntervalMs`; в web UI оба значения редактируются в секундах.
 - `segmentDuration`: длительность HLS-сегмента (секунды)
 - `liveWindow`: размер live-окна (в сегментах)
-- `ingestProducer`: ingest producer, по умолчанию `ffmpeg_nif`; в protected runtime это production path и недоступная native library завершает старт ошибкой `ffmpeg_nif_unavailable`. CLI `ffmpeg`/`ffmpeg_cli` остаётся только для unprotected/dev-сборок.
+- `ingestProducer`: ingest producer, поддерживается только `ffmpeg_nif`; недоступная native library завершает старт ошибкой `ffmpeg_nif_unavailable`.
 - `cleanupIntervalMinutes`: интервал запуска очистки
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
 - `source`: входной URL или путь к потоку камеры
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`. Если активная лицензия содержит `limits.retentionDays`, настройки потоков выше этого значения отклоняются, а cleanup ограничивает уже сохранённый или пустой stream retention лимитом лицензии.
 - `disableAudio`: принудительное отключение звука. Если `false`, Sesame DVR сам решает по каждому output: HLS пишет только совместимое copy-аудио, WebRTC публикует только поддержанные passthrough codecs.
-- `ffmpegInputArgs`: доп. входные аргументы для источника, добавляются перед `-i`
-- `ffmpegArgs`: доп. выходные аргументы для камеры, добавляются перед итоговым путём плейлиста при использовании ffmpeg producer
 - `authMode`: режим playback-авторизации для HLS playlists и Sesame-DVR WHEP endpoint: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
 - `onvifDevices[]`: сохранённый список ONVIF устройств (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, опциональный `eventsPullIntervalMs` и metadata последней проверки). Сканер строит кандидатов из RTSP `source` камер, проверяет `GetDeviceInformation` и добавляет только успешно проверенные устройства без дублей. Если камера в ONVIF capabilities отдаёт Events/Device XAddr на другой host, Sesame DVR переписывает этот XAddr на host/port настроенного устройства, чтобы PullPoint работал за NAT/VPN и с камерами, рекламирующими недоступный адрес. `eventsEnabled` хранит persistent-желание запускать PullPoint сборщик событий; такие сборщики поднимаются при boot и видны через `/api/onvif/events/subscriptions`. Каждый сборщик планирует следующий `PullMessages` только после завершения предыдущего запроса, поэтому один проблемный опрос не размножает параллельные очереди запросов по устройству.
@@ -205,7 +203,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: порог памяти одного процесса `SegmentIndex` для delayed heap shrink, по умолчанию `67108864` bytes.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop/enable/disable в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable пишут persistent config один раз на пачку, а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete остаётся последовательным.
 
-`ffmpeg_nif` является default protected backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. `ffmpeg_nif` не поддерживает custom `ffmpegInputArgs`, произвольные `ffmpegArgs` и audio transcoding. В protected runtime нет CLI fallback при недоступной native `.so`; dev/unprotected сборки могут использовать явный CLI `ffmpeg` producer для диагностики. Сборка локального NIF:
+`ffmpeg_nif` является единственным ingest backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. В protected runtime нет CLI fallback при недоступной native `.so`. Сборка локального NIF:
 
 ```bash
 scripts/build-sesame-dvr-native.sh
@@ -239,7 +237,7 @@ Admin UI поддерживает прямые ссылки на выбранн�
 - показывать ограниченный in-memory stdout/stderr-style log ingest producer для выбранного потока
 - показывать ограниченный in-memory глобальный лог Sesame DVR по управлению потоками, lifecycle ingest, retention cleanup, индексации архива, preview и export
 - показывать последнюю сохранённую информацию `ffprobe` о выбранном потоке во вкладке `Ffprobe инфо` и запускать ffprobe по кнопке
-- показывать ручные `ffmpegInputArgs`/`ffmpegArgs` только для потоков, явно переключённых на CLI producer `ffmpeg`
+- не показывать редактор FFmpeg CLI arguments в штатном admin surface
 - показывать клиентские сессии во вкладке `Клиенты`: активных playback client
   users, активных native WebRTC/WHEP clients и недавних HLS playlist/segment
   clients, которые видел Sesame DVR
@@ -272,7 +270,7 @@ Native WHEP доступен на том же origin, с которого отк
 
 Тег `WebRTC ready`/`WebRTC HEVC` в списке потоков означает, что последняя metadata потока сообщает H.264/AVC или HEVC/H.265 video codec и браузер может попробовать native WHEP playback. Для HEVC сервер выбирает H.265 только если browser offer содержит `H265/90000` или `HEVC/90000`; для `pcm_alaw`/`pcm_mulaw` добавляется optional G.711 audio passthrough, если browser offer содержит `PCMA/8000` или `PCMU/8000`. Иначе остаётся fallback на HLS. Это не доказывает, что ICE/DTLS подключился или что браузер декодировал frames; при диагностике WebRTC playback разделяйте создание WHEP-сессии, ICE connection state и реальное воспроизведение в video element.
 
-Sesame DVR больше не запускает ffprobe автоматически. Запущенные через `ffmpeg_nif` потоки заполняют ffprobe-compatible cache из metadata libavformat после открытия input, и cache переиспользуется, пока у потока не изменились `source` и `ffmpegInputArgs`. Web-панель или `POST /api/streams/:name/ffprobe` по-прежнему запускают настоящий ffprobe по требованию для ручной диагностики и подбора аргументов до запуска камеры. Глобальная настройка `ffprobeMaxConcurrency` ограничивает эти ручные ffprobe-задачи. Если ручной ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary`, пока её не заменит runtime metadata libavformat или следующий ручной ffprobe.
+Sesame DVR больше не запускает ffprobe автоматически. Запущенные через `ffmpeg_nif` потоки заполняют ffprobe-compatible cache из metadata libavformat после открытия input, и cache переиспользуется, пока у потока не изменился `source`. Web-панель или `POST /api/streams/:name/ffprobe` по-прежнему запускают настоящий ffprobe по требованию для ручной диагностики без per-camera FFmpeg arguments. Глобальная настройка `ffprobeMaxConcurrency` ограничивает эти ручные ffprobe-задачи. Если ручной ffprobe завершился ошибкой, последняя ошибка сохраняется в `ffprobeSummary`, пока её не заменит runtime metadata libavformat или следующий ручной ffprobe.
 
 Playback-авторизация применяется к HLS playlist endpoints и Sesame-DVR endpoint `/:camera/whep/`. DVR segment URLs под `/dvr/...` и `/dvr/v/...` не дополняются token в сгенерированных playlists. `authBackend` вызывает настроенный `authBackendUrl` с Flussonic-compatible play auth query parameters; поля, которые Sesame-DVR не отслеживает, передаются как `NonAvailable`.
 
@@ -353,8 +351,6 @@ mix sesame_dvr.streams stop cam1 cam2
 ```
 
 Если задан токен, передайте его как `--token <token>` или экспортируйте `SESAME_DVR_MANAGEMENT_TOKEN`.
-
-Для сложных `ffmpegArgs` или `ffmpegInputArgs` удобнее использовать `--file camera.json` или `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'`, чтобы shell не съедал ffmpeg-флаги.
 
 ## Привязка к серверу
 

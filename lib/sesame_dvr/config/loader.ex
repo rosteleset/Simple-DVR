@@ -113,7 +113,6 @@ defmodule SesameDvr.Config.Loader do
              enabled: boolean_value(raw, "enabled", true),
              retention_days: retention_days,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
-             ffmpeg_input_args: string_list_value(raw, "ffmpegInputArgs"),
              ingest_producer: ingest_producer,
              auth_mode: auth_mode,
              auth_token: optional_string(raw, "authToken")

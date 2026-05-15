@@ -10,7 +10,7 @@
 
 Sesame DVR — Elixir-сервис, который использует:
 
-- `ffmpeg_nif` как default protected ingest engine без отдельного OS-процесса `ffmpeg` на совместимый поток; обычный ffmpeg CLI доступен только как явный override или dev/unprotected diagnostic path
+- `ffmpeg_nif` как единственный ingest engine без отдельного OS-процесса `ffmpeg` на совместимый поток
 - конфигурацию через `config.json`
 - файловую структуру DVR под `dvrRoot/segments` и `dvrRoot/previews`
 - HTTP endpoint для live, archive, preview, export и status
@@ -22,7 +22,7 @@ Sesame DVR — Elixir-сервис, который использует:
 
 - Elixir 1.19+
 - Erlang/OTP 28+
-- `ffmpeg` для MP4 preview generation и потоков с явным `ingestProducer: "ffmpeg"`/`"ffmpeg_cli"` в dev/unprotected diagnostic scenarios
+- `ffmpeg` для MP4 preview generation и MP4 export
 - для default `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` для bindgen и FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); protected runtime падает с ошибкой, если native library отсутствует или не загрузилась
 - `inotifywait` из `inotify-tools` на Linux для event-driven индексации архива
 - `nginx` для production-схемы с `/dvr/` alias
@@ -156,7 +156,7 @@ Endpoint для runtime-management:
 
 ## Runtime-управление потоками
 
-Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode` и `authToken`. `name` используется в API paths и archive paths; `/`, `.` и `..` запрещены, поэтому вместо path separators используйте `_` или `-`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
+Payload для создания или обновления потока использует те же поля камеры, что и `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode` и `authToken`. `name` используется в API paths и archive paths; `/`, `.` и `..` запрещены, поэтому вместо path separators используйте `_` или `-`. `retentionDays` принимает число дней или строку с суффиксом `d`, `h` или `m`, например `1`, `3d`, `6h` или `180m`; при записи config нормализуется обратно в дни.
 
 ONVIF inventory хранится в `config.json` как `onvifDevices[]`. `POST /api/onvif/devices/scan` строит кандидатов из RTSP `source` камер: берёт host, login и password из URL, пробует стандартные ONVIF ports, проверяет `GetDeviceInformation` через WS-Security UsernameToken и добавляет только успешные устройства без дублей. Список можно вести вручную через `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*`; `GET /api/onvif/devices?page=1&pageSize=50` отдаёт постраничный список. Если ONVIF capabilities рекламируют Events/Device XAddr на другой host, Sesame DVR переписывает этот XAddr на host/port настроенного устройства, чтобы PullPoint работал за NAT/VPN и с камерами, публикующими недоступный адрес. Поле `eventsEnabled` хранит persistent-желание запускать ONVIF PullPoint сборщик событий; включённые сборщики поднимаются при boot, а текущий список доступен через `GET /api/onvif/events/subscriptions`. Глобальная настройка `onvifEventPullIntervalMs` задаёт интервал опроса сборщиков по умолчанию, сейчас 5000 мс; `eventsPullIntervalMs` на устройстве его переопределяет. Следующий `PullMessages` планируется только после завершения предыдущего запроса.
 
@@ -166,11 +166,11 @@ ONVIF inventory хранится в `config.json` как `onvifDevices[]`. `POST
 
 Sesame DVR также запускает runtime reconciler и health-check внутри ingest producer runner. Если у потока, который должен работать, пропал camera supervisor, reconciler поднимает его снова. Если runner жив, но внутри него нет producer process и нет уже запланированного restart, health-check планирует restart и пишет событие в глобальный лог Sesame DVR. Если producer жив, но архив stale и новые сегменты не появляются дольше `archiveStaleRestartAfterSeconds` (по умолчанию 300 секунд), reconciler перезапускает producer и пишет событие `archive_stale_restart`.
 
-Sesame DVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `ffmpeg_nif`: FFmpeg libraries работают через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg`. У него есть внутренний codec discovery, поэтому ffprobe-based рекомендации `ffmpegArgs` для штатного запуска не нужны. Ручные `ffmpegInputArgs` и произвольные `ffmpegArgs` являются CLI-only advanced fields; чтобы принудительно использовать CLI ffmpeg producer, задайте `ingestProducer: "ffmpeg"` или `"ffmpeg_cli"` глобально или на камере. В protected runtime отсутствующая или не загрузившаяся native `.so` возвращает ошибку вместо делегирования в CLI ffmpeg. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments`.
+Sesame DVR пишет durable archive-сегменты в `dvrRoot/segments/<camera>/...`, а preview MP4 — в `dvrRoot/previews/<camera>/...`. `ingestProducer` по умолчанию равен `ffmpeg_nif`: FFmpeg libraries работают через Rustler NIF для HLS/fMP4 ingest без отдельного OS-процесса `ffmpeg`. У него есть внутренний codec discovery, поэтому ffprobe-based рекомендации FFmpeg arguments для штатного запуска не нужны. В protected runtime отсутствующая или не загрузившаяся native `.so` возвращает ошибку вместо делегирования в CLI ffmpeg. Публичные URL сегментов остаются `/dvr/<camera>/...`; HTTP handler мапит их на `dvrRoot/segments`.
 
 Sesame DVR запускает один root segment watcher на `dvrRoot/segments`, а не отдельный watcher на каждую камеру. На Linux он запускает `inotifywait` напрямую и подписывается только на `close_write`, `moved_to` и `create`, поэтому шум от `modify` во время записи `.m4s` не попадает в mailbox BEAM. Завершенные `.m4s` события маршрутизируются по archive path, а новые archive hour-директории запускают targeted reconciliation архива. Если `inotifywait` не смог смотреть `dvrRoot/segments`, watcher пишет warning в глобальный лог, включает polling в segment index и retry'ится с backoff от 1 до 60 секунд. При старте runtime Sesame DVR делает первичный rescan архива. Segment index дополнительно раз в 10 секунд сверяет metadata текущего/предыдущего hour-dir; если archive-файлы появились без watcher event, индекс пересобирается с диска. Preview пишутся вне дерева сегментов, поэтому создание preview-файлов не меняет metadata watched hour-директорий.
 
-Предыдущий Membrane ingest producer сохранён только как экспериментальный reference-код в `experimental/membrane_ingest/`. Он находится вне default Mix build, недоступен в admin UI/API config и не используется текущим runtime проекта. Поддерживаемые значения `ingestProducer`: `ffmpeg_nif` и `ffmpeg`/`ffmpeg_cli`.
+Предыдущий Membrane ingest producer сохранён только как экспериментальный reference-код в `experimental/membrane_ingest/`. Он находится вне default Mix build, недоступен в admin UI/API config и не используется текущим runtime проекта. Поддерживаемое значение `ingestProducer`: `ffmpeg_nif`.
 
 По умолчанию management API доступен только локально. Прямые запросы с `127.0.0.1`/`::1` принимаются, а proxied-запросы с нелокальными `X-Forwarded-For` или `X-Real-IP` отклоняются. Не публикуйте `/api/streams`, `/api/config`, `/api/logs`, `/api/sessions` или `/api/system/*` через nginx, если remote-управление не включено осознанно.
 
@@ -272,7 +272,7 @@ http://127.0.0.1:3000/dashboard
 - `GET /api/streams/:name/logs` для ограниченного in-memory stdout/stderr-style log ingest producer выбранного потока
 - `GET /api/logs` для ограниченного in-memory глобального лога Sesame DVR: управление потоками, lifecycle ingest, retention cleanup, индексация архива, preview generation и archive export
 - `GET /api/streams/:name/ffprobe` для кешированной информации `ffprobe`, соответствующей текущим source/input args потока; `POST /api/streams/:name/ffprobe` запускает ffprobe по требованию
-- ffprobe-based recommendation endpoints для `ffmpegArgs` и редактируемые FFmpeg args rules удалены из штатной admin surface; `ffprobe` остался только on-demand diagnostic endpoint
+- ffprobe-based recommendation endpoints для FFmpeg arguments и редактируемые FFmpeg args rules удалены из штатной admin surface; `ffprobe` остался только on-demand diagnostic endpoint
 - `GET/PATCH /api/config` для глобальных настроек вроде `authBackendUrl`
 - `GET/POST/PUT/PATCH/DELETE /api/onvif/devices*` для сохранённого ONVIF inventory, ручного редактирования, скана из RTSP URL потоков и раздела ONVIF `Камеры` с выбором строк и переходом к связанному потоку
 - `GET /api/onvif/events/subscriptions` и `POST /api/onvif/events/subscriptions/bulk` для раздела ONVIF `События`, отдельного списка сборщиков, выбора строки для просмотра событий и массового persistent start/stop через `eventsEnabled`

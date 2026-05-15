@@ -40,7 +40,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
                committer_module: nil,
                camera_name: camera.name,
                source: camera.source,
-               ffmpeg_input_args: camera.ffmpeg_input_args,
                args: compact_args(opts),
                started_at_unix: start_unix
              }}
@@ -233,11 +232,10 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp persist_runtime_metadata(
          %{metadata: %{streams: streams} = metadata},
-         %{camera_name: name, source: source, ffmpeg_input_args: ffmpeg_input_args}
+         %{camera_name: name, source: source}
        )
-       when is_binary(name) and is_binary(source) and is_list(ffmpeg_input_args) and
-              is_list(streams) and streams != [] do
-    FFprobeStore.put_runtime_metadata(name, source, ffmpeg_input_args, metadata)
+       when is_binary(name) and is_binary(source) and is_list(streams) and streams != [] do
+    FFprobeStore.put_runtime_metadata(name, source, metadata)
   rescue
     _error -> :unavailable
   catch

@@ -20,8 +20,7 @@ cleanup и admin API. Файловая система под `dvrRoot` оста�
 volume и native H.264 плюс поддерживаемого браузером HEVC WebRTC/WHEP без
 отдельного OS-процесса `ffmpeg`. В protected runtime недоступная native `.so`
 завершает старт ошибкой `ffmpeg_nif_unavailable`; CLI fallback удалён.
-Ручные `ffmpegInputArgs`/`ffmpegArgs` не участвуют в выборе или старте
-`ffmpeg_nif`: NIF сам открывает источник через libavformat, определяет
+Per-camera `ffmpegInputArgs` удалены: NIF сам открывает источник через libavformat, определяет
 video/audio codecs и выбирает совместимый muxing.
 `ingestProducer` поддерживает только `ffmpeg_nif`; `ffmpeg`/`ffmpeg_cli`
 считаются invalid config.
@@ -346,8 +345,6 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
   сохраняется отдельно и только пока cache не стал current для running source.
 - `Ingest.ProducerSelector`: выбирает `ffmpeg_nif` и rejects удалённые или
   неизвестные producer names.
-- `Camera.FFmpegArgs`: legacy builder ручных CLI args, не используется текущим
-  ingest producer.
 - `Ingest.FFmpegNifProducer` и `Native.FFmpegIngest`: default
   libavformat/libavcodec ingest через Rustler NIF с внутренним codec discovery;
   также даёт основной MP4 archive export remuxer.

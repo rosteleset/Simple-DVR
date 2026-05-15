@@ -262,8 +262,8 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Enum.at(config.cameras, 1).auth_mode == "static"
     assert Enum.at(config.cameras, 1).auth_token == "secret-token"
     refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :audio_args)
-    assert Enum.at(config.cameras, 1).ffmpeg_input_args == ["-re"]
-    assert Enum.at(config.cameras, 1).ffmpeg_args == ["-bsf:v", "dump_extra"]
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :ffmpeg_input_args)
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :ffmpeg_args)
     refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :rtmp_push_url)
     assert Enum.at(config.cameras, 1).ingest_producer == "ffmpeg_nif"
 
@@ -308,7 +308,7 @@ defmodule SesameDvr.Config.LoaderTest do
              })
   end
 
-  test "keeps ffmpegInputArgs and ffmpegArgs separate" do
+  test "ignores removed ffmpegInputArgs and ffmpegArgs" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 
     File.write!(
@@ -344,33 +344,14 @@ defmodule SesameDvr.Config.LoaderTest do
 
     assert {:ok, config} = Loader.load(path)
 
-    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_input_args) == [
-             "-bsf:v",
-             "dump_extra",
-             "-max_interleave_delta",
-             "0"
-           ]
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 0)), :ffmpeg_input_args)
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 0)), :ffmpeg_args)
 
-    assert config.cameras |> Enum.at(0) |> Map.get(:ffmpeg_args) == []
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :ffmpeg_input_args)
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :ffmpeg_args)
 
-    assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_input_args) == [
-             "-re",
-             "-timeout",
-             "100"
-           ]
-
-    assert config.cameras |> Enum.at(1) |> Map.get(:ffmpeg_args) == ["-tag:v", "7"]
-
-    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_input_args) == [
-             "-bsf:v",
-             "dump_extra",
-             "-tag:v",
-             "7",
-             "-max_interleave_delta",
-             "0"
-           ]
-
-    assert config.cameras |> Enum.at(2) |> Map.get(:ffmpeg_args) == []
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 2)), :ffmpeg_input_args)
+    refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 2)), :ffmpeg_args)
 
     File.rm(path)
   end

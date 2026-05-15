@@ -14,20 +14,6 @@ defmodule SesameDvr.Ingest.ProducerTest do
     assert Producer.name(config, camera) == "ffmpeg_nif"
   end
 
-  test "default ffmpeg_nif backend ignores legacy CLI-only options" do
-    config = %Config{}
-
-    camera = %Camera{
-      name: "cam1",
-      source: "rtsp://example.invalid",
-      ffmpeg_input_args: ["-re"],
-      ffmpeg_args: ["-vf", "scale=1280:720"]
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
   test "rejects removed ffmpeg global override" do
     config = %Config{ingest_producer: "ffmpeg"}
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
@@ -70,58 +56,6 @@ defmodule SesameDvr.Ingest.ProducerTest do
       name: "cam1",
       source: "rtsp://example.invalid",
       ingest_producer: "ffmpeg_nif"
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
-  test "treats old H.264 output args as ffmpeg_nif no-op" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-
-    camera = %Camera{
-      name: "cam1",
-      source: "rtsp://example.invalid",
-      ffmpeg_args: ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
-  test "keeps ffmpeg_nif when camera has arbitrary output args" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-
-    camera = %Camera{
-      name: "cam1",
-      source: "rtsp://example.invalid",
-      ffmpeg_args: ["-vf", "scale=1280:720"]
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
-  test "treats HEVC hvc1 tag args as ffmpeg_nif no-op without ffprobe" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-
-    camera = %Camera{
-      name: "hevc_hvc1",
-      source: "rtsp://example.invalid",
-      ffmpeg_args: ["-tag:v", "hvc1"]
-    }
-
-    assert Producer.module(config, camera) == FFmpegNifProducer
-    assert Producer.name(config, camera) == "ffmpeg_nif"
-  end
-
-  test "does not use ffprobe cache to gate hvc1 tag args" do
-    config = %Config{ingest_producer: "ffmpeg_nif"}
-
-    camera = %Camera{
-      name: "h264_hvc1",
-      source: "rtsp://example.invalid",
-      ffmpeg_args: ["-tag:v", "hvc1"]
     }
 
     assert Producer.module(config, camera) == FFmpegNifProducer

@@ -119,7 +119,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
   test "serves public playback info for embed live mode selection" do
     RuntimeState.put_status("cam1", %{running: true, ffmpeg_started_at_unix: 1_777_658_400})
 
-    FFprobeStore.complete("cam1", "rtsp://example.invalid/stream", [], %{
+    FFprobeStore.complete("cam1", "rtsp://example.invalid/stream", %{
       status: "ok",
       timestamp: "2026-05-01T18:00:00Z",
       streams: [

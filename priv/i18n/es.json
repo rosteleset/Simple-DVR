@@ -165,7 +165,6 @@
     "ingestOk": "Ingest correcto",
     "ingestMissing": "Sin ingest",
     "ffmpegNif": "FFmpeg NIF",
-    "ffmpeg": "FFmpeg",
     "restartAction": "Reinicio",
     "totalStreamsTitle": "Todos los flujos en la configuración",
     "configOnTitle": "Flujos habilitados en la configuración",

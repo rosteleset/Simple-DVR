@@ -634,7 +634,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     write_segment(dvr_root, camera.name, current_hour, 60)
     write_segment(dvr_root, camera.name, current_hour, 64)
 
-    pid = start_supervised!({SegmentIndex, camera})
+    _pid = start_supervised!({SegmentIndex, camera})
     wait_for_total_count(camera.name, 2)
 
     third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
@@ -648,7 +648,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     camera_path = Path.join(dvr_root, camera.name)
     wait_for_snapshot_duration(camera_path, camera.name, dvr_root, third_segment_path, 3.75)
-    if Process.alive?(pid), do: GenServer.stop(pid)
+    assert :ok = stop_supervised(SegmentIndex)
 
     {:ok, pid} = SegmentIndex.start_link(camera)
     wait_for_total_count(camera.name, 3)

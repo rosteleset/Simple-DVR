@@ -27,7 +27,6 @@ defmodule SesameDvr.Camera.FFprobe do
     case FFprobeStore.reserve(
            camera.name,
            camera.source,
-           camera.ffmpeg_input_args,
            min_interval_ms,
            max_concurrency
          ) do
@@ -39,7 +38,7 @@ defmodule SesameDvr.Camera.FFprobe do
             {:ok, pid}
 
           {:error, reason} ->
-            :ok = FFprobeStore.cancel(camera.name, camera.source, camera.ffmpeg_input_args)
+            :ok = FFprobeStore.cancel(camera.name, camera.source)
             message = "failed to start ffprobe task: #{inspect(reason)}"
             Logger.warning("#{camera.name} #{message}")
             FFmpegLogStore.append(camera.name, :warning, message, %{source: "ffprobe"})
@@ -107,7 +106,6 @@ defmodule SesameDvr.Camera.FFprobe do
   defp build_args(%Camera{} = camera) do
     ["-hide_banner", "-v", "error"]
     |> maybe_add_rtsp_transport(camera.source)
-    |> Kernel.++(camera.ffmpeg_input_args)
     |> Kernel.++([
       "-show_format",
       "-show_streams",
@@ -246,7 +244,7 @@ defmodule SesameDvr.Camera.FFprobe do
 
   defp persist_and_log(%Camera{} = camera, %{status: "ok"} = result) do
     if current_camera?(camera) do
-      :ok = FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, result)
+      :ok = FFprobeStore.complete(camera.name, camera.source, result)
       Logger.info("ffprobe completed for #{camera.name}: #{probe_summary(result)}")
 
       FFmpegLogStore.append(camera.name, :info, "ffprobe completed: #{probe_summary(result)}", %{
@@ -263,7 +261,7 @@ defmodule SesameDvr.Camera.FFprobe do
         }
       )
     else
-      :ok = FFprobeStore.cancel(camera.name, camera.source, camera.ffmpeg_input_args)
+      :ok = FFprobeStore.cancel(camera.name, camera.source)
     end
 
     :ok
@@ -271,7 +269,7 @@ defmodule SesameDvr.Camera.FFprobe do
 
   defp persist_and_log(%Camera{} = camera, %{status: "error"} = result) do
     if current_camera?(camera) do
-      :ok = FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, result)
+      :ok = FFprobeStore.complete(camera.name, camera.source, result)
       Logger.warning("ffprobe failed for #{camera.name}: #{result.error}")
 
       FFmpegLogStore.append(camera.name, :warning, "ffprobe failed: #{result.error}", %{
@@ -284,7 +282,7 @@ defmodule SesameDvr.Camera.FFprobe do
         camera: camera.name
       })
     else
-      :ok = FFprobeStore.cancel(camera.name, camera.source, camera.ffmpeg_input_args)
+      :ok = FFprobeStore.cancel(camera.name, camera.source)
     end
 
     :ok
@@ -292,8 +290,8 @@ defmodule SesameDvr.Camera.FFprobe do
 
   defp current_camera?(%Camera{} = camera) do
     case Store.fetch_camera(camera.name) do
-      {:ok, %Camera{source: source, ffmpeg_input_args: ffmpeg_input_args}} ->
-        source == camera.source and ffmpeg_input_args == camera.ffmpeg_input_args
+      {:ok, %Camera{source: source}} ->
+        source == camera.source
 
       :error ->
         false

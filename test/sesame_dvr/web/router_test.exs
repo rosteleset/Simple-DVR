@@ -391,7 +391,7 @@ defmodule SesameDvr.Web.RouterTest do
   end
 
   test "WHEP rejects unsupported video codec before native offer", %{camera: camera} do
-    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+    FFprobeStore.complete(camera.name, camera.source, %{
       status: "ok",
       streams: [
         %{"codec_type" => "video", "codec_name" => "vp9"},
@@ -1344,7 +1344,7 @@ defmodule SesameDvr.Web.RouterTest do
   defp pad2(value), do: value |> Integer.to_string() |> String.pad_leading(2, "0")
 
   defp put_current_ffprobe(%Camera{} = camera) do
-    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+    FFprobeStore.complete(camera.name, camera.source, %{
       status: "ok",
       streams: [
         %{
@@ -1364,7 +1364,7 @@ defmodule SesameDvr.Web.RouterTest do
   end
 
   defp put_recent_ffprobe_error(%Camera{} = camera) do
-    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+    FFprobeStore.complete(camera.name, camera.source, %{
       status: "error",
       source: camera.source,
       error: "test ffprobe cache miss throttle"

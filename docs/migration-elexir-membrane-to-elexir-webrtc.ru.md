@@ -17,9 +17,9 @@ WebRTC viewer'ов через Rust `webrtc-rs`.
   до обновления. Текущие сборки принимают только canonical schema и больше не
   нормализуют старые имена полей loader-ом.
 - Legacy `ffmpeg-args-rules.json` больше не используется текущим runtime:
-  `ffmpeg_nif` сам определяет codecs через libavformat. Ручные
-  `ffmpegInputArgs`/`ffmpegArgs` остались только как legacy config поля и не
-  выбирают отдельный CLI ingest producer.
+  `ffmpeg_nif` сам определяет codecs через libavformat. `ffmpegInputArgs`
+  и legacy output args больше не сохраняются в canonical config и не выбирают
+  отдельный CLI ingest producer.
 - WebRTC playback сейчас рассчитан на active `ffmpeg_nif` stream и H.264/AVC
   или HEVC/H.265 video. HEVC выбирается только если browser offer содержит
   `H265/90000` или `HEVC/90000`; `pcm_alaw`/`pcm_mulaw` могут передаваться

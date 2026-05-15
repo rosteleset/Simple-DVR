@@ -153,19 +153,17 @@ Key parameters:
 - `onvifEventPullIntervalMs`: default ONVIF PullPoint event polling interval in milliseconds, defaults to `5000`. A device-level `eventsPullIntervalMs` overrides it; the admin UI edits both values in seconds.
 - `segmentDuration`: HLS segment duration (seconds)
 - `liveWindow`: live window size (segments)
-- `ingestProducer`: ingest producer, `ffmpeg_nif` by default; in protected runtime this is the production path and an unavailable native library fails startup with `ffmpeg_nif_unavailable`. CLI `ffmpeg`/`ffmpeg_cli` remains for unprotected/dev builds only.
+- `ingestProducer`: ingest producer, only `ffmpeg_nif` is supported; an unavailable native library fails startup with `ffmpeg_nif_unavailable`.
 - `cleanupIntervalMinutes`: cleanup interval
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ffmpegInputArgs`, `ffmpegArgs`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
 - `source`: input URL or path for the camera stream
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`. If the active license has `limits.retentionDays`, stream settings above that value are rejected and cleanup caps existing or unset stream retention to the license limit.
 - `disableAudio`: forced audio off switch. When it is `false`, Sesame DVR decides per output: HLS writes only copy-compatible audio, and WebRTC publishes only supported passthrough codecs.
-- `ffmpegInputArgs`: extra input args inserted before `-i` only when the ffmpeg CLI producer is used
-- `ffmpegArgs`: extra output args inserted before final playlist path only when the ffmpeg CLI producer is used
 - `authMode`: playback authorization mode for HLS playlists and the Sesame DVR WHEP endpoint: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
 - `onvifDevices[]`: saved ONVIF inventory (`id`, `name`, `host`, `port`, `path`, `username`, `password`, `enabled`, `eventsEnabled`, optional `eventsPullIntervalMs`, and cached check metadata). If ONVIF capabilities advertise Events/Device XAddr on a different host, Sesame DVR rewrites that XAddr to the configured device host/port so PullPoint still works behind NAT/VPN and with cameras that publish an unreachable address. `eventsEnabled` persists the desired ONVIF PullPoint event collector state; enabled collectors are restarted at service boot and listed by `/api/onvif/events/subscriptions`. Each collector schedules the next PullMessages request only after the previous request returns, so polling does not create overlapping per-device request queues.
@@ -178,7 +176,7 @@ Additional DVR index runtime tuning is configured through environment variables:
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: per-process memory threshold for delayed `SegmentIndex` heap shrink, defaults to `67108864` bytes. Below this threshold no shrink timer is scheduled.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: max parallel stream start/stop/enable/disable runtime operations for `POST /api/streams/bulk`, defaults to `20`. Bulk enable/disable writes persistent config once per batch, then restarts affected stream runtimes with this concurrency limit. Delete remains serialized.
 
-`ffmpeg_nif` is the default protected backend. It opens the input with libavformat, writes self-initializing fMP4 segments directly into the archive volume, forwards native H.264 plus browser-supported HEVC WebRTC/WHEP, and supports G.711 PCMA/PCMU WebRTC audio passthrough. Manual `ffmpegInputArgs` and `ffmpegArgs` are CLI-only advanced fields; the admin UI shows them only when the selected stream producer is explicitly `ffmpeg`. Protected runtime has no CLI fallback when the native `.so` is unavailable; dev/unprotected builds can use the explicit CLI `ffmpeg` producer for diagnostics. Build the local NIF with:
+`ffmpeg_nif` is the only ingest backend. It opens the input with libavformat, writes self-initializing fMP4 segments directly into the archive volume, forwards native H.264 plus browser-supported HEVC WebRTC/WHEP, and supports G.711 PCMA/PCMU WebRTC audio passthrough. Protected runtime has no CLI fallback when the native `.so` is unavailable. Build the local NIF with:
 
 ```bash
 scripts/build-sesame-dvr-native.sh
@@ -233,7 +231,7 @@ The panel can:
 - show bounded in-memory stdout/stderr-style logs from the selected stream's ingest producer
 - show the bounded in-memory global Sesame DVR event log for stream management, ingest lifecycle, retention cleanup, archive indexing, previews, and exports
 - show the last saved `ffprobe` stream information in the `Ffprobe info` tab and run ffprobe on demand
-- expose manual `ffmpegInputArgs`/`ffmpegArgs` only for streams explicitly configured to use the CLI `ffmpeg` producer
+- keep FFmpeg CLI argument editing out of the normal admin surface
 - show client sessions in the `Clients` tab: active playback client users, active native WebRTC/WHEP clients, and recent HLS playlist/segment clients observed by Sesame DVR
 - scan and manage saved ONVIF devices in one ONVIF camera list; rows include PullPoint event collector runtime when event recording is enabled
 - open an ONVIF detail screen from a camera row, then switch between `Журнал событий движения`, `Редактировать устройство`, and `ONVIF возможности`; linked streams still jump to `Потоки`, and selected streams can jump back to the matching ONVIF detail screen
@@ -380,8 +378,6 @@ mix sesame_dvr.streams stop cam1 cam2
 ```
 
 When a token is configured, pass it as `--token <token>` or export `SESAME_DVR_MANAGEMENT_TOKEN`.
-
-For complex `ffmpegArgs` or `ffmpegInputArgs`, prefer `--file camera.json` or `--data '{"ffmpegArgs":["-bsf:v","dump_extra"]}'` so shell option parsing does not consume ffmpeg flags.
 
 ## Host-bound license
 

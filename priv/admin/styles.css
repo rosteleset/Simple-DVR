@@ -1105,99 +1105,13 @@ video {
   box-shadow: 0 10px 22px rgba(0, 0, 0, 0.24);
 }
 
-.player-meta,
-.range-summary {
+.player-meta {
   min-height: 22px;
   margin-top: 10px;
   color: var(--muted);
   font-size: 13px;
 }
 
-.timeline-shell {
-  padding: 8px 0 2px;
-}
-
-.timeline-controls {
-  display: flex;
-  gap: 6px;
-  margin-top: 8px;
-  flex-wrap: wrap;
-}
-
-.timeline-controls button {
-  min-width: 36px;
-  min-height: 30px;
-  padding: 4px 9px;
-}
-
-.timeline {
-  position: relative;
-  min-height: 74px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background:
-    linear-gradient(to bottom, transparent 0 49%, rgba(0, 0, 0, 0.06) 50%, transparent 51%),
-    var(--surface-2);
-  overflow: hidden;
-  cursor: crosshair;
-}
-
-.range-bar {
-  position: absolute;
-  top: 26px;
-  height: 18px;
-  border-radius: 0;
-  background: var(--accent);
-}
-
-.gap-bar {
-  position: absolute;
-  top: 26px;
-  height: 18px;
-  border-radius: 0;
-  background: rgba(179, 38, 30, 0.72);
-  box-shadow: inset 0 0 0 1px rgba(179, 38, 30, 0.9);
-}
-
-.selection {
-  position: absolute;
-  top: 18px;
-  height: 34px;
-  border: 2px solid var(--warn);
-  border-radius: 0;
-  background: rgba(180, 95, 6, 0.18);
-  pointer-events: none;
-}
-
-.timeline-tick {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: rgba(102, 112, 121, 0.28);
-  pointer-events: none;
-}
-
-.timeline-label {
-  position: absolute;
-  left: 0;
-  bottom: 5px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1;
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-
-.timeline-tick.is-start .timeline-label {
-  transform: translateX(4px);
-}
-
-.timeline-tick.is-end .timeline-label {
-  transform: translateX(calc(-100% - 4px));
-}
-
-.time-fields,
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1233,21 +1147,8 @@ video {
   width: auto;
 }
 
-.args-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
 .form-actions {
   margin-top: 14px;
-}
-
-.mp4-link {
-  display: inline-block;
-  margin-top: 10px;
-  color: var(--accent);
-  word-break: break-all;
 }
 
 .log-level-filters,
@@ -2719,9 +2620,7 @@ video {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .time-fields,
-  .form-grid,
-  .args-grid {
+  .form-grid {
     grid-template-columns: 1fr;
   }
 
@@ -3629,7 +3528,6 @@ label {
 .bulk-summary,
 .pagination-row,
 .player-meta,
-.range-summary,
 .dashboard-note,
 .chart-note,
 .onvif-scan-summary,
@@ -4718,9 +4616,7 @@ input[type="radio"] {
 
   .status-band,
   .api-row,
-  .time-fields,
   .form-grid,
-  .args-grid,
   .settings-grid,
   .settings-password-grid,
   .global-settings-grid,

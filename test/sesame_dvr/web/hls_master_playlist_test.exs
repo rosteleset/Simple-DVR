@@ -102,7 +102,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
   end
 
   defp put_current_metadata(%Camera{} = camera) do
-    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+    FFprobeStore.complete(camera.name, camera.source, %{
       status: "ok",
       streams: [
         %{
@@ -120,7 +120,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
   end
 
   defp put_ffprobe_error(%Camera{} = camera) do
-    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+    FFprobeStore.complete(camera.name, camera.source, %{
       status: "error",
       source: camera.source,
       error: "previous ffprobe failed"
@@ -128,7 +128,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
   end
 
   defp put_hevc_metadata(%Camera{} = camera) do
-    FFprobeStore.complete(camera.name, camera.source, camera.ffmpeg_input_args, %{
+    FFprobeStore.complete(camera.name, camera.source, %{
       status: "ok",
       streams: [
         %{

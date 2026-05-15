@@ -86,10 +86,6 @@
     optimisticStream: null,
     ranges: [],
     archiveGapReasons: [],
-    timelineStart: null,
-    timelineEnd: null,
-    timelineViewStart: null,
-    timelineViewEnd: null,
     selectionStart: null,
     selectionEnd: null,
     archiveSelectionStream: null,
@@ -204,7 +200,6 @@
     storageVolumeJobPollTimer: null
   };
 
-  let selectionFieldsFrame = null;
   let onvifFilterTimer = null;
 
   const els = {
@@ -321,21 +316,8 @@
     playerOverlay: document.getElementById("player-overlay"),
     overlayPlayLiveWebrtc: document.getElementById("overlay-play-live-webrtc"),
     playerMeta: document.getElementById("player-meta"),
-    timeline: document.getElementById("timeline"),
-    rangeSummary: document.getElementById("range-summary"),
-    archiveStart: document.getElementById("archive-start"),
-    archiveEnd: document.getElementById("archive-end"),
-    refreshRanges: document.getElementById("refresh-ranges"),
-    timelineZoomIn: document.getElementById("timeline-zoom-in"),
-    timelineZoomOut: document.getElementById("timeline-zoom-out"),
-    timelinePanLeft: document.getElementById("timeline-pan-left"),
-    timelinePanRight: document.getElementById("timeline-pan-right"),
-    timelineReset: document.getElementById("timeline-reset"),
     playLiveWebrtc: document.getElementById("play-live-webrtc"),
-    playArchiveHls: document.getElementById("play-archive-hls"),
     stopPlayer: document.getElementById("stop-player"),
-    buildMp4Link: document.getElementById("build-mp4-link"),
-    mp4Link: document.getElementById("mp4-link"),
     refreshLogs: document.getElementById("refresh-logs"),
     copyLogs: document.getElementById("copy-logs"),
     clearLogs: document.getElementById("clear-logs"),
@@ -444,9 +426,6 @@
     authToken: document.getElementById("stream-auth-token"),
     enabled: document.getElementById("stream-enabled"),
     disableAudio: document.getElementById("stream-disable-audio"),
-    ffmpegArgsPanel: document.getElementById("stream-ffmpeg-args-panel"),
-    inputArgs: document.getElementById("stream-input-args"),
-    ffmpegArgs: document.getElementById("stream-ffmpeg-args"),
     newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
@@ -488,7 +467,6 @@
     [
       [els.refreshStreams, tr("refreshStreams", "Обновить потоки")],
       [els.reloadEmbedPlayer, tr("refreshEmbed", "Обновить Embed")],
-      [els.refreshRanges, tr("refreshArchiveRanges", "Обновить интервалы архива")],
       [els.refreshLogs, tr("refreshStreamLog", "Обновить лог потока")],
       [els.refreshEvents, tr("refreshDvrLog", "Обновить Sesame DVR лог")],
       [els.refreshFfprobe, tr("refreshFfprobe", "Обновить ffprobe")],
@@ -3358,8 +3336,6 @@
         stream.ffmpegUptimeSeconds || "",
         stream.retentionDays ?? "",
         stream.disableAudio ? 1 : 0,
-        lines(stream.ffmpegInputArgs),
-        lines(stream.ffmpegArgs),
         stream.ingestProducer || "",
         stream.effectiveIngestProducer || "",
         stream.authMode || "",
@@ -3392,18 +3368,6 @@
         ].join(":")
       )
       .join("|");
-  }
-
-  function archiveGapReasonText() {
-    if (!Array.isArray(state.archiveGapReasons) || state.archiveGapReasons.length === 0) return "";
-    const volumes = state.archiveGapReasons
-      .map((reason) => {
-        const id = reason.volumeId || "unknown";
-        const detail = reason.detail || reason.state || reason.reason || "unavailable";
-        return `${id} (${detail})`;
-      })
-      .join(", ");
-    return tr("archiveGapUnavailableVolumes", "возможны пропуски из-за недоступных томов: {volumes}", { volumes });
   }
 
   function pageStreams(streams = filteredStreams()) {
@@ -3467,7 +3431,6 @@
     resetRangesState();
     renderStreams();
     renderSelected();
-    renderTimeline();
     await loadRanges();
     if (state.activeTab === "logs") await loadLogs();
     if (state.activeTab === "ffprobe") await loadFfprobe();
@@ -4003,7 +3966,6 @@
     els.statusPills.innerHTML = "";
     if (!stream) {
       resetRangesState();
-      renderTimeline();
       renderEmbedPlayer(null);
       fillForm(null);
       setButtons(null);
@@ -4120,9 +4082,6 @@
           ? tr("webrtcRequiresBrowserCodec", "WebRTC требует H.264/AVC или HEVC/H.265 с поддержкой браузера")
           : "";
     els.overlayPlayLiveWebrtc.title = els.playLiveWebrtc.title;
-    els.playArchiveHls.disabled = !hasSelection;
-    els.buildMp4Link.disabled = !hasSelection;
-    els.refreshRanges.disabled = !hasSelection;
     els.reloadEmbedPlayer.disabled = !hasSelection;
     els.refreshFfprobe.disabled = !hasSelection;
   }
@@ -4179,7 +4138,6 @@
       state.archiveGapReasonsSignature = "";
       state.rangesStream = null;
       clearSelection();
-      renderTimeline();
       return;
     }
     state.rangesLoading = true;
@@ -4221,70 +4179,35 @@
         window.setTimeout(() => guarded(() => loadRanges(pending)), 0);
       }
     }
-    if (!updateTimelineBounds()) {
-      clearSelection();
-      renderTimeline();
-      return;
-    }
     if (preserveSelection && selectionIntersectsRanges(preservedStart, preservedEnd)) {
       state.selectionStart = preservedStart;
       state.selectionEnd = preservedEnd;
       state.archiveSelectionStream = stream.name;
-      updateMp4Link();
       renderApiLinksIfOpen(stream);
     } else {
       setDefaultSelection(stream.name);
     }
-    renderTimeline();
-  }
-
-  function updateTimelineBounds() {
-    if (state.ranges.length === 0) {
-      state.timelineStart = null;
-      state.timelineEnd = null;
-      state.timelineViewStart = null;
-      state.timelineViewEnd = null;
-      return false;
-    }
-    const starts = state.ranges.map((range) => range.from);
-    const ends = state.ranges.map((range) => range.from + range.duration);
-    const previousViewStart = state.timelineViewStart;
-    const previousViewEnd = state.timelineViewEnd;
-    state.timelineStart = Math.min(...starts);
-    state.timelineEnd = Math.max(...ends);
-    if (
-      !validSelection(previousViewStart, previousViewEnd) ||
-      previousViewEnd <= state.timelineStart ||
-      previousViewStart >= state.timelineEnd
-    ) {
-      resetTimelineView(false);
-    } else {
-      setTimelineView(previousViewStart, previousViewEnd, false);
-    }
-    return true;
+    renderApiLinksIfOpen(stream);
   }
 
   function setDefaultSelection(streamName) {
+    if (state.ranges.length === 0) {
+      clearSelection();
+      return;
+    }
     const last = state.ranges[state.ranges.length - 1];
     const end = last.from + last.duration;
     const start = Math.max(last.from, end - 900);
     state.selectionStart = start;
     state.selectionEnd = end;
     state.archiveSelectionStream = streamName;
-    syncFieldsFromSelection();
+    renderApiLinksIfOpen(selectedStream());
   }
 
   function clearSelection() {
-    state.timelineStart = null;
-    state.timelineEnd = null;
-    state.timelineViewStart = null;
-    state.timelineViewEnd = null;
     state.selectionStart = null;
     state.selectionEnd = null;
     state.archiveSelectionStream = null;
-    els.archiveStart.value = "";
-    els.archiveEnd.value = "";
-    updateMp4Link();
     renderApiLinksIfOpen(selectedStream());
   }
 
@@ -4307,299 +4230,6 @@
       const rangeEnd = range.from + range.duration;
       return end > rangeStart && start < rangeEnd;
     });
-  }
-
-  function timelineMergedRanges() {
-    const ranges =
-      state.ranges
-        .map((range) => ({
-          start: Number(range.from),
-          end: Number(range.from) + Number(range.duration)
-        }))
-        .filter((range) => Number.isFinite(range.start) && Number.isFinite(range.end) && range.end > range.start)
-        .sort((left, right) => left.start - right.start);
-
-    const merged = [];
-    for (const range of ranges) {
-      const previous = merged[merged.length - 1];
-      if (previous && range.start <= previous.end) {
-        previous.end = Math.max(previous.end, range.end);
-      } else {
-        merged.push({ ...range });
-      }
-    }
-    return merged;
-  }
-
-  function timelineVisibleRanges(mergedRanges, viewStart, viewEnd) {
-    return mergedRanges.flatMap((range) => {
-      const start = Math.max(range.start, viewStart);
-      const end = Math.min(range.end, viewEnd);
-      return end > start ? [{ start, end }] : [];
-    });
-  }
-
-  function timelineGaps(mergedRanges, viewStart, viewEnd) {
-    const gaps = [];
-    for (let index = 0; index < mergedRanges.length - 1; index += 1) {
-      const gapStart = mergedRanges[index].end;
-      const gapEnd = mergedRanges[index + 1].start;
-      const visibleStart = Math.max(gapStart, viewStart);
-      const visibleEnd = Math.min(gapEnd, viewEnd);
-      if (visibleEnd > visibleStart) gaps.push({ start: visibleStart, end: visibleEnd });
-    }
-    return gaps;
-  }
-
-  function renderTimeline() {
-    els.timeline.innerHTML = "";
-    const gapReasonText = archiveGapReasonText();
-    if (!state.timelineStart || !state.timelineEnd || state.timelineEnd <= state.timelineStart) {
-      els.rangeSummary.textContent = gapReasonText
-        ? tr("archiveNoRangesWithReason", "Архивных диапазонов нет; {reason}", { reason: gapReasonText })
-        : tr("archiveNoRanges", "Архивных диапазонов нет");
-      setTimelineControlButtons(false);
-      return;
-    }
-    ensureTimelineView();
-    const viewStart = timelineViewStart();
-    const viewEnd = timelineViewEnd();
-    const span = viewEnd - viewStart;
-    const mergedRanges = timelineMergedRanges();
-    const visibleRanges = timelineVisibleRanges(mergedRanges, viewStart, viewEnd);
-    const visibleGaps = timelineGaps(mergedRanges, viewStart, viewEnd);
-    const fragment = document.createDocumentFragment();
-
-    for (const gap of visibleGaps) {
-      const bar = document.createElement("div");
-      bar.className = "gap-bar";
-      bar.style.left = `${((gap.start - viewStart) / span) * 100}%`;
-      bar.style.width = `${Math.max(((gap.end - gap.start) / span) * 100, 0.4)}%`;
-      bar.title = gapReasonText
-        ? tr("archiveGapWithReason", "Пропуск {start} - {end}; {reason}", { start: formatDateTime(gap.start), end: formatDateTime(gap.end), reason: gapReasonText })
-        : tr("archiveGap", "Пропуск {start} - {end}", { start: formatDateTime(gap.start), end: formatDateTime(gap.end) });
-      fragment.appendChild(bar);
-    }
-
-    for (const range of visibleRanges) {
-      const bar = document.createElement("div");
-      bar.className = "range-bar";
-      bar.style.left = `${((range.start - viewStart) / span) * 100}%`;
-      bar.style.width = `${Math.max(((range.end - range.start) / span) * 100, 0.4)}%`;
-      bar.title = `${formatDateTime(range.start)} - ${formatDateTime(range.end)}`;
-      fragment.appendChild(bar);
-    }
-    const selection = document.createElement("div");
-    selection.className = "selection";
-    fragment.appendChild(selection);
-    for (const tick of timelineTicks(viewStart, viewEnd)) {
-      fragment.appendChild(timelineTick(tick.unix, tick.left, tick.position, span));
-    }
-    els.timeline.appendChild(fragment);
-    updateTimelineSelection();
-    els.rangeSummary.textContent = tr(
-      "archiveTimelineSummary",
-      "{ranges} диапазон(ов), пропусков видно {gaps}, видно {viewStart} - {viewEnd} (весь архив {archiveStart} - {archiveEnd}){reason}",
-      {
-        ranges: state.ranges.length,
-        gaps: visibleGaps.length,
-        viewStart: formatDateTime(viewStart),
-        viewEnd: formatDateTime(viewEnd),
-        archiveStart: formatDateTime(state.timelineStart),
-        archiveEnd: formatDateTime(state.timelineEnd),
-        reason: gapReasonText ? `; ${gapReasonText}` : ""
-      }
-    );
-    setTimelineControlButtons(true);
-  }
-
-  function updateTimelineSelection() {
-    const selection = els.timeline.querySelector(".selection");
-    if (!selection) return;
-    if (!validSelection(state.selectionStart, state.selectionEnd) || !state.timelineStart || !state.timelineEnd) {
-      selection.hidden = true;
-      return;
-    }
-
-    const viewStart = timelineViewStart();
-    const viewEnd = timelineViewEnd();
-    const span = viewEnd - viewStart;
-    const visibleStart = Math.max(state.selectionStart, viewStart);
-    const visibleEnd = Math.min(state.selectionEnd, viewEnd);
-    if (span <= 0 || visibleEnd <= visibleStart) {
-      selection.hidden = true;
-      return;
-    }
-
-    selection.hidden = false;
-    selection.style.left = `${((visibleStart - viewStart) / span) * 100}%`;
-    selection.style.width = `${Math.max(((visibleEnd - visibleStart) / span) * 100, 0.4)}%`;
-  }
-
-  function ensureTimelineView() {
-    if (!validSelection(state.timelineViewStart, state.timelineViewEnd)) resetTimelineView(false);
-  }
-
-  function timelineViewStart() {
-    return state.timelineViewStart == null ? state.timelineStart : state.timelineViewStart;
-  }
-
-  function timelineViewEnd() {
-    return state.timelineViewEnd == null ? state.timelineEnd : state.timelineViewEnd;
-  }
-
-  function resetTimelineView(render = true) {
-    state.timelineViewStart = state.timelineStart;
-    state.timelineViewEnd = state.timelineEnd;
-    if (render) renderTimeline();
-  }
-
-  function setTimelineView(start, end, render = true) {
-    if (!state.timelineStart || !state.timelineEnd) return;
-    const fullStart = state.timelineStart;
-    const fullEnd = state.timelineEnd;
-    const fullSpan = fullEnd - fullStart;
-    const minSpan = Math.min(Math.max(60, fullSpan / 500), fullSpan);
-    let nextStart = Math.max(fullStart, Math.min(start, fullEnd - minSpan));
-    let nextEnd = Math.min(fullEnd, Math.max(end, nextStart + minSpan));
-    if (nextEnd - nextStart < minSpan) nextStart = Math.max(fullStart, nextEnd - minSpan);
-    state.timelineViewStart = nextStart;
-    state.timelineViewEnd = nextEnd;
-    if (render) renderTimeline();
-  }
-
-  function zoomTimeline(factor) {
-    if (!state.timelineStart || !state.timelineEnd) return;
-    ensureTimelineView();
-    const viewStart = timelineViewStart();
-    const viewEnd = timelineViewEnd();
-    const center = (viewStart + viewEnd) / 2;
-    const span = (viewEnd - viewStart) * factor;
-    setTimelineView(Math.round(center - span / 2), Math.round(center + span / 2));
-  }
-
-  function panTimeline(direction) {
-    if (!state.timelineStart || !state.timelineEnd) return;
-    ensureTimelineView();
-    const viewStart = timelineViewStart();
-    const viewEnd = timelineViewEnd();
-    const shift = Math.max(1, Math.round((viewEnd - viewStart) * 0.5)) * direction;
-    setTimelineView(viewStart + shift, viewEnd + shift);
-  }
-
-  function setTimelineControlButtons(enabled) {
-    [
-      els.timelineZoomIn,
-      els.timelineZoomOut,
-      els.timelinePanLeft,
-      els.timelinePanRight,
-      els.timelineReset
-    ].forEach((button) => {
-      button.disabled = !enabled;
-    });
-  }
-
-  function timelineTicks(viewStart, viewEnd) {
-    const span = viewEnd - viewStart;
-    const width = els.timeline.clientWidth || 640;
-    const targetCount = Math.max(3, Math.min(8, Math.floor(width / 130)));
-    const step = timelineStep(span / Math.max(targetCount - 1, 1));
-    const ticks = [{ unix: viewStart, left: 0, position: "start" }];
-    const first = Math.ceil(viewStart / step) * step;
-
-    for (let unix = first; unix < viewEnd; unix += step) {
-      const left = ((unix - viewStart) / span) * 100;
-      if (left > 7 && left < 93) ticks.push({ unix, left, position: "middle" });
-    }
-
-    ticks.push({ unix: viewEnd, left: 100, position: "end" });
-    return ticks;
-  }
-
-  function timelineStep(targetSeconds) {
-    const steps = [
-      1, 2, 5, 10, 15, 30,
-      60, 120, 300, 600, 900, 1800,
-      3600, 7200, 10_800, 21_600, 43_200, 86_400,
-      172_800, 604_800, 2_592_000
-    ];
-    return steps.find((step) => step >= targetSeconds) || steps[steps.length - 1];
-  }
-
-  function timelineTick(unix, left, position, span) {
-    const tick = document.createElement("div");
-    tick.className = `timeline-tick is-${position}`;
-    tick.style.left = `${left}%`;
-
-    const label = document.createElement("span");
-    label.className = "timeline-label";
-    label.textContent = formatTimelineLabel(unix, span);
-    tick.appendChild(label);
-
-    return tick;
-  }
-
-  function timelineUnix(event) {
-    const rect = els.timeline.getBoundingClientRect();
-    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
-    const viewStart = timelineViewStart();
-    const viewEnd = timelineViewEnd();
-    return Math.round(viewStart + ratio * (viewEnd - viewStart));
-  }
-
-  function syncFieldValuesFromSelection() {
-    if (!validSelection(state.selectionStart, state.selectionEnd)) return false;
-    state.archiveSelectionStream = state.selectedName;
-    els.archiveStart.value = toDatetimeLocal(state.selectionStart);
-    els.archiveEnd.value = toDatetimeLocal(state.selectionEnd);
-    return true;
-  }
-
-  function syncFieldsFromSelection() {
-    if (!syncFieldValuesFromSelection()) return;
-    updateMp4Link();
-    renderApiLinksIfOpen(selectedStream());
-  }
-
-  function scheduleFieldValuesFromSelection() {
-    if (selectionFieldsFrame != null) return;
-    selectionFieldsFrame = window.requestAnimationFrame(() => {
-      selectionFieldsFrame = null;
-      syncFieldValuesFromSelection();
-    });
-  }
-
-  function flushFieldValuesFromSelection() {
-    if (selectionFieldsFrame != null) {
-      window.cancelAnimationFrame(selectionFieldsFrame);
-      selectionFieldsFrame = null;
-    }
-    syncFieldsFromSelection();
-  }
-
-  function syncSelectionFromFields() {
-    const start = fromDatetimeLocal(els.archiveStart.value);
-    const end = fromDatetimeLocal(els.archiveEnd.value);
-    if (start && end && end > start) {
-      state.selectionStart = start;
-      state.selectionEnd = end;
-      state.archiveSelectionStream = state.selectedName;
-      renderTimeline();
-      updateMp4Link();
-      renderApiLinksIfOpen(selectedStream());
-    }
-  }
-
-  function selectedArchive() {
-    syncSelectionFromFields();
-    if (!state.selectionStart || !state.selectionEnd || state.selectionEnd <= state.selectionStart) {
-      throw new Error("archive interval is not selected");
-    }
-    return {
-      from: Math.floor(state.selectionStart),
-      to: Math.floor(state.selectionEnd),
-      duration: Math.max(1, Math.floor(state.selectionEnd - state.selectionStart))
-    };
   }
 
   async function playHls(url, label, options = {}) {
@@ -5000,10 +4630,7 @@
     els.authToken.value = stream ? stream.authToken || "" : "";
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
-    if (els.inputArgs) els.inputArgs.value = stream ? lines(stream.ffmpegInputArgs) : "";
-    if (els.ffmpegArgs) els.ffmpegArgs.value = stream ? lines(stream.ffmpegArgs) : "";
     updateAuthTokenState();
-    updateFfmpegArgsVisibility();
   }
 
   function upsertStream(stream) {
@@ -5028,7 +4655,6 @@
     resetRangesState();
     renderStreams();
     renderSelected();
-    renderTimeline();
   }
 
   function formPayload(includeName) {
@@ -5040,8 +4666,6 @@
       authMode: els.authMode.value,
       authToken: els.authToken.value.trim() || null
     };
-    if (els.inputArgs) payload.ffmpegInputArgs = listFromTextarea(els.inputArgs.value);
-    if (els.ffmpegArgs) payload.ffmpegArgs = listFromTextarea(els.ffmpegArgs.value);
     if (includeName) payload.name = els.name.value.trim();
     const retention = els.retention.value.trim();
     payload.retentionDays = retention === "" ? null : retention;
@@ -5052,13 +4676,6 @@
     const isStatic = els.authMode.value === "static";
     els.authToken.disabled = !isStatic;
     els.authToken.placeholder = isStatic ? tr("tokenQueryPlaceholder", "token для query ?token=...") : "";
-  }
-
-  function updateFfmpegArgsVisibility() {
-    const visible = false;
-    if (els.ffmpegArgsPanel) els.ffmpegArgsPanel.hidden = !visible;
-    if (els.inputArgs) els.inputArgs.disabled = !visible;
-    if (els.ffmpegArgs) els.ffmpegArgs.disabled = !visible;
   }
 
   async function saveStream(event) {
@@ -5090,23 +4707,6 @@
   function embedUrl(stream = requireStream()) {
     const name = encodeURIComponent(stream.name);
     return absoluteUrl(withPlaybackAuth(`/${name}/embed.html?dvr=true&autoplay=false`, stream));
-  }
-
-  function archiveHlsUrl() {
-    const stream = requireStream();
-    const range = selectedArchive();
-    const start = new Date(range.from * 1000).toISOString();
-    const end = new Date(range.to * 1000).toISOString();
-    return withPlaybackAuth(
-      `/${encodeURIComponent(stream.name)}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
-      stream
-    );
-  }
-
-  function archiveMp4Url() {
-    const stream = requireStream();
-    const range = selectedArchive();
-    return `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
   }
 
   function withPlaybackAuth(pathOrUrl, stream) {
@@ -8731,20 +8331,6 @@
     return `${number} bps`;
   }
 
-  function updateMp4Link() {
-    const stream = selectedStream();
-    const range = archiveRange(stream);
-    if (!stream || !range) {
-      els.mp4Link.href = "#";
-      els.mp4Link.textContent = tr("mp4LinkNotSelected", "MP4 ссылка не выбрана");
-      return false;
-    }
-    const url = `/${encodeURIComponent(stream.name)}/archive-${range.from}-${range.duration}.mp4`;
-    els.mp4Link.href = url;
-    els.mp4Link.textContent = url;
-    return true;
-  }
-
   function listFromTextarea(value) {
     const trimmed = value.trim();
     if (!trimmed) return [];
@@ -8768,18 +8354,6 @@
 
   function lines(value) {
     return Array.isArray(value) ? value.join("\n") : "";
-  }
-
-  function toDatetimeLocal(unix) {
-    const date = new Date(unix * 1000);
-    const pad = (value) => String(value).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-  }
-
-  function fromDatetimeLocal(value) {
-    if (!value) return null;
-    const time = new Date(value).getTime();
-    return Number.isFinite(time) ? Math.floor(time / 1000) : null;
   }
 
   function formatDateTime(unix) {
@@ -8824,31 +8398,6 @@
 
   function nowUnix() {
     return Math.floor(Date.now() / 1000);
-  }
-
-  function shortDateTime(unix) {
-    return new Date(unix * 1000).toLocaleString(currentLocale(), {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit"
-    });
-  }
-
-  function formatTimelineLabel(unix, spanSeconds) {
-    const date = new Date(unix * 1000);
-    if (spanSeconds <= 6 * 3600) {
-      return date.toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    }
-    if (spanSeconds <= 2 * 86_400) {
-      return date.toLocaleString(currentLocale(), {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit"
-      });
-    }
-    return shortDateTime(unix);
   }
 
   function currentLocale() {
@@ -9041,12 +8590,6 @@
       renderEmbedPlayer(requireStream(), { force: true });
       toast(tr("embedPlayerUpdated", "Embed player обновлён"));
     }));
-    els.refreshRanges.addEventListener("click", () => guarded(loadRanges));
-    els.timelineZoomIn.addEventListener("click", () => zoomTimeline(0.5));
-    els.timelineZoomOut.addEventListener("click", () => zoomTimeline(2));
-    els.timelinePanLeft.addEventListener("click", () => panTimeline(-1));
-    els.timelinePanRight.addEventListener("click", () => panTimeline(1));
-    els.timelineReset.addEventListener("click", () => resetTimelineView());
     els.refreshFfprobe.addEventListener("click", () => guarded(refreshFfprobe));
     els.refreshSessions.addEventListener("click", () => guarded(() => loadSessions({ forceRender: true })));
     els.scanOnvif.addEventListener("click", () => guarded(scanOnvifDevices));
@@ -9130,20 +8673,9 @@
     });
     els.playLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
     els.overlayPlayLiveWebrtc.addEventListener("click", () => guarded(playWebrtc));
-    els.playArchiveHls.addEventListener("click", () => {
-      guarded(() => {
-        const url = archiveHlsUrl();
-        return playHls(url, `Archive HLS: ${url}`);
-      });
-    });
     els.stopPlayer.addEventListener("click", () => {
       resetPlayerState();
     });
-    els.buildMp4Link.addEventListener("click", () => guarded(() => {
-      if (updateMp4Link()) toast(tr("mp4LinkCreated", "MP4 ссылка сформирована"));
-    }));
-    els.archiveStart.addEventListener("change", syncSelectionFromFields);
-    els.archiveEnd.addEventListener("change", syncSelectionFromFields);
     els.apiLinks.addEventListener("click", (event) => {
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest("[data-copy]");
@@ -9156,7 +8688,6 @@
     });
     if (els.ingestProducer) {
       els.ingestProducer.addEventListener("change", () => {
-        updateFfmpegArgsVisibility();
         state.formDirty = true;
       });
     }
@@ -9172,7 +8703,6 @@
       resetRangesState();
       renderStreams();
       renderSelected();
-      renderTimeline();
       switchTab("manage");
     });
     els.startStream.addEventListener("click", () => guarded(async () => {
@@ -9219,7 +8749,6 @@
       updateAdminRoute();
       await loadStreams(false);
     }));
-    wireTimelineDrag();
   }
 
   function renderLocalizedAdminState() {
@@ -9313,39 +8842,6 @@
     guarded(() => selectStream(item.dataset.streamName));
   }
 
-  function wireTimelineDrag() {
-    let dragStart = null;
-    els.timeline.addEventListener("pointerdown", (event) => {
-      if (!state.timelineStart || !state.timelineEnd) return;
-      dragStart = timelineUnix(event);
-      els.timeline.setPointerCapture(event.pointerId);
-    });
-    els.timeline.addEventListener("pointermove", (event) => {
-      if (dragStart == null) return;
-      const current = timelineUnix(event);
-      state.selectionStart = Math.min(dragStart, current);
-      state.selectionEnd = Math.max(dragStart, current);
-      state.archiveSelectionStream = state.selectedName;
-      updateTimelineSelection();
-      scheduleFieldValuesFromSelection();
-    });
-    els.timeline.addEventListener("pointerup", (event) => {
-      if (dragStart == null) return;
-      const current = timelineUnix(event);
-      if (Math.abs(current - dragStart) < 10) {
-        state.selectionStart = current;
-        state.selectionEnd = Math.min(current + 900, timelineViewEnd());
-      } else {
-        state.selectionStart = Math.min(dragStart, current);
-        state.selectionEnd = Math.max(dragStart, current);
-      }
-      dragStart = null;
-      state.archiveSelectionStream = state.selectedName;
-      updateTimelineSelection();
-      flushFieldValuesFromSelection();
-    });
-  }
-
   function switchPage(name) {
     if (!els.pages[name]) return;
     if (name === "onvif" && !licenseFeatureEnabled("onvif")) {
@@ -9431,7 +8927,6 @@
   configureIconButtons();
   setButtons(null);
   setPlayerActive(false);
-  setTimelineControlButtons(false);
   updateOnvifFormButtons();
   renderOnvifSections();
   renderOnvifWorkspaceState();

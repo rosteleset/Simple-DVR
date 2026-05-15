@@ -64,8 +64,6 @@ defmodule Mix.Tasks.SesameDvr.Streams do
     clear_retention_days: :boolean,
     disable_audio: :boolean,
     enable_audio: :boolean,
-    ffmpeg_input_arg: :keep,
-    clear_ffmpeg_input_args: :boolean,
     file: :string,
     data: :string
   ]
@@ -224,11 +222,6 @@ defmodule Mix.Tasks.SesameDvr.Streams do
         Keyword.get(opts, :disable_audio),
         Keyword.get(opts, :enable_audio)
       )
-      |> put_list_choice(
-        "ffmpegInputArgs",
-        Keyword.get_values(opts, :ffmpeg_input_arg),
-        Keyword.get(opts, :clear_ffmpeg_input_args)
-      )
 
     if Map.get(body, "name") in [nil, ""] or Map.get(body, "source") in [nil, ""] do
       Mix.raise("add requires --name and --source, or a --file/--data body with name and source")
@@ -249,11 +242,6 @@ defmodule Mix.Tasks.SesameDvr.Streams do
       Keyword.get(opts, :disable_audio),
       Keyword.get(opts, :enable_audio)
     )
-      |> put_list_choice(
-        "ffmpegInputArgs",
-        Keyword.get_values(opts, :ffmpeg_input_arg),
-        Keyword.get(opts, :clear_ffmpeg_input_args)
-      )
   end
 
   defp body_from_input(opts) do
@@ -321,21 +309,6 @@ defmodule Mix.Tasks.SesameDvr.Streams do
   defp put_boolean_choice(body, key, true, _enable), do: Map.put(body, key, true)
   defp put_boolean_choice(body, key, _disable, true), do: Map.put(body, key, false)
   defp put_boolean_choice(body, _key, _disable, _enable), do: body
-
-  defp put_list_choice(_body, key, values, true) when values != [] do
-    Mix.raise(
-      "Use either --clear-#{option_name(key)} or repeated --#{option_name(key)}, not both"
-    )
-  end
-
-  defp put_list_choice(body, key, _values, true), do: Map.put(body, key, [])
-
-  defp put_list_choice(body, key, values, _clear) when values != [],
-    do: Map.put(body, key, values)
-
-  defp put_list_choice(body, _key, _values, _clear), do: body
-
-  defp option_name("ffmpegInputArgs"), do: "ffmpeg-input-arg"
 
   defp request(method, base_url, path, body, token, json_output?) do
     url = String.to_charlist(String.trim_trailing(base_url, "/") <> path)

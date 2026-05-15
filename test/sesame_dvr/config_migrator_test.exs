@@ -44,8 +44,8 @@ defmodule SesameDvr.Config.MigratorTest do
     [camera] = decoded["cameras"]
     assert camera["source"] == "rtsp://camera-source"
     assert camera["retentionDays"] == 0.125
-    assert camera["ffmpegInputArgs"] == ["-bsf:v", "dump_extra", "-max_interleave_delta", "0"]
-    assert camera["ffmpegArgs"] == []
+    refute Map.has_key?(camera, "ffmpegInputArgs")
+    refute Map.has_key?(camera, "ffmpegArgs")
     refute Map.has_key?(camera, "membraneStorage")
 
     assert {:ok, %{changed: false}} = Migrator.migrate(path)

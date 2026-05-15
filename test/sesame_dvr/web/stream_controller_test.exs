@@ -416,7 +416,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     on_exit(fn -> FFprobeStore.clear(busy_name) end)
 
-    assert FFprobeStore.reserve(busy_name, "rtsp://example.invalid/busy", [], 60_000, 1) == :ok
+    assert FFprobeStore.reserve(busy_name, "rtsp://example.invalid/busy", 60_000, 1) == :ok
 
     conn = conn(:post, "/api/streams/#{camera.name}/ffprobe") |> Router.call([])
 

@@ -34,7 +34,6 @@ defmodule SesameDvr.Streams do
     enabled: "enabled",
     retention_days: "retentionDays",
     disable_audio: "disableAudio",
-    ffmpeg_input_args: "ffmpegInputArgs",
     ingest_producer: "ingestProducer",
     auth_mode: "authMode",
     auth_token: "authToken"
@@ -303,7 +302,6 @@ defmodule SesameDvr.Streams do
       ingestStats: Map.get(runtime, :ingest_stats, %{}),
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
-      ffmpegInputArgs: camera.ffmpeg_input_args,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: Producer.name(config, camera),
       onvifStatus: Map.get(onvif_statuses, camera.name),

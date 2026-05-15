@@ -30,20 +30,18 @@ defmodule SesameDvr.Camera.FFprobeStore do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
 
-  def reserve(camera_name, source, ffmpeg_input_args, min_interval_ms)
-      when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) and
-             is_integer(min_interval_ms) do
-    reserve(camera_name, source, ffmpeg_input_args, min_interval_ms, :infinity)
+  def reserve(camera_name, source, min_interval_ms)
+      when is_binary(camera_name) and is_binary(source) and is_integer(min_interval_ms) do
+    reserve(camera_name, source, min_interval_ms, :infinity)
   end
 
-  def reserve(camera_name, source, ffmpeg_input_args, min_interval_ms, max_concurrency)
-      when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) and
-             is_integer(min_interval_ms) and
+  def reserve(camera_name, source, min_interval_ms, max_concurrency)
+      when is_binary(camera_name) and is_binary(source) and is_integer(min_interval_ms) and
              (max_concurrency == :infinity or
                 (is_integer(max_concurrency) and max_concurrency > 0)) do
     GenServer.call(
       __MODULE__,
-      {:reserve, camera_name, source, ffmpeg_input_args, min_interval_ms, max_concurrency}
+      {:reserve, camera_name, source, min_interval_ms, max_concurrency}
     )
   end
 
@@ -51,24 +49,19 @@ defmodule SesameDvr.Camera.FFprobeStore do
     GenServer.call(__MODULE__, {:put, camera_name, info})
   end
 
-  def complete(camera_name, source, ffmpeg_input_args, info)
-      when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) and
-             is_map(info) do
-    GenServer.call(__MODULE__, {:complete, camera_name, source, ffmpeg_input_args, info})
+  def complete(camera_name, source, info)
+      when is_binary(camera_name) and is_binary(source) and is_map(info) do
+    GenServer.call(__MODULE__, {:complete, camera_name, source, info})
   end
 
-  def put_runtime_metadata(camera_name, source, ffmpeg_input_args, metadata)
-      when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) and
-             is_map(metadata) do
-    GenServer.call(
-      __MODULE__,
-      {:put_runtime_metadata, camera_name, source, ffmpeg_input_args, metadata}
-    )
+  def put_runtime_metadata(camera_name, source, metadata)
+      when is_binary(camera_name) and is_binary(source) and is_map(metadata) do
+    GenServer.call(__MODULE__, {:put_runtime_metadata, camera_name, source, metadata})
   end
 
-  def cancel(camera_name, source, ffmpeg_input_args)
-      when is_binary(camera_name) and is_binary(source) and is_list(ffmpeg_input_args) do
-    GenServer.call(__MODULE__, {:cancel, camera_name, source, ffmpeg_input_args})
+  def cancel(camera_name, source)
+      when is_binary(camera_name) and is_binary(source) do
+    GenServer.call(__MODULE__, {:cancel, camera_name, source})
   end
 
   def get(camera_name) when is_binary(camera_name) do
@@ -107,7 +100,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
 
   @impl true
   def handle_call(
-        {:reserve, camera_name, source, ffmpeg_input_args, min_interval_ms, max_concurrency},
+        {:reserve, camera_name, source, min_interval_ms, max_concurrency},
         _from,
         state
       ) do
@@ -116,10 +109,10 @@ defmodule SesameDvr.Camera.FFprobeStore do
     entry = Map.get(state.entries, camera_name, %{})
 
     cond do
-      same_probe?(entry, source, ffmpeg_input_args) and Map.get(entry, :running) ->
+      same_probe?(entry, source) and Map.get(entry, :running) ->
         {:reply, {:skip, :running}, state}
 
-      same_probe?(entry, source, ffmpeg_input_args) and
+      same_probe?(entry, source) and
           recent?(Map.get(entry, :completed_at_ms), now_ms, min_interval_ms) ->
         {:reply, {:skip, :recent}, state}
 
@@ -130,7 +123,6 @@ defmodule SesameDvr.Camera.FFprobeStore do
         next_entry =
           entry
           |> Map.put(:source, source)
-          |> Map.put(:ffmpeg_input_args, ffmpeg_input_args)
           |> Map.put(:running, true)
           |> Map.put(:started_at_ms, now_ms)
 
@@ -151,14 +143,13 @@ defmodule SesameDvr.Camera.FFprobeStore do
   end
 
   @impl true
-  def handle_call({:complete, camera_name, source, ffmpeg_input_args, info}, _from, state) do
+  def handle_call({:complete, camera_name, source, info}, _from, state) do
     entry = Map.get(state.entries, camera_name, %{})
 
-    if entry == %{} or same_probe?(entry, source, ffmpeg_input_args) do
+    if entry == %{} or same_probe?(entry, source) do
       next_entry =
         entry
         |> Map.put(:source, source)
-        |> Map.put(:ffmpeg_input_args, ffmpeg_input_args)
         |> Map.put(:info, normalize_info(info))
         |> Map.put(:running, false)
         |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
@@ -171,7 +162,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
 
   @impl true
   def handle_call(
-        {:put_runtime_metadata, camera_name, source, ffmpeg_input_args, metadata},
+        {:put_runtime_metadata, camera_name, source, metadata},
         _from,
         state
       ) do
@@ -182,14 +173,13 @@ defmodule SesameDvr.Camera.FFprobeStore do
       is_nil(info) ->
         {:reply, :unavailable, state}
 
-      current_info_sufficient?(entry, source, ffmpeg_input_args) ->
+      current_info_sufficient?(entry, source) ->
         {:reply, :current, state}
 
       true ->
         next_entry =
           entry
           |> Map.put(:source, source)
-          |> Map.put(:ffmpeg_input_args, ffmpeg_input_args)
           |> Map.put(:info, normalize_info(info))
           |> Map.put(:running, false)
           |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
@@ -199,10 +189,10 @@ defmodule SesameDvr.Camera.FFprobeStore do
   end
 
   @impl true
-  def handle_call({:cancel, camera_name, source, ffmpeg_input_args}, _from, state) do
+  def handle_call({:cancel, camera_name, source}, _from, state) do
     entry = Map.get(state.entries, camera_name, %{})
 
-    if same_probe?(entry, source, ffmpeg_input_args) do
+    if same_probe?(entry, source) do
       {:reply, :ok, put_entry(state, camera_name, Map.put(entry, :running, false))}
     else
       {:reply, :ok, state}
@@ -336,7 +326,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
       not Map.has_key?(entry, :source) ->
         Map.get(entry, :info)
 
-      same_probe?(entry, camera.source, camera.ffmpeg_input_args) ->
+      same_probe?(entry, camera.source) ->
         Map.get(entry, :info)
 
       true ->
@@ -344,8 +334,8 @@ defmodule SesameDvr.Camera.FFprobeStore do
     end
   end
 
-  defp current_info_sufficient?(entry, source, ffmpeg_input_args) do
-    with true <- same_probe?(entry, source, ffmpeg_input_args),
+  defp current_info_sufficient?(entry, source) do
+    with true <- same_probe?(entry, source),
          %{status: "ok", videoCodec: codec, videoWidth: width, videoHeight: height}
          when is_binary(codec) and is_integer(width) and width > 0 and is_integer(height) and
                 height > 0 <- summarize_info(Map.get(entry, :info)) do
@@ -355,9 +345,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
     end
   end
 
-  defp same_probe?(entry, source, ffmpeg_input_args) do
-    Map.get(entry, :source) == source and Map.get(entry, :ffmpeg_input_args) == ffmpeg_input_args
-  end
+  defp same_probe?(entry, source), do: Map.get(entry, :source) == source
 
   defp runtime_metadata_info(source, metadata) do
     streams =
@@ -630,7 +618,6 @@ defmodule SesameDvr.Camera.FFprobeStore do
   defp normalize_entry(entry) when is_map(entry) do
     %{
       source: string_key(entry, "source"),
-      ffmpeg_input_args: string_list_key(entry, "ffmpegInputArgs"),
       info: normalize_info(map_key(entry, "info")),
       running: false,
       completed_at_ms: System.monotonic_time(:millisecond)
@@ -650,7 +637,6 @@ defmodule SesameDvr.Camera.FFprobeStore do
   defp serializable_entry(entry) do
     %{
       "source" => Map.get(entry, :source),
-      "ffmpegInputArgs" => Map.get(entry, :ffmpeg_input_args, []),
       "info" => Map.get(entry, :info)
     }
   end
@@ -676,13 +662,6 @@ defmodule SesameDvr.Camera.FFprobeStore do
     case map_key(map, key) do
       value when is_binary(value) -> value
       _other -> nil
-    end
-  end
-
-  defp string_list_key(map, key) do
-    case map_key(map, key) do
-      values when is_list(values) -> Enum.filter(values, &is_binary/1)
-      _other -> []
     end
   end
 end
