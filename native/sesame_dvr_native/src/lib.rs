@@ -39,6 +39,7 @@ const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
 const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
 const INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 30_000;
+const HLS_LIVE_EOF_RETRY_DELAY_MS: u64 = 250;
 const H264_NAL_SPS: u8 = 7;
 const H264_NAL_PPS: u8 = 8;
 const HEVC_NAL_VPS: u8 = 32;
@@ -1349,6 +1350,24 @@ fn input_eof_reason(config: &IngestConfig, shared: &SharedState) -> Option<Strin
     }
 }
 
+fn retry_hls_playlist_eof(config: &IngestConfig, shared: &SharedState) -> Result<bool, String> {
+    if !hls_playlist_source(&config.source) {
+        return Ok(false);
+    }
+
+    if shared.stop.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+
+    if input_watchdog_timed_out(shared, unix_epoch_ms()) {
+        shared.input_watchdog_abort.store(true, Ordering::Relaxed);
+        return Err("input_watchdog_timeout".to_string());
+    }
+
+    thread::sleep(Duration::from_millis(HLS_LIVE_EOF_RETRY_DELAY_MS));
+    Ok(true)
+}
+
 fn read_input_packet(
     ictx: &mut format::context::Input,
 ) -> Result<Option<(usize, Packet)>, ffmpeg::Error> {
@@ -1633,6 +1652,15 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
         let Some((ist_index, packet)) = next_packet else {
+            match retry_hls_playlist_eof(&config, &shared) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(reason) => {
+                    ingest_result = Err(reason);
+                    break;
+                }
+            }
+
             if let Some(reason) = input_eof_reason(&config, &shared) {
                 ingest_result = Err(reason);
             }
@@ -1738,6 +1766,12 @@ fn probe_output_video_header_before_write(
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
         let Some((ist_index, packet)) = next_packet else {
+            match retry_hls_playlist_eof(config, shared) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(reason) => return Err(reason),
+            }
+
             if let Some(reason) = input_eof_reason(config, shared) {
                 return Err(reason);
             }
@@ -1882,6 +1916,15 @@ fn run_archive_fmp4_direct(
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
         let Some((ist_index, packet)) = next_packet else {
+            match retry_hls_playlist_eof(&config, &shared) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(reason) => {
+                    ingest_result = Err(reason);
+                    break;
+                }
+            }
+
             if let Some(reason) = input_eof_reason(&config, &shared) {
                 ingest_result = Err(reason);
             }
@@ -2145,6 +2188,12 @@ fn probe_output_aac_header_before_write(
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
 
         let Some((ist_index, packet)) = next_packet else {
+            match retry_hls_playlist_eof(config, shared) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(reason) => return Err(reason),
+            }
+
             if let Some(reason) = input_eof_reason(config, shared) {
                 return Err(reason);
             }
