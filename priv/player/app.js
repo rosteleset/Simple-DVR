@@ -246,6 +246,36 @@
     els.topOverlay?.classList.add("has-back-button");
   }
 
+  function handleBackButtonClick(event) {
+    if (!state.backUrl || window.parent === window) return;
+    event.preventDefault();
+
+    const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    let acknowledged = false;
+    const fallbackTimer = window.setTimeout(() => {
+      if (acknowledged) return;
+      navigateTopToBackUrl();
+    }, 250);
+    const handleAck = (messageEvent) => {
+      const data = messageEvent.data || {};
+      if (!data || data.type !== "sesame-dvr:player-back-ack" || data.id !== id) return;
+      acknowledged = true;
+      window.clearTimeout(fallbackTimer);
+      window.removeEventListener("message", handleAck);
+    };
+
+    window.addEventListener("message", handleAck);
+    window.parent.postMessage({ type: "sesame-dvr:player-back", id, url: state.backUrl }, "*");
+  }
+
+  function navigateTopToBackUrl() {
+    try {
+      window.top.location.href = state.backUrl;
+    } catch (_error) {
+      window.location.href = state.backUrl;
+    }
+  }
+
   function observeControlsHeight() {
     updateControlsPanelHeight();
     if (!els.controls || typeof ResizeObserver !== "function") return;
@@ -344,6 +374,7 @@
   function wireEvents() {
     els.playToggle.addEventListener("click", () => guarded(togglePlayback));
     els.centerPlay.addEventListener("click", () => guarded(togglePlayback));
+    els.backButton?.addEventListener("click", handleBackButtonClick);
     els.liveButton.addEventListener("click", () => guarded(activateLive));
     els.status?.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -427,7 +458,12 @@
     window.addEventListener("resize", redrawInitialPreview);
     window.addEventListener("resize", updateControlsPanelHeight);
     window.addEventListener("resize", updateFullscreenControlsVisibility);
-    window.addEventListener("beforeunload", cleanup);
+    window.addEventListener("pagehide", handlePageHide);
+  }
+
+  function handlePageHide(event) {
+    if (event.persisted) return;
+    cleanup({ unloading: true });
   }
 
   async function loadInitialPreview() {
@@ -3178,7 +3214,7 @@
     els.jumpInput.value = toDatetimeLocal(unix);
   }
 
-  function stopHls() {
+  function stopHls(options = {}) {
     clearPlaybackWatchdog();
     if (state.hls) {
       state.hls.destroy();
@@ -3187,10 +3223,10 @@
     state.hlsContext = null;
     els.video.pause();
     els.video.removeAttribute("src");
-    els.video.load();
+    if (!options.unloading) els.video.load();
   }
 
-  function stopWebRtc() {
+  function stopWebRtc(options = {}) {
     const context = state.webrtcContext;
     if (!context) return;
     state.webrtcContext = null;
@@ -3214,13 +3250,13 @@
     if (els.video.srcObject === context.media) {
       els.video.pause();
       els.video.srcObject = null;
-      els.video.load();
+      if (!options.unloading) els.video.load();
     }
   }
 
-  function cleanup() {
-    stopWebRtc();
-    stopHls();
+  function cleanup(options = {}) {
+    stopWebRtc(options);
+    stopHls(options);
     if (state.rangeTimer) window.clearInterval(state.rangeTimer);
     if (state.rangeGrowthTimer) window.clearInterval(state.rangeGrowthTimer);
     if (state.rangesLoadTimer) window.clearTimeout(state.rangesLoadTimer);
