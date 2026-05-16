@@ -287,7 +287,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert Map.has_key?(hours, "2026/04/27/12")
   end
 
-  test "short multi-volume retention scans filesystem when hour index is stale", %{
+  test "short multi-volume retention trusts hour index and avoids filesystem scan", %{
     dvr_root: dvr_root
   } do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
@@ -312,11 +312,21 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     Cleaner.cleanup(config, now_ms)
 
-    refute File.exists?(expired_after_index)
+    assert File.exists?(expired_after_index)
     assert File.exists?(retained)
 
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(Path.dirname(retained))
     assert filename == Path.basename(retained)
+
+    assert {:ok, _index} =
+             HourIndex.rebuild(camera.name, "2026/04/27/12", Path.dirname(retained),
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+             )
+
+    Cleaner.cleanup(config, now_ms)
+
+    refute File.exists?(expired_after_index)
+    assert File.exists?(retained)
   end
 
   test "keeps expired multi-volume hour while writer has an active segment there", %{

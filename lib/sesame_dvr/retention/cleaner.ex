@@ -15,7 +15,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
-  @hour_ms 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
@@ -63,6 +62,8 @@ defmodule SesameDvr.Retention.Cleaner do
     status_snapshot = VolumeStatus.snapshot(config, retention_volume_status_opts(opts))
     status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
     active_paths_by_volume_camera = active_write_paths_by_volume_camera(status_snapshot)
+    storage_volumes = Config.storage_volumes(config)
+    retention_catalogs = retention_catalogs_by_volume(storage_volumes)
 
     {report, catalog_changes} =
       Enum.reduce(
@@ -72,12 +73,13 @@ defmodule SesameDvr.Retention.Cleaner do
           %Camera{} = camera, {report, catalog_changes} ->
             {camera_report, camera_catalog_changes} =
               cleanup_storage_camera_with_report(
-                config,
+                storage_volumes,
                 camera,
                 now_ms,
                 retention_days_limit,
                 status_by_id,
-                active_paths_by_volume_camera
+                active_paths_by_volume_camera,
+                retention_catalogs
               )
 
             {
@@ -95,19 +97,20 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp cleanup_storage_camera_with_report(
-         %Config{} = config,
+         storage_volumes,
          %Camera{} = camera,
          now_ms,
          retention_days_limit,
          status_by_id,
-         active_paths_by_volume_camera
-       ) do
+         active_paths_by_volume_camera,
+         retention_catalogs
+       )
+       when is_list(storage_volumes) do
     case effective_retention_days(camera.retention_days, retention_days_limit) do
       retention_days when is_number(retention_days) ->
         retention_ms = trunc(retention_days * @day_ms)
 
-        config
-        |> Config.storage_volumes()
+        storage_volumes
         |> Enum.reduce(
           {increment_report(new_retention_report(:storage), :cameras, 1),
            new_retention_catalog_changes()},
@@ -130,7 +133,8 @@ defmodule SesameDvr.Retention.Cleaner do
                     now_ms,
                     retention_days,
                     retention_ms,
-                    active_paths
+                    active_paths,
+                    Map.get(retention_catalogs, retention_catalog_change_key(volume), :error)
                   )
 
                 {
@@ -328,14 +332,21 @@ defmodule SesameDvr.Retention.Cleaner do
          now_ms,
          retention_days,
          retention_ms,
-         active_paths
+         active_paths,
+         retention_catalog
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
 
     result =
       if File.dir?(base_dir) do
-        base_dir
-        |> StorageLayout.list_hour_dirs()
+        volume
+        |> retention_storage_hour_dirs(
+          camera_name,
+          base_dir,
+          now_ms,
+          retention_ms,
+          retention_catalog
+        )
         |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
           result =
             cleanup_storage_hour(
@@ -364,6 +375,126 @@ defmodule SesameDvr.Retention.Cleaner do
     end
 
     result
+  end
+
+  defp retention_catalogs_by_volume(volumes) when is_list(volumes) do
+    Map.new(volumes, fn volume ->
+      {retention_catalog_change_key(volume), GlobalCatalog.load(volume)}
+    end)
+  end
+
+  defp retention_storage_hour_dirs(
+         volume,
+         camera_name,
+         base_dir,
+         now_ms,
+         retention_ms,
+         {:ok, catalog}
+       ) do
+    cutoff_ms = max(now_ms - retention_ms, 0)
+
+    case retention_catalog_camera_hours(catalog, camera_name) do
+      hours when is_map(hours) and map_size(hours) > 0 ->
+        hours
+        |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
+        |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
+        |> uniq_retention_hour_dirs()
+
+      _missing_camera ->
+        StorageLayout.list_hour_dirs(base_dir)
+    end
+  end
+
+  defp retention_storage_hour_dirs(
+         _volume,
+         _camera_name,
+         base_dir,
+         _now_ms,
+         _retention_ms,
+         _catalog
+       ) do
+    StorageLayout.list_hour_dirs(base_dir)
+  end
+
+  defp retention_catalog_camera_hours(%{cameras: cameras}, camera_name) when is_map(cameras) do
+    Map.get(cameras, camera_name)
+  end
+
+  defp retention_catalog_camera_hours(_catalog, _camera_name), do: nil
+
+  defp retention_catalog_candidate_hour_dirs(hours, volume, base_dir, cutoff_ms)
+       when is_map(hours) do
+    Enum.flat_map(hours, fn {hour_key, placements} ->
+      placements = List.wrap(placements)
+
+      if catalog_hour_needs_retention?(hour_key, placements, cutoff_ms) do
+        Enum.flat_map(
+          placements,
+          &retention_catalog_placement_hour_dir(volume, base_dir, hour_key, &1)
+        )
+      else
+        []
+      end
+    end)
+  end
+
+  defp retention_catalog_placement_hour_dir(volume, base_dir, hour_key, %{hour_path: hour_path})
+       when is_binary(hour_path) do
+    hour_path =
+      case Path.type(hour_path) do
+        :absolute -> hour_path
+        _relative -> Path.join(volume.root, hour_path)
+      end
+
+    retention_existing_hour_dir(hour_key, hour_path) ++
+      retention_storage_layout_hour_dir(base_dir, hour_key)
+  end
+
+  defp retention_catalog_placement_hour_dir(_volume, base_dir, hour_key, _placement) do
+    retention_storage_layout_hour_dir(base_dir, hour_key)
+  end
+
+  defp retention_cutoff_hour_dirs(base_dir, cutoff_ms) do
+    with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(cutoff_ms),
+         hour_key <- Path.dirname(relative),
+         true <- StorageLayout.valid_hour_key?(hour_key) do
+      retention_storage_layout_hour_dir(base_dir, hour_key)
+    else
+      _other -> []
+    end
+  end
+
+  defp retention_storage_layout_hour_dir(base_dir, hour_key) do
+    case StorageLayout.hour_dir_for_key(base_dir, hour_key) do
+      {:ok, hour_dir} -> [hour_dir]
+      :error -> []
+    end
+  end
+
+  defp retention_existing_hour_dir(hour_key, hour_path)
+       when is_binary(hour_key) and is_binary(hour_path) do
+    with true <- StorageLayout.valid_hour_key?(hour_key),
+         {:ok, %{type: :directory}} <- File.stat(hour_path) do
+      [%{hour_key: hour_key, path: hour_path, metadata: %{}}]
+    else
+      _other -> []
+    end
+  end
+
+  defp uniq_retention_hour_dirs(hour_dirs) when is_list(hour_dirs) do
+    hour_dirs
+    |> Enum.uniq_by(&{&1.hour_key, Path.expand(&1.path)})
+    |> Enum.sort_by(& &1.hour_key)
+  end
+
+  defp catalog_hour_needs_retention?(hour_key, placements, cutoff_ms) do
+    case StorageLayout.hour_end_ms(hour_key) do
+      {:ok, hour_end_ms} when hour_end_ms < cutoff_ms ->
+        true
+
+      _other ->
+        Enum.any?(placements, &placement_needs_retention?(&1, cutoff_ms))
+    end
   end
 
   defp cleanup_storage_hour(
@@ -550,12 +681,8 @@ defmodule SesameDvr.Retention.Cleaner do
     HourIndex.load(hour_path)
   end
 
-  defp retention_hour_segments(hour_path, retention_ms, active_paths) do
-    if retention_ms < @hour_ms or active_path_under?(active_paths, hour_path) do
-      :error
-    else
-      retention_hour_index_segments(hour_path)
-    end
+  defp retention_hour_segments(hour_path, _retention_ms, _active_paths) do
+    retention_hour_index_segments(hour_path)
   end
 
   defp cleanup_storage_index_segment(
@@ -907,7 +1034,7 @@ defmodule SesameDvr.Retention.Cleaner do
         Map.new(hours, fn {hour_key, placements} ->
           placements =
             Enum.map(placements, fn placement ->
-              if placement_needs_retention?(placement, cutoff_ms) do
+              if catalog_hour_needs_retention?(hour_key, [placement], cutoff_ms) do
                 Map.put(placement, :retention_pending, true)
               else
                 placement

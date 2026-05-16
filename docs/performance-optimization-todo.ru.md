@@ -1,6 +1,6 @@
 # TODO: оптимизация CPU Sesame DVR
 
-Дата актуализации: 2026-05-07.
+Дата актуализации: 2026-05-16.
 
 Этот документ оставлен как текущий список CPU follow-up после очистки
 production runtime. Исторические заметки по удаленным ingest/backend
@@ -168,6 +168,15 @@ production runtime. Исторические заметки по удаленн�
   `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` при постоянном ingest.
   Production A/B: сравнить `ArchiveIndexQueue` reductions/sec и частоту
   изменения `/var/dvr/.sesame-dvr/global_segment_catalog.term` до/после.
+- `Retention.Cleaner` больше не делает полный `list_hour_dirs` по дереву
+  каждой камеры на обычном cleanup tick. Для explicit storage список часов на
+  удаление строится из per-volume `global_segment_catalog.term`: полностью
+  истекшие часы определяются по hour key, частично истекший boundary hour
+  проверяется по summary и `.hour_index*.term`. Список файлов внутри часа
+  берётся из hour-index и этот же index обновляется после удаления. Полный
+  filesystem scan оставлен только как fallback для отсутствующего/битого
+  catalog или камеры, которой ещё нет в catalog; исторически stale hour-index
+  чинится явным rebuild, а не сканом на каждом cleanup tick.
 
 План H.265/HEVC WebRTC:
 
