@@ -314,6 +314,33 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  def delete_segments_from_index(camera, hour_key, hour_path, index, filenames, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(index) and is_list(filenames) do
+    filenames =
+      filenames
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    cond do
+      MapSet.size(filenames) == 0 ->
+        {:ok, index}
+
+      not is_list(Map.get(index, :segments)) ->
+        rebuild(camera, hour_key, hour_path, opts)
+
+      true ->
+        existing_segments = Map.get(index, :segments)
+        segments = Enum.reject(existing_segments, &MapSet.member?(filenames, &1.filename))
+
+        if length(segments) == length(existing_segments) do
+          {:ok, index}
+        else
+          persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts)
+        end
+    end
+  end
+
   def upsert_segment(camera, hour_key, hour_path, segment_attrs, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_map(segment_attrs) do

@@ -567,7 +567,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     {result, index_update_mode} =
       case retention_hour_segments(hour_path, retention_ms, active_paths) do
-        {:ok, %{segments: segments}} ->
+        {:ok, %{segments: segments} = hour_index} ->
           result =
             Enum.reduce_while(segments, result, fn segment, result ->
               case cleanup_storage_index_segment(
@@ -585,7 +585,7 @@ defmodule SesameDvr.Retention.Cleaner do
               end
             end)
 
-          {result, :indexed}
+          {result, {:indexed, hour_index}}
 
         _error ->
           result =
@@ -619,8 +619,13 @@ defmodule SesameDvr.Retention.Cleaner do
 
       index_result =
         case index_update_mode do
-          :indexed ->
-            HourIndex.delete_segments(camera_name, hour_key, hour_path, deleted_filenames,
+          {:indexed, hour_index} ->
+            HourIndex.delete_segments_from_index(
+              camera_name,
+              hour_key,
+              hour_path,
+              hour_index,
+              deleted_filenames,
               fingerprint_samples: false,
               hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
             )
