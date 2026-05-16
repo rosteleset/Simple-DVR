@@ -486,7 +486,7 @@ defmodule SesameDvr.Retention.Cleaner do
         |> MapSet.difference(before_deleted_segment_paths)
         |> Enum.map(&Path.basename/1)
 
-      _ =
+      index_result =
         case index_update_mode do
           :indexed ->
             HourIndex.delete_segments(camera_name, hour_key, hour_path, deleted_filenames,
@@ -501,12 +501,17 @@ defmodule SesameDvr.Retention.Cleaner do
             )
         end
 
+      result =
+        put_changed_hour_index(result, volume, camera_name, hour_key, hour_path, index_result)
+
       remove_empty_dir(Path.join(hour_path, ".previews"))
       remove_empty_dir(hour_path)
       prune_empty_parent_dirs(hour_path, base_dir)
-    end
 
-    result
+      result
+    else
+      result
+    end
   end
 
   defp active_write_paths_by_volume_camera(status_snapshot) do
@@ -718,13 +723,35 @@ defmodule SesameDvr.Retention.Cleaner do
     camera_path = ArchiveStorage.camera_path(volume, camera_name)
     deleted_hour_keys = result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort()
 
-    hour_updates =
+    changed_hour_key_set =
       result.changed_hour_keys
       |> MapSet.difference(result.deleted_hour_keys)
+
+    stored_updates =
+      result
+      |> Map.get(:changed_hour_indexes, %{})
+      |> Map.values()
+      |> Enum.reduce(%{}, fn
+        %{camera: ^camera_name, hour_key: hour_key} = update, acc ->
+          if MapSet.member?(changed_hour_key_set, hour_key) do
+            Map.put(acc, hour_key, update)
+          else
+            acc
+          end
+
+        _other, acc ->
+          acc
+      end)
+
+    hour_updates =
+      changed_hour_key_set
       |> MapSet.to_list()
       |> Enum.sort()
       |> Enum.flat_map(fn hour_key ->
-        retention_catalog_hour_update(volume, camera_name, camera_path, hour_key)
+        case Map.fetch(stored_updates, hour_key) do
+          {:ok, update} -> [update]
+          :error -> retention_catalog_hour_update(volume, camera_name, camera_path, hour_key)
+        end
       end)
 
     new_retention_catalog_changes()
@@ -746,6 +773,34 @@ defmodule SesameDvr.Retention.Cleaner do
     else
       _other -> []
     end
+  end
+
+  defp put_changed_hour_index(
+         result,
+         volume,
+         camera_name,
+         hour_key,
+         hour_path,
+         {:ok, hour_index}
+       )
+       when is_map(hour_index) do
+    update = %{
+      camera: camera_name,
+      hour_key: hour_key,
+      hour_path: hour_path,
+      hour_index: retention_catalog_hour_index(hour_index)
+    }
+
+    key = {volume.id, camera_name, hour_key, hour_path}
+    Map.update!(result, :changed_hour_indexes, &Map.put(&1, key, update))
+  end
+
+  defp put_changed_hour_index(result, _volume, _camera_name, _hour_key, _hour_path, _other) do
+    result
+  end
+
+  defp retention_catalog_hour_index(hour_index) when is_map(hour_index) do
+    Map.take(hour_index, [:generation, :folder_fingerprint, :summary])
   end
 
   defp new_retention_catalog_changes, do: %{}
@@ -992,6 +1047,7 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
       changed_hour_keys: MapSet.new(),
+      changed_hour_indexes: %{},
       deleted_dir_count: 0,
       deleted_file_count: 0,
       deleted_bytes: 0,
