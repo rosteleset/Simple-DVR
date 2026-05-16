@@ -358,6 +358,100 @@ body.admin-auth-locked {
   overflow: hidden;
 }
 
+body.modal-open {
+  overflow: hidden;
+}
+
+.confirm-modal[hidden] {
+  display: none;
+}
+
+.confirm-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 2100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.confirm-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: rgba(9, 13, 20, 0.55);
+  cursor: default;
+  backdrop-filter: blur(6px);
+}
+
+.confirm-modal-card {
+  position: relative;
+  width: min(560px, 100%);
+  display: grid;
+  gap: 14px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+}
+
+.confirm-modal-head,
+.confirm-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.confirm-modal-head h2,
+.confirm-modal-message,
+.confirm-modal-note {
+  margin: 0;
+}
+
+.confirm-modal-message,
+.confirm-modal-note {
+  color: var(--muted);
+}
+
+.confirm-modal-list {
+  max-height: 150px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  list-style: none;
+  color: var(--text);
+}
+
+.confirm-modal-list:empty {
+  display: none;
+}
+
+.confirm-modal-list li + li {
+  margin-top: 4px;
+}
+
+.confirm-modal-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.confirm-modal-check input {
+  width: auto;
+  margin-top: 3px;
+  flex: none;
+}
+
 .global-config-form {
   display: grid;
   gap: 14px;

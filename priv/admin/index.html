@@ -1253,6 +1253,33 @@
       </section>
     </main>
 
+    <div class="confirm-modal" id="stream-delete-dialog" hidden>
+      <button class="confirm-modal-backdrop" id="stream-delete-backdrop" type="button" aria-label="Закрыть" data-i18n-aria-label="close"></button>
+      <section class="confirm-modal-card" role="dialog" aria-modal="true" aria-labelledby="stream-delete-title">
+        <div class="confirm-modal-head">
+          <div>
+            <p class="eyebrow" data-i18n="dangerZone">Опасная операция</p>
+            <h2 id="stream-delete-title">Удалить поток</h2>
+          </div>
+        </div>
+        <p class="confirm-modal-message" id="stream-delete-message"></p>
+        <ul class="confirm-modal-list" id="stream-delete-list"></ul>
+        <label class="confirm-modal-check">
+          <input id="stream-delete-confirm" type="checkbox" />
+          <span id="stream-delete-confirm-label"></span>
+        </label>
+        <label class="confirm-modal-check">
+          <input id="stream-delete-purge" type="checkbox" />
+          <span id="stream-delete-purge-label"></span>
+        </label>
+        <p class="confirm-modal-note" id="stream-delete-purge-note"></p>
+        <div class="button-row confirm-modal-actions">
+          <button id="stream-delete-cancel" type="button" data-i18n="cancel">Отмена</button>
+          <button id="stream-delete-submit" type="button" class="danger" data-i18n="delete">Удалить</button>
+        </div>
+      </section>
+    </div>
+
     <footer class="app-copyright" aria-label="Copyright">Copyright Sesameware FZ-LLC 2026</footer>
     <button class="scroll-top-button" id="scroll-top-button" type="button" aria-label="Наверх" title="Наверх" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 5 12l1.4 1.4L11 8.8V20h2V8.8l4.6 4.6L19 12z" /></svg>

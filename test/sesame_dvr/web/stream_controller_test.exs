@@ -710,6 +710,96 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert :error = Store.fetch_camera(name)
   end
 
+  test "delete stream with purge removes archive files", %{camera: camera} do
+    config = Store.get()
+    camera_segments_dir = Config.segment_camera_path(config, camera.name)
+    camera_previews_dir = Config.preview_camera_path(config, camera.name)
+    camera_ingest_dir = Path.join([Config.segments_root(config), "_ingest", camera.name])
+
+    segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.m4s"])
+    preview_file = Path.join([camera_previews_dir, "preview.jpg"])
+    ingest_file = Path.join(camera_ingest_dir, "partial.tmp")
+
+    File.mkdir_p!(Path.dirname(segment_file))
+    File.mkdir_p!(Path.dirname(preview_file))
+    File.mkdir_p!(Path.dirname(ingest_file))
+    File.write!(segment_file, "segment")
+    File.write!(preview_file, "preview")
+    File.write!(ingest_file, "partial")
+
+    delete_conn = conn(:delete, "/api/streams/#{camera.name}?purge=true") |> Router.call([])
+
+    assert delete_conn.status == 200
+
+    assert %{
+             "name" => camera_name,
+             "deleted" => true,
+             "archivePurged" => true,
+             "purge" => %{"status" => "deleted", "deletedPaths" => deleted_paths}
+           } = Jason.decode!(delete_conn.resp_body)
+
+    assert camera_name == camera.name
+    assert deleted_paths >= 3
+    refute File.exists?(camera_segments_dir)
+    refute File.exists?(camera_previews_dir)
+    refute File.exists?(camera_ingest_dir)
+    assert :error = Store.fetch_camera(camera.name)
+  end
+
+  test "bulk delete with purge removes archive files", %{camera: camera} do
+    config = Store.get()
+    camera_segments_dir = Config.segment_camera_path(config, camera.name)
+    camera_previews_dir = Config.preview_camera_path(config, camera.name)
+    camera_ingest_dir = Path.join([Config.segments_root(config), "_ingest", camera.name])
+
+    segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.m4s"])
+    preview_file = Path.join([camera_previews_dir, "preview.jpg"])
+    ingest_file = Path.join(camera_ingest_dir, "partial.tmp")
+
+    File.mkdir_p!(Path.dirname(segment_file))
+    File.mkdir_p!(Path.dirname(preview_file))
+    File.mkdir_p!(Path.dirname(ingest_file))
+    File.write!(segment_file, "segment")
+    File.write!(preview_file, "preview")
+    File.write!(ingest_file, "partial")
+
+    bulk_conn =
+      conn(
+        :post,
+        "/api/streams/bulk",
+        Jason.encode!(%{
+          "action" => "delete",
+          "names" => [camera.name],
+          "purgeArchive" => true
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert bulk_conn.status == 202
+    assert %{"id" => job_id, "action" => "delete"} = Jason.decode!(bulk_conn.resp_body)
+
+    assert %{
+             "status" => "completed",
+             "results" => [
+               %{
+                 "status" => "ok",
+                 "result" => %{
+                   "name" => camera_name,
+                   "deleted" => true,
+                   "archivePurged" => true
+                 }
+               }
+             ]
+           } = wait_bulk_job(job_id)
+
+    assert camera_name == camera.name
+    refute File.exists?(camera_segments_dir)
+    refute File.exists?(camera_previews_dir)
+    refute File.exists?(camera_ingest_dir)
+    assert :error = Store.fetch_camera(camera.name)
+  end
+
   test "metadata-only stream updates do not restart ingest", %{camera: camera} do
     EventLogStore.clear()
     assert [] = EventLogStore.list(10)

@@ -17,7 +17,10 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Onvif
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Storage.ActiveWrites
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
 
@@ -116,20 +119,24 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def bulk(%{"action" => action, "names" => names}) when is_binary(action) and is_list(names) do
+  def bulk(%{"action" => action, "names" => names} = payload)
+      when is_binary(action) and is_list(names) do
     with {:ok, normalized_action} <- normalize_bulk_action(action),
          {:ok, normalized_names} <- normalize_bulk_names(names),
          {:ok, job} <- BulkJobStore.create(normalized_action, normalized_names) do
+      run_action = bulk_run_action(normalized_action, payload)
+
       EventLogStore.append(:info, "Bulk stream action queued: #{normalized_action}", %{
         source: "streams",
         event: "bulk_action_queued",
         job: job.id,
         action: normalized_action,
+        runAction: run_action,
         count: length(normalized_names)
       })
 
       case Task.Supervisor.start_child(SesameDvr.BulkTaskSupervisor, fn ->
-             run_bulk_job(job.id, normalized_action, normalized_names)
+             run_bulk_job(job.id, run_action, normalized_names)
            end) do
         {:ok, _pid} ->
           {:ok, job}
@@ -183,20 +190,141 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def delete(name) when is_binary(name) do
-    with {:ok, camera} <- Store.delete_camera(name),
-         :ok <- Manager.stop(name) do
+  def delete(name, opts \\ []) when is_binary(name) do
+    purge_archive? = Keyword.get(opts, :purge_archive, false)
+
+    with {:ok, camera} <- Store.fetch_camera(name),
+         config <- Store.get(),
+         :ok <- Manager.stop(name),
+         {:ok, purge_result} <- maybe_purge_archive(config, camera.name, purge_archive?),
+         {:ok, camera} <- Store.delete_camera(name) do
       RuntimeState.clear(name)
       :ok = FFprobeStore.clear(name)
 
       EventLogStore.append(:warning, "Stream deleted: #{camera.name}", %{
         source: "streams",
         event: "stream_deleted",
-        camera: camera.name
+        camera: camera.name,
+        purgeArchive: purge_archive?,
+        purge: purge_result
       })
 
-      {:ok, %{name: camera.name, deleted: true}}
+      {:ok,
+       %{name: camera.name, deleted: true, archivePurged: purge_archive?, purge: purge_result}}
+    else
+      :error -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp maybe_purge_archive(_config, _camera_name, false) do
+    {:ok, %{status: "skipped"}}
+  end
+
+  defp maybe_purge_archive(config, camera_name, true) do
+    removals =
+      config
+      |> archive_purge_paths(camera_name)
+      |> Enum.map(&remove_archive_path/1)
+
+    failures = Enum.filter(removals, &(&1.status == "error"))
+
+    if failures == [] do
+      catalog_failures = purge_archive_catalogs(config, camera_name)
+      CatalogReader.clear_cache()
+      HourIndexCache.clear()
+
+      {:ok,
+       %{
+         status: "deleted",
+         deletedPaths: Enum.count(removals, &(&1.status == "deleted")),
+         skippedPaths: Enum.count(removals, &(&1.status == "skipped")),
+         failed: [],
+         catalogFailures: catalog_failures
+       }}
+    else
+      {:error,
+       {:archive_purge_failed,
+        %{
+          status: "failed",
+          deletedPaths: Enum.count(removals, &(&1.status == "deleted")),
+          skippedPaths: Enum.count(removals, &(&1.status == "skipped")),
+          failed: failures
+        }}}
+    end
+  end
+
+  defp archive_purge_paths(config, camera_name) do
+    volumes = Config.storage_volumes(config)
+
+    segment_paths =
+      [
+        {Config.segments_root(config), Config.segment_camera_path(config, camera_name)},
+        {ArchiveStorage.segments_root(config), ArchiveStorage.camera_path(config, camera_name)}
+      ] ++
+        Enum.map(volumes, fn volume ->
+          {ArchiveStorage.segments_root(volume), ArchiveStorage.camera_path(volume, camera_name)}
+        end)
+
+    ingest_paths =
+      [
+        {Config.segments_root(config),
+         Path.join([Config.segments_root(config), "_ingest", camera_name])},
+        {ArchiveStorage.segments_root(config),
+         Path.join([ArchiveStorage.segments_root(config), "_ingest", camera_name])}
+      ] ++
+        Enum.map(volumes, fn volume ->
+          segments_root = ArchiveStorage.segments_root(volume)
+          {segments_root, Path.join([segments_root, "_ingest", camera_name])}
+        end)
+
+    preview_paths = [
+      {Config.previews_root(config), Config.preview_camera_path(config, camera_name)}
+    ]
+
+    (segment_paths ++ ingest_paths ++ preview_paths)
+    |> Enum.map(fn {root, path} -> {Path.expand(root), Path.expand(path)} end)
+    |> Enum.uniq_by(fn {_root, path} -> path end)
+  end
+
+  defp remove_archive_path({root, path}) do
+    cond do
+      not safe_child_path?(root, path) ->
+        %{path: path, status: "error", reason: "unsafe_path"}
+
+      not File.exists?(path) ->
+        %{path: path, status: "skipped", reason: "missing"}
+
+      true ->
+        case File.rm_rf(path) do
+          {:ok, removed} ->
+            %{path: path, status: "deleted", entries: length(removed)}
+
+          {:error, failed_path, reason} ->
+            %{
+              path: path,
+              status: "error",
+              failedPath: failed_path,
+              reason: inspect(reason)
+            }
+        end
+    end
+  end
+
+  defp safe_child_path?(root, path) when is_binary(root) and is_binary(path) do
+    path != root and String.starts_with?(path, root <> "/")
+  end
+
+  defp purge_archive_catalogs(config, camera_name) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.map(fn volume ->
+      case GlobalCatalog.delete_camera(volume, camera_name) do
+        :ok -> nil
+        {:error, reason} -> %{volumeId: volume.id, reason: inspect(reason)}
+      end
+    end)
+    |> Enum.reject(&is_nil/1)
   end
 
   def start(name) when is_binary(name) do
@@ -740,6 +868,7 @@ defmodule SesameDvr.Streams do
   defp run_bulk_action("stop", name), do: stop(name)
   defp run_bulk_action("disable", name), do: disable(name)
   defp run_bulk_action("delete", name), do: delete(name)
+  defp run_bulk_action("delete_purge", name), do: delete(name, purge_archive: true)
 
   defp run_bulk_names(job_id, action, names) when action in ["start", "stop"] do
     names
@@ -930,6 +1059,28 @@ defmodule SesameDvr.Streams do
         @default_bulk_runtime_concurrency
     end
   end
+
+  defp bulk_run_action("delete", payload) do
+    if truthy_bulk_flag(
+         Map.get(payload, "purgeArchive") || Map.get(payload, "purge_archive") ||
+           Map.get(payload, "purge")
+       ) do
+      "delete_purge"
+    else
+      "delete"
+    end
+  end
+
+  defp bulk_run_action(action, _payload), do: action
+
+  defp truthy_bulk_flag(true), do: true
+  defp truthy_bulk_flag(value) when is_integer(value), do: value != 0
+
+  defp truthy_bulk_flag(value) when is_binary(value) do
+    (value |> String.trim() |> String.downcase()) in ["1", "true", "yes", "on"]
+  end
+
+  defp truthy_bulk_flag(_value), do: false
 
   defp normalize_bulk_action(action) do
     action = String.trim(action)

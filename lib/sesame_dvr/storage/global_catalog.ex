@@ -152,6 +152,21 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     end
   end
 
+  def delete_camera(%Volume{} = volume, camera) when is_binary(camera) do
+    case load(volume) do
+      {:ok, catalog} ->
+        catalog =
+          catalog
+          |> Map.put(:updated_at_unix, System.system_time(:second))
+          |> Map.put(:cameras, Map.delete(catalog.cameras, camera))
+
+        save(volume, catalog)
+
+      :error ->
+        :ok
+    end
+  end
+
   def build(%Volume{} = volume, opts \\ []) do
     segments_root = ArchiveStorage.segments_root(volume)
     progress = Keyword.get(opts, :progress)

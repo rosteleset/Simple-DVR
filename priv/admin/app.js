@@ -433,6 +433,18 @@
     enableStream: document.getElementById("enable-stream"),
     disableStream: document.getElementById("disable-stream"),
     deleteStream: document.getElementById("delete-stream"),
+    streamDeleteDialog: document.getElementById("stream-delete-dialog"),
+    streamDeleteBackdrop: document.getElementById("stream-delete-backdrop"),
+    streamDeleteTitle: document.getElementById("stream-delete-title"),
+    streamDeleteMessage: document.getElementById("stream-delete-message"),
+    streamDeleteList: document.getElementById("stream-delete-list"),
+    streamDeleteConfirm: document.getElementById("stream-delete-confirm"),
+    streamDeleteConfirmLabel: document.getElementById("stream-delete-confirm-label"),
+    streamDeletePurge: document.getElementById("stream-delete-purge"),
+    streamDeletePurgeLabel: document.getElementById("stream-delete-purge-label"),
+    streamDeletePurgeNote: document.getElementById("stream-delete-purge-note"),
+    streamDeleteCancel: document.getElementById("stream-delete-cancel"),
+    streamDeleteSubmit: document.getElementById("stream-delete-submit"),
     toast: document.getElementById("toast")
   };
 
@@ -3773,6 +3785,100 @@
     state.bulkSelection = new Set(selectedBulkNames());
   }
 
+  function confirmStreamDeletion(names) {
+    const streamNames = Array.isArray(names) ? names.filter(Boolean) : [];
+    if (streamNames.length === 0) {
+      return Promise.resolve({ confirmed: false, purgeArchive: false });
+    }
+
+    if (!els.streamDeleteDialog) {
+      const message =
+        streamNames.length === 1
+          ? tr("confirmDeleteStream", "Удалить поток {name}?", { name: streamNames[0] })
+          : tr("confirmDeleteSelectedStreams", "Удалить выбранные потоки ({count})?", { count: streamNames.length });
+      return Promise.resolve({ confirmed: window.confirm(message), purgeArchive: false });
+    }
+
+    const isBulk = streamNames.length > 1;
+    const previewNames = streamNames.slice(0, 12);
+    const overflowCount = Math.max(0, streamNames.length - previewNames.length);
+
+    els.streamDeleteTitle.textContent = isBulk
+      ? tr("deleteSelectedStreamsTitle", "Удалить выбранные потоки")
+      : tr("deleteStreamTitle", "Удалить поток");
+    els.streamDeleteMessage.textContent = isBulk
+      ? tr(
+          "deleteSelectedStreamsMessage",
+          "Будет удалено {count} поток(ов) из конфигурации. Runtime выбранных потоков будет остановлен.",
+          { count: streamNames.length }
+        )
+      : tr(
+          "deleteStreamMessage",
+          "Поток {name} будет удалён из конфигурации. Runtime этого потока будет остановлен.",
+          { name: streamNames[0] }
+        );
+    els.streamDeleteConfirmLabel.textContent = isBulk
+      ? tr("confirmSelectedStreamsDeletionCheckbox", "Подтверждаю удаление {count} поток(ов)", { count: streamNames.length })
+      : tr("confirmStreamDeletionCheckbox", "Подтверждаю удаление потока {name}", { name: streamNames[0] });
+    els.streamDeletePurgeLabel.textContent = isBulk
+      ? tr("purgeSelectedStreamFilesCheckbox", "Также удалить архивы, превью и индексы выбранных потоков")
+      : tr("purgeStreamFilesCheckbox", "Также удалить архив, превью и индексы этого потока");
+    els.streamDeletePurgeNote.textContent = tr(
+      "purgeStreamFilesNote",
+      "Удаление файлов необратимо и очищает данные потока на всех настроенных volumes."
+    );
+
+    els.streamDeleteList.replaceChildren(
+      ...previewNames.map((name) => {
+        const item = document.createElement("li");
+        item.textContent = name;
+        return item;
+      })
+    );
+    if (overflowCount > 0) {
+      const item = document.createElement("li");
+      item.textContent = tr("andMoreListItem", "- и ещё {count}", { count: overflowCount });
+      els.streamDeleteList.appendChild(item);
+    }
+
+    els.streamDeleteConfirm.checked = false;
+    els.streamDeletePurge.checked = false;
+    els.streamDeleteSubmit.disabled = true;
+    els.streamDeleteDialog.hidden = false;
+    document.body.classList.add("modal-open");
+
+    return new Promise((resolve) => {
+      const cleanup = () => {
+        els.streamDeleteDialog.hidden = true;
+        document.body.classList.remove("modal-open");
+        els.streamDeleteConfirm.removeEventListener("change", updateSubmit);
+        els.streamDeleteCancel.removeEventListener("click", cancel);
+        els.streamDeleteBackdrop.removeEventListener("click", cancel);
+        els.streamDeleteSubmit.removeEventListener("click", submit);
+        document.removeEventListener("keydown", keydown);
+      };
+      const close = (result) => {
+        cleanup();
+        resolve(result);
+      };
+      const updateSubmit = () => {
+        els.streamDeleteSubmit.disabled = !els.streamDeleteConfirm.checked;
+      };
+      const cancel = () => close({ confirmed: false, purgeArchive: false });
+      const submit = () => close({ confirmed: true, purgeArchive: els.streamDeletePurge.checked });
+      const keydown = (event) => {
+        if (event.key === "Escape") cancel();
+      };
+
+      els.streamDeleteConfirm.addEventListener("change", updateSubmit);
+      els.streamDeleteCancel.addEventListener("click", cancel);
+      els.streamDeleteBackdrop.addEventListener("click", cancel);
+      els.streamDeleteSubmit.addEventListener("click", submit);
+      document.addEventListener("keydown", keydown);
+      els.streamDeleteConfirm.focus();
+    });
+  }
+
   function updateBulkToolbar() {
     const selected = selectedBulkNames();
     const visibleCount = pageStreams().length;
@@ -3795,9 +3901,15 @@
   async function bulkAction(action) {
     const names = selectedBulkNames();
     if (names.length === 0) throw new Error(tr("noSelectedStreams", "Нет выбранных потоков"));
-    if (action === "delete" && !window.confirm(tr("confirmDeleteSelectedStreams", "Удалить выбранные потоки ({count})?", { count: names.length }))) return;
 
-    const initialJob = await jsonApi("/api/streams/bulk", "POST", { action, names });
+    const payload = { action, names };
+    if (action === "delete") {
+      const decision = await confirmStreamDeletion(names);
+      if (!decision.confirmed) return;
+      if (decision.purgeArchive) payload.purgeArchive = true;
+    }
+
+    const initialJob = await jsonApi("/api/streams/bulk", "POST", payload);
     state.bulkJob = initialJob;
     updateBulkToolbar();
     toast(tr("bulkJobQueued", "Задача {action} поставлена: {count} поток(ов)", { action: bulkActionNoun(action), count: names.length }));
@@ -4838,7 +4950,8 @@
           apiItem(tr("apiRestartRuntime", "Рестарт runtime"), "POST", `/api/streams/${name}/restart`),
           apiItem(tr("apiEnableConfig", "Включить в config"), "POST", `/api/streams/${name}/enable`),
           apiItem(tr("apiDisableConfig", "Выключить в config"), "POST", `/api/streams/${name}/disable`),
-          apiItem(tr("apiDeleteStream", "Удалить поток"), "DELETE", `/api/streams/${name}`)
+          apiItem(tr("apiDeleteStream", "Удалить поток"), "DELETE", `/api/streams/${name}`),
+          apiItem(tr("apiDeleteStreamWithFiles", "Удалить поток с файлами"), "DELETE", `/api/streams/${name}?purge=true`)
         ]
       }
     ];
@@ -8741,9 +8854,15 @@
     }));
     els.deleteStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
-      if (!window.confirm(tr("confirmDeleteStream", "Удалить поток {name}?", { name: stream.name }))) return;
-      await api(`/api/streams/${encodeURIComponent(stream.name)}`, { method: "DELETE" });
-      toast(tr("streamDeleted", "Поток удалён"));
+      const decision = await confirmStreamDeletion([stream.name]);
+      if (!decision.confirmed) return;
+      const query = decision.purgeArchive ? "?purge=true" : "";
+      await api(`/api/streams/${encodeURIComponent(stream.name)}${query}`, { method: "DELETE" });
+      toast(
+        decision.purgeArchive
+          ? tr("streamDeletedWithFiles", "Поток удалён вместе с файлами")
+          : tr("streamDeleted", "Поток удалён")
+      );
       resetPlayerState();
       state.selectedName = null;
       state.preferredSelectedName = null;

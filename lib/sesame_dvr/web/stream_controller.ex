@@ -78,7 +78,10 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   def delete(conn, name) do
-    case Streams.delete(name) do
+    conn = Plug.Conn.fetch_query_params(conn)
+    purge_archive? = truthy_param?(conn.params["purge"] || conn.params["purgeArchive"])
+
+    case Streams.delete(name, purge_archive: purge_archive?) do
       {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
       {:error, reason} -> send_error(conn, reason)
     end
@@ -156,6 +159,9 @@ defmodule SesameDvr.Web.StreamController do
     end
   end
 
+  defp truthy_param?(value) when value in [true, "true", "1", "yes", "on"], do: true
+  defp truthy_param?(_value), do: false
+
   defp send_error(conn, :not_found) do
     ControllerHelpers.send_json(conn, 404, %{error: "stream_not_found"})
   end
@@ -183,6 +189,10 @@ defmodule SesameDvr.Web.StreamController do
       retentionDays: retention_days,
       limit: limit
     })
+  end
+
+  defp send_error(conn, {:archive_purge_failed, report}) do
+    ControllerHelpers.send_json(conn, 500, %{error: "archive_purge_failed", purge: report})
   end
 
   defp send_error(conn, :invalid_json) do
