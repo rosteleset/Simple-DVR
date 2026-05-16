@@ -64,60 +64,177 @@ defmodule SesameDvr.Retention.Cleaner do
     status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
     active_paths_by_volume_camera = active_write_paths_by_volume_camera(status_snapshot)
 
-    Enum.reduce(config.cameras, new_retention_report(:storage), fn
-      %Camera{} = camera, report ->
-        camera_report =
-          case effective_retention_days(camera.retention_days, retention_days_limit) do
-            retention_days when is_number(retention_days) ->
-              retention_ms = trunc(retention_days * @day_ms)
-
-              config
-              |> Config.storage_volumes()
-              |> Enum.reduce(
-                increment_report(new_retention_report(:storage), :cameras, 1),
-                fn volume, report ->
-                  report = increment_report(report, :volume_placements, 1)
-
-                  case Map.get(status_by_id, volume.id) do
-                    %{online: true, readOnly: false} ->
-                      active_paths =
-                        Map.get(
-                          active_paths_by_volume_camera,
-                          {volume.id, camera.name},
-                          MapSet.new()
-                        )
-
-                      result =
-                        cleanup_storage_volume_camera(
-                          volume,
-                          camera,
-                          now_ms,
-                          retention_days,
-                          retention_ms,
-                          active_paths
-                        )
-
-                      report
-                      |> increment_report(:online_placements, 1)
-                      |> merge_cleanup_result(result)
-
-                    _status ->
-                      mark_retention_pending(volume, camera.name, now_ms, retention_ms)
-                      increment_report(report, :pending_placements, 1)
-                  end
-                end
+    {report, catalog_changes} =
+      Enum.reduce(
+        config.cameras,
+        {new_retention_report(:storage), new_retention_catalog_changes()},
+        fn
+          %Camera{} = camera, {report, catalog_changes} ->
+            {camera_report, camera_catalog_changes} =
+              cleanup_storage_camera_with_report(
+                config,
+                camera,
+                now_ms,
+                retention_days_limit,
+                status_by_id,
+                active_paths_by_volume_camera
               )
 
-            nil ->
-              new_retention_report(:storage)
-              |> increment_report(:cameras, 1)
-              |> increment_report(:retention_skipped_cameras, 1)
+            {
+              merge_retention_reports(report, camera_report),
+              merge_retention_catalog_changes(catalog_changes, camera_catalog_changes)
+            }
+
+          _other, acc ->
+            acc
+        end
+      )
+
+    flush_retention_catalog_changes(catalog_changes)
+    report
+  end
+
+  defp cleanup_storage_camera_with_report(
+         %Config{} = config,
+         %Camera{} = camera,
+         now_ms,
+         retention_days_limit,
+         status_by_id,
+         active_paths_by_volume_camera
+       ) do
+    case effective_retention_days(camera.retention_days, retention_days_limit) do
+      retention_days when is_number(retention_days) ->
+        retention_ms = trunc(retention_days * @day_ms)
+
+        config
+        |> Config.storage_volumes()
+        |> Enum.reduce(
+          {increment_report(new_retention_report(:storage), :cameras, 1),
+           new_retention_catalog_changes()},
+          fn volume, {report, catalog_changes} ->
+            report = increment_report(report, :volume_placements, 1)
+
+            case Map.get(status_by_id, volume.id) do
+              %{online: true, readOnly: false} ->
+                active_paths =
+                  Map.get(
+                    active_paths_by_volume_camera,
+                    {volume.id, camera.name},
+                    MapSet.new()
+                  )
+
+                result =
+                  cleanup_storage_volume_camera(
+                    volume,
+                    camera,
+                    now_ms,
+                    retention_days,
+                    retention_ms,
+                    active_paths
+                  )
+
+                {
+                  report
+                  |> increment_report(:online_placements, 1)
+                  |> merge_cleanup_result(result),
+                  catalog_changes
+                  |> merge_retention_catalog_changes(
+                    retention_catalog_changes_for_result(volume, camera.name, result)
+                  )
+                }
+
+              _status ->
+                mark_retention_pending(volume, camera.name, now_ms, retention_ms)
+                {increment_report(report, :pending_placements, 1), catalog_changes}
+            end
           end
+        )
 
-        merge_retention_reports(report, camera_report)
+      nil ->
+        {
+          new_retention_report(:storage)
+          |> increment_report(:cameras, 1)
+          |> increment_report(:retention_skipped_cameras, 1),
+          new_retention_catalog_changes()
+        }
+    end
+  end
 
-      _other, report ->
-        report
+  defp new_retention_catalog_changes, do: %{}
+
+  defp merge_retention_catalog_changes(left, right) when is_map(left) and is_map(right) do
+    Map.merge(left, right, fn _volume_id, left_changes, right_changes ->
+      %{
+        volume: left_changes.volume,
+        deletes_by_camera:
+          merge_delete_hours_by_camera(
+            left_changes.deletes_by_camera,
+            right_changes.deletes_by_camera
+          ),
+        hour_updates: left_changes.hour_updates ++ right_changes.hour_updates
+      }
+    end)
+  end
+
+  defp merge_delete_hours_by_camera(left, right) do
+    Map.merge(left, right, fn _camera_name, left_hours, right_hours ->
+      MapSet.union(left_hours, right_hours)
+    end)
+  end
+
+  defp retention_catalog_changes_for_result(volume, camera_name, result) do
+    deleted_hour_keys =
+      result.deleted_hour_keys
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    changed_hour_keys =
+      result.changed_hour_keys
+      |> MapSet.difference(result.deleted_hour_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    hour_updates =
+      changed_hour_keys
+      |> Enum.flat_map(fn hour_key ->
+        case retention_catalog_hour_update(volume, camera_name, hour_key) do
+          nil -> []
+          update -> [update]
+        end
+      end)
+
+    if deleted_hour_keys == [] and hour_updates == [] do
+      new_retention_catalog_changes()
+    else
+      %{
+        volume.id => %{
+          volume: volume,
+          deletes_by_camera: %{camera_name => MapSet.new(deleted_hour_keys)},
+          hour_updates: hour_updates
+        }
+      }
+    end
+  end
+
+  defp retention_catalog_hour_update(volume, camera_name, hour_key) do
+    camera_path = ArchiveStorage.camera_path(volume, camera_name)
+
+    with {:ok, %{path: hour_path}} <- StorageLayout.hour_dir_for_key(camera_path, hour_key),
+         {:ok, index} <- load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
+      %{camera: camera_name, hour_key: hour_key, hour_path: hour_path, hour_index: index}
+    else
+      _other -> nil
+    end
+  end
+
+  defp flush_retention_catalog_changes(catalog_changes) when is_map(catalog_changes) do
+    Enum.each(catalog_changes, fn {_volume_id, changes} ->
+      _ =
+        GlobalCatalog.apply_retention_changes(
+          changes.volume,
+          changes.deletes_by_camera,
+          changes.hour_updates
+        )
     end)
   end
 
@@ -321,7 +438,6 @@ defmodule SesameDvr.Retention.Cleaner do
       end
 
     if result.deleted? do
-      update_storage_catalog_after_retention(volume, camera_name, base_dir, result)
       notify_archive_retention_deleted(camera_name, retention_days, result)
     end
 
@@ -669,29 +785,6 @@ defmodule SesameDvr.Retention.Cleaner do
       Map.update!(result, :changed_hour_keys, &MapSet.put(&1, hour_key))
     else
       result
-    end
-  end
-
-  defp update_storage_catalog_after_retention(volume, camera_name, camera_path, result) do
-    deleted_hour_keys = result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort()
-    changed_hour_keys = result.changed_hour_keys |> MapSet.difference(result.deleted_hour_keys)
-
-    _ = GlobalCatalog.delete_hours(volume, camera_name, deleted_hour_keys)
-
-    changed_hour_keys
-    |> MapSet.to_list()
-    |> Enum.sort()
-    |> Enum.each(fn hour_key ->
-      update_storage_catalog_hour(volume, camera_name, camera_path, hour_key)
-    end)
-  end
-
-  defp update_storage_catalog_hour(volume, camera_name, camera_path, hour_key) do
-    with {:ok, %{path: hour_path}} <- StorageLayout.hour_dir_for_key(camera_path, hour_key),
-         {:ok, index} <- load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
-      _ = GlobalCatalog.upsert_hour(volume, camera_name, hour_key, hour_path, index)
-    else
-      _other -> :ok
     end
   end
 

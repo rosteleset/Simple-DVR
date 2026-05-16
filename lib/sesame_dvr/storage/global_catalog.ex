@@ -167,6 +167,48 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     end)
   end
 
+  defp normalize_delete_hours_by_camera(deletes_by_camera) when is_map(deletes_by_camera) do
+    Enum.reduce(deletes_by_camera, %{}, fn
+      {camera, hour_keys}, acc when is_binary(camera) ->
+        hour_key_set =
+          hour_keys
+          |> normalize_delete_hour_keys()
+          |> MapSet.new()
+
+        if MapSet.size(hour_key_set) == 0 do
+          acc
+        else
+          Map.put(acc, camera, hour_key_set)
+        end
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp normalize_delete_hour_keys(%MapSet{} = hour_keys), do: MapSet.to_list(hour_keys)
+
+  defp normalize_delete_hour_keys(hour_keys) when is_list(hour_keys),
+    do: Enum.filter(hour_keys, &is_binary/1)
+
+  defp normalize_delete_hour_keys(hour_key) when is_binary(hour_key), do: [hour_key]
+  defp normalize_delete_hour_keys(_other), do: []
+
+  defp apply_deleted_hours(cameras, deletes_by_camera) when is_map(cameras) do
+    Enum.reduce(deletes_by_camera, cameras, fn {camera, hour_key_set}, cameras ->
+      camera_hours =
+        cameras
+        |> Map.get(camera, %{})
+        |> Map.drop(MapSet.to_list(hour_key_set))
+
+      if map_size(camera_hours) == 0 do
+        Map.delete(cameras, camera)
+      else
+        Map.put(cameras, camera, camera_hours)
+      end
+    end)
+  end
+
   defp upsert_hour_update(
          %Volume{} = volume,
          %{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index},
@@ -233,6 +275,38 @@ defmodule SesameDvr.Storage.GlobalCatalog do
           :ok
       end
     end)
+  end
+
+  def apply_retention_changes(%Volume{} = volume, deletes_by_camera, hour_updates, opts \\ [])
+      when is_map(deletes_by_camera) and is_list(hour_updates) do
+    deletes_by_camera = normalize_delete_hours_by_camera(deletes_by_camera)
+    hour_updates = normalize_hour_updates(hour_updates)
+
+    if map_size(deletes_by_camera) == 0 and hour_updates == [] do
+      :ok
+    else
+      with_write_lock(volume, fn ->
+        catalog =
+          case load(volume) do
+            {:ok, catalog} -> catalog
+            :error -> empty_catalog(volume)
+          end
+
+        cameras =
+          catalog.cameras
+          |> apply_deleted_hours(deletes_by_camera)
+          |> then(fn cameras ->
+            Enum.reduce(hour_updates, cameras, &upsert_hour_update(volume, &1, &2))
+          end)
+
+        catalog =
+          catalog
+          |> Map.put(:updated_at_unix, System.system_time(:second))
+          |> Map.put(:cameras, cameras)
+
+        save(volume, catalog, opts)
+      end)
+    end
   end
 
   def build(%Volume{} = volume, opts \\ []) do
