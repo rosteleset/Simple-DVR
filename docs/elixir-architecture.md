@@ -147,7 +147,8 @@ slow paths that need it: out-of-order insertion, hour rotation, incremental
 refresh, targeted reconciliation, or replacement of an hour.
 Hour-directory metadata follows the same pattern: segment appends mark the hour
 dirty, and exact filesystem `stat` metadata is refreshed in a small batch after
-segment-event batches and before slow paths instead of on every segment event.
+enough append events accumulate or before slow paths instead of on every segment
+event.
 
 Segment indexes check current/previous hour metadata every 10 seconds as a
 guard against missed filesystem events. `SegmentWatcher` intentionally debounces

@@ -148,7 +148,8 @@ monotonic append сегмента инкрементально обновляе�
 incremental refresh, targeted reconciliation или замена hour.
 Metadata hour-директорий работает по тому же принципу: segment append помечает
 hour dirty, а точный filesystem `stat` обновляется небольшой пачкой после
-batch segment events и перед slow paths, не на каждый segment event.
+накопления достаточного числа append-событий или перед slow paths, не на каждый
+segment event.
 
 Подробная логика работы индекса описана отдельно:
 [segment-index.ru.md](./segment-index.ru.md).

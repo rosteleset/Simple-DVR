@@ -98,8 +98,8 @@ production runtime. Исторические заметки по удаленн�
   `pending_segment_paths`/`:apply_pending_segment_paths` был возвращен;
 - оставлена оптимизация `hour_metadata`: на каждый segment append индекс теперь
   только помечает hour dirty, а filesystem `stat` dirty hour-директорий делает
-  пачкой после применения batch segment events. Это убирает per-segment
-  `File.stat` из hot path;
+  пачкой после накопления достаточного числа append-событий или на slow paths.
+  Это убирает per-segment `File.stat` из hot path;
 - после deploy на `6f0d3bc0135e` сервис был `active`, `ffprobe` процессов не
   было, `792/792` enabled streams вернулись в `running`;
 - BEAM profile после исправления: первый срез показал общий BEAM около

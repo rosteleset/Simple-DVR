@@ -325,7 +325,7 @@ per-hour list на каждый закрытый segment.
 
 Точный `File.stat` для dirty hours выполняется позже пачкой:
 
-- после применения batch segment events;
+- после накопления достаточного числа append-событий;
 - при full refresh;
 - при reconciliation scan/missing result.
 

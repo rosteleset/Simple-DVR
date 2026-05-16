@@ -4,6 +4,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   use GenServer
 
   @segment_apply_batch_size 100
+  @metadata_sync_segment_count 100
   @catalog_hot_overlay_min_entries 64
   @catalog_hot_overlay_live_window_multiplier 2
   @catalog_hot_overlay_trim_multiplier 2
@@ -286,6 +287,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         heap_shrink_token: nil,
         hour_metadata: %{},
         hour_metadata_dirty_keys: MapSet.new(),
+        dirty_segment_count: 0,
         reconciliation_in_progress: false,
         reconcile_queue: [],
         reconcile_current: nil,
@@ -635,7 +637,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       if map_size(state.pending_segment_paths) > 0 do
         schedule_segment_apply(state)
       else
-        sync_dirty_hour_metadata(state)
+        state
       end
 
     state
@@ -2423,6 +2425,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         recent_hour_keys: data.recent_hour_keys,
         hour_metadata: current_hour_metadata(state.camera_path),
         hour_metadata_dirty_keys: MapSet.new(),
+        dirty_segment_count: 0,
         entries_array: combined.entries_array,
         total_count: combined.total_count,
         latest_entry: combined.latest_entry,
@@ -2933,7 +2936,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp finalize_segment_entry(state, entry) do
-    update_hour_metadata_for_entry(state, entry)
+    state
+    |> update_hour_metadata_for_entry(entry)
+    |> maybe_sync_dirty_hour_metadata()
   end
 
   defp fast_append_segment_entry(state, hour_key, entry) do
@@ -3339,9 +3344,20 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  defp maybe_sync_dirty_hour_metadata(%{dirty_segment_count: count} = state) do
+    count = count + 1
+    state = %{state | dirty_segment_count: count}
+
+    if count >= @metadata_sync_segment_count do
+      sync_dirty_hour_metadata(state)
+    else
+      state
+    end
+  end
+
   defp sync_dirty_hour_metadata(%{hour_metadata_dirty_keys: dirty_keys} = state) do
     if MapSet.size(dirty_keys) == 0 do
-      state
+      %{state | dirty_segment_count: 0}
     else
       hour_metadata =
         Enum.reduce(dirty_keys, state.hour_metadata, fn hour_key, acc ->
@@ -3351,7 +3367,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
           end
         end)
 
-      %{state | hour_metadata: hour_metadata, hour_metadata_dirty_keys: MapSet.new()}
+      %{
+        state
+        | hour_metadata: hour_metadata,
+          hour_metadata_dirty_keys: MapSet.new(),
+          dirty_segment_count: 0
+      }
     end
   end
 
