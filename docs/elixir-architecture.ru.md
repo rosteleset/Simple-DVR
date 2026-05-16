@@ -134,12 +134,12 @@ JPEG preview генерируются только при включенном `
 4. `DVR.SegmentWatcher` маршрутизирует завершенные `.fmp4` файлы и события
    новых hour-директорий к нужной камере.
 5. `DVR.SegmentIndex` применяет обычные monotonic append events через fast-path,
-   инкрементально обновляет recent ranges и сохраняет компактные snapshots.
+   инкрементально обновляет recent ranges и держит горячий индекс в памяти.
    Full или targeted reconciliation остаются для runtime start,
    retention/archive events, watcher fallback и debug/recovery.
 
 В hot path `SegmentIndex` source of truth для live reads, archive range reads и
-snapshot persistence — это `entries_array`. `recent_hour_entries` является
+hot in-memory reads — это `entries_array`. `recent_hour_entries` является
 derived view для более медленных reconciliation/update paths. Обычный
 monotonic append сегмента инкрементально обновляет `entries_array`,
 `latest_entry` и `ranges`, но не переписывает per-hour list на каждый сегмент;
@@ -147,8 +147,8 @@ monotonic append сегмента инкрементально обновляе�
 лениво перед slow paths, которым она нужна: out-of-order insert, hour rotation,
 incremental refresh, targeted reconciliation или замена hour.
 Metadata hour-директорий работает по тому же принципу: segment append помечает
-hour dirty, а точный filesystem `stat` обновляется небольшой пачкой перед
-snapshot persistence, не на каждый segment event.
+hour dirty, а точный filesystem `stat` обновляется небольшой пачкой после
+batch segment events и перед slow paths, не на каждый segment event.
 
 Подробная логика работы индекса описана отдельно:
 [segment-index.ru.md](./segment-index.ru.md).
@@ -350,7 +350,7 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
   также даёт основной MP4 archive export remuxer.
 - `DVR.SegmentWatcher`: один root `inotifywait` watcher для
   `dvrRoot/segments`.
-- `DVR.SegmentIndex`: per-camera in-memory archive index со snapshots,
+- `DVR.SegmentIndex`: per-camera in-memory archive index,
   event-driven append, lazy sync recent-hour view, targeted reconciliation и
   hibernation.
 - `DVR.StorageLayout`: парсит archive `.fmp4` и HLS fMP4 `.m4s` layouts.

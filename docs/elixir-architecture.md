@@ -133,12 +133,12 @@ back to the nearest available JPEG preview when the exact minute is missing.
 4. `DVR.SegmentWatcher` routes completed `.fmp4` files and new hour-directory
    events to the right camera.
 5. `DVR.SegmentIndex` applies normal monotonic append events through a fast
-   path, updates recent ranges incrementally, and persists compact snapshots.
+   path, updates recent ranges incrementally, and keeps the hot index in memory.
    Full or targeted reconciliation is still available for runtime start,
    retention/archive events, watcher fallback, and debug recovery.
 
 On the SegmentIndex hot path, `entries_array` is the source of truth for
-live reads, archive range reads, and snapshot persistence. `recent_hour_entries`
+live reads, archive range reads, and hot in-memory reads. `recent_hour_entries`
 is a derived view used by slower reconciliation/update paths. Normal monotonic
 segment appends update `entries_array`, `latest_entry`, and `ranges`
 incrementally and mark the recent-hour view dirty instead of rewriting the
@@ -146,8 +146,8 @@ per-hour list for every segment. The dirty view is synchronized lazily before
 slow paths that need it: out-of-order insertion, hour rotation, incremental
 refresh, targeted reconciliation, or replacement of an hour.
 Hour-directory metadata follows the same pattern: segment appends mark the hour
-dirty, and exact filesystem `stat` metadata is refreshed in a small batch before
-snapshot persistence instead of on every segment event.
+dirty, and exact filesystem `stat` metadata is refreshed in a small batch after
+segment-event batches and before slow paths instead of on every segment event.
 
 Segment indexes check current/previous hour metadata every 10 seconds as a
 guard against missed filesystem events. `SegmentWatcher` intentionally debounces
@@ -357,9 +357,9 @@ noticeable CPU.
   libavformat/libavcodec ingest through Rustler NIF with internal codec
   discovery; also provides the first-choice MP4 archive export remuxer.
 - `DVR.SegmentWatcher`: one root `inotifywait` watcher for `dvrRoot/segments`.
-- `DVR.SegmentIndex`: per-camera in-memory archive index with snapshots,
-  event-driven append, lazy recent-hour view synchronization, targeted
-  reconciliation, and hibernation.
+- `DVR.SegmentIndex`: per-camera in-memory archive index with event-driven
+  append, lazy recent-hour view synchronization, targeted reconciliation, and
+  hibernation.
 - `DVR.StorageLayout`: parses both archive `.fmp4` and HLS fMP4 `.m4s` layouts.
 - `DVR.PlaylistEntries`, `DVR.PlaylistBuilder`, `DVR.MP4SegmentInfo`: transform
   indexed segment entries into HLS playlists, including byte-range playlists

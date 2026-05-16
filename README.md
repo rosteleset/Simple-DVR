@@ -171,7 +171,6 @@ Key parameters:
 Additional DVR index runtime tuning is configured through environment variables:
 
 - `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
-- `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL`: `.segment_index.term` compression level, `0..9`, defaults to `6`. For CPU A/B, set it to `0` or `1` when snapshot size matters less than snapshot save CPU.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`: idle delay before a high-memory `SegmentIndex` process performs delayed GC/hibernate, defaults to `15000`. Set it to `0` to disable delayed heap shrink.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: per-process memory threshold for delayed `SegmentIndex` heap shrink, defaults to `67108864` bytes. Below this threshold no shrink timer is scheduled.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: max parallel stream start/stop/enable/disable runtime operations for `POST /api/streams/bulk`, defaults to `20`. Bulk enable/disable writes persistent config once per batch, then restarts affected stream runtimes with this concurrency limit. Delete remains serialized.

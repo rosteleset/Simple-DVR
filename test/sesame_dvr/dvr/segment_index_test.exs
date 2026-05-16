@@ -8,7 +8,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
-  alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
@@ -33,12 +32,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     recent_mtime_grace_ms =
       Application.get_env(:sesame_dvr, :segment_index_recent_mtime_grace_ms)
 
-    snapshot_flush_segments =
-      Application.get_env(:sesame_dvr, :segment_index_snapshot_flush_segments)
-
-    snapshot_compression_level =
-      Application.get_env(:sesame_dvr, :segment_index_snapshot_compression_level)
-
     heap_shrink_after_ms =
       Application.get_env(:sesame_dvr, :segment_index_heap_shrink_after_ms)
 
@@ -50,7 +43,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     Application.put_env(:sesame_dvr, :segment_index_event_driven, true)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_pause_ms, 1)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 50)
-    Application.put_env(:sesame_dvr, :segment_index_snapshot_flush_segments, 1)
     Application.put_env(:sesame_dvr, :segment_index_heap_shrink_after_ms, 60_000)
 
     Application.put_env(
@@ -89,8 +81,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_reconcile_pause_ms, reconcile_pause_ms)
       restore_app_env(:segment_index_reconcile_check_ms, reconcile_check_ms)
       restore_app_env(:segment_index_recent_mtime_grace_ms, recent_mtime_grace_ms)
-      restore_app_env(:segment_index_snapshot_flush_segments, snapshot_flush_segments)
-      restore_app_env(:segment_index_snapshot_compression_level, snapshot_compression_level)
       restore_app_env(:segment_index_heap_shrink_after_ms, heap_shrink_after_ms)
       restore_app_env(:segment_index_heap_shrink_threshold_bytes, heap_shrink_threshold_bytes)
       rm_rf_retry!(root)
@@ -276,7 +266,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     state = :sys.get_state(pid)
 
     assert state.catalog_storage_mode == true
-    assert state.snapshot_loaded == false
     assert state.total_count == 0
     assert :array.to_list(state.entries_array) == []
 
@@ -625,7 +614,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "reads exact m4s duration from local ffmpeg playlist", %{
+  test "reads exact m4s duration from local ffmpeg playlist for event append", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -646,15 +635,13 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     latest_entry = SegmentIndex.latest_entry(camera.name)
     assert latest_entry.duration == 3.75
 
-    camera_path = Path.join(dvr_root, camera.name)
-    wait_for_snapshot_duration(camera_path, camera.name, dvr_root, third_segment_path, 3.75)
     assert :ok = stop_supervised(SegmentIndex)
 
     {:ok, pid} = SegmentIndex.start_link(camera)
     wait_for_total_count(camera.name, 3)
 
     latest_entry = SegmentIndex.latest_entry(camera.name)
-    assert latest_entry.duration == 3.75
+    refute Map.has_key?(latest_entry, :duration)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -953,48 +940,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     wait_for_total_count(camera.name, 2)
 
     assert :sys.get_state(pid).runtime_active == true
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "loads a persisted snapshot before filesystem reconciliation", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    current_hour = local_hour_dir(0)
-    segment_path = write_segment(dvr_root, camera.name, current_hour, 0)
-    camera_path = Path.join(dvr_root, camera.name)
-
-    {:ok, pid} = SegmentIndex.start_link(camera)
-    wait_for_total_count(camera.name, 1)
-    wait_for_snapshot(camera_path, camera.name, dvr_root)
-    if Process.alive?(pid), do: GenServer.stop(pid)
-
-    File.rm!(segment_path)
-
-    {:ok, pid} = SegmentIndex.start_link(camera)
-
-    assert total_count(camera.name) == 1
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "persists snapshots with configured compression level", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    Application.put_env(:sesame_dvr, :segment_index_snapshot_compression_level, 0)
-
-    current_hour = local_hour_dir(0)
-    write_segment(dvr_root, camera.name, current_hour, 0)
-    camera_path = Path.join(dvr_root, camera.name)
-
-    {:ok, pid} = SegmentIndex.start_link(camera)
-    wait_for_total_count(camera.name, 1)
-    wait_for_snapshot(camera_path, camera.name, dvr_root)
-
-    assert <<131, tag, _rest::binary>> = File.read!(SegmentIndexSnapshot.path(camera_path))
-    refute tag == 80
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -1416,86 +1361,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     camera_name
     |> SegmentIndex.live_entries(0)
     |> Map.fetch!(:total_count)
-  end
-
-  defp wait_for_snapshot(camera_path, camera_name, dvr_root, attempts \\ 40)
-
-  defp wait_for_snapshot(_camera_path, _camera_name, _dvr_root, 0) do
-    flunk("segment index snapshot was not persisted in time")
-  end
-
-  defp wait_for_snapshot(camera_path, camera_name, dvr_root, attempts) do
-    case SegmentIndexSnapshot.load(camera_path, camera_name, dvr_root, 4) do
-      {:ok, %{entries: [_entry | _rest]}} ->
-        :ok
-
-      _other ->
-        Process.sleep(25)
-        wait_for_snapshot(camera_path, camera_name, dvr_root, attempts - 1)
-    end
-  end
-
-  defp wait_for_snapshot_duration(
-         camera_path,
-         camera_name,
-         dvr_root,
-         segment_path,
-         expected_duration,
-         attempts \\ 40
-       )
-
-  defp wait_for_snapshot_duration(
-         _camera_path,
-         _camera_name,
-         _dvr_root,
-         _segment_path,
-         _expected_duration,
-         0
-       ) do
-    flunk("segment index snapshot did not persist duration in time")
-  end
-
-  defp wait_for_snapshot_duration(
-         camera_path,
-         camera_name,
-         dvr_root,
-         segment_path,
-         expected_duration,
-         attempts
-       ) do
-    basename = Path.basename(segment_path)
-
-    case SegmentIndexSnapshot.load(camera_path, camera_name, dvr_root, 4) do
-      {:ok, %{entries: entries}} ->
-        entry = Enum.find(entries, &(Path.basename(&1.relative) == basename))
-
-        if match?(%{duration: ^expected_duration}, entry) do
-          :ok
-        else
-          Process.sleep(25)
-
-          wait_for_snapshot_duration(
-            camera_path,
-            camera_name,
-            dvr_root,
-            segment_path,
-            expected_duration,
-            attempts - 1
-          )
-        end
-
-      _other ->
-        Process.sleep(25)
-
-        wait_for_snapshot_duration(
-          camera_path,
-          camera_name,
-          dvr_root,
-          segment_path,
-          expected_duration,
-          attempts - 1
-        )
-    end
   end
 
   defp wait_for_log_event(event_name, camera_name, attempts \\ 40)

@@ -22,7 +22,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.RangeBuilder
-  alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
   alias SesameDvr.Names
@@ -292,8 +291,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
         reconcile_current: nil,
         reconcile_reason: nil,
         pending_retention_delete: empty_retention_delete(),
-        unsaved_segment_count: 0,
-        snapshot_loaded: false,
         total_count: 0,
         latest_entry: nil,
         ranges: nil,
@@ -302,7 +299,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
         archive_change_pending: false,
         archive_change_reasons: []
       }
-      |> load_snapshot()
       |> maybe_schedule_heap_shrink()
 
     if state.runtime_active and not state.catalog_storage_mode do
@@ -639,7 +635,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       if map_size(state.pending_segment_paths) > 0 do
         schedule_segment_apply(state)
       else
-        state
+        sync_dirty_hour_metadata(state)
       end
 
     state
@@ -680,7 +676,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
       next_state =
         base_state
         |> Map.put(:reconcile_reason, nil)
-        |> persist_snapshot_async()
         |> maybe_schedule_heap_shrink()
 
       schedule_next_refresh(next_state)
@@ -871,51 +866,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     case Process.info(self(), :memory) do
       {:memory, bytes} when is_integer(bytes) -> bytes
       _other -> 0
-    end
-  end
-
-  defp load_snapshot(state) do
-    if state.catalog_storage_mode do
-      state
-    else
-      result =
-        Profiling.span(
-          "dvr.segment_index.snapshot_load",
-          %{camera: state.camera.name, path: state.camera_path},
-          fn ->
-            SegmentIndexSnapshot.load(
-              state.camera_path,
-              state.camera.name,
-              state.dvr_root,
-              state.segment_duration
-            )
-          end
-        )
-
-      case result do
-        {:ok, %{entries: entries, hour_metadata: hour_metadata}} ->
-          entries = filter_valid_entries(state.camera_path, entries)
-
-          EventLogStore.append(:info, "Segment index snapshot loaded: #{state.camera.name}", %{
-            source: "segment_index",
-            event: "segment_index_snapshot_loaded",
-            camera: state.camera.name,
-            segments: length(entries)
-          })
-
-          rebuild_from_entries(
-            %{
-              state
-              | hour_metadata: normalize_hour_metadata(hour_metadata),
-                snapshot_loaded: true,
-                last_full_refresh_ms: System.monotonic_time(:millisecond)
-            },
-            entries
-          )
-
-        :error ->
-          state
-      end
     end
   end
 
@@ -1508,7 +1458,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           |> clear_archive_change()
           |> start_reconciliation(pending_archive_change_reason(base_state))
         else
-          next_state = persist_snapshot_if_needed(base_state)
+          next_state = base_state
           schedule_next_refresh(next_state)
           next_state
         end
@@ -1733,7 +1683,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           }
         )
 
-        persist_snapshot_async(next_state)
+        next_state
       else
         next_state
       end
@@ -2480,7 +2430,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
         last_full_refresh_ms: data.last_full_refresh_ms
     }
     |> maybe_rebuild_native_resource()
-    |> persist_snapshot_async()
   end
 
   defp apply_incremental_refresh(state, data) do
@@ -2669,11 +2618,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
     {:noreply, state}
   end
 
-  defp segment_apply_reply(%{unsaved_segment_count: 0} = state) do
-    {:noreply, state, :hibernate}
+  defp segment_apply_reply(state) do
+    {:noreply, state}
   end
-
-  defp segment_apply_reply(state), do: {:noreply, state}
 
   defp apply_segment_path(state, full_path, metadata) do
     Profiling.span(
@@ -2986,9 +2933,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp finalize_segment_entry(state, entry) do
-    state
-    |> update_hour_metadata_for_entry(entry)
-    |> maybe_persist_snapshot()
+    update_hour_metadata_for_entry(state, entry)
   end
 
   defp fast_append_segment_entry(state, hour_key, entry) do
@@ -3394,19 +3339,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp maybe_persist_snapshot(state) do
-    unsaved_segment_count = state.unsaved_segment_count + 1
-
-    if unsaved_segment_count >= snapshot_flush_segments() do
-      state
-      |> Map.put(:unsaved_segment_count, unsaved_segment_count)
-      |> sync_dirty_hour_metadata()
-      |> persist_snapshot_async()
-    else
-      %{state | unsaved_segment_count: unsaved_segment_count}
-    end
-  end
-
   defp sync_dirty_hour_metadata(%{hour_metadata_dirty_keys: dirty_keys} = state) do
     if MapSet.size(dirty_keys) == 0 do
       state
@@ -3421,57 +3353,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
       %{state | hour_metadata: hour_metadata, hour_metadata_dirty_keys: MapSet.new()}
     end
-  end
-
-  defp persist_snapshot_async(state) do
-    camera_path = state.camera_path
-    camera_name = state.camera.name
-    dvr_root = state.dvr_root
-    segment_duration = state.segment_duration
-    entries_array = state.entries_array
-    total_count = state.total_count
-    hour_metadata = state.hour_metadata
-    compression_level = SesameDvr.segment_index_snapshot_compression_level()
-
-    Task.start(fn ->
-      Process.flag(:priority, :low)
-      entries = entries_array_to_list(entries_array)
-
-      Profiling.span(
-        "dvr.segment_index.snapshot_save",
-        %{
-          camera: camera_name,
-          path: SegmentIndexSnapshot.path(camera_path),
-          entries: total_count,
-          compression_level: compression_level
-        },
-        fn ->
-          SegmentIndexSnapshot.save(
-            camera_path,
-            camera_name,
-            dvr_root,
-            segment_duration,
-            entries,
-            hour_metadata,
-            compression_level: compression_level
-          )
-        end
-      )
-    end)
-
-    %{state | unsaved_segment_count: 0, snapshot_loaded: true}
-  end
-
-  defp persist_snapshot_if_needed(%{snapshot_loaded: true, unsaved_segment_count: 0} = state) do
-    state
-  end
-
-  defp persist_snapshot_if_needed(state) do
-    persist_snapshot_async(state)
-  end
-
-  defp snapshot_flush_segments do
-    max(SesameDvr.segment_index_snapshot_flush_segments(), 1)
   end
 
   defp maybe_rebuild_native_resource(state) do
@@ -3738,17 +3619,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp normalize_hour_metadata(hour_metadata) do
-    Enum.reduce(hour_metadata, %{}, fn
-      {hour_key, %{mtime: mtime, size: size} = metadata}, acc
-      when is_binary(hour_key) and is_tuple(mtime) and is_integer(size) ->
-        Map.put(acc, hour_key, metadata)
-
-      _other, acc ->
-        acc
-    end)
-  end
-
   defp scan_hour_dir(camera_name, camera_path, %{hour_key: hour_key, path: hour_path}) do
     entries =
       if File.dir?(hour_path) do
@@ -3827,10 +3697,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp compact_entry(entry) when is_map(entry) do
     Map.drop(entry, [:full_path])
-  end
-
-  defp filter_valid_entries(camera_path, entries) do
-    Enum.filter(entries, &valid_segment_entry?(&1, camera_path, %{}))
   end
 
   defp valid_segment_entry?(%{layout: :archive_fmp4}, _camera_path, %{writer_committed: true}) do
@@ -3996,7 +3862,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           state
           |> replace_historical_entry(index, existing, replacement)
           |> update_hour_metadata_for_entry(replacement)
-          |> maybe_persist_snapshot()
+          |> sync_dirty_hour_metadata()
         else
           state.entries_array
           |> entries_array_to_list()
@@ -4004,7 +3870,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           |> insert_sorted_entry(entry)
           |> then(&rebuild_from_entries(state, &1))
           |> update_hour_metadata_for_entry(entry)
-          |> maybe_persist_snapshot()
+          |> sync_dirty_hour_metadata()
         end
     end
   end

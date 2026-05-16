@@ -70,8 +70,8 @@
 
 В state есть несколько разных представлений одних и тех же сегментов:
 
-- `entries_array`: главный source of truth для live reads, archive range reads
-  и snapshot persistence. Это `:array`, отсортированный по
+- `entries_array`: главный in-memory source of truth для live reads и archive
+  range reads в старом single-root runtime path. Это `:array`, отсортированный по
   `StorageLayout.entry_sort_key(entry)`.
 - `total_count`: количество валидных entries в `entries_array`.
 - `latest_entry`: последний entry для быстрых проверок и preview/status.
@@ -87,12 +87,11 @@
 - `segment_apply_scheduled`: защищает от лишних timers применения pending queue.
 - `hour_metadata`: metadata hour-директорий, используемая для reconciliation.
 - `hour_metadata_dirty_keys`: hour keys, где надо обновить metadata перед
-  snapshot, но не на каждый segment event.
+  slow path, но не на каждый segment event.
 - `refresh_in_progress`, `reconciliation_in_progress`,
   `reconcile_queue`, `reconcile_current`: состояние фонового refresh/reconcile.
 - `archive_change_pending`, `archive_change_reasons`: отложенные archive
   изменения, если refresh/reconcile уже идет.
-- `unsaved_segment_count`, `snapshot_loaded`: управление snapshot persistence.
 - `event_driven`, `watcher_available`, `polling_enabled`, `runtime_active`,
   `recent_reconciliation_enabled`: режимы работы при watcher/runtime событиях.
 
@@ -111,17 +110,9 @@
    `SesameDvr.segment_index_event_driven?/0`.
 4. Определяет `runtime_active` через `Camera.RuntimeState`, с fallback на
    `camera.enabled`.
-5. Пытается загрузить snapshot из
-   `dvrRoot/segments/<camera>/.segment_index.term`.
-6. Если snapshot валиден, фильтрует entries, rebuild'ит все derived views и
-   ставит `snapshot_loaded: true`.
-7. Если runtime активен, отправляет себе `:refresh` и планирует
+5. Если runtime активен, отправляет себе `:refresh` и планирует
    `:reconcile_check`.
-8. Уходит в `:hibernate`.
-
-Snapshot считается валидным только если совпадают `camera_name`, `dvr_root` и
-`segment_duration`. Это защищает от использования старого индекса после смены
-корневой директории или длительности сегмента.
+6. Уходит в `:hibernate`.
 
 ## Модель recent и historical
 
@@ -224,8 +215,9 @@ hour set соответствовал текущему времени. Зате�
 5. Historical targeted reconciliation.
 
 После успешного добавления вызывается `finalize_segment_entry/2`: он помечает
-hour metadata dirty и, при достижении snapshot threshold, запускает snapshot
-save.
+hour metadata dirty. Disk persistence старого `.segment_index.term` больше нет;
+для catalog storage новые segments фиксируются через `.hour_index*.term` и
+per-volume `global_segment_catalog.term`.
 
 ## Fast monotonic append
 
@@ -333,25 +325,23 @@ per-hour list на каждый закрытый segment.
 
 Точный `File.stat` для dirty hours выполняется позже пачкой:
 
-- перед snapshot flush через `sync_dirty_hour_metadata/1`;
+- после применения batch segment events;
 - при full refresh;
 - при reconciliation scan/missing result.
 
 Так `File.stat` убран из per-segment hot path.
 
-## Snapshot persistence
+## Disk persistence
 
-Snapshot лежит в:
+`.segment_index.term` удалён из runtime path. `SegmentIndex` больше не читает и
+не пишет per-camera snapshot.
 
-```text
-dvrRoot/segments/<camera>/.segment_index.term
-```
+Текущая durable модель:
 
-Формат: Erlang term binary с version `1`. Уровень сжатия задается через
-`SesameDvr.segment_index_snapshot_compression_level()`; default `6`.
-Для production CPU A/B можно поставить
-`SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0` или `1`, если
-размер `.segment_index.term` менее важен, чем CPU snapshot save.
+- segment files являются source of truth;
+- `.hour_index*.term` лежит рядом с hour folder и описывает segments одного часа;
+- per-volume `global_segment_catalog.term` хранит placement/summary часов и
+  восстанавливается из `.hour_index*.term` или segment files.
 
 ## Idle heap shrink
 
@@ -363,10 +353,11 @@ process memory. Если она выше порога, ставится отло
 GenServer в `:hibernate`.
 
 Даже когда delayed heap shrink не нужен, idle/API ветки (`init`, playlist/range
-calls, inactive refresh/reconcile checks, пустой apply queue) возвращают
+calls, inactive refresh/reconcile checks) возвращают
 `:hibernate`. Это сохраняет поведение версии `619ab73cc149`: выключенные или
 runtime-stopped индексы остаются доступными для чтения архива, но не держат
-раздутые временные heap после загрузки snapshot или коротких API-запросов.
+раздутые временные heap после bulk refresh/reconciliation или коротких
+API-запросов.
 
 Параметры:
 
@@ -374,31 +365,6 @@ runtime-stopped индексы остаются доступными для чт
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`, default `67108864`.
 
 Значение `0` у любого из параметров отключает delayed heap shrink.
-
-В snapshot сохраняются:
-
-- `camera_name`;
-- `dvr_root`;
-- `segment_duration`;
-- `saved_at_unix`;
-- compact entries;
-- `hour_metadata`.
-
-Entries сохраняются без `full_path`, только с `relative`, `unix`, `layout`,
-`unix_ms`, `hour_key`. При загрузке `full_path` восстанавливается из
-`camera_path`.
-
-`maybe_persist_snapshot/1` увеличивает `unsaved_segment_count`. Когда счетчик
-достигает `SesameDvr.segment_index_snapshot_flush_segments()`, индекс:
-
-1. Синхронизирует dirty hour metadata.
-2. Запускает low-priority `Task`.
-3. Конвертирует `entries_array` в list.
-4. Пишет snapshot через tmp file и atomic rename.
-5. Сбрасывает `unsaved_segment_count`.
-
-Snapshot также сохраняется после полного reconciliation, если есть
-несохраненные изменения или snapshot еще не был загружен.
 
 ## Refresh
 
@@ -479,7 +445,7 @@ Filesystem work обернут в
 - сбрасывает `reconciliation_in_progress`;
 - обновляет `last_full_refresh_ms`;
 - логирует completion;
-- сохраняет snapshot async;
+- синхронизирует in-memory state после применённых work items;
 - запускает отложенный archive change, если он накопился;
 - иначе планирует следующий refresh.
 
@@ -582,13 +548,10 @@ segment сам содержит init boxes и надежнее для archive pl
 - `dvr.segment_index.incremental_refresh`;
 - `dvr.segment_index.reconciliation_queue`;
 - `dvr.segment_index.reconciliation_queue_serial`;
-- `dvr.segment_index.reconcile_hour`;
-- `dvr.segment_index.snapshot_load`;
-- `dvr.segment_index.snapshot_save`.
+- `dvr.segment_index.reconcile_hour`.
 
 В `EventLogStore` пишутся события:
 
-- snapshot loaded;
 - full refresh completed;
 - archive changed;
 - reconciliation started/completed;
@@ -633,7 +596,7 @@ Native path сейчас покрывает:
 - построение archive ranges из entries в dirty CPU NIF.
 
 OTP orchestration остается в Elixir: `GenServer`, pending queue,
-reconciliation scheduling, snapshot save/load, event logging и fallback. Если
+reconciliation scheduling, event logging и fallback. Если
 NIF недоступен или возвращает ошибку, `SegmentIndex` автоматически использует
 прежнюю Elixir-реализацию.
 
@@ -647,8 +610,7 @@ NIF недоступен или возвращает ошибку, `SegmentIndex
 - Не форсировать `:hibernate` после каждого segment apply. `SegmentIndex`
   запускается с `hibernate_after`, поэтому активные камеры остаются горячими
   между сегментами, реально idle процессы всё равно уходят в hibernate, а
-  активный hot path может hibernate'иться после snapshot flush для ограничения
-  heap growth.
+  heap shrink должен оставаться отложенным, а не per-segment.
   `entries_array` является source of truth для чтения.
 - Не убирать pending queue без повторного production A/B. Direct apply из
   `handle_cast` уже проверялся и дал худший профиль reductions.
@@ -676,7 +638,7 @@ NIF недоступен или возвращает ошибку, `SegmentIndex
 - missed-event reconciliation;
 - disabled/runtime-stopped поведение;
 - retention deleted notification;
-- snapshot load/save;
+- catalog/hour-index load/save;
 - self-initializing `.fmp4`;
 - приоритет `.fmp4` над `.m4s`;
 - lazy recent sync перед out-of-order insert.

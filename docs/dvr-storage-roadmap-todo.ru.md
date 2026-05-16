@@ -73,8 +73,8 @@
   - segment file главнее index/catalog;
   - startup audit восстанавливает catalogs из volumes;
   - dirty active hours пересканируются.
-- Переход делаем сразу на новую storage model с поддержкой extraction из
-  legacy `.segment_index.term` и записью новых `.hour_index*.term`.
+- Переход делаем сразу на новую storage model: новые `.hour_index*.term`
+  восстанавливаются из segment files и существующих hour indexes.
 
 ## Текущее состояние
 
@@ -83,8 +83,7 @@
 - `Config.dvr_root` -> `Config.segments_root(config)` -> `dvrRoot/segments`;
 - ingest пишет в `dvrRoot/segments/<camera>/...`;
 - `SegmentWatcher` следит за одним root;
-- `SegmentIndex` держит полный список known entries камеры в RAM;
-- `.segment_index.term` хранит snapshot всех known entries одной камеры;
+- `SegmentIndex` держал полный список known entries камеры в RAM;
 - `PlaylistEntries` строит URL как `/dvr/<camera>/<relative>`;
 - `Router` отдаёт `/dvr/*path_parts` из одного root;
 - `Retention.Cleaner` чистит один root;
@@ -137,7 +136,6 @@ placement и заставляет держать в памяти слишком 
       init.mp4
       init-<epoch>.mp4
       init_map.json
-      .segment_index.term
 ```
 
 Legacy init files остаются внутри legacy volume. Для новых `.fmp4` отдельный
@@ -410,17 +408,12 @@ Legacy URLs may remain supported while old player/cache links exist:
   - if fingerprint stale -> rescan only this hour.
 - [x] Add invalid-term quarantine:
   - if invalid term -> quarantine/overwrite after successful scan.
-- [x] Add hour-index import from legacy snapshot entries:
-  - group entries by hour;
-  - create `.hour_index*.term` payload per hour.
-- [x] Add full legacy `.segment_index.term` migration command:
-  - read `.segment_index.term`;
-  - write `.hour_index*.term` per hour;
-  - verify against real files;
-  - fallback to filesystem scan for missing/stale entries.
+- [x] Remove obsolete per-camera snapshot migration input:
+  - `.hour_index*.term` is built from segment files;
+  - stale/missing indexes are recovered by filesystem scan.
 - [x] Add tests:
   - build hour index from scan;
-  - build hour index from legacy `.segment_index.term`;
+  - build hour index from filesystem scan;
   - stale index rebuild.
 - [x] Add tests:
   - invalid term recovery.
@@ -498,8 +491,7 @@ Legacy URLs may remain supported while old player/cache links exist:
   - find newest online hours from catalog;
   - load needed hour indexes;
   - return live window from catalog while hot cache is empty.
-- [x] Keep legacy `.segment_index.term` only as migration input, not as the new
-  primary snapshot.
+- [x] Remove per-camera snapshot as migration/runtime input.
 - [x] Add tests:
   - [x] status ranges without full entries in RAM;
   - [x] archive query across multiple volumes;
@@ -673,7 +665,7 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 - [x] SingleVolume -> new storage layer:
   - [x] normalize legacy root as volume;
-  - [x] build `.hour_index*.term` from legacy `.segment_index.term` and filesystem;
+  - [x] build `.hour_index*.term` from filesystem scan;
   - [x] write per-volume catalog;
   - [x] switch read path to catalog/hour indexes.
 - [x] MultiVolume enablement:

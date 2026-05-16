@@ -5,7 +5,6 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
-  alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
@@ -144,50 +143,6 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
 
     assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: "default", root: root})
     assert [%{summary: %{count: 1}}] = get_in(catalog, [:cameras, "cam1", "2026-05-09/12"])
-
-    on_exit(fn -> File.rm_rf(root) end)
-  end
-
-  test "imports legacy segment snapshots when auditing implicit legacy storage" do
-    root = tmp_dir()
-    camera = "cam1"
-    camera_path = Path.join([root, "segments", camera])
-    relative = Path.join(["2026-05-09", "12", "20260509_120000.m4s"])
-    hour_path = Path.dirname(Path.join(camera_path, relative))
-    File.mkdir_p!(hour_path)
-    File.write!(Path.join(camera_path, relative), "segment")
-
-    unix =
-      DateTime.new!(~D[2026-05-09], ~T[12:00:00], "Etc/UTC")
-      |> DateTime.to_unix()
-
-    entries = [
-      %{
-        relative: relative,
-        unix: unix,
-        hour_key: "2026-05-09/12",
-        duration: 3.75,
-        layout: :hls_fmp4_m4s
-      }
-    ]
-
-    assert :ok = SegmentIndexSnapshot.save(camera_path, camera, root, 4, entries, %{})
-
-    report =
-      CatalogAudit.audit(%Config{dvr_root: root, segment_duration: 4},
-        include_implicit_legacy?: true,
-        status_snapshot: %{volumes: [%{id: "default", online: true, writable: true}]}
-      )
-
-    assert report.status == "ok"
-    assert report.summary.hours == 1
-    assert report.summary.segments == 1
-
-    assert {:ok, hour_index} = HourIndex.load(hour_path)
-    assert [%{filename: "20260509_120000.m4s", duration: 3.75}] = hour_index.segments
-
-    assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: "default", root: root})
-    assert [%{summary: %{count: 1}}] = get_in(catalog, [:cameras, camera, "2026-05-09/12"])
 
     on_exit(fn -> File.rm_rf(root) end)
   end

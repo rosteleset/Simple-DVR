@@ -11,8 +11,6 @@ defmodule SesameDvr do
   @default_segment_index_reconcile_pause_ms 100
   @default_segment_index_reconcile_check_ms 10_000
   @default_segment_index_recent_mtime_grace_ms 2_000
-  @default_segment_index_snapshot_flush_segments 100
-  @default_segment_index_snapshot_compression_level 6
   @default_segment_index_heap_shrink_after_ms 15_000
   @default_segment_index_heap_shrink_threshold_bytes 64 * 1024 * 1024
   @default_segment_index_native true
@@ -256,29 +254,6 @@ defmodule SesameDvr do
         )
 
     max(value, 0)
-  end
-
-  def segment_index_snapshot_flush_segments do
-    env_int("SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_FLUSH_SEGMENTS") ||
-      Application.get_env(
-        :sesame_dvr,
-        :segment_index_snapshot_flush_segments,
-        @default_segment_index_snapshot_flush_segments
-      )
-  end
-
-  def segment_index_snapshot_compression_level do
-    level =
-      env_int("SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL") ||
-        Application.get_env(
-          :sesame_dvr,
-          :segment_index_snapshot_compression_level,
-          @default_segment_index_snapshot_compression_level
-        )
-
-    level
-    |> max(0)
-    |> min(9)
   end
 
   def segment_index_native? do

@@ -5,7 +5,6 @@ defmodule SesameDvr.Storage.MigrationTest do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.DVR.SegmentIndexSnapshot
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
@@ -199,30 +198,17 @@ defmodule SesameDvr.Storage.MigrationTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "migrates implicit legacy SingleVolume into catalog read path" do
+  test "migrates implicit SingleVolume archive files into catalog read path" do
     root = tmp_dir()
     camera = "cam1"
-    camera_path = Path.join([root, "segments", camera])
-    relative = Path.join(["2026-05-09", "12", "20260509_120000.m4s"])
-    segment_path = Path.join(camera_path, relative)
-    File.mkdir_p!(Path.dirname(segment_path))
-    File.write!(segment_path, "legacy")
 
     unix =
       DateTime.new!(~D[2026-05-09], ~T[12:00:00], "Etc/UTC")
       |> DateTime.to_unix()
 
-    entries = [
-      %{
-        relative: relative,
-        unix: unix,
-        hour_key: "2026-05-09/12",
-        duration: 3.75,
-        layout: :hls_fmp4_m4s
-      }
-    ]
-
-    assert :ok = SegmentIndexSnapshot.save(camera_path, camera, root, 4, entries, %{})
+    unix_ms = unix * 1_000
+    relative = Path.join(["2026", "05", "09", "12", "#{unix_ms}.fmp4"])
+    segment_path = write_segment(root, camera, "2026/05/09/12", unix_ms, "archive")
 
     default_volume = %Volume{id: "default", root: root}
     legacy_config = %Config{dvr_root: root, segment_duration: 4}
@@ -247,8 +233,7 @@ defmodule SesameDvr.Storage.MigrationTest do
                relative: ^relative,
                full_path: ^segment_path,
                volume_id: "default",
-               duration: 3.75,
-               layout: :hls_fmp4_m4s
+               layout: :archive_fmp4
              }
            ] =
              CatalogReader.entries_in_range(migrated_config, camera, unix - 1, unix + 5,

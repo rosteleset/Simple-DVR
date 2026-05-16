@@ -75,7 +75,7 @@ production runtime. Исторические заметки по удаленн�
 
 - реализован lazy sync для `SegmentIndex.recent_hour_entries`: монотонный
   append сегмента больше не переписывает per-hour list на каждый segment close.
-  Source of truth для live/range/snapshot остается `entries_array`, а
+  Source of truth для live/range hot reads остается `entries_array`, а
   `recent_hour_entries` синхронизируется перед slow path: out-of-order insert,
   hour rotation, incremental refresh/reconciliation;
 - после deploy все `792/792` enabled streams вернулись в `running`,
@@ -98,7 +98,8 @@ production runtime. Исторические заметки по удаленн�
   `pending_segment_paths`/`:apply_pending_segment_paths` был возвращен;
 - оставлена оптимизация `hour_metadata`: на каждый segment append индекс теперь
   только помечает hour dirty, а filesystem `stat` dirty hour-директорий делает
-  пачкой перед snapshot flush. Это убирает per-segment `File.stat` из hot path;
+  пачкой после применения batch segment events. Это убирает per-segment
+  `File.stat` из hot path;
 - после deploy на `6f0d3bc0135e` сервис был `active`, `ffprobe` процессов не
   было, `792/792` enabled streams вернулись в `running`;
 - BEAM profile после исправления: первый срез показал общий BEAM около
@@ -157,9 +158,9 @@ production runtime. Исторические заметки по удаленн�
   Текущая правка убирает forced `:hibernate` после каждого
   `:apply_pending_segment_paths` и заменяет нулевой `Process.send_after/3` на
   обычный self-message, чтобы активные stream indexes не создавали timer object
-  и не проходили wake/sleep цикл на каждый сегмент. Для контроля RSS hot path
-  всё ещё может hibernate'иться после snapshot flush, то есть примерно раз в
-  `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_FLUSH_SEGMENTS` append-событий.
+  и не проходили wake/sleep цикл на каждый сегмент. Для контроля RSS оставлен
+  delayed heap shrink через `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_*`; старого
+  snapshot flush больше нет.
 
 План H.265/HEVC WebRTC:
 
@@ -189,17 +190,16 @@ production runtime. Исторические заметки по удаленн�
   path в low-priority background task и, при необходимости, сериализовать этот
   filesystem walk вместе с тяжелыми scan/missing work items. Реализовано
   локально; полный `mix test` прошел.
-- [x] `P1`: снизить CPU/RSS spikes snapshot persistence: добавить настройку
-  compression level. Реализован
-  `SESAME_DVR_SEGMENT_INDEX_SNAPSHOT_COMPRESSION_LEVEL=0..9`, default
-  `6`; полный `mix test` прошел. Более крупные варианты
-  time-based flush/jitter, per-hour snapshot или append journal остаются
-  отдельной архитектурной задачей.
+- [x] `P1`: убрать CPU/RSS spikes от per-camera snapshot persistence.
+  `.segment_index.term` удалён из runtime/migration path; durable storage model
+  теперь состоит из самих segment files, `.hour_index*.term` и
+  `global_segment_catalog.term`. Env-настройки snapshot flush/compression
+  удалены.
 - [ ] `P2`: уменьшить память entry representation: заменить внутренние maps на
   compact tuple/struct-like entries и убрать повторяющийся hour prefix из
   каждого historical segment.
 - [ ] `P3`: рассмотреть hot/cold индекс: держать в памяти recent entries,
-  ranges и hour summary, а historical entries читать из per-hour snapshot/LRU
+  ranges и hour summary, а historical entries читать из per-hour index/LRU
   cache по archive запросу.
 - [ ] `P2`: сделать scanning layout-aware, чтобы камера, которая пишет только
   один поддерживаемый layout, не сканировала второй layout и не держала лишние
