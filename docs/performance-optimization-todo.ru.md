@@ -183,6 +183,11 @@ production runtime. Исторические заметки по удаленн�
   filesystem scan оставлен только как fallback для отсутствующего/битого
   catalog или камеры, которой ещё нет в catalog; исторически stale hour-index
   чинится явным rebuild, а не сканом на каждом cleanup tick.
+- для retention boundary hour добавлен fast path удаления префикса сегментов:
+  когда cleanup удаляет старые файлы с начала hour-index, `summary.ranges`
+  больше не пересчитывается по всем оставшимся сегментам часа, а подрезается
+  от timestamp первого оставшегося сегмента. Out-of-order/non-prefix удаления
+  остаются на старом безопасном полном пересчёте.
 
 План H.265/HEVC WebRTC:
 

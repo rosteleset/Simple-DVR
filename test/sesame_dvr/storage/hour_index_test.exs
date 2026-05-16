@@ -266,6 +266,100 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "trims existing summary ranges when deleting prefix segments" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:00:00Z], :millisecond)
+
+    segments =
+      [first_ms, first_ms + 4_000, first_ms + 8_000]
+      |> Enum.map(fn unix_ms ->
+        segment = hour_segment(unix_ms)
+        File.write!(Path.join(hour_path, segment.filename), "segment")
+        segment
+      end)
+
+    [first_segment, second_segment, third_segment] = segments
+
+    index =
+      hour_index("cam1", hour_key, segments, [
+        %{from: div(first_ms, 1_000), duration: 10.5}
+      ])
+
+    assert {:ok, updated} =
+             HourIndex.delete_segments_from_index(
+               "cam1",
+               hour_key,
+               hour_path,
+               index,
+               [first_segment.filename],
+               segment_duration: 4,
+               fingerprint_samples: false
+             )
+
+    assert Enum.map(updated.segments, & &1.filename) == [
+             second_segment.filename,
+             third_segment.filename
+           ]
+
+    assert updated.summary.count == 2
+    assert updated.summary.from_unix_ms == second_segment.unix_ms
+    assert updated.summary.to_unix_ms == third_segment.unix_ms
+    assert updated.summary.ranges == [%{from: div(second_segment.unix_ms, 1_000), duration: 6.5}]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "prefix range trim preserves existing archive gaps" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:00:00Z], :millisecond)
+
+    segments =
+      [first_ms, first_ms + 4_000, first_ms + 20_000, first_ms + 24_000]
+      |> Enum.map(fn unix_ms ->
+        segment = hour_segment(unix_ms)
+        File.write!(Path.join(hour_path, segment.filename), "segment")
+        segment
+      end)
+
+    [first_segment, second_segment, third_segment, fourth_segment] = segments
+
+    index =
+      hour_index("cam1", hour_key, segments, [
+        %{from: div(first_ms, 1_000), duration: 8.0},
+        %{from: div(third_segment.unix_ms, 1_000), duration: 8.0}
+      ])
+
+    assert {:ok, updated} =
+             HourIndex.delete_segments_from_index(
+               "cam1",
+               hour_key,
+               hour_path,
+               index,
+               [first_segment.filename, second_segment.filename],
+               segment_duration: 4,
+               fingerprint_samples: false
+             )
+
+    assert Enum.map(updated.segments, & &1.filename) == [
+             third_segment.filename,
+             fourth_segment.filename
+           ]
+
+    assert updated.summary.ranges == [
+             %{from: div(third_segment.unix_ms, 1_000), duration: 8.0}
+           ]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can skip fingerprint samples on hot upsert path" do
     root = tmp_dir()
     hour_key = "2026/05/09/15"
@@ -362,5 +456,38 @@ defmodule SesameDvr.Storage.HourIndexTest do
 
   defp single_summary(%{unix_ms: unix_ms}) do
     %{count: 1, from_unix_ms: unix_ms, to_unix_ms: unix_ms, ranges: []}
+  end
+
+  defp hour_segment(unix_ms) do
+    %{
+      filename: "#{unix_ms}.fmp4",
+      unix: div(unix_ms, 1_000),
+      unix_ms: unix_ms,
+      duration: 4.0,
+      layout: :archive_fmp4,
+      size: 7
+    }
+  end
+
+  defp hour_index(camera, hour_key, segments, ranges) do
+    now = System.system_time(:second)
+
+    %{
+      version: 1,
+      camera: camera,
+      hour_key: hour_key,
+      layout: :archive_fmp4,
+      generation: System.unique_integer([:positive]),
+      created_at_unix: now,
+      updated_at_unix: now,
+      folder_fingerprint: %{mtime: nil, size: nil, file_count: length(segments), samples: []},
+      summary: %{
+        count: length(segments),
+        from_unix_ms: List.first(segments).unix_ms,
+        to_unix_ms: List.last(segments).unix_ms,
+        ranges: ranges
+      },
+      segments: segments
+    }
   end
 end

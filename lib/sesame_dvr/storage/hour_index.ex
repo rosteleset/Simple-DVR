@@ -300,12 +300,20 @@ defmodule SesameDvr.Storage.HourIndex do
     else
       case load(hour_path, opts) do
         {:ok, %{segments: existing_segments} = index} when is_list(existing_segments) ->
-          segments = Enum.reject(existing_segments, &MapSet.member?(filenames, &1.filename))
+          case delete_segments_from_existing(existing_segments, filenames) do
+            {:unchanged, _segments} ->
+              rebuild(camera, hour_key, hour_path, opts)
 
-          if length(segments) == length(existing_segments) do
-            rebuild(camera, hour_key, hour_path, opts)
-          else
-            persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts)
+            {delete_mode, segments} ->
+              persist_deleted_segments(
+                camera,
+                hour_key,
+                hour_path,
+                index,
+                segments,
+                opts,
+                delete_mode
+              )
           end
 
         _error ->
@@ -331,12 +339,21 @@ defmodule SesameDvr.Storage.HourIndex do
 
       true ->
         existing_segments = Map.get(index, :segments)
-        segments = Enum.reject(existing_segments, &MapSet.member?(filenames, &1.filename))
 
-        if length(segments) == length(existing_segments) do
-          {:ok, index}
-        else
-          persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts)
+        case delete_segments_from_existing(existing_segments, filenames) do
+          {:unchanged, _segments} ->
+            {:ok, index}
+
+          {delete_mode, segments} ->
+            persist_deleted_segments(
+              camera,
+              hour_key,
+              hour_path,
+              index,
+              segments,
+              opts,
+              delete_mode
+            )
         end
     end
   end
@@ -439,9 +456,48 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts) do
+  defp delete_segments_from_existing(existing_segments, filenames) do
+    case prefix_delete_segments(existing_segments, filenames) do
+      {:prefix, segments} ->
+        {:prefix, segments}
+
+      :not_prefix ->
+        segments = Enum.reject(existing_segments, &MapSet.member?(filenames, &1.filename))
+
+        if length(segments) == length(existing_segments) do
+          {:unchanged, segments}
+        else
+          {:replace, segments}
+        end
+    end
+  end
+
+  defp prefix_delete_segments(existing_segments, filenames) do
+    {prefix, remaining} =
+      Enum.split_while(existing_segments, fn segment ->
+        MapSet.member?(filenames, segment.filename)
+      end)
+
+    prefix_filenames = MapSet.new(prefix, & &1.filename)
+
+    cond do
+      prefix == [] ->
+        :not_prefix
+
+      Enum.any?(remaining, &MapSet.member?(filenames, &1.filename)) ->
+        :not_prefix
+
+      not MapSet.equal?(prefix_filenames, filenames) ->
+        :not_prefix
+
+      true ->
+        {:prefix, remaining}
+    end
+  end
+
+  defp persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts, delete_mode) do
     segment_duration = Keyword.get(opts, :segment_duration, 4)
-    ranges = ranges_for_segments(hour_key, segments, segment_duration)
+    ranges = ranges_for_deleted_segments(index, hour_key, segments, segment_duration, delete_mode)
     now = System.system_time(:second)
     generation = generation_now()
     segment_count = length(segments)
@@ -466,6 +522,62 @@ defmodule SesameDvr.Storage.HourIndex do
       {:ok, index}
     end
   end
+
+  defp ranges_for_deleted_segments(index, hour_key, segments, segment_duration, :prefix) do
+    case trim_summary_ranges_for_prefix_delete(index, segments) do
+      {:ok, ranges} -> ranges
+      :error -> ranges_for_segments(hour_key, segments, segment_duration)
+    end
+  end
+
+  defp ranges_for_deleted_segments(_index, hour_key, segments, segment_duration, _delete_mode) do
+    ranges_for_segments(hour_key, segments, segment_duration)
+  end
+
+  defp trim_summary_ranges_for_prefix_delete(_index, []), do: {:ok, []}
+
+  defp trim_summary_ranges_for_prefix_delete(index, [first_segment | _rest]) do
+    with ranges when is_list(ranges) <- get_in(index, [:summary, :ranges]),
+         first_from when is_number(first_from) <- Map.get(first_segment, :unix),
+         trimmed when is_list(trimmed) <- trim_ranges_start(ranges, first_from),
+         [_first | _rest] <- trimmed do
+      {:ok, trimmed}
+    else
+      _other -> :error
+    end
+  end
+
+  defp trim_ranges_start(ranges, first_from) do
+    Enum.reduce_while(ranges, [], fn range, acc ->
+      case trim_range_start(range, first_from) do
+        {:ok, nil} -> {:cont, acc}
+        {:ok, range} -> {:cont, [range | acc]}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      :error -> :error
+      trimmed -> Enum.reverse(trimmed)
+    end
+  end
+
+  defp trim_range_start(%{from: from, duration: duration} = range, first_from)
+       when is_number(from) and is_number(duration) and duration > 0 do
+    range_end = from + duration
+
+    cond do
+      range_end <= first_from ->
+        {:ok, nil}
+
+      from < first_from ->
+        {:ok, %{range | from: first_from, duration: range_end - first_from}}
+
+      true ->
+        {:ok, range}
+    end
+  end
+
+  defp trim_range_start(_range, _first_from), do: :error
 
   defp merge_segments(%{segments: existing_segments} = index, segments_to_upsert) do
     if monotonic_append?(index, segments_to_upsert) do
