@@ -598,6 +598,10 @@ Legacy URLs may remain supported while old player/cache links exist:
   coalesced flush: `.hour_index*.term` is written immediately, while
   `global_segment_catalog.term` is deduplicated per camera/hour and flushed by
   timer, explicit queue flush, or queue shutdown.
+- [x] Coalesce retention catalog updates: retention still updates durable
+  `.hour_index*.term` for changed hours immediately, but `global_segment_catalog.term`
+  receives one batch of deleted/changed hours per volume per cleanup pass instead
+  of one write per camera/hour.
 - [x] On crash, startup audit rescans dirty active hours.
 - [x] Add fallback behavior:
   - [x] if selected volume offline/full/read-only, choose fallback;

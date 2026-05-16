@@ -160,84 +160,6 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp new_retention_catalog_changes, do: %{}
-
-  defp merge_retention_catalog_changes(left, right) when is_map(left) and is_map(right) do
-    Map.merge(left, right, fn _volume_id, left_changes, right_changes ->
-      %{
-        volume: left_changes.volume,
-        deletes_by_camera:
-          merge_delete_hours_by_camera(
-            left_changes.deletes_by_camera,
-            right_changes.deletes_by_camera
-          ),
-        hour_updates: left_changes.hour_updates ++ right_changes.hour_updates
-      }
-    end)
-  end
-
-  defp merge_delete_hours_by_camera(left, right) do
-    Map.merge(left, right, fn _camera_name, left_hours, right_hours ->
-      MapSet.union(left_hours, right_hours)
-    end)
-  end
-
-  defp retention_catalog_changes_for_result(volume, camera_name, result) do
-    deleted_hour_keys =
-      result.deleted_hour_keys
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    changed_hour_keys =
-      result.changed_hour_keys
-      |> MapSet.difference(result.deleted_hour_keys)
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    hour_updates =
-      changed_hour_keys
-      |> Enum.flat_map(fn hour_key ->
-        case retention_catalog_hour_update(volume, camera_name, hour_key) do
-          nil -> []
-          update -> [update]
-        end
-      end)
-
-    if deleted_hour_keys == [] and hour_updates == [] do
-      new_retention_catalog_changes()
-    else
-      %{
-        volume.id => %{
-          volume: volume,
-          deletes_by_camera: %{camera_name => MapSet.new(deleted_hour_keys)},
-          hour_updates: hour_updates
-        }
-      }
-    end
-  end
-
-  defp retention_catalog_hour_update(volume, camera_name, hour_key) do
-    camera_path = ArchiveStorage.camera_path(volume, camera_name)
-
-    with {:ok, %{path: hour_path}} <- StorageLayout.hour_dir_for_key(camera_path, hour_key),
-         {:ok, index} <- load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
-      %{camera: camera_name, hour_key: hour_key, hour_path: hour_path, hour_index: index}
-    else
-      _other -> nil
-    end
-  end
-
-  defp flush_retention_catalog_changes(catalog_changes) when is_map(catalog_changes) do
-    Enum.each(catalog_changes, fn {_volume_id, changes} ->
-      _ =
-        GlobalCatalog.apply_retention_changes(
-          changes.volume,
-          changes.deletes_by_camera,
-          changes.hour_updates
-        )
-    end)
-  end
-
   def cleanup_previews(previews_root, cameras) do
     cleanup_previews(previews_root, cameras, System.system_time(:millisecond))
   end
@@ -787,6 +709,129 @@ defmodule SesameDvr.Retention.Cleaner do
       result
     end
   end
+
+  defp retention_catalog_changes_for_result(_volume, _camera_name, %{deleted?: false}) do
+    new_retention_catalog_changes()
+  end
+
+  defp retention_catalog_changes_for_result(volume, camera_name, result) do
+    camera_path = ArchiveStorage.camera_path(volume, camera_name)
+    deleted_hour_keys = result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort()
+
+    hour_updates =
+      result.changed_hour_keys
+      |> MapSet.difference(result.deleted_hour_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+      |> Enum.flat_map(fn hour_key ->
+        retention_catalog_hour_update(volume, camera_name, camera_path, hour_key)
+      end)
+
+    new_retention_catalog_changes()
+    |> put_retention_catalog_deletes(volume, camera_name, deleted_hour_keys)
+    |> put_retention_catalog_upserts(volume, hour_updates)
+  end
+
+  defp retention_catalog_hour_update(volume, camera_name, camera_path, hour_key) do
+    with {:ok, %{path: hour_path}} <- StorageLayout.hour_dir_for_key(camera_path, hour_key),
+         {:ok, index} <- load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
+      [
+        %{
+          camera: camera_name,
+          hour_key: hour_key,
+          hour_path: hour_path,
+          hour_index: index
+        }
+      ]
+    else
+      _other -> []
+    end
+  end
+
+  defp new_retention_catalog_changes, do: %{}
+
+  defp put_retention_catalog_deletes(changes, _volume, _camera_name, []), do: changes
+
+  defp put_retention_catalog_deletes(changes, volume, camera_name, hour_keys)
+       when is_list(hour_keys) do
+    update_retention_catalog_change(changes, volume, fn change ->
+      hour_key_set =
+        hour_keys
+        |> Enum.filter(&is_binary/1)
+        |> MapSet.new()
+
+      if MapSet.size(hour_key_set) == 0 do
+        change
+      else
+        deletes_by_camera =
+          Map.update(change.deletes_by_camera, camera_name, hour_key_set, fn existing ->
+            MapSet.union(existing, hour_key_set)
+          end)
+
+        %{change | deletes_by_camera: deletes_by_camera}
+      end
+    end)
+  end
+
+  defp put_retention_catalog_upserts(changes, _volume, []), do: changes
+
+  defp put_retention_catalog_upserts(changes, volume, hour_updates) when is_list(hour_updates) do
+    update_retention_catalog_change(changes, volume, fn change ->
+      upserts =
+        Enum.reduce(hour_updates, change.upserts, fn
+          %{camera: camera, hour_key: hour_key, hour_path: hour_path} = update, acc ->
+            Map.put(acc, {camera, hour_key, hour_path}, update)
+
+          _other, acc ->
+            acc
+        end)
+
+      %{change | upserts: upserts}
+    end)
+  end
+
+  defp update_retention_catalog_change(changes, volume, fun) when is_function(fun, 1) do
+    key = retention_catalog_change_key(volume)
+    Map.update(changes, key, fun.(empty_retention_catalog_change(volume)), fun)
+  end
+
+  defp merge_retention_catalog_changes(left, right) when is_map(left) and is_map(right) do
+    Map.merge(left, right, fn _key, a, b ->
+      deletes_by_camera =
+        Map.merge(a.deletes_by_camera, b.deletes_by_camera, fn _camera, left_keys, right_keys ->
+          MapSet.union(left_keys, right_keys)
+        end)
+
+      %{
+        a
+        | deletes_by_camera: deletes_by_camera,
+          upserts: Map.merge(a.upserts, b.upserts)
+      }
+    end)
+  end
+
+  defp flush_retention_catalog_changes(changes) when is_map(changes) do
+    Enum.each(changes, fn {_key, change} ->
+      _ =
+        GlobalCatalog.apply_retention_changes(
+          change.volume,
+          change.deletes_by_camera,
+          change.upserts |> Map.values() |> Enum.sort_by(&{&1.camera, &1.hour_key, &1.hour_path})
+        )
+    end)
+
+    :ok
+  end
+
+  defp empty_retention_catalog_change(volume) do
+    %{
+      volume: volume,
+      deletes_by_camera: %{},
+      upserts: %{}
+    }
+  end
+
+  defp retention_catalog_change_key(%{id: id, root: root}), do: {id, root}
 
   defp load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
     opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
