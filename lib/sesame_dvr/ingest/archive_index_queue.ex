@@ -8,7 +8,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   alias SesameDvr.Ingest.FileContract
 
   @first_drain_delay_ms 10_000
-  @drain_delay_ms 50
+  @drain_delay_ms 0
   @retry_delay_ms 5_000
   @max_segments_per_batch 128
 
@@ -52,7 +52,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def init(opts) do
     {:ok,
      %{
-       queue: [],
+       queue: new_queue(),
        timer_ref: nil,
        first_drain_delay_ms: option_ms(opts, :first_drain_delay_ms, @first_drain_delay_ms, 0),
        drain_delay_ms: option_ms(opts, :drain_delay_ms, @drain_delay_ms, 0),
@@ -71,7 +71,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def handle_cast({:enqueue, registrations}, state) when is_list(registrations) do
     state =
       state
-      |> Map.update!(:queue, &(&1 ++ registrations))
+      |> Map.update!(:queue, &enqueue_registrations(&1, registrations))
       |> schedule_drain(state.first_drain_delay_ms)
 
     {:noreply, state}
@@ -98,7 +98,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def handle_call(:stats, _from, state) do
     {:reply,
      %{
-       pending: length(state.queue),
+       pending: queue_pending(state.queue),
        running: true,
        batchesWritten: state.batches_written,
        failures: state.failures,
@@ -112,7 +112,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     {_reply, state} = drain_next_batch(state)
 
     state =
-      if state.queue == [] do
+      if queue_empty?(state.queue) do
         state
       else
         schedule_drain(state, state.drain_delay_ms)
@@ -123,35 +123,38 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp drain_all(state) do
     case drain_next_batch(state) do
-      {:ok, %{queue: []} = state} -> {:ok, state}
-      {:ok, state} -> drain_all(state)
-      {{:error, _reason} = error, state} -> {error, state}
+      {:ok, state} ->
+        if queue_empty?(state.queue), do: {:ok, state}, else: drain_all(state)
+
+      {{:error, _reason} = error, state} ->
+        {error, state}
     end
   end
 
-  defp drain_next_batch(%{queue: []} = state), do: {:ok, %{state | timer_ref: nil}}
+  defp drain_next_batch(%{queue: queue} = state) do
+    if queue_empty?(queue) do
+      {:ok, %{state | timer_ref: nil}}
+    else
+      {batch, queue} = take_next_batch(queue, state.max_segments_per_batch)
 
-  defp drain_next_batch(state) do
-    {batch, remaining} = take_next_batch(state.queue, state.max_segments_per_batch)
+      state = %{state | queue: queue}
 
-    case batch do
-      [] ->
-        {:ok, %{state | queue: remaining} |> maybe_clear_timer()}
-
-      batch ->
-        drain_existing_batch(state, batch, remaining)
+      case batch do
+        [] -> {:ok, state |> maybe_clear_timer()}
+        batch -> drain_existing_batch(state, batch)
+      end
     end
   end
 
-  defp drain_existing_batch(state, batch, remaining) do
+  defp drain_existing_batch(state, batch) do
     case FileContract.register_archive_segments(batch) do
       :ok ->
         {:ok,
-         %{state | queue: remaining, batches_written: state.batches_written + 1}
+         %{state | batches_written: state.batches_written + 1}
          |> maybe_clear_timer()}
 
       {:error, :bad_segment_attrs} ->
-        drain_existing_batch_after_missing_check(state, batch, remaining)
+        drain_existing_batch_after_missing_check(state, batch)
 
       {:error, reason} = error ->
         log_failure(batch, reason)
@@ -159,13 +162,13 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         {error,
          %{
            state
-           | queue: batch ++ remaining,
+           | queue: requeue_failed_batch(state.queue, batch),
              failures: state.failures + 1
          }}
     end
   end
 
-  defp drain_existing_batch_after_missing_check(state, batch, remaining) do
+  defp drain_existing_batch_after_missing_check(state, batch) do
     {existing, dropped_missing} = drop_missing_targets(batch)
     state = record_dropped_missing(state, dropped_missing)
 
@@ -177,18 +180,18 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         {error,
          %{
            state
-           | queue: batch ++ remaining,
+           | queue: requeue_failed_batch(state.queue, batch),
              failures: state.failures + 1
          }}
 
       existing == [] ->
-        {:ok, %{state | queue: remaining} |> maybe_clear_timer()}
+        {:ok, state |> maybe_clear_timer()}
 
       true ->
         case FileContract.register_archive_segments(existing) do
           :ok ->
             {:ok,
-             %{state | queue: remaining, batches_written: state.batches_written + 1}
+             %{state | batches_written: state.batches_written + 1}
              |> maybe_clear_timer()}
 
           {:error, reason} = error ->
@@ -197,26 +200,155 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
             {error,
              %{
                state
-               | queue: existing ++ remaining,
+               | queue: requeue_failed_batch(state.queue, existing),
                  failures: state.failures + 1
              }}
         end
     end
   end
 
-  defp take_next_batch([first | _rest] = queue, max_segments_per_batch) do
-    key = registration_key(first)
+  defp new_queue do
+    %{
+      queues_by_key: %{},
+      key_order: :queue.new(),
+      queued_keys: MapSet.new(),
+      pending: 0
+    }
+  end
 
-    {picked, remaining, _count} =
-      Enum.reduce(queue, {[], [], 0}, fn registration, {picked, remaining, count} ->
-        if count < max_segments_per_batch and registration_key(registration) == key do
-          {[registration | picked], remaining, count + 1}
-        else
-          {picked, [registration | remaining], count}
-        end
+  defp queue_pending(%{pending: pending}) when is_integer(pending), do: pending
+  defp queue_pending(_queue), do: 0
+
+  defp queue_empty?(queue), do: queue_pending(queue) <= 0
+
+  defp enqueue_registrations(queue, registrations) do
+    Enum.reduce(registrations, queue, &enqueue_registration(&2, &1))
+  end
+
+  defp enqueue_registration(queue, registration) do
+    key = registration_key(registration)
+
+    queues_by_key =
+      Map.update(queue.queues_by_key, key, :queue.in(registration, :queue.new()), fn key_queue ->
+        :queue.in(registration, key_queue)
       end)
 
-    {Enum.reverse(picked), Enum.reverse(remaining)}
+    {key_order, queued_keys} = ensure_queued_key(queue, key, :back)
+
+    %{
+      queue
+      | queues_by_key: queues_by_key,
+        key_order: key_order,
+        queued_keys: queued_keys,
+        pending: queue.pending + 1
+    }
+  end
+
+  defp requeue_failed_batch(queue, []), do: queue
+
+  defp requeue_failed_batch(queue, batch) do
+    key = registration_key(List.first(batch))
+
+    queues_by_key =
+      Map.update(queue.queues_by_key, key, key_queue_from_batch(batch), fn key_queue ->
+        prepend_batch(key_queue, batch)
+      end)
+
+    {key_order, queued_keys} = ensure_queued_key(queue, key, :front)
+
+    %{
+      queue
+      | queues_by_key: queues_by_key,
+        key_order: key_order,
+        queued_keys: queued_keys,
+        pending: queue.pending + length(batch)
+    }
+  end
+
+  defp ensure_queued_key(%{queued_keys: queued_keys, key_order: key_order}, key, side) do
+    if MapSet.member?(queued_keys, key) do
+      {key_order, queued_keys}
+    else
+      key_order =
+        case side do
+          :front -> :queue.in_r(key, key_order)
+          _back -> :queue.in(key, key_order)
+        end
+
+      {key_order, MapSet.put(queued_keys, key)}
+    end
+  end
+
+  defp key_queue_from_batch(batch) do
+    Enum.reduce(batch, :queue.new(), fn registration, key_queue ->
+      :queue.in(registration, key_queue)
+    end)
+  end
+
+  defp prepend_batch(key_queue, batch) do
+    batch
+    |> Enum.reverse()
+    |> Enum.reduce(key_queue, fn registration, acc -> :queue.in_r(registration, acc) end)
+  end
+
+  defp take_next_batch(queue, max_segments_per_batch) do
+    case pop_next_key(queue) do
+      {:empty, queue} ->
+        {[], queue}
+
+      {key, key_queue, queue} ->
+        {batch, key_queue, count} = take_from_key_queue(key_queue, max_segments_per_batch)
+        queue = put_key_queue(queue, key, key_queue)
+        {batch, %{queue | pending: max(queue.pending - count, 0)}}
+    end
+  end
+
+  defp pop_next_key(%{key_order: key_order} = queue) do
+    case :queue.out(key_order) do
+      {{:value, key}, key_order} ->
+        queue = %{
+          queue
+          | key_order: key_order,
+            queued_keys: MapSet.delete(queue.queued_keys, key)
+        }
+
+        case Map.get(queue.queues_by_key, key, :queue.new()) do
+          key_queue ->
+            if :queue.is_empty(key_queue) do
+              queue = %{queue | queues_by_key: Map.delete(queue.queues_by_key, key)}
+              pop_next_key(queue)
+            else
+              {key, key_queue, queue}
+            end
+        end
+
+      {:empty, _key_order} ->
+        {:empty, %{queue | queues_by_key: %{}, queued_keys: MapSet.new(), pending: 0}}
+    end
+  end
+
+  defp take_from_key_queue(key_queue, max_segments_per_batch) do
+    1..max_segments_per_batch
+    |> Enum.reduce_while({[], key_queue, 0}, fn _index, {batch, key_queue, count} ->
+      case :queue.out(key_queue) do
+        {{:value, registration}, key_queue} ->
+          {:cont, {[registration | batch], key_queue, count + 1}}
+
+        {:empty, key_queue} ->
+          {:halt, {batch, key_queue, count}}
+      end
+    end)
+    |> then(fn {batch, key_queue, count} -> {Enum.reverse(batch), key_queue, count} end)
+  end
+
+  defp put_key_queue(queue, key, key_queue) do
+    if :queue.is_empty(key_queue) do
+      %{queue | queues_by_key: Map.delete(queue.queues_by_key, key)}
+    else
+      queues_by_key = Map.put(queue.queues_by_key, key, key_queue)
+      {key_order, queued_keys} = ensure_queued_key(queue, key, :back)
+      %{queue | queues_by_key: queues_by_key, key_order: key_order, queued_keys: queued_keys}
+    end
   end
 
   defp registration_key({target, _opts}), do: registration_key(target)
@@ -245,7 +377,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     %{state | timer_ref: nil}
   end
 
-  defp maybe_clear_timer(%{queue: []} = state), do: cancel_timer(state)
+  defp maybe_clear_timer(%{queue: queue} = state) do
+    if queue_empty?(queue), do: cancel_timer(state), else: state
+  end
+
   defp maybe_clear_timer(state), do: state
 
   defp option_ms(opts, key, default, min) do
