@@ -11,6 +11,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @drain_delay_ms 0
   @retry_delay_ms 5_000
   @max_segments_per_batch 128
+  @catalog_flush_delay_ms 10_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -50,6 +51,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
+
     {:ok,
      %{
        queue: new_queue(),
@@ -57,12 +60,29 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        first_drain_delay_ms: option_ms(opts, :first_drain_delay_ms, @first_drain_delay_ms, 0),
        drain_delay_ms: option_ms(opts, :drain_delay_ms, @drain_delay_ms, 0),
        retry_delay_ms: option_ms(opts, :retry_delay_ms, @retry_delay_ms, 0),
+       catalog_flush_delay_ms:
+         option_ms(opts, :catalog_flush_delay_ms, @catalog_flush_delay_ms, 0),
        max_segments_per_batch:
          option_int(opts, :max_segments_per_batch, @max_segments_per_batch, 1),
+       catalog_updates: new_catalog_updates(),
+       catalog_timer_ref: nil,
        batches_written: 0,
+       catalog_flushes: 0,
        failures: 0,
        dropped_missing: 0
      }}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    case pending_catalog_updates(state) do
+      [] ->
+        :ok
+
+      updates ->
+        _ = FileContract.flush_archive_catalog_updates(updates)
+        :ok
+    end
   end
 
   @impl true
@@ -84,14 +104,25 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   def handle_call(:flush, _from, state) do
-    state = cancel_timer(state)
+    state = state |> cancel_timer() |> cancel_catalog_timer()
 
     case drain_all(state) do
       {:ok, state} ->
-        {:reply, :ok, state}
+        case flush_catalog_updates(state) do
+          {:ok, state} ->
+            {:reply, :ok, state}
+
+          {{:error, _reason} = error, state} ->
+            {:reply, error, schedule_catalog_flush(state, state.retry_delay_ms)}
+        end
 
       {{:error, _reason} = error, state} ->
-        {:reply, error, schedule_drain(state, state.retry_delay_ms)}
+        state =
+          state
+          |> schedule_drain(state.retry_delay_ms)
+          |> schedule_catalog_flush_if_dirty(state.retry_delay_ms)
+
+        {:reply, error, state}
     end
   end
 
@@ -101,6 +132,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        pending: queue_pending(state.queue),
        running: true,
        batchesWritten: state.batches_written,
+       catalogUpdatesPending: catalog_updates_pending(state.catalog_updates),
+       catalogFlushes: state.catalog_flushes,
+       catalogFlushDelayMs: state.catalog_flush_delay_ms,
        failures: state.failures,
        droppedMissing: state.dropped_missing
      }, state}
@@ -119,6 +153,25 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       end
 
     {:noreply, state}
+  end
+
+  def handle_info(:flush_catalog, state) do
+    state = %{state | catalog_timer_ref: nil}
+
+    case flush_catalog_updates(state) do
+      {:ok, state} ->
+        {:noreply, state}
+
+      {{:error, reason}, state} ->
+        Logger.warning(
+          "Archive index queue failed to flush global catalog reason=#{inspect(reason)} updates=#{catalog_updates_pending(state.catalog_updates)}"
+        )
+
+        {:noreply,
+         state
+         |> Map.update!(:failures, &(&1 + 1))
+         |> schedule_catalog_flush(state.retry_delay_ms)}
+    end
   end
 
   defp drain_all(state) do
@@ -147,10 +200,13 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp drain_existing_batch(state, batch) do
-    case FileContract.register_archive_segments(batch) do
-      :ok ->
+    case FileContract.register_archive_segments(batch, defer_global_catalog: true) do
+      {:ok, catalog_updates} ->
         {:ok,
-         %{state | batches_written: state.batches_written + 1}
+         state
+         |> merge_catalog_updates(catalog_updates)
+         |> Map.update!(:batches_written, &(&1 + 1))
+         |> schedule_catalog_flush(state.catalog_flush_delay_ms)
          |> maybe_clear_timer()}
 
       {:error, :bad_segment_attrs} ->
@@ -188,10 +244,13 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         {:ok, state |> maybe_clear_timer()}
 
       true ->
-        case FileContract.register_archive_segments(existing) do
-          :ok ->
+        case FileContract.register_archive_segments(existing, defer_global_catalog: true) do
+          {:ok, catalog_updates} ->
             {:ok,
-             %{state | batches_written: state.batches_written + 1}
+             state
+             |> merge_catalog_updates(catalog_updates)
+             |> Map.update!(:batches_written, &(&1 + 1))
+             |> schedule_catalog_flush(state.catalog_flush_delay_ms)
              |> maybe_clear_timer()}
 
           {:error, reason} = error ->
@@ -216,8 +275,16 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     }
   end
 
+  defp new_catalog_updates, do: %{}
+
   defp queue_pending(%{pending: pending}) when is_integer(pending), do: pending
   defp queue_pending(_queue), do: 0
+
+  defp catalog_updates_pending(catalog_updates) when is_map(catalog_updates) do
+    map_size(catalog_updates)
+  end
+
+  defp catalog_updates_pending(_catalog_updates), do: 0
 
   defp queue_empty?(queue), do: queue_pending(queue) <= 0
 
@@ -363,17 +430,87 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp registration_key(other), do: {:unknown, other}
 
+  defp merge_catalog_updates(state, catalog_updates) when is_list(catalog_updates) do
+    Map.update!(state, :catalog_updates, fn existing ->
+      Enum.reduce(catalog_updates, existing, fn catalog_update, acc ->
+        Map.put(acc, catalog_update_key(catalog_update), catalog_update)
+      end)
+    end)
+  end
+
+  defp catalog_update_key(%{
+         target: %{
+           volume_id: volume_id,
+           volume: %{root: volume_root},
+           camera: camera,
+           hour_key: hour_key,
+           hour_path: hour_path
+         }
+       }) do
+    {volume_id, volume_root, camera, hour_key, hour_path}
+  end
+
+  defp flush_catalog_updates(%{catalog_updates: catalog_updates} = state)
+       when map_size(catalog_updates) == 0 do
+    {:ok, state}
+  end
+
+  defp flush_catalog_updates(%{catalog_updates: catalog_updates} = state) do
+    updates = Map.values(catalog_updates)
+
+    case FileContract.flush_archive_catalog_updates(updates) do
+      :ok ->
+        {:ok,
+         %{
+           state
+           | catalog_updates: new_catalog_updates(),
+             catalog_flushes: state.catalog_flushes + 1
+         }}
+
+      {:error, _reason} = error ->
+        {error, state}
+    end
+  end
+
+  defp pending_catalog_updates(%{catalog_updates: catalog_updates})
+       when is_map(catalog_updates) do
+    Map.values(catalog_updates)
+  end
+
+  defp pending_catalog_updates(_state), do: []
+
   defp schedule_drain(%{timer_ref: nil} = state, delay_ms) do
     %{state | timer_ref: Process.send_after(self(), :drain, delay_ms)}
   end
 
   defp schedule_drain(state, _delay_ms), do: state
 
+  defp schedule_catalog_flush_if_dirty(state, delay_ms) do
+    if catalog_updates_pending(state.catalog_updates) > 0 do
+      schedule_catalog_flush(state, delay_ms)
+    else
+      state
+    end
+  end
+
+  defp schedule_catalog_flush(%{catalog_timer_ref: nil} = state, delay_ms) do
+    %{state | catalog_timer_ref: Process.send_after(self(), :flush_catalog, delay_ms)}
+  end
+
+  defp schedule_catalog_flush(state, _delay_ms), do: state
+
   defp cancel_timer(%{timer_ref: nil} = state), do: state
 
   defp cancel_timer(%{timer_ref: timer_ref} = state) do
     _ = Process.cancel_timer(timer_ref)
     %{state | timer_ref: nil}
+  end
+
+  defp cancel_catalog_timer(%{catalog_timer_ref: nil} = state), do: state
+
+  defp cancel_catalog_timer(%{catalog_timer_ref: timer_ref} = state) do
+    _ = Process.cancel_timer(timer_ref)
+    %{state | catalog_timer_ref: nil}
   end
 
   defp maybe_clear_timer(%{queue: queue} = state) do

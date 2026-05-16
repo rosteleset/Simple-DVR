@@ -145,8 +145,16 @@ defmodule SesameDvr.Ingest.FileContract do
       end)
 
     with {:ok, catalog_updates} <- register_archive_segment_groups(grouped) do
-      upsert_archive_catalogs(catalog_updates)
+      if Keyword.get(opts, :defer_global_catalog, false) do
+        {:ok, catalog_updates}
+      else
+        flush_archive_catalog_updates(catalog_updates)
+      end
     end
+  end
+
+  def flush_archive_catalog_updates(catalog_updates) when is_list(catalog_updates) do
+    upsert_archive_catalogs(catalog_updates)
   end
 
   defp register_archive_segment_groups(grouped) when is_map(grouped) do

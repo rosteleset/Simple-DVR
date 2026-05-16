@@ -17,6 +17,11 @@
 - `.sesame-dvr/global_segment_catalog.term` - per-volume catalog;
 - `.sesame-dvr/volume_write_state.term` - курсоры политики записи.
 
+Новые segments сначала атомарно попадают в hour folder и сразу обновляют
+`.hour_index*.term`. Per-volume `global_segment_catalog.term` является
+ускоряющим catalog summaries: он сбрасывается пачкой через `ArchiveIndexQueue`,
+а при потере или устаревании восстанавливается из `.hour_index*.term`.
+
 ONVIF events и config остаются централизованными в `dvrRoot`, потому что их
 проще бэкапить отдельно.
 

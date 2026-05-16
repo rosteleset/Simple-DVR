@@ -602,7 +602,10 @@ Legacy URLs may remain supported while old player/cache links exist:
 - [x] Update current hour index through an archive index queue using atomic term
   snapshots, batching multiple committed segments from the same hour to reduce
   hot-path CPU and disk churn.
-- [x] Update per-volume catalog after each queued hour-index batch.
+- [x] Update per-volume catalog from queued hour-index batches through a
+  coalesced flush: `.hour_index*.term` is written immediately, while
+  `global_segment_catalog.term` is deduplicated per camera/hour and flushed by
+  timer, explicit queue flush, or queue shutdown.
 - [x] On crash, startup audit rescans dirty active hours.
 - [x] Add fallback behavior:
   - [x] if selected volume offline/full/read-only, choose fallback;
