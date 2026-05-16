@@ -168,6 +168,12 @@ production runtime. Исторические заметки по удаленн�
   `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` при постоянном ingest.
   Production A/B: сравнить `ArchiveIndexQueue` reductions/sec и частоту
   изменения `/var/dvr/.sesame-dvr/global_segment_catalog.term` до/после.
+- для обычного live append одного сегмента в конец `.hour_index*.term`
+  `HourIndex` больше не вызывает native `RangeBuilder.from_entries`: новый
+  single-segment range строится напрямую и merge-ится с последним range. NIF
+  остаётся для rebuild, replace/out-of-order и multi-segment cases. Цель -
+  снизить `ArchiveIndexQueue` reductions/sec на production runtime с сотнями
+  потоков.
 - `Retention.Cleaner` больше не делает полный `list_hour_dirs` по дереву
   каждой камеры на обычном cleanup tick. Для explicit storage список часов на
   удаление строится из per-volume `global_segment_catalog.term`: полностью

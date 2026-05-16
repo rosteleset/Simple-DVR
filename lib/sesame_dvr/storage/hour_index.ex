@@ -518,6 +518,22 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Enum.all?(fn [left, right] -> segment_sort_key(left) < segment_sort_key(right) end)
   end
 
+  defp ranges_for_upsert(index, hour_key, segments, [segment], :append, segment_duration) do
+    existing_ranges = get_in(index, [:summary, :ranges])
+    new_range = segment_range(segment, segment_duration)
+
+    case existing_ranges do
+      [] ->
+        [new_range]
+
+      ranges when is_list(ranges) ->
+        RangeBuilder.merge(ranges, [new_range], segment_duration)
+
+      _other ->
+        ranges_for_segments(hour_key, segments, segment_duration)
+    end
+  end
+
   defp ranges_for_upsert(index, hour_key, segments, segments_to_upsert, :append, segment_duration) do
     existing_ranges = get_in(index, [:summary, :ranges])
 
@@ -556,6 +572,20 @@ defmodule SesameDvr.Storage.HourIndex do
     segments
     |> Enum.map(&segment_to_entry(hour_key, &1))
     |> RangeBuilder.from_entries(segment_duration)
+  end
+
+  defp segment_range(segment, segment_duration) do
+    %{
+      from: Map.get(segment, :unix),
+      duration: segment_duration(segment, segment_duration)
+    }
+  end
+
+  defp segment_duration(segment, fallback) do
+    case Map.get(segment, :duration) do
+      duration when is_number(duration) and duration > 0 -> duration
+      _other -> fallback
+    end
   end
 
   defp segment_count_for_upsert(index, _segments, segments_to_upsert, :append) do
