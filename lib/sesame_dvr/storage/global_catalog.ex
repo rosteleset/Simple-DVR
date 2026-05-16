@@ -63,10 +63,15 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   end
 
   def rebuild(%Volume{} = volume, opts \\ []) do
+    camera_names = catalog_camera_names(opts)
     catalog = build(volume, opts)
     emit_progress(Keyword.get(opts, :progress), %{phase: "save_started", volumeId: volume.id})
 
-    with :ok <- save(volume, catalog, opts) do
+    with :ok <-
+           with_write_lock(volume, fn ->
+             catalog_to_save = catalog_for_rebuild_save(catalog, volume, camera_names)
+             save(volume, catalog_to_save, opts)
+           end) do
       emit_progress(Keyword.get(opts, :progress), %{phase: "save_completed", volumeId: volume.id})
       {:ok, catalog}
     end
@@ -92,27 +97,87 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       )
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_map(hour_index) do
-    catalog =
-      case load(volume) do
-        {:ok, catalog} -> catalog
-        :error -> empty_catalog(volume)
-      end
+    upsert_hours(
+      volume,
+      [
+        %{
+          camera: camera,
+          hour_key: hour_key,
+          hour_path: hour_path,
+          hour_index: hour_index
+        }
+      ],
+      opts
+    )
+  end
 
+  def upsert_hours(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
+    updates = normalize_hour_updates(updates)
+
+    if updates == [] do
+      load(volume)
+    else
+      do_upsert_hours(volume, updates, opts)
+    end
+  end
+
+  defp do_upsert_hours(%Volume{} = volume, updates, opts) do
+    with_write_lock(volume, fn ->
+      catalog =
+        case load(volume) do
+          {:ok, catalog} -> catalog
+          :error -> empty_catalog(volume)
+        end
+
+      cameras = Enum.reduce(updates, catalog.cameras, &upsert_hour_update(volume, &1, &2))
+
+      catalog =
+        catalog
+        |> Map.put(:updated_at_unix, System.system_time(:second))
+        |> Map.put(:cameras, cameras)
+
+      with :ok <- save(volume, catalog, opts) do
+        {:ok, catalog}
+      end
+    end)
+  end
+
+  defp normalize_hour_updates(updates) do
+    updates
+    |> List.flatten()
+    |> Enum.flat_map(fn
+      %{
+        camera: camera,
+        hour_key: hour_key,
+        hour_path: hour_path,
+        hour_index: hour_index
+      }
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(hour_index) ->
+        [
+          %{
+            camera: camera,
+            hour_key: hour_key,
+            hour_path: hour_path,
+            hour_index: hour_index
+          }
+        ]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp upsert_hour_update(
+         %Volume{} = volume,
+         %{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index},
+         cameras
+       ) do
     placement = hour_placement(volume, hour_path, hour_index)
 
-    cameras =
-      Map.update(catalog.cameras, camera, %{hour_key => [placement]}, fn hours ->
-        Map.put(hours, hour_key, [placement])
-      end)
-
-    catalog =
-      catalog
-      |> Map.put(:updated_at_unix, System.system_time(:second))
-      |> Map.put(:cameras, cameras)
-
-    with :ok <- save(volume, catalog, opts) do
-      {:ok, catalog}
-    end
+    Map.update(cameras, camera, %{hour_key => [placement]}, fn hours ->
+      Map.put(hours, hour_key, [placement])
+    end)
   end
 
   def delete_hours(%Volume{} = volume, camera, hour_keys)
@@ -125,55 +190,64 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     if MapSet.size(hour_key_set) == 0 do
       :ok
     else
+      with_write_lock(volume, fn ->
+        case load(volume) do
+          {:ok, catalog} ->
+            camera_hours =
+              catalog.cameras
+              |> Map.get(camera, %{})
+              |> Map.drop(MapSet.to_list(hour_key_set))
+
+            cameras =
+              if map_size(camera_hours) == 0 do
+                Map.delete(catalog.cameras, camera)
+              else
+                Map.put(catalog.cameras, camera, camera_hours)
+              end
+
+            catalog =
+              catalog
+              |> Map.put(:updated_at_unix, System.system_time(:second))
+              |> Map.put(:cameras, cameras)
+
+            save(volume, catalog)
+
+          :error ->
+            :ok
+        end
+      end)
+    end
+  end
+
+  def delete_camera(%Volume{} = volume, camera) when is_binary(camera) do
+    with_write_lock(volume, fn ->
       case load(volume) do
         {:ok, catalog} ->
-          camera_hours =
-            catalog.cameras
-            |> Map.get(camera, %{})
-            |> Map.drop(MapSet.to_list(hour_key_set))
-
-          cameras =
-            if map_size(camera_hours) == 0 do
-              Map.delete(catalog.cameras, camera)
-            else
-              Map.put(catalog.cameras, camera, camera_hours)
-            end
-
           catalog =
             catalog
             |> Map.put(:updated_at_unix, System.system_time(:second))
-            |> Map.put(:cameras, cameras)
+            |> Map.put(:cameras, Map.delete(catalog.cameras, camera))
 
           save(volume, catalog)
 
         :error ->
           :ok
       end
-    end
-  end
-
-  def delete_camera(%Volume{} = volume, camera) when is_binary(camera) do
-    case load(volume) do
-      {:ok, catalog} ->
-        catalog =
-          catalog
-          |> Map.put(:updated_at_unix, System.system_time(:second))
-          |> Map.put(:cameras, Map.delete(catalog.cameras, camera))
-
-        save(volume, catalog)
-
-      :error ->
-        :ok
-    end
+    end)
   end
 
   def build(%Volume{} = volume, opts \\ []) do
     segments_root = ArchiveStorage.segments_root(volume)
     progress = Keyword.get(opts, :progress)
+    camera_names = catalog_camera_names(opts)
+    camera_filter = MapSet.new(camera_names)
 
     camera_infos =
       segments_root
       |> safe_ls()
+      |> Enum.filter(fn camera ->
+        MapSet.size(camera_filter) == 0 or MapSet.member?(camera_filter, camera)
+      end)
       |> Enum.filter(fn camera ->
         File.dir?(Path.join(segments_root, camera))
       end)
@@ -801,6 +875,39 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     end)
   end
 
+  defp catalog_camera_names(opts) do
+    opts
+    |> Keyword.take([:camera, :camera_name, :cameras, :camera_names])
+    |> Keyword.values()
+    |> List.flatten()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp catalog_for_rebuild_save(catalog, _volume, []), do: catalog
+
+  defp catalog_for_rebuild_save(catalog, %Volume{} = volume, camera_names) do
+    existing =
+      case load(volume) do
+        {:ok, existing_catalog} -> existing_catalog
+        :error -> empty_catalog(volume)
+      end
+
+    cameras =
+      existing.cameras
+      |> Map.drop(camera_names)
+      |> Map.merge(catalog.cameras)
+
+    %{
+      version: @version,
+      volume_id: volume.id,
+      updated_at_unix: System.system_time(:second),
+      cameras: cameras
+    }
+  end
+
   defp empty_catalog(%Volume{id: volume_id}) do
     %{
       version: @version,
@@ -808,6 +915,14 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       updated_at_unix: System.system_time(:second),
       cameras: %{}
     }
+  end
+
+  defp with_write_lock(%Volume{} = volume, fun) when is_function(fun, 0) do
+    :global.trans(write_lock_key(volume), fun, [node()])
+  end
+
+  defp write_lock_key(%Volume{id: id, root: root}) do
+    {{__MODULE__, :write, id || "default", root || ""}, self()}
   end
 
   defp hour_placement(%Volume{root: root} = volume, hour_path, index) do

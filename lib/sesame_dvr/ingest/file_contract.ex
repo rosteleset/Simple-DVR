@@ -137,14 +137,54 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   def register_archive_segments(registrations, opts \\ []) when is_list(registrations) do
-    registrations
-    |> Enum.map(&normalize_archive_registration(&1, opts))
-    |> Enum.group_by(fn %{target: target} ->
-      {target.volume_id, target.camera, target.hour_key, target.hour_path}
-    end)
-    |> Enum.reduce_while(:ok, fn {_key, registrations}, :ok ->
+    grouped =
+      registrations
+      |> Enum.map(&normalize_archive_registration(&1, opts))
+      |> Enum.group_by(fn %{target: target} ->
+        {target.volume_id, target.camera, target.hour_key, target.hour_path}
+      end)
+
+    with {:ok, catalog_updates} <- register_archive_segment_groups(grouped) do
+      upsert_archive_catalogs(catalog_updates)
+    end
+  end
+
+  defp register_archive_segment_groups(grouped) when is_map(grouped) do
+    Enum.reduce_while(grouped, {:ok, []}, fn {_key, registrations}, {:ok, catalog_updates} ->
       case register_archive_segment_group(registrations) do
-        :ok -> {:cont, :ok}
+        {:ok, catalog_update} -> {:cont, {:ok, [catalog_update | catalog_updates]}}
+        {:error, _reason} = error -> {:halt, error}
+        :error -> {:halt, {:error, :archive_index_failed}}
+      end
+    end)
+  end
+
+  defp upsert_archive_catalogs(catalog_updates) when is_list(catalog_updates) do
+    catalog_updates
+    |> Enum.reverse()
+    |> Enum.group_by(fn %{target: target} ->
+      {target.volume_id, target.volume.root}
+    end)
+    |> Enum.reduce_while(:ok, fn {_volume_key, updates}, :ok ->
+      [%{target: %{volume: %Volume{} = volume}} | _] = updates
+
+      hour_updates =
+        Enum.map(updates, fn %{target: target, hour_index: hour_index} ->
+          %{
+            camera: target.camera,
+            hour_key: target.hour_key,
+            hour_path: target.hour_path,
+            hour_index: hour_index
+          }
+        end)
+
+      opts =
+        updates
+        |> List.first()
+        |> Map.get(:opts, [])
+
+      case GlobalCatalog.upsert_hours(volume, hour_updates, opts) do
+        {:ok, _catalog} -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
         :error -> {:halt, {:error, :archive_index_failed}}
       end
@@ -174,17 +214,8 @@ defmodule SesameDvr.Ingest.FileContract do
              target.hour_path,
              segment_metadata,
              index_opts
-           ),
-         {:ok, _catalog} <-
-           GlobalCatalog.upsert_hour(
-             volume,
-             target.camera,
-             target.hour_key,
-             target.hour_path,
-             hour_index,
-             index_opts
            ) do
-      :ok
+      {:ok, %{target: target, hour_index: hour_index, opts: index_opts}}
     else
       {:error, _reason} = error -> error
       :error -> {:error, :archive_index_failed}

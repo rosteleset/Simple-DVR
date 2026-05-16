@@ -31,6 +31,29 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "rebuild can refresh one camera without dropping other catalog entries" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-09 13:00:00Z], :millisecond)
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", first_ms)
+    write_segment(volume.root, "cam2", "2026/05/09/12", first_ms)
+    assert {:ok, catalog} = GlobalCatalog.rebuild(volume)
+    assert Map.keys(catalog.cameras) |> Enum.sort() == ["cam1", "cam2"]
+
+    write_segment(volume.root, "cam1", "2026/05/09/13", second_ms)
+    assert {:ok, rebuilt} = GlobalCatalog.rebuild(volume, camera_name: "cam1")
+    assert Map.keys(rebuilt.cameras) == ["cam1"]
+
+    assert {:ok, loaded} = GlobalCatalog.load(volume)
+    assert Map.keys(loaded.cameras) |> Enum.sort() == ["cam1", "cam2"]
+    assert Map.has_key?(loaded.cameras["cam1"], "2026/05/09/13")
+    assert Map.has_key?(loaded.cameras["cam2"], "2026/05/09/12")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "rebuild can scan independent cameras concurrently" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
@@ -151,6 +174,40 @@ defmodule SesameDvr.Storage.GlobalCatalogTest do
 
     assert [%{summary: %{count: 2}, hour_path: "segments/cam1/2026/05/09/12"}] =
              catalog.cameras["cam1"]["2026/05/09/12"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "preserves concurrent hour upserts into the same catalog" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+
+    targets =
+      for index <- 0..11 do
+        camera = "cam#{index}"
+        hour_key = "2026/05/09/#{Integer.to_string(12 + index) |> String.pad_leading(2, "0")}"
+        hour_path = write_segment(volume.root, camera, hour_key, first_ms + index * 3_600_000)
+        {:ok, hour_index} = HourIndex.ensure(camera, hour_key, hour_path)
+        {camera, hour_key, hour_path, hour_index}
+      end
+
+    targets
+    |> Task.async_stream(
+      fn {camera, hour_key, hour_path, hour_index} ->
+        GlobalCatalog.upsert_hour(volume, camera, hour_key, hour_path, hour_index)
+      end,
+      max_concurrency: length(targets),
+      timeout: 5_000
+    )
+    |> Enum.each(fn result -> assert {:ok, {:ok, _catalog}} = result end)
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert Map.keys(catalog.cameras) |> Enum.sort() == Enum.map(0..11, &"cam#{&1}") |> Enum.sort()
+
+    for {camera, hour_key, _hour_path, _hour_index} <- targets do
+      assert [%{summary: %{count: 1}}] = catalog.cameras[camera][hour_key]
+    end
 
     on_exit(fn -> File.rm_rf(root) end)
   end

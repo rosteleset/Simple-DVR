@@ -18,6 +18,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndexCache
@@ -116,6 +117,22 @@ defmodule SesameDvr.Streams do
 
       :error ->
         {:error, :not_found}
+    end
+  end
+
+  def rebuild_catalog(name) when is_binary(name) do
+    with {:ok, camera} <- Store.fetch_camera(name),
+         {:ok, job} <-
+           Store.get()
+           |> CatalogJobStore.start_camera_job(camera.name,
+             write: true,
+             rebuild_hour_indexes: true,
+             include_mp4_info: true
+           ) do
+      {:ok, %{name: camera.name, storageCatalogJob: job}}
+    else
+      :error -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
     end
   end
 

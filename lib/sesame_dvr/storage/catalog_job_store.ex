@@ -24,6 +24,12 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     :exit, _reason -> {:error, :unavailable}
   end
 
+  def start_camera_job(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    GenServer.call(__MODULE__, {:start_camera_job, config, camera_name, opts})
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
   def get(job_id) when is_binary(job_id) do
     GenServer.call(__MODULE__, {:get, job_id})
   catch
@@ -61,41 +67,51 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   @impl true
   def handle_call({:start_volume_job, config, volume_id, opts}, _from, state) do
-    case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
-      nil ->
-        {:reply, {:error, :task_supervisor_unavailable}, state}
+    start_job(state, fn job_id ->
+      action = action_name(opts)
+      now = now_iso()
 
-      _pid ->
-        job_id = new_job_id()
-        now = now_iso()
-        action = action_name(opts)
-        dry_run = action == "audit"
+      job = %{
+        id: job_id,
+        type: "storage_catalog",
+        status: "running",
+        action: action,
+        dryRun: action == "audit",
+        volumeId: volume_id,
+        startedAt: now,
+        updatedAt: now,
+        progress: initial_progress(action, volume_id),
+        lastProgressLogMs: System.monotonic_time(:millisecond) - @progress_log_interval_ms
+      }
 
-        job = %{
-          id: job_id,
-          type: "storage_catalog",
-          status: "running",
-          action: action,
-          dryRun: dry_run,
-          volumeId: volume_id,
-          startedAt: now,
-          updatedAt: now,
-          progress: initial_progress(action, volume_id),
-          lastProgressLogMs: System.monotonic_time(:millisecond) - @progress_log_interval_ms
-        }
+      {job, fn -> run_volume_job(job_id, config, volume_id, opts) end}
+    end)
+  end
 
-        case Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, fn ->
-               run_volume_job(job_id, config, volume_id, opts)
-             end) do
-          {:ok, _pid} ->
-            log_started(job)
-            state = put_job(state, job)
-            {:reply, {:ok, public_job(job)}, state}
+  def handle_call({:start_camera_job, config, camera_name, opts}, _from, state) do
+    start_job(state, fn job_id ->
+      action = action_name(opts)
+      now = now_iso()
 
-          {:error, reason} ->
-            {:reply, {:error, reason}, state}
-        end
-    end
+      job = %{
+        id: job_id,
+        type: "stream_catalog",
+        status: "running",
+        action: action,
+        dryRun: action == "audit",
+        volumeId: "all",
+        cameraName: camera_name,
+        startedAt: now,
+        updatedAt: now,
+        progress:
+          initial_progress(action, "all")
+          |> Map.put(:cameraName, camera_name),
+        lastProgressLogMs: System.monotonic_time(:millisecond) - @progress_log_interval_ms
+      }
+
+      opts = Keyword.put(opts, :camera_name, camera_name)
+      {job, fn -> run_camera_job(job_id, config, camera_name, opts) end}
+    end)
   end
 
   @impl true
@@ -184,6 +200,27 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     end
   end
 
+  defp start_job(state, job_fun) do
+    case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
+      nil ->
+        {:reply, {:error, :task_supervisor_unavailable}, state}
+
+      _pid ->
+        job_id = new_job_id()
+        {job, task_fun} = job_fun.(job_id)
+
+        case Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, task_fun) do
+          {:ok, _pid} ->
+            log_started(job)
+            state = put_job(state, job)
+            {:reply, {:ok, public_job(job)}, state}
+
+          {:error, reason} ->
+            {:reply, {:error, reason}, state}
+        end
+    end
+  end
+
   defp run_volume_job(job_id, config, volume_id, opts) do
     _old_priority = Process.flag(:priority, :low)
 
@@ -199,6 +236,28 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       end)
 
     complete(job_id, CatalogAudit.audit_volume(config, volume_id, opts))
+  rescue
+    error ->
+      complete(job_id, {:error, Exception.format(:error, error, __STACKTRACE__)})
+  catch
+    kind, reason ->
+      complete(job_id, {:error, Exception.format(kind, reason, __STACKTRACE__)})
+  end
+
+  defp run_camera_job(job_id, config, camera_name, opts) do
+    _old_priority = Process.flag(:priority, :low)
+
+    progress = fn update ->
+      update_progress(job_id, Map.put(update, :cameraName, camera_name))
+    end
+
+    opts =
+      opts
+      |> Keyword.put(:progress, progress)
+      |> Keyword.put(:catalog_camera_concurrency, 1)
+      |> Keyword.put(:include_implicit_legacy?, true)
+
+    complete(job_id, {:ok, CatalogAudit.audit(config, opts)})
   rescue
     error ->
       complete(job_id, {:error, Exception.format(:error, error, __STACKTRACE__)})
@@ -229,16 +288,17 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   defp completed_progress(job, report) do
     volume = Map.get(report, :volume, %{})
+    summary = Map.get(report, :summary, %{})
 
     job
     |> Map.get(:progress, %{})
     |> Map.merge(%{
       phase: Map.get(report, :status, "completed"),
       percent: if(Map.get(report, :status) == "ok", do: 100, else: 0),
-      cameras: Map.get(volume, :cameras, 0),
-      hours: Map.get(volume, :hours, 0),
-      segments: Map.get(volume, :segments, 0),
-      retentionPending: Map.get(volume, :retentionPending, 0)
+      cameras: Map.get(volume, :cameras, Map.get(summary, :cameras, 0)),
+      hours: Map.get(volume, :hours, Map.get(summary, :hours, 0)),
+      segments: Map.get(volume, :segments, Map.get(summary, :segments, 0)),
+      retentionPending: Map.get(volume, :retentionPending, Map.get(summary, :retentionPending, 0))
     })
   end
 
@@ -255,13 +315,14 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   end
 
   defp log_started(job) do
-    EventLogStore.append(:info, "Storage volume catalog job started: #{job.volumeId}", %{
+    EventLogStore.append(:info, catalog_job_started_message(job), %{
       source: "storage",
       event: "storage_volume_catalog_job_started",
       jobId: job.id,
       action: job.action,
       dryRun: job.dryRun,
       volumeId: job.volumeId,
+      cameraName: Map.get(job, :cameraName),
       status: job.status
     })
 
@@ -271,7 +332,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   defp log_progress(job) do
     progress = Map.get(job, :progress, %{})
 
-    EventLogStore.append(:info, "Storage volume catalog job progress: #{job.volumeId}", %{
+    EventLogStore.append(:info, catalog_job_progress_message(job), %{
       source: "storage",
       event: "storage_volume_catalog_job_progress",
       jobId: job.id,
@@ -280,6 +341,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       volumeId: job.volumeId,
       status: job.status,
       phase: Map.get(progress, :phase),
+      cameraName: Map.get(job, :cameraName) || Map.get(progress, :cameraName),
       percent: Map.get(progress, :percent),
       currentCamera: Map.get(progress, :currentCamera),
       camerasDone: Map.get(progress, :camerasDone),
@@ -320,11 +382,12 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   defp log_completed(%{result: report} = job) do
     volume = Map.get(report, :volume, %{})
+    summary = Map.get(report, :summary, %{})
     report_status = Map.get(report, :status)
 
     EventLogStore.append(
       storage_volume_catalog_event_level(report_status),
-      storage_volume_catalog_event_message(job.action, report_status, volume),
+      storage_volume_catalog_event_message(job, report_status, volume),
       %{
         source: "storage",
         event: storage_volume_catalog_event_name(job.action, report_status),
@@ -336,16 +399,18 @@ defmodule SesameDvr.Storage.CatalogJobStore do
         startedAt: Map.get(report, :startedAt),
         completedAt: Map.get(report, :completedAt),
         volumeId: Map.get(volume, :id),
+        cameraName: Map.get(job, :cameraName),
         root: Map.get(volume, :root),
         volumeStatus: Map.get(volume, :status),
         online: Map.get(volume, :online),
         writable: Map.get(volume, :writable),
         catalogPath: Map.get(volume, :catalogPath),
         reason: Map.get(volume, :reason),
-        cameras: Map.get(volume, :cameras, 0),
-        hours: Map.get(volume, :hours, 0),
-        segments: Map.get(volume, :segments, 0),
-        retentionPending: Map.get(volume, :retentionPending, 0)
+        cameras: Map.get(volume, :cameras, Map.get(summary, :cameras, 0)),
+        hours: Map.get(volume, :hours, Map.get(summary, :hours, 0)),
+        segments: Map.get(volume, :segments, Map.get(summary, :segments, 0)),
+        retentionPending:
+          Map.get(volume, :retentionPending, Map.get(summary, :retentionPending, 0))
       }
       |> compact_event_meta()
     )
@@ -359,6 +424,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       action: job.action,
       dryRun: job.dryRun,
       volumeId: job.volumeId,
+      cameraName: Map.get(job, :cameraName),
       status: job.status,
       error: Map.get(job, :error)
     })
@@ -367,23 +433,71 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   defp storage_volume_catalog_event_level("ok"), do: :info
   defp storage_volume_catalog_event_level(_status), do: :warning
 
-  defp storage_volume_catalog_event_message("audit", "ok", volume) do
+  defp catalog_job_started_message(%{type: "stream_catalog", cameraName: camera_name}) do
+    "Stream catalog job started: #{camera_name}"
+  end
+
+  defp catalog_job_started_message(job) do
+    "Storage volume catalog job started: #{job.volumeId}"
+  end
+
+  defp catalog_job_progress_message(%{type: "stream_catalog", cameraName: camera_name}) do
+    "Stream catalog job progress: #{camera_name}"
+  end
+
+  defp catalog_job_progress_message(job) do
+    "Storage volume catalog job progress: #{job.volumeId}"
+  end
+
+  defp storage_volume_catalog_event_message(
+         %{type: "stream_catalog", action: "audit", cameraName: camera_name},
+         "ok",
+         _volume
+       ) do
+    "Stream catalog audit completed: #{camera_name}"
+  end
+
+  defp storage_volume_catalog_event_message(
+         %{type: "stream_catalog", action: "audit", cameraName: camera_name},
+         _status,
+         _volume
+       ) do
+    "Stream catalog audit finished with warnings: #{camera_name}"
+  end
+
+  defp storage_volume_catalog_event_message(
+         %{type: "stream_catalog", action: "rebuild_catalog", cameraName: camera_name},
+         "ok",
+         _volume
+       ) do
+    "Stream catalog rebuild completed: #{camera_name}"
+  end
+
+  defp storage_volume_catalog_event_message(
+         %{type: "stream_catalog", action: "rebuild_catalog", cameraName: camera_name},
+         _status,
+         _volume
+       ) do
+    "Stream catalog rebuild finished with warnings: #{camera_name}"
+  end
+
+  defp storage_volume_catalog_event_message(%{action: "audit"}, "ok", volume) do
     "Storage volume audit completed: #{Map.get(volume, :id, "-")}"
   end
 
-  defp storage_volume_catalog_event_message("audit", _status, volume) do
+  defp storage_volume_catalog_event_message(%{action: "audit"}, _status, volume) do
     "Storage volume audit finished with warnings: #{Map.get(volume, :id, "-")}"
   end
 
-  defp storage_volume_catalog_event_message("rebuild_catalog", "ok", volume) do
+  defp storage_volume_catalog_event_message(%{action: "rebuild_catalog"}, "ok", volume) do
     "Storage volume catalog rebuild completed: #{Map.get(volume, :id, "-")}"
   end
 
-  defp storage_volume_catalog_event_message("rebuild_catalog", _status, volume) do
+  defp storage_volume_catalog_event_message(%{action: "rebuild_catalog"}, _status, volume) do
     "Storage volume catalog rebuild finished with warnings: #{Map.get(volume, :id, "-")}"
   end
 
-  defp storage_volume_catalog_event_message(_action, _status, volume) do
+  defp storage_volume_catalog_event_message(_job, _status, volume) do
     "Storage volume catalog action completed: #{Map.get(volume, :id, "-")}"
   end
 

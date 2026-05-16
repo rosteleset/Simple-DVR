@@ -432,6 +432,8 @@
     restartStream: document.getElementById("restart-stream"),
     enableStream: document.getElementById("enable-stream"),
     disableStream: document.getElementById("disable-stream"),
+    rebuildStreamCatalog: document.getElementById("rebuild-stream-catalog"),
+    streamCatalogOperation: document.getElementById("stream-catalog-operation"),
     deleteStream: document.getElementById("delete-stream"),
     streamDeleteDialog: document.getElementById("stream-delete-dialog"),
     streamDeleteBackdrop: document.getElementById("stream-delete-backdrop"),
@@ -2378,9 +2380,10 @@
   }
 
   function rememberStorageCatalogJob(job) {
-    if (!job || !job.volumeId) return;
+    const key = storageCatalogOperationKey(job);
+    if (!key) return;
     const next = new Map(state.storageVolumeCatalogReports || []);
-    next.set(job.volumeId, {
+    next.set(key, {
       ...job,
       kind: "job",
       rememberedAt: new Date().toISOString()
@@ -2392,6 +2395,34 @@
     if (!volumeId) return false;
     const operation = state.storageVolumeCatalogReports.get(volumeId);
     return operation && operation.kind === "job" && operation.status === "running";
+  }
+
+  function streamCatalogOperationKey(streamOrName) {
+    const name = typeof streamOrName === "string" ? streamOrName : streamOrName && streamOrName.name;
+    return name ? `stream:${name}` : "";
+  }
+
+  function storageCatalogOperationKey(job) {
+    if (!job) return "";
+    if (job.cameraName) return streamCatalogOperationKey(job.cameraName);
+    return job.volumeId || "";
+  }
+
+  function streamCatalogJobRunning(streamOrName) {
+    const key = streamCatalogOperationKey(streamOrName);
+    if (!key) return false;
+    const operation = state.storageVolumeCatalogReports.get(key);
+    return operation && operation.kind === "job" && operation.status === "running";
+  }
+
+  function renderStreamCatalogOperation(stream) {
+    if (!els.streamCatalogOperation) return;
+    const key = streamCatalogOperationKey(stream);
+    const operation = key ? state.storageVolumeCatalogReports.get(key) : null;
+    els.streamCatalogOperation.innerHTML = "";
+    els.streamCatalogOperation.hidden = !operation;
+    if (!operation) return;
+    els.streamCatalogOperation.appendChild(storageCatalogReportBlock(operation));
   }
 
   function storageCatalogReportBlock(operation) {
@@ -2441,6 +2472,7 @@
       [tr("storageOperationStarted", "Начато"), formatOptionalIsoDateTime((report && report.startedAt) || (job && job.startedAt))],
       [tr("storageOperationCompleted", "Завершено"), formatOptionalIsoDateTime((report && report.completedAt) || (job && job.completedAt))],
       job ? [tr("storageOperationJobId", "Job"), job.id] : null,
+      job && job.cameraName ? [tr("stream", "Поток"), job.cameraName] : null,
       progress.currentCamera ? [tr("storageOperationCurrentCamera", "Текущая камера"), progress.currentCamera] : null,
       [tr("storageOperationProblems", "Проблемы"), storageCatalogProblemLabel(report)]
     ]
@@ -2548,6 +2580,9 @@
   }
 
   function storageCatalogActionTitle(report) {
+    if (report && report.cameraName) {
+      return tr("streamCatalogRebuildStatus", "Пересборка каталога потока");
+    }
     const action = (report && (report.action || report.requestedAction)) || "";
     if (action === "rebuild_catalog" || action === "rebuild-catalog") {
       return tr("storageLastRebuild", "Последняя пересборка каталога");
@@ -2831,6 +2866,7 @@
     } else {
       renderStorageVolumes();
     }
+    renderSelected();
 
     if (hasRunning) scheduleStorageCatalogJobPoll();
   }
@@ -4085,6 +4121,7 @@
       renderEmbedPlayer(null);
       fillForm(null);
       setButtons(null);
+      renderStreamCatalogOperation(null);
       renderApiLinksIfOpen(null);
       renderLogs(null);
       renderFfprobe(null);
@@ -4115,6 +4152,7 @@
     renderEmbedPlayer(stream);
     fillForm(stream);
     setButtons(stream);
+    renderStreamCatalogOperation(stream);
     renderApiLinksIfOpen(stream);
   }
 
@@ -4183,6 +4221,9 @@
     els.restartStream.disabled = !hasSelection;
     els.enableStream.disabled = !hasSelection;
     els.disableStream.disabled = !hasSelection;
+    if (els.rebuildStreamCatalog) {
+      els.rebuildStreamCatalog.disabled = !hasSelection || streamCatalogJobRunning(stream);
+    }
     els.deleteStream.disabled = !hasSelection;
     if (els.openStreamOnvif) {
       els.openStreamOnvif.disabled = !hasSelection || !onvifAllowed;
@@ -4948,6 +4989,7 @@
           apiItem(tr("apiStartRuntime", "Старт runtime"), "POST", `/api/streams/${name}/start`),
           apiItem(tr("apiStopRuntime", "Стоп runtime"), "POST", `/api/streams/${name}/stop`),
           apiItem(tr("apiRestartRuntime", "Рестарт runtime"), "POST", `/api/streams/${name}/restart`),
+          apiItem(tr("apiRebuildStreamCatalog", "Пересобрать каталог потока"), "POST", `/api/streams/${name}/rebuild-catalog`),
           apiItem(tr("apiEnableConfig", "Включить в config"), "POST", `/api/streams/${name}/enable`),
           apiItem(tr("apiDisableConfig", "Выключить в config"), "POST", `/api/streams/${name}/disable`),
           apiItem(tr("apiDeleteStream", "Удалить поток"), "DELETE", `/api/streams/${name}`),
@@ -8852,6 +8894,28 @@
       toast(tr("streamDisabledInConfig", "Поток выключен в config"));
       await loadStreams(true);
     }));
+    if (els.rebuildStreamCatalog) {
+      els.rebuildStreamCatalog.addEventListener("click", () => guarded(async () => {
+        const stream = requireStream();
+        if (
+          !window.confirm(
+            tr("rebuildStreamCatalogConfirm", "Пересобрать каталог архива только для потока {name}?", {
+              name: stream.name
+            })
+          )
+        ) {
+          return;
+        }
+
+        const result = await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/rebuild-catalog`, "POST", {});
+        if (result && result.storageCatalogJob) {
+          rememberStorageCatalogJob(result.storageCatalogJob);
+          scheduleStorageCatalogJobPoll();
+          renderSelected();
+          toast(storageCatalogJobStartedToast(result.storageCatalogJob));
+        }
+      }));
+    }
     els.deleteStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       const decision = await confirmStreamDeletion([stream.name]);

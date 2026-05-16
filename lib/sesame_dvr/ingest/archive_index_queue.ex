@@ -222,18 +222,19 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp queue_empty?(queue), do: queue_pending(queue) <= 0
 
   defp enqueue_registrations(queue, registrations) do
-    Enum.reduce(registrations, queue, &enqueue_registration(&2, &1))
+    Enum.reduce(registrations, queue, &enqueue_registration(&2, &1, :back))
   end
 
-  defp enqueue_registration(queue, registration) do
+  defp enqueue_registration(queue, registration, side) when side in [:front, :back] do
     key = registration_key(registration)
 
     queues_by_key =
-      Map.update(queue.queues_by_key, key, :queue.in(registration, :queue.new()), fn key_queue ->
-        :queue.in(registration, key_queue)
+      Map.update(queue.queues_by_key, key, queue_with_registration(registration, side), fn
+        key_queue ->
+          queue_with_registration(key_queue, registration, side)
       end)
 
-    {key_order, queued_keys} = ensure_queued_key(queue, key, :back)
+    {key_order, queued_keys} = ensure_queued_key(queue, key, side)
 
     %{
       queue
@@ -247,22 +248,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp requeue_failed_batch(queue, []), do: queue
 
   defp requeue_failed_batch(queue, batch) do
-    key = registration_key(List.first(batch))
-
-    queues_by_key =
-      Map.update(queue.queues_by_key, key, key_queue_from_batch(batch), fn key_queue ->
-        prepend_batch(key_queue, batch)
-      end)
-
-    {key_order, queued_keys} = ensure_queued_key(queue, key, :front)
-
-    %{
-      queue
-      | queues_by_key: queues_by_key,
-        key_order: key_order,
-        queued_keys: queued_keys,
-        pending: queue.pending + length(batch)
-    }
+    batch
+    |> Enum.reverse()
+    |> Enum.reduce(queue, &enqueue_registration(&2, &1, :front))
   end
 
   defp ensure_queued_key(%{queued_keys: queued_keys, key_order: key_order}, key, side) do
@@ -279,27 +267,38 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     end
   end
 
-  defp key_queue_from_batch(batch) do
-    Enum.reduce(batch, :queue.new(), fn registration, key_queue ->
-      :queue.in(registration, key_queue)
-    end)
+  defp queue_with_registration(registration, :front), do: :queue.in_r(registration, :queue.new())
+  defp queue_with_registration(registration, :back), do: :queue.in(registration, :queue.new())
+
+  defp queue_with_registration(key_queue, registration, :front) do
+    :queue.in_r(registration, key_queue)
   end
 
-  defp prepend_batch(key_queue, batch) do
-    batch
-    |> Enum.reverse()
-    |> Enum.reduce(key_queue, fn registration, acc -> :queue.in_r(registration, acc) end)
+  defp queue_with_registration(key_queue, registration, :back) do
+    :queue.in(registration, key_queue)
   end
 
   defp take_next_batch(queue, max_segments_per_batch) do
+    take_next_batch(queue, max_segments_per_batch, [])
+  end
+
+  defp take_next_batch(queue, remaining, picked) when remaining <= 0 do
+    {Enum.reverse(picked), queue}
+  end
+
+  defp take_next_batch(queue, remaining, picked) do
     case pop_next_key(queue) do
       {:empty, queue} ->
-        {[], queue}
+        {Enum.reverse(picked), queue}
 
       {key, key_queue, queue} ->
-        {batch, key_queue, count} = take_from_key_queue(key_queue, max_segments_per_batch)
+        {batch, key_queue, count} = take_from_key_queue(key_queue, remaining)
+
         queue = put_key_queue(queue, key, key_queue)
-        {batch, %{queue | pending: max(queue.pending - count, 0)}}
+        queue = %{queue | pending: max(queue.pending - count, 0)}
+        picked = Enum.reverse(batch, picked)
+
+        take_next_batch(queue, remaining - count, picked)
     end
   end
 

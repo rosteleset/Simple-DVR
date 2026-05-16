@@ -14,6 +14,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Web.ManagementToken
   alias SesameDvr.Web.Router
 
@@ -746,6 +747,34 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert :error = Store.fetch_camera(camera.name)
   end
 
+  test "rebuild stream catalog endpoint refreshes only selected stream catalog", %{camera: camera} do
+    config = Store.get()
+    volume = hd(Config.storage_volumes(config))
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+
+    write_segment(volume.root, camera.name, "2026/05/09/12", first_ms)
+
+    conn = conn(:post, "/api/streams/#{camera.name}/rebuild-catalog") |> Router.call([])
+
+    assert conn.status == 202
+
+    assert %{
+             "name" => camera_name,
+             "storageCatalogJob" => %{
+               "id" => job_id,
+               "type" => "stream_catalog",
+               "cameraName" => camera_name
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert camera_name == camera.name
+    job = wait_storage_catalog_job(job_id)
+    assert job["status"] == "completed"
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert [%{summary: %{count: 1}}] = catalog.cameras[camera.name]["2026/05/09/12"]
+  end
+
   test "bulk delete with purge removes archive files", %{camera: camera} do
     config = Store.get()
     camera_segments_dir = Config.segment_camera_path(config, camera.name)
@@ -1382,6 +1411,33 @@ defmodule SesameDvr.Web.StreamControllerTest do
     else
       job
     end
+  end
+
+  defp wait_storage_catalog_job(job_id, attempts \\ 40)
+
+  defp wait_storage_catalog_job(job_id, attempts) when attempts > 0 do
+    conn = conn(:get, "/api/storage/catalog-jobs/#{job_id}") |> Router.call([])
+    assert conn.status == 200
+
+    job = Jason.decode!(conn.resp_body)["storageCatalogJob"]
+
+    if job["status"] == "running" do
+      Process.sleep(25)
+      wait_storage_catalog_job(job_id, attempts - 1)
+    else
+      job
+    end
+  end
+
+  defp wait_storage_catalog_job(job_id, 0) do
+    flunk("storage catalog job #{job_id} did not finish")
+  end
+
+  defp write_segment(root, camera, hour_key, unix_ms) do
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+    hour_path
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

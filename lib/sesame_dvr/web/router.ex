@@ -298,6 +298,10 @@ defmodule SesameDvr.Web.Router do
     StreamController.refresh_ffprobe(conn, name)
   end
 
+  post "/api/streams/:name/rebuild-catalog" do
+    StreamController.rebuild_catalog(conn, name)
+  end
+
   post "/api/streams/bulk" do
     StreamController.bulk(conn)
   end

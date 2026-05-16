@@ -1245,6 +1245,10 @@ video {
   margin-top: 14px;
 }
 
+.stream-catalog-operation {
+  margin-top: 12px;
+}
+
 .log-level-filters,
 .log-source-filters {
   display: flex;

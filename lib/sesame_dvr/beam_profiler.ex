@@ -264,7 +264,10 @@ defmodule SesameDvr.BeamProfiler do
 
       String.contains?(text, "SesameDvr.DVR.") or
         String.contains?(text, "SegmentIndex") or
-          String.contains?(text, "SegmentWatcher") ->
+        String.contains?(text, "SegmentWatcher") or
+        String.contains?(text, "SesameDvr.Ingest.ArchiveIndexQueue") or
+        String.contains?(text, "SesameDvr.Ingest.ArchiveTargetBroker") or
+          String.contains?(text, "SesameDvr.Storage.VolumeManager") ->
         "DVR index/archive"
 
       String.contains?(text, "SesameDvr.Web.Whep") or

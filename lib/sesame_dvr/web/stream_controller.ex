@@ -40,6 +40,13 @@ defmodule SesameDvr.Web.StreamController do
     end
   end
 
+  def rebuild_catalog(conn, name) do
+    case Streams.rebuild_catalog(name) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 202, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def bulk(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, job} <- Streams.bulk(body) do

@@ -118,6 +118,61 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "coalesces multiple camera hour keys into one drain batch" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 16:30:00Z], :millisecond)
+
+    cameras = [
+      %Camera{name: "cam1", source: "rtsp://example.invalid/1"},
+      %Camera{name: "cam2", source: "rtsp://example.invalid/2"}
+    ]
+
+    if Process.whereis(ArchiveIndexQueue) do
+      :ok = ArchiveIndexQueue.flush()
+    else
+      start_supervised!({ArchiveIndexQueue, first_drain_delay_ms: 60_000})
+    end
+
+    targets =
+      Enum.map(cameras, fn camera ->
+        {:ok, target} =
+          FileContract.archive_segment_target(config, camera, unix_ms,
+            volume: volume,
+            tmp_suffix: camera.name
+          )
+
+        {:ok, ^target} =
+          FileContract.write_archive_segment(target, "segment-#{camera.name}",
+            register_index: false
+          )
+
+        target
+      end)
+
+    :ok =
+      ArchiveIndexQueue.enqueue(
+        Enum.map(targets, fn target ->
+          {target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}
+        end)
+      )
+
+    assert %{pending: 2} = ArchiveIndexQueue.stats()
+    %{batchesWritten: batches_before_drain} = ArchiveIndexQueue.stats()
+
+    assert :ok = ArchiveIndexQueue.drain_once()
+
+    assert %{pending: 0, batchesWritten: batches_after_drain} = ArchiveIndexQueue.stats()
+    assert batches_after_drain == batches_before_drain + 1
+
+    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"]["2024/06/15/16"]
+    assert [%{summary: %{count: 1}}] = catalog.cameras["cam2"]["2024/06/15/16"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
   end
