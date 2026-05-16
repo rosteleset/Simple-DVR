@@ -226,6 +226,67 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "force flushes dirty global catalog while ingest remains active" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 18:30:00Z], :millisecond)
+
+    pid =
+      if existing = Process.whereis(ArchiveIndexQueue) do
+        :ok = ArchiveIndexQueue.flush()
+        existing
+      else
+        start_supervised!(
+          {ArchiveIndexQueue,
+           first_drain_delay_ms: 60_000,
+           catalog_flush_delay_ms: 60_000,
+           catalog_force_flush_ms: 25}
+        )
+      end
+
+    original_state = :sys.get_state(pid)
+
+    :sys.replace_state(pid, fn state ->
+      %{state | catalog_flush_delay_ms: 60_000, catalog_force_flush_ms: 25}
+    end)
+
+    on_exit(fn ->
+      if Process.alive?(pid) do
+        :sys.replace_state(pid, fn state ->
+          %{
+            state
+            | catalog_flush_delay_ms: original_state.catalog_flush_delay_ms,
+              catalog_force_flush_ms: original_state.catalog_force_flush_ms
+          }
+        end)
+      end
+
+      File.rm_rf(root)
+    end)
+
+    {:ok, target} =
+      FileContract.archive_segment_target(config, camera, unix_ms,
+        volume: volume,
+        tmp_suffix: "force"
+      )
+
+    {:ok, ^target} =
+      FileContract.write_archive_segment(target, "segment-force", register_index: false)
+
+    :ok =
+      ArchiveIndexQueue.enqueue([
+        {target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}
+      ])
+
+    assert :ok = ArchiveIndexQueue.drain_once()
+    assert %{catalogUpdatesPending: 1, catalogForceFlushMs: 25} = ArchiveIndexQueue.stats()
+    assert_catalog_ready(volume, "cam1", "2024/06/15/18")
+
+    :ok
+  end
+
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
   end

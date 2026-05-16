@@ -12,6 +12,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @retry_delay_ms 5_000
   @max_segments_per_batch 128
   @catalog_flush_delay_ms 10_000
+  @catalog_force_flush_ms 60_000
+  @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
+  @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
+  @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -61,11 +65,29 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        drain_delay_ms: option_ms(opts, :drain_delay_ms, @drain_delay_ms, 0),
        retry_delay_ms: option_ms(opts, :retry_delay_ms, @retry_delay_ms, 0),
        catalog_flush_delay_ms:
-         option_ms(opts, :catalog_flush_delay_ms, @catalog_flush_delay_ms, 0),
+         option_ms(
+           opts,
+           :catalog_flush_delay_ms,
+           env_int(@catalog_flush_delay_env, @catalog_flush_delay_ms),
+           0
+         ),
+       catalog_force_flush_ms:
+         option_ms(
+           opts,
+           :catalog_force_flush_ms,
+           env_int(@catalog_force_flush_env, @catalog_force_flush_ms),
+           0
+         ),
        max_segments_per_batch:
-         option_int(opts, :max_segments_per_batch, @max_segments_per_batch, 1),
+         option_int(
+           opts,
+           :max_segments_per_batch,
+           env_int(@max_segments_per_batch_env, @max_segments_per_batch),
+           1
+         ),
        catalog_updates: new_catalog_updates(),
        catalog_timer_ref: nil,
+       catalog_dirty_since_ms: nil,
        batches_written: 0,
        catalog_flushes: 0,
        failures: 0,
@@ -113,14 +135,14 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
             {:reply, :ok, state}
 
           {{:error, _reason} = error, state} ->
-            {:reply, error, schedule_catalog_flush(state, state.retry_delay_ms)}
+            {:reply, error, schedule_catalog_retry(state, state.retry_delay_ms)}
         end
 
       {{:error, _reason} = error, state} ->
         state =
           state
           |> schedule_drain(state.retry_delay_ms)
-          |> schedule_catalog_flush_if_dirty(state.retry_delay_ms)
+          |> schedule_catalog_retry_if_dirty(state.retry_delay_ms)
 
         {:reply, error, state}
     end
@@ -135,6 +157,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        catalogUpdatesPending: catalog_updates_pending(state.catalog_updates),
        catalogFlushes: state.catalog_flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
+       catalogForceFlushMs: state.catalog_force_flush_ms,
        failures: state.failures,
        droppedMissing: state.dropped_missing
      }, state}
@@ -170,7 +193,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         {:noreply,
          state
          |> Map.update!(:failures, &(&1 + 1))
-         |> schedule_catalog_flush(state.retry_delay_ms)}
+         |> schedule_catalog_retry(state.retry_delay_ms)}
     end
   end
 
@@ -464,6 +487,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
          %{
            state
            | catalog_updates: new_catalog_updates(),
+             catalog_dirty_since_ms: nil,
              catalog_flushes: state.catalog_flushes + 1
          }}
 
@@ -485,19 +509,58 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp schedule_drain(state, _delay_ms), do: state
 
-  defp schedule_catalog_flush_if_dirty(state, delay_ms) do
+  defp schedule_catalog_retry_if_dirty(state, delay_ms) do
     if catalog_updates_pending(state.catalog_updates) > 0 do
-      schedule_catalog_flush(state, delay_ms)
+      schedule_catalog_retry(state, delay_ms)
     else
       state
     end
   end
 
-  defp schedule_catalog_flush(%{catalog_timer_ref: nil} = state, delay_ms) do
+  defp schedule_catalog_retry(state, delay_ms) do
+    schedule_catalog_flush(state, delay_ms, force_window?: false)
+  end
+
+  defp schedule_catalog_flush(state, delay_ms, opts \\ []) do
+    now_ms = System.monotonic_time(:millisecond)
+    dirty_since_ms = state.catalog_dirty_since_ms || now_ms
+
+    delay_ms =
+      delay_ms
+      |> normalize_int(state.catalog_flush_delay_ms, 0)
+      |> catalog_flush_delay_with_force_window(
+        now_ms,
+        dirty_since_ms,
+        state.catalog_force_flush_ms,
+        Keyword.get(opts, :force_window?, true)
+      )
+
+    state =
+      state
+      |> cancel_catalog_timer()
+      |> Map.put(:catalog_dirty_since_ms, dirty_since_ms)
+
     %{state | catalog_timer_ref: Process.send_after(self(), :flush_catalog, delay_ms)}
   end
 
-  defp schedule_catalog_flush(state, _delay_ms), do: state
+  defp catalog_flush_delay_with_force_window(
+         delay_ms,
+         _now_ms,
+         _dirty_since_ms,
+         _force_ms,
+         false
+       ),
+       do: delay_ms
+
+  defp catalog_flush_delay_with_force_window(delay_ms, _now_ms, _dirty_since_ms, force_ms, true)
+       when not is_integer(force_ms) or force_ms <= 0 do
+    delay_ms
+  end
+
+  defp catalog_flush_delay_with_force_window(delay_ms, now_ms, dirty_since_ms, force_ms, true) do
+    force_delay_ms = max(dirty_since_ms + force_ms - now_ms, 0)
+    min(delay_ms, force_delay_ms)
+  end
 
   defp cancel_timer(%{timer_ref: nil} = state), do: state
 
@@ -531,6 +594,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> normalize_int(default, min)
   end
 
+  defp env_int(name, default) do
+    name
+    |> System.get_env()
+    |> normalize_int(default, 0)
+  end
+
   defp safe_call(message, timeout, fallback \\ {:error, :timeout}) do
     GenServer.call(__MODULE__, message, timeout)
   catch
@@ -539,6 +608,14 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
+
+  defp normalize_int(value, default, min) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> max(parsed, min)
+      _other -> max(default, min)
+    end
+  end
+
   defp normalize_int(_value, default, min), do: max(default, min)
 
   defp log_failure(batch, reason) do

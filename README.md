@@ -174,6 +174,9 @@ Additional DVR index runtime tuning is configured through environment variables:
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`: idle delay before a high-memory `SegmentIndex` process performs delayed GC/hibernate, defaults to `15000`. Set it to `0` to disable delayed heap shrink.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: per-process memory threshold for delayed `SegmentIndex` heap shrink, defaults to `67108864` bytes. Below this threshold no shrink timer is scheduled.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: max parallel stream start/stop/enable/disable runtime operations for `POST /api/streams/bulk`, defaults to `20`. Bulk enable/disable writes persistent config once per batch, then restarts affected stream runtimes with this concurrency limit. Delete remains serialized.
+- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS`: idle debounce before `ArchiveIndexQueue` flushes pending hour-index updates into `global_segment_catalog.term`, defaults to `10000`.
+- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS`: maximum delay for a dirty archive catalog under continuous ingest, defaults to `60000`. Hour `.term` indexes are still written immediately; this only coalesces the global catalog snapshot.
+- `SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH`: max segment registrations handled by one `ArchiveIndexQueue` batch, defaults to `128`.
 
 `ffmpeg_nif` is the only ingest backend. It opens the input with libavformat, writes self-initializing fMP4 segments directly into the archive volume, forwards native H.264 plus browser-supported HEVC WebRTC/WHEP, and supports G.711 PCMA/PCMU WebRTC audio passthrough. Protected runtime has no CLI fallback when the native `.so` is unavailable. Build the local NIF with:
 

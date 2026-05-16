@@ -161,6 +161,13 @@ production runtime. Исторические заметки по удаленн�
   и не проходили wake/sleep цикл на каждый сегмент. Для контроля RSS оставлен
   delayed heap shrink через `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_*`; старого
   snapshot flush больше нет.
+- `ArchiveIndexQueue` теперь debounce-ит сброс pending hour-index updates в
+  `global_segment_catalog.term`: `.hour_index*.term` остаётся immediate source
+  of truth, а global catalog пишется после idle delay
+  `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS` или не позже
+  `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` при постоянном ingest.
+  Production A/B: сравнить `ArchiveIndexQueue` reductions/sec и частоту
+  изменения `/var/dvr/.sesame-dvr/global_segment_catalog.term` до/после.
 
 План H.265/HEVC WebRTC:
 
