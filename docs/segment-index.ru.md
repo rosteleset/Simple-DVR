@@ -85,6 +85,10 @@
 - `recent_hour_keys`: список recent hour keys из `StorageLayout.recent_hour_keys/0`.
 - `pending_segment_paths`: dedupe-очередь segment events до применения.
 - `segment_apply_scheduled`: защищает от лишних timers применения pending queue.
+  В catalog storage mode producer commit-события тоже проходят через эту
+  очередь и coalescing window `SESAME_DVR_SEGMENT_INDEX_APPLY_DELAY_MS`
+  (по умолчанию 250 ms), чтобы не будить `SegmentIndex` на каждый segment
+  по отдельности.
 - `hour_metadata`: metadata hour-директорий, используемая для reconciliation.
 - `hour_metadata_dirty_keys`: hour keys, где надо обновить metadata перед
   slow path, но не на каждый segment event.
@@ -149,7 +153,7 @@
 
 ## Путь нового segment event
 
-Обычный путь от watcher:
+Обычный путь от watcher в legacy/non-catalog storage mode:
 
 ```text
 SegmentWatcher
@@ -164,12 +168,18 @@ SegmentWatcher
 Если в момент события идет refresh или reconciliation, путь не применяется
 сразу: segment кладется в `pending_segment_paths`.
 
+В catalog storage mode `SegmentWatcher` не запускает recursive `inotifywait`
+по `/var/dvr/segments`: source of truth для новых archive fMP4 сегментов -
+`ArchiveTargetBroker -> ArchiveIndexQueue -> SegmentIndex`. Это убирает
+постоянный разбор filesystem events, которые в catalog mode всё равно
+отсеивались как self-indexed.
+
 Если refresh/reconcile не идет, событие все равно проходит через
-`pending_segment_paths` и `send(self(), :apply_pending_segment_paths)`. Это
+`pending_segment_paths` и отложенный `:apply_pending_segment_paths`. Это
 намеренно сохраненный batching/yield point. Production A/B показал, что прямой
 apply из `handle_cast` ухудшал профиль BEAM reductions, поэтому очередь
-вернули. Нулевой `Process.send_after/3` здесь не используется: на каждом
-segment event он создавал timer object без полезной задержки.
+вернули. Задержка задается `SESAME_DVR_SEGMENT_INDEX_APPLY_DELAY_MS`, по
+умолчанию 250 ms; `0` включает immediate self-message.
 
 `pending_segment_paths` dedupe'ит события по `full_path`. Если одно и то же
 событие пришло несколько раз, metadata merge'ится, а segment применяется один

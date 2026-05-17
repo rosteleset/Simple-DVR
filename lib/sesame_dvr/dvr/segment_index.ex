@@ -469,7 +469,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:segment_created, full_path, %{writer_committed: true} = metadata}, state) do
-    {:noreply, apply_segment_path(state, full_path, metadata)}
+    {:noreply, enqueue_segment_path(state, full_path, metadata)}
   end
 
   @impl true
@@ -2608,8 +2608,16 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp schedule_segment_apply(%{segment_apply_scheduled: true} = state), do: state
 
   defp schedule_segment_apply(state) do
-    send(self(), :apply_pending_segment_paths)
+    schedule_segment_apply_message(SesameDvr.segment_index_apply_delay_ms())
     %{state | segment_apply_scheduled: true}
+  end
+
+  defp schedule_segment_apply_message(delay_ms) when is_integer(delay_ms) and delay_ms > 0 do
+    Process.send_after(self(), :apply_pending_segment_paths, delay_ms)
+  end
+
+  defp schedule_segment_apply_message(_delay_ms) do
+    send(self(), :apply_pending_segment_paths)
   end
 
   defp segment_apply_reply(%{pending_segment_paths: pending_segment_paths} = state)

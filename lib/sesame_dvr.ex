@@ -7,6 +7,7 @@ defmodule SesameDvr do
   @default_profiling_enabled false
   @default_profiling_log_threshold_ms 0
   @default_segment_index_event_driven true
+  @default_segment_index_apply_delay_ms 250
   @default_segment_watcher_debounce_ms 250
   @default_segment_index_reconcile_pause_ms 100
   @default_segment_index_reconcile_check_ms 10_000
@@ -194,6 +195,15 @@ defmodule SesameDvr do
       value ->
         value
     end
+  end
+
+  def segment_index_apply_delay_ms do
+    env_int("SESAME_DVR_SEGMENT_INDEX_APPLY_DELAY_MS") ||
+      Application.get_env(
+        :sesame_dvr,
+        :segment_index_apply_delay_ms,
+        @default_segment_index_apply_delay_ms
+      )
   end
 
   def segment_watcher_debounce_ms do

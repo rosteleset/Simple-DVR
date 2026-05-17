@@ -1,7 +1,14 @@
 defmodule SesameDvr.DVR.SegmentWatcherTest do
   use ExUnit.Case, async: true
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage
   alias SesameDvr.DVR.SegmentWatcher
+
+  test "is disabled for catalog storage mode" do
+    assert SegmentWatcher.enabled_for_config?(%Config{}) == true
+    assert SegmentWatcher.enabled_for_config?(%Config{storage: %Storage{}}) == false
+  end
 
   test "routes segment events from DVR root to camera name" do
     dvr_root = "/var/dvr/segments"

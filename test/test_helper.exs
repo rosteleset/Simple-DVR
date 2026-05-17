@@ -12,4 +12,6 @@ System.put_env(
   Path.join(System.tmp_dir!(), "sesame_dvr_test_state")
 )
 
+Application.put_env(:sesame_dvr, :segment_index_apply_delay_ms, 0)
+
 ExUnit.start()

@@ -5,6 +5,7 @@ defmodule SesameDvr.DVR.SegmentWatcher do
 
   require Logger
 
+  alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
@@ -33,6 +34,9 @@ defmodule SesameDvr.DVR.SegmentWatcher do
         %{pendingSegments: 0, staleMessageDrops: 0, watcherReady: false}
     end
   end
+
+  def enabled_for_config?(%Config{} = config), do: not catalog_storage_mode?(config)
+  def enabled_for_config?(_config), do: true
 
   def ready? do
     try do
@@ -83,19 +87,31 @@ defmodule SesameDvr.DVR.SegmentWatcher do
 
     config = Store.get()
     dvr_root = Path.expand(ArchiveStorage.segments_root(config))
+    enabled? = enabled_for_config?(config)
 
     state = %{
       dvr_root: dvr_root,
       watcher_port: nil,
       watcher_ready?: false,
+      disabled?: not enabled?,
       retry_ms: @retry_initial_ms,
       camera_names: Store.camera_names_set(),
       pending_segments: %{},
       stale_message_drops: 0
     }
 
-    send(self(), :start_watcher)
-    {:ok, state}
+    if enabled? do
+      send(self(), :start_watcher)
+      {:ok, state}
+    else
+      Logger.info("Root segment watcher disabled for catalog storage mode: #{dvr_root}")
+      {:ok, state, :hibernate}
+    end
+  end
+
+  @impl true
+  def handle_info(:start_watcher, %{disabled?: true} = state) do
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -215,6 +231,7 @@ defmodule SesameDvr.DVR.SegmentWatcher do
      %{
        pendingSegments: map_size(state.pending_segments),
        staleMessageDrops: state.stale_message_drops,
+       disabled: Map.get(state, :disabled?, false),
        watcherReady: state.watcher_ready?
      }, state}
   end
@@ -365,6 +382,9 @@ defmodule SesameDvr.DVR.SegmentWatcher do
   end
 
   defp segment_event?(_dvr_root, _path, _events), do: false
+
+  defp catalog_storage_mode?(%Config{storage: %Config.Storage{}}), do: true
+  defp catalog_storage_mode?(_config), do: false
 
   defp self_indexed_archive_segment?(dvr_root, path) do
     with true <- String.ends_with?(String.downcase(Path.basename(path)), ".fmp4"),
