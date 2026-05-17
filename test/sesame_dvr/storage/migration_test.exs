@@ -198,7 +198,7 @@ defmodule SesameDvr.Storage.MigrationTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "migrates implicit SingleVolume archive files into catalog read path" do
+  test "migrates default storage archive files into catalog read path" do
     root = tmp_dir()
     camera = "cam1"
 
@@ -215,7 +215,6 @@ defmodule SesameDvr.Storage.MigrationTest do
 
     assert {:ok, rebuild} =
              Migration.run(legacy_config, :rebuild_catalog,
-               include_implicit_legacy?: true,
                status_snapshot: online_status(default_volume)
              )
 

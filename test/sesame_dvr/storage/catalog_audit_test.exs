@@ -114,12 +114,12 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "skips raw implicit legacy storage fixtures by default" do
+  test "audits raw configs through default storage" do
     report = CatalogAudit.audit(%Config{dvr_root: tmp_dir()})
 
     assert report.status == "skipped"
-    assert report.reason == "implicit_legacy_storage"
-    assert report.volumes == []
+    assert report.mode == "single_volume"
+    assert [%{id: "default", reason: "root_missing"}] = report.volumes
   end
 
   test "audits loader default single-volume storage" do

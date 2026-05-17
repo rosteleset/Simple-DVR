@@ -721,7 +721,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "reconciles recent segments when watcher events are missed", %{
+  test "reconciles recent segments when segment events are missed", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -761,7 +761,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "defers recent metadata reconciliation while watcher event is still within mtime grace",
+  test "defers recent metadata reconciliation while segment event is still within mtime grace",
        %{
          dvr_root: dvr_root,
          camera: camera
@@ -798,48 +798,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              &(&1.event == "segment_index_recent_reconcile_needed" and
                  &1.camera == camera.name)
            )
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "skips missed-event reconciliation while watcher is available and resumes it on watcher loss",
-       %{
-         dvr_root: dvr_root,
-         camera: camera
-       } do
-    Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 60_000)
-    Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 25)
-    Application.put_env(:sesame_dvr, :segment_index_recent_mtime_grace_ms, 0)
-
-    current_hour = current_hour_base()
-
-    write_segment(dvr_root, camera.name, current_hour, 60)
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 1)
-    wait_for_index_idle(pid)
-
-    SegmentIndex.watcher_available(camera.name)
-    Process.sleep(75)
-
-    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 64)
-    Process.sleep(150)
-
-    assert total_count(camera.name) == 1
-
-    refute Enum.any?(
-             EventLogStore.list(200),
-             &(&1.event == "segment_index_recent_reconcile_needed" and
-                 &1.camera == camera.name)
-           )
-
-    SegmentIndex.watcher_unavailable(camera.name, :test_watcher_loss)
-    wait_for_total_count(camera.name, 2)
-
-    latest_entry = SegmentIndex.latest_entry(camera.name)
-    assert latest_entry.relative =~ "/#{Path.basename(second_segment_path)}"
-
-    assert wait_for_log_event("segment_index_recent_reconcile_needed", camera.name)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -899,7 +857,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     assert total_count(camera.name) == 0
     assert :sys.get_state(pid).runtime_active == false
 
-    SegmentIndex.archive_changed(camera.name, :watcher_started)
+    SegmentIndex.archive_changed(camera.name, "manual archive notification")
     Process.sleep(100)
 
     assert total_count(camera.name) == 0

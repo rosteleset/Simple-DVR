@@ -3,7 +3,7 @@ defmodule SesameDvr.Config.StorageLoaderTest do
 
   alias SesameDvr.Config.Loader
 
-  test "defaults missing storage to the legacy dvr root volume" do
+  test "defaults missing storage to the default storage volume" do
     root = tmp_dir()
 
     assert {:ok, config} =

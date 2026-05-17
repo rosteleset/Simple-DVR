@@ -71,8 +71,6 @@ defmodule SesameDvr.Boot do
     )
   end
 
-  defp start_storage_catalog_audit(%Config{storage: nil}), do: :ok
-
   defp start_storage_catalog_audit(%Config{} = config) do
     if storage_catalog_missing?(config) do
       case CatalogAudit.start_async(config) do

@@ -45,7 +45,6 @@ SesameDvr.Supervisor
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
-├─ DVR.SegmentWatcher
 ├─ Boot
 ├─ Camera.RuntimeReconciler
 ├─ Retention.Scheduler
@@ -130,12 +129,13 @@ back to the nearest available JPEG preview when the exact minute is missing.
    input args or audio transcoding.
 3. `ArchiveTargetBroker` selects a writable storage volume and gives the
    producer the target path for the next self-initializing `.fmp4` segment.
-4. `DVR.SegmentWatcher` routes completed `.fmp4` files and new hour-directory
-   events to the right camera.
+4. `ArchiveIndexQueue` updates durable hour indexes and notifies the matching
+   `DVR.SegmentIndex` directly; the old recursive filesystem watcher is no
+   longer part of the production runtime.
 5. `DVR.SegmentIndex` applies normal monotonic append events through a fast
    path, updates recent ranges incrementally, and keeps the hot index in memory.
    Full or targeted reconciliation is still available for runtime start,
-   retention/archive events, watcher fallback, and debug recovery.
+   retention/archive events, and debug recovery.
 
 On the SegmentIndex hot path, `entries_array` is the source of truth for
 live reads, archive range reads, and hot in-memory reads. `recent_hour_entries`
@@ -150,17 +150,11 @@ dirty, and exact filesystem `stat` metadata is refreshed in a small batch after
 enough append events accumulate or before slow paths instead of on every segment
 event.
 
-Segment indexes check current/previous hour metadata every 10 seconds as a
-guard against missed filesystem events. `SegmentWatcher` intentionally debounces
-completed-segment notifications before calling `SegmentIndex.segment_created/2`,
-so immediately after a segment write the hour-directory metadata can change
-before the event reaches the index. The normal race is covered by
-`SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`, which defaults to
-`2000`: if the changed recent hour directories have a very fresh `mtime`, the
-index waits for the next check instead of logging
-`segment_index_recent_reconcile_needed` and starting targeted reconciliation.
-The grace period only applies to changed recent hours; new or removed hour
-directories still reconcile immediately.
+Segment indexes no longer depend on recursive `inotifywait` over
+`dvrRoot/segments`. Native ingest commits go through `ArchiveTargetBroker` and
+`ArchiveIndexQueue`, which writes the hour index and then delivers a coalesced
+append event to the per-camera index. The old filesystem reconciliation guard is
+kept only for manual/test recovery paths.
 
 ## Playlist Flow
 
@@ -252,8 +246,9 @@ full interval after each long cleanup.
 The old standalone dashboard URL redirects to `/admin#dashboard`; the admin UI
 contains the Dashboard tab. `GET /api/system/status` returns cached system
 metrics by default, including CPU/core load, memory, processes, network, disks,
-and BEAM diagnostics. It also reports `segmentWatcher` snapshot with
-`pendingSegments` and `staleMessageDrops` to track segment debounce queue churn.
+and BEAM diagnostics. The old `segmentWatcher` snapshot remains as a disabled
+compatibility field; production segment updates are tracked through
+`ArchiveIndexQueue` and SegmentIndex diagnostics.
 Expensive BEAM state-size sampling and full OS process samples are debug-only
 query options.
 
@@ -277,7 +272,7 @@ have these meanings:
 - `ONVIF` is the OS CPU attributed to `sesame-dvr-onvif.service`, found through
   `/proc/<pid>/cgroup`.
 - `BEAM other` is Sesame DVR `beam.smp` OS CPU minus measured ingest CPU and
-  ONVIF CPU. It includes HTTP/API, `SegmentWatcher`, `SegmentIndex`, retention,
+  ONVIF CPU. It includes HTTP/API, `SegmentIndex`, retention,
   stores, schedulers, and other Elixir/OTP work. The Dashboard finds split
   runtime BEAM processes through `/proc/<pid>/cgroup`.
 - `nginx` is a separate OS CPU layer from nginx processes in `/proc/*/stat`.
@@ -341,7 +336,7 @@ noticeable CPU.
 
 ## Module Map
 
-- `Application`: starts shared stores, registries, supervisors, watcher, pollers,
+- `Application`: starts shared stores, registries, supervisors, pollers,
   schedulers, and HTTP runtime children.
 - `Boot`: creates storage directories and starts `SegmentIndex` for every
   configured camera; starts runtime only for desired streams.
@@ -357,7 +352,6 @@ noticeable CPU.
 - `Ingest.FFmpegNifProducer` and `Native.FFmpegIngest`: default
   libavformat/libavcodec ingest through Rustler NIF with internal codec
   discovery; also provides the first-choice MP4 archive export remuxer.
-- `DVR.SegmentWatcher`: one root `inotifywait` watcher for `dvrRoot/segments`.
 - `DVR.SegmentIndex`: per-camera in-memory archive index with event-driven
   append, lazy recent-hour view synchronization, targeted reconciliation, and
   hibernation.

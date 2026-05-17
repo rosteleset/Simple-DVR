@@ -170,8 +170,8 @@ Key parameters:
 
 Additional DVR index runtime tuning is configured through environment variables:
 
-- `SESAME_DVR_SEGMENT_INDEX_APPLY_DELAY_MS`: small coalescing window before pending segment events are applied inside each `SegmentIndex`, defaults to `250`. This batches `writer_committed` archive segment notifications and filesystem watcher events without changing archive durability; set to `0` for immediate apply in tests or troubleshooting.
-- `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. This gives `SegmentWatcher` time to deliver the debounced segment event after a segment write and reduces false warning/reconcile cycles from the normal `inotify`/debounce race. Set it to `0` to disable the grace period.
+- `SESAME_DVR_SEGMENT_INDEX_APPLY_DELAY_MS`: small coalescing window before pending segment events are applied inside each `SegmentIndex`, defaults to `250`. This batches `writer_committed` archive segment notifications without changing archive durability; set to `0` for immediate apply in tests or troubleshooting.
+- `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: compatibility grace period before `segment_index_recent_reconcile_needed` for a fresh `mtime` on the current/previous hour directory, defaults to `2000`. The production catalog-storage path does not use the old recursive filesystem watcher, but the setting is kept for manual/test reconciliation paths; set it to `0` to disable the grace period.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`: idle delay before a high-memory `SegmentIndex` process performs delayed GC/hibernate, defaults to `15000`. Set it to `0` to disable delayed heap shrink.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: per-process memory threshold for delayed `SegmentIndex` heap shrink, defaults to `67108864` bytes. Below this threshold no shrink timer is scheduled.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: max parallel stream start/stop/enable/disable runtime operations for `POST /api/streams/bulk`, defaults to `20`. Bulk enable/disable writes persistent config once per batch, then restarts affected stream runtimes with this concurrency limit. Delete remains serialized.
@@ -243,7 +243,7 @@ The panel can:
 - inspect ONVIF capabilities in the detail screen: the capability list stays on the left and the selected capability workbench opens on the right
 - show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, lightweight file write/delete rates, stream count gauges, and BEAM memory/process diagnostics
 - manage `storage` volumes in Settings: SingleVolume/MultiVolume, write policy, audit, rebuild catalog, enable/disable volume, and writable on/off/drain
-- includes `segmentWatcher` diagnostics for watcher backlog: `pendingSegments` (debounced pending segment writes) and `staleMessageDrops` (stale debounce events discarded)
+- keeps the old `segmentWatcher` diagnostics field as a disabled compatibility field; production archive indexing now uses `ArchiveIndexQueue` and storage catalogs
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the native Sesame DVR WHEP endpoint for H.264 streams and HEVC streams when the browser supports HEVC WebRTC

@@ -88,7 +88,6 @@ defmodule SesameDvr.Application do
 
   defp dvr_runtime_children do
     [
-      {SesameDvr.DVR.SegmentWatcher, []},
       {SesameDvr.Boot, []},
       {SesameDvr.Camera.RuntimeReconciler, []},
       {SesameDvr.Ingest.NativeThreadWatchdog, []},

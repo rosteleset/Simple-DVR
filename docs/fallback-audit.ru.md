@@ -64,7 +64,6 @@ ONVIF, ffmpeg и SRS/RTMP config поля.
 
 | Механизм | Где | Почему оставить |
 | --- | --- | --- |
-| Segment watcher polling/retry fallback | `lib/sesame_dvr/dvr/segment_watcher.ex`, `lib/sesame_dvr/dvr/segment_index.ex` | Это эксплуатационная защита от потери inotify events, restart watcher и несовпадений recent slice. Удаление снизит корректность архива. |
 | Preview latest filesystem fallback | `lib/sesame_dvr/web/preview_controller.ex` | Если SegmentIndex ещё не готов или unavailable, latest preview можно найти по filesystem. Это не security boundary. |
 | Timestamp preview nearest fallback | `lib/sesame_dvr/web/preview_controller.ex` | Для JPEG preview допустимо показать ближайший preview в небольшом окне. Можно оставить как UX fallback. |
 | Browser HLS native -> hls.js | `priv/player/app.js` | Нормальная browser compatibility: Safari может играть HLS нативно, Chrome требует hls.js. |
@@ -108,4 +107,4 @@ ONVIF, ffmpeg и SRS/RTMP config поля.
    закрыть preview CLI fallback в protected runtime.
 2. SegmentIndex Elixir fallback удалять только после того, как protected NIF
    SegmentIndex core станет обязательным и будет покрыт тестами на corruption,
-   watcher loss и rebuild/reconcile сценарии.
+   missed segment event и rebuild/reconcile сценарии.

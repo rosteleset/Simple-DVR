@@ -255,7 +255,6 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       opts
       |> Keyword.put(:progress, progress)
       |> Keyword.put(:catalog_camera_concurrency, 1)
-      |> Keyword.put(:include_implicit_legacy?, true)
 
     complete(job_id, {:ok, CatalogAudit.audit(config, opts)})
   rescue

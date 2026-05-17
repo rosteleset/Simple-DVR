@@ -33,20 +33,17 @@ defmodule SesameDvr.Storage.Migration do
 
   defp run_catalog_command(%Config{} = config, command, opts) do
     write? = write?(command, opts)
-    include_legacy? = Keyword.get(opts, :include_implicit_legacy?, false)
 
     report =
       opts
       |> Keyword.put(:write, write?)
-      |> Keyword.put(:include_implicit_legacy?, include_legacy?)
       |> maybe_put_rebuild_hour_indexes(command)
       |> then(&CatalogAudit.audit(config, &1))
 
     {:ok,
      report
      |> Map.put(:command, command)
-     |> Map.put(:dryRun, not write?)
-     |> Map.put(:includeImplicitLegacy, include_legacy?)}
+     |> Map.put(:dryRun, not write?)}
   end
 
   defp reverse_merge_report(%Config{} = config, opts) do
@@ -64,7 +61,6 @@ defmodule SesameDvr.Storage.Migration do
       opts
       |> Keyword.put(:status_snapshot, status_snapshot)
       |> Keyword.put(:write, false)
-      |> Keyword.put(:include_implicit_legacy?, true)
 
     audit = CatalogAudit.audit(config, opts)
     camera_reports = Enum.map(config.cameras, &smoke_camera(config, &1, opts))

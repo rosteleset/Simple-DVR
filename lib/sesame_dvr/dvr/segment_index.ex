@@ -118,20 +118,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  def watcher_available(camera_name) when is_binary(camera_name) do
-    case lookup_segment_index(camera_name) do
-      [{pid, _value}] -> GenServer.cast(pid, :watcher_available)
-      [] -> :ok
-    end
-  end
-
-  def watcher_unavailable(camera_name, reason) when is_binary(camera_name) do
-    case lookup_segment_index(camera_name) do
-      [{pid, _value}] -> GenServer.cast(pid, {:watcher_unavailable, reason})
-      [] -> :ok
-    end
-  end
-
   defp lookup_segment_index(camera_name) do
     Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name})
   rescue
@@ -250,12 +236,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     config = Store.get()
     segments_root = ArchiveStorage.segments_root(config)
     camera_path = ArchiveStorage.camera_path(config, camera.name)
-    event_driven = SesameDvr.segment_index_event_driven?()
     catalog_storage_mode = catalog_storage_mode?(config)
-
-    watcher_available =
-      not catalog_storage_mode and event_driven and
-        SesameDvr.DVR.SegmentWatcher.ready_for?(segments_root)
+    event_driven = not catalog_storage_mode and SesameDvr.segment_index_event_driven?()
 
     state =
       %{
@@ -270,7 +252,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
         recent_mtime_grace_ms: SesameDvr.segment_index_recent_mtime_grace_ms(),
         catalog_storage_mode: catalog_storage_mode,
         event_driven: event_driven,
-        watcher_available: watcher_available,
         polling_enabled: not catalog_storage_mode and not event_driven,
         runtime_active: runtime_active?(camera),
         recent_reconciliation_enabled: recent_reconciliation_enabled?(config, camera),
@@ -388,27 +369,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_cast(:watcher_available, state) do
-    if state.event_driven do
-      {:noreply, %{state | watcher_available: true, polling_enabled: false}}
-    else
-      {:noreply, state}
-    end
-  end
-
-  @impl true
-  def handle_cast({:watcher_unavailable, _reason}, state) do
-    if state.event_driven do
-      next_state = %{state | watcher_available: false, polling_enabled: true}
-      schedule_next_refresh(next_state)
-      schedule_reconcile_check(next_state)
-      {:noreply, next_state}
-    else
-      {:noreply, state}
-    end
-  end
-
-  @impl true
   def handle_cast(:runtime_stopped, state) do
     {:noreply, %{state | runtime_active: false}, :hibernate}
   end
@@ -494,7 +454,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:archive_changed, reason}, %{runtime_active: false} = state)
-      when reason == :watcher_started or is_binary(reason) do
+      when is_binary(reason) do
     {:noreply, state, :hibernate}
   end
 
@@ -751,11 +711,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:reconcile_check, %{recent_reconciliation_enabled: false} = state) do
-    {:noreply, state, :hibernate}
-  end
-
-  @impl true
-  def handle_info(:reconcile_check, %{event_driven: true, watcher_available: true} = state) do
     {:noreply, state, :hibernate}
   end
 
@@ -1558,7 +1513,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp archive_change_reason(:watcher_started), do: "watcher started; initial archive rescan"
   defp archive_change_reason(:runtime_start), do: "runtime start; ensure archive state"
   defp archive_change_reason(:retention_deleted), do: "retention cleanup deleted archive data"
 
@@ -2100,7 +2054,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         {
           :warning,
           "segment_index_recent_reconcile_needed",
-          "Segment index recent metadata changed without watcher event; reconciling: #{state.camera.name}; reason=#{reason.summary}"
+          "Segment index recent metadata changed without segment event; reconciling: #{state.camera.name}; reason=#{reason.summary}"
         }
       end
 
@@ -3849,15 +3803,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp schedule_refresh(interval_ms) do
     Process.send_after(self(), :refresh, interval_ms)
-  end
-
-  defp schedule_reconcile_check(%{
-         runtime_active: true,
-         recent_reconciliation_enabled: true,
-         event_driven: true,
-         watcher_available: true
-       }) do
-    :ok
   end
 
   defp schedule_reconcile_check(

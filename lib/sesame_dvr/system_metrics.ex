@@ -2,7 +2,6 @@ defmodule SesameDvr.SystemMetrics do
   @moduledoc false
 
   alias SesameDvr.Archive.Orphans
-  alias SesameDvr.DVR.SegmentWatcher
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
@@ -676,25 +675,8 @@ defmodule SesameDvr.SystemMetrics do
     _kind, _reason -> false
   end
 
-  defp segment_watcher_snapshot do
-    try do
-      case SegmentWatcher.stats() do
-        %{pendingSegments: pending, staleMessageDrops: stale_drops}
-        when is_integer(pending) and is_integer(stale_drops) ->
-          %{pendingSegments: pending, staleMessageDrops: stale_drops}
-
-        _other ->
-          %{
-            pendingSegments: 0,
-            staleMessageDrops: 0,
-            error: "unexpected_segment_watcher_response"
-          }
-      end
-    catch
-      _kind, _reason ->
-        %{pendingSegments: 0, staleMessageDrops: 0, error: "unavailable"}
-    end
-  end
+  defp segment_watcher_snapshot,
+    do: %{pendingSegments: 0, staleMessageDrops: 0, disabled: true}
 
   defp stream_counts_snapshot do
     config = Store.get()

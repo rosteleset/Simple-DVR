@@ -10,61 +10,42 @@ defmodule SesameDvr.Storage.CatalogAudit do
   alias SesameDvr.Storage.VolumeStatus
 
   def start_async(%Config{} = config, opts \\ []) do
-    if storage_configured?(config) do
-      case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
-        nil ->
-          {:error, :task_supervisor_unavailable}
+    case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
+      nil ->
+        {:error, :task_supervisor_unavailable}
 
-        _pid ->
-          Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, fn ->
-            report = audit(config, opts)
-            log_report(report)
-            report
-          end)
-      end
-    else
-      :ok
+      _pid ->
+        Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, fn ->
+          report = audit(config, opts)
+          log_report(report)
+          report
+        end)
     end
   end
 
   def audit(%Config{} = config, opts \\ []) do
     started_at = DateTime.utc_now()
     opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
+    storage = Config.storage(config)
 
-    if storage_configured?(config) or Keyword.get(opts, :include_implicit_legacy?, false) do
-      storage = Config.storage(config)
+    status_snapshot =
+      Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
 
-      status_snapshot =
-        Keyword.get_lazy(opts, :status_snapshot, fn -> VolumeStatus.snapshot(config, opts) end)
+    status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
 
-      status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
+    volumes =
+      Enum.map(storage.volumes, fn volume ->
+        audit_volume_report(volume, Map.get(status_by_id, volume.id), opts)
+      end)
 
-      volumes =
-        Enum.map(storage.volumes, fn volume ->
-          audit_volume_report(volume, Map.get(status_by_id, volume.id), opts)
-        end)
-
-      report = %{
-        status: report_status(volumes),
-        startedAt: DateTime.to_iso8601(started_at),
-        completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
-        mode: storage.mode,
-        summary: summary(volumes),
-        volumes: volumes
-      }
-
-      report
-    else
-      %{
-        status: "skipped",
-        reason: "implicit_legacy_storage",
-        startedAt: DateTime.to_iso8601(started_at),
-        completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
-        mode: "single_volume",
-        summary: %{total: 0, audited: 0, skipped: 0, errors: 0, hours: 0, segments: 0},
-        volumes: []
-      }
-    end
+    %{
+      status: report_status(volumes),
+      startedAt: DateTime.to_iso8601(started_at),
+      completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      mode: storage.mode,
+      summary: summary(volumes),
+      volumes: volumes
+    }
   end
 
   def audit_volume(%Config{} = config, volume_id, opts \\ [])
@@ -224,9 +205,6 @@ defmodule SesameDvr.Storage.CatalogAudit do
   end
 
   defp catalog_counts(_catalog), do: {0, 0, 0, 0}
-
-  defp storage_configured?(%Config{storage: nil}), do: false
-  defp storage_configured?(%Config{}), do: true
 
   defp emit_progress(opts, update) do
     case Keyword.get(opts, :progress) do

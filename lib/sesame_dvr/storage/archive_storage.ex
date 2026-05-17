@@ -58,10 +58,6 @@ defmodule SesameDvr.Storage.ArchiveStorage do
     end
   end
 
-  defp writable_roots(%Config{storage: nil} = config, _opts) do
-    [Config.segments_root(config)]
-  end
-
   defp writable_roots(%Config{} = config, opts) do
     status = VolumeStatus.snapshot(config, opts)
     online_ids = status.volumes |> Enum.filter(& &1.online) |> MapSet.new(& &1.id)
@@ -73,22 +69,23 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   end
 
   def default_write_volume(%Config{} = config) do
-    config
-    |> Config.storage()
-    |> Map.fetch!(:write_policy)
-    |> case do
-      %{volume_id: volume_id} when is_binary(volume_id) -> volume(config, volume_id)
-      _other -> config |> volumes() |> List.first()
+    storage_volumes = volumes(config)
+
+    case Config.storage(config).write_policy do
+      %{volume_id: volume_id} when is_binary(volume_id) ->
+        volume(config, volume_id) || List.first(storage_volumes)
+
+      _other ->
+        List.first(storage_volumes)
     end
   end
 
   def segments_root(%Volume{root: root}) when is_binary(root), do: Path.join(root, "segments")
 
   def segments_root(%Config{} = config) do
-    case default_write_volume(config) do
-      %Volume{} = volume -> segments_root(volume)
-      nil -> Config.segments_root(config)
-    end
+    config
+    |> default_write_volume()
+    |> segments_root()
   end
 
   def camera_path(%Volume{} = volume, camera_name) when is_binary(camera_name) do
@@ -96,10 +93,9 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   end
 
   def camera_path(%Config{} = config, camera_name) when is_binary(camera_name) do
-    case default_write_volume(config) do
-      %Volume{} = volume -> camera_path(volume, camera_name)
-      nil -> Config.segment_camera_path(config, camera_name)
-    end
+    config
+    |> default_write_volume()
+    |> camera_path(camera_name)
   end
 
   def hour_path(%Volume{} = volume, camera_name, hour_key)

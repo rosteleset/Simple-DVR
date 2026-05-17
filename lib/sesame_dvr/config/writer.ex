@@ -58,6 +58,7 @@ defmodule SesameDvr.Config.Writer do
   def global_to_map(%Config{} = config) do
     config
     |> to_map()
+    |> maybe_delete_default_storage(config)
     |> Map.delete("adminUiPasswordHash")
     |> Map.delete("managementTokenHash")
     |> Map.delete("cameras")
@@ -115,14 +116,12 @@ defmodule SesameDvr.Config.Writer do
   defp put_optional(map, _key, nil), do: map
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
-  defp put_storage(map, %Config{storage: nil}), do: map
+  defp put_storage(map, %Config{} = config) do
+    Map.put(map, "storage", storage_to_map(Config.storage(config)))
+  end
 
-  defp put_storage(map, %Config{dvr_root: dvr_root, storage: %Storage{} = storage}) do
-    if storage == Config.default_storage(dvr_root) do
-      map
-    else
-      Map.put(map, "storage", storage_to_map(storage))
-    end
+  defp maybe_delete_default_storage(map, %Config{} = config) do
+    if Config.default_storage?(config), do: Map.delete(map, "storage"), else: map
   end
 
   defp storage_to_map(%Storage{} = storage) do

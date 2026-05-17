@@ -49,12 +49,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   def cleanup_with_report(%Config{} = config, now_ms, opts)
       when is_integer(now_ms) and is_list(opts) do
-    if explicit_storage?(config) do
-      cleanup_storage_with_report(config, now_ms, opts)
-    else
-      cleanup(ArchiveStorage.segments_root(config), config.cameras, now_ms)
-      %{new_retention_report(:legacy) | cameras: count_configured_cameras(config.cameras)}
-    end
+    cleanup_storage_with_report(config, now_ms, opts)
   end
 
   defp cleanup_storage_with_report(%Config{} = config, now_ms, opts) do
@@ -1220,12 +1215,6 @@ defmodule SesameDvr.Retention.Cleaner do
     Keyword.put(opts, :include_catalog_counts, false)
   end
 
-  defp count_configured_cameras(cameras) when is_list(cameras) do
-    Enum.count(cameras, &match?(%Camera{}, &1))
-  end
-
-  defp count_configured_cameras(_cameras), do: 0
-
   defp increment_report(report, key, value) when is_integer(value) do
     Map.update!(report, key, &(&1 + value))
   end
@@ -1444,9 +1433,6 @@ defmodule SesameDvr.Retention.Cleaner do
       _other -> {:error, :bad_preview}
     end
   end
-
-  defp explicit_storage?(%Config{storage: %Config.Storage{}}), do: true
-  defp explicit_storage?(_config), do: false
 
   defp safe_ls(path) do
     case File.ls(path) do

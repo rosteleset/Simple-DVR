@@ -97,16 +97,28 @@ defmodule SesameDvr.Config.WriterTest do
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneH265RepeatParameterSets")
   end
 
-  test "serializes storage config only when explicitly configured" do
-    refute Map.has_key?(Writer.to_map(%Config{dvr_root: "/var/dvr"}), "storage")
+  test "serializes storage config for default and explicit storage" do
+    default_encoded = Writer.to_map(%Config{dvr_root: "/var/dvr"})
 
-    refute Map.has_key?(
-             Writer.to_map(%Config{
-               dvr_root: "/var/dvr",
-               storage: Config.default_storage("/var/dvr")
-             }),
-             "storage"
-           )
+    assert default_encoded["storage"] == %{
+             "mode" => "single_volume",
+             "requireMountpoints" => false,
+             "volumes" => [
+               %{
+                 "id" => "default",
+                 "root" => "/var/dvr",
+                 "enabled" => true,
+                 "writable" => true,
+                 "weight" => 1,
+                 "role" => "primary"
+               }
+             ],
+             "writePolicy" => %{
+               "type" => "single",
+               "scope" => "camera",
+               "volumeId" => "default"
+             }
+           }
 
     encoded =
       Writer.to_map(%Config{

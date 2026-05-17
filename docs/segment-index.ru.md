@@ -15,18 +15,19 @@
 - последний сегмент камеры;
 - непрерывные диапазоны архива.
 
-Файловая система под `dvrRoot/segments/<camera>` остается источником истины.
-`SegmentIndex` ускоряет чтение и снижает количество сканирований диска, но при
-сомнениях может пересобрать состояние из файлов.
+Source of truth для production archive path — durable storage catalog:
+per-hour `.hour_index*.term` и `global_segment_catalog.term` на каждом volume.
+`SegmentIndex` держит горячую in-memory проекцию и может пересобраться из
+catalog/hour-index, а прямой filesystem scan остался только для ручного
+recovery и тестовых сценариев.
 
 ## Кто с ним взаимодействует
 
 - `Boot` и `Camera.Manager` запускают индекс для каждой камеры под
   `SegmentIndexDynamicSupervisor`.
-- `DVR.SegmentWatcher` сообщает о готовых HLS `.m4s` сегментах через
-  `segment_created/3`, а также о появлении hour-директорий через
-  `archive_changed/2`. Self-indexed archive `.fmp4` события watcher
-  отфильтровывает, чтобы не дублировать native/direct index path.
+- `ArchiveIndexQueue` получает native/direct archive commits, обновляет
+  `.hour_index*.term`/`global_segment_catalog.term` и сообщает индексу о новых
+  сегментах через `segment_created/3`.
 - `Retention.Cleaner` сообщает `archive_changed(camera, :retention_deleted)`,
   если реально удалял archive data.
 - `Camera.Manager` сообщает `archive_changed(camera, :runtime_start)` при
@@ -63,8 +64,8 @@
 : асинхронный сигнал, что archive layout мог измениться вне обычного append
   path. Обычно запускает targeted/full reconciliation.
 
-`runtime_stopped/1`, `watcher_available/1`, `watcher_unavailable/2`
-: runtime/watchdog сигналы, которые управляют polling/reconciliation режимом.
+`runtime_stopped/1`
+: runtime сигнал, который выключает hot append path при остановке потока.
 
 ## Основные структуры состояния
 
@@ -96,8 +97,8 @@
   `reconcile_queue`, `reconcile_current`: состояние фонового refresh/reconcile.
 - `archive_change_pending`, `archive_change_reasons`: отложенные archive
   изменения, если refresh/reconcile уже идет.
-- `event_driven`, `watcher_available`, `polling_enabled`, `runtime_active`,
-  `recent_reconciliation_enabled`: режимы работы при watcher/runtime событиях.
+- `runtime_active`, `recent_reconciliation_enabled`: режимы работы при runtime
+  событиях и ручном recovery/reconciliation.
 
 Ключевой инвариант: `entries_array` должен оставаться отсортированным и должен
 содержать canonical entries без `full_path`. Полный путь восстанавливается
@@ -110,12 +111,10 @@
 1. Ставит `Process.flag(:fullsweep_after, 10)`.
 2. Читает текущий config, `segments_root`, `camera_path`, интервалы refresh и
    reconcile из `SesameDvr`.
-3. Определяет режим event-driven через
-   `SesameDvr.segment_index_event_driven?/0`.
-4. Определяет `runtime_active` через `Camera.RuntimeState`, с fallback на
+3. Определяет `runtime_active` через `Camera.RuntimeState`, с fallback на
    `camera.enabled`.
-5. Если runtime активен, отправляет себе `:refresh` и планирует
-   `:reconcile_check`.
+4. В catalog storage mode не запускает polling/recursive watcher: чтения идут
+   через `CatalogReader`, а live overlay пополняется commit-событиями.
 6. Уходит в `:hibernate`.
 
 ## Модель recent и historical
@@ -153,11 +152,14 @@
 
 ## Путь нового segment event
 
-Обычный путь от watcher в legacy/non-catalog storage mode:
+Production путь нового archive segment:
 
 ```text
-SegmentWatcher
-  -> SegmentIndex.segment_created(camera, full_path, metadata)
+FFmpegNifProducer
+  -> ArchiveTargetBroker
+  -> ArchiveIndexQueue
+  -> durable .hour_index*.term + coalesced global_segment_catalog.term
+  -> SegmentIndex.segment_created(camera, full_path, %{writer_committed: true, ...})
   -> GenServer cast {:segment_created, full_path, metadata}
   -> pending_segment_paths
   -> self-message :apply_pending_segment_paths
@@ -168,11 +170,10 @@ SegmentWatcher
 Если в момент события идет refresh или reconciliation, путь не применяется
 сразу: segment кладется в `pending_segment_paths`.
 
-В catalog storage mode `SegmentWatcher` не запускает recursive `inotifywait`
-по `/var/dvr/segments`: source of truth для новых archive fMP4 сегментов -
-`ArchiveTargetBroker -> ArchiveIndexQueue -> SegmentIndex`. Это убирает
-постоянный разбор filesystem events, которые в catalog mode всё равно
-отсеивались как self-indexed.
+Recursive `SegmentWatcher` больше не запускается в runtime. Он был нужен для
+старого non-catalog режима, где индекс узнавал о файлах из filesystem events.
+Теперь новый archive fMP4 сегмент уже зарегистрирован в catalog до уведомления
+`SegmentIndex`, поэтому watcher/polling path убран из production.
 
 Если refresh/reconcile не идет, событие все равно проходит через
 `pending_segment_paths` и отложенный `:apply_pending_segment_paths`. Это
@@ -388,7 +389,7 @@ API-запросов.
 - если runtime inactive, ничего не делает и hibernate'ится;
 - если уже идет refresh или reconciliation, пропускает tick;
 - если `polling_enabled == false`, запускает reconciliation с причиной
-  `scheduled event-driven refresh`;
+  `scheduled event-driven refresh` для compatibility/test path;
 - иначе запускает background Task и помечает `refresh_in_progress: true`.
 
 Full refresh выбирается, если `last_full_refresh_ms == 0` или прошел
@@ -402,9 +403,8 @@ Full refresh выбирается, если `last_full_refresh_ms == 0` или �
 4. Если был отложенный archive change, запускается reconciliation.
 5. Иначе планируется следующий refresh.
 
-В event-driven режиме при доступном watcher частый polling не нужен. При
-потере watcher `watcher_unavailable/2` включает `polling_enabled: true` и
-планирует refresh/reconcile checks.
+В production catalog-storage режиме этот polling path не используется: новые
+сегменты приходят через `ArchiveIndexQueue`, а старый recursive watcher удалён.
 
 ## Reconciliation
 
@@ -413,7 +413,6 @@ event path:
 
 - runtime start;
 - retention deleted archive data;
-- watcher startup или fallback;
 - появление hour-директории;
 - recent metadata mismatch;
 - historical segment event;
@@ -467,7 +466,6 @@ Filesystem work обернут в
 
 - runtime inactive;
 - recent reconciliation disabled;
-- event-driven watcher сейчас available;
 - идет refresh или reconciliation.
 
 В остальных случаях индекс сравнивает metadata current/previous recent hours с
@@ -482,26 +480,18 @@ Filesystem work обернут в
 Полная `reconciliation_queue/1` с обходом всех hour-директорий камеры для
 такого случая не строится.
 
-Для штатной гонки с watcher есть grace:
+Для штатной гонки между записью сегмента и событием индекса есть grace:
 `SesameDvr.segment_index_recent_mtime_grace_ms()`. Если recent hour
 имеет очень свежий `mtime`, индекс ждет следующей проверки вместо немедленного
 warning и reconciliation. Это снижает ложные срабатывания сразу после записи
 сегмента.
 
-## Runtime и watcher режимы
+## Runtime и recovery режимы
 
-`watcher_available/1`
-: в event-driven режиме ставит `watcher_available: true` и
-  `polling_enabled: false`.
-
-При старте `SegmentIndex` дополнительно читает текущее
-`SegmentWatcher.ready_for?(segments_root)`. Это закрывает startup race, когда
-root watcher уже поднялся и разослал `watcher_available`, но конкретный индекс
-камеры еще не был создан `Boot`/`Camera.Manager`.
-
-`watcher_unavailable/2`
-: в event-driven режиме включает polling fallback и планирует refresh plus
-  reconcile check.
+Production supervisor не запускает `SegmentWatcher`, а config loader/writer
+нормализуют конфиг к storage catalog mode. Compatibility refresh/reconciliation
+код остаётся только для ручного восстановления/тестовых сценариев, но не
+используется как runtime source of truth.
 
 `runtime_stopped/1`
 : ставит `runtime_active: false`. После этого periodic refresh/reconcile
@@ -566,7 +556,7 @@ segment сам содержит init boxes и надежнее для archive pl
 - archive changed;
 - reconciliation started/completed;
 - recent hour appeared;
-- recent metadata changed without watcher event.
+- recent metadata changed without segment event.
 
 Дополнительно reconciliation path пишет легкие cumulative counters в
 `SesameDvr.ReconciliationProfiler`. Их можно смотреть через:
@@ -644,7 +634,6 @@ NIF недоступен или возвращает ошибку, `SegmentIndex
 - exact duration из event metadata;
 - duration из local playlist;
 - out-of-order recent insert;
-- watcher available skip и fallback resume;
 - missed-event reconciliation;
 - disabled/runtime-stopped поведение;
 - retention deleted notification;

@@ -134,6 +134,13 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_list(body["processes"]["beam"]["countsByModule"])
     refute Map.has_key?(body["processes"]["beam"], "topStateSize")
     refute Map.has_key?(body["processes"], "samples")
+
+    assert body["segmentWatcher"] == %{
+             "disabled" => true,
+             "pendingSegments" => 0,
+             "staleMessageDrops" => 0
+           }
+
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
     assert is_map(body["archiveOrphans"])

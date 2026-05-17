@@ -1296,7 +1296,7 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
     update/replace операции.
 - [x] На первом этапе оставить GenServer в Elixir:
   - [x] timers;
-  - [x] watcher events;
+  - [x] segment events;
   - [x] reconciliation scheduling;
   - [x] logging/profiling;
   - [x] process supervision.

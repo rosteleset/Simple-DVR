@@ -82,7 +82,8 @@
 
 - `Config.dvr_root` -> `Config.segments_root(config)` -> `dvrRoot/segments`;
 - ingest пишет в `dvrRoot/segments/<camera>/...`;
-- `SegmentWatcher` следит за одним root;
+- recursive `SegmentWatcher` удалён из runtime; новые сегменты индексируются
+  через `ArchiveTargetBroker -> ArchiveIndexQueue -> hour/global catalog`;
 - `SegmentIndex` держал полный список known entries камеры в RAM;
 - `PlaylistEntries` строит URL как `/dvr/<camera>/<relative>`;
 - `Router` отдаёт `/dvr/*path_parts` из одного root;

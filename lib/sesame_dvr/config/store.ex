@@ -479,6 +479,7 @@ defmodule SesameDvr.Config.Store do
         next_raw =
           config
           |> Writer.to_map()
+          |> maybe_drop_default_storage_for_validation(config)
           |> Map.merge(normalized_updates)
           |> maybe_put_admin_password_hash(password)
           |> maybe_put_management_token_hash(management_token)
@@ -706,6 +707,10 @@ defmodule SesameDvr.Config.Store do
 
   defp maybe_put_management_token_hash(raw, token) when is_binary(token) do
     Map.put(raw, "managementTokenHash", ManagementToken.hash_token(token))
+  end
+
+  defp maybe_drop_default_storage_for_validation(raw, %Config{} = config) do
+    if Config.default_storage?(config), do: Map.delete(raw, "storage"), else: raw
   end
 
   defp persist_and_reply(%Config{} = next_config, reply, previous_state) do

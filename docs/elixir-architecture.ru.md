@@ -46,7 +46,6 @@ SesameDvr.Supervisor
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
-├─ DVR.SegmentWatcher
 ├─ Boot
 ├─ Camera.RuntimeReconciler
 ├─ Retention.Scheduler
@@ -131,12 +130,13 @@ JPEG preview генерируются только при включенном `
    custom input args и аудио-транскодирования.
 3. `ArchiveTargetBroker` выбирает writable storage volume и выдаёт producer'у
    target path для следующего self-initializing `.fmp4` segment.
-4. `DVR.SegmentWatcher` маршрутизирует завершенные `.fmp4` файлы и события
-   новых hour-директорий к нужной камере.
+4. `ArchiveIndexQueue` обновляет durable hour-index и напрямую уведомляет
+   соответствующий `DVR.SegmentIndex`; старый recursive filesystem watcher
+   больше не входит в production runtime.
 5. `DVR.SegmentIndex` применяет обычные monotonic append events через fast-path,
    инкрементально обновляет recent ranges и держит горячий индекс в памяти.
    Full или targeted reconciliation остаются для runtime start,
-   retention/archive events, watcher fallback и debug/recovery.
+   retention/archive events и debug/recovery.
 
 В hot path `SegmentIndex` source of truth для live reads, archive range reads и
 hot in-memory reads — это `entries_array`. `recent_hour_entries` является
@@ -154,16 +154,11 @@ segment event.
 Подробная логика работы индекса описана отдельно:
 [segment-index.ru.md](./segment-index.ru.md).
 
-Segment index по-прежнему раз в 10 секунд проверяет metadata
-текущего/предыдущего hour, чтобы поймать пропущенные filesystem events.
-`SegmentWatcher` намеренно дебаунсит событие завершенного сегмента перед
-`SegmentIndex.segment_created/2`, поэтому сразу после записи файла metadata
-hour-директории может измениться раньше, чем event дойдёт до индекса. Для этой
-штатной гонки действует `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`
-по умолчанию `2000`: если изменённые recent hour-директории имеют совсем свежий
-`mtime`, индекс ждёт следующую проверку вместо warning `segment_index_recent_reconcile_needed`
-и targeted reconciliation. Grace применяется только к изменённым recent hours;
-новые или удалённые hour-директории по-прежнему сразу уходят в reconciliation.
+Segment index больше не зависит от recursive `inotifywait` по
+`dvrRoot/segments`. Native ingest commit идёт через `ArchiveTargetBroker` и
+`ArchiveIndexQueue`, где пишется hour-index и затем доставляется coalesced
+append event в per-camera index. Старый filesystem reconciliation guard оставлен
+только для ручных/тестовых recovery-путей.
 
 ## Путь playlist
 
@@ -271,7 +266,7 @@ compact samples в state dir и держит 7 суток истории для 
 - `Sesame DVR` — сумма измеримых CPU слоёв внутри сервиса: `Ingest` плюс
   `BEAM other`;
 - `BEAM other` — OS CPU процесса `beam.smp` за вычетом измеренного ingest CPU
-  внутри native ingest threads; сюда попадают HTTP/API, `SegmentWatcher`,
+  внутри native ingest threads; сюда попадают HTTP/API,
   `SegmentIndex`, ONVIF, retention, stores, schedulers и прочая Elixir/OTP
   работа;
 - `nginx` — отдельный OS CPU слой по nginx processes из `/proc/*/stat`;
@@ -294,10 +289,10 @@ compact samples в state dir и держит 7 суток истории для 
 Режим `Текущее состояние` использует
 `GET /api/system/status`, который по умолчанию возвращает cached system
 metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
-Также в snapshot отдаётся `segmentWatcher` с `pendingSegments` и
-`staleMessageDrops`, что помогает отслеживать churn debounce-очереди
-сегментов. Дорогие BEAM state-size samples и полный список OS process samples
-включаются только debug query options.
+Старый `segmentWatcher` snapshot оставлен как disabled compatibility field;
+production segment updates отслеживаются через `ArchiveIndexQueue` и
+SegmentIndex diagnostics. Дорогие BEAM state-size samples и полный список OS
+process samples включаются только debug query options.
 
 `ffmpeg`/`ffprobe` preview/probe/archive helpers в нормальном режиме являются
 короткоживущими задачами или dev/unprotected fallback. Dashboard не выделяет их
@@ -334,7 +329,7 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 
 ## Карта модулей
 
-- `Application`: запускает stores, registry, supervisors, watcher, pollers,
+- `Application`: запускает stores, registry, supervisors, pollers,
   schedulers и HTTP runtime children.
 - `Boot`: создаёт storage-директории и запускает `SegmentIndex` для каждой
   configured camera; runtime стартует только для desired streams.
@@ -349,8 +344,6 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 - `Ingest.FFmpegNifProducer` и `Native.FFmpegIngest`: default
   libavformat/libavcodec ingest через Rustler NIF с внутренним codec discovery;
   также даёт основной MP4 archive export remuxer.
-- `DVR.SegmentWatcher`: один root `inotifywait` watcher для
-  `dvrRoot/segments`.
 - `DVR.SegmentIndex`: per-camera in-memory archive index,
   event-driven append, lazy sync recent-hour view, targeted reconciliation и
   hibernation.

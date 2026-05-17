@@ -231,7 +231,7 @@ production runtime. Исторические заметки по удаленн�
 - [ ] `P2`: сделать scanning layout-aware, чтобы камера, которая пишет только
   один поддерживаемый layout, не сканировала второй layout и не держала лишние
   recent hour keys.
-- [ ] `P2`: убрать лишние filesystem checks из trusted watcher/native segment
+- [ ] `P2`: убрать лишние filesystem checks из trusted native segment
   events, оставив строгую валидацию для reconciliation/manual paths.
 - [ ] `P2`: заменить `pending_segment_paths` sort-per-batch на queue + dedupe
   map, чтобы при больших bursts не сортировать один и тот же backlog повторно.
@@ -244,19 +244,15 @@ production runtime. Исторические заметки по удаленн�
   во всех production units. Это снижает idle CPU от BEAM scheduler busy-wait.
 - `P0`, уже применено на `video-server.freedom1.ru`: поднять
   `SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS` с `10000` до `60000`.
-  Если event-driven watcher стабилен, это снижает фоновую BEAM-нагрузку
-  `SegmentIndex` без изменения ingest path.
-- `P1`, реализовано и проверено на production: сделать
-  `SegmentIndex` watcher-aware. Пока `SegmentWatcher` доступен, recent
-  reconciliation выключается; частый fallback включается снова при
-  `watcher_unavailable`. Retention/archive events, runtime start и
-  debug/recovery по-прежнему запускают targeted reconciliation явно. Проверка
-  2026-05-01 показала, что polling/reconciliation больше не главный источник
-  BEAM CPU; следующий target — обработка самих event-driven segment updates.
+  Это снижает фоновую BEAM-нагрузку `SegmentIndex` без изменения ingest path.
+- `P1`, реализовано и проверено на production: снять recursive
+  `SegmentWatcher` с runtime path. Новые сегменты приходят через
+  `ArchiveTargetBroker -> ArchiveIndexQueue -> SegmentIndex`, а fallback
+  filesystem reconciliation остаётся только для ручного recovery/debug.
 - `P1`, реализовано и проверено на production: убрать
-  `Config.Store.fetch_camera/1` из hot path `SegmentWatcher` per-segment events.
-  `SegmentWatcher` держит cached `MapSet` имен камер и refresh'ит его только
-  при неизвестной камере/перезапуске watcher.
+  `Config.Store.fetch_camera/1` из hot path per-segment events. Проверка имени
+  камеры теперь делается через indexed config/cache без линейного прохода по
+  списку камер.
 - `P1`, реализовано и проверено на production: добавить индекс
   `%{name => camera}` в `Config.Store`, чтобы `fetch_camera`,
   update/delete/set_enabled и частые API/runtime lookups не делали линейный
@@ -296,10 +292,8 @@ production runtime. Исторические заметки по удаленн�
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы
   runner не опрашивал native resource часто.
-- `P2`: оптимизировать `SegmentWatcher` startup path. Сейчас при старте watcher
-  может рассылать `watcher_available`/`archive_changed(:watcher_started)` для
-  большого количества камер; нужно проверить, можно ли не провоцировать
-  массовые rescans при чистом restart.
+- `P2`: `SegmentWatcher` startup path снят с production hot path. Recursive
+  watcher удалён из supervisor; archive events идут через `ArchiveIndexQueue`.
 - `P2`: проверить preview generation на production. Если preview не критичен,
   увеличить `previewCheckInterval`, уменьшить `previewMaxConcurrency` или
   выключить `previewEnabled`. MP4/JPG preview теперь должны идти через
