@@ -98,6 +98,7 @@
     creatingNew: false,
     formDirty: false,
     lastFormKey: null,
+    pushPublishUrls: {},
     streamFilter: "",
     summaryFilter: null,
     streamTagFilter: null,
@@ -125,6 +126,14 @@
     eventLogLevels: new Set(EVENT_LOG_LEVELS),
     eventLogSources: new Set(EVENT_LOG_SOURCES),
     sessions: null,
+    agents: [],
+    selectedAgentId: null,
+    agentCameras: [],
+    agentCommands: [],
+    agentLogs: [],
+    pushAgentCameras: [],
+    pushAgentCameraAgentId: null,
+    agentsLoading: false,
     onvifDevices: [],
     onvifSelectedDevice: null,
     onvifView: "list",
@@ -297,6 +306,7 @@
       dashboard: document.getElementById("page-dashboard"),
       logs: document.getElementById("page-logs"),
       clients: document.getElementById("page-clients"),
+      agents: document.getElementById("page-agents"),
       onvif: document.getElementById("page-onvif"),
       settings: document.getElementById("page-settings")
     },
@@ -341,6 +351,33 @@
     hlsSessions: document.getElementById("hls-sessions"),
     webrtcSessionCount: document.getElementById("webrtc-session-count"),
     hlsSessionCount: document.getElementById("hls-session-count"),
+    refreshAgents: document.getElementById("refresh-agents"),
+    newAgent: document.getElementById("new-agent"),
+    agentList: document.getElementById("agent-list"),
+    agentTitle: document.getElementById("agent-title"),
+    agentMeta: document.getElementById("agent-meta"),
+    agentStatus: document.getElementById("agent-status"),
+    agentForm: document.getElementById("agent-form"),
+    agentId: document.getElementById("agent-id"),
+    agentName: document.getElementById("agent-name"),
+    agentPassword: document.getElementById("agent-password"),
+    agentCapabilities: document.getElementById("agent-capabilities"),
+    agentEnabled: document.getElementById("agent-enabled"),
+    setAgentPassword: document.getElementById("set-agent-password"),
+    rotateAgentSecret: document.getElementById("rotate-agent-secret"),
+    revokeAgent: document.getElementById("revoke-agent"),
+    deleteAgent: document.getElementById("delete-agent"),
+    agentEnrollment: document.getElementById("agent-enrollment"),
+    copyAgentEnrollment: document.getElementById("copy-agent-enrollment"),
+    scanAgentCameras: document.getElementById("scan-agent-cameras"),
+    collectAgentDiagnostics: document.getElementById("collect-agent-diagnostics"),
+    refreshAgentDetail: document.getElementById("refresh-agent-detail"),
+    agentCameraActionButtons: document.querySelectorAll("[data-agent-camera-action]"),
+    agentOperationResult: document.getElementById("agent-operation-result"),
+    agentCameraCount: document.getElementById("agent-camera-count"),
+    agentCameras: document.getElementById("agent-cameras"),
+    agentCommands: document.getElementById("agent-commands"),
+    agentLogs: document.getElementById("agent-logs"),
     scanOnvif: document.getElementById("scan-onvif"),
     refreshOnvif: document.getElementById("refresh-onvif"),
     onvifDetailTabs: document.querySelectorAll("[data-onvif-detail-tab]"),
@@ -419,6 +456,8 @@
     onvifEventsList: document.getElementById("onvif-events-list"),
     form: document.getElementById("stream-form"),
     name: document.getElementById("stream-name"),
+    sourceType: document.getElementById("stream-source-type"),
+    sourceField: document.getElementById("stream-source-field"),
     source: document.getElementById("stream-source"),
     retention: document.getElementById("stream-retention"),
     ingestProducer: document.getElementById("stream-ingest-producer"),
@@ -434,6 +473,32 @@
     disableStream: document.getElementById("disable-stream"),
     rebuildStreamCatalog: document.getElementById("rebuild-stream-catalog"),
     streamCatalogOperation: document.getElementById("stream-catalog-operation"),
+    pushPanel: document.getElementById("stream-push-panel"),
+    pushStatus: document.getElementById("stream-push-status"),
+    pushPublisher: document.getElementById("stream-push-publisher"),
+    pushLastSeen: document.getElementById("stream-push-last-seen"),
+    pushBytes: document.getElementById("stream-push-bytes"),
+    pushError: document.getElementById("stream-push-error"),
+    pushUrl: document.getElementById("stream-push-url"),
+    pushPublisherKind: document.getElementById("stream-push-publisher-kind"),
+    pushAgentField: document.getElementById("stream-push-agent-field"),
+    pushAgent: document.getElementById("stream-push-agent"),
+    pushAgentCameraField: document.getElementById("stream-push-agent-camera-field"),
+    pushAgentCamera: document.getElementById("stream-push-agent-camera"),
+    pushAgentDetails: document.getElementById("stream-push-agent-details"),
+    pushAgentMediaStatus: document.getElementById("stream-push-agent-media-status"),
+    pushAgentOnvifStatus: document.getElementById("stream-push-agent-onvif-status"),
+    pushAgentLastSeen: document.getElementById("stream-push-agent-last-seen"),
+    pushAgentRtsp: document.getElementById("stream-push-agent-rtsp"),
+    pushAgentActions: document.getElementById("stream-push-agent-actions"),
+    scanPushAgentCameras: document.getElementById("scan-push-agent-cameras"),
+    testPushAgentCamera: document.getElementById("test-push-agent-camera"),
+    startPushAgentOnvif: document.getElementById("start-push-agent-onvif"),
+    stopPushAgentOnvif: document.getElementById("stop-push-agent-onvif"),
+    pushAgentOperation: document.getElementById("stream-push-agent-operation"),
+    refreshPushAgents: document.getElementById("refresh-push-agents"),
+    rotatePushToken: document.getElementById("rotate-push-token"),
+    copyPushUrl: document.getElementById("copy-push-url"),
     deleteStream: document.getElementById("delete-stream"),
     streamDeleteDialog: document.getElementById("stream-delete-dialog"),
     streamDeleteBackdrop: document.getElementById("stream-delete-backdrop"),
@@ -1447,19 +1512,84 @@
     return false;
   }
 
+  function licenseFeatureError(feature) {
+    return licenseFeatureEnabled(feature)
+      ? ""
+      : tr("licenseFeatureDisabled", "Функция отключена лицензией: {feature}", { feature });
+  }
+
+  function agentCapabilityEnabled(agent, capabilities) {
+    if (!agent || agent.enabled === false) return false;
+    const available = Array.isArray(agent.capabilities) ? agent.capabilities : [];
+    return capabilities.some((capability) => available.includes(capability));
+  }
+
+  function agentCapabilityError(agent, capabilities) {
+    if (!agent) return tr("agentNotSelected", "Агент не выбран");
+    if (agent.enabled === false) return tr("agentDisabled", "Агент отключён");
+    return agentCapabilityEnabled(agent, capabilities)
+      ? ""
+      : tr("agentCapabilityDisabled", "Capability агента не разрешает команду: {capability}", {
+          capability: capabilities[0] || "-"
+        });
+  }
+
+  function agentCommandCapabilities(command) {
+    switch (command) {
+      case "start_media":
+      case "stop_media":
+      case "restart_media":
+        return ["rtmp_push", "media"];
+      case "scan_onvif":
+      case "start_onvif_events":
+      case "stop_onvif_events":
+        return ["onvif_events"];
+      case "collect_diagnostics":
+        return ["diagnostics"];
+      default:
+        return [];
+    }
+  }
+
+  function setSystemOperationMessage(element, key, message) {
+    if (!element) return;
+    if (message) {
+      element.hidden = false;
+      element.dataset.systemMessage = key;
+      element.textContent = message;
+      return;
+    }
+
+    if (element.dataset.systemMessage === key) {
+      element.hidden = true;
+      element.textContent = "";
+      delete element.dataset.systemMessage;
+    }
+  }
+
   function applyLicensedFeatureVisibility() {
     const onvifAllowed = licenseFeatureEnabled("onvif");
+    const edgeAgentAllowed = licenseFeatureEnabled("edge_agent");
     const onvifNav = Array.from(els.topNavItems || []).find((item) => item.dataset.page === "onvif");
+    const agentsNav = Array.from(els.topNavItems || []).find((item) => item.dataset.page === "agents");
 
     if (onvifNav) {
       onvifNav.hidden = !onvifAllowed;
       onvifNav.disabled = !onvifAllowed;
       onvifNav.setAttribute("aria-disabled", onvifAllowed ? "false" : "true");
     }
+    if (agentsNav) {
+      agentsNav.hidden = !edgeAgentAllowed;
+      agentsNav.disabled = !edgeAgentAllowed;
+      agentsNav.setAttribute("aria-disabled", edgeAgentAllowed ? "false" : "true");
+    }
     if (els.pages && els.pages.onvif) els.pages.onvif.hidden = !onvifAllowed;
+    if (els.pages && els.pages.agents) els.pages.agents.hidden = !edgeAgentAllowed;
     if (els.openStreamOnvif) els.openStreamOnvif.hidden = !onvifAllowed;
+    if (els.sourceType) updateSourceTypeUi(selectedStream());
 
     if (!onvifAllowed && state.activePage === "onvif") switchPage("main");
+    if (!edgeAgentAllowed && state.activePage === "agents") switchPage("main");
   }
 
   function licenseEffectiveLimits(license, lease) {
@@ -3524,6 +3654,7 @@
     }
     const onvifTag = onvifTagSpec(stream);
     if (onvifTag) specs.push(onvifTag);
+    specs.push(...pushIngestTagSpecs(stream));
     if (summary && summary.status === "ok") {
       const probeStatus = archiveProblem ? "warn" : "media";
       const probeSuffix = archiveProblem ? ` ${tr("cached", "cached")}` : "";
@@ -3563,7 +3694,39 @@
     return specs;
   }
 
+  function pushIngestTagSpecs(stream) {
+    const push = stream && stream.push ? stream.push : null;
+    if (!push || stream.sourceType !== "push") return [];
+
+    const specs = [];
+    if (push.publisherKind === "agent") {
+      const agent = push.agent || {};
+      const status = agent.status || "unknown";
+      specs.push({
+        label: status === "online" ? "agent online" : "agent offline",
+        status: status === "online" ? "good" : "warn",
+        filter: `agent:${status}`,
+        title: agent.id ? `${agent.name || agent.id} · ${status}` : "Edge Agent publisher"
+      });
+    }
+
+    specs.push({
+      label: push.session ? "push connected" : "push waiting",
+      status: push.session ? "good" : "warn",
+      filter: push.session ? "push:connected" : "push:waiting",
+      title: push.session
+        ? `publisher ${push.session.publisherKind || push.publisherKind || "push"} connected`
+        : "waiting for RTMP publisher"
+    });
+    return specs;
+  }
+
   function onvifTagSpec(stream) {
+    const eventSource = stream && stream.onvifEventSource ? stream.onvifEventSource : null;
+    if (eventSource && eventSource.source && eventSource.source !== "none") {
+      return onvifEventSourceTagSpec(stream, eventSource);
+    }
+
     const status = normalizeOnvifStatus(stream && stream.onvifStatus);
     switch (status) {
       case "on":
@@ -3590,6 +3753,28 @@
       default:
         return null;
     }
+  }
+
+  function onvifEventSourceTagSpec(stream, eventSource) {
+    const source = eventSource.source || "none";
+    const status = eventSource.status || "disabled";
+    const push = stream && stream.push ? stream.push : null;
+    const agentCamera = push && push.agentCamera ? push.agentCamera : null;
+    const sourceLabel = source === "agent" ? "agent" : source === "local" ? "local" : source;
+    const stateLabel =
+      status === "on" ? "on" : status === "offline" ? "offline" : status === "disabled" ? "off" : status;
+    const titleParts = [`ONVIF events: ${sourceLabel} ${stateLabel}`];
+    if (agentCamera) {
+      titleParts.push(agentCamera.name || agentCamera.agentCameraId || "");
+      if (agentCamera.onvifStatus) titleParts.push(agentCamera.onvifStatus);
+    }
+
+    return {
+      label: source === "agent" ? "ONVIF via agent" : `ONVIF ${sourceLabel}`,
+      status: status === "on" ? "good" : status === "offline" ? "bad" : "media",
+      filter: `onvif:${source}:${status}`,
+      title: titleParts.filter(Boolean).join(" · ")
+    };
   }
 
   function producerTagSpec(stream) {
@@ -4780,6 +4965,7 @@
     state.formDirty = false;
     els.name.disabled = Boolean(stream);
     els.name.value = stream ? stream.name : "";
+    if (els.sourceType) els.sourceType.value = streamSourceType(stream);
     els.source.value = stream ? stream.source || "" : "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
@@ -4787,7 +4973,250 @@
     els.authToken.value = stream ? stream.authToken || "" : "";
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
+    const push = stream && stream.push ? stream.push : null;
+    if (els.pushPublisherKind) els.pushPublisherKind.value = push ? push.publisherKind || "external" : "external";
+    if (els.pushAgent) els.pushAgent.value = push && push.agentId ? push.agentId : "";
+    if (els.pushAgentCamera) els.pushAgentCamera.value = push && push.agentCameraId ? push.agentCameraId : "";
+    updateSourceTypeUi(stream);
+    renderPushPanel(stream);
+    if (push && push.publisherKind === "agent") {
+      guarded(() => loadPushAgentsForForm(push.agentId, push.agentCameraId));
+    }
     updateAuthTokenState();
+  }
+
+  function streamSourceType(stream) {
+    if (stream && stream.sourceType === "push") return "push";
+    return "direct";
+  }
+
+  function selectedSourceType() {
+    return els.sourceType ? els.sourceType.value : "direct";
+  }
+
+  function sourceTypeIsPush(value = selectedSourceType()) {
+    return value === "push";
+  }
+
+  function pushStreamName(stream = selectedStream()) {
+    const push = stream && stream.push ? stream.push : null;
+    return (push && push.streamName) || els.name.value.trim();
+  }
+
+  function updateSourceTypeUi(stream = selectedStream()) {
+    if (!els.sourceType || !els.source) return;
+    const edgeAllowed = licenseFeatureEnabled("edge_agent");
+    const pushOption = els.sourceType.querySelector('option[value="push"]');
+    if (pushOption) pushOption.disabled = !edgeAllowed && selectedSourceType() !== "push";
+    const sourceType = selectedSourceType();
+    const push = sourceTypeIsPush(sourceType);
+    const streamName = pushStreamName(stream);
+    if (els.sourceField) els.sourceField.hidden = push;
+    els.source.required = !push;
+    els.source.disabled = push;
+    if (push) {
+      els.source.value = streamName ? `push://${streamName}` : "";
+    } else if (stream) {
+      els.source.value = stream.source || "";
+    }
+    updatePushPublisherUi(stream);
+  }
+
+  function selectedPushPublisherKind(stream = selectedStream()) {
+    return els.pushPublisherKind ? els.pushPublisherKind.value : stream && stream.push ? stream.push.publisherKind || "external" : "external";
+  }
+
+  function updatePushPublisherUi(stream = selectedStream()) {
+    if (!els.pushPublisherKind) return;
+    const showAgentFields = sourceTypeIsPush() && selectedPushPublisherKind(stream) === "agent";
+    if (els.pushAgentField) els.pushAgentField.hidden = !showAgentFields;
+    if (els.pushAgentCameraField) els.pushAgentCameraField.hidden = !showAgentFields;
+    if (els.refreshPushAgents) els.refreshPushAgents.hidden = !showAgentFields;
+    if (els.pushAgentDetails) els.pushAgentDetails.hidden = !showAgentFields;
+    if (els.pushAgentActions) els.pushAgentActions.hidden = !showAgentFields;
+    if (els.pushAgent) els.pushAgent.disabled = !showAgentFields;
+    if (els.pushAgentCamera) els.pushAgentCamera.disabled = !showAgentFields;
+    renderPushAgentOptions(stream);
+  }
+
+  function selectedPushAgent(stream = selectedStream()) {
+    const id = els.pushAgent ? els.pushAgent.value : "";
+    const push = stream && stream.push ? stream.push : null;
+    return state.agents.find((agent) => agent.id === id) || (push && push.agent) || null;
+  }
+
+  function selectedPushAgentCamera(stream = selectedStream()) {
+    const id = els.pushAgentCamera ? els.pushAgentCamera.value : "";
+    const push = stream && stream.push ? stream.push : null;
+    return state.pushAgentCameras.find((camera) => camera.agentCameraId === id) || (push && push.agentCamera) || null;
+  }
+
+  function renderPushAgentOptions(stream = selectedStream()) {
+    if (!els.pushAgent || !els.pushAgentCamera) return;
+    const push = stream && stream.push ? stream.push : null;
+    const selectedAgentId = els.pushAgent.value || (push && push.agentId) || state.pushAgentCameraAgentId || "";
+    const selectedCameraId = els.pushAgentCamera.value || (push && push.agentCameraId) || "";
+
+    replaceSelectOptions(
+      els.pushAgent,
+      state.agents.map((agent) => ({
+        value: agent.id,
+        label: [agent.name || agent.id, agent.status].filter(Boolean).join(" · ")
+      })),
+      selectedAgentId,
+      tr("selectAgent", "Выберите агента")
+    );
+
+    const camerasForSelectedAgent =
+      state.pushAgentCameraAgentId === els.pushAgent.value ? state.pushAgentCameras : [];
+
+    replaceSelectOptions(
+      els.pushAgentCamera,
+      camerasForSelectedAgent.map((camera) => ({
+        value: camera.agentCameraId,
+        label: [camera.name || camera.agentCameraId, camera.rtspUrlRedacted].filter(Boolean).join(" · ")
+      })),
+      selectedCameraId,
+      tr("selectAgentCamera", "Выберите камеру агента")
+    );
+  }
+
+  function replaceSelectOptions(select, options, selectedValue, placeholder) {
+    const current = selectedValue || select.value || "";
+    select.innerHTML = "";
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = placeholder || "-";
+    select.appendChild(empty);
+    for (const option of options) {
+      const node = document.createElement("option");
+      node.value = option.value;
+      node.textContent = option.label || option.value;
+      select.appendChild(node);
+    }
+    if (current && Array.from(select.options).some((option) => option.value === current)) {
+      select.value = current;
+    }
+  }
+
+  async function loadPushAgentsForForm(agentId = "", cameraId = "") {
+    const data = await api("/api/agents");
+    state.agents = Array.isArray(data.agents) ? data.agents : [];
+    const selectedAgentId = agentId || (els.pushAgent && els.pushAgent.value) || (state.agents[0] && state.agents[0].id) || "";
+    if (selectedAgentId) {
+      const camerasData = await api(`/api/agents/${encodeURIComponent(selectedAgentId)}/cameras`);
+      state.pushAgentCameras = Array.isArray(camerasData.cameras) ? camerasData.cameras : [];
+      state.pushAgentCameraAgentId = selectedAgentId;
+    } else {
+      state.pushAgentCameras = [];
+      state.pushAgentCameraAgentId = null;
+    }
+    if (els.pushAgent) els.pushAgent.value = selectedAgentId;
+    if (els.pushAgentCamera && cameraId) els.pushAgentCamera.value = cameraId;
+    renderPushPanel(selectedStream());
+  }
+
+  function renderPushAgentCameraStatus() {
+    const agentMode = sourceTypeIsPush() && selectedPushPublisherKind() === "agent";
+    const stream = selectedStream();
+    const agent = selectedPushAgent(stream);
+    const camera = selectedPushAgentCamera(stream);
+    const licenseError = licenseFeatureError("edge_agent");
+    if (els.pushAgentDetails) els.pushAgentDetails.hidden = !agentMode;
+    if (els.pushAgentActions) els.pushAgentActions.hidden = !agentMode;
+    if (!agentMode) {
+      if (els.pushAgentOperation) els.pushAgentOperation.hidden = true;
+      return;
+    }
+
+    if (els.pushAgentMediaStatus) els.pushAgentMediaStatus.textContent = camera ? camera.mediaStatus || "-" : "-";
+    if (els.pushAgentOnvifStatus) els.pushAgentOnvifStatus.textContent = camera ? camera.onvifStatus || "-" : "-";
+    if (els.pushAgentLastSeen) els.pushAgentLastSeen.textContent = camera && camera.lastSeenAt ? formatIsoDateTime(camera.lastSeenAt) : "-";
+    if (els.pushAgentRtsp) {
+      const rtsp = camera && camera.rtspUrlRedacted ? camera.rtspUrlRedacted : "-";
+      els.pushAgentRtsp.textContent = rtsp;
+      els.pushAgentRtsp.title = rtsp;
+    }
+    if (els.scanPushAgentCameras) {
+      const error = licenseError || agentCapabilityError(agent, ["onvif_events"]);
+      els.scanPushAgentCameras.disabled = Boolean(error);
+      els.scanPushAgentCameras.title = error;
+    }
+    if (els.testPushAgentCamera) {
+      const error = licenseError || agentCapabilityError(agent, ["rtmp_push", "media", "onvif_events"]);
+      els.testPushAgentCamera.disabled = Boolean(error) || !camera;
+      els.testPushAgentCamera.title = !camera ? tr("agentCameraNotSelected", "Камера агента не выбрана") : error;
+    }
+    if (els.startPushAgentOnvif) {
+      const error = licenseError || agentCapabilityError(agent, ["onvif_events"]);
+      els.startPushAgentOnvif.disabled = Boolean(error) || !camera;
+      els.startPushAgentOnvif.title = !camera ? tr("agentCameraNotSelected", "Камера агента не выбрана") : error;
+    }
+    if (els.stopPushAgentOnvif) {
+      const error = licenseError || agentCapabilityError(agent, ["onvif_events"]);
+      els.stopPushAgentOnvif.disabled = Boolean(error) || !camera;
+      els.stopPushAgentOnvif.title = !camera ? tr("agentCameraNotSelected", "Камера агента не выбрана") : error;
+    }
+    setSystemOperationMessage(els.pushAgentOperation, "license", licenseError);
+  }
+
+  function renderPushPanel(stream) {
+    if (!els.pushPanel) return;
+    const sourceType = selectedSourceType();
+    const show = sourceTypeIsPush(sourceType);
+    els.pushPanel.hidden = !show;
+    if (!show) return;
+    updatePushPublisherUi(stream);
+
+    const push = stream && stream.push ? stream.push : null;
+    const session = push && push.session ? push.session : null;
+    const authFailure = push && push.lastAuthFailure ? push.lastAuthFailure : null;
+    const publishUrl = stream ? state.pushPublishUrls[stream.name] || "" : "";
+    const external = selectedPushPublisherKind(stream) === "external";
+    const saved = Boolean(stream && stream.name);
+    const edgeLicenseError = licenseFeatureError("edge_agent");
+
+    els.pushStatus.className = `pill ${session ? "is-good" : saved ? "is-bad" : ""}`;
+    if (edgeLicenseError) {
+      els.pushStatus.className = "pill is-bad";
+      els.pushStatus.textContent = tr("licenseDisabled", "disabled by license");
+    } else {
+      els.pushStatus.textContent = session
+        ? tr("pushSessionActive", "publisher active")
+        : saved
+          ? tr("pushWaitingPublisher", "waiting publisher")
+          : tr("saveStreamFirst", "save stream first");
+    }
+    els.pushPublisher.textContent =
+      session && session.publisherKind
+        ? `${session.publisherKind}${session.agentId ? ` / ${session.agentId}` : ""}`
+        : push && push.publisherKind
+          ? push.publisherKind
+          : "-";
+    els.pushLastSeen.textContent = session && session.lastSeenAt ? formatIsoDateTime(session.lastSeenAt) : "-";
+    els.pushBytes.textContent = session && session.bytesReceived != null ? formatBytes(session.bytesReceived) : "-";
+    els.pushError.textContent =
+      edgeLicenseError
+        ? edgeLicenseError
+        : session && session.restartReason
+        ? session.restartReason
+        : authFailure && authFailure.reason
+          ? `${authFailure.reason}${authFailure.timestamp ? ` · ${formatIsoDateTime(authFailure.timestamp)}` : ""}`
+          : "-";
+    els.pushUrl.value = publishUrl;
+    els.pushUrl.placeholder = saved
+      ? tr("pushUrlPlaceholder", "Нажмите «Сгенерировать publish URL»")
+      : tr("saveStreamFirstPlaceholder", "Сначала сохраните поток");
+    els.rotatePushToken.disabled = Boolean(edgeLicenseError) || !external || !saved || state.formDirty;
+    els.rotatePushToken.title = edgeLicenseError
+      ? edgeLicenseError
+      : !external
+      ? tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего RTMP push")
+      : state.formDirty
+        ? tr("saveChangesBeforeToken", "Сначала сохраните изменения потока")
+        : "";
+    els.copyPushUrl.disabled = !publishUrl;
+    renderPushAgentCameraStatus();
   }
 
   function upsertStream(stream) {
@@ -4815,14 +5244,39 @@
   }
 
   function formPayload(includeName) {
+    const sourceType = selectedSourceType();
+    const sourceIsPush = sourceTypeIsPush(sourceType);
+    const streamName = els.name.value.trim();
+    const existingPush = selectedStream() && selectedStream().push ? selectedStream().push : null;
+    const onvifEventsRequested = Boolean(existingPush && existingPush.onvifEventsRequested);
     const payload = {
-      source: els.source.value.trim(),
+      source: sourceIsPush ? `push://${pushStreamName() || streamName}` : els.source.value.trim(),
+      sourceType: sourceIsPush ? "push" : "direct",
+      push: null,
       enabled: els.enabled.checked,
       disableAudio: els.disableAudio.checked,
       ingestProducer: null,
       authMode: els.authMode.value,
       authToken: els.authToken.value.trim() || null
     };
+    if (sourceType === "push" && selectedPushPublisherKind() === "external") {
+      const pushName = pushStreamName() || streamName;
+      payload.push = {
+        transport: "rtmp",
+        publisherKind: "external",
+        streamName: pushName
+      };
+    } else if (sourceType === "push" && selectedPushPublisherKind() === "agent") {
+      payload.push = {
+        transport: "rtmp",
+        publisherKind: "agent",
+        streamName: pushStreamName() || streamName,
+        agentId: els.pushAgent ? els.pushAgent.value : "",
+        agentCameraId: els.pushAgentCamera ? els.pushAgentCamera.value : "",
+        requested: true,
+        onvifEventsRequested
+      };
+    }
     if (includeName) payload.name = els.name.value.trim();
     const retention = els.retention.value.trim();
     payload.retentionDays = retention === "" ? null : retention;
@@ -4840,7 +5294,19 @@
     const editing = Boolean(selectedStream()) && els.name.disabled;
     const name = els.name.value.trim();
     const payload = formPayload(!editing);
-    if (!name || !payload.source) throw new Error("name and source are required");
+    if (!name || (payload.sourceType !== "push" && !payload.source)) {
+      throw new Error("name and source are required");
+    }
+    if (payload.sourceType === "push" && (!payload.push || !payload.push.publisherKind)) {
+      throw new Error("push publisher is required");
+    }
+    if (
+      payload.sourceType === "push" &&
+      payload.push.publisherKind === "agent" &&
+      (!payload.push.agentId || !payload.push.agentCameraId)
+    ) {
+      throw new Error("agent and agent camera are required");
+    }
     let savedStream;
     if (editing) {
       savedStream = await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
@@ -4853,6 +5319,78 @@
     selectSavedStream(selectedName, savedStream);
     updateAdminRoute();
     await loadStreams(true, { forceRender: true, selectName: selectedName });
+  }
+
+  async function rotatePushToken() {
+    const stream = requireStream();
+    const push = stream && stream.push ? stream.push : null;
+    if (streamSourceType(stream) !== "push" || !push || push.publisherKind !== "external") {
+      throw new Error(tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего RTMP push"));
+    }
+    if (state.formDirty) {
+      throw new Error(tr("saveChangesBeforeToken", "Сначала сохраните изменения потока"));
+    }
+
+    const result = await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/push-token/rotate`, "POST", {});
+    const savedStream = result.stream || stream;
+    if (result.publish && result.publish.url) {
+      state.pushPublishUrls[savedStream.name] = result.publish.url;
+    }
+    selectSavedStream(savedStream.name, savedStream);
+    renderPushPanel(savedStream);
+    toast(tr("pushPublishUrlGenerated", "Publish URL сгенерирован"));
+  }
+
+  async function runSelectedPushAgentCommand(kind) {
+    const agent = selectedPushAgent();
+    if (!agent) throw new Error("agent is not selected");
+
+    const camera = selectedPushAgentCamera();
+    let result;
+    if (kind === "scan") {
+      result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/cameras/scan`, "POST", {});
+      await loadPushAgentsForForm(agent.id, camera && camera.agentCameraId);
+      toast(tr("agentScanQueued", "Скан камер отправлен агенту"));
+    } else if (kind === "test") {
+      if (!camera) throw new Error("agent camera is not selected");
+      result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/commands`, "POST", {
+        command: "test_camera",
+        payload: {
+          cameraId: camera.agentCameraId,
+          agentCameraId: camera.agentCameraId,
+          cameraName: els.name.value.trim() || null
+        }
+      });
+      toast(tr("agentTestQueued", "Проверка камеры отправлена агенту"));
+    } else if (kind === "start_onvif_events" || kind === "stop_onvif_events") {
+      if (!camera) throw new Error("agent camera is not selected");
+      result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/commands`, "POST", {
+        command: kind,
+        payload: {
+          cameraId: camera.agentCameraId,
+          agentCameraId: camera.agentCameraId,
+          cameraName: els.name.value.trim() || null
+        }
+      });
+      toast(
+        kind === "start_onvif_events"
+          ? tr("agentOnvifStartQueued", "Запуск ONVIF events отправлен агенту")
+          : tr("agentOnvifStopQueued", "Остановка ONVIF events отправлена агенту")
+      );
+      const stream = selectedStream();
+      if (stream && stream.push && stream.push.publisherKind === "agent") {
+        stream.push.onvifEventsRequested = kind === "start_onvif_events";
+        upsertStream(stream);
+        renderSelected();
+      }
+    } else {
+      throw new Error("unknown agent command");
+    }
+
+    if (els.pushAgentOperation) {
+      els.pushAgentOperation.hidden = false;
+      els.pushAgentOperation.textContent = JSON.stringify(result, null, 2);
+    }
   }
 
   function requireStream() {
@@ -5643,6 +6181,404 @@
     renderClientUserTable(els.clientUsers, clientRows);
     renderSessionTable(els.webrtcSessions, webrtcRows, "webrtc");
     renderSessionTable(els.hlsSessions, hlsRows, "hls");
+  }
+
+  async function loadAgents(options = {}) {
+    if (state.agentsLoading) return;
+    state.agentsLoading = true;
+    try {
+      const data = await api("/api/agents");
+      state.agents = Array.isArray(data.agents) ? data.agents : [];
+      if (!state.selectedAgentId && state.agents.length > 0) {
+        state.selectedAgentId = state.agents[0].id;
+      }
+      if (state.selectedAgentId && !state.agents.some((agent) => agent.id === state.selectedAgentId)) {
+        state.selectedAgentId = state.agents[0] ? state.agents[0].id : null;
+      }
+      if (state.selectedAgentId) {
+        await loadAgentDetail(state.selectedAgentId, { renderList: false });
+      }
+      renderAgents();
+    } catch (error) {
+      if (els.agentList) {
+        els.agentList.innerHTML = "";
+        renderAgentEmpty(els.agentList, error.message || String(error));
+      }
+      renderAgentDetail(null);
+    } finally {
+      state.agentsLoading = false;
+    }
+    if (options.forceRender) renderAgents();
+  }
+
+  async function loadAgentDetail(agentId, options = {}) {
+    if (!agentId) {
+      renderAgentDetail(null);
+      return;
+    }
+
+    const [agentData, camerasData, commandsData, logsData] = await Promise.all([
+      api(`/api/agents/${encodeURIComponent(agentId)}`),
+      api(`/api/agents/${encodeURIComponent(agentId)}/cameras`),
+      api(`/api/agents/${encodeURIComponent(agentId)}/commands`),
+      api(`/api/agents/${encodeURIComponent(agentId)}/logs`)
+    ]);
+    const agent = agentData.agent || agentById(agentId);
+    state.agentCameras = Array.isArray(camerasData.cameras) ? camerasData.cameras : [];
+    state.agentCommands = Array.isArray(commandsData.commands) ? commandsData.commands : [];
+    state.agentLogs = Array.isArray(logsData.logs) ? logsData.logs : [];
+    upsertAgent(agent);
+    renderAgentDetail(agent);
+    if (options.renderList !== false) renderAgents();
+  }
+
+  function upsertAgent(agent) {
+    if (!agent || !agent.id) return;
+    const index = state.agents.findIndex((item) => item.id === agent.id);
+    if (index >= 0) state.agents.splice(index, 1, agent);
+    else state.agents.unshift(agent);
+  }
+
+  function agentById(id) {
+    return state.agents.find((agent) => agent.id === id) || null;
+  }
+
+  function renderAgents() {
+    if (!els.agentList) return;
+    els.agentList.innerHTML = "";
+    if (state.agents.length === 0) {
+      renderAgentEmpty(els.agentList, tr("noAgents", "Агентов нет"));
+      renderAgentDetail(null);
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const agent of state.agents) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `agent-list-item${agent.id === state.selectedAgentId ? " is-active" : ""}`;
+      item.dataset.agentId = agent.id;
+      item.innerHTML = `
+        <span>
+          <strong></strong>
+          <small></small>
+        </span>
+        <span class="pill"></span>
+      `;
+      item.querySelector("strong").textContent = agent.name || agent.id;
+      item.querySelector("small").textContent = agentListMeta(agent);
+      const pill = item.querySelector(".pill");
+      pill.textContent = agent.status || "unknown";
+      if (agent.status === "online") pill.classList.add("is-good");
+      else if (agent.enabled === false) pill.classList.add("is-bad");
+      fragment.appendChild(item);
+    }
+    els.agentList.appendChild(fragment);
+  }
+
+  function renderAgentDetail(agent) {
+    if (!els.agentTitle) return;
+    const selected = agent || agentById(state.selectedAgentId);
+    const hasAgent = Boolean(selected);
+    els.agentTitle.textContent = selected ? selected.name || selected.id : "-";
+    els.agentMeta.textContent = selected
+      ? agentDetailMeta(selected)
+      : tr("selectAgent", "Выберите агента");
+    els.agentStatus.textContent = selected ? selected.status || "unknown" : "-";
+    els.agentStatus.className = `pill ${selected && selected.status === "online" ? "is-good" : selected && selected.enabled === false ? "is-bad" : ""}`;
+    els.agentId.disabled = hasAgent;
+    els.agentId.value = selected ? selected.id : "";
+    els.agentName.value = selected ? selected.name || "" : "";
+    els.agentPassword.value = "";
+    els.agentCapabilities.value = selected && Array.isArray(selected.capabilities) ? selected.capabilities.join(", ") : "";
+    els.agentEnabled.checked = selected ? selected.enabled !== false : true;
+    const licenseError = licenseFeatureError("edge_agent");
+    const agentMissingError = hasAgent ? "" : tr("agentNotSelected", "Агент не выбран");
+    const configActionError = licenseError || agentMissingError;
+    els.setAgentPassword.disabled = Boolean(configActionError);
+    els.setAgentPassword.title = configActionError;
+    if (els.rotateAgentSecret) {
+      els.rotateAgentSecret.disabled = Boolean(configActionError) || !selected.enrolled;
+      els.rotateAgentSecret.title =
+        configActionError || (!selected.enrolled ? tr("agentNotEnrolled", "not enrolled") : "");
+    }
+    els.revokeAgent.disabled = Boolean(configActionError) || !selected.enrolled;
+    els.revokeAgent.title =
+      configActionError || (!selected.enrolled ? tr("agentNotEnrolled", "not enrolled") : "");
+    if (els.deleteAgent) {
+      els.deleteAgent.disabled = Boolean(configActionError);
+      els.deleteAgent.title = configActionError;
+    }
+    const scanError = licenseError || agentCapabilityError(selected, agentCommandCapabilities("scan_onvif"));
+    els.scanAgentCameras.disabled = Boolean(scanError);
+    els.scanAgentCameras.title = scanError;
+    const diagnosticsError =
+      licenseError || agentCapabilityError(selected, agentCommandCapabilities("collect_diagnostics"));
+    els.collectAgentDiagnostics.disabled = Boolean(diagnosticsError);
+    els.collectAgentDiagnostics.title = diagnosticsError;
+    els.refreshAgentDetail.disabled = !hasAgent;
+    if (els.agentCameraActionButtons) {
+      els.agentCameraActionButtons.forEach((button) => {
+        const command = button.dataset.agentCameraAction;
+        const error = licenseError || agentCapabilityError(selected, agentCommandCapabilities(command));
+        button.disabled = Boolean(error);
+        button.title = error;
+      });
+    }
+    setSystemOperationMessage(els.agentOperationResult, "license", licenseError);
+    renderAgentEnrollment(selected);
+    renderAgentCameras();
+    renderAgentCommands();
+    renderAgentLogs();
+  }
+
+  function agentListMeta(agent) {
+    return [
+      agent.id,
+      agent.version,
+      agent.uptimeSeconds != null ? `${tr("uptime", "uptime")} ${formatDurationSeconds(agent.uptimeSeconds)}` : "",
+      agent.cameraCount != null ? `${agent.cameraCount} ${tr("camerasShort", "cameras")}` : "",
+      agent.lastSeenAt ? formatIsoDateTime(agent.lastSeenAt) : ""
+    ].filter(Boolean).join(" · ");
+  }
+
+  function agentDetailMeta(agent) {
+    const runtime = agent.runtime || {};
+    const activeMedia = agent.activeMediaSessions ?? runtime.activeMediaSessions;
+    const activeOnvif = agent.activeOnvifCollectors ?? runtime.activeOnvifCollectors;
+    const lastCommand = agent.lastCommand || runtime.lastCommand || null;
+    return [
+      agent.id,
+      agent.enrolled ? tr("agentEnrolled", "enrolled") : tr("agentNotEnrolled", "not enrolled"),
+      agent.uptimeSeconds != null ? `${tr("uptime", "uptime")} ${formatDurationSeconds(agent.uptimeSeconds)}` : "",
+      agent.cameraCount != null ? `${tr("camerasShort", "cameras")} ${agent.cameraCount}` : "",
+      activeMedia != null ? `${tr("media", "media")} ${activeMedia}` : "",
+      activeOnvif != null ? `ONVIF ${activeOnvif}` : "",
+      lastCommand && lastCommand.status ? `${tr("lastCommand", "last command")} ${lastCommand.command || "-"}: ${lastCommand.status}` : "",
+      agent.lastLogLevel ? `${tr("lastLog", "last log")} ${agent.lastLogLevel}` : "",
+      agent.lastSeenAt ? `${tr("lastSeen", "Last seen")} ${formatIsoDateTime(agent.lastSeenAt)}` : ""
+    ].filter(Boolean).join(" · ");
+  }
+
+  function renderAgentEnrollment(agent) {
+    if (!els.agentEnrollment) return;
+    if (!agent) {
+      els.agentEnrollment.value = "";
+      els.copyAgentEnrollment.disabled = true;
+      return;
+    }
+    const serverUrl = window.location.origin;
+    els.agentEnrollment.value =
+      `sesame-dvr-edge-agent enroll --server ${serverUrl} --agent-id ${agent.id} --password '<enrollment-password>'`;
+    els.copyAgentEnrollment.disabled = false;
+  }
+
+  function renderAgentCameras() {
+    els.agentCameraCount.textContent = String(state.agentCameras.length);
+    els.agentCameras.innerHTML = "";
+    if (state.agentCameras.length === 0) {
+      renderAgentEmpty(els.agentCameras, tr("noAgentCameras", "Камер агент ещё не сообщил"));
+      return;
+    }
+    for (const camera of state.agentCameras) {
+      const item = document.createElement("div");
+      item.className = "agent-camera-item";
+      item.innerHTML = "<strong></strong><span></span><small></small>";
+      item.querySelector("strong").textContent = camera.name || camera.agentCameraId;
+      item.querySelector("span").textContent = [camera.mediaStatus, camera.onvifStatus].filter(Boolean).join(" · ") || "-";
+      item.querySelector("small").textContent = [camera.agentCameraId, camera.rtspUrlRedacted, camera.lastSeenAt ? formatIsoDateTime(camera.lastSeenAt) : ""]
+        .filter(Boolean)
+        .join(" · ");
+      els.agentCameras.appendChild(item);
+    }
+  }
+
+  function renderAgentCommands() {
+    els.agentCommands.innerHTML = "";
+    if (state.agentCommands.length === 0) {
+      renderAgentEmpty(els.agentCommands, tr("noAgentCommands", "Команд нет"));
+      return;
+    }
+    for (const command of state.agentCommands.slice(0, 20)) {
+      const item = document.createElement("div");
+      item.className = "agent-runtime-item";
+      item.textContent = [
+        command.status || "-",
+        command.command || command.type || "-",
+        commandReasonText(command),
+        command.issuedAt ? formatIsoDateTime(command.issuedAt) : ""
+      ].filter(Boolean).join(" · ");
+      els.agentCommands.appendChild(item);
+    }
+  }
+
+  function commandReasonText(command) {
+    if (!command) return "";
+    const result = command.result || {};
+    return command.reason || result.reason || result.error || result.message || "";
+  }
+
+  function renderAgentLogs() {
+    els.agentLogs.textContent = state.agentLogs
+      .slice(0, 100)
+      .map((entry) => {
+        if (typeof entry === "string") return entry;
+        return [
+          entry.timestamp ? formatIsoDateTime(entry.timestamp) : "",
+          entry.level || "",
+          entry.message || JSON.stringify(entry)
+        ].filter(Boolean).join(" ");
+      })
+      .join("\n");
+  }
+
+  function renderAgentEmpty(container, message) {
+    const empty = document.createElement("div");
+    empty.className = "stream-empty";
+    empty.textContent = message;
+    container.appendChild(empty);
+  }
+
+  function agentPayload(includeId) {
+    const payload = {
+      name: els.agentName.value.trim(),
+      enabled: els.agentEnabled.checked,
+      capabilities: listFromTextarea(els.agentCapabilities.value.replace(/,/g, "\n"))
+    };
+    if (includeId) payload.id = els.agentId.value.trim();
+    const password = els.agentPassword.value.trim();
+    if (password) payload.password = password;
+    return payload;
+  }
+
+  async function saveAgent(event) {
+    event.preventDefault();
+    const editing = Boolean(state.selectedAgentId && els.agentId.disabled);
+    const payload = agentPayload(!editing);
+    if (!payload.name || (!editing && !payload.id)) throw new Error("agent id and name are required");
+    const result = editing
+      ? await jsonApi(`/api/agents/${encodeURIComponent(state.selectedAgentId)}`, "PATCH", payload)
+      : await jsonApi("/api/agents", "POST", payload);
+    const agent = result.agent;
+    state.selectedAgentId = agent && agent.id ? agent.id : payload.id;
+    if (result.enrollment && result.enrollment.enrollmentPasswordStored) {
+      toast(tr("agentCreatedWithEnrollmentPassword", "Агент создан, enrollment password сохранён"));
+    } else {
+      toast(editing ? tr("agentUpdated", "Агент обновлён") : tr("agentCreated", "Агент создан"));
+    }
+    await loadAgents({ forceRender: true });
+  }
+
+  async function setAgentEnrollmentPassword() {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    const password = els.agentPassword.value.trim();
+    if (!password) throw new Error("enrollment password is required");
+    const result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/enrollment-password`, "POST", { password });
+    upsertAgent(result.agent);
+    els.agentPassword.value = "";
+    renderAgentDetail(result.agent);
+    toast(tr("agentEnrollmentPasswordSaved", "Enrollment password сохранён"));
+  }
+
+  async function rotateAgentSecret() {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    if (!window.confirm(tr("confirmRotateAgentSecret", "Сгенерировать новый agent secret для {id}? Старый secret перестанет работать.", { id: agent.id }))) return;
+    const result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/rotate-secret`, "POST", {});
+    upsertAgent(result.agent);
+    renderAgentDetail(result.agent);
+    renderAgents();
+    if (els.agentEnrollment && result.agentSecret) {
+      els.agentEnrollment.value = [
+        `agentId=${agent.id}`,
+        `agentSecret=${result.agentSecret}`,
+        "",
+        "Сохраните новый agentSecret сейчас. После закрытия ответа SesameDVR больше его не покажет."
+      ].join("\n");
+    }
+    toast(tr("agentSecretRotated", "Agent secret заменён"));
+  }
+
+  async function revokeAgentSecret() {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    const result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/revoke`, "POST", {});
+    upsertAgent(result.agent);
+    renderAgentDetail(result.agent);
+    renderAgents();
+    toast(tr("agentSecretRevoked", "Agent secret отозван"));
+  }
+
+  async function deleteSelectedAgent() {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    if (!window.confirm(tr("confirmDeleteAgent", "Удалить agent {id} из конфигурации?", { id: agent.id }))) return;
+    await api(`/api/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
+    state.agents = state.agents.filter((item) => item.id !== agent.id);
+    state.selectedAgentId = state.agents[0] ? state.agents[0].id : null;
+    state.agentCameras = [];
+    state.agentCommands = [];
+    state.agentLogs = [];
+    toast(tr("agentDeleted", "Agent удалён"));
+    await loadAgents({ forceRender: true });
+  }
+
+  async function runAgentCommand(kind) {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    const path = kind === "scan"
+      ? `/api/agents/${encodeURIComponent(agent.id)}/cameras/scan`
+      : `/api/agents/${encodeURIComponent(agent.id)}/diagnostics`;
+    const result = await jsonApi(path, "POST", {});
+    els.agentOperationResult.textContent = JSON.stringify(result, null, 2);
+    await loadAgentDetail(agent.id);
+    toast(kind === "scan" ? tr("agentScanQueued", "Скан камер отправлен агенту") : tr("agentDiagnosticsQueued", "Диагностика запрошена"));
+  }
+
+  async function runAgentCameraBulkAction(command) {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    const cameras = state.agentCameras.filter((camera) => camera && camera.agentCameraId);
+    if (cameras.length === 0) throw new Error(tr("noAgentCameras", "Камер агент ещё не сообщил"));
+
+    const results = [];
+    for (const camera of cameras) {
+      try {
+        const result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/commands`, "POST", {
+          command,
+          payload: {
+            cameraId: camera.agentCameraId,
+            agentCameraId: camera.agentCameraId
+          }
+        });
+        results.push({
+          agentCameraId: camera.agentCameraId,
+          ok: true,
+          commandId: result.commandId,
+          status: result.status,
+          dispatchStatus: result.dispatchStatus
+        });
+      } catch (error) {
+        results.push({
+          agentCameraId: camera.agentCameraId,
+          ok: false,
+          error: error.message || String(error)
+        });
+      }
+    }
+
+    const failed = results.filter((item) => !item.ok);
+    const summary = {
+      command,
+      total: results.length,
+      ok: results.length - failed.length,
+      failed: failed.length,
+      results
+    };
+    await loadAgentDetail(agent.id);
+    els.agentOperationResult.textContent = JSON.stringify(summary, null, 2);
+    toast(tr("agentBulkCommandQueued", "Bulk команда отправлена: {ok}/{total}", { ok: summary.ok, total: summary.total }));
   }
 
   function aggregateClientSessionRows(webrtcRows, hlsRows) {
@@ -8751,6 +9687,39 @@
     }));
     els.refreshFfprobe.addEventListener("click", () => guarded(refreshFfprobe));
     els.refreshSessions.addEventListener("click", () => guarded(() => loadSessions({ forceRender: true })));
+    if (els.refreshAgents) els.refreshAgents.addEventListener("click", () => guarded(() => loadAgents({ forceRender: true })));
+    if (els.newAgent) {
+      els.newAgent.addEventListener("click", () => {
+        state.selectedAgentId = null;
+        state.agentCameras = [];
+        state.agentCommands = [];
+        state.agentLogs = [];
+        renderAgents();
+        renderAgentDetail(null);
+        els.agentId.focus();
+      });
+    }
+    if (els.agentList) {
+      els.agentList.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const item = event.target.closest("[data-agent-id]");
+        if (!item) return;
+        state.selectedAgentId = item.dataset.agentId;
+        guarded(() => loadAgentDetail(state.selectedAgentId));
+      });
+    }
+    if (els.agentForm) els.agentForm.addEventListener("submit", (event) => guarded(() => saveAgent(event)));
+    if (els.setAgentPassword) els.setAgentPassword.addEventListener("click", () => guarded(setAgentEnrollmentPassword));
+    if (els.rotateAgentSecret) els.rotateAgentSecret.addEventListener("click", () => guarded(rotateAgentSecret));
+    if (els.revokeAgent) els.revokeAgent.addEventListener("click", () => guarded(revokeAgentSecret));
+    if (els.deleteAgent) els.deleteAgent.addEventListener("click", () => guarded(deleteSelectedAgent));
+    if (els.copyAgentEnrollment) els.copyAgentEnrollment.addEventListener("click", () => guarded(() => copyToClipboard(els.agentEnrollment.value)));
+    if (els.scanAgentCameras) els.scanAgentCameras.addEventListener("click", () => guarded(() => runAgentCommand("scan")));
+    if (els.collectAgentDiagnostics) els.collectAgentDiagnostics.addEventListener("click", () => guarded(() => runAgentCommand("diagnostics")));
+    if (els.refreshAgentDetail) els.refreshAgentDetail.addEventListener("click", () => guarded(() => loadAgentDetail(state.selectedAgentId)));
+    els.agentCameraActionButtons.forEach((button) => {
+      button.addEventListener("click", () => guarded(() => runAgentCameraBulkAction(button.dataset.agentCameraAction)));
+    });
     els.scanOnvif.addEventListener("click", () => guarded(scanOnvifDevices));
     els.refreshOnvif.addEventListener("click", () => guarded(loadOnvifPage));
     els.onvifDetailTabs.forEach((button) => {
@@ -8850,6 +9819,55 @@
         state.formDirty = true;
       });
     }
+    if (els.sourceType) {
+      els.sourceType.addEventListener("change", () => {
+        state.formDirty = true;
+        updateSourceTypeUi(selectedStream());
+        renderPushPanel(selectedStream());
+        if (sourceTypeIsPush() && selectedPushPublisherKind() === "agent") {
+          guarded(() => loadPushAgentsForForm());
+        }
+      });
+    }
+    if (els.pushPublisherKind) {
+      els.pushPublisherKind.addEventListener("change", () => {
+        state.formDirty = true;
+        updatePushPublisherUi(selectedStream());
+        renderPushPanel(selectedStream());
+        if (selectedPushPublisherKind() === "agent") guarded(() => loadPushAgentsForForm());
+      });
+    }
+    if (els.pushAgent) {
+      els.pushAgent.addEventListener("change", () => {
+        state.formDirty = true;
+        guarded(() => loadPushAgentsForForm(els.pushAgent.value));
+      });
+    }
+    if (els.pushAgentCamera) {
+      els.pushAgentCamera.addEventListener("change", () => {
+        state.formDirty = true;
+        renderPushAgentCameraStatus();
+      });
+    }
+    if (els.refreshPushAgents) {
+      els.refreshPushAgents.addEventListener("click", () => guarded(() => loadPushAgentsForForm(els.pushAgent.value, els.pushAgentCamera.value)));
+    }
+    if (els.scanPushAgentCameras) {
+      els.scanPushAgentCameras.addEventListener("click", () => guarded(() => runSelectedPushAgentCommand("scan")));
+    }
+    if (els.testPushAgentCamera) {
+      els.testPushAgentCamera.addEventListener("click", () => guarded(() => runSelectedPushAgentCommand("test")));
+    }
+    if (els.startPushAgentOnvif) {
+      els.startPushAgentOnvif.addEventListener("click", () => guarded(() => runSelectedPushAgentCommand("start_onvif_events")));
+    }
+    if (els.stopPushAgentOnvif) {
+      els.stopPushAgentOnvif.addEventListener("click", () => guarded(() => runSelectedPushAgentCommand("stop_onvif_events")));
+    }
+    els.name.addEventListener("input", () => {
+      updateSourceTypeUi(selectedStream());
+      renderPushPanel(selectedStream());
+    });
     els.authMode.addEventListener("change", updateAuthTokenState);
     els.newStream.addEventListener("click", () => {
       resetPlayerState();
@@ -8882,6 +9900,12 @@
       toast(tr("runtimeRestarted", "Runtime перезапущен"));
       await loadStreams(true);
     }));
+    if (els.rotatePushToken) {
+      els.rotatePushToken.addEventListener("click", () => guarded(rotatePushToken));
+    }
+    if (els.copyPushUrl) {
+      els.copyPushUrl.addEventListener("click", () => guarded(() => copyToClipboard(els.pushUrl.value)));
+    }
     els.enableStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
       await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/enable`, "POST", {});
@@ -9035,6 +10059,10 @@
       toast("ONVIF is disabled by license");
       name = "main";
     }
+    if (name === "agents" && !licenseFeatureEnabled("edge_agent")) {
+      toast("Edge Agent is disabled by license");
+      name = "main";
+    }
     state.activePage = name;
     updatePageModeClasses();
     updateAdminRoute();
@@ -9046,6 +10074,7 @@
     updateOnvifColumnScrollTops();
     if (name === "logs") guarded(loadEvents);
     if (name === "clients") guarded(() => loadSessions({ forceRender: true }));
+    if (name === "agents") guarded(() => loadAgents({ forceRender: true }));
     if (name === "onvif") guarded(loadOnvifPage);
     if (name === "settings") {
       guarded(async () => {
@@ -9139,6 +10168,7 @@
   state.refreshTimer = window.setInterval(() => {
     if (!document.hidden && adminDataUnlocked()) {
       guarded(() => loadStreams(true));
+      if (state.activePage === "agents") guarded(() => loadAgents());
     }
   }, ADMIN_REFRESH_MS);
   document.addEventListener("visibilitychange", () => {
@@ -9153,6 +10183,7 @@
         toast(error.message || String(error));
       });
       guarded(() => loadStreams(true, { forceRender: true }));
+      if (state.activePage === "agents") guarded(() => loadAgents({ forceRender: true }));
     }
   });
 })();

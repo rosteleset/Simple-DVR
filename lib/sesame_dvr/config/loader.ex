@@ -2,7 +2,10 @@ defmodule SesameDvr.Config.Loader do
   @moduledoc false
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Agent
+  alias SesameDvr.Config.AgentCamera
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Push
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Storage
@@ -35,6 +38,8 @@ defmodule SesameDvr.Config.Loader do
 
     with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])),
          {:ok, onvif_devices} <- build_onvif_devices(Map.get(raw, "onvifDevices", [])),
+         {:ok, agents} <- build_agents(Map.get(raw, "agents", [])),
+         {:ok, agent_cameras} <- build_agent_cameras(Map.get(raw, "agentCameras", [])),
          {:ok, ingest_producer} <- ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
          {:ok, storage} <- storage_value(raw, dvr_root) do
       {:ok,
@@ -64,7 +69,9 @@ defmodule SesameDvr.Config.Loader do
          auth_backend_url: optional_string(raw, "authBackendUrl"),
          storage: storage,
          cameras: cameras,
-         onvif_devices: onvif_devices
+         onvif_devices: onvif_devices,
+         agents: agents,
+         agent_cameras: agent_cameras
        }}
     end
   end
@@ -90,7 +97,8 @@ defmodule SesameDvr.Config.Loader do
 
   def build_camera(%{} = raw) do
     name = required_string(raw, "name")
-    source = source_value(raw)
+    source_type = source_type_value(raw)
+    raw_source = source_value(raw)
 
     cond do
       is_nil(name) ->
@@ -99,17 +107,22 @@ defmodule SesameDvr.Config.Loader do
       invalid_camera_name?(name) ->
         {:error, :invalid_name}
 
-      is_nil(source) ->
+      source_type == "direct" and is_nil(raw_source) ->
         {:error, :missing_source}
 
       true ->
         with {:ok, retention_days} <- retention_days_value(raw),
              {:ok, auth_mode} <- auth_mode_value(raw),
-             {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer") do
+             {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer"),
+             {:ok, push} <- push_value(raw, source_type) do
+          source = raw_source || push_source(push)
+
           {:ok,
            %Camera{
              name: name,
              source: source,
+             source_type: source_type,
+             push: push,
              enabled: boolean_value(raw, "enabled", true),
              retention_days: retention_days,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
@@ -122,6 +135,70 @@ defmodule SesameDvr.Config.Loader do
   end
 
   def build_camera(_raw), do: {:error, :invalid_camera_format}
+
+  def build_agent(%{} = raw) do
+    name = required_string(raw, "name")
+    id = optional_string(raw, "id")
+
+    cond do
+      is_nil(name) ->
+        {:error, :missing_name}
+
+      not is_nil(id) and invalid_agent_id?(id) ->
+        {:error, :invalid_id}
+
+      true ->
+        {:ok,
+         %Agent{
+           id: id || agent_id(name),
+           name: name,
+           enabled: boolean_value(raw, "enabled", true),
+           password_hash: optional_string(raw, "passwordHash"),
+           secret_hash: optional_string(raw, "secretHash"),
+           created_at: optional_string(raw, "createdAt"),
+           last_seen_at: optional_string(raw, "lastSeenAt"),
+           version: optional_string(raw, "version"),
+           capabilities: string_list_value(raw, "capabilities"),
+           status: agent_status_value(raw)
+         }}
+    end
+  end
+
+  def build_agent(_raw), do: {:error, :invalid_agent_format}
+
+  def build_agent_camera(%{} = raw) do
+    agent_id = required_string(raw, "agentId")
+    agent_camera_id = required_string(raw, "agentCameraId")
+
+    cond do
+      is_nil(agent_id) ->
+        {:error, :missing_agent_id}
+
+      invalid_agent_id?(agent_id) ->
+        {:error, :invalid_agent_id}
+
+      is_nil(agent_camera_id) ->
+        {:error, :missing_agent_camera_id}
+
+      invalid_agent_camera_id?(agent_camera_id) ->
+        {:error, :invalid_agent_camera_id}
+
+      true ->
+        {:ok,
+         %AgentCamera{
+           agent_id: agent_id,
+           agent_camera_id: agent_camera_id,
+           name: optional_string(raw, "name"),
+           source_kind: optional_string(raw, "sourceKind"),
+           rtsp_url_redacted: optional_string(raw, "rtspUrlRedacted"),
+           onvif_status: optional_string(raw, "onvifStatus"),
+           media_status: optional_string(raw, "mediaStatus"),
+           last_seen_at: optional_string(raw, "lastSeenAt")
+         }}
+    end
+  end
+
+  def build_agent_camera(_raw), do: {:error, :invalid_agent_camera_format}
 
   def build_onvif_device(%{} = raw) do
     host = optional_string(raw, "host")
@@ -180,6 +257,60 @@ defmodule SesameDvr.Config.Loader do
     String.contains?(name, "/") or name in [".", ".."]
   end
 
+  defp build_agents(agents) when is_list(agents) do
+    agents
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {agent, index}, {:ok, acc} ->
+      case build_agent(agent) do
+        {:ok, built} -> {:cont, {:ok, [built | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_agent, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, built} -> validate_agents(Enum.reverse(built))
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_agents(_other), do: {:error, :invalid_agents}
+
+  defp validate_agents(agents) do
+    ids = Enum.map(agents, & &1.id)
+
+    if length(ids) == length(Enum.uniq(ids)) do
+      {:ok, agents}
+    else
+      {:error, :duplicate_agent_id}
+    end
+  end
+
+  defp build_agent_cameras(cameras) when is_list(cameras) do
+    cameras
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {camera, index}, {:ok, acc} ->
+      case build_agent_camera(camera) do
+        {:ok, built} -> {:cont, {:ok, [built | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_agent_camera, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, built} -> validate_agent_cameras(Enum.reverse(built))
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_agent_cameras(_other), do: {:error, :invalid_agent_cameras}
+
+  defp validate_agent_cameras(cameras) do
+    keys = Enum.map(cameras, &Config.agent_camera_key/1)
+
+    if length(keys) == length(Enum.uniq(keys)) do
+      {:ok, cameras}
+    else
+      {:error, :duplicate_agent_camera_id}
+    end
+  end
+
   defp build_onvif_devices(devices) when is_list(devices) do
     devices
     |> Enum.with_index()
@@ -214,6 +345,100 @@ defmodule SesameDvr.Config.Loader do
 
   defp source_value(raw) do
     optional_string(raw, "source")
+  end
+
+  defp source_type_value(raw) do
+    default =
+      if map_value(raw, "push") do
+        "push"
+      else
+        "direct"
+      end
+
+    raw
+    |> optional_string("sourceType")
+    |> normalize_token(default)
+    |> case do
+      value when value in ["direct", "push"] -> value
+      _other -> default
+    end
+  end
+
+  defp push_value(raw, "direct") do
+    case map_value(raw, "push") do
+      nil -> {:ok, nil}
+      _push -> {:error, :push_requires_push_source_type}
+    end
+  end
+
+  defp push_value(raw, "push") do
+    case map_value(raw, "push") do
+      nil -> {:error, :missing_push}
+      push -> build_push(push)
+    end
+  end
+
+  defp build_push(%{} = raw) do
+    transport = push_transport_value(raw)
+    publisher_kind = push_publisher_kind_value(raw)
+    stream_name = required_string(raw, "streamName")
+    agent_id = optional_string(raw, "agentId")
+    agent_camera_id = optional_string(raw, "agentCameraId")
+
+    cond do
+      transport != "rtmp" ->
+        {:error, :invalid_push_transport}
+
+      publisher_kind not in ["external", "agent"] ->
+        {:error, :invalid_push_publisher_kind}
+
+      is_nil(stream_name) ->
+        {:error, :missing_push_stream_name}
+
+      invalid_push_stream_name?(stream_name) ->
+        {:error, :invalid_push_stream_name}
+
+      publisher_kind == "agent" and is_nil(agent_id) ->
+        {:error, :missing_push_agent_id}
+
+      publisher_kind == "agent" and invalid_agent_id?(agent_id) ->
+        {:error, :invalid_push_agent_id}
+
+      publisher_kind == "agent" and is_nil(agent_camera_id) ->
+        {:error, :missing_push_agent_camera_id}
+
+      publisher_kind == "agent" and invalid_agent_camera_id?(agent_camera_id) ->
+        {:error, :invalid_push_agent_camera_id}
+
+      true ->
+        {:ok,
+         %Push{
+           transport: transport,
+           publisher_kind: publisher_kind,
+           stream_name: stream_name,
+           token_hash: optional_string(raw, "tokenHash"),
+           agent_id: agent_id,
+           agent_camera_id: agent_camera_id,
+           requested: boolean_value(raw, "requested", false),
+           onvif_events_requested: boolean_value(raw, "onvifEventsRequested", false)
+         }}
+    end
+  end
+
+  defp push_source(%Push{stream_name: stream_name}) when is_binary(stream_name) do
+    "push://#{stream_name}"
+  end
+
+  defp push_transport_value(raw) do
+    raw
+    |> optional_string("transport")
+    |> normalize_token("rtmp")
+  end
+
+  defp push_publisher_kind_value(raw) do
+    raw
+    |> optional_string("publisherKind")
+    |> normalize_token("external")
   end
 
   defp interface_language_value(raw, key, default) do
@@ -552,6 +777,45 @@ defmodule SesameDvr.Config.Loader do
 
   defp invalid_volume_id?(id) do
     not String.match?(id, ~r/^[A-Za-z0-9_.-]+$/)
+  end
+
+  defp invalid_agent_id?(id) do
+    not String.match?(id, ~r/^[A-Za-z0-9_.:-]+$/)
+  end
+
+  defp invalid_agent_camera_id?(id), do: invalid_agent_id?(id)
+
+  defp invalid_push_stream_name?(name) do
+    not String.match?(name, ~r/^[A-Za-z0-9_.:-]+$/)
+  end
+
+  defp agent_status_value(raw) do
+    raw
+    |> optional_string("status")
+    |> normalize_token("offline")
+    |> case do
+      value when value in ["offline", "online", "disabled", "unknown"] -> value
+      _other -> "offline"
+    end
+  end
+
+  defp agent_id(name) when is_binary(name) do
+    slug =
+      name
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9_.:-]+/u, "-")
+      |> String.trim("-")
+      |> case do
+        "" -> "agent"
+        value -> value
+      end
+
+    digest =
+      :crypto.hash(:sha256, name)
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 8)
+
+    "agt-#{slug}-#{digest}"
   end
 
   defp positive_integer_value(raw, key, default) do

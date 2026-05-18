@@ -114,6 +114,89 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "loads edge agents and push stream config" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "agents" => [
+                 %{
+                   "id" => "agt-nanopi-1",
+                   "name" => "NanoPi 1",
+                   "enabled" => true,
+                   "passwordHash" => "pbkdf2_sha256$1$c2FsdA$dmFsdWU",
+                   "secretHash" => "pbkdf2_sha256$1$c2FsdA$dmFsdWU",
+                   "version" => "0.1.0",
+                   "capabilities" => ["rtmp_push", "onvif_events"]
+                 }
+               ],
+               "agentCameras" => [
+                 %{
+                   "agentId" => "agt-nanopi-1",
+                   "agentCameraId" => "front-yard",
+                   "name" => "Front yard",
+                   "sourceKind" => "rtsp",
+                   "rtspUrlRedacted" => "rtsp://camera.local/..."
+                 }
+               ],
+               "cameras" => [
+                 %{
+                   "name" => "agent-front-yard",
+                   "sourceType" => "push",
+                   "push" => %{
+                     "transport" => "rtmp",
+                     "publisherKind" => "agent",
+                     "streamName" => "agent-front-yard",
+                     "agentId" => "agt-nanopi-1",
+                     "agentCameraId" => "front-yard",
+                     "requested" => true,
+                     "onvifEventsRequested" => true
+                   }
+                 }
+               ]
+             })
+
+    assert [%{id: "agt-nanopi-1", capabilities: ["rtmp_push", "onvif_events"]}] = config.agents
+
+    assert [
+             %{
+               agent_id: "agt-nanopi-1",
+               agent_camera_id: "front-yard",
+               rtsp_url_redacted: "rtsp://camera.local/..."
+             }
+           ] = config.agent_cameras
+
+    assert [
+             %{
+               source: "push://agent-front-yard",
+               source_type: "push",
+               push: %{
+                 transport: "rtmp",
+                 publisher_kind: "agent",
+                 agent_id: "agt-nanopi-1",
+                 agent_camera_id: "front-yard",
+                 requested: true,
+                 onvif_events_requested: true
+               }
+             }
+           ] = config.cameras
+  end
+
+  test "rejects push cameras without agent binding" do
+    assert {:error, {:invalid_camera, 0, :missing_push_agent_id}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "agent-front-yard",
+                   "sourceType" => "push",
+                   "push" => %{
+                     "transport" => "rtmp",
+                     "publisherKind" => "agent",
+                     "streamName" => "agent-front-yard"
+                   }
+                 }
+               ]
+             })
+  end
+
   test "rejects unknown playback auth mode" do
     assert {:error, {:invalid_camera, 0, :invalid_auth_mode}} =
              Loader.from_map(%{

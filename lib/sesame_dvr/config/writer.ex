@@ -2,7 +2,10 @@ defmodule SesameDvr.Config.Writer do
   @moduledoc false
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Agent
+  alias SesameDvr.Config.AgentCamera
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Push
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
@@ -47,7 +50,9 @@ defmodule SesameDvr.Config.Writer do
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
       "cameras" => Enum.map(config.cameras, &camera_to_map/1),
-      "onvifDevices" => Enum.map(config.onvif_devices, &onvif_device_to_map/1)
+      "onvifDevices" => Enum.map(config.onvif_devices, &onvif_device_to_map/1),
+      "agents" => Enum.map(config.agents, &agent_to_map/1),
+      "agentCameras" => Enum.map(config.agent_cameras, &agent_camera_to_map/1)
     }
     |> put_optional("adminUiPasswordHash", config.admin_ui_password_hash)
     |> put_optional("managementTokenHash", config.management_token_hash)
@@ -63,6 +68,8 @@ defmodule SesameDvr.Config.Writer do
     |> Map.delete("managementTokenHash")
     |> Map.delete("cameras")
     |> Map.delete("onvifDevices")
+    |> Map.delete("agents")
+    |> Map.delete("agentCameras")
     |> Map.put("authBackendUrl", config.auth_backend_url)
     |> Map.put("adminUiPasswordConfigured", true)
     |> Map.put("adminUiPasswordChangeRequired", not admin_password_configured?(config))
@@ -75,13 +82,43 @@ defmodule SesameDvr.Config.Writer do
     %{
       "name" => camera.name,
       "source" => camera.source,
+      "sourceType" => camera.source_type,
       "enabled" => camera.enabled,
       "disableAudio" => camera.disable_audio
     }
+    |> put_optional("push", push_to_map(camera.push))
     |> put_optional("retentionDays", camera.retention_days)
     |> put_optional("ingestProducer", camera.ingest_producer)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)
+  end
+
+  def agent_to_map(%Agent{} = agent) do
+    %{
+      "id" => agent.id,
+      "name" => agent.name,
+      "enabled" => agent.enabled,
+      "capabilities" => agent.capabilities,
+      "status" => agent.status
+    }
+    |> put_optional("passwordHash", agent.password_hash)
+    |> put_optional("secretHash", agent.secret_hash)
+    |> put_optional("createdAt", agent.created_at)
+    |> put_optional("lastSeenAt", agent.last_seen_at)
+    |> put_optional("version", agent.version)
+  end
+
+  def agent_camera_to_map(%AgentCamera{} = camera) do
+    %{
+      "agentId" => camera.agent_id,
+      "agentCameraId" => camera.agent_camera_id
+    }
+    |> put_optional("name", camera.name)
+    |> put_optional("sourceKind", camera.source_kind)
+    |> put_optional("rtspUrlRedacted", camera.rtsp_url_redacted)
+    |> put_optional("onvifStatus", camera.onvif_status)
+    |> put_optional("mediaStatus", camera.media_status)
+    |> put_optional("lastSeenAt", camera.last_seen_at)
   end
 
   def onvif_device_to_map(%OnvifDevice{} = device) do
@@ -111,6 +148,21 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("capabilitiesCheckedAt", device.capabilities_checked_at)
     |> put_optional("eventsRetentionDays", device.events_retention_days)
     |> put_optional("eventsPullIntervalMs", device.events_pull_interval_ms)
+  end
+
+  defp push_to_map(nil), do: nil
+
+  defp push_to_map(%Push{} = push) do
+    %{
+      "transport" => push.transport,
+      "publisherKind" => push.publisher_kind,
+      "streamName" => push.stream_name,
+      "requested" => push.requested,
+      "onvifEventsRequested" => push.onvif_events_requested
+    }
+    |> put_optional("tokenHash", push.token_hash)
+    |> put_optional("agentId", push.agent_id)
+    |> put_optional("agentCameraId", push.agent_camera_id)
   end
 
   defp put_optional(map, _key, nil), do: map

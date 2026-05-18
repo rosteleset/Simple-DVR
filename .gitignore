@@ -16,3 +16,5 @@ priv/native/*.so
 priv/native/*.dylib
 priv/native/*.dll
 priv/server-version.json
+edge-agent/bin/
+edge-agent/dist/

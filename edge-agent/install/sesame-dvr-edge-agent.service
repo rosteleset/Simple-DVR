@@ -1,0 +1,22 @@
+[Unit]
+Description=SesameDVR Edge Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sesame-edge
+Group=sesame-edge
+ExecStart=/usr/local/bin/sesame-dvr-edge-agent -config /etc/sesame-dvr-edge-agent/config.json
+Restart=always
+RestartSec=3
+StateDirectory=sesame-dvr-edge-agent
+ConfigurationDirectory=sesame-dvr-edge-agent
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/sesame-dvr-edge-agent /var/lib/sesame-dvr-edge-agent
+
+[Install]
+WantedBy=multi-user.target

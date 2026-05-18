@@ -11,13 +11,20 @@ defmodule SesameDvr.Onvif.EventStore do
   @default_timeline_window_ms 6 * 60 * 60 * 1_000
   @event_time_skew_ms 120_000
   @trim_interval_ms 60 * 60_000
+  @recent_id_limit 5_000
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
   def append(device_id, event, retention_days) when is_binary(device_id) and is_map(event) do
-    GenServer.call(__MODULE__, {:append, device_id, event, retention_days}, 10_000)
+    GenServer.call(__MODULE__, {:append, device_id, event, retention_days, false}, 10_000)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  def append_unique(device_id, event, retention_days) when is_binary(device_id) and is_map(event) do
+    GenServer.call(__MODULE__, {:append, device_id, event, retention_days, true}, 10_000)
   catch
     :exit, _reason -> :ok
   end
@@ -53,19 +60,30 @@ defmodule SesameDvr.Onvif.EventStore do
     {:ok,
      %{
        dir: Keyword.get(opts, :dir, SesameDvr.onvif_events_dir()),
-       trim_next_at: %{}
+       trim_next_at: %{},
+       recent_ids: %{}
      }}
   end
 
   @impl true
-  def handle_call({:append, device_id, event, retention_days}, _from, state) do
+  def handle_call({:append, device_id, event, retention_days, unique?}, _from, state) do
     event = normalize_event(device_id, event)
     path = event_path(state.dir, device_id)
+    event_id = event["id"]
 
-    with :ok <- File.mkdir_p(Path.dirname(path)),
+    with false <- unique? and recent_event?(state, device_id, event_id),
+         :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- File.write(path, Jason.encode!(event) <> "\n", [:append]) do
-      {:reply, :ok, maybe_trim_file(state, path, retention_days)}
+      state =
+        state
+        |> maybe_trim_file(path, retention_days)
+        |> remember_event_id(device_id, event_id, unique?)
+
+      {:reply, :ok, state}
     else
+      true ->
+        {:reply, :duplicate, state}
+
       {:error, reason} ->
         Logger.warning("Failed to append ONVIF event for #{device_id}: #{inspect(reason)}")
         {:reply, {:error, reason}, state}
@@ -91,6 +109,45 @@ defmodule SesameDvr.Onvif.EventStore do
     state = update_trim_next_at(state, &Map.delete(&1, path))
 
     {:reply, result, state}
+  end
+
+  defp recent_event?(_state, _device_id, event_id) when not is_binary(event_id), do: false
+
+  defp recent_event?(state, device_id, event_id) do
+    state.recent_ids
+    |> Map.get(device_id, %{set: MapSet.new()})
+    |> Map.fetch!(:set)
+    |> MapSet.member?(event_id)
+  end
+
+  defp remember_event_id(state, _device_id, event_id, _unique?) when not is_binary(event_id),
+    do: state
+
+  defp remember_event_id(state, _device_id, _event_id, false), do: state
+
+  defp remember_event_id(state, device_id, event_id, true) do
+    cache = Map.get(state.recent_ids, device_id, %{set: MapSet.new(), queue: []})
+
+    cache =
+      if MapSet.member?(cache.set, event_id) do
+        cache
+      else
+        queue = [event_id | cache.queue]
+        set = MapSet.put(cache.set, event_id)
+
+        {queue, set} =
+          if MapSet.size(set) > @recent_id_limit do
+            {keep, drop} = Enum.split(queue, @recent_id_limit)
+            drop_set = MapSet.new(drop)
+            {keep, MapSet.difference(set, drop_set)}
+          else
+            {queue, set}
+          end
+
+        %{set: set, queue: queue}
+      end
+
+    put_in(state.recent_ids[device_id], cache)
   end
 
   defp normalize_event(device_id, event) do

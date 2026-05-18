@@ -1,0 +1,570 @@
+defmodule SesameDvr.Web.AgentController do
+  @moduledoc false
+
+  import Plug.Conn, except: [read_body: 2]
+
+  alias SesameDvr.EdgeAgents
+  alias SesameDvr.EdgeAgents.AuthRateLimiter
+  alias SesameDvr.Web.ControllerHelpers
+
+  @max_body_bytes 1_000_000
+
+  def index(conn) do
+    with {:ok, conn} <- authorize(conn) do
+      ControllerHelpers.send_json(conn, 200, %{agents: EdgeAgents.list()})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+    end
+  end
+
+  def show(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, agent} <- EdgeAgents.fetch(id) do
+      ControllerHelpers.send_json(conn, 200, %{agent: agent})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def create(conn) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         {:ok, agent, enrollment} <- EdgeAgents.create(body) do
+      ControllerHelpers.send_json(conn, 201, %{agent: agent, enrollment: enrollment})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def update(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         {:ok, agent} <- EdgeAgents.update(id, body) do
+      ControllerHelpers.send_json(conn, 200, %{agent: agent})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def delete(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, result} <- EdgeAgents.delete(id) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def set_enrollment_password(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         {:ok, agent} <- EdgeAgents.set_enrollment_password(id, body["password"]) do
+      ControllerHelpers.send_json(conn, 200, %{agent: agent})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def revoke(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, agent} <- EdgeAgents.revoke(id) do
+      ControllerHelpers.send_json(conn, 200, %{agent: agent})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def rotate_secret(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, result} <- EdgeAgents.rotate_secret(id) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def cameras(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, cameras} <- EdgeAgents.cameras(id) do
+      ControllerHelpers.send_json(conn, 200, %{agentId: id, cameras: cameras})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def replace_cameras(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         cameras when is_list(cameras) <- body["cameras"],
+         {:ok, cameras} <- EdgeAgents.replace_cameras(id, cameras) do
+      ControllerHelpers.send_json(conn, 200, %{agentId: id, cameras: cameras})
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_agent_cameras)
+    end
+  end
+
+  def onvif_events_batch(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         agent_secret <- bearer_token(conn) || first_header(conn, "x-agent-secret"),
+         {:ok, _agent} <- authenticate_agent(conn, "onvif_events", id, agent_secret),
+         {:ok, body, conn} <- read_json_object(conn),
+         {:ok, result} <- EdgeAgents.ingest_onvif_events(id, body) do
+      ControllerHelpers.send_json(conn, 202, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :unauthorized)
+    end
+  end
+
+  def scan_cameras(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_optional_json_object(conn),
+         {:ok, result} <- EdgeAgents.command(id, "scan_onvif", body, command_opts(conn, body)) do
+      ControllerHelpers.send_json(conn, 202, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def diagnostics(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_optional_json_object(conn),
+         {:ok, result} <-
+           EdgeAgents.command(id, "collect_diagnostics", body, command_opts(conn, body)) do
+      ControllerHelpers.send_json(conn, 202, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def logs(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, result} <- EdgeAgents.logs(id) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def commands(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, result} <- EdgeAgents.commands(id) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def command(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         command when is_binary(command) <- body["command"],
+         payload <- Map.get(body, "payload", %{}),
+         {:ok, result} <- EdgeAgents.command(id, command, payload, command_opts(conn, body)) do
+      ControllerHelpers.send_json(conn, 202, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_agent_command)
+    end
+  end
+
+  def enroll(conn) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         {:ok, result} <- enroll_agent(conn, body) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def connect(conn) do
+    with {:ok, conn} <- authorize(conn),
+         conn <- fetch_query_params(conn),
+         agent_id <- first_header(conn, "x-agent-id") || conn.params["agentId"],
+         agent_secret <-
+           bearer_token(conn) || first_header(conn, "x-agent-secret") ||
+             conn.params["agentSecret"],
+         {:ok, agent} <- authenticate_agent(conn, "connect", agent_id, agent_secret),
+         :ok <- require_websocket_request(conn) do
+      socket_opts = %{
+        agent: agent,
+        remote_address: remote_address(conn),
+        user_agent: first_header(conn, "user-agent"),
+        base_url: base_url(conn)
+      }
+
+      conn
+      |> upgrade_adapter(:websocket, {SesameDvr.Web.AgentSocket, socket_opts, timeout: 120_000})
+      |> halt()
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :unauthorized)
+    end
+  end
+
+  defp authorize(conn),
+    do: ControllerHelpers.authorize_license(conn, EdgeAgents.license_features())
+
+  defp enroll_agent(conn, body) when is_map(body) do
+    key = auth_rate_key(conn, "enroll", body["agentId"] || body["agentName"])
+
+    with :ok <- AuthRateLimiter.check(key),
+         {:ok, result} <- EdgeAgents.enroll(body, base_url: base_url(conn)) do
+      _ = AuthRateLimiter.record_success(key)
+      {:ok, result}
+    else
+      {:error, reason} = error ->
+        if auth_failure_reason?(reason), do: AuthRateLimiter.record_failure(key)
+        error
+    end
+  end
+
+  defp authenticate_agent(conn, scope, agent_id, secret) do
+    key = auth_rate_key(conn, scope, agent_id)
+
+    with :ok <- AuthRateLimiter.check(key),
+         {:ok, agent} <- EdgeAgents.authenticate(agent_id, secret) do
+      _ = AuthRateLimiter.record_success(key)
+      {:ok, agent}
+    else
+      {:error, reason} = error ->
+        if auth_failure_reason?(reason), do: AuthRateLimiter.record_failure(key)
+        error
+    end
+  end
+
+  defp auth_rate_key(conn, scope, agent_id) do
+    remote = remote_address(conn) || "unknown"
+    agent = normalize_rate_key_part(agent_id)
+    "#{scope}:#{remote}:#{agent}"
+  end
+
+  defp normalize_rate_key_part(value) when is_binary(value) do
+    value = String.trim(value)
+    if value == "", do: "-", else: value
+  end
+
+  defp normalize_rate_key_part(_value), do: "-"
+
+  defp auth_failure_reason?(reason),
+    do:
+      reason in [
+        :unauthorized,
+        :not_found,
+        :missing_agent,
+        :disabled,
+        :enrollment_password_required,
+        :agent_not_enrolled
+      ]
+
+  defp command_opts(conn, body) when is_map(body) do
+    [
+      idempotency_key: body["idempotencyKey"] || body[:idempotencyKey],
+      timeout_ms: body["timeoutMs"] || body[:timeoutMs],
+      base_url: base_url(conn)
+    ]
+  end
+
+  defp read_json_object(conn) do
+    with {:ok, body, conn} <- read_body(conn, ""),
+         {:ok, decoded} <- Jason.decode(body),
+         true <- is_map(decoded) do
+      {:ok, decoded, conn}
+    else
+      {:error, reason, conn} -> {:error, reason, conn}
+      {:error, _reason} -> {:error, :invalid_json, conn}
+      false -> {:error, :invalid_json_object, conn}
+    end
+  end
+
+  defp read_optional_json_object(%{method: "GET"} = conn), do: {:ok, %{}, conn}
+
+  defp read_optional_json_object(conn) do
+    case read_body(conn, "") do
+      {:ok, "", conn} -> {:ok, %{}, conn}
+      {:ok, body, conn} -> decode_json_object(body, conn)
+      {:error, reason, conn} -> {:error, reason, conn}
+    end
+  end
+
+  defp read_body(conn, acc) do
+    case Plug.Conn.read_body(conn, length: @max_body_bytes) do
+      {:ok, body, conn} ->
+        full_body = acc <> body
+
+        if byte_size(full_body) > @max_body_bytes do
+          {:error, :body_too_large, conn}
+        else
+          {:ok, full_body, conn}
+        end
+
+      {:more, body, conn} ->
+        next_acc = acc <> body
+
+        if byte_size(next_acc) > @max_body_bytes do
+          {:error, :body_too_large, conn}
+        else
+          read_body(conn, next_acc)
+        end
+
+      {:error, reason} ->
+        {:error, {:body_read_failed, reason}, conn}
+    end
+  end
+
+  defp decode_json_object(body, conn) do
+    with {:ok, decoded} <- Jason.decode(body),
+         true <- is_map(decoded) do
+      {:ok, decoded, conn}
+    else
+      {:error, _reason} -> {:error, :invalid_json, conn}
+      false -> {:error, :invalid_json_object, conn}
+    end
+  end
+
+  defp base_url(conn) do
+    scheme = forwarded_header(conn, "x-forwarded-proto") || Atom.to_string(conn.scheme)
+    host = forwarded_header(conn, "x-forwarded-host") || host_with_port(conn)
+    scheme <> "://" <> host
+  end
+
+  defp host_with_port(conn) do
+    default_port? =
+      (conn.scheme == :http and conn.port == 80) or (conn.scheme == :https and conn.port == 443)
+
+    if default_port?, do: conn.host, else: "#{conn.host}:#{conn.port}"
+  end
+
+  defp forwarded_header(conn, name) do
+    conn
+    |> get_req_header(name)
+    |> List.first()
+    |> case do
+      value when is_binary(value) ->
+        value
+        |> String.split(",", parts: 2)
+        |> List.first()
+        |> String.trim()
+        |> case do
+          "" -> nil
+          header -> header
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp first_header(conn, name) do
+    conn
+    |> get_req_header(name)
+    |> List.first()
+    |> case do
+      value when is_binary(value) ->
+        value = String.trim(value)
+        if value == "", do: nil, else: value
+
+      _other ->
+        nil
+    end
+  end
+
+  defp bearer_token(conn) do
+    conn
+    |> get_req_header("authorization")
+    |> Enum.find_value(fn
+      "Bearer " <> token -> String.trim(token)
+      "bearer " <> token -> String.trim(token)
+      _other -> nil
+    end)
+  end
+
+  defp require_websocket_request(conn) do
+    cond do
+      conn.method != "GET" ->
+        {:error, :websocket_required}
+
+      not header_contains?(conn, "connection", "upgrade") ->
+        {:error, :websocket_required}
+
+      not header_contains?(conn, "upgrade", "websocket") ->
+        {:error, :websocket_required}
+
+      first_header(conn, "sec-websocket-key") in [nil, ""] ->
+        {:error, :websocket_required}
+
+      first_header(conn, "sec-websocket-version") != "13" ->
+        {:error, :websocket_required}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp header_contains?(conn, name, expected) do
+    expected = String.downcase(expected)
+
+    conn
+    |> get_req_header(name)
+    |> Enum.flat_map(fn value ->
+      value
+      |> String.split(",")
+      |> Enum.map(&String.trim/1)
+    end)
+    |> Enum.any?(&(String.downcase(&1) == expected))
+  end
+
+  defp remote_address(conn) do
+    forwarded_header(conn, "x-forwarded-for") ||
+      forwarded_header(conn, "x-real-ip") ||
+      format_remote_ip(conn.remote_ip)
+  end
+
+  defp format_remote_ip(nil), do: nil
+
+  defp format_remote_ip(remote_ip) do
+    remote_ip
+    |> :inet.ntoa()
+    |> to_string()
+  rescue
+    _error -> nil
+  end
+
+  defp send_license_error(conn, status, message) do
+    ControllerHelpers.send_json(conn, status, %{error: "license_blocked", message: message})
+  end
+
+  defp send_error(conn, :not_found),
+    do: ControllerHelpers.send_json(conn, 404, %{error: "agent_not_found"})
+
+  defp send_error(conn, :already_exists),
+    do: ControllerHelpers.send_json(conn, 409, %{error: "agent_already_exists"})
+
+  defp send_error(conn, :unauthorized),
+    do: ControllerHelpers.send_json(conn, 401, %{error: "agent_unauthorized"})
+
+  defp send_error(conn, {:rate_limited, retry_after_seconds}) do
+    conn
+    |> put_resp_header("retry-after", Integer.to_string(retry_after_seconds))
+    |> ControllerHelpers.send_json(429, %{
+      error: "agent_auth_rate_limited",
+      retryAfterSeconds: retry_after_seconds
+    })
+  end
+
+  defp send_error(conn, :disabled),
+    do: ControllerHelpers.send_json(conn, 403, %{error: "agent_disabled"})
+
+  defp send_error(conn, {:capability_disabled, capability}) do
+    ControllerHelpers.send_json(conn, 403, %{
+      error: "agent_capability_disabled",
+      capability: capability
+    })
+  end
+
+  defp send_error(conn, :missing_agent),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "agent_required"})
+
+  defp send_error(conn, :enrollment_password_required),
+    do: ControllerHelpers.send_json(conn, 403, %{error: "agent_enrollment_password_required"})
+
+  defp send_error(conn, :agent_not_enrolled),
+    do: ControllerHelpers.send_json(conn, 409, %{error: "agent_not_enrolled"})
+
+  defp send_error(conn, :invalid_json),
+    do: ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+
+  defp send_error(conn, :invalid_json_object),
+    do: ControllerHelpers.send_json(conn, 400, %{error: "json_object_required"})
+
+  defp send_error(conn, :body_too_large),
+    do: ControllerHelpers.send_json(conn, 413, %{error: "body_too_large"})
+
+  defp send_error(conn, :invalid_password),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_password"})
+
+  defp send_error(conn, :invalid_agent_cameras),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_cameras"})
+
+  defp send_error(conn, :invalid_agent_command),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_command"})
+
+  defp send_error(conn, :invalid_agent_onvif_events),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_onvif_events"})
+
+  defp send_error(conn, :agent_onvif_batch_too_large),
+    do: ControllerHelpers.send_json(conn, 413, %{error: "agent_onvif_batch_too_large"})
+
+  defp send_error(conn, :websocket_required),
+    do: ControllerHelpers.send_json(conn, 426, %{error: "websocket_upgrade_required"})
+
+  defp send_error(conn, {:invalid_agent_onvif_event, index, reason}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "invalid_agent_onvif_event",
+      index: index,
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_error(conn, {:invalid_agent, reason}) do
+    ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent", reason: inspect(reason)})
+  end
+
+  defp send_error(conn, {:invalid_agent_camera, index, reason}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "invalid_agent_camera",
+      index: index,
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_error(conn, {:unknown_agent_fields, fields}) do
+    ControllerHelpers.send_json(conn, 422, %{error: "unknown_agent_fields", fields: fields})
+  end
+
+  defp send_error(conn, {:persist_failed, reason}) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "config_persist_failed",
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_error(conn, {:body_read_failed, reason}) do
+    ControllerHelpers.send_json(conn, 400, %{error: "body_read_failed", reason: inspect(reason)})
+  end
+
+  defp send_error(conn, reason) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "agent_management_failed",
+      reason: inspect(reason)
+    })
+  end
+end

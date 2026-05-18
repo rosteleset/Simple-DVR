@@ -1,0 +1,307 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"runtime"
+	"sync"
+	"time"
+)
+
+const Version = "0.1.0-dev"
+
+type Agent struct {
+	configPath string
+	startedAt  time.Time
+	logs       *RingLogger
+
+	mu       sync.RWMutex
+	config   Config
+	sessions map[string]time.Time
+
+	discoveryMu    sync.RWMutex
+	onvifDiscovery ONVIFDiscoverySnapshot
+
+	control   *ControlClient
+	media     *MediaManager
+	onvif     *ONVIFEventManager
+	snapshots *SnapshotManager
+	resources *ResourceMonitor
+}
+
+func New(configPath string) (*Agent, error) {
+	cfg, err := loadConfig(configPath)
+	if err != nil {
+		return nil, err
+	}
+	logs := NewRingLogger(500)
+	app := &Agent{
+		configPath: configPath,
+		startedAt:  time.Now(),
+		logs:       logs,
+		config:     cfg,
+		sessions:   make(map[string]time.Time),
+	}
+	app.media = NewMediaManager(app)
+	app.onvif = NewONVIFEventManager(app)
+	app.snapshots = NewSnapshotManager(app)
+	app.resources = NewResourceMonitor(configPath)
+	app.control = NewControlClient(app)
+	return app, nil
+}
+
+func (a *Agent) Run(ctx context.Context) error {
+	a.logs.Printf("starting SesameDVR Edge Agent version=%s listen=%s", Version, a.Config().Listen)
+
+	go a.resources.Run(ctx, a)
+	go a.control.Run(ctx)
+
+	server := &http.Server{
+		Addr:              a.Config().Listen,
+		Handler:           a.routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		a.media.StopAll("agent_shutdown")
+		a.onvif.StopAll("agent_shutdown")
+		_ = server.Shutdown(shutdownCtx)
+		return ctx.Err()
+	case err := <-errCh:
+		if err != nil {
+			return err
+		}
+		return nil
+	}
+}
+
+func (a *Agent) Config() Config {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.config
+}
+
+func (a *Agent) SaveConfig(mutator func(*Config) error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.config
+	if err := mutator(&next); err != nil {
+		return err
+	}
+	normalizeConfig(&next)
+	if err := saveConfig(a.configPath, next); err != nil {
+		return err
+	}
+	a.config = next
+	return nil
+}
+
+func (a *Agent) FindCamera(id string) (CameraConfig, bool) {
+	cfg := a.Config()
+	for _, camera := range cfg.Cameras {
+		if camera.ID == id {
+			return camera, true
+		}
+	}
+	return CameraConfig{}, false
+}
+
+func (a *Agent) UpsertCamera(camera CameraConfig) error {
+	err := a.SaveConfig(func(cfg *Config) error {
+		if camera.ID == "" {
+			camera.ID = stableCameraID(camera.Name, camera.RTSPURL)
+		}
+		if camera.Name == "" {
+			camera.Name = camera.ID
+		}
+		for i := range cfg.Cameras {
+			if cfg.Cameras[i].ID == camera.ID {
+				if camera.RTSPURL == "" {
+					camera.RTSPURL = cfg.Cameras[i].RTSPURL
+				}
+				if camera.SnapshotURL == "" {
+					camera.SnapshotURL = cfg.Cameras[i].SnapshotURL
+				}
+				if camera.ONVIF.Password == "" {
+					camera.ONVIF.Password = cfg.Cameras[i].ONVIF.Password
+				}
+				if camera.RTSPURL == "" {
+					return fmt.Errorf("rtspUrl is required")
+				}
+				cfg.Cameras[i] = camera
+				return nil
+			}
+		}
+		if camera.RTSPURL == "" {
+			return fmt.Errorf("rtspUrl is required")
+		}
+		cfg.Cameras = append(cfg.Cameras, camera)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	a.sendCameraSnapshot()
+	return nil
+}
+
+func (a *Agent) DeleteCamera(id string) error {
+	a.media.Stop(id, "camera_deleted")
+	a.onvif.Stop(id, "camera_deleted")
+	err := a.SaveConfig(func(cfg *Config) error {
+		out := cfg.Cameras[:0]
+		found := false
+		for _, camera := range cfg.Cameras {
+			if camera.ID == id {
+				found = true
+				continue
+			}
+			out = append(out, camera)
+		}
+		if !found {
+			return fmt.Errorf("camera not found")
+		}
+		cfg.Cameras = out
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	a.sendCameraSnapshot()
+	return nil
+}
+
+func (a *Agent) sendCameraSnapshot() {
+	if a.control == nil {
+		return
+	}
+	if err := a.control.SendCameraSnapshot(); err != nil && err.Error() != "control_not_connected" {
+		a.logs.Printf("camera snapshot send failed: %s", err)
+	}
+}
+
+func (a *Agent) StatusSnapshot(redact bool) map[string]any {
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	cfg := a.Config()
+
+	var config any = cfg
+	if redact {
+		config = cfg.Public()
+	}
+
+	return map[string]any{
+		"version":         Version,
+		"startedAt":       a.startedAt.UTC().Format(time.RFC3339),
+		"uptimeSec":       int64(time.Since(a.startedAt).Seconds()),
+		"config":          config,
+		"control":         a.control.Status(),
+		"media":           a.media.Status(),
+		"onvif":           a.onvif.Status(),
+		"onvifEventSpool": a.onvif.SpoolStatus(),
+		"onvifDiscovery":  a.ONVIFDiscovery(),
+		"resources":       a.resources.Snapshot(),
+		"memory":          map[string]uint64{"alloc": mem.Alloc, "sys": mem.Sys, "heapAlloc": mem.HeapAlloc},
+		"goroutines":      runtime.NumGoroutine(),
+		"now":             nowUTC(),
+		"setupNeeded":     cfg.AdminPasswordHash == "",
+		"authenticated":   false,
+	}
+}
+
+func (a *Agent) UpdateONVIFDiscovery(candidates []ONVIFCandidate, timeout time.Duration, scanErr error) ONVIFDiscoverySnapshot {
+	snapshot := ONVIFDiscoverySnapshot{
+		LastScanAt:     nowUTC(),
+		TimeoutSeconds: int(timeout.Seconds()),
+		Candidates:     cloneONVIFCandidates(candidates),
+	}
+	if scanErr != nil {
+		snapshot.Error = scanErr.Error()
+	}
+
+	a.discoveryMu.Lock()
+	a.onvifDiscovery = snapshot
+	a.discoveryMu.Unlock()
+
+	a.sendONVIFDiscovery(snapshot)
+	return snapshot
+}
+
+func (a *Agent) ONVIFDiscovery() ONVIFDiscoverySnapshot {
+	a.discoveryMu.RLock()
+	defer a.discoveryMu.RUnlock()
+	snapshot := a.onvifDiscovery
+	snapshot.Candidates = cloneONVIFCandidates(snapshot.Candidates)
+	return snapshot
+}
+
+func (a *Agent) sendONVIFDiscovery(snapshot ONVIFDiscoverySnapshot) {
+	if a.control == nil {
+		return
+	}
+	if err := a.control.SendONVIFDiscovery(snapshot); err != nil && err.Error() != "control_not_connected" {
+		a.logs.Printf("ONVIF discovery send failed: %s", err)
+	}
+}
+
+func cloneONVIFCandidates(in []ONVIFCandidate) []ONVIFCandidate {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]ONVIFCandidate, len(in))
+	for i, candidate := range in {
+		out[i] = candidate
+		out[i].XAddrs = append([]string(nil), candidate.XAddrs...)
+		out[i].Types = append([]string(nil), candidate.Types...)
+		out[i].Scopes = append([]string(nil), candidate.Scopes...)
+	}
+	return out
+}
+
+func (a *Agent) issueSession() (string, error) {
+	token, err := randomToken(32)
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sessions[token] = time.Now().Add(24 * time.Hour)
+	return token, nil
+}
+
+func (a *Agent) verifySession(token string) bool {
+	if token == "" {
+		return false
+	}
+	now := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	expires, ok := a.sessions[token]
+	if !ok {
+		return false
+	}
+	if now.After(expires) {
+		delete(a.sessions, token)
+		return false
+	}
+	a.sessions[token] = now.Add(24 * time.Hour)
+	return true
+}
+
+func (a *Agent) clearSession(token string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.sessions, token)
+}

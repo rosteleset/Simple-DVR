@@ -36,6 +36,19 @@ defmodule SesameDvr.Web.ManagementAuth do
     end
   end
 
+  def call(%Plug.Conn{path_info: ["api", "agents", "enroll"]} = conn, _opts), do: conn
+
+  def call(
+        %Plug.Conn{method: "POST", path_info: ["api", "agents", _id, "onvif", "events", "batch"]} =
+          conn,
+        _opts
+      ),
+      do: conn
+
+  def call(%Plug.Conn{path_info: ["api", "agents" | _rest]} = conn, _opts) do
+    require_authorized_management(conn)
+  end
+
   def call(%Plug.Conn{path_info: ["api", api_group | _rest]} = conn, _opts)
       when api_group in ["streams", "system", "sessions", "config", "logs", "onvif", "admin"] do
     require_authorized_management(conn)

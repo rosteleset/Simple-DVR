@@ -1241,6 +1241,239 @@ video {
   width: auto;
 }
 
+.stream-push-panel {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.stream-push-panel[hidden] {
+  display: none;
+}
+
+.stream-push-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.stream-push-header h4 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.stream-push-header p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.stream-push-details {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.stream-push-details div {
+  min-width: 0;
+}
+
+.stream-push-details dt {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.stream-push-details dd {
+  margin: 0;
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stream-push-url-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.stream-push-agent-details {
+  padding-top: 2px;
+}
+
+.stream-push-agent-details dd {
+  font-weight: 600;
+}
+
+.stream-push-agent-actions {
+  margin-top: -4px;
+}
+
+.stream-push-agent-operation {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.field-action {
+  display: flex;
+  align-items: flex-end;
+}
+
+.field-action button {
+  width: 100%;
+}
+
+.agents-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  gap: 16px;
+}
+
+.agent-list-panel,
+.agent-detail-panel {
+  min-width: 0;
+}
+
+.agent-list {
+  display: grid;
+  gap: 10px;
+}
+
+.agent-list-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 68px;
+  gap: 12px;
+  padding: 12px;
+  text-align: left;
+}
+
+.agent-list-item.is-active {
+  border-color: var(--accent);
+  background: rgba(190, 142, 58, 0.08);
+}
+
+.agent-list-item span:first-child {
+  min-width: 0;
+}
+
+.agent-list-item strong,
+.agent-list-item small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-list-item small,
+.agent-meta,
+.agent-camera-item small {
+  color: var(--muted);
+}
+
+.agent-detail-panel {
+  display: grid;
+  gap: 16px;
+}
+
+.agent-detail-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.agent-detail-head h4,
+.agent-instructions h4,
+.agent-cameras-section h4,
+.agent-runtime-section h4 {
+  margin: 0;
+}
+
+.agent-form,
+.agent-instructions,
+.agent-tools,
+.agent-cameras-section,
+.agent-runtime-section {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.agent-instructions textarea {
+  min-height: 74px;
+  margin-top: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.agent-camera-list,
+.agent-runtime-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.agent-camera-item,
+.agent-runtime-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.agent-runtime-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.agent-log-tail {
+  min-height: 180px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.operation-result {
+  margin-top: 10px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 900px) {
+  .stream-push-details {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stream-push-url-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agents-layout,
+  .agent-runtime-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .form-actions {
   margin-top: 14px;
 }

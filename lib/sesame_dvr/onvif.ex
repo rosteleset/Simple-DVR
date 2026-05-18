@@ -7,6 +7,7 @@ defmodule SesameDvr.Onvif do
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
+  alias SesameDvr.EdgeAgents
   alias SesameDvr.EventLogStore
   alias SesameDvr.Onvif.EventStore
   alias SesameDvr.Onvif.EventSubscriber
@@ -299,6 +300,7 @@ defmodule SesameDvr.Onvif do
     devices =
       Store.onvif_devices()
       |> Enum.filter(&(camera_name in (&1.source_streams || [])))
+      |> Kernel.++(agent_event_devices(camera_name))
 
     intervals =
       devices
@@ -401,6 +403,40 @@ defmodule SesameDvr.Onvif do
     |> Enum.reverse()
     |> merge_motion_timeline_intervals()
   end
+
+  defp agent_event_devices(camera_name) do
+    Store.get().cameras
+    |> Enum.filter(&agent_event_camera?(&1, camera_name))
+    |> Enum.map(fn %Camera{} = camera ->
+      push = camera.push
+      device_id = EdgeAgents.onvif_device_id(push.agent_id, push.agent_camera_id)
+
+      %OnvifDevice{
+        id: device_id,
+        name: camera.name,
+        host: push.agent_id,
+        port: 0,
+        path: "/agent/onvif/events",
+        enabled: true,
+        events_enabled: true,
+        capabilities: %{"events" => %{"available" => true}},
+        source_streams: [camera.name]
+      }
+    end)
+  end
+
+  defp agent_event_camera?(
+         %Camera{
+           name: name,
+           source_type: "push",
+           push: %{publisher_kind: "agent", agent_id: agent_id, agent_camera_id: agent_camera_id}
+         },
+         camera_name
+       )
+       when name == camera_name and is_binary(agent_id) and is_binary(agent_camera_id),
+       do: agent_id != "" and agent_camera_id != ""
+
+  defp agent_event_camera?(_camera, _camera_name), do: false
 
   defp motion_timeline_events(response) when is_map(response) do
     Map.get(response, :timelineEvents) || Map.get(response, "timelineEvents") || []

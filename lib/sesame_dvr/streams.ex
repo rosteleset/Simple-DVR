@@ -11,8 +11,11 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
+  alias SesameDvr.EdgeAgents
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.Producer
+  alias SesameDvr.Ingest.PushEndpoint
+  alias SesameDvr.Ingest.PushSessionRegistry
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif
   alias SesameDvr.DVR.SegmentIndex
@@ -24,6 +27,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
+  alias SesameDvr.Web.ManagementToken
 
   @min_archive_stale_seconds 300
   @hevc_archive_stale_seconds 900
@@ -35,6 +39,8 @@ defmodule SesameDvr.Streams do
   @camera_keys %{
     name: "name",
     source: "source",
+    source_type: "sourceType",
+    push: "push",
     enabled: "enabled",
     retention_days: "retentionDays",
     disable_audio: "disableAudio",
@@ -45,6 +51,8 @@ defmodule SesameDvr.Streams do
 
   @ingest_affecting_camera_fields [
     :source,
+    :source_type,
+    :push,
     :enabled,
     :disable_audio,
     :ingest_producer
@@ -173,6 +181,7 @@ defmodule SesameDvr.Streams do
     with {:ok, camera} <- build_camera(raw_camera),
          :ok <- validate_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
+         :ok <- validate_source_license(camera),
          {:ok, camera} <- Store.add_camera(camera),
          :ok <- Manager.ensure_started(camera) do
       EventLogStore.append(:info, "Stream added: #{camera.name}", %{
@@ -192,6 +201,7 @@ defmodule SesameDvr.Streams do
          {:ok, camera} <- build_camera(merged),
          :ok <- validate_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
+         :ok <- validate_source_license(camera),
          restart_ingest = ingest_restart_required?(existing, camera),
          {:ok, camera} <- Store.update_camera(camera),
          :ok <- maybe_restart_ingest(camera, restart_ingest) do
@@ -344,10 +354,10 @@ defmodule SesameDvr.Streams do
     |> Enum.reject(&is_nil/1)
   end
 
-  def start(name) when is_binary(name) do
+  def start(name, opts \\ []) when is_binary(name) and is_list(opts) do
     with {:ok, camera} <- Store.fetch_camera(name),
          :ok <- temporarily_set_runtime(camera, :started),
-         :ok <- Manager.start_runtime(camera) do
+         :ok <- start_stream_runtime(camera, opts) do
       EventLogStore.append(:info, "Stream runtime started: #{camera.name}", %{
         source: "streams",
         event: "stream_runtime_started",
@@ -366,9 +376,9 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def stop(name) when is_binary(name) do
+  def stop(name, opts \\ []) when is_binary(name) and is_list(opts) do
     with {:ok, camera} <- Store.fetch_camera(name),
-         :ok <- Manager.stop_runtime(name) do
+         :ok <- stop_stream_runtime(camera, opts) do
       RuntimeState.set(name, :stopped)
 
       EventLogStore.append(:info, "Stream runtime stopped: #{camera.name}", %{
@@ -384,11 +394,10 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def restart(name) when is_binary(name) do
+  def restart(name, opts \\ []) when is_binary(name) and is_list(opts) do
     with {:ok, camera} <- Store.fetch_camera(name),
          :ok <- temporarily_set_runtime(camera, :started),
-         :ok <- Manager.stop_runtime(name),
-         :ok <- Manager.start_runtime(camera) do
+         :ok <- restart_stream_runtime(camera, opts) do
       EventLogStore.append(:info, "Stream runtime restarted: #{camera.name}", %{
         source: "streams",
         event: "stream_runtime_restarted",
@@ -404,6 +413,36 @@ defmodule SesameDvr.Streams do
       {:error, reason} ->
         RuntimeState.clear(name)
         {:error, reason}
+    end
+  end
+
+  def rotate_push_token(name, opts \\ []) when is_binary(name) and is_list(opts) do
+    with {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- validate_external_push_camera(camera),
+         token = ManagementToken.generate(),
+         token_hash = ManagementToken.hash_token(token),
+         updated = %{camera | push: %{camera.push | token_hash: token_hash}},
+         {:ok, updated} <- Store.update_camera(updated) do
+      EventLogStore.append(:info, "Push publish token rotated: #{updated.name}", %{
+        source: "streams",
+        event: "push_publish_token_rotated",
+        camera: updated.name,
+        streamName: updated.push.stream_name,
+        publisherKind: updated.push.publisher_kind
+      })
+
+      {:ok,
+       %{
+         stream: stream_status(updated),
+         publish: %{
+           transport: updated.push.transport,
+           publisherKind: updated.push.publisher_kind,
+           streamName: updated.push.stream_name,
+           token: token,
+           url:
+             PushEndpoint.publish_url(updated.push.stream_name, token, base_url: opts[:base_url])
+         }
+       }}
     end
   end
 
@@ -430,10 +469,14 @@ defmodule SesameDvr.Streams do
        ) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
+    push = push_status(camera.push)
+    onvif_status = Map.get(onvif_statuses, camera.name)
 
     %{
       name: camera.name,
       source: camera.source,
+      sourceType: camera.source_type,
+      push: push,
       enabled: camera.enabled,
       running: runtime.running,
       restarting: runtime.restarting,
@@ -448,14 +491,145 @@ defmodule SesameDvr.Streams do
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
       ingestProducer: camera.ingest_producer,
-      effectiveIngestProducer: Producer.name(config, camera),
-      onvifStatus: Map.get(onvif_statuses, camera.name),
+      effectiveIngestProducer: effective_ingest_producer(config, camera),
+      onvifStatus: onvif_status,
+      onvifEventSource: onvif_event_source(camera, onvif_status, push),
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
       archiveStatus: archive_status(camera, runtime, config, ffprobe_summary, latest_entries),
       ffprobeSummary: ffprobe_summary
     }
   end
+
+  defp effective_ingest_producer(_config, %Camera{source_type: "push"}), do: "push"
+  defp effective_ingest_producer(config, camera), do: Producer.name(config, camera)
+
+  defp push_status(nil), do: nil
+
+  defp push_status(push) do
+    %{
+      transport: push.transport,
+      publisherKind: push.publisher_kind,
+      streamName: push.stream_name,
+      agentId: push.agent_id,
+      agentCameraId: push.agent_camera_id,
+      requested: push.requested,
+      onvifEventsRequested: push.onvif_events_requested,
+      agent: push_agent_status(push),
+      agentCamera: push_agent_camera_status(push),
+      session: PushSessionRegistry.stream_session(push.stream_name),
+      lastAuthFailure: PushSessionRegistry.latest_auth_failure(push.stream_name)
+    }
+  end
+
+  defp push_agent_status(%{publisher_kind: "agent", agent_id: agent_id})
+       when is_binary(agent_id) do
+    case EdgeAgents.fetch(agent_id) do
+      {:ok, agent} ->
+        agent
+        |> Map.take([:id, :name, :enabled, :lastSeenAt, :version, :status, :enrolled])
+        |> drop_nil_values()
+
+      {:error, _reason} ->
+        %{id: agent_id, status: "not_found"}
+    end
+  end
+
+  defp push_agent_status(_push), do: nil
+
+  defp push_agent_camera_status(%{
+         publisher_kind: "agent",
+         agent_id: agent_id,
+         agent_camera_id: agent_camera_id
+       })
+       when is_binary(agent_id) and is_binary(agent_camera_id) do
+    Store.agent_cameras(agent_id)
+    |> Enum.find(&(&1.agent_camera_id == agent_camera_id))
+    |> case do
+      nil ->
+        %{agentId: agent_id, agentCameraId: agent_camera_id, status: "not_found"}
+
+      camera ->
+        %{
+          agentId: camera.agent_id,
+          agentCameraId: camera.agent_camera_id,
+          name: camera.name,
+          sourceKind: camera.source_kind,
+          rtspUrlRedacted: camera.rtsp_url_redacted,
+          onvifStatus: camera.onvif_status,
+          mediaStatus: camera.media_status,
+          lastSeenAt: camera.last_seen_at
+        }
+        |> drop_nil_values()
+    end
+  end
+
+  defp push_agent_camera_status(_push), do: nil
+
+  defp drop_nil_values(map) when is_map(map) do
+    Map.reject(map, fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp onvif_event_source(
+         %Camera{source_type: "push", push: %{publisher_kind: "agent"}},
+         _local_onvif_status,
+         push
+       )
+       when is_map(push) do
+    agent = Map.get(push, :agent) || %{}
+    camera = Map.get(push, :agentCamera) || %{}
+    agent_status = Map.get(agent, :status)
+    camera_status = Map.get(camera, :onvifStatus)
+
+    cond do
+      Map.get(push, :onvifEventsRequested) != true ->
+        %{
+          source: "agent",
+          status: "disabled",
+          agentId: Map.get(push, :agentId),
+          agentCameraId: Map.get(push, :agentCameraId)
+        }
+
+      agent_status in ["offline", "disabled", "not_found"] ->
+        %{source: "agent", status: "offline", agentId: Map.get(push, :agentId)}
+
+      camera_status in ["online", "on", "running"] ->
+        %{
+          source: "agent",
+          status: "on",
+          agentId: Map.get(push, :agentId),
+          agentCameraId: Map.get(push, :agentCameraId)
+        }
+
+      camera_status in ["off", "disabled", "not_configured"] ->
+        %{
+          source: "agent",
+          status: "disabled",
+          agentId: Map.get(push, :agentId),
+          agentCameraId: Map.get(push, :agentCameraId)
+        }
+
+      true ->
+        %{
+          source: "agent",
+          status: "offline",
+          agentId: Map.get(push, :agentId),
+          agentCameraId: Map.get(push, :agentCameraId)
+        }
+    end
+    |> drop_nil_values()
+  end
+
+  defp onvif_event_source(%Camera{}, "on", _push), do: %{source: "local", status: "on"}
+
+  defp onvif_event_source(%Camera{}, "off", _push),
+    do: %{source: "local", status: "disabled"}
+
+  defp onvif_event_source(%Camera{}, "err", _push),
+    do: %{source: "local", status: "offline"}
+
+  defp onvif_event_source(%Camera{}, _status, _push),
+    do: %{source: "none", status: "disabled"}
 
   defp onvif_statuses(config) do
     devices = Map.get(config, :onvif_devices, [])
@@ -801,6 +975,75 @@ defmodule SesameDvr.Streams do
     :ok
   end
 
+  defp start_stream_runtime(camera, opts \\ [])
+
+  defp start_stream_runtime(
+         %Camera{source_type: "push", push: %{publisher_kind: "agent"}} = camera,
+         opts
+       ) do
+    start_agent_push_runtime(camera, "start_media", opts)
+  end
+
+  defp start_stream_runtime(%Camera{} = camera, _opts), do: Manager.start_runtime(camera)
+
+  defp stop_stream_runtime(camera, opts \\ [])
+
+  defp stop_stream_runtime(
+         %Camera{source_type: "push", push: %{publisher_kind: "agent"}} = camera,
+         opts
+       ) do
+    with :ok <- dispatch_agent_media_command(camera, "stop_media", opts) do
+      Manager.stop_runtime(camera.name)
+    end
+  end
+
+  defp stop_stream_runtime(%Camera{} = camera, _opts), do: Manager.stop_runtime(camera.name)
+
+  defp restart_stream_runtime(camera, opts)
+
+  defp restart_stream_runtime(
+         %Camera{source_type: "push", push: %{publisher_kind: "agent"}} = camera,
+         opts
+       ) do
+    with :ok <- Manager.stop_runtime(camera.name),
+         :ok <- start_agent_push_runtime(camera, "restart_media", opts) do
+      :ok
+    end
+  end
+
+  defp restart_stream_runtime(%Camera{} = camera, _opts) do
+    with :ok <- Manager.stop_runtime(camera.name) do
+      Manager.start_runtime(camera)
+    end
+  end
+
+  defp start_agent_push_runtime(camera, command, opts) do
+    with :ok <- Manager.start_runtime(camera) do
+      case dispatch_agent_media_command(camera, command, opts) do
+        :ok ->
+          :ok
+
+        {:error, _reason} = error ->
+          _ = Manager.stop_runtime(camera.name)
+          error
+      end
+    end
+  end
+
+  defp dispatch_agent_media_command(%Camera{push: push} = camera, command, opts) do
+    payload = %{
+      "cameraName" => camera.name,
+      "streamName" => push.stream_name,
+      "agentCameraId" => push.agent_camera_id
+    }
+
+    case EdgeAgents.command(push.agent_id, command, payload, base_url: opts[:base_url]) do
+      {:ok, %{status: "offline"}} -> {:error, :edge_agent_offline}
+      {:ok, _result} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp clear_runtime_override(name) do
     RuntimeState.clear(name)
     :ok
@@ -811,6 +1054,23 @@ defmodule SesameDvr.Streams do
       Map.get(existing, field) != Map.get(updated, field)
     end)
   end
+
+  defp validate_external_push_camera(%Camera{
+         source_type: "push",
+         push: %{publisher_kind: "external"}
+       }),
+       do: LicenseGuard.require_any_feature(EdgeAgents.license_features())
+
+  defp validate_external_push_camera(%Camera{source_type: "push"}),
+    do: {:error, :push_token_rotation_not_supported}
+
+  defp validate_external_push_camera(%Camera{}), do: {:error, :not_push_stream}
+
+  defp validate_source_license(%Camera{source_type: "push"}) do
+    LicenseGuard.require_any_feature(EdgeAgents.license_features())
+  end
+
+  defp validate_source_license(%Camera{}), do: :ok
 
   defp maybe_restart_ingest(%Camera{} = camera, true), do: Manager.restart(camera)
   defp maybe_restart_ingest(%Camera{}, false), do: :ok
@@ -994,7 +1254,7 @@ defmodule SesameDvr.Streams do
   defp run_bulk_runtime_action("start", name) do
     with {:ok, camera} <- Store.fetch_camera(name),
          :ok <- temporarily_set_runtime(camera, :started),
-         :ok <- Manager.start_runtime(camera) do
+         :ok <- start_stream_runtime(camera) do
       EventLogStore.append(:info, "Stream runtime started: #{camera.name}", %{
         source: "streams",
         event: "stream_runtime_started",
@@ -1015,7 +1275,7 @@ defmodule SesameDvr.Streams do
 
   defp run_bulk_runtime_action("stop", name) do
     with {:ok, camera} <- Store.fetch_camera(name),
-         :ok <- Manager.stop_runtime(name) do
+         :ok <- stop_stream_runtime(camera) do
       RuntimeState.set(name, :stopped)
 
       EventLogStore.append(:info, "Stream runtime stopped: #{camera.name}", %{
@@ -1125,6 +1385,7 @@ defmodule SesameDvr.Streams do
   end
 
   defp error_code(:not_found), do: "stream_not_found"
+  defp error_code(:edge_agent_offline), do: "edge_agent_offline"
   defp error_code(:invalid_camera_name), do: "invalid_stream_name"
   defp error_code({:persist_failed, reason}), do: "config_persist_failed:#{inspect(reason)}"
   defp error_code(reason), do: inspect(reason)
@@ -1152,12 +1413,22 @@ defmodule SesameDvr.Streams do
         {:error, :name_mismatch}
 
       true ->
-        existing
-        |> Writer.camera_to_map()
-        |> Map.merge(Map.put(patch, "name", name))
+        existing_map = Writer.camera_to_map(existing)
+
+        existing_map
+        |> Map.merge(preserve_existing_push_fields(existing_map, Map.put(patch, "name", name)))
         |> then(&{:ok, &1})
     end
   end
+
+  defp preserve_existing_push_fields(existing_map, %{"push" => %{} = patch_push} = patch) do
+    case Map.get(existing_map, "push") do
+      %{} = existing_push -> Map.put(patch, "push", Map.merge(existing_push, patch_push))
+      _other -> patch
+    end
+  end
+
+  defp preserve_existing_push_fields(_existing_map, patch), do: patch
 
   defp normalize_camera_map(raw) do
     Enum.reduce(raw, %{}, fn {key, value}, acc ->

@@ -95,22 +95,29 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   def start(conn, name) do
-    case Streams.start(name) do
+    case Streams.start(name, base_url: base_url(conn)) do
       {:ok, stream} -> ControllerHelpers.send_json(conn, 200, stream)
       {:error, reason} -> send_error(conn, reason)
     end
   end
 
   def stop(conn, name) do
-    case Streams.stop(name) do
+    case Streams.stop(name, base_url: base_url(conn)) do
       {:ok, stream} -> ControllerHelpers.send_json(conn, 200, stream)
       {:error, reason} -> send_error(conn, reason)
     end
   end
 
   def restart(conn, name) do
-    case Streams.restart(name) do
+    case Streams.restart(name, base_url: base_url(conn)) do
       {:ok, stream} -> ControllerHelpers.send_json(conn, 200, stream)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def rotate_push_token(conn, name) do
+    case Streams.rotate_push_token(name, base_url: base_url(conn)) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
       {:error, reason} -> send_error(conn, reason)
     end
   end
@@ -169,6 +176,39 @@ defmodule SesameDvr.Web.StreamController do
   defp truthy_param?(value) when value in [true, "true", "1", "yes", "on"], do: true
   defp truthy_param?(_value), do: false
 
+  defp base_url(conn) do
+    scheme = forwarded_header(conn, "x-forwarded-proto") || Atom.to_string(conn.scheme)
+    host = forwarded_header(conn, "x-forwarded-host") || host_with_port(conn)
+    scheme <> "://" <> host
+  end
+
+  defp host_with_port(conn) do
+    default_port? =
+      (conn.scheme == :http and conn.port == 80) or (conn.scheme == :https and conn.port == 443)
+
+    if default_port?, do: conn.host, else: "#{conn.host}:#{conn.port}"
+  end
+
+  defp forwarded_header(conn, name) do
+    conn
+    |> Plug.Conn.get_req_header(name)
+    |> List.first()
+    |> case do
+      value when is_binary(value) ->
+        value
+        |> String.split(",", parts: 2)
+        |> List.first()
+        |> String.trim()
+        |> case do
+          "" -> nil
+          header -> header
+        end
+
+      _other ->
+        nil
+    end
+  end
+
   defp send_error(conn, :not_found) do
     ControllerHelpers.send_json(conn, 404, %{error: "stream_not_found"})
   end
@@ -179,6 +219,18 @@ defmodule SesameDvr.Web.StreamController do
 
   defp send_error(conn, :name_mismatch) do
     ControllerHelpers.send_json(conn, 422, %{error: "stream_name_cannot_be_changed"})
+  end
+
+  defp send_error(conn, :edge_agent_offline) do
+    ControllerHelpers.send_json(conn, 503, %{error: "edge_agent_offline"})
+  end
+
+  defp send_error(conn, :not_push_stream) do
+    ControllerHelpers.send_json(conn, 422, %{error: "not_push_stream"})
+  end
+
+  defp send_error(conn, :push_token_rotation_not_supported) do
+    ControllerHelpers.send_json(conn, 422, %{error: "push_token_rotation_not_supported"})
   end
 
   defp send_error(conn, :invalid_camera_name) do
@@ -195,6 +247,13 @@ defmodule SesameDvr.Web.StreamController do
       message: "retentionDays exceeds license limit",
       retentionDays: retention_days,
       limit: limit
+    })
+  end
+
+  defp send_error(conn, {:feature_disabled, feature}) do
+    ControllerHelpers.send_json(conn, 403, %{
+      error: "license_feature_disabled",
+      feature: feature
     })
   end
 

@@ -9,6 +9,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.AdminController
   alias SesameDvr.Web.AdminAuthController
   alias SesameDvr.Web.ArchiveController
+  alias SesameDvr.Web.AgentController
   alias SesameDvr.Web.ConfigController
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.DashboardController
@@ -20,6 +21,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.OnvifController
   alias SesameDvr.Web.PlaybackClientLimit
   alias SesameDvr.Web.PreviewController
+  alias SesameDvr.Web.PushIngestController
   alias SesameDvr.Web.PlayerController
   alias SesameDvr.Web.SessionController
   alias SesameDvr.Web.StatusController
@@ -210,6 +212,98 @@ defmodule SesameDvr.Web.Router do
     ConfigController.rotate_management_token(conn)
   end
 
+  get "/api/agents" do
+    AgentController.index(conn)
+  end
+
+  post "/api/agents/enroll" do
+    AgentController.enroll(conn)
+  end
+
+  post "/api/agents" do
+    AgentController.create(conn)
+  end
+
+  get "/api/agents/:id" do
+    AgentController.show(conn, id)
+  end
+
+  patch "/api/agents/:id" do
+    AgentController.update(conn, id)
+  end
+
+  put "/api/agents/:id" do
+    AgentController.update(conn, id)
+  end
+
+  delete "/api/agents/:id" do
+    AgentController.delete(conn, id)
+  end
+
+  post "/api/agents/:id/enrollment-password" do
+    AgentController.set_enrollment_password(conn, id)
+  end
+
+  post "/api/agents/:id/revoke" do
+    AgentController.revoke(conn, id)
+  end
+
+  post "/api/agents/:id/rotate-secret" do
+    AgentController.rotate_secret(conn, id)
+  end
+
+  get "/api/agents/:id/cameras" do
+    AgentController.cameras(conn, id)
+  end
+
+  post "/api/agents/:id/onvif/events/batch" do
+    AgentController.onvif_events_batch(conn, id)
+  end
+
+  post "/api/agents/:id/cameras/scan" do
+    AgentController.scan_cameras(conn, id)
+  end
+
+  put "/api/agents/:id/cameras" do
+    AgentController.replace_cameras(conn, id)
+  end
+
+  post "/api/agents/:id/diagnostics" do
+    AgentController.diagnostics(conn, id)
+  end
+
+  get "/api/agents/:id/logs" do
+    AgentController.logs(conn, id)
+  end
+
+  get "/api/agents/:id/commands" do
+    AgentController.commands(conn, id)
+  end
+
+  post "/api/agents/:id/commands" do
+    AgentController.command(conn, id)
+  end
+
+  get "/agent/v1/connect" do
+    AgentController.connect(conn)
+  end
+
+  get "/api/push-ingest/sessions" do
+    PushIngestController.sessions(conn)
+  end
+
+  post "/api/push-ingest/rtmp/publish" do
+    PushIngestController.rtmp_publish(conn)
+  end
+
+  post "/api/push-ingest/rtmp/update" do
+    PushIngestController.rtmp_update(conn)
+  end
+
+  post "/api/push-ingest/rtmp/done" do
+    PushIngestController.rtmp_done(conn)
+  end
+
   get "/api/sessions" do
     SessionController.index(conn)
   end
@@ -340,6 +434,10 @@ defmodule SesameDvr.Web.Router do
 
   post "/api/streams/:name/restart" do
     StreamController.restart(conn, name)
+  end
+
+  post "/api/streams/:name/push-token/rotate" do
+    StreamController.rotate_push_token(conn, name)
   end
 
   post "/api/streams/:name/enable" do

@@ -1,0 +1,28 @@
+{
+  "agentName": "home-nanopi-1",
+  "listen": "0.0.0.0:8080",
+  "serverUrl": "https://rbt.sesameware.com:8443",
+  "controlUrl": "",
+  "agentId": "",
+  "agentSecret": "",
+  "mediaRunner": "ffmpeg_process",
+  "ffmpegPath": "ffmpeg",
+  "maxConcurrentMedia": 2,
+  "cameras": [
+    {
+      "id": "garage",
+      "name": "Garage",
+      "rtspUrl": "rtsp://admin:password@192.168.1.20:554/Streaming/Channels/101",
+      "enabled": true,
+      "forwardingEnabled": true,
+      "onvif": {
+        "enabled": true,
+        "host": "192.168.1.20",
+        "port": 80,
+        "path": "/onvif/device_service",
+        "username": "admin",
+        "password": "password"
+      }
+    }
+  ]
+}

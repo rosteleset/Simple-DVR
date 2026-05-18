@@ -17,13 +17,15 @@ defmodule SesameDvr.Camera.Manager do
     :ok = ensure_camera_dir(camera.name)
     :ok = ensure_segment_index_started(camera)
 
-    if not camera.enabled do
-      :ok
-    else
-      with :ok <- LicenseGuard.require_valid() do
-        SegmentIndex.archive_changed(camera.name, :runtime_start)
-        ensure_runtime_started(camera)
-      end
+    cond do
+      not camera.enabled ->
+        :ok
+
+      true ->
+        with :ok <- LicenseGuard.require_valid() do
+          SegmentIndex.archive_changed(camera.name, :runtime_start)
+          ensure_runtime_started(camera)
+        end
     end
   end
 

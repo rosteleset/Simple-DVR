@@ -8,6 +8,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Ingest.ArchiveTargetBroker
+  alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LogRedactor
   alias SesameDvr.Native.FFmpegIngest
@@ -30,7 +31,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
         true ->
           with output = producer_output(config, camera),
-               opts = ingest_opts(config, camera, output, @direct_archive_init_filename),
+               source = ingest_source(camera),
+               opts = ingest_opts(config, camera, source, output, @direct_archive_init_filename),
                {:ok, ref} <- FFmpegIngest.start(opts) do
             {:ok,
              %{
@@ -39,7 +41,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
                committer_pid: nil,
                committer_module: nil,
                camera_name: camera.name,
-               source: camera.source,
+               source: source,
                args: compact_args(opts),
                started_at_unix: start_unix
              }}
@@ -191,20 +193,27 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     LicenseGuard.require_limit_available("maxStreams", running)
   end
 
-  defp ingest_opts(%Config{} = config, %Camera{} = camera, output, init_filename) do
+  defp ingest_opts(%Config{} = config, %Camera{} = camera, source, output, init_filename) do
     %{
       camera_name: camera.name,
-      source: camera.source,
+      source: source,
       playlist_path: Map.fetch!(output, :playlist_path),
       segment_pattern: Map.fetch!(output, :segment_pattern),
       init_filename: init_filename,
       segment_duration: config.segment_duration,
-      rtsp_transport_tcp: rtsp_source?(camera.source),
+      rtsp_transport_tcp: rtsp_source?(source),
       copy_audio: copy_audio?(camera),
       output_mode: Map.fetch!(output, :output_mode),
       target_request_pid: ArchiveTargetBroker.pid()
     }
   end
+
+  defp ingest_source(%Camera{source_type: "push", push: %{transport: "rtmp", stream_name: stream_name}})
+       when is_binary(stream_name) do
+    PushEndpoint.pull_url(stream_name)
+  end
+
+  defp ingest_source(%Camera{source: source}) when is_binary(source), do: source
 
   defp producer_output(%Config{}, %Camera{}) do
     %{

@@ -2,6 +2,7 @@ defmodule SesameDvr.Config do
   @moduledoc false
 
   alias __MODULE__.Camera
+  alias __MODULE__.AgentCamera
   alias __MODULE__.OnvifDevice
   alias __MODULE__.Storage
   alias __MODULE__.Storage.Volume
@@ -34,7 +35,9 @@ defmodule SesameDvr.Config do
             auth_backend_url: nil,
             storage: nil,
             cameras: [],
-            onvif_devices: []
+            onvif_devices: [],
+            agents: [],
+            agent_cameras: []
 
   def supported_interface_languages, do: @supported_interface_languages
   def preview_jpeg_scales, do: @preview_jpeg_scales
@@ -44,12 +47,55 @@ defmodule SesameDvr.Config do
 
     defstruct name: nil,
               source: nil,
+              source_type: "direct",
+              push: nil,
               enabled: true,
               retention_days: nil,
               disable_audio: false,
               ingest_producer: nil,
               auth_mode: "none",
               auth_token: nil
+
+    defmodule Push do
+      @moduledoc false
+
+      defstruct transport: "rtmp",
+                publisher_kind: "external",
+                stream_name: nil,
+                token_hash: nil,
+                agent_id: nil,
+                agent_camera_id: nil,
+                requested: false,
+                onvif_events_requested: false
+    end
+  end
+
+  defmodule Agent do
+    @moduledoc false
+
+    defstruct id: nil,
+              name: nil,
+              enabled: true,
+              password_hash: nil,
+              secret_hash: nil,
+              created_at: nil,
+              last_seen_at: nil,
+              version: nil,
+              capabilities: [],
+              status: "offline"
+  end
+
+  defmodule AgentCamera do
+    @moduledoc false
+
+    defstruct agent_id: nil,
+              agent_camera_id: nil,
+              name: nil,
+              source_kind: nil,
+              rtsp_url_redacted: nil,
+              onvif_status: nil,
+              media_status: nil,
+              last_seen_at: nil
   end
 
   defmodule OnvifDevice do
@@ -121,6 +167,19 @@ defmodule SesameDvr.Config do
 
   def camera_names(%__MODULE__{cameras: cameras}) do
     Enum.map(cameras, & &1.name)
+  end
+
+  def fetch_agent(%__MODULE__{agents: agents}, id) when is_binary(id) do
+    case Enum.find(agents, &(&1.id == id)) do
+      nil -> :error
+      agent -> {:ok, agent}
+    end
+  end
+
+  def agent_camera_key(%AgentCamera{} = camera) do
+    [camera.agent_id, camera.agent_camera_id]
+    |> Enum.map(&to_string/1)
+    |> Enum.join("|")
   end
 
   def onvif_device_key(%OnvifDevice{} = device) do

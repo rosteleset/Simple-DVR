@@ -1,0 +1,518 @@
+# SesameDVR Edge Agent API
+
+Этот документ фиксирует текущий контракт между SesameDVR и `SesameDVR Edge Agent`.
+Функциональность доступна только при наличии license feature `edge_agent`.
+
+## Термины
+
+- `agentId` - стабильный идентификатор агента в SesameDVR.
+- `agentSecret` - долгоживущий секрет агента после enrollment. В браузере
+  администратора он не должен показываться после первичной регистрации.
+- `agentCameraId` - стабильный идентификатор локальной камеры внутри агента.
+- `push stream` - поток SesameDVR с `sourceType: "push"`.
+- `publisherKind` - тип publisher-а внутри единого push source:
+  `external` или `agent`.
+
+## HTTP API Для Администратора
+
+Все admin endpoints используют обычную авторизацию web/admin API SesameDVR.
+
+### `GET /api/agents`
+
+Возвращает список агентов с runtime-статусом.
+
+Ответ:
+
+```json
+{
+  "agents": [
+    {
+      "id": "agt-home-1",
+      "name": "Home NanoPi",
+      "enabled": true,
+      "enrolled": true,
+      "status": "online",
+      "version": "0.1.0",
+      "capabilities": ["rtmp_push", "onvif_events"],
+      "lastSeenAt": "2026-05-18T00:00:00Z",
+      "cameraCount": 2,
+      "uptimeSeconds": 3600,
+      "activeMediaSessions": 1,
+      "activeOnvifCollectors": 1
+    }
+  ]
+}
+```
+
+### `POST /api/agents`
+
+Создаёт agent config. Опциональный `password` сохраняется только как hash.
+
+Запрос:
+
+```json
+{
+  "id": "agt-home-1",
+  "name": "Home NanoPi",
+  "password": "enrollment-password",
+  "capabilities": ["rtmp_push", "onvif_events"],
+  "enabled": true
+}
+```
+
+Ответ содержит публичную карточку агента и признак сохранённого enrollment password.
+
+### `PATCH /api/agents/:id`
+
+Обновляет `name`, `enabled`, `capabilities`, `status`, `version`.
+
+### `DELETE /api/agents/:id`
+
+Удаляет agent config и переводит runtime registry агента в offline.
+
+### `POST /api/agents/:id/enrollment-password`
+
+Задаёт новый enrollment password для повторной регистрации.
+
+```json
+{ "password": "new-enrollment-password" }
+```
+
+### `POST /api/agents/:id/revoke`
+
+Отзывает текущий `agentSecret`. Агент должен пройти enrollment заново.
+
+### `POST /api/agents/:id/rotate-secret`
+
+Заменяет текущий `agentSecret` и возвращает новый secret один раз. Старый
+secret сразу перестаёт работать.
+
+Ответ:
+
+```json
+{
+  "agent": {
+    "id": "agt-home-1",
+    "enrolled": true,
+    "status": "offline"
+  },
+  "agentSecret": "new-secret-visible-once"
+}
+```
+
+### `GET /api/agents/:id/cameras`
+
+Возвращает последний camera snapshot агента.
+
+### `PUT /api/agents/:id/cameras`
+
+Административно заменяет snapshot камер агента. Обычно snapshot присылает сам
+агент через WebSocket.
+
+### `POST /api/agents/:id/cameras/scan`
+
+Ставит агенту команду `scan_onvif`.
+
+### `POST /api/agents/:id/diagnostics`
+
+Ставит агенту команду `collect_diagnostics`.
+
+### `GET /api/agents/:id/commands`
+
+Возвращает последние команды и их lifecycle: `queued`, `sent`, `acked`,
+`done`, `failed`, `timeout`, `offline`.
+
+### `POST /api/agents/:id/commands`
+
+Ставит произвольную команду агенту.
+
+```json
+{
+  "command": "test_camera",
+  "idempotencyKey": "agt-home-1:cam1:test",
+  "timeoutMs": 30000,
+  "payload": {
+    "agentCameraId": "cam1"
+  }
+}
+```
+
+### `GET /api/agents/:id/logs`
+
+Возвращает tail логов, присланных агентом.
+
+SesameDVR дополнительно редактирует чувствительные данные на сервере перед
+сохранением/выдачей: `password`, `secret`, `token`, `authorization`,
+credentials в URL и query-параметры с секретами заменяются на `[redacted]`.
+
+## Enrollment
+
+### `POST /api/agents/enroll`
+
+Агент вызывает endpoint один раз после настройки.
+
+Запрос:
+
+```json
+{
+  "agentId": "agt-home-1",
+  "password": "enrollment-password",
+  "version": "0.1.0",
+  "capabilities": ["rtmp_push", "onvif_events"],
+  "hardware": {
+    "model": "NanoPi R2S",
+    "arch": "aarch64"
+  }
+}
+```
+
+Ответ:
+
+```json
+{
+  "agentId": "agt-home-1",
+  "agentSecret": "secret-visible-once",
+  "serverTime": "2026-05-18T00:00:00Z",
+  "controlUrl": "wss://dvr.example.com/agent/v1/connect"
+}
+```
+
+Ошибки enrollment/auth ограничиваются rate limit-ом по
+`scope + remote address + agentId`. При превышении SesameDVR возвращает:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 900
+```
+
+```json
+{
+  "error": "agent_auth_rate_limited",
+  "retryAfterSeconds": 900
+}
+```
+
+## Agent WebSocket
+
+### `GET /agent/v1/connect`
+
+Поддерживаются способы авторизации:
+
+- `Authorization: Bearer <agentSecret>`;
+- `X-Agent-Id: <agentId>` + `X-Agent-Secret: <agentSecret>`;
+- query parameters `agentId` и `agentSecret` для простого bootstrap.
+
+Ошибки авторизации connection попадают под тот же rate limit, что и
+enrollment. Валидная авторизация сбрасывает счётчик ошибок для этой пары
+`remote address + agentId`.
+
+После подключения сервер отправляет:
+
+```json
+{
+  "type": "welcome",
+  "agentId": "agt-home-1",
+  "serverTime": "2026-05-18T00:00:00Z",
+  "heartbeatIntervalMs": 30000
+}
+```
+
+### Agent -> Server Messages
+
+`heartbeat` / `status`:
+
+```json
+{
+  "type": "heartbeat",
+  "version": "0.1.0",
+  "capabilities": ["rtmp_push", "onvif_events"],
+  "uptimeSeconds": 3600,
+  "activeMediaSessions": 1,
+  "activeOnvifCollectors": 1,
+  "metrics": {
+    "cpuPercent": 12.3,
+    "memoryBytes": 123456789
+  }
+}
+```
+
+`camera_snapshot`:
+
+```json
+{
+  "type": "camera_snapshot",
+  "cameras": [
+    {
+      "agentCameraId": "cam1",
+      "name": "Gate",
+      "sourceKind": "rtsp",
+      "rtspUrlRedacted": "rtsp://user:***@192.168.1.10/stream1",
+      "mediaStatus": "ready",
+      "onvifStatus": "on",
+      "lastSeenAt": "2026-05-18T00:00:00Z"
+    }
+  ]
+}
+```
+
+`command_ack`:
+
+```json
+{
+  "type": "command_ack",
+  "commandId": "cmd-123",
+  "status": "running"
+}
+```
+
+`command_result`:
+
+```json
+{
+  "type": "command_result",
+  "commandId": "cmd-123",
+  "status": "done",
+  "result": {
+    "message": "started"
+  }
+}
+```
+
+`log_batch`:
+
+```json
+{
+  "type": "log_batch",
+  "entries": [
+    {
+      "timestamp": "2026-05-18T00:00:00Z",
+      "level": "info",
+      "message": "agent started"
+    }
+  ]
+}
+```
+
+`onvif_events_batch`:
+
+```json
+{
+  "type": "onvif_events_batch",
+  "agentCameraId": "cam1",
+  "events": [
+    {
+      "eventId": "camera-event-id",
+      "topic": "tns1:RuleEngine/CellMotionDetector/Motion",
+      "utcMs": 1777777000000,
+      "motion": true,
+      "payload": {}
+    }
+  ]
+}
+```
+
+Перед записью событий SesameDVR применяет server-side redaction к `payload`,
+`data` и `raw`, чтобы случайно присланные RTSP credentials, tokens и passwords
+не попадали в event timeline/API.
+
+Ack:
+
+```json
+{
+  "type": "onvif_events_batch_ack",
+  "serverTime": "2026-05-18T00:00:00Z",
+  "stored": 1,
+  "failed": 0,
+  "duplicate": 0
+}
+```
+
+### Server -> Agent Commands
+
+Все команды имеют общий envelope:
+
+```json
+{
+  "type": "command",
+  "commandId": "cmd-123",
+  "command": "start_media",
+  "payload": {},
+  "issuedAt": "2026-05-18T00:00:00Z",
+  "expiresAt": "2026-05-18T00:00:30Z"
+}
+```
+
+Основные команды:
+
+- `scan_onvif`;
+- `collect_diagnostics`;
+- `test_camera`;
+- `start_media`;
+- `stop_media`;
+- `start_onvif_events`;
+- `stop_onvif_events`.
+
+`start_media` payload содержит short-lived publish параметры:
+
+```json
+{
+  "cameraId": "cam1",
+  "agentCameraId": "cam1",
+  "cameraName": "gate",
+  "streamName": "gate",
+  "publish": {
+    "transport": "rtmp",
+    "url": "rtmp://dvr.example.com/push/gate?token=short-lived-token",
+    "token": "short-lived-token",
+    "expiresAt": "2026-05-18T00:01:00Z"
+  }
+}
+```
+
+`start_onvif_events` и `stop_onvif_events` принимают тот же идентификатор
+камеры агента:
+
+```json
+{
+  "cameraId": "cam1",
+  "agentCameraId": "cam1",
+  "cameraName": "gate",
+  "streamName": "gate"
+}
+```
+
+SesameDVR сохраняет desired state в `push.onvifEventsRequested`.
+Если агент переподключится, сервер повторно отправит `start_onvif_events`
+для всех включённых push-камер этого агента, где этот флаг равен `true`.
+
+## ONVIF Events HTTP Fallback
+
+### `POST /api/agents/:id/onvif/events/batch`
+
+Альтернативный путь доставки ONVIF events без WebSocket message. Требует
+`agentSecret` в `Authorization: Bearer` или `X-Agent-Secret`.
+
+Ответ совпадает с WebSocket ack по счётчикам:
+
+```json
+{
+  "agentId": "agt-home-1",
+  "stored": 1,
+  "failed": 0,
+  "duplicate": 0
+}
+```
+
+## RTMP Publish Callback API
+
+SesameDVR не принимает RTMP-пакеты в HTTP API. RTMP frontend
+(`nginx-rtmp`, SRS или другой) принимает media, а SesameDVR через callback API
+авторизует publisher-а и ведёт lifecycle push session.
+
+Ожидаемая RTMP publish URL форма:
+
+```text
+rtmp://dvr.example.com/push/<streamName>?token=<publishToken>
+```
+
+RTMP frontend должен передавать в callbacks минимум:
+
+- `name` или `streamName` - имя publish stream;
+- `token` - publish token из query string;
+- `addr` - IP publisher-а, если frontend его знает.
+
+Поддерживаются `application/x-www-form-urlencoded`, query string и JSON body.
+Если frontend передаёт query string RTMP publisher-а в поле `args`, SesameDVR
+достаёт `token` и из него.
+
+Для записи media SesameDVR запускает обычный native ingest runtime и читает
+локальный RTMP pull URL:
+
+```text
+rtmp://127.0.0.1/push/<streamName>
+```
+
+Публичный URL для publisher-а задаётся через
+`SESAME_DVR_RTMP_PUBLISH_BASE_URL`, а локальный pull URL для DVR runtime - через
+`SESAME_DVR_RTMP_PULL_BASE_URL`. Если pull URL не задан, используется publish
+root. Это позволяет публиковать наружу `rtmp://dvr.example.com/push/...`, но
+читать media локально без внешнего маршрута.
+
+### `POST /api/push-ingest/rtmp/publish`
+
+Вызывается на `on_publish`. Валидирует token, проверяет license limit,
+закрывает повторную публикацию второго publisher-а на тот же stream и создаёт
+active push session.
+
+Пример form body:
+
+```text
+app=push&name=gate&token=publish-token&addr=203.0.113.10
+```
+
+Успешный ответ:
+
+```json
+{
+  "ok": true,
+  "session": {
+    "sessionId": "push-...",
+    "status": "active",
+    "transport": "rtmp",
+    "cameraName": "gate",
+    "streamName": "gate",
+    "publisherKind": "agent",
+    "agentId": "agt-home-1",
+    "agentCameraId": "cam1",
+    "remoteAddress": "203.0.113.10"
+  }
+}
+```
+
+Любой non-2xx ответ должен трактоваться RTMP frontend-ом как отказ publish.
+
+### `POST /api/push-ingest/rtmp/update`
+
+Вызывается периодически на `on_update`. Обновляет `lastSeenAt` и диагностические
+счётчики session.
+
+Пример form body:
+
+```text
+name=gate&bytes=1048576&vcodec=h264&acodec=aac
+```
+
+### `POST /api/push-ingest/rtmp/done`
+
+Вызывается на `on_publish_done`. Закрывает active session по `sessionId` или
+`name`.
+
+Пример form body:
+
+```text
+name=gate&reason=publish_done
+```
+
+## Push Stream Config
+
+Для Edge Agent камеры поток SesameDVR остаётся обычным `sourceType: "push"`:
+
+```json
+{
+  "name": "gate",
+  "sourceType": "push",
+  "source": "push://gate",
+  "push": {
+    "transport": "rtmp",
+    "publisherKind": "agent",
+    "streamName": "gate",
+    "agentId": "agt-home-1",
+    "agentCameraId": "cam1",
+    "requested": true,
+    "onvifEventsRequested": true
+  }
+}
+```
+
+Для внешней RTMP-камеры используется тот же `sourceType: "push"`, но
+`publisherKind: "external"`.

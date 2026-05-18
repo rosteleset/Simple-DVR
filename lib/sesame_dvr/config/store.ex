@@ -50,10 +50,42 @@ defmodule SesameDvr.Config.Store do
     end
   end
 
+  def agents do
+    case cached_indexed_config() do
+      %Config{} = config -> config.agents
+      nil -> GenServer.call(__MODULE__, :agents)
+    end
+  end
+
+  def agent_cameras do
+    case cached_indexed_config() do
+      %Config{} = config -> config.agent_cameras
+      nil -> GenServer.call(__MODULE__, :agent_cameras)
+    end
+  end
+
+  def agent_cameras(agent_id) when is_binary(agent_id) do
+    case cached_indexed_config() do
+      %Config{} = config ->
+        config.agent_cameras
+        |> Enum.filter(&(&1.agent_id == agent_id))
+
+      nil ->
+        GenServer.call(__MODULE__, {:agent_cameras, agent_id})
+    end
+  end
+
   def fetch_onvif_device(id) when is_binary(id) do
     case cached_indexed_config() do
       %Config{} = config -> fetch_from_index(config, :onvif_by_id, id)
       nil -> GenServer.call(__MODULE__, {:fetch_onvif_device, id})
+    end
+  end
+
+  def fetch_agent(id) when is_binary(id) do
+    case cached_indexed_config() do
+      %Config{} = config -> fetch_from_index(config, :agent_by_id, id)
+      nil -> GenServer.call(__MODULE__, {:fetch_agent, id})
     end
   end
 
@@ -90,6 +122,22 @@ defmodule SesameDvr.Config.Store do
 
   def delete_onvif_device(id) when is_binary(id) do
     GenServer.call(__MODULE__, {:delete_onvif_device, id})
+  end
+
+  def add_agent(%Config.Agent{} = agent) do
+    GenServer.call(__MODULE__, {:add_agent, agent})
+  end
+
+  def update_agent(%Config.Agent{} = agent) do
+    GenServer.call(__MODULE__, {:update_agent, agent})
+  end
+
+  def delete_agent(id) when is_binary(id) do
+    GenServer.call(__MODULE__, {:delete_agent, id})
+  end
+
+  def update_agent_cameras(agent_id, cameras) when is_binary(agent_id) and is_list(cameras) do
+    GenServer.call(__MODULE__, {:update_agent_cameras, agent_id, cameras})
   end
 
   def merge_onvif_devices(devices) when is_list(devices) do
@@ -172,6 +220,28 @@ defmodule SesameDvr.Config.Store do
   end
 
   @impl true
+  def handle_call(:agents, _from, state) do
+    state = ensure_index(state)
+    state = publish_cache(state)
+    {:reply, state.agents, state}
+  end
+
+  @impl true
+  def handle_call(:agent_cameras, _from, state) do
+    state = ensure_index(state)
+    state = publish_cache(state)
+    {:reply, state.agent_cameras, state}
+  end
+
+  @impl true
+  def handle_call({:agent_cameras, agent_id}, _from, state) do
+    state = ensure_index(state)
+    state = publish_cache(state)
+
+    {:reply, Enum.filter(state.agent_cameras, &(&1.agent_id == agent_id)), state}
+  end
+
+  @impl true
   def handle_call({:fetch_camera, name}, _from, state) do
     state = ensure_index(state)
     state = publish_cache(state)
@@ -193,6 +263,20 @@ defmodule SesameDvr.Config.Store do
     reply =
       case Map.fetch!(state, :onvif_by_id) |> Map.fetch(id) do
         {:ok, device} -> {:ok, device}
+        :error -> :error
+      end
+
+    {:reply, reply, state}
+  end
+
+  @impl true
+  def handle_call({:fetch_agent, id}, _from, state) do
+    state = ensure_index(state)
+    state = publish_cache(state)
+
+    reply =
+      case Map.fetch!(state, :agent_by_id) |> Map.fetch(id) do
+        {:ok, agent} -> {:ok, agent}
         :error -> :error
       end
 
@@ -316,6 +400,87 @@ defmodule SesameDvr.Config.Store do
 
       :error ->
         {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:add_agent, agent}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :agent_by_id) |> Map.fetch(agent.id) do
+      {:ok, _agent} ->
+        {:reply, {:error, :already_exists}, state}
+
+      :error ->
+        state
+        |> Map.update!(:agents, &(&1 ++ [agent]))
+        |> persist_and_reply({:ok, agent}, state)
+    end
+  end
+
+  @impl true
+  def handle_call({:update_agent, agent}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :agent_by_id) |> Map.fetch(agent.id) do
+      {:ok, _existing} ->
+        updated_agents =
+          Enum.map(state.agents, fn
+            %{id: id} when id == agent.id -> agent
+            other -> other
+          end)
+
+        state
+        |> Map.put(:agents, updated_agents)
+        |> persist_and_reply({:ok, agent}, state)
+
+      :error ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:delete_agent, id}, _from, state) do
+    state = ensure_index(state)
+
+    case Map.fetch!(state, :agent_by_id) |> Map.fetch(id) do
+      {:ok, agent} ->
+        updated_agents = Enum.reject(state.agents, &(&1.id == id))
+        updated_agent_cameras = Enum.reject(state.agent_cameras, &(&1.agent_id == id))
+
+        state
+        |> Map.put(:agents, updated_agents)
+        |> Map.put(:agent_cameras, updated_agent_cameras)
+        |> persist_and_reply({:ok, agent}, state)
+
+      :error ->
+        {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:update_agent_cameras, agent_id, cameras}, _from, state) do
+    state = ensure_index(state)
+
+    cond do
+      not Map.has_key?(Map.fetch!(state, :agent_by_id), agent_id) ->
+        {:reply, {:error, :not_found}, state}
+
+      not Enum.all?(cameras, &match?(%Config.AgentCamera{agent_id: ^agent_id}, &1)) ->
+        {:reply, {:error, :invalid_agent_cameras}, state}
+
+      duplicate_values?(Enum.map(cameras, &Config.agent_camera_key/1)) ->
+        {:reply, {:error, :duplicate_agent_camera_id}, state}
+
+      true ->
+        updated_agent_cameras =
+          state.agent_cameras
+          |> Enum.reject(&(&1.agent_id == agent_id))
+          |> Kernel.++(cameras)
+
+        state
+        |> Map.put(:agent_cameras, updated_agent_cameras)
+        |> persist_and_reply({:ok, cameras}, state)
     end
   end
 
@@ -734,7 +899,11 @@ defmodule SesameDvr.Config.Store do
          match?(%MapSet{}, Map.get(config, :camera_names_set)) and
          Map.get(config, :onvif_index_source) == config.onvif_devices and
          is_map(Map.get(config, :onvif_by_id)) and
-         match?(%MapSet{}, Map.get(config, :onvif_dedupe_keys)) do
+         match?(%MapSet{}, Map.get(config, :onvif_dedupe_keys)) and
+         Map.get(config, :agent_index_source) == config.agents and
+         is_map(Map.get(config, :agent_by_id)) and
+         Map.get(config, :agent_camera_index_source) == config.agent_cameras and
+         is_map(Map.get(config, :agent_camera_by_key)) do
       config
     else
       indexed_config(config)
@@ -746,6 +915,8 @@ defmodule SesameDvr.Config.Store do
 
     camera_by_name = Map.new(config.cameras, &{&1.name, &1})
     onvif_by_id = Map.new(config.onvif_devices, &{&1.id, &1})
+    agent_by_id = Map.new(config.agents, &{&1.id, &1})
+    agent_camera_by_key = Map.new(config.agent_cameras, &{Config.agent_camera_key(&1), &1})
 
     onvif_dedupe_keys =
       config.onvif_devices |> Enum.map(&Config.onvif_device_key/1) |> MapSet.new()
@@ -757,6 +928,10 @@ defmodule SesameDvr.Config.Store do
     |> Map.put(:onvif_by_id, onvif_by_id)
     |> Map.put(:onvif_dedupe_keys, onvif_dedupe_keys)
     |> Map.put(:onvif_index_source, config.onvif_devices)
+    |> Map.put(:agent_by_id, agent_by_id)
+    |> Map.put(:agent_index_source, config.agents)
+    |> Map.put(:agent_camera_by_key, agent_camera_by_key)
+    |> Map.put(:agent_camera_index_source, config.agent_cameras)
   end
 
   defp public_config(%Config{} = config) do
@@ -766,7 +941,11 @@ defmodule SesameDvr.Config.Store do
       :camera_index_source,
       :onvif_by_id,
       :onvif_dedupe_keys,
-      :onvif_index_source
+      :onvif_index_source,
+      :agent_by_id,
+      :agent_index_source,
+      :agent_camera_by_key,
+      :agent_camera_index_source
     ])
   end
 
