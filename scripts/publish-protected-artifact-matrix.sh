@@ -25,6 +25,7 @@ REQUESTED_STAGE_DIR="${STAGE_DIR:-}"
 DEFAULT_PROFILES=(
   ubuntu22-amd64
   ubuntu24-amd64
+  ubuntu26-amd64
   debian12-amd64
   debian13-amd64
 )
@@ -236,6 +237,9 @@ profile_target() {
       ;;
     ubuntu24-amd64|ubuntu24-arm64)
       printf '%s\t%s\t%s\n' "ubuntu" "24.04" "${profile##*-}"
+      ;;
+    ubuntu26-amd64)
+      printf '%s\t%s\t%s\n' "ubuntu" "26.04" "${profile##*-}"
       ;;
     debian12-amd64|debian12-arm64)
       printf '%s\t%s\t%s\n' "debian" "12" "${profile##*-}"

@@ -47,10 +47,11 @@ class AutoBuildDevelArtifactTest(unittest.TestCase):
                 {
                     "artifacts": [
                         {
-                            "profile": "ubuntu24-amd64",
+                            "profile": profile,
                             "updateChannel": "devel",
                             "sourceCommit": self.base_commit,
                         }
+                        for profile in ("ubuntu22-amd64", "ubuntu24-amd64", "ubuntu26-amd64")
                     ]
                 }
             ),
@@ -120,8 +121,9 @@ class AutoBuildDevelArtifactTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("skipped_non_artifact_changes=1", result.stdout)
-        self.assertIn(f"built_base={self.base_commit}", result.stdout)
-        self.assertIn("changed_paths=1", result.stdout)
+        self.assertIn("skipped_non_artifact_profile=ubuntu22-amd64", result.stdout)
+        self.assertIn("skipped_non_artifact_profile=ubuntu24-amd64", result.stdout)
+        self.assertIn("skipped_non_artifact_profile=ubuntu26-amd64", result.stdout)
         self.assertIn("no artifact-relevant changes", result.stderr)
         self.assertIn("non-artifact change: docs/note.md", result.stderr)
 

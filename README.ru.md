@@ -379,9 +379,10 @@ clients/<server-name>/public/
 
 Для protected installs штатный путь теперь artifact-only: клиенты получают уже
 собранный artifact из license server и не собирают проект у себя. Обычные
-`protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64` тоже не
-запускаются вручную после каждого push: на `license.sesameware.com` их
-автоматически поддерживает свежими `sesame-dvr-auto-devel-build.timer`. Ручная
+`protected/devel ubuntu22-amd64`, `protected/devel ubuntu24-amd64` и
+`protected/devel ubuntu26-amd64` тоже не запускаются вручную после каждого push:
+на `license.sesameware.com` их автоматически поддерживает свежими
+`sesame-dvr-auto-devel-build.timer`. Ручная
 сборка ниже относится к локальной разработке, ротации ключей, release/full
 matrix и support/debug сценариям.
 

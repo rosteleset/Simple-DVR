@@ -2,7 +2,7 @@
 set -euo pipefail
 
 CONFIG_PATH="${SESAME_DVR_LICENSE_SERVER_CONFIG:-/etc/sesame-dvr-license-server/config.json}"
-AUTO_PROFILES_TEXT="${SESAME_DVR_AUTO_BUILD_PROFILES:-${SESAME_DVR_AUTO_BUILD_PROFILE:-ubuntu22-amd64 ubuntu24-amd64}}"
+AUTO_PROFILES_TEXT="${SESAME_DVR_AUTO_BUILD_PROFILES:-${SESAME_DVR_AUTO_BUILD_PROFILE:-ubuntu22-amd64 ubuntu24-amd64 ubuntu26-amd64}}"
 AUTO_CHANNEL="${SESAME_DVR_AUTO_BUILD_CHANNEL:-protected}"
 AUTO_UPDATE_CHANNEL="${SESAME_DVR_AUTO_BUILD_UPDATE_CHANNEL:-devel}"
 LOCK_DIR="${SESAME_DVR_AUTO_BUILD_LOCK_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build.lock}"
@@ -447,7 +447,10 @@ if [[ "$FORCE" != "1" && "$CHECK_ARTIFACT_CHANGES" != "0" && -f "$INDEX_PATH" ]]
     print_path_sample "artifact change" "${relevant_paths[@]}"
     filtered_profiles+=("$profile")
   done
-  profiles_to_build=("${filtered_profiles[@]}")
+  profiles_to_build=()
+  if [[ "${#filtered_profiles[@]}" -gt 0 ]]; then
+    profiles_to_build=("${filtered_profiles[@]}")
+  fi
 fi
 
 if [[ "${#profiles_to_build[@]}" -eq 0 ]]; then

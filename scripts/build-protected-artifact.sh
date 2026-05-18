@@ -67,6 +67,7 @@ Options:
                                       ubuntu24-otp25 (default),
                                       ubuntu22-amd64,
                                       ubuntu24-amd64,
+                                      ubuntu26-amd64,
                                       debian12-amd64,
                                       debian13-amd64,
                                       ubuntu24-arm64,
@@ -306,6 +307,26 @@ case "$PROFILE" in
     ARTIFACT_KIND="protected_includeerts_ubuntu2404_linux_${TARGET_ARCH}_nif"
     ARTIFACT_NAME_PREFIX="sesame-dvr-includeerts-ubuntu2404-linux-${TARGET_ARCH}-nif-protected"
     TARGET_DISTRIBUTION="Ubuntu 24.04 LTS"
+    TARGET_OTP="auto"
+    TARGET_ERTS="auto"
+    TARGET_KERNEL="auto"
+    TARGET_STDLIB="auto"
+    ;;
+  ubuntu26-amd64)
+    : "${INCLUDE_ERTS:=true}"
+    TARGET_ARCH="${PROFILE##*-}"
+    : "${IMAGE:=sesame-dvr-beam-builder:ubuntu26-otp27-elixir1184-$TARGET_ARCH}"
+    : "${PLATFORM:=linux/$TARGET_ARCH}"
+    : "${DOCKERFILE:=$ROOT_DIR/docker/builder/beam-ubuntu26-otp27-elixir1184/Dockerfile}"
+    : "${CACHE_PREFIX:=sesame-dvr-builder-ubuntu26-$TARGET_ARCH}"
+    : "${NIF_MODE:=build}"
+    : "${NIF_IMAGE:=sesame-dvr-native-builder:ubuntu26-ffmpeg7-$TARGET_ARCH}"
+    : "${NIF_PLATFORM:=linux/$TARGET_ARCH}"
+    : "${NIF_DOCKERFILE:=$ROOT_DIR/docker/builder/native-ubuntu26-ffmpeg7/Dockerfile}"
+    : "${NIF_CACHE_PREFIX:=sesame-dvr-native-ubuntu26-ffmpeg7-$TARGET_ARCH}"
+    ARTIFACT_KIND="protected_includeerts_ubuntu2604_linux_${TARGET_ARCH}_nif"
+    ARTIFACT_NAME_PREFIX="sesame-dvr-includeerts-ubuntu2604-linux-${TARGET_ARCH}-nif-protected"
+    TARGET_DISTRIBUTION="Ubuntu 26.04 LTS"
     TARGET_OTP="auto"
     TARGET_ERTS="auto"
     TARGET_KERNEL="auto"

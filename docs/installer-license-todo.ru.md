@@ -619,7 +619,8 @@ fallback вместо protected NIF path.
 - [x] Перенести packer в CI/private builder job:
   `scripts/run-protected-artifact-builder-job.sh` можно запускать из cron/CI на
   доверенной машине; сам build/publish остаётся на ISDN builder host. Для
-  текущих `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64`
+  текущих `protected/devel ubuntu22-amd64`, `protected/devel ubuntu24-amd64` и
+  `protected/devel ubuntu26-amd64`
   этот ручной cron/CI путь заменён `sesame-dvr-auto-devel-build.timer` на
   `license.sesameware.com`.
 - [x] Вручную сформировать customer-specific package для текущих первых
@@ -1707,7 +1708,8 @@ per-instance anchor не как bool-проверки, а как части runt
 - [x] 16h. Добавить runtime/statistics telemetry ingest и отображение в portal.
 - [x] 16b. Собрать и опубликовать public protected artifact matrix на
   `license.sesameware.com`.
-  - для `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64`
+  - для `protected/devel ubuntu22-amd64`, `protected/devel ubuntu24-amd64` и
+    `protected/devel ubuntu26-amd64`
     включён `sesame-dvr-auto-devel-build.timer`, поэтому после push свежие devel
     artifacts собираются автоматически, но docs/README/test/CI/runbook-only
     commits пропускаются фильтром artifact-relevant paths; ручной запуск builder

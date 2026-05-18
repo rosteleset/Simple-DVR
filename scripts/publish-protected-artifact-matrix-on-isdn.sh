@@ -29,6 +29,7 @@ REBUILD_BEAM_IMAGES=0
 DEFAULT_PROFILES=(
   ubuntu22-amd64
   ubuntu24-amd64
+  ubuntu26-amd64
   debian12-amd64
   debian13-amd64
 )

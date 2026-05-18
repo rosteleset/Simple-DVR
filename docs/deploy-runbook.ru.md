@@ -277,7 +277,8 @@ Backup-каталог `sesame-dvr-migration-*` держать только ес�
 build-пакетами (`file`, `binutils`, `git`, `make`, `gcc`, `libc6-dev`) и
 прогретыми Hex/Rebar volumes:
 
-Штатные `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64`
+Штатные `protected/devel ubuntu22-amd64`, `protected/devel ubuntu24-amd64` и
+`protected/devel ubuntu26-amd64`
 больше не собираются вручную после каждого push. На `license.sesameware.com`
 включён
 `sesame-dvr-auto-devel-build.timer`: он примерно раз в пять минут fast-forward'ит
@@ -290,7 +291,7 @@ customer-specific или debug-сборок.
 scripts/prepare-isdn-protected-builder-images.sh \
   --remote root@license.sesameware.com \
   --remote-work-dir /opt/sesame-dvr-protected-build/builders \
-  --profiles "ubuntu22-amd64 ubuntu24-amd64 debian12-amd64 debian13-amd64" \
+  --profiles "ubuntu22-amd64 ubuntu24-amd64 ubuntu26-amd64 debian12-amd64 debian13-amd64" \
   --skip-pull
 ```
 
@@ -304,13 +305,15 @@ Default include-ERTS profiles используют prewarmed images:
 ```text
 sesame-dvr-beam-builder:ubuntu22-otp25-elixir1184-amd64
 sesame-dvr-beam-builder:ubuntu24-otp25-elixir1184-amd64
+sesame-dvr-beam-builder:ubuntu26-otp27-elixir1184-amd64
 sesame-dvr-beam-builder:debian12-otp25-elixir1184-amd64
 sesame-dvr-beam-builder:debian13-otp25-elixir1184-amd64
 ```
 
-Профиль для ручной dry-run проверки Ubuntu 24 include-ERTS artifact. Это не
-штатный способ получить новый `devel`: обычные `devel ubuntu22-amd64` и
-`devel ubuntu24-amd64` собирает auto-builder на license server.
+Профиль для ручной dry-run проверки Ubuntu include-ERTS artifact. Это не
+штатный способ получить новый `devel`: обычные `devel ubuntu22-amd64`,
+`devel ubuntu24-amd64` и `devel ubuntu26-amd64` собирает auto-builder на
+license server.
 
 ```bash
 scripts/build-protected-artifact.sh \
@@ -381,6 +384,12 @@ sesame-dvr-builder-ubuntu24-amd64-mix
 sesame-dvr-builder-ubuntu24-amd64-hex
 sesame-dvr-builder-ubuntu24-amd64-deps
 sesame-dvr-builder-ubuntu24-amd64-build
+sesame-dvr-builder-ubuntu26-amd64-mix
+sesame-dvr-builder-ubuntu26-amd64-hex
+sesame-dvr-builder-ubuntu26-amd64-deps
+sesame-dvr-builder-ubuntu26-amd64-build
+sesame-dvr-native-ubuntu26-ffmpeg7-amd64-cargo-home
+sesame-dvr-native-ubuntu26-ffmpeg7-amd64-cargo-target
 sesame-dvr-builder-debian12-amd64-mix
 sesame-dvr-builder-debian12-amd64-hex
 sesame-dvr-builder-debian12-amd64-deps
@@ -449,6 +458,13 @@ ffmpeg ingest processes по-прежнему считается smoke failure.
 remote artifact directory после успешного action; для отладки можно передать
 `--keep-remote-artifact`. Для ручного rollback окна можно добавить
 `--keep-backup`; иначе backup удаляется после успешного smoke.
+
+После успешного smoke official installer также чистит старые
+`/opt/sesame-dvr/releases/<build-id>`, чтобы install volume не заполнялся
+старыми artifacts. Всегда сохраняются active release и rollback release.
+Количество дополнительно сохраняемых newest releases задаётся
+`SESAME_DVR_RELEASES_KEEP` или `--keep-releases`; default `5`, `0` отключает
+pruning.
 
 Если `license.json` для нового сервера ещё не выпущен, тот же script можно
 запустить в bootstrap mode. Он использует доставленный release artifact только

@@ -18,6 +18,7 @@ REBUILD_NATIVE_IMAGES=0
 DEFAULT_PROFILES=(
   ubuntu22-amd64
   ubuntu24-amd64
+  ubuntu26-amd64
   debian12-amd64
   debian13-amd64
 )
@@ -235,6 +236,16 @@ profile_config() {
       native_dockerfile="docker/builder/native-ubuntu24-ffmpeg6/Dockerfile"
       cache_prefix="sesame-dvr-builder-ubuntu24-$arch"
       native_cache_prefix="sesame-dvr-native-ubuntu24-ffmpeg6-$arch"
+      ;;
+    ubuntu26-amd64)
+      arch="${profile##*-}"
+      beam_base_image="hexpm/elixir:1.18.4-erlang-27.3.4.6-ubuntu-resolute-20260421"
+      beam_image="sesame-dvr-beam-builder:ubuntu26-otp27-elixir1184-$arch"
+      beam_dockerfile="docker/builder/beam-ubuntu26-otp27-elixir1184/Dockerfile"
+      native_image="sesame-dvr-native-builder:ubuntu26-ffmpeg7-$arch"
+      native_dockerfile="docker/builder/native-ubuntu26-ffmpeg7/Dockerfile"
+      cache_prefix="sesame-dvr-builder-ubuntu26-$arch"
+      native_cache_prefix="sesame-dvr-native-ubuntu26-ffmpeg7-$arch"
       ;;
     debian12-amd64|debian12-arm64)
       arch="${profile##*-}"

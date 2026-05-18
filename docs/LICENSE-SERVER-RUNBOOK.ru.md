@@ -203,7 +203,7 @@ Protected artifact `channel` and update track are separate concepts:
    scripts/prepare-isdn-protected-builder-images.sh \
      --remote root@license.sesameware.com \
      --remote-work-dir /opt/sesame-dvr-protected-build/builders \
-     --profiles "ubuntu22-amd64 ubuntu24-amd64 debian12-amd64 debian13-amd64" \
+     --profiles "ubuntu22-amd64 ubuntu24-amd64 ubuntu26-amd64 debian12-amd64 debian13-amd64" \
      --skip-pull
    ```
 
@@ -230,8 +230,8 @@ Do not run artifact builds or target promotion on `license-2`; it is lease-only.
 ## Devel Auto Build
 
 Primary `license.sesameware.com` runs a systemd timer that keeps the latest
-configured Git commit available as `protected/devel` for `ubuntu22-amd64` and
-`ubuntu24-amd64`.
+configured Git commit available as `protected/devel` for `ubuntu22-amd64`,
+`ubuntu24-amd64`, and `ubuntu26-amd64`.
 This is the normal path for devel artifacts: after pushing to the configured
 branch, wait for the timer instead of starting `run-protected-artifact-builder-job.sh`
 or `Build Artifacts` manually.

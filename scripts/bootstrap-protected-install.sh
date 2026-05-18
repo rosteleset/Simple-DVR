@@ -938,6 +938,7 @@ profile = builder.get("profile")
 profile_targets = {
     "ubuntu22": ("ubuntu", "22.04"),
     "ubuntu24": ("ubuntu", "24.04"),
+    "ubuntu26": ("ubuntu", "26.04"),
     "debian12": ("debian", "12"),
     "debian13": ("debian", "13"),
 }

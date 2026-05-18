@@ -113,6 +113,9 @@ Bootstrap installer:
   сохраняет anchor metadata;
 - ставит release в `/opt/sesame-dvr/releases/<build-id>` и переключает
   `/opt/sesame-dvr/current`;
+- после успешного smoke удаляет старые
+  `/opt/sesame-dvr/releases/<build-id>`, оставляя текущий release, rollback
+  release и последние `SESAME_DVR_RELEASES_KEEP` версий; default `5`;
 - создает/обновляет systemd units;
 - устанавливает helpers:
   `/usr/local/sbin/sesame-dvr-update`,
@@ -165,11 +168,14 @@ scripts/run-protected-artifact-builder-job.sh \
   --artifact-signing-key /var/lib/sesame-dvr-artifact-signing/release-signing.pem
 ```
 
-Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`.
+Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`,
+включая `ubuntu22-amd64`, `ubuntu24-amd64`, `ubuntu26-amd64`,
+`debian12-amd64` и `debian13-amd64`.
 `arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
 нет клиента на такой архитектуре.
-Обычные `protected/devel ubuntu22-amd64` и `protected/devel ubuntu24-amd64` не
-требуют ручной сборки: на `license.sesameware.com` их поддерживает актуальными
+Обычные `protected/devel ubuntu22-amd64`, `protected/devel ubuntu24-amd64` и
+`protected/devel ubuntu26-amd64` не требуют ручной сборки: на
+`license.sesameware.com` их поддерживает актуальными
 `sesame-dvr-auto-devel-build.timer`. Ручные builder-команды нужны для release,
 полной matrix, forced rebuild и support/debug случаев.
 
@@ -387,6 +393,12 @@ sudo tar -C / -czf /root/sesame-dvr-state-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.
 /var/dvr/onvif-events                   centralized ONVIF events
 /var/dvr/tmp                            installer/update temp
 ```
+
+Старые installed releases не копятся бесконечно: official installer запускает
+cleanup после успешного smoke. По умолчанию он сохраняет 5 newest release
+directories, плюс active `/opt/sesame-dvr/current` и release для rollback.
+Настройка: `SESAME_DVR_RELEASES_KEEP=<count>` или install option
+`--keep-releases <count>`. Значение `0` отключает pruning.
 
 Systemd units для split runtime должны сохранять разные Erlang node names:
 `RELEASE_NODE=sesame_dvr` для `sesame-dvr` и
