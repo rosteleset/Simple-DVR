@@ -34,6 +34,8 @@ defmodule SesameDvr.Web.ConfigController do
     token = ManagementToken.generate()
 
     with {:ok, config} <- Store.update_global_config(%{"managementToken" => token}) do
+      sync_management_token_env(token)
+
       EventLogStore.append(:info, "Management token rotated", %{
         source: "config",
         event: "management_token_rotated"
@@ -46,6 +48,65 @@ defmodule SesameDvr.Web.ConfigController do
     else
       {:error, reason} -> send_error(conn, reason)
     end
+  end
+
+  defp sync_management_token_env(token) when is_binary(token) and token != "" do
+    path = management_env_file_path()
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         {:ok, current} <- read_optional_file(path),
+         :ok <- File.write(path, update_env_file(current, "SESAME_DVR_MANAGEMENT_TOKEN", token)),
+         :ok <- File.chmod(path, 0o640) do
+      :ok
+    else
+      {:error, reason} ->
+        EventLogStore.append(:warn, "Management token env sync failed", %{
+          source: "config",
+          event: "management_token_env_sync_failed",
+          path: path,
+          reason: inspect(reason)
+        })
+
+        :ok
+    end
+  end
+
+  defp sync_management_token_env(_token), do: :ok
+
+  defp management_env_file_path do
+    System.get_env("SESAME_DVR_ENV_FILE") ||
+      Path.join(SesameDvr.state_dir(), "sesame-dvr.env")
+  end
+
+  defp read_optional_file(path) do
+    case File.read(path) do
+      {:ok, data} -> {:ok, data}
+      {:error, :enoent} -> {:ok, ""}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp update_env_file(data, key, value) do
+    prefix = key <> "="
+
+    lines =
+      data
+      |> String.split("\n", trim: false)
+      |> Enum.reject(&(String.trim_leading(&1) |> String.starts_with?(prefix)))
+      |> trim_trailing_blank_lines()
+
+    Enum.join(lines ++ [prefix <> env_quote(value)], "\n") <> "\n"
+  end
+
+  defp trim_trailing_blank_lines(lines) do
+    lines
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1 == ""))
+    |> Enum.reverse()
+  end
+
+  defp env_quote(value) do
+    "'" <> String.replace(value, "'", "'\\''") <> "'"
   end
 
   defp read_json_object(conn) do

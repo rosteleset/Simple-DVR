@@ -40,6 +40,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
     old_rules_path = System.get_env("SESAME_DVR_FFMPEG_ARGS_RULES_PATH")
+    old_state_dir = System.get_env("SESAME_DVR_STATE_DIR")
+    old_env_file = System.get_env("SESAME_DVR_ENV_FILE")
     old_management_token_env = System.get_env("SESAME_DVR_MANAGEMENT_TOKEN")
 
     old_management_allow_remote_env =
@@ -53,6 +55,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
     File.write!(config_path, Jason.encode!(Writer.to_map(config)))
     System.put_env("SESAME_DVR_CONFIG_PATH", config_path)
     System.put_env("SESAME_DVR_FFMPEG_ARGS_RULES_PATH", rules_path)
+    System.delete_env("SESAME_DVR_STATE_DIR")
+    System.delete_env("SESAME_DVR_ENV_FILE")
     System.delete_env("SESAME_DVR_MANAGEMENT_TOKEN")
     System.delete_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
     Application.delete_env(:sesame_dvr, :management_token)
@@ -71,6 +75,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
       restore_env("SESAME_DVR_FFMPEG_ARGS_RULES_PATH", old_rules_path)
+      restore_env("SESAME_DVR_STATE_DIR", old_state_dir)
+      restore_env("SESAME_DVR_ENV_FILE", old_env_file)
       restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
       restore_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
       restore_app_env(:management_token, old_management_token)
@@ -1319,6 +1325,11 @@ defmodule SesameDvr.Web.StreamControllerTest do
     Application.put_env(:sesame_dvr, :management_token, "old-token")
     Application.put_env(:sesame_dvr, :management_allow_remote, true)
 
+    env_file =
+      Path.join(System.tmp_dir!(), "sms_stream_api_env_#{System.unique_integer([:positive])}.env")
+
+    System.put_env("SESAME_DVR_ENV_FILE", env_file)
+
     rotate_conn =
       conn(:post, "/api/admin/management-token/rotate", Jason.encode!(%{}))
       |> put_json_content_type()
@@ -1344,6 +1355,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     refute persisted["managementTokenHash"] == new_token
     refute Map.has_key?(persisted, "managementToken")
     assert ManagementToken.verify_token(new_token, persisted["managementTokenHash"])
+    assert File.read!(env_file) =~ "SESAME_DVR_MANAGEMENT_TOKEN='#{new_token}'"
 
     old_token_conn =
       conn(:get, "/api/config")
@@ -1360,6 +1372,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
       |> Router.call([])
 
     assert new_token_conn.status == 200
+
+    File.rm(env_file)
   end
 
   test "remote management requires explicit allow flag and token" do

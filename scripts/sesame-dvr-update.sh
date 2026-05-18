@@ -40,6 +40,7 @@ ROLLBACK_PREVIOUS=0
 KEEP_WORK_DIR=0
 SKIP_LICENSE_PRECHECK=0
 WAIT_SECONDS="60"
+MANAGEMENT_TOKEN="${SESAME_DVR_MANAGEMENT_TOKEN:-}"
 INSTALLER_ARGS=()
 PUBLISH_SERVICE_MODE="auto"
 PUBLISH_SERVICE_ARGS_APPENDED=0
@@ -85,6 +86,7 @@ Options:
   --tmp-dir PATH                Default: $TMP_DIR
   --service NAME                Default: $SERVICE
   --port PORT                   Local runtime HTTP port. Default: $PORT
+  --management-token TOKEN      Token for current-license precheck and installer smoke.
   --publish-service             Refresh managed nginx publication during update.
                                 If omitted, an existing installer-managed
                                 /etc/nginx/sites-available/sesame-dvr.conf is
@@ -452,6 +454,12 @@ while [[ $# -gt 0 ]]; do
     --port)
       require_arg "$1" "${2:-}"
       PORT="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --management-token)
+      require_arg "$1" "${2:-}"
+      MANAGEMENT_TOKEN="$2"
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;
@@ -886,7 +894,7 @@ check_current_license() {
   fi
 
   local body="$WORK_DIR/current-license.json"
-  local token="${SESAME_DVR_MANAGEMENT_TOKEN:-}"
+  local token="${MANAGEMENT_TOKEN:-${SESAME_DVR_MANAGEMENT_TOKEN:-}}"
   local env_file="${SESAME_DVR_ENV_FILE:-$STATE_DIR/sesame-dvr.env}"
   local curl_args=(-sS -o "$body" -w '%{http_code}' --max-time 8)
 
