@@ -163,6 +163,8 @@
     onvifAgentCollectors: [],
     onvifAgentCollectorsLoading: false,
     onvifAgentCollectorsError: null,
+    onvifAgentCollectorsPage: 1,
+    onvifAgentCollectorsPageSize: 50,
     onvifCapabilitiesExpanded: loadBooleanSetting(ONVIF_CAPABILITIES_EXPANDED_KEY, true),
     onvifCapabilitiesChecking: false,
     onvifEvents: [],
@@ -416,6 +418,12 @@
     onvifCollectors: document.getElementById("onvif-collectors"),
     refreshOnvifAgentCollectors: document.getElementById("refresh-onvif-agent-collectors"),
     onvifAgentCollectorsSummary: document.getElementById("onvif-agent-collectors-summary"),
+    onvifAgentCollectorsPaginationInfo: document.getElementById("onvif-agent-collectors-pagination-info"),
+    firstOnvifAgentCollectorsPage: document.getElementById("first-onvif-agent-collectors-page"),
+    prevOnvifAgentCollectorsPage: document.getElementById("prev-onvif-agent-collectors-page"),
+    nextOnvifAgentCollectorsPage: document.getElementById("next-onvif-agent-collectors-page"),
+    lastOnvifAgentCollectorsPage: document.getElementById("last-onvif-agent-collectors-page"),
+    onvifAgentCollectorsPageSize: document.getElementById("onvif-agent-collectors-page-size"),
     onvifAgentCollectors: document.getElementById("onvif-agent-collectors"),
     stopSelectedOnvifCollectors: document.getElementById("stop-selected-onvif-collectors"),
     stopAllOnvifCollectors: document.getElementById("stop-all-onvif-collectors"),
@@ -7281,9 +7289,11 @@
 
       state.agents = agents;
       state.onvifAgentCollectors = onvifAgentCollectorRows(agents, streams);
+      clampOnvifAgentCollectorsPage();
     } catch (error) {
       state.onvifAgentCollectors = [];
       state.onvifAgentCollectorsError = error.message || String(error);
+      clampOnvifAgentCollectorsPage(0);
     } finally {
       state.onvifAgentCollectorsLoading = false;
       renderOnvifAgentCollectors();
@@ -7432,6 +7442,8 @@
     if (!els.onvifAgentCollectors) return;
 
     const rows = state.onvifAgentCollectors || [];
+    clampOnvifAgentCollectorsPage(rows.length);
+    const pageRows = pagedOnvifAgentCollectors(rows);
     const running = rows.filter((row) => row.status && row.status.running === true).length;
     const errors = rows.filter((row) => agentOnvifStatusHasError(row.status)).length;
     const suffix = state.onvifAgentCollectorsLoading
@@ -7454,6 +7466,7 @@
     if (els.refreshOnvifAgentCollectors) {
       els.refreshOnvifAgentCollectors.disabled = state.onvifAgentCollectorsLoading;
     }
+    renderOnvifAgentCollectorsPagination(rows.length, state.onvifAgentCollectorsLoading);
 
     els.onvifAgentCollectors.innerHTML = "";
 
@@ -7477,7 +7490,7 @@
       return;
     }
 
-    for (const row of rows) {
+    for (const row of pageRows) {
       els.onvifAgentCollectors.appendChild(onvifAgentCollectorRow(row));
     }
   }
@@ -7608,6 +7621,42 @@
     ].filter(Boolean);
 
     return values.length > 0 ? values.join(" · ") : "-";
+  }
+
+  function pagedOnvifAgentCollectors(rows = state.onvifAgentCollectors) {
+    const start = (state.onvifAgentCollectorsPage - 1) * state.onvifAgentCollectorsPageSize;
+    return rows.slice(start, start + state.onvifAgentCollectorsPageSize);
+  }
+
+  function totalOnvifAgentCollectorsPages(count = state.onvifAgentCollectors.length) {
+    return Math.max(1, Math.ceil(count / state.onvifAgentCollectorsPageSize));
+  }
+
+  function clampOnvifAgentCollectorsPage(count = state.onvifAgentCollectors.length) {
+    const pages = totalOnvifAgentCollectorsPages(count);
+    state.onvifAgentCollectorsPage = Math.min(Math.max(state.onvifAgentCollectorsPage, 1), pages);
+  }
+
+  function renderOnvifAgentCollectorsPagination(count, busy) {
+    const pages = totalOnvifAgentCollectorsPages(count);
+    const hasRows = count > 0;
+    const start = hasRows ? (state.onvifAgentCollectorsPage - 1) * state.onvifAgentCollectorsPageSize + 1 : 0;
+    const end = hasRows ? Math.min(count, state.onvifAgentCollectorsPage * state.onvifAgentCollectorsPageSize) : 0;
+
+    if (els.onvifAgentCollectorsPaginationInfo) {
+      els.onvifAgentCollectorsPaginationInfo.textContent = tr("paginationInfo", "{start}-{end} из {count} · стр. {page}/{pages}", {
+        start,
+        end,
+        count,
+        page: state.onvifAgentCollectorsPage,
+        pages
+      });
+    }
+    if (els.firstOnvifAgentCollectorsPage) els.firstOnvifAgentCollectorsPage.disabled = !hasRows || state.onvifAgentCollectorsPage <= 1 || busy;
+    if (els.prevOnvifAgentCollectorsPage) els.prevOnvifAgentCollectorsPage.disabled = !hasRows || state.onvifAgentCollectorsPage <= 1 || busy;
+    if (els.nextOnvifAgentCollectorsPage) els.nextOnvifAgentCollectorsPage.disabled = !hasRows || state.onvifAgentCollectorsPage >= pages || busy;
+    if (els.lastOnvifAgentCollectorsPage) els.lastOnvifAgentCollectorsPage.disabled = !hasRows || state.onvifAgentCollectorsPage >= pages || busy;
+    if (els.onvifAgentCollectorsPageSize) els.onvifAgentCollectorsPageSize.value = String(state.onvifAgentCollectorsPageSize);
   }
 
   function pagedOnvifEventCollectors(collectors = state.onvifEventCollectors) {
@@ -9925,6 +9974,19 @@
     renderOnvifEventCollectors();
   }
 
+  function setOnvifAgentCollectorsPage(page) {
+    state.onvifAgentCollectorsPage = Math.max(1, Math.min(page, totalOnvifAgentCollectorsPages()));
+    renderOnvifAgentCollectors();
+  }
+
+  function setOnvifAgentCollectorsPageSize(value) {
+    const parsed = Number(value);
+    if (!STREAM_PAGE_SIZE_OPTIONS.includes(parsed)) return;
+    state.onvifAgentCollectorsPageSize = parsed;
+    state.onvifAgentCollectorsPage = 1;
+    renderOnvifAgentCollectors();
+  }
+
   function setOnvifEventsPage(page) {
     state.onvifEventsPage = Math.max(1, Math.min(page, state.onvifEventsTotalPages || 1));
     guarded(() => loadOnvifEvents());
@@ -10340,6 +10402,11 @@
     if (els.nextOnvifCollectorsPage) els.nextOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(state.onvifEventCollectorsPage + 1));
     if (els.lastOnvifCollectorsPage) els.lastOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(totalOnvifEventCollectorsPages()));
     if (els.onvifCollectorsPageSize) els.onvifCollectorsPageSize.addEventListener("change", () => setOnvifCollectorsPageSize(els.onvifCollectorsPageSize.value));
+    if (els.firstOnvifAgentCollectorsPage) els.firstOnvifAgentCollectorsPage.addEventListener("click", () => setOnvifAgentCollectorsPage(1));
+    if (els.prevOnvifAgentCollectorsPage) els.prevOnvifAgentCollectorsPage.addEventListener("click", () => setOnvifAgentCollectorsPage(state.onvifAgentCollectorsPage - 1));
+    if (els.nextOnvifAgentCollectorsPage) els.nextOnvifAgentCollectorsPage.addEventListener("click", () => setOnvifAgentCollectorsPage(state.onvifAgentCollectorsPage + 1));
+    if (els.lastOnvifAgentCollectorsPage) els.lastOnvifAgentCollectorsPage.addEventListener("click", () => setOnvifAgentCollectorsPage(totalOnvifAgentCollectorsPages()));
+    if (els.onvifAgentCollectorsPageSize) els.onvifAgentCollectorsPageSize.addEventListener("change", () => setOnvifAgentCollectorsPageSize(els.onvifAgentCollectorsPageSize.value));
     if (els.stopSelectedOnvifCollectors) els.stopSelectedOnvifCollectors.addEventListener("click", () => guarded(stopSelectedOnvifCollectors));
     if (els.stopAllOnvifCollectors) els.stopAllOnvifCollectors.addEventListener("click", () => guarded(stopAllOnvifCollectors));
     if (els.onvifCollectors) {
