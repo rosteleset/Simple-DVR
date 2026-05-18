@@ -1241,6 +1241,88 @@ defmodule SesameDvr.Web.AgentControllerTest do
     :ok = SesameDvr.Camera.Manager.stop("agent-reconnect-stream")
   end
 
+  test "stream create and enable dispatch media commands to an agent-backed push camera" do
+    _secret = create_enrolled_agent!("agt-stream-runtime")
+    {:ok, agent} = Store.fetch_agent("agt-stream-runtime")
+
+    assert {:push, {:text, _welcome_json}, _state} = AgentSocket.init(%{agent: agent})
+
+    create_conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => "agent-created-stream",
+          "sourceType" => "push",
+          "enabled" => true,
+          "push" => %{
+            "transport" => "rtmp",
+            "publisherKind" => "agent",
+            "streamName" => "agent-created-stream",
+            "agentId" => "agt-stream-runtime",
+            "agentCameraId" => "cam-created"
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> put_req_header("x-forwarded-proto", "https")
+      |> put_req_header("x-forwarded-host", "dvr.example.com")
+      |> Router.call([])
+
+    assert create_conn.status == 201
+
+    assert_receive {:agent_command,
+                    %{
+                      command: "start_media",
+                      payload: %{
+                        "agentCameraId" => "cam-created",
+                        "publish" => %{"url" => create_publish_url}
+                      }
+                    }}
+
+    assert String.starts_with?(
+             create_publish_url,
+             "rtmp://dvr.example.com/push/agent-created-stream"
+           )
+
+    :ok = SesameDvr.Camera.Manager.stop("agent-created-stream")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | cameras:
+            Enum.map(
+              config.cameras,
+              &if(&1.name == "agent-created-stream", do: %{&1 | enabled: false}, else: &1)
+            )
+      }
+    end)
+
+    enable_conn =
+      conn(:post, "/api/streams/agent-created-stream/enable")
+      |> put_req_header("x-forwarded-proto", "https")
+      |> put_req_header("x-forwarded-host", "dvr.example.com")
+      |> Router.call([])
+
+    assert enable_conn.status == 200
+
+    assert_receive {:agent_command,
+                    %{
+                      command: "restart_media",
+                      payload: %{
+                        "agentCameraId" => "cam-created",
+                        "publish" => %{"url" => enable_publish_url}
+                      }
+                    }}
+
+    assert String.starts_with?(
+             enable_publish_url,
+             "rtmp://dvr.example.com/push/agent-created-stream"
+           )
+
+    :ok = SesameDvr.Camera.Manager.stop("agent-created-stream")
+  end
+
   test "ONVIF event commands persist desired collector state" do
     _secret = create_enrolled_agent!("agt-onvif-desired")
     {:ok, agent} = Store.fetch_agent("agt-onvif-desired")

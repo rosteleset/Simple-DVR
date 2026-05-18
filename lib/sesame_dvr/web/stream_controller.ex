@@ -49,7 +49,7 @@ defmodule SesameDvr.Web.StreamController do
 
   def bulk(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, job} <- Streams.bulk(body) do
+         {:ok, job} <- Streams.bulk(body, base_url: base_url(conn)) do
       ControllerHelpers.send_json(conn, 202, job)
     else
       {:error, reason, conn} -> send_error(conn, reason)
@@ -66,7 +66,7 @@ defmodule SesameDvr.Web.StreamController do
 
   def create(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, stream} <- Streams.add(body) do
+         {:ok, stream} <- Streams.add(body, base_url: base_url(conn)) do
       ControllerHelpers.send_json(conn, 201, stream)
     else
       {:error, reason, conn} -> send_error(conn, reason)
@@ -76,7 +76,7 @@ defmodule SesameDvr.Web.StreamController do
 
   def update(conn, name) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, stream} <- Streams.modify(name, body) do
+         {:ok, stream} <- Streams.modify(name, body, base_url: base_url(conn)) do
       ControllerHelpers.send_json(conn, 200, stream)
     else
       {:error, reason, conn} -> send_error(conn, reason)
@@ -123,14 +123,14 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   def enable(conn, name) do
-    case Streams.enable(name) do
+    case Streams.enable(name, base_url: base_url(conn)) do
       {:ok, stream} -> ControllerHelpers.send_json(conn, 200, stream)
       {:error, reason} -> send_error(conn, reason)
     end
   end
 
   def disable(conn, name) do
-    case Streams.disable(name) do
+    case Streams.disable(name, base_url: base_url(conn)) do
       {:ok, stream} -> ControllerHelpers.send_json(conn, 200, stream)
       {:error, reason} -> send_error(conn, reason)
     end

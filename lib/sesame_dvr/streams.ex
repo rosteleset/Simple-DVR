@@ -144,8 +144,10 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def bulk(%{"action" => action, "names" => names} = payload)
-      when is_binary(action) and is_list(names) do
+  def bulk(payload, opts \\ [])
+
+  def bulk(%{"action" => action, "names" => names} = payload, opts)
+      when is_binary(action) and is_list(names) and is_list(opts) do
     with {:ok, normalized_action} <- normalize_bulk_action(action),
          {:ok, normalized_names} <- normalize_bulk_names(names),
          {:ok, job} <- BulkJobStore.create(normalized_action, normalized_names) do
@@ -161,7 +163,7 @@ defmodule SesameDvr.Streams do
       })
 
       case Task.Supervisor.start_child(SesameDvr.BulkTaskSupervisor, fn ->
-             run_bulk_job(job.id, run_action, normalized_names)
+             run_bulk_job(job.id, run_action, normalized_names, opts)
            end) do
         {:ok, _pid} ->
           {:ok, job}
@@ -173,17 +175,17 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def bulk(_payload), do: {:error, :invalid_bulk_payload}
+  def bulk(_payload, _opts), do: {:error, :invalid_bulk_payload}
 
   def bulk_job(id) when is_binary(id), do: BulkJobStore.get(id)
 
-  def add(raw_camera) when is_map(raw_camera) do
+  def add(raw_camera, opts \\ []) when is_map(raw_camera) and is_list(opts) do
     with {:ok, camera} <- build_camera(raw_camera),
          :ok <- validate_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
          :ok <- validate_source_license(camera),
          {:ok, camera} <- Store.add_camera(camera),
-         :ok <- Manager.ensure_started(camera) do
+         :ok <- ensure_added_runtime(camera, opts) do
       EventLogStore.append(:info, "Stream added: #{camera.name}", %{
         source: "streams",
         event: "stream_added",
@@ -195,7 +197,8 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def modify(name, raw_patch) when is_binary(name) and is_map(raw_patch) do
+  def modify(name, raw_patch, opts \\ [])
+      when is_binary(name) and is_map(raw_patch) and is_list(opts) do
     with {:ok, existing} <- fetch_camera_config(name),
          {:ok, merged} <- merge_camera(existing, raw_patch, name),
          {:ok, camera} <- build_camera(merged),
@@ -204,7 +207,7 @@ defmodule SesameDvr.Streams do
          :ok <- validate_source_license(camera),
          restart_ingest = ingest_restart_required?(existing, camera),
          {:ok, camera} <- Store.update_camera(camera),
-         :ok <- maybe_restart_ingest(camera, restart_ingest) do
+         :ok <- maybe_restart_ingest(camera, restart_ingest, opts) do
       EventLogStore.append(:info, "Stream modified: #{camera.name}", %{
         source: "streams",
         event: "stream_modified",
@@ -446,8 +449,11 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def enable(name) when is_binary(name), do: set_enabled(name, true)
-  def disable(name) when is_binary(name), do: set_enabled(name, false)
+  def enable(name, opts \\ []) when is_binary(name) and is_list(opts),
+    do: set_enabled(name, true, opts)
+
+  def disable(name, opts \\ []) when is_binary(name) and is_list(opts),
+    do: set_enabled(name, false, opts)
 
   def stream_status(%Camera{} = camera) do
     stream_status(
@@ -951,10 +957,10 @@ defmodule SesameDvr.Streams do
 
   defp segment_stale_after_seconds(_segment_duration), do: 60
 
-  defp set_enabled(name, enabled) do
+  defp set_enabled(name, enabled, opts) do
     with {:ok, camera} <- Store.set_camera_enabled(name, enabled),
          :ok <- clear_runtime_override(name),
-         :ok <- Manager.restart(camera) do
+         :ok <- apply_enabled_runtime(camera, enabled, opts) do
       EventLogStore.append(
         :info,
         "Stream #{if(enabled, do: "enabled", else: "disabled")}: #{camera.name}",
@@ -975,7 +981,7 @@ defmodule SesameDvr.Streams do
     :ok
   end
 
-  defp start_stream_runtime(camera, opts \\ [])
+  defp start_stream_runtime(camera, opts)
 
   defp start_stream_runtime(
          %Camera{source_type: "push", push: %{publisher_kind: "agent"}} = camera,
@@ -986,7 +992,7 @@ defmodule SesameDvr.Streams do
 
   defp start_stream_runtime(%Camera{} = camera, _opts), do: Manager.start_runtime(camera)
 
-  defp stop_stream_runtime(camera, opts \\ [])
+  defp stop_stream_runtime(camera, opts)
 
   defp stop_stream_runtime(
          %Camera{source_type: "push", push: %{publisher_kind: "agent"}} = camera,
@@ -1055,6 +1061,17 @@ defmodule SesameDvr.Streams do
     end)
   end
 
+  defp ensure_added_runtime(%Camera{enabled: true} = camera, opts),
+    do: start_stream_runtime(camera, opts)
+
+  defp ensure_added_runtime(%Camera{} = camera, _opts), do: Manager.ensure_started(camera)
+
+  defp apply_enabled_runtime(%Camera{} = camera, true, opts),
+    do: restart_stream_runtime(camera, opts)
+
+  defp apply_enabled_runtime(%Camera{} = camera, false, opts),
+    do: stop_stream_runtime(camera, opts)
+
   defp validate_external_push_camera(%Camera{
          source_type: "push",
          push: %{publisher_kind: "external"}
@@ -1072,13 +1089,16 @@ defmodule SesameDvr.Streams do
 
   defp validate_source_license(%Camera{}), do: :ok
 
-  defp maybe_restart_ingest(%Camera{} = camera, true), do: Manager.restart(camera)
-  defp maybe_restart_ingest(%Camera{}, false), do: :ok
+  defp maybe_restart_ingest(%Camera{enabled: true} = camera, true, opts),
+    do: restart_stream_runtime(camera, opts)
 
-  defp bulk_one(action, name) do
+  defp maybe_restart_ingest(%Camera{} = camera, true, opts), do: stop_stream_runtime(camera, opts)
+  defp maybe_restart_ingest(%Camera{}, false, _opts), do: :ok
+
+  defp bulk_one(action, name, opts) do
     try do
       action
-      |> run_bulk_action(name)
+      |> run_bulk_action(name, opts)
       |> case do
         {:ok, result} -> %{name: name, status: "ok", result: result}
         {:error, reason} -> %{name: name, status: "error", error: error_code(reason)}
@@ -1092,7 +1112,7 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp run_bulk_job(job_id, action, names) do
+  defp run_bulk_job(job_id, action, names, opts) do
     BulkJobStore.mark_running(job_id)
 
     EventLogStore.append(:info, "Bulk stream action started: #{action}", %{
@@ -1104,7 +1124,7 @@ defmodule SesameDvr.Streams do
     })
 
     try do
-      run_bulk_names(job_id, action, names)
+      run_bulk_names(job_id, action, names, opts)
 
       BulkJobStore.finish(job_id)
 
@@ -1140,17 +1160,17 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp run_bulk_action("start", name), do: start(name)
-  defp run_bulk_action("enable", name), do: enable(name)
-  defp run_bulk_action("stop", name), do: stop(name)
-  defp run_bulk_action("disable", name), do: disable(name)
-  defp run_bulk_action("delete", name), do: delete(name)
-  defp run_bulk_action("delete_purge", name), do: delete(name, purge_archive: true)
+  defp run_bulk_action("start", name, opts), do: start(name, opts)
+  defp run_bulk_action("enable", name, opts), do: enable(name, opts)
+  defp run_bulk_action("stop", name, opts), do: stop(name, opts)
+  defp run_bulk_action("disable", name, opts), do: disable(name, opts)
+  defp run_bulk_action("delete", name, _opts), do: delete(name)
+  defp run_bulk_action("delete_purge", name, _opts), do: delete(name, purge_archive: true)
 
-  defp run_bulk_names(job_id, action, names) when action in ["start", "stop"] do
+  defp run_bulk_names(job_id, action, names, opts) when action in ["start", "stop"] do
     names
     |> Task.async_stream(
-      fn name -> bulk_one_runtime(action, name) end,
+      fn name -> bulk_one_runtime(action, name, opts) end,
       max_concurrency: bulk_runtime_concurrency(),
       timeout: :infinity,
       ordered: false
@@ -1168,7 +1188,7 @@ defmodule SesameDvr.Streams do
     end)
   end
 
-  defp run_bulk_names(job_id, action, names) when action in ["enable", "disable"] do
+  defp run_bulk_names(job_id, action, names, opts) when action in ["enable", "disable"] do
     enabled = action == "enable"
 
     case Store.set_cameras_enabled(names, enabled) do
@@ -1183,7 +1203,7 @@ defmodule SesameDvr.Streams do
 
         cameras
         |> Task.async_stream(
-          fn camera -> bulk_one_config_runtime(action, camera) end,
+          fn camera -> bulk_one_config_runtime(action, camera, opts) end,
           max_concurrency: bulk_runtime_concurrency(),
           timeout: :infinity,
           ordered: false
@@ -1211,16 +1231,16 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp run_bulk_names(job_id, action, names) do
+  defp run_bulk_names(job_id, action, names, opts) do
     Enum.each(names, fn name ->
-      BulkJobStore.append_result(job_id, bulk_one(action, name))
+      BulkJobStore.append_result(job_id, bulk_one(action, name, opts))
     end)
   end
 
-  defp bulk_one_runtime(action, name) do
+  defp bulk_one_runtime(action, name, opts) do
     try do
       action
-      |> run_bulk_runtime_action(name)
+      |> run_bulk_runtime_action(name, opts)
       |> case do
         {:ok, result} -> %{name: name, status: "ok", result: result}
         {:error, reason} -> %{name: name, status: "error", error: error_code(reason)}
@@ -1234,10 +1254,10 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp bulk_one_config_runtime(action, %Camera{} = camera) do
+  defp bulk_one_config_runtime(action, %Camera{} = camera, opts) do
     try do
       action
-      |> run_bulk_config_runtime_action(camera)
+      |> run_bulk_config_runtime_action(camera, opts)
       |> case do
         {:ok, result} -> %{name: camera.name, status: "ok", result: result}
         {:error, reason} -> %{name: camera.name, status: "error", error: error_code(reason)}
@@ -1251,10 +1271,10 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp run_bulk_runtime_action("start", name) do
+  defp run_bulk_runtime_action("start", name, opts) do
     with {:ok, camera} <- Store.fetch_camera(name),
          :ok <- temporarily_set_runtime(camera, :started),
-         :ok <- start_stream_runtime(camera) do
+         :ok <- start_stream_runtime(camera, opts) do
       EventLogStore.append(:info, "Stream runtime started: #{camera.name}", %{
         source: "streams",
         event: "stream_runtime_started",
@@ -1273,9 +1293,9 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp run_bulk_runtime_action("stop", name) do
+  defp run_bulk_runtime_action("stop", name, opts) do
     with {:ok, camera} <- Store.fetch_camera(name),
-         :ok <- stop_stream_runtime(camera) do
+         :ok <- stop_stream_runtime(camera, opts) do
       RuntimeState.set(name, :stopped)
 
       EventLogStore.append(:info, "Stream runtime stopped: #{camera.name}", %{
@@ -1291,11 +1311,11 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp run_bulk_config_runtime_action(action, %Camera{} = camera)
+  defp run_bulk_config_runtime_action(action, %Camera{} = camera, opts)
        when action in ["enable", "disable"] do
     clear_runtime_override(camera.name)
 
-    with :ok <- Manager.restart(camera) do
+    with :ok <- apply_enabled_runtime(camera, action == "enable", opts) do
       EventLogStore.append(
         :info,
         "Stream #{if(action == "enable", do: "enabled", else: "disabled")}: #{camera.name}",
