@@ -128,6 +128,8 @@
     sessions: null,
     agents: [],
     selectedAgentId: null,
+    agentCreatingNew: false,
+    agentFormDirty: false,
     agentCameras: [],
     agentCommands: [],
     agentLogs: [],
@@ -6189,14 +6191,16 @@
     try {
       const data = await api("/api/agents");
       state.agents = Array.isArray(data.agents) ? data.agents : [];
-      if (!state.selectedAgentId && state.agents.length > 0) {
-        state.selectedAgentId = state.agents[0].id;
-      }
-      if (state.selectedAgentId && !state.agents.some((agent) => agent.id === state.selectedAgentId)) {
-        state.selectedAgentId = state.agents[0] ? state.agents[0].id : null;
-      }
-      if (state.selectedAgentId) {
-        await loadAgentDetail(state.selectedAgentId, { renderList: false });
+      if (!agentFormHasLocalDraft()) {
+        if (!state.selectedAgentId && state.agents.length > 0) {
+          state.selectedAgentId = state.agents[0].id;
+        }
+        if (state.selectedAgentId && !state.agents.some((agent) => agent.id === state.selectedAgentId)) {
+          state.selectedAgentId = state.agents[0] ? state.agents[0].id : null;
+        }
+        if (state.selectedAgentId) {
+          await loadAgentDetail(state.selectedAgentId, { renderList: false });
+        }
       }
       renderAgents();
     } catch (error) {
@@ -6204,7 +6208,7 @@
         els.agentList.innerHTML = "";
         renderAgentEmpty(els.agentList, error.message || String(error));
       }
-      renderAgentDetail(null);
+      if (!agentFormHasLocalDraft()) renderAgentDetail(null);
     } finally {
       state.agentsLoading = false;
     }
@@ -6228,6 +6232,7 @@
     state.agentCommands = Array.isArray(commandsData.commands) ? commandsData.commands : [];
     state.agentLogs = Array.isArray(logsData.logs) ? logsData.logs : [];
     upsertAgent(agent);
+    markAgentFormClean();
     renderAgentDetail(agent);
     if (options.renderList !== false) renderAgents();
   }
@@ -6248,7 +6253,7 @@
     els.agentList.innerHTML = "";
     if (state.agents.length === 0) {
       renderAgentEmpty(els.agentList, tr("noAgents", "Агентов нет"));
-      renderAgentDetail(null);
+      if (!agentFormHasLocalDraft()) renderAgentDetail(null);
       return;
     }
 
@@ -6276,22 +6281,43 @@
     els.agentList.appendChild(fragment);
   }
 
-  function renderAgentDetail(agent) {
+  function agentFormHasLocalDraft() {
+    return Boolean(state.agentCreatingNew || state.agentFormDirty);
+  }
+
+  function markAgentFormClean() {
+    state.agentCreatingNew = false;
+    state.agentFormDirty = false;
+  }
+
+  function renderAgentDetail(agent, options = {}) {
     if (!els.agentTitle) return;
     const selected = agent || agentById(state.selectedAgentId);
     const hasAgent = Boolean(selected);
-    els.agentTitle.textContent = selected ? selected.name || selected.id : "-";
+    const creatingNew = state.agentCreatingNew && !hasAgent;
+    els.agentTitle.textContent = selected
+      ? selected.name || selected.id
+      : creatingNew
+        ? tr("newAgent", "Новый агент")
+        : "-";
     els.agentMeta.textContent = selected
       ? agentDetailMeta(selected)
-      : tr("selectAgent", "Выберите агента");
+      : creatingNew
+        ? tr("fillAgentForm", "Заполните параметры агента")
+        : tr("selectAgent", "Выберите агента");
     els.agentStatus.textContent = selected ? selected.status || "unknown" : "-";
     els.agentStatus.className = `pill ${selected && selected.status === "online" ? "is-good" : selected && selected.enabled === false ? "is-bad" : ""}`;
+    const shouldPopulateForm = Boolean(options.resetForm || hasAgent || !state.agentFormDirty);
     els.agentId.disabled = hasAgent;
-    els.agentId.value = selected ? selected.id : "";
-    els.agentName.value = selected ? selected.name || "" : "";
-    els.agentPassword.value = "";
-    els.agentCapabilities.value = selected && Array.isArray(selected.capabilities) ? selected.capabilities.join(", ") : "";
-    els.agentEnabled.checked = selected ? selected.enabled !== false : true;
+    if (shouldPopulateForm) {
+      els.agentId.value = selected ? selected.id : "";
+      els.agentName.value = selected ? selected.name || "" : "";
+      els.agentPassword.value = "";
+      els.agentCapabilities.value = selected && Array.isArray(selected.capabilities)
+        ? selected.capabilities.join(", ")
+        : "";
+      els.agentEnabled.checked = selected ? selected.enabled !== false : true;
+    }
     const licenseError = licenseFeatureError("edge_agent");
     const agentMissingError = hasAgent ? "" : tr("agentNotSelected", "Агент не выбран");
     const configActionError = licenseError || agentMissingError;
@@ -6461,6 +6487,7 @@
       : await jsonApi("/api/agents", "POST", payload);
     const agent = result.agent;
     state.selectedAgentId = agent && agent.id ? agent.id : payload.id;
+    markAgentFormClean();
     if (result.enrollment && result.enrollment.enrollmentPasswordStored) {
       toast(tr("agentCreatedWithEnrollmentPassword", "Агент создан, enrollment password сохранён"));
     } else {
@@ -6477,6 +6504,7 @@
     const result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/enrollment-password`, "POST", { password });
     upsertAgent(result.agent);
     els.agentPassword.value = "";
+    state.agentFormDirty = false;
     renderAgentDetail(result.agent);
     toast(tr("agentEnrollmentPasswordSaved", "Enrollment password сохранён"));
   }
@@ -6517,6 +6545,7 @@
     await api(`/api/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
     state.agents = state.agents.filter((item) => item.id !== agent.id);
     state.selectedAgentId = state.agents[0] ? state.agents[0].id : null;
+    markAgentFormClean();
     state.agentCameras = [];
     state.agentCommands = [];
     state.agentLogs = [];
@@ -9691,11 +9720,13 @@
     if (els.newAgent) {
       els.newAgent.addEventListener("click", () => {
         state.selectedAgentId = null;
+        state.agentCreatingNew = true;
+        state.agentFormDirty = false;
         state.agentCameras = [];
         state.agentCommands = [];
         state.agentLogs = [];
         renderAgents();
-        renderAgentDetail(null);
+        renderAgentDetail(null, { resetForm: true });
         els.agentId.focus();
       });
     }
@@ -9705,10 +9736,19 @@
         const item = event.target.closest("[data-agent-id]");
         if (!item) return;
         state.selectedAgentId = item.dataset.agentId;
+        markAgentFormClean();
         guarded(() => loadAgentDetail(state.selectedAgentId));
       });
     }
-    if (els.agentForm) els.agentForm.addEventListener("submit", (event) => guarded(() => saveAgent(event)));
+    if (els.agentForm) {
+      els.agentForm.addEventListener("input", () => {
+        state.agentFormDirty = true;
+      });
+      els.agentForm.addEventListener("change", () => {
+        state.agentFormDirty = true;
+      });
+      els.agentForm.addEventListener("submit", (event) => guarded(() => saveAgent(event)));
+    }
     if (els.setAgentPassword) els.setAgentPassword.addEventListener("click", () => guarded(setAgentEnrollmentPassword));
     if (els.rotateAgentSecret) els.rotateAgentSecret.addEventListener("click", () => guarded(rotateAgentSecret));
     if (els.revokeAgent) els.revokeAgent.addEventListener("click", () => guarded(revokeAgentSecret));
