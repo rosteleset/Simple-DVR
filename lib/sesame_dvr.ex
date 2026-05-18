@@ -13,7 +13,6 @@ defmodule SesameDvr do
   @default_segment_index_recent_mtime_grace_ms 2_000
   @default_segment_index_heap_shrink_after_ms 15_000
   @default_segment_index_heap_shrink_threshold_bytes 64 * 1024 * 1024
-  @default_segment_index_native true
   @default_management_allow_remote false
   @default_dvr_root "/var/dvr"
   @default_state_dir "/var/lib/sesame-dvr"
@@ -264,27 +263,13 @@ defmodule SesameDvr do
     backend =
       normalize_segment_index_backend(env_path("SESAME_DVR_SEGMENT_INDEX_BACKEND")) ||
         normalize_segment_index_backend(Application.get_env(:sesame_dvr, :segment_index_backend)) ||
-        legacy_segment_index_backend()
+        :native
 
     if protected_runtime_expected?(), do: :native, else: backend
   end
 
   def segment_index_elixir_fallback_allowed? do
     not protected_runtime_expected?() and not SesameDvr.Version.protected?()
-  end
-
-  defp legacy_segment_index_backend do
-    case env_bool("SESAME_DVR_SEGMENT_INDEX_NATIVE") do
-      nil ->
-        if Application.get_env(:sesame_dvr, :segment_index_native, @default_segment_index_native) do
-          :native
-        else
-          :elixir
-        end
-
-      value ->
-        if value, do: :native, else: :elixir
-    end
   end
 
   defp normalize_segment_index_backend(nil), do: nil

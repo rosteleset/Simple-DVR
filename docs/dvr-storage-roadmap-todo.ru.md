@@ -41,12 +41,12 @@
   - placement identity: `{volume_id, hour_path}`;
   - segment identity: `{camera, hour_key, filename, unix_ms, size}`;
   - checksum считаем только при конфликте одинакового имени/времени/размера.
-- Новый целевой writer пишет self-initializing `.fmp4` сегменты.
+- Writer пишет только self-initializing `.fmp4` сегменты.
 - Новая запись выбирает volume per segment по настройкам storage policy.
-- Legacy `.m4s + init.mp4 + init_map.json` читается там, где найдено, но новый
-  writer этот формат не развивает.
-- Старые данные могут читаться из legacy root и из любых volumes, где они
-  найдены.
+- Legacy `.m4s + init.mp4 + init_map.json` runtime path удалён после
+  подтверждения, что старые архивы и публичные `.m4s` URL больше не нужны.
+- Старые данные в таком формате нужно удалить или заранее переконвертировать в
+  self-initializing `.fmp4`; сервер их больше не индексирует.
 - Новые данные пишутся только в writable volumes из настроек, включая legacy
   volume, если он явно включён как writable.
 - Reverse merge MultiVolume -> SingleVolume должен быть возможен простым
@@ -124,7 +124,7 @@ placement и заставляет держать в памяти слишком 
                 1778346000000_preview.jpg
 ```
 
-### Legacy readable layout
+### Удалённый legacy layout
 
 ```text
 <legacy.root>/
@@ -139,7 +139,7 @@ placement и заставляет держать в памяти слишком 
       init_map.json
 ```
 
-Legacy init files остаются внутри legacy volume. Для новых `.fmp4` отдельный
+Этот layout больше не является readable runtime contract. Для `.fmp4` отдельный
 init-файл не нужен, потому что segment самодостаточный.
 
 ## Конфиг
@@ -332,14 +332,14 @@ Examples:
 
 ```text
 /dvr/v/dvr-a/cam-1/2026/05/09/17/1778346000000.fmp4
-/dvr/v/legacy/cam-1/2026-05-09/17/20260509_170000.m4s
 ```
 
 The server always resolves through `ArchiveStorage`, not by trusting raw path
 parts. If folders are moved and catalog/audit sees the new placement, new
 playlists will generate new URLs.
 
-Legacy URLs may remain supported while old player/cache links exist:
+Old compatibility URLs without explicit volume id can remain supported for
+camera-level routes, but archive segment URLs use `.fmp4`:
 
 ```text
 /dvr/<camera>/<relative>
@@ -377,16 +377,17 @@ Legacy URLs may remain supported while old player/cache links exist:
 ### Phase 1: `ArchiveStorage` path abstraction
 
 - [x] Add `SesameDvr.Storage.ArchiveStorage`.
-- [x] Implement legacy SingleVolume resolver:
+- [x] Implement default SingleVolume resolver:
   - segment root;
   - camera path;
   - hour path;
   - segment full path;
   - preview full path.
-- [x] Add legacy init path helpers to `ArchiveStorage`.
+- [x] Legacy init path helpers removed together with `.m4s + init_map`
+  support.
 - [x] Replace direct `Config.segments_root`/`Config.segment_camera_path` usage
   in read-side modules with `ArchiveStorage` where possible.
-- [x] Preserve current behavior byte-for-byte in legacy mode for the new
+- [x] Preserve current `.fmp4` behavior for the default single-volume
   abstraction.
 - [x] Add tests for path traversal protection and inside-root checks.
 
@@ -394,10 +395,8 @@ Legacy URLs may remain supported while old player/cache links exist:
 
 - [x] Add `SesameDvr.Storage.HourIndex`.
 - [x] Implement `.hour_index*.term` encode/decode with version validation.
-- [x] Implement hour folder scanner for:
-  - new self-initializing `.fmp4`;
-  - legacy HLS fMP4 `.m4s`.
-- [x] Add legacy init metadata lookup for `.m4s` hour indexes.
+- [x] Implement hour folder scanner for self-initializing `.fmp4`.
+- [x] Legacy init metadata lookup for `.m4s` hour indexes removed.
 - [x] Implement local fingerprint:
   - directory `mtime`;
   - directory `size`;
@@ -916,8 +915,8 @@ Legacy URLs may remain supported while old player/cache links exist:
   audit and recovery must be reliable before production rollout.
 - Partial retention must not race active writer. Current/previous hour needs
   grace or writer coordination.
-- Legacy `.m4s` depends on init files. Those files must stay readable inside the
-  legacy volume tree until old data expires or is migrated.
+- Legacy `.m4s` is no longer supported. Do not keep operational archive data in
+  `init.mp4 + .m4s + init_map.json` layout.
 - Reverse merge can hit filename conflicts if clocks or duplicate files differ.
   Those conflicts must stop the affected hour instead of being resolved
   silently.

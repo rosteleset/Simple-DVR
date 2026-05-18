@@ -450,10 +450,27 @@ defmodule SesameDvr.Web.PreviewController do
   defp preview_minute_key_to_unix(minute_key) do
     case minute_key do
       <<date::binary-size(8), "_", time::binary-size(4)>> ->
-        Timestamps.parse_segment_filename("#{date}_#{time}00.m4s")
+        with {:ok, naive} <- preview_key_naive(date, time),
+             {:ok, unix} <- Timestamps.local_naive_to_unix(naive) do
+          {:ok, unix}
+        end
 
       _other ->
         {:error, :bad_preview_key}
+    end
+  end
+
+  defp preview_key_naive(date, time) do
+    with <<year::binary-size(4), month::binary-size(2), day::binary-size(2)>> <- date,
+         <<hour::binary-size(2), minute::binary-size(2)>> <- time,
+         {year, ""} <- Integer.parse(year),
+         {month, ""} <- Integer.parse(month),
+         {day, ""} <- Integer.parse(day),
+         {hour, ""} <- Integer.parse(hour),
+         {minute, ""} <- Integer.parse(minute) do
+      NaiveDateTime.new(year, month, day, hour, minute, 0)
+    else
+      _other -> {:error, :bad_preview_key}
     end
   end
 

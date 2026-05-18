@@ -379,7 +379,6 @@ defmodule SesameDvr.Web.Router do
 
       true ->
         full_path = ArchiveStorage.segment_path(volume, camera, relative)
-        full_path = resolve_hls_fmp4_alias(full_path, relative)
         send_dvr_file(conn, full_path, [camera | relative_parts])
     end
   end
@@ -389,7 +388,6 @@ defmodule SesameDvr.Web.Router do
     requested = Path.join(path_parts)
     full_path = Path.expand(Path.join(dvr_root, requested))
     expanded_root = Path.expand(dvr_root)
-    full_path = resolve_hls_fmp4_alias(full_path, requested)
 
     cond do
       not inside_root?(full_path, expanded_root) ->
@@ -477,27 +475,6 @@ defmodule SesameDvr.Web.Router do
 
   defp ingest_request?([first_part | _rest]), do: first_part == "_ingest"
   defp ingest_request?(_path_parts), do: false
-
-  defp resolve_hls_fmp4_alias(nil, _relative), do: nil
-
-  defp resolve_hls_fmp4_alias(full_path, relative) when is_binary(relative) do
-    cond do
-      File.exists?(full_path) ->
-        full_path
-
-      hls_fmp4_alias_relative?(relative) ->
-        candidate = String.replace_suffix(full_path, ".m4s", ".fmp4")
-
-        if File.regular?(candidate), do: candidate, else: full_path
-
-      true ->
-        full_path
-    end
-  end
-
-  defp hls_fmp4_alias_relative?(relative) do
-    String.match?(relative, ~r/(?:^|\/)\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d+\.m4s$/)
-  end
 
   defp send_dvr_file(conn, full_path, path_parts) when is_binary(full_path) do
     cond do
@@ -628,9 +605,6 @@ defmodule SesameDvr.Web.Router do
     basename = Path.basename(full_path)
 
     cond do
-      String.ends_with?(basename, ".m4s") ->
-        put_resp_content_type(conn, "video/iso.segment", nil)
-
       String.ends_with?(basename, ".fmp4") ->
         put_resp_content_type(conn, "video/mp4", nil)
 

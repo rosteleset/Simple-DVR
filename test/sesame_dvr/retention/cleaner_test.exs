@@ -411,9 +411,14 @@ defmodule SesameDvr.Retention.CleanerTest do
   end
 
   defp write_segment(dvr_root, camera_name, naive) do
-    day_dir = Date.to_iso8601(NaiveDateTime.to_date(naive))
+    day_dir = [
+      pad(naive.year, 4),
+      pad(naive.month),
+      pad(naive.day)
+    ]
+
     hour_dir = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
-    segment_dir = Path.join([dvr_root, camera_name, day_dir, hour_dir])
+    segment_dir = Path.join([dvr_root, camera_name | day_dir] ++ [hour_dir])
 
     File.mkdir_p!(segment_dir)
 
@@ -423,9 +428,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   end
 
   defp segment_filename(naive) do
-    date = pad(naive.year, 4) <> pad(naive.month) <> pad(naive.day)
-    time = pad(naive.hour) <> pad(naive.minute) <> pad(naive.second)
-    "#{date}_#{time}.m4s"
+    "#{unix_ms!(naive)}.fmp4"
   end
 
   defp write_preview(dvr_root, camera_name, naive, extension \\ "mp4") do

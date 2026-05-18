@@ -8,7 +8,10 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
+  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Web.HLSMasterPlaylist
+
+  @segment_unix DateTime.to_unix(~U[2024-02-28 10:00:00Z])
 
   setup do
     dvr_root = Path.join(System.tmp_dir!(), "hls_master_#{System.unique_integer([:positive])}")
@@ -53,7 +56,9 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
     segments_root: segments_root
   } do
     put_hevc_metadata(camera)
-    write_init_with_hvcc(segments_root, camera.name)
+    write_segment_with_hvcc(segments_root, camera.name, @segment_unix)
+    start_supervised!({SegmentIndex, camera})
+    wait_for_latest_entry(camera.name)
 
     assert {:ok, playlist} =
              HLSMasterPlaylist.build(camera, "/#{camera.name}/index.fmp4.m3u8?media=1")
@@ -80,7 +85,25 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
 
     :sys.replace_state(Store, fn _state -> config end)
     put_hevc_metadata(camera)
-    write_init_with_hvcc(Path.join(volume.root, "segments"), camera.name)
+    segments_root = Path.join(volume.root, "segments")
+    segment_path = write_segment_with_hvcc(segments_root, camera.name, @segment_unix)
+    start_supervised!({SegmentIndex, camera})
+
+    relative = Path.relative_to(segment_path, Path.join([segments_root, camera.name]))
+
+    SegmentIndex.segment_created(camera.name, segment_path, %{
+      writer_committed: true,
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      unix: @segment_unix,
+      unix_ms: @segment_unix * 1_000,
+      hour_key: Path.dirname(relative),
+      duration: 4,
+      duration_exact: true
+    })
+
+    wait_for_latest_entry(camera.name)
 
     assert {:ok, playlist} =
              HLSMasterPlaylist.build(camera, "/#{camera.name}/index.fmp4.m3u8?media=1")
@@ -146,13 +169,49 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
     })
   end
 
-  defp write_init_with_hvcc(segments_root, camera_name) do
-    path = Path.join([segments_root, camera_name, "init.mp4"])
+  defp write_segment_with_hvcc(segments_root, camera_name, unix) do
+    datetime = DateTime.from_unix!(unix)
+
+    relative =
+      Path.join([
+        Integer.to_string(datetime.year),
+        pad2(datetime.month),
+        pad2(datetime.day),
+        pad2(datetime.hour),
+        "#{unix * 1_000}.fmp4"
+      ])
+
+    path = Path.join([segments_root, camera_name, relative])
     File.mkdir_p!(Path.dirname(path))
 
     File.write!(path, [
-      "prefix",
-      <<0, 0, 0, 17>>,
+      box("ftyp", "isom"),
+      box("moov", ["metadata", hvcc_payload()]),
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 100::64>>))),
+      box("mdat", "media")
+    ])
+
+    path
+  end
+
+  defp wait_for_latest_entry(camera_name, attempts \\ 40)
+
+  defp wait_for_latest_entry(_camera_name, 0), do: flunk("segment did not reach SegmentIndex")
+
+  defp wait_for_latest_entry(camera_name, attempts) do
+    case SegmentIndex.latest_entry(camera_name) do
+      %{full_path: _path} ->
+        :ok
+
+      _other ->
+        Process.sleep(25)
+        wait_for_latest_entry(camera_name, attempts - 1)
+    end
+  end
+
+  defp hvcc_payload do
+    [
       "hvcC",
       <<
         1,
@@ -170,6 +229,13 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
         150
       >>,
       "suffix"
-    ])
+    ]
   end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
+  end
+
+  defp pad2(value), do: value |> Integer.to_string() |> String.pad_leading(2, "0")
 end

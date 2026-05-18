@@ -94,16 +94,6 @@ MP4 init boxes и media fragment. Публичные URL сегментов ос
 `/dvr/<camera>/...` для default volume и `/dvr/v/<volume_id>/<camera>/...` для
 MultiVolume.
 
-Legacy CLI `ffmpeg` producer может создавать старый HLS/fMP4 output:
-
-```text
-YYYY-MM-DD/HH/YYYYMMDD_HHMMSS.m4s
-init.mp4
-init-<from>.mp4
-init_map.json
-index.m3u8
-```
-
 Production `ffmpeg_nif` больше не пишет через staging HLS/fMP4 committer path:
 он получает target от `ArchiveTargetBroker` и передаёт native writer'у режим
 `archive_fmp4_direct`. H.264 и HEVC video packets дополнительно могут
@@ -175,20 +165,16 @@ Live и archive playlists синтезируются Elixir'ом из `SegmentIn
 - discontinuity вставляется при реальном archive gap между соседними entries
   или reset MP4 decode timeline.
 
-Для HLS fMP4 `.m4s` segments playlist использует `DVR.InitMap`, чтобы
-найти правильный `init-<from>.mp4` epoch и вставить `#EXT-X-MAP` при смене init.
-
 `LiveController` читает только хвост live window. `ArchiveController` использует
 binary-search bounds в `SegmentIndex.entries_in_range/3`, поэтому archive
 playlist request не копирует и не сканирует весь список сегментов.
 
 MP4 archive export сначала использует `Native.FFmpegIngest.export_mp4/2`: Rustler
 NIF открывает сгенерированный archive HLS playlist через libavformat и remux'ит
-его в MP4 с packet copy и `faststart`. Protected runtime падает fail-closed при
-native/license ошибках; dev/unprotected сборки могут откатиться к обычному CLI
-`ffmpeg` path для диагностики. Export requests проходят тот же `PlaybackAuth`,
-что и archive HLS playlists, и передают исходный query string во внутренний
-playlist URL.
+его в MP4 с packet copy и `faststart`. Runtime падает fail-closed при
+native/license ошибках; CLI `ffmpeg` fallback для export удалён. Export
+requests проходят тот же `PlaybackAuth`, что и archive HLS playlists, и
+передают исходный query string во внутренний playlist URL.
 
 ## Native WebRTC/WHEP
 
@@ -231,10 +217,9 @@ restarts с jitter и cooldown, чтобы restart storm был размазан
 
 `Previews.Scheduler` сканирует enabled камеры, deduplicate'ит работу по preview
 minute key, применяет per-camera throttle через `previewMinIntervalMs` и
-запускает generation с bounded concurrency. `Previews.Generator` всё ещё
-использует `ffmpeg` с одним thread и `ultrafast` H.264 output, чтобы создавать
-browser-friendly preview MP4. Генерацию preview можно отключить глобально через
-`previewEnabled`.
+запускает generation с bounded concurrency. `Previews.Generator` использует
+native preview/export helpers из `ffmpeg_nif`; CLI `ffmpeg` fallback удалён.
+Генерацию preview можно отключить глобально через `previewEnabled`.
 
 `Retention.Cleaner` удаляет expired archive hour directories и preview files в
 пределах per-camera budgets, прекращает сканирование текущего hour, когда
@@ -289,16 +274,14 @@ compact samples в state dir и держит 7 суток истории для 
 Режим `Текущее состояние` использует
 `GET /api/system/status`, который по умолчанию возвращает cached system
 metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
-Старый `segmentWatcher` snapshot оставлен как disabled compatibility field;
-production segment updates отслеживаются через `ArchiveIndexQueue` и
-SegmentIndex diagnostics. Дорогие BEAM state-size samples и полный список OS
+Production segment updates отслеживаются через `ArchiveIndexQueue`, storage
+catalogs и SegmentIndex diagnostics. Дорогие BEAM state-size samples и полный список OS
 process samples включаются только debug query options.
 
-`ffmpeg`/`ffprobe` preview/probe/archive helpers в нормальном режиме являются
-короткоживущими задачами или dev/unprotected fallback. Dashboard не выделяет их
-отдельными CPU слоями. Если когда-нибудь их влияние станет заметным, для точного
-accounting нужно регистрировать PID/роль на start/stop; обычный periodic `/proc`
-snapshot может пропустить короткоживущий процесс.
+`ffprobe` остаётся ручным diagnostic helper. Preview и archive export идут
+через native `ffmpeg_nif` helpers, без external CLI `ffmpeg` fallback
+processes. Dashboard не выделяет manual diagnostic jobs в отдельные CPU слои,
+пока нет role registry для таких задач.
 
 Детализация `BEAM other` показывается не как OS CPU percent, а как proxy по
 BEAM reductions. `BeamProfiler` группирует reductions/sec по компонентам:
@@ -347,11 +330,10 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 - `DVR.SegmentIndex`: per-camera in-memory archive index,
   event-driven append, lazy sync recent-hour view, targeted reconciliation и
   hibernation.
-- `DVR.StorageLayout`: парсит archive `.fmp4` и HLS fMP4 `.m4s` layouts.
+- `DVR.StorageLayout`: парсит archive `.fmp4` layout.
 - `DVR.PlaylistEntries`, `DVR.PlaylistBuilder`, `DVR.MP4SegmentInfo`:
   преобразуют indexed segment entries в HLS playlists, включая byte-range
   playlists для self-initializing `.fmp4`.
-- `DVR.InitMap`: init-map epoch support для `.m4s` archives.
 - `Previews.Scheduler` и `Previews.Generator`: bounded preview generation.
 - `Retention.Cleaner`: cleanup archive и preview data.
 - `Onvif.EventSubscriber`: один PullPoint collector на configured ONVIF device;

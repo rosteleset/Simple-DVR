@@ -109,16 +109,41 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnosticsTest do
   end
 
   defp write_segment(dvr_root, camera_name, naive) do
-    day = naive |> NaiveDateTime.to_date() |> Date.to_iso8601()
+    day_dir = [pad(naive.year, 4), pad(naive.month), pad(naive.day)]
     hour = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
-    dir = Path.join([dvr_root, camera_name, day, hour])
+    dir = Path.join([dvr_root, camera_name | day_dir] ++ [hour])
     File.mkdir_p!(dir)
 
-    date = naive |> NaiveDateTime.to_date() |> Date.to_iso8601(:basic)
-    time = naive |> NaiveDateTime.to_time() |> Time.to_iso8601(:basic)
-    path = Path.join(dir, "#{date}_#{time}.m4s")
-    File.write!(path, "segment\n")
+    path = Path.join(dir, "#{unix_ms!(naive)}.fmp4")
+    File.write!(path, valid_fmp4())
     path
+  end
+
+  defp unix_ms!(%NaiveDateTime{} = naive) do
+    naive
+    |> DateTime.from_naive!("Etc/UTC")
+    |> DateTime.to_unix(:millisecond)
+  end
+
+  defp pad(value, width \\ 2) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(width, "0")
+  end
+
+  defp valid_fmp4 do
+    [
+      box("ftyp", "isom"),
+      box("moov", "metadata"),
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
+      box("mdat", "media")
+    ]
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
   end
 
   defp wait_for_total_count(camera_name, expected_count, attempts \\ 40)

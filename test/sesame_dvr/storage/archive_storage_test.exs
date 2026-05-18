@@ -112,58 +112,6 @@ defmodule SesameDvr.Storage.ArchiveStorageTest do
              "/mnt/a/segments/cam1/2026/05/09/10/.previews/1778320800123_preview.jpg"
   end
 
-  test "keeps legacy previews in central preview root" do
-    config = %Config{dvr_root: "/srv/dvr"}
-
-    entry = %{
-      relative: "2026-05-09/10/20260509_100000.m4s",
-      unix: 1_778_320_800
-    }
-
-    assert ArchiveStorage.preview_path_for_entry(config, "cam1", entry, :mp4) ==
-             "/srv/dvr/previews/cam1/2026-05-09/10/20260509_1000_preview.mp4"
-  end
-
-  test "resolves legacy init files through the active archive root" do
-    config = %Config{dvr_root: "/srv/dvr"}
-
-    assert ArchiveStorage.legacy_init_filename() == "init.mp4"
-    assert ArchiveStorage.legacy_init_map_filename() == "init_map.json"
-
-    assert ArchiveStorage.legacy_init_path(config, "cam1") ==
-             "/srv/dvr/segments/cam1/init.mp4"
-
-    assert ArchiveStorage.legacy_init_path(config, "cam1", "init-1778320800.mp4") ==
-             "/srv/dvr/segments/cam1/init-1778320800.mp4"
-
-    assert ArchiveStorage.legacy_init_map_path(config, "cam1") ==
-             "/srv/dvr/segments/cam1/init_map.json"
-
-    assert ArchiveStorage.legacy_init_uri("cam1", "init-1778320800.mp4") ==
-             "/dvr/cam1/init-1778320800.mp4"
-  end
-
-  test "resolves legacy init files on explicit storage volumes" do
-    volume = %Volume{id: "archive-a", root: "/mnt/a"}
-
-    assert ArchiveStorage.legacy_init_path(volume, "cam1") ==
-             "/mnt/a/segments/cam1/init.mp4"
-
-    assert ArchiveStorage.legacy_init_map_path(volume, "cam1") ==
-             "/mnt/a/segments/cam1/init_map.json"
-  end
-
-  test "rejects unsafe legacy init filenames" do
-    config = %Config{dvr_root: "/srv/dvr"}
-
-    refute ArchiveStorage.safe_legacy_init_filename?("")
-    refute ArchiveStorage.safe_legacy_init_filename?("../init.mp4")
-    refute ArchiveStorage.safe_legacy_init_filename?("nested/init.mp4")
-
-    assert ArchiveStorage.legacy_init_path(config, "cam1", "../init.mp4") == nil
-    assert ArchiveStorage.legacy_init_uri("cam1", "../init.mp4") == nil
-  end
-
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_archive_storage_#{System.unique_integer([:positive])}")
   end

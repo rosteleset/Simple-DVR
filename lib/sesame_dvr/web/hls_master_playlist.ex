@@ -5,9 +5,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
 
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config.Camera
-  alias SesameDvr.Config.Store
-  alias SesameDvr.DVR.InitMap
-  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.DVR.SegmentIndex
 
   @fallback_bandwidth 120_000
   @playlist_resources MapSet.new([
@@ -125,11 +123,8 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
 
   defp hevc_codec_string_from_init(%Camera{name: camera_name}, opts)
        when is_binary(camera_name) do
-    config = Store.get()
-    segments_root = ArchiveStorage.segments_root(config)
-    init_path = init_path_for_master(segments_root, camera_name, opts)
-
-    with {:ok, data} <- File.read(init_path),
+    with path when is_binary(path) <- segment_path_for_master(camera_name, opts),
+         {:ok, data} <- File.read(path),
          {:ok, codec} <- hevc_codec_string_from_init_data(data) do
       {:ok, codec}
     else
@@ -141,15 +136,29 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
 
   defp hevc_codec_string_from_init(_camera, _opts), do: :error
 
-  defp init_path_for_master(segments_root, camera_name, opts) do
+  defp segment_path_for_master(camera_name, opts) do
     case Keyword.get(opts, :at_unix) do
       at_unix when is_integer(at_unix) and at_unix >= 0 ->
-        InitMap.init_path_for_segment(segments_root, camera_name, at_unix)
+        camera_name
+        |> SegmentIndex.entries_in_range(at_unix, at_unix + 3_600)
+        |> first_entry_path()
 
       _other ->
-        InitMap.default_init_path(segments_root, camera_name)
+        camera_name
+        |> SegmentIndex.latest_entry()
+        |> entry_path()
     end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
   end
+
+  defp first_entry_path([entry | _rest]), do: entry_path(entry)
+  defp first_entry_path(_entries), do: nil
+
+  defp entry_path(%{full_path: full_path}) when is_binary(full_path), do: full_path
+  defp entry_path(_entry), do: nil
 
   defp hevc_codec_string_from_init_data(data) when is_binary(data) do
     with {pos, 4} <- :binary.match(data, <<"hvcC">>),

@@ -119,12 +119,9 @@ recovery и тестовых сценариев.
 
 ## Модель recent и historical
 
-`StorageLayout.recent_hour_keys/0` возвращает recent keys для двух layouts:
-
-- HLS fMP4 `.m4s`: текущий и предыдущий local hour в формате
-  `YYYY-MM-DD/HH`;
-- archive self-initializing `.fmp4`: текущий и предыдущий UTC hour в формате
-  `YYYY/MM/DD/HH`.
+`StorageLayout.recent_hour_keys/0` возвращает recent keys для archive
+self-initializing `.fmp4`: текущий и предыдущий UTC hour в формате
+`YYYY/MM/DD/HH`.
 
 Все entries делятся на:
 
@@ -194,22 +191,18 @@ batch.
 
 1. `StorageLayout.segment_entry_from_path(camera_path, full_path)`.
 2. Проверяет, что файл внутри camera root, является regular file и подходит
-   под один из layouts.
+   под archive `.fmp4` layout.
 3. Для archive `.fmp4` дополнительно проверяет
    `MP4SegmentInfo.for_file(path)`. Невалидный `.fmp4` не попадает в индекс.
 4. Проставляет duration:
    - если event metadata содержит положительную `duration`, используется она;
-   - для HLS fMP4 `.m4s` может попробовать взять duration из local
-     `index.m3u8` через `LocalPlaylist.segment_duration/2`;
    - иначе duration будет выведена позже по соседним entries или заменена
      default `segment_duration`.
 5. Убирает `full_path` через `compact_entry/1`.
 6. Передает entry в `add_segment_entry/2`.
 
-Поддерживаемые layouts:
-
-- `YYYY-MM-DD/HH/<timestamp>.m4s`, layout `:hls_fmp4_m4s`;
-- `YYYY/MM/DD/HH/<unix_ms>.fmp4`, layout `:archive_fmp4`.
+Поддерживаемый layout: `YYYY/MM/DD/HH/<unix_ms>.fmp4`,
+layout `:archive_fmp4`.
 
 Sort key всегда `{unix, relative}`. Для `.fmp4` дополнительно хранится
 `unix_ms`, но основные range-запросы идут по Unix seconds.
@@ -265,8 +258,8 @@ per-volume `global_segment_catalog.term`.
 ### Duplicate и preferred existing
 
 Если в индексе уже есть entry с таким же Unix second, выбирается preferred
-entry. Сейчас preferred entry отдает приоритет self-initializing archive
-`.fmp4` перед HLS `.m4s`, если оба описывают одно время.
+entry. Сейчас поддерживается только self-initializing archive `.fmp4`; старый
+HLS/fMP4 `.m4s` layout удалён из runtime path.
 
 Если существующая запись предпочтительнее новой, новая игнорируется.
 
@@ -521,21 +514,17 @@ Ranges строятся через `DVR.RangeBuilder`.
 Duration entries берется по приоритету:
 
 1. Exact duration из event metadata.
-2. Duration из local playlist для `.m4s`, если найдено.
-3. Inferred duration по delta до следующего segment.
-4. Default `segment_duration`, минимум 1 секунда.
+2. Inferred duration по delta до следующего segment.
+3. Default `segment_duration`, минимум 1 секунда.
 
 Если previous entry уже имеет exact duration, monotonic append не перетирает
 ее inferred duration.
 
-## Preferred entries и mixed layouts
+## Preferred entries
 
-Индекс может одновременно видеть старые HLS `.m4s` и новые archive `.fmp4`.
-Если две записи имеют один `unix`, они считаются конкурирующими.
-
-`preferred_entry/2` предпочитает self-initializing `.fmp4`, потому что такой
-segment сам содержит init boxes и надежнее для archive playback/export. Это
-важно во время миграций layouts или при параллельном появлении файлов.
+`preferred_entry/2` ожидает self-initializing `.fmp4`: такой segment сам
+содержит init boxes и используется для archive playback/export. Старые `.m4s`
+entries не индексируются и не публикуются наружу.
 
 ## Профилирование и логи
 
@@ -585,9 +574,6 @@ SESAME_DVR_SEGMENT_INDEX_BACKEND=native   # default
 SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir   # принудительный fallback на Elixir
 ```
 
-Legacy `SESAME_DVR_SEGMENT_INDEX_NATIVE=0|1` всё ещё поддерживается, если
-`SESAME_DVR_SEGMENT_INDEX_BACKEND` не задан.
-
 Native path сейчас покрывает:
 
 - batch scan одного hour directory: `File.ls`/sort/parse/normalize entries
@@ -632,14 +618,12 @@ NIF недоступен или возвращает ошибку, `SegmentIndex
 - monotonic append fast path;
 - gap как новый range;
 - exact duration из event metadata;
-- duration из local playlist;
 - out-of-order recent insert;
 - missed-event reconciliation;
 - disabled/runtime-stopped поведение;
 - retention deleted notification;
 - catalog/hour-index load/save;
 - self-initializing `.fmp4`;
-- приоритет `.fmp4` над `.m4s`;
 - lazy recent sync перед out-of-order insert.
 
 При изменениях в `SegmentIndex` минимум нужно запускать:
@@ -663,7 +647,7 @@ mix run --no-start scripts/segment-index-benchmark.exs \
   --json-out /tmp/segment-index-benchmark.json
 ```
 
-Он создаёт временный `dvrRoot` с HLS/fMP4-like `.m4s` archive fixture,
+Он создаёт временный `dvrRoot` с self-initializing `.fmp4` archive fixture,
 стартует один `SegmentIndex` и пишет JSON с:
 
 - временем генерации fixture;
@@ -697,23 +681,18 @@ Duration inference для `RangeBuilder.with_inferred_durations/2` тоже пр
 `sesame_anchor_segment_index_normalize_entry_durations_us` одним batch-вызовом.
 В unprotected/dev сохраняется common-core NIF и Elixir fallback.
 
-Live/archive media playlist для обычного HLS fMP4 `.m4s` path строится прямо
-из `SegmentIndex` native resource:
+Live/archive media playlist для self-initializing archive `.fmp4` path строится
+из catalog/hour-index entries:
 
 - `SegmentIndex.live_playlist/2`;
 - `SegmentIndex.archive_playlist/3`;
-- NIF `segment_index_resource_live_playlist`;
-- NIF `segment_index_resource_archive_playlist`.
+- `DVR.PlaylistEntries`;
+- `DVR.PlaylistBuilder`.
 
-Этот fast path выбирает entries из native resource, применяет batch duration
-inference/anchor normalization, резолвит `init_map.json` ranges и формирует HLS
-media playlist без промежуточного BEAM списка hydrated entries. Если выбранные
-entries содержат self-initializing archive `.fmp4`, NIF возвращает
-`:unsupported`, и web layer использует существующий Elixir fallback с
-byterange/MP4 probing только в unprotected/dev runtime. В protected runtime
-недоступный `SegmentIndex` native playlist считается fail-closed ошибкой:
-live/archive web path не собирает media playlist из hydrated Elixir entries,
-чтобы не обходить native-resource boundary.
+Этот path выбирает entries из catalog/hour-index, применяет batch duration
+inference/anchor normalization и формирует HLS media playlist с `.fmp4`
+сегментами. Старый native-resource playlist path для `.m4s` больше не является
+production contract.
 
 Для проверки уже запущенного сервиса есть management endpoint:
 
@@ -869,7 +848,7 @@ native capability/license tests.
 hour-scan paths, где она действительно нужна.
 
 `Timestamps.parse_segment_filename/1` использует common NIF
-`segment_index_core_parse_segment_filename` для `.m4s`/`.fmp4` имён сегментов.
+`segment_index_core_parse_segment_filename` для `.fmp4` имён сегментов.
 `parse_request_time/1` остаётся в Elixir, потому что это не SegmentIndex hot
 path.
 

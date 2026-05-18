@@ -26,9 +26,9 @@ defmodule SesameDvr.Archive.OrphansTest do
     root: root,
     config: config
   } do
-    write_file([root, "segments", "cam1", "2026-05-05", "10", "active.m4s"], "active")
-    write_file([root, "segments", "cam-old", "2026-05-05", "10", "old.m4s"], "old")
-    write_file([root, "segments", "_ingest", "cam-old", "staged.m4s"], "staged")
+    write_file([root, "segments", "cam1", "2026", "05", "05", "10", "active.fmp4"], "active")
+    write_file([root, "segments", "cam-old", "2026", "05", "05", "10", "old.fmp4"], "old")
+    write_file([root, "segments", "_ingest", "cam-old", "staged.fmp4"], "staged")
     write_file([root, "previews", "cam-old", "2026-05-05", "10", "old_preview.jpg"], "jpg")
 
     stats = Orphans.refresh_stats(config)
@@ -43,7 +43,7 @@ defmodule SesameDvr.Archive.OrphansTest do
   end
 
   test "does not scan archive size from cached stats call", %{root: root, config: config} do
-    write_file([root, "segments", "cam-old", "2026-05-05", "10", "old.m4s"], "old")
+    write_file([root, "segments", "cam-old", "2026", "05", "05", "10", "old.fmp4"], "old")
 
     stats = Orphans.stats(config)
 
@@ -54,7 +54,7 @@ defmodule SesameDvr.Archive.OrphansTest do
   end
 
   test "starts archive size scan explicitly", %{root: root, config: config} do
-    write_file([root, "segments", "cam-old", "2026-05-05", "10", "old.m4s"], "old")
+    write_file([root, "segments", "cam-old", "2026", "05", "05", "10", "old.fmp4"], "old")
 
     initial = Orphans.start_refresh(config)
 
@@ -68,7 +68,7 @@ defmodule SesameDvr.Archive.OrphansTest do
   end
 
   test "background scan survives the caller process exit", %{root: root, config: config} do
-    write_file([root, "segments", "cam-old", "2026-05-05", "10", "old.m4s"], "old")
+    write_file([root, "segments", "cam-old", "2026", "05", "05", "10", "old.fmp4"], "old")
     delete_state_table()
 
     parent = self()
@@ -97,9 +97,9 @@ defmodule SesameDvr.Archive.OrphansTest do
     ingest = Path.join([root, "segments", "_ingest"])
     old_preview = Path.join([root, "previews", "cam-old"])
 
-    write_file([active, "2026-05-05", "10", "active.m4s"], "active")
-    write_file([old_archive, "2026-05-05", "10", "old.m4s"], "old")
-    write_file([ingest, "cam-old", "staged.m4s"], "staged")
+    write_file([active, "2026", "05", "05", "10", "active.fmp4"], "active")
+    write_file([old_archive, "2026", "05", "05", "10", "old.fmp4"], "old")
+    write_file([ingest, "cam-old", "staged.fmp4"], "staged")
     write_file([old_preview, "2026-05-05", "10", "old_preview.jpg"], "jpg")
 
     result = Orphans.delete(config)
@@ -120,64 +120,28 @@ defmodule SesameDvr.Archive.OrphansTest do
   } do
     camera_root = Path.join([root, "segments", "cam1"])
 
-    write_file([camera_root, "2026", "05", "10", "12", "1778328000000.m4s"], "segment")
+    write_file([camera_root, "2026", "05", "10", "12", "1778328000000.fmp4"], "segment")
     write_file([camera_root, "index.m3u8"], "#EXTM3U\n")
     write_file([camera_root, ".segment_index.term"], "old-index")
 
-    write_file(
-      [camera_root, "init_map.json"],
-      Jason.encode!([%{"from" => 1, "init" => "init-1.mp4"}])
-    )
-
-    write_file([camera_root, "init-1.mp4"], "referenced-init")
-    write_file([camera_root, "init-2.mp4"], "unreferenced-init")
-    write_file([camera_root, "init-3.mp4"], "")
-
     stats = Orphans.refresh_stats(config)
 
-    assert stats.archiveFileCount == 4
-    assert stats.fileCount == 4
+    assert stats.archiveFileCount == 2
+    assert stats.fileCount == 2
 
     assert stats.archiveNames == [
              "cam1/.segment_index.term",
-             "cam1/index.m3u8",
-             "cam1/init-2.mp4",
-             "cam1/init-3.mp4"
+             "cam1/index.m3u8"
            ]
 
     result = Orphans.delete(config)
 
     assert result.status == "deleted"
-    assert result.deletedFileCount == 4
+    assert result.deletedFileCount == 2
     assert result.deletedDirectoryCount == 0
-    assert result.deletedEntryCount == 4
+    assert result.deletedEntryCount == 2
     refute File.exists?(Path.join(camera_root, "index.m3u8"))
     refute File.exists?(Path.join(camera_root, ".segment_index.term"))
-    refute File.exists?(Path.join(camera_root, "init-2.mp4"))
-    refute File.exists?(Path.join(camera_root, "init-3.mp4"))
-    assert File.exists?(Path.join(camera_root, "init_map.json"))
-    assert File.exists?(Path.join(camera_root, "init-1.mp4"))
-  end
-
-  test "counts old volume root camera directories outside segments root", %{
-    root: root,
-    config: config
-  } do
-    legacy_root = Path.join(root, "cam1")
-    write_file([legacy_root, "old.m4s"], "legacy")
-    write_file([root, "tmp", "debug.log"], "tmp")
-
-    stats = Orphans.refresh_stats(config)
-
-    assert stats.archiveDirectoryCount == 1
-    assert stats.archiveNames == ["cam1"]
-
-    result = Orphans.delete(config)
-
-    assert result.deletedDirectoryCount == 1
-    assert result.deletedFileCount == 0
-    refute File.exists?(legacy_root)
-    assert File.exists?(Path.join(root, "tmp/debug.log"))
   end
 
   defp write_file(parts, content) when is_list(parts) do

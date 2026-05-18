@@ -420,7 +420,7 @@ defmodule SesameDvr.LicenseGuardTest do
       assert FFmpegIngest.hls_playlist_finalize(playlist) ==
                {:error, {:feature_disabled, ["hls_playlist", "archive", "protected"]}}
 
-      entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
+      entries = [%{segment_uri: "/dvr/cam1/segment.fmp4", duration: 4}]
 
       assert FFmpegIngest.hls_playlist_build_entries(entries, :vod, 4, 0) ==
                {:error, {:feature_disabled, ["hls_playlist", "archive", "protected"]}}
@@ -434,7 +434,7 @@ defmodule SesameDvr.LicenseGuardTest do
 
       assert FFmpegIngest.hls_playlist_finalize(playlist) == {:ok, playlist}
       assert {:ok, built_playlist} = FFmpegIngest.hls_playlist_build_entries(entries, :vod, 4, 0)
-      assert built_playlist =~ "/dvr/cam1/segment.m4s"
+      assert built_playlist =~ "/dvr/cam1/segment.fmp4"
     else
       assert FFmpegIngest.hls_playlist_finalize(playlist) == {:ok, playlist}
     end

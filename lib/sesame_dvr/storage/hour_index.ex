@@ -1,7 +1,6 @@
 defmodule SesameDvr.Storage.HourIndex do
   @moduledoc false
 
-  alias SesameDvr.DVR.InitMap
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
@@ -709,47 +708,6 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp segment_count_for_upsert(_index, _segments, _segments_to_upsert, _merge_mode), do: nil
 
-  def from_legacy_entries(camera, hour_key, entries, opts \\ [])
-      when is_binary(camera) and is_binary(hour_key) and is_list(entries) do
-    hour_path = Keyword.get(opts, :hour_path)
-
-    scanned_segments =
-      if is_binary(hour_path), do: scan_segments(camera, hour_key, hour_path, opts), else: []
-
-    scanned_by_filename = Map.new(scanned_segments, &{&1.filename, &1})
-
-    segments =
-      entries
-      |> Enum.filter(&(Map.get(&1, :hour_key) == hour_key))
-      |> Enum.flat_map(&legacy_entry_to_segment(&1, scanned_by_filename, hour_path))
-      |> merge_scanned_segments(scanned_segments)
-      |> decorate_legacy_init_segments(camera, hour_key, hour_path)
-      |> Enum.sort_by(&{&1.unix_ms, &1.filename})
-
-    segment_duration = Keyword.get(opts, :segment_duration, 4)
-
-    ranges =
-      segments
-      |> Enum.map(&segment_to_entry(hour_key, &1))
-      |> RangeBuilder.from_entries(segment_duration)
-
-    now = System.system_time(:second)
-    generation = generation_now()
-
-    %{
-      version: @version,
-      camera: camera,
-      hour_key: hour_key,
-      layout: layout_for_segments(segments),
-      generation: generation,
-      created_at_unix: now,
-      updated_at_unix: now,
-      folder_fingerprint: %{mtime: nil, size: nil, file_count: length(segments)},
-      summary: summary(segments, ranges),
-      segments: segments
-    }
-  end
-
   def stale?(hour_path, %{folder_fingerprint: fingerprint}) when is_map(fingerprint) do
     current = folder_fingerprint(hour_path, scan_segments(nil, nil, hour_path))
 
@@ -760,18 +718,7 @@ defmodule SesameDvr.Storage.HourIndex do
   def stale?(_hour_path, _index), do: true
 
   defp build_index(camera, hour_key, hour_path, opts) do
-    case legacy_entries_for_hour(hour_key, opts) do
-      entries when is_list(entries) and entries != [] ->
-        from_legacy_entries(
-          camera,
-          hour_key,
-          entries,
-          Keyword.put_new(opts, :hour_path, hour_path)
-        )
-
-      _other ->
-        build(camera, hour_key, hour_path, opts)
-    end
+    build(camera, hour_key, hour_path, opts)
   end
 
   defp maybe_quarantine_invalid_term(hour_path, opts) do
@@ -800,7 +747,7 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp scan_segments(camera, hour_key, hour_path, opts \\ []) do
+  defp scan_segments(_camera, hour_key, hour_path, opts \\ []) do
     hour_path
     |> safe_ls()
     |> Enum.flat_map(fn filename ->
@@ -823,7 +770,6 @@ defmodule SesameDvr.Storage.HourIndex do
         _other -> []
       end
     end)
-    |> decorate_legacy_init_segments(camera, hour_key, hour_path)
     |> Enum.sort_by(&{&1.unix_ms, &1.filename})
   end
 
@@ -861,107 +807,11 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp maybe_put_mp4_duration(segment, _info), do: segment
 
-  defp legacy_entries_for_hour(hour_key, opts) do
-    opts
-    |> Keyword.get(:legacy_entries_by_hour, %{})
-    |> Map.get(hour_key, [])
-  end
-
-  defp legacy_entry_to_segment(
-         %{relative: relative, unix: unix} = entry,
-         scanned_by_filename,
-         hour_path
-       )
-       when is_binary(relative) and is_integer(unix) do
-    filename = Path.basename(relative)
-    scanned = Map.get(scanned_by_filename, filename)
-
-    cond do
-      is_binary(hour_path) and is_nil(scanned) ->
-        []
-
-      true ->
-        [
-          %{
-            filename: filename,
-            unix: unix,
-            unix_ms: Map.get(entry, :unix_ms, unix * 1_000),
-            duration: Map.get(entry, :duration),
-            duration_exact: Map.get(entry, :duration_exact) == true,
-            init_byterange: Map.get(entry, :init_byterange),
-            segment_byterange: Map.get(entry, :segment_byterange),
-            init_signature: Map.get(entry, :init_signature),
-            base_decode_time: Map.get(entry, :base_decode_time),
-            init_filename: Map.get(entry, :init_filename) || (scanned && scanned.init_filename),
-            size: segment_size(entry, scanned),
-            layout: Map.get(entry, :layout) || (scanned && scanned.layout)
-          }
-          |> drop_nil_values()
-        ]
-    end
-  end
-
-  defp legacy_entry_to_segment(_entry, _scanned_by_filename, _hour_path), do: []
-
-  defp decorate_legacy_init_segments(segments, camera, hour_key, hour_path)
-       when is_list(segments) and is_binary(camera) and is_binary(hour_key) and
-              is_binary(hour_path) do
-    if Enum.any?(segments, &(&1.layout == :hls_fmp4_m4s)) do
-      resolver =
-        hour_path
-        |> segments_root_from_hour_path(hour_key)
-        |> InitMap.resolver(camera)
-
-      Enum.map(segments, &put_legacy_init_filename(&1, resolver))
-    else
-      segments
-    end
-  end
-
-  defp decorate_legacy_init_segments(segments, _camera, _hour_key, _hour_path), do: segments
-
-  defp put_legacy_init_filename(%{layout: :hls_fmp4_m4s, unix: unix} = segment, resolver)
-       when is_integer(unix) do
-    resolver
-    |> InitMap.init_path_for_segment(unix)
-    |> Path.basename()
-    |> then(&Map.put(segment, :init_filename, &1))
-  end
-
-  defp put_legacy_init_filename(segment, _resolver), do: segment
-
-  defp segments_root_from_hour_path(hour_path, hour_key) do
-    hour_parts = String.split(hour_key, "/", trim: true)
-
-    hour_path
-    |> Path.expand()
-    |> Path.split()
-    |> Enum.drop(-length(hour_parts))
-    |> Path.join()
-    |> Path.dirname()
-  end
-
-  defp merge_scanned_segments(legacy_segments, scanned_segments) do
-    legacy_filenames = MapSet.new(legacy_segments, & &1.filename)
-
-    legacy_segments ++
-      Enum.reject(scanned_segments, &MapSet.member?(legacy_filenames, &1.filename))
-  end
-
-  defp segment_size(entry, nil), do: Map.get(entry, :size)
-  defp segment_size(entry, scanned), do: Map.get(entry, :size) || Map.get(scanned, :size)
-
   defp entry_from_filename(nil, filename) do
-    cond do
-      String.ends_with?(String.downcase(filename), ".fmp4") ->
-        StorageLayout.segment_entry_from_relative(Path.join(["1970", "01", "01", "00", filename]))
-
-      String.ends_with?(String.downcase(filename), ".m4s") ->
-        StorageLayout.segment_entry_from_relative(Path.join(["1970-01-01", "00", filename]))
-
-      true ->
-        :ignore
-    end
+    if String.ends_with?(String.downcase(filename), ".fmp4"),
+      do:
+        StorageLayout.segment_entry_from_relative(Path.join(["1970", "01", "01", "00", filename])),
+      else: :ignore
   end
 
   defp entry_from_filename(hour_key, filename) do
@@ -975,7 +825,6 @@ defmodule SesameDvr.Storage.HourIndex do
       unix_ms: Map.get(segment, :unix_ms),
       hour_key: hour_key,
       duration: Map.get(segment, :duration),
-      init_filename: Map.get(segment, :init_filename),
       layout: Map.get(segment, :layout),
       init_byterange: Map.get(segment, :init_byterange),
       segment_byterange: Map.get(segment, :segment_byterange),

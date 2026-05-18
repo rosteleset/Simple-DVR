@@ -1242,10 +1242,9 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
   - [x] `RangeBuilder.with_inferred_durations` переведён на batch native
     duration inference; в protected runtime он использует guarded NIF, а
     Elixir inference остаётся только для unprotected fallback;
-  - [x] live/archive media playlist для обычного HLS fMP4 `.m4s` path
-    собирается напрямую из `SegmentIndex` native resource, без промежуточного
-    BEAM списка hydrated entries; self-initializing archive `.fmp4` остаётся на
-    existing fallback;
+  - [x] live/archive media playlist для self-initializing archive `.fmp4`
+    строится из catalog/hour-index entries; старый HLS fMP4 `.m4s` path и
+    `init_map.json` support удалены;
   - [x] protected web live/archive HLS path больше не использует Elixir-view
     playlist fallback, если `SegmentIndex` native playlist недоступен; fallback
     оставлен только для unprotected/dev runtime и self-initializing `.fmp4`;
@@ -1317,8 +1316,8 @@ runtime-алгоритма. Общий NIF без anchor должен уметь
 - [x] Сделать production A/B flag:
   - `SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir|native`;
   - для protected target default `native`;
-  - legacy `SESAME_DVR_SEGMENT_INDEX_NATIVE=0|1` сохранён как fallback;
-  - убрать/закрыть fallback после стабилизации.
+  - legacy `SESAME_DVR_SEGMENT_INDEX_NATIVE=0|1` удалён;
+  - `SESAME_DVR_SEGMENT_INDEX_BACKEND` остаётся единственным env-переключателем.
 - [ ] Acceptance criteria:
   - [ ] `SegmentIndex` reductions/sec падает минимум на 50%;
   - [ ] p99 `entries_in_range` не хуже текущего;

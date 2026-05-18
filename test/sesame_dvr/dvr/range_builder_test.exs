@@ -56,8 +56,8 @@ defmodule SesameDvr.DVR.RangeBuilderTest do
   defp entries(starts) do
     Enum.map(starts, fn unix ->
       %{
-        relative: "2026-04-27/10/segment-#{unix}.m4s",
-        full_path: "/tmp/segment-#{unix}.m4s",
+        relative: "2026/04/27/10/#{unix * 1_000}.fmp4",
+        full_path: "/tmp/#{unix * 1_000}.fmp4",
         unix: unix
       }
     end)

@@ -93,16 +93,6 @@ media fragment in the same immutable file. Public segment URLs still use
 `/dvr/<camera>/...` for the default volume and
 `/dvr/v/<volume_id>/<camera>/...` for MultiVolume.
 
-The legacy CLI `ffmpeg` producer can still create the old HLS/fMP4 output:
-
-```text
-YYYY-MM-DD/HH/YYYYMMDD_HHMMSS.m4s
-init.mp4
-init-<from>.mp4
-init_map.json
-index.m3u8
-```
-
 Production `ffmpeg_nif` no longer writes through the staging HLS/fMP4 committer
 path: it receives a target from `ArchiveTargetBroker` and passes
 `archive_fmp4_direct` to the native writer. H.264 and HEVC video packets can
@@ -171,21 +161,16 @@ For self-initializing archive `.fmp4` segments:
 - discontinuities are inserted when adjacent indexed entries have real archive
   gaps or a reset MP4 decode timeline.
 
-For HLS fMP4 `.m4s` segments, playlists use `DVR.InitMap` to resolve the
-correct `init-<from>.mp4` epoch and insert `#EXT-X-MAP` when the init file
-changes.
-
 `LiveController` reads only the live window tail. `ArchiveController` uses
 binary-search bounds in `SegmentIndex.entries_in_range/3`, so archive playlist
 requests do not copy or scan the full segment list.
 
 MP4 archive export uses `Native.FFmpegIngest.export_mp4/2` first: the Rustler
 NIF opens the generated archive HLS playlist through libavformat and remuxes it
-to MP4 with packet copy and `faststart`. Protected runtime fails closed on
-native/license errors; dev/unprotected builds can fall back to the regular CLI
-`ffmpeg` path for diagnostics. Export requests pass through the same
-`PlaybackAuth` check as archive HLS playlists and forward the original query
-string to the internal playlist URL.
+to MP4 with packet copy and `faststart`. Runtime fails closed on native/license
+errors; the CLI `ffmpeg` export fallback has been removed. Export requests pass
+through the same `PlaybackAuth` check as archive HLS playlists and forward the
+original query string to the internal playlist URL.
 
 ## Native WebRTC/WHEP
 
@@ -228,9 +213,9 @@ with jitter and cooldown, so restart storms are spread out over time.
 
 `Previews.Scheduler` scans enabled cameras, deduplicates by preview minute key,
 applies per-camera throttling via `previewMinIntervalMs`, and runs generation
-with bounded concurrency. `Previews.Generator` still uses `ffmpeg` with one
-thread and `ultrafast` H.264 output to create browser-friendly preview MP4
-files. Preview generation can be disabled globally with `previewEnabled`.
+with bounded concurrency. `Previews.Generator` uses native preview/export
+helpers from `ffmpeg_nif`; the CLI `ffmpeg` fallback has been removed. Preview
+generation can be disabled globally with `previewEnabled`.
 
 `Retention.Cleaner` deletes expired archive hour directories and preview files
 within per-camera budgets, stops scanning a current hour once filenames show
@@ -246,9 +231,8 @@ full interval after each long cleanup.
 The old standalone dashboard URL redirects to `/admin#dashboard`; the admin UI
 contains the Dashboard tab. `GET /api/system/status` returns cached system
 metrics by default, including CPU/core load, memory, processes, network, disks,
-and BEAM diagnostics. The old `segmentWatcher` snapshot remains as a disabled
-compatibility field; production segment updates are tracked through
-`ArchiveIndexQueue` and SegmentIndex diagnostics.
+and BEAM diagnostics. Production segment updates are tracked through
+`ArchiveIndexQueue`, storage catalogs, and SegmentIndex diagnostics.
 Expensive BEAM state-size sampling and full OS process samples are debug-only
 query options.
 
@@ -295,11 +279,10 @@ have these meanings:
   separately from summed `BEAM RSS / native` for all Sesame DVR `beam.smp`
   processes.
 
-`ffmpeg`/`ffprobe` preview/probe/archive helpers are short-lived jobs in the
-normal runtime path, or dev/unprotected fallbacks. Dashboard does not split them
-into separate CPU layers. If their cost becomes relevant, accurate accounting
-should register PID and role at job start/stop; periodic `/proc` snapshots can
-miss short-lived processes.
+`ffprobe` is a manual diagnostic helper. Preview and archive export are handled
+through native `ffmpeg_nif` helpers, not external CLI `ffmpeg` fallback
+processes. Dashboard keeps manual diagnostic jobs out of dedicated CPU layers
+unless a future role registry is added.
 
 `BEAM other` is broken down with BEAM reductions, not OS CPU percent.
 `BeamProfiler` groups reductions/sec by component: `DVR index/archive`,
@@ -355,11 +338,10 @@ noticeable CPU.
 - `DVR.SegmentIndex`: per-camera in-memory archive index with event-driven
   append, lazy recent-hour view synchronization, targeted reconciliation, and
   hibernation.
-- `DVR.StorageLayout`: parses both archive `.fmp4` and HLS fMP4 `.m4s` layouts.
+- `DVR.StorageLayout`: parses the archive `.fmp4` layout.
 - `DVR.PlaylistEntries`, `DVR.PlaylistBuilder`, `DVR.MP4SegmentInfo`: transform
   indexed segment entries into HLS playlists, including byte-range playlists
   for self-initializing `.fmp4` segments.
-- `DVR.InitMap`: init-map epoch support for `.m4s` archives.
 - `Previews.Scheduler` and `Previews.Generator`: bounded preview generation.
 - `Retention.Cleaner`: archive and preview cleanup.
 - `Onvif.EventSubscriber`: one PullPoint collector per configured ONVIF device;

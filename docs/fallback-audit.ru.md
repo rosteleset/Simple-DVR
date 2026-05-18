@@ -56,7 +56,7 @@ ONVIF, ffmpeg и SRS/RTMP config поля.
 
 | Механизм | Где | Текущее поведение | Предложение |
 | --- | --- | --- | --- |
-| Preview NIF -> CLI fallback | `lib/sesame_dvr/previews/generator.ex` | Если `export_jpeg` падает не по license error или native недоступен, preview уходит в CLI `ffmpeg`. | Если preview должен входить в protected surface, закрыть CLI fallback в protected. Если preview остаётся best-effort/debug, оставить. |
+| Preview NIF -> CLI fallback | `lib/sesame_dvr/previews/generator.ex` | CLI `ffmpeg` fallback удалён; preview fail-closed при native/license ошибке. | Закрыто. |
 | SegmentIndex native -> Elixir fallback | `lib/sesame_dvr/native/segment_index.ex`, `lib/sesame_dvr/dvr/range_builder.ex` | Native core errors возвращают `:error`, caller строит ranges через Elixir. | Для текущей архитектуры оставить. После выноса SegmentIndex core в protected NIF сделать Elixir fallback только dev/unprotected. |
 | Native license guard optional anchor paths | `native/sesame_dvr_native/src/license_guard.rs` | Для unprotected/dev `anchor_required=false` разрешает `Ok(None)` в batch-oriented anchor hooks. | Это правильный dev fallback. Для protected важно гарантировать, что `anchor_required` невозможно потерять через version metadata fallback. |
 
@@ -69,7 +69,6 @@ ONVIF, ffmpeg и SRS/RTMP config поля.
 | Browser HLS native -> hls.js | `priv/player/app.js` | Нормальная browser compatibility: Safari может играть HLS нативно, Chrome требует hls.js. |
 | hls.js network/media recovery | `priv/player/app.js` | Нормальная live playback recovery, не legacy. |
 | Fullscreen API fallback | `priv/player/app.js`, `priv/player/styles.css` | Нужен для разных браузеров и iOS/Safari поведения. |
-| InitMap legacy `init.mp4` bootstrap | `lib/sesame_dvr/dvr/init_map.ex` | Нужен для старых архивов без `init_map.json`. Удалять только после aging-out старых archives или migration. |
 | System metrics `/proc` fallback | `lib/sesame_dvr/system_metrics.ex` | Нужен для non-Linux/dev и degraded diagnostics. Не влияет на protected hot path. |
 | Archive orphan size `du` fallback | `lib/sesame_dvr/archive/orphans.ex` | Диагностический fallback: `du -sb -> du -sk -> recursive_file_size`. Не требует удаления. |
 | i18n fallback pack | `priv/i18n/i18n.js` | Нормальная локализационная совместимость. |
@@ -103,8 +102,7 @@ ONVIF, ffmpeg и SRS/RTMP config поля.
 
 ## Рекомендуемый порядок удаления
 
-1. Решить отдельно, входит ли preview generation в protected surface. Если да,
-   закрыть preview CLI fallback в protected runtime.
+1. Preview generation входит в protected surface: CLI fallback удалён.
 2. SegmentIndex Elixir fallback удалять только после того, как protected NIF
    SegmentIndex core станет обязательным и будет покрыт тестами на corruption,
    missed segment event и rebuild/reconcile сценарии.

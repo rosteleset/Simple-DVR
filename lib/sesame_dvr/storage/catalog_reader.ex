@@ -423,26 +423,13 @@ defmodule SesameDvr.Storage.CatalogReader do
       segment_byterange: Map.get(segment, :segment_byterange),
       init_signature: Map.get(segment, :init_signature),
       base_decode_time: Map.get(segment, :base_decode_time),
-      init_filename: Map.get(segment, :init_filename),
       layout: Map.get(segment, :layout) || index.layout,
       size: Map.get(segment, :size),
       volume_id: volume.id,
       full_path: ArchiveStorage.segment_path(volume, index.camera, relative)
     }
-    |> maybe_put_legacy_init(volume, index.camera, segment)
     |> drop_nil_values()
   end
-
-  defp maybe_put_legacy_init(entry, %Volume{} = volume, camera_name, %{
-         init_filename: init_filename
-       })
-       when is_binary(init_filename) do
-    entry
-    |> Map.put(:init_path, ArchiveStorage.legacy_init_path(volume, camera_name, init_filename))
-    |> Map.put(:init_uri, ArchiveStorage.volume_media_url(volume, camera_name, init_filename))
-  end
-
-  defp maybe_put_legacy_init(entry, _volume, _camera_name, _segment), do: entry
 
   defp placement_latest_ms(%{summary: %{to_unix_ms: unix_ms}}) when is_integer(unix_ms),
     do: unix_ms

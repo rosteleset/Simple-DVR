@@ -100,7 +100,7 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
   test "extracts duration from media-only m4s using init track timescale" do
     root = Path.join(System.tmp_dir!(), "sms_mp4_segment_#{System.unique_integer([:positive])}")
     init_path = Path.join(root, "init.mp4")
-    segment_path = Path.join(root, "segment.m4s")
+    segment_path = Path.join(root, "segment.fmp4")
 
     File.mkdir_p!(root)
     File.write!(init_path, init_mp4())

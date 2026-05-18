@@ -717,7 +717,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     camera_previews_dir = Config.preview_camera_path(config, camera.name)
     camera_ingest_dir = Path.join([Config.segments_root(config), "_ingest", camera.name])
 
-    segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.m4s"])
+    segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.fmp4"])
     preview_file = Path.join([camera_previews_dir, "preview.jpg"])
     ingest_file = Path.join(camera_ingest_dir, "partial.tmp")
 
@@ -781,7 +781,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     camera_previews_dir = Config.preview_camera_path(config, camera.name)
     camera_ingest_dir = Path.join([Config.segments_root(config), "_ingest", camera.name])
 
-    segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.m4s"])
+    segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.fmp4"])
     preview_file = Path.join([camera_previews_dir, "preview.jpg"])
     ingest_file = Path.join(camera_ingest_dir, "partial.tmp")
 

@@ -4,14 +4,9 @@ defmodule SesameDvr.DVR.StorageLayoutTest do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
 
-  test "recognizes HLS fMP4 media-only m4s segments" do
-    assert {:ok, entry} =
-             StorageLayout.segment_entry_from_relative("2024-02-28/10/20240228_101530.m4s")
-
-    assert entry.layout == :hls_fmp4_m4s
-    assert entry.relative == "2024-02-28/10/20240228_101530.m4s"
-    assert entry.hour_key == "2024-02-28/10"
-    assert StorageLayout.self_initializing?(entry) == false
+  test "rejects legacy HLS fMP4 media-only m4s segments" do
+    assert StorageLayout.segment_entry_from_relative("2024-02-28/10/20240228_101530.m4s") ==
+             :ignore
   end
 
   test "recognizes archive fMP4 self-initializing fmp4 segments" do

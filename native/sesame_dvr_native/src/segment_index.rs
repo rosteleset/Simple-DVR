@@ -28,7 +28,6 @@ mod atoms {
         from,
         to,
         init,
-        hls_fmp4_m4s,
         archive_fmp4,
         bad_filename
     }
@@ -36,7 +35,6 @@ mod atoms {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SegmentLayout {
-    HlsFmp4M4s,
     ArchiveFmp4,
 }
 
@@ -80,20 +78,7 @@ struct SegmentRange {
 }
 
 #[derive(Clone, Debug)]
-struct InitRange {
-    from: i64,
-    to: Option<i64>,
-    init: String,
-}
-
-#[derive(Clone, Debug)]
-struct NativePlaylistEntry {
-    segment_uri: String,
-    init_uri: String,
-    unix: i64,
-    duration: f64,
-    discontinuity: bool,
-}
+struct InitRange;
 
 struct SegmentIndexResource {
     state: Mutex<SegmentIndexResourceState>,
@@ -519,9 +504,6 @@ fn nif_segment_index_resource_live_playlist<'a>(
     ) {
         Ok(playlist) => ok_tuple(env, playlist.encode(env)),
         Err(ResourcePlaylistError::Unsupported) => Ok(atoms::unsupported().encode(env)),
-        Err(ResourcePlaylistError::License(error)) => {
-            Ok((atoms::error(), license_guard::error_term(env, error)).encode(env))
-        }
     }
 }
 
@@ -577,9 +559,6 @@ fn nif_segment_index_resource_archive_playlist<'a>(
     ) {
         Ok(playlist) => ok_tuple(env, playlist.encode(env)),
         Err(ResourcePlaylistError::Unsupported) => Ok(atoms::unsupported().encode(env)),
-        Err(ResourcePlaylistError::License(error)) => {
-            Ok((atoms::error(), license_guard::error_term(env, error)).encode(env))
-        }
     }
 }
 
@@ -772,206 +751,25 @@ fn ok_tuple<'a>(env: Env<'a>, value: Term<'a>) -> NifResult<Term<'a>> {
 
 enum ResourcePlaylistError {
     Unsupported,
-    License(license_guard::NativeLicenseError),
 }
 
 fn build_resource_playlist(
-    state: &SegmentIndexResourceState,
-    entries: &[CompactSegmentEntry],
-    camera_name: &str,
-    init_ranges: &[InitRange],
-    mode: &str,
-    segment_duration: f64,
-    media_sequence: i64,
+    _state: &SegmentIndexResourceState,
+    _entries: &[CompactSegmentEntry],
+    _camera_name: &str,
+    _init_ranges: &[InitRange],
+    _mode: &str,
+    _segment_duration: f64,
+    _media_sequence: i64,
 ) -> Result<String, ResourcePlaylistError> {
-    if entries
-        .iter()
-        .any(|entry| entry.layout != SegmentLayout::HlsFmp4M4s)
-    {
-        return Err(ResourcePlaylistError::Unsupported);
-    }
-
-    let range_entries = entries
-        .iter()
-        .map(|entry| RangeEntry {
-            unix: entry.unix,
-            duration: entry.duration,
-            exact_duration: entry.exact_duration,
-        })
-        .collect::<Vec<_>>();
-
-    let durations = normalize_entry_durations_with_anchor(&range_entries, segment_duration)
-        .map_err(ResourcePlaylistError::License)?
-        .unwrap_or_else(|| inferred_durations(&range_entries, segment_duration));
-
-    let playlist_entries = entries
-        .iter()
-        .zip(durations.iter().copied())
-        .map(|(entry, duration)| {
-            let relative = state
-                .relative_paths
-                .get(entry.relative_id as usize)
-                .ok_or(ResourcePlaylistError::Unsupported)?;
-
-            Ok(NativePlaylistEntry {
-                segment_uri: format!("/dvr/{camera_name}/{relative}"),
-                init_uri: format!(
-                    "/dvr/{camera_name}/{}",
-                    init_file_for_unix(init_ranges, entry.unix)
-                ),
-                unix: entry.unix,
-                duration: duration_value(duration, segment_duration),
-                discontinuity: false,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(build_native_playlist(
-        mark_native_playlist_discontinuities(playlist_entries, segment_duration),
-        mode,
-        segment_duration,
-        media_sequence,
-    ))
+    Err(ResourcePlaylistError::Unsupported)
 }
 
-fn mark_native_playlist_discontinuities(
-    entries: Vec<NativePlaylistEntry>,
-    segment_duration: f64,
-) -> Vec<NativePlaylistEntry> {
-    let mut previous: Option<NativePlaylistEntry> = None;
-
-    entries
-        .into_iter()
-        .map(|mut entry| {
-            if let Some(previous_entry) = &previous {
-                entry.discontinuity = native_playlist_gap(previous_entry, &entry, segment_duration);
-            }
-
-            previous = Some(entry.clone());
-            entry
-        })
-        .collect()
+fn decode_init_ranges(_init_ranges: Vec<Term>) -> NifResult<Vec<InitRange>> {
+    Ok(Vec::new())
 }
 
-fn native_playlist_gap(
-    previous: &NativePlaylistEntry,
-    current: &NativePlaylistEntry,
-    segment_duration: f64,
-) -> bool {
-    let previous_end = previous.unix as f64 + previous.duration;
-    let gap = current.unix as f64 - previous_end;
-    let allowed_gap = (current.duration.max(segment_duration.max(1.0)) * 0.5).max(2.0);
-
-    gap > allowed_gap
-}
-
-fn build_native_playlist(
-    entries: Vec<NativePlaylistEntry>,
-    mode: &str,
-    segment_duration: f64,
-    media_sequence: i64,
-) -> String {
-    let mut playlist = String::new();
-    playlist.push_str("#EXTM3U\n");
-    playlist.push_str("#EXT-X-VERSION:7\n");
-    playlist.push_str("#EXT-X-TARGETDURATION:");
-    playlist.push_str(&native_playlist_target_duration(&entries, segment_duration).to_string());
-    playlist.push('\n');
-
-    if mode == "live" {
-        playlist.push_str("#EXT-X-MEDIA-SEQUENCE:");
-        playlist.push_str(&media_sequence.to_string());
-        playlist.push('\n');
-        if media_sequence > 0 && native_continuous_live_discontinuities(&entries) {
-            playlist.push_str("#EXT-X-DISCONTINUITY-SEQUENCE:");
-            playlist.push_str(&media_sequence.to_string());
-            playlist.push('\n');
-        }
-    } else {
-        playlist.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
-    }
-
-    let mut previous_init_uri: Option<String> = None;
-
-    for (index, entry) in entries.iter().enumerate() {
-        let init_changed = previous_init_uri.as_deref() != Some(entry.init_uri.as_str());
-
-        if index > 0 && (entry.discontinuity || init_changed) {
-            playlist.push_str("#EXT-X-DISCONTINUITY\n");
-        }
-
-        if init_changed {
-            playlist.push_str("#EXT-X-MAP:URI=\"");
-            playlist.push_str(&entry.init_uri);
-            playlist.push_str("\"\n");
-        }
-
-        playlist.push_str("#EXTINF:");
-        playlist.push_str(&format!(
-            "{:.3}",
-            duration_value(entry.duration, segment_duration)
-        ));
-        playlist.push_str(",\n");
-        playlist.push_str(&entry.segment_uri);
-        playlist.push('\n');
-
-        previous_init_uri = Some(entry.init_uri.clone());
-    }
-
-    if mode != "live" {
-        playlist.push_str("#EXT-X-ENDLIST");
-    }
-
-    playlist
-}
-
-fn native_continuous_live_discontinuities(entries: &[NativePlaylistEntry]) -> bool {
-    entries.len() > 1 && entries.iter().skip(1).all(|entry| entry.discontinuity)
-}
-
-fn native_playlist_target_duration(entries: &[NativePlaylistEntry], segment_duration: f64) -> i64 {
-    let target = if entries.is_empty() {
-        segment_duration.max(1.0)
-    } else {
-        entries
-            .iter()
-            .map(|entry| duration_value(entry.duration, segment_duration))
-            .fold(0.0, f64::max)
-    };
-
-    target.ceil().max(1.0) as i64
-}
-
-fn duration_value(duration: f64, fallback: f64) -> f64 {
-    if duration.is_finite() && duration > 0.0 {
-        duration
-    } else {
-        fallback.max(1.0)
-    }
-}
-
-fn init_file_for_unix(init_ranges: &[InitRange], unix: i64) -> String {
-    init_ranges
-        .iter()
-        .find(|range| unix >= range.from && range.to.map(|to| unix <= to).unwrap_or(true))
-        .map(|range| range.init.clone())
-        .unwrap_or_else(|| "init.mp4".to_string())
-}
-
-fn decode_init_ranges(init_ranges: Vec<Term>) -> NifResult<Vec<InitRange>> {
-    init_ranges
-        .into_iter()
-        .map(|term| {
-            Ok(InitRange {
-                from: term.map_get(atoms::from())?.decode::<i64>()?,
-                to: optional_i64(term.map_get(atoms::to()).ok()),
-                init: term.map_get(atoms::init())?.decode::<String>()?,
-            })
-        })
-        .collect()
-}
-
-fn scan_hour_entries(camera_path: &str, hour_key: &str, hour_path: &Path) -> Vec<SegmentEntry> {
+fn scan_hour_entries(_camera_path: &str, hour_key: &str, hour_path: &Path) -> Vec<SegmentEntry> {
     let Ok(read_dir) = fs::read_dir(hour_path) else {
         return Vec::new();
     };
@@ -1000,10 +798,8 @@ fn scan_hour_entries(camera_path: &str, hour_key: &str, hour_path: &Path) -> Vec
             .into_iter()
             .filter_map(|(filename, full_path)| {
                 let relative = format!("{}/{}", hour_key, filename);
-                parse_relative_entry(&relative, Some(&full_path)).filter(|entry| {
-                    archive_entry_valid(entry, Some(&full_path))
-                        && hls_entry_inside_camera(camera_path, &relative)
-                })
+                parse_relative_entry(&relative, Some(&full_path))
+                    .filter(|entry| archive_entry_valid(entry, Some(&full_path)))
             })
             .collect(),
     )
@@ -1037,48 +833,15 @@ fn absolute_path(path: &Path) -> PathBuf {
     }
 }
 
-fn hls_entry_inside_camera(_camera_path: &str, _relative: &str) -> bool {
-    true
-}
-
 fn parse_relative_entry(relative: &str, full_path: Option<&Path>) -> Option<SegmentEntry> {
     let parts = relative.split('/').collect::<Vec<_>>();
 
     match parts.as_slice() {
-        [day_name, hour_name, filename] => {
-            hls_fmp4_m4s_entry(relative, day_name, hour_name, filename)
-        }
         [year, month, day, hour_name, filename] => {
             archive_fmp4_entry(relative, year, month, day, hour_name, filename, full_path)
         }
         _ => None,
     }
-}
-
-fn hls_fmp4_m4s_entry(
-    relative: &str,
-    day_name: &str,
-    hour_name: &str,
-    filename: &str,
-) -> Option<SegmentEntry> {
-    if !hls_day_dir(day_name) || !hour_dir(hour_name) || !filename_lower_ends_with(filename, ".m4s")
-    {
-        return None;
-    }
-
-    let unix = parse_compact_segment_filename(filename)?;
-
-    Some(SegmentEntry {
-        layout: SegmentLayout::HlsFmp4M4s,
-        relative: relative.to_string(),
-        unix,
-        unix_ms: None,
-        hour_key: format!("{}/{}", day_name, hour_name),
-        duration: None,
-        exact_duration: false,
-        flags: 0,
-        init_id: None,
-    })
 }
 
 fn archive_fmp4_entry(
@@ -1121,18 +884,7 @@ fn archive_fmp4_entry(
 fn archive_entry_valid(entry: &SegmentEntry, full_path: Option<&Path>) -> bool {
     match entry.layout {
         SegmentLayout::ArchiveFmp4 => full_path.map(validate_archive_mp4).unwrap_or(false),
-        SegmentLayout::HlsFmp4M4s => true,
     }
-}
-
-fn hls_day_dir(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes[..4].iter().all(u8::is_ascii_digit)
-        && bytes[5..7].iter().all(u8::is_ascii_digit)
-        && bytes[8..10].iter().all(u8::is_ascii_digit)
 }
 
 fn hour_dir(value: &str) -> bool {
@@ -1147,92 +899,8 @@ fn month_day_dir(value: &str) -> bool {
     value.len() == 2 && value.as_bytes().iter().all(u8::is_ascii_digit)
 }
 
-fn filename_lower_ends_with(filename: &str, suffix: &str) -> bool {
-    filename.to_ascii_lowercase().ends_with(suffix)
-}
-
 fn parse_segment_filename(filename: &str) -> Option<i64> {
-    archive_fmp4_unix_ms(filename)
-        .map(|unix_ms| unix_ms / 1_000)
-        .or_else(|| parse_compact_segment_filename(filename))
-}
-
-fn parse_compact_segment_filename(filename: &str) -> Option<i64> {
-    let lower = filename.to_ascii_lowercase();
-    if !lower.ends_with(".m4s") || filename.len() < 19 {
-        return None;
-    }
-
-    let stem = &filename[..filename.len() - 4];
-    match stem.rsplit_once('_') {
-        Some((prefix, suffix))
-            if !suffix.is_empty() && suffix.as_bytes().iter().all(u8::is_ascii_digit) =>
-        {
-            parse_compact_timestamp_at_end(prefix).or_else(|| parse_compact_timestamp_at_end(stem))
-        }
-        _ => parse_compact_timestamp_at_end(stem),
-    }
-}
-
-fn parse_compact_timestamp_at_end(value: &str) -> Option<i64> {
-    if value.len() < 15 {
-        return None;
-    }
-
-    parse_compact_timestamp(&value[value.len() - 15..])
-}
-
-fn parse_compact_timestamp(candidate: &str) -> Option<i64> {
-    let bytes = candidate.as_bytes();
-
-    if bytes[8] != b'_'
-        || !bytes[0..8].iter().all(u8::is_ascii_digit)
-        || !bytes[9..15].iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-
-    let year = parse_i32_exact(&candidate[0..4])?;
-    let month = parse_i32_exact(&candidate[4..6])?;
-    let day = parse_i32_exact(&candidate[6..8])?;
-    let hour = parse_i32_exact(&candidate[9..11])?;
-    let minute = parse_i32_exact(&candidate[11..13])?;
-    let second = parse_i32_exact(&candidate[13..15])?;
-
-    local_datetime_to_unix(year, month, day, hour, minute, second)
-}
-
-fn local_datetime_to_unix(
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-) -> Option<i64> {
-    if !valid_date(year, month, day)
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&minute)
-        || !(0..=59).contains(&second)
-    {
-        return None;
-    }
-
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = year - 1900;
-    tm.tm_mon = month - 1;
-    tm.tm_mday = day;
-    tm.tm_hour = hour;
-    tm.tm_min = minute;
-    tm.tm_sec = second;
-    tm.tm_isdst = -1;
-
-    let timestamp = unsafe { libc::mktime(&mut tm) };
-    if timestamp < 0 {
-        None
-    } else {
-        Some(timestamp as i64)
-    }
+    archive_fmp4_unix_ms(filename).map(|unix_ms| unix_ms / 1_000)
 }
 
 fn archive_fmp4_unix_ms(filename: &str) -> Option<i64> {
@@ -1479,8 +1147,7 @@ fn compare_entries(left: &SegmentEntry, right: &SegmentEntry) -> Ordering {
 
 fn entry_priority(entry: &SegmentEntry) -> i32 {
     match entry.layout {
-        SegmentLayout::ArchiveFmp4 => 2,
-        SegmentLayout::HlsFmp4M4s => 1,
+        SegmentLayout::ArchiveFmp4 => 1,
     }
 }
 
@@ -1677,7 +1344,6 @@ fn segment_entry_from_term(term: Term) -> NifResult<SegmentEntry> {
     let mut entry = parse_relative_entry(&relative, None).ok_or(rustler::Error::BadArg)?;
 
     entry.layout = match layout_atom {
-        atom if atom == atoms::hls_fmp4_m4s() => SegmentLayout::HlsFmp4M4s,
         atom if atom == atoms::archive_fmp4() => SegmentLayout::ArchiveFmp4,
         _other => return Err(rustler::Error::BadArg),
     };
@@ -1731,7 +1397,6 @@ fn encode_entries<'a>(env: Env<'a>, entries: &[SegmentEntry]) -> NifResult<Term<
 
 fn entry_term<'a>(env: Env<'a>, entry: &SegmentEntry) -> NifResult<Term<'a>> {
     let layout = match entry.layout {
-        SegmentLayout::HlsFmp4M4s => atoms::hls_fmp4_m4s(),
         SegmentLayout::ArchiveFmp4 => atoms::archive_fmp4(),
     };
 
@@ -1789,31 +1454,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_compact_m4s_suffix() {
-        assert!(parse_compact_segment_filename("20260504_120102.m4s").is_some());
-        assert!(parse_compact_segment_filename("20260504_120102_00042.m4s").is_some());
-        assert!(parse_compact_segment_filename("prefix-20260504_120102.m4s").is_some());
-        assert!(parse_compact_segment_filename("prefix-20260504_120102_00042.m4s").is_some());
-        assert_eq!(parse_compact_segment_filename("20260504_250102.m4s"), None);
-    }
-
-    #[test]
     fn parses_segment_filename_variants() {
         assert_eq!(
             parse_segment_filename("1777896062123.fmp4"),
             Some(1_777_896_062)
         );
-        assert!(parse_segment_filename("20260504_120102.m4s").is_some());
-        assert!(parse_segment_filename("20260504_120102_00042.m4s").is_some());
+        assert_eq!(parse_segment_filename("20260504_120102.m4s"), None);
         assert_eq!(parse_segment_filename("bad.txt"), None);
     }
 
     #[test]
     fn parses_relative_entries_without_file_io() {
-        let hls = parse_relative_entry("2026-05-04/12/20260504_120102.m4s", None).unwrap();
-        assert_eq!(hls.layout, SegmentLayout::HlsFmp4M4s);
-        assert_eq!(hls.relative, "2026-05-04/12/20260504_120102.m4s");
-        assert_eq!(hls.hour_key, "2026-05-04/12");
+        assert!(parse_relative_entry("2026-05-04/12/20260504_120102.m4s", None).is_none());
 
         let archive = parse_relative_entry("2026/05/04/12/1777896062123.fmp4", None).unwrap();
         assert_eq!(archive.layout, SegmentLayout::ArchiveFmp4);

@@ -47,8 +47,8 @@ production runtime. Исторические заметки по удаленн�
 Проверено 2026-05-01 на `video-server.freedom1.ru`, commit `cef11301aa60`:
 
 - сервис обслуживал `900` streams, из них `792` enabled/running; `ffprobe`
-  процессов не было, отдельный OS `ffmpeg` процесс был один и относился к MP4
-  preview generation;
+  процессов не было; MP4/JPG preview generation теперь идёт через native
+  `ffmpeg_nif` helpers, без CLI fallback;
 - 30-секундный `/proc` sample показал `beam.smp` около `694%` CPU; ingest
   profile по `792` native ingest threads объяснил около `597%` CPU, то есть
   основная нагрузка остается внутри native ingest, но BEAM control plane снова
@@ -142,8 +142,8 @@ production runtime. Исторические заметки по удаленн�
 - `SegmentIndex` native fast path добавлен в `sesame_dvr_native`:
   `scan_hour_entries`, `segment_entry_from_path`, timestamp/path parsing и
   `RangeBuilder.from_entries` могут выполняться через dirty NIF с fallback на
-  Elixir (`SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir` отключает, legacy
-  `SESAME_DVR_SEGMENT_INDEX_NATIVE=0` тоже поддерживается). Synthetic A/B
+  Elixir (`SESAME_DVR_SEGMENT_INDEX_BACKEND=elixir` отключает native path).
+  Synthetic A/B
   2026-05-07 на `rbt.rosintek.net` показал, что compatibility совпала, initial
   refresh ускорился `4402 ms -> 497 ms`, `ranges` p99 улучшился
   `15968 us -> 11653 us`, memory after benchmark снизилась `4.7 MB -> 2.1 MB`.
@@ -296,8 +296,8 @@ production runtime. Исторические заметки по удаленн�
   watcher удалён из supervisor; archive events идут через `ArchiveIndexQueue`.
 - `P2`: проверить preview generation на production. Если preview не критичен,
   увеличить `previewCheckInterval`, уменьшить `previewMaxConcurrency` или
-  выключить `previewEnabled`. MP4/JPG preview теперь должны идти через
-  `ffmpeg_nif`; CLI `ffmpeg` допускается только как unprotected/dev fallback.
+  выключить `previewEnabled`. MP4/JPG preview идут через `ffmpeg_nif`; CLI
+  `ffmpeg` fallback удалён.
 - `P2`: упростить retention scheduler. Сейчас cleanup tick перечитывает config
   через `Loader.load()`; можно читать текущий config из `Config.Store`, если не
   требуется поддерживать внешнее редактирование файла без API.

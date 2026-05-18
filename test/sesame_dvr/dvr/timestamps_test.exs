@@ -3,18 +3,14 @@ defmodule SesameDvr.DVR.TimestampsTest do
 
   alias SesameDvr.DVR.Timestamps
 
-  test "parses compact segment filenames" do
-    assert {:ok, unix} = Timestamps.parse_segment_filename("20240228_101530.m4s")
-    assert is_integer(unix)
-    assert unix > 0
+  test "parses archive fmp4 segment filenames" do
+    assert Timestamps.parse_segment_filename("1777896062123.fmp4") == {:ok, 1_777_896_062}
+    assert Timestamps.parse_segment_filename_unix_ms("1777896062123.fmp4") == {:ok, 1_777_896_062_123}
   end
 
-  test "parses second-level indexed compact segment filenames" do
-    assert {:ok, unix_ms} = Timestamps.parse_segment_filename_unix_ms("20240228_101530_00042.m4s")
-    assert {:ok, unix} = Timestamps.parse_segment_filename("20240228_101530_00042.m4s")
-
-    assert div(unix_ms, 1_000) == unix
-    assert rem(unix_ms, 1_000) == 42
+  test "rejects legacy m4s segment filenames" do
+    assert Timestamps.parse_segment_filename("20240228_101530.m4s") == {:error, :bad_filename}
+    assert Timestamps.parse_segment_filename_unix_ms("20240228_101530_00042.m4s") == {:error, :bad_filename}
   end
 
   test "parses iso8601 datetimes with offsets" do

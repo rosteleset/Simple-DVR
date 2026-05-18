@@ -243,7 +243,6 @@ The panel can:
 - inspect ONVIF capabilities in the detail screen: the capability list stays on the left and the selected capability workbench opens on the right
 - show server state in the `Dashboard` tab from `GET /api/system/status` and `GET /api/system/ingest_profile`: CPU/core load, load average, RAM/swap, OS process counts and top processes, per-stream ingest CPU/stage counters, network counters/rates, disk usage, lightweight file write/delete rates, stream count gauges, and BEAM memory/process diagnostics
 - manage `storage` volumes in Settings: SingleVolume/MultiVolume, write policy, audit, rebuild catalog, enable/disable volume, and writable on/off/drain
-- keeps the old `segmentWatcher` diagnostics field as a disabled compatibility field; production archive indexing now uses `ArchiveIndexQueue` and storage catalogs
 - show the archive timeline from `/:camera/recording_status.json`
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the native Sesame DVR WHEP endpoint for H.264 streams and HEVC streams when the browser supports HEVC WebRTC
@@ -472,7 +471,7 @@ throwaway path for internal diagnostics.
 
 ## Experimental Membrane backend
 
-The old Membrane ingest producer code is kept under `experimental/membrane_ingest/` for reference and future prototyping. It is not part of the default Mix build, is not exposed by the admin UI/API config, and is not used by the project runtime. Current supported ingest producers are only `ffmpeg_nif` and `ffmpeg`.
+The old Membrane ingest producer code is kept under `experimental/membrane_ingest/` for reference and future prototyping. It is not part of the default Mix build, is not exposed by the admin UI/API config, and is not used by the project runtime. The supported ingest producer is `ffmpeg_nif`.
 
 ## Systemd notes
 

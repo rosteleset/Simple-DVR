@@ -3239,10 +3239,10 @@ mod tests {
 
     #[test]
     fn hls_playlist_anchor_tag_is_inserted_before_endlist() {
-        let playlist = "#EXTM3U\n#EXTINF:4.000,\nsegment.m4s\n#EXT-X-ENDLIST";
+        let playlist = "#EXTM3U\n#EXTINF:4.000,\nsegment.fmp4\n#EXT-X-ENDLIST";
         let finalized = append_playlist_tag(playlist, "# sesame-dvr-anchor:test\n");
 
-        assert!(finalized.contains("segment.m4s\n# sesame-dvr-anchor:test\n#EXT-X-ENDLIST"));
+        assert!(finalized.contains("segment.fmp4\n# sesame-dvr-anchor:test\n#EXT-X-ENDLIST"));
     }
 
     struct SignedLicenseFixture {

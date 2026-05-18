@@ -124,10 +124,10 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
 
   test "audits loader default single-volume storage" do
     root = tmp_dir()
-    File.mkdir_p!(Path.join([root, "segments", "cam1", "2026-05-09", "12"]))
+    File.mkdir_p!(Path.join([root, "segments", "cam1", "2026", "05", "09", "12"]))
 
     File.write!(
-      Path.join([root, "segments", "cam1", "2026-05-09", "12", "20260509_120000.m4s"]),
+      Path.join([root, "segments", "cam1", "2026", "05", "09", "12", "1778342400000.fmp4"]),
       "segment"
     )
 
@@ -142,7 +142,7 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     assert report.summary.segments == 1
 
     assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: "default", root: root})
-    assert [%{summary: %{count: 1}}] = get_in(catalog, [:cameras, "cam1", "2026-05-09/12"])
+    assert [%{summary: %{count: 1}}] = get_in(catalog, [:cameras, "cam1", "2026/05/09/12"])
 
     on_exit(fn -> File.rm_rf(root) end)
   end

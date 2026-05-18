@@ -33,6 +33,12 @@ defmodule SesameDvr.Web.RouterTest do
     protected: true,
     target: %{os: "linux", arch: "amd64"}
   }
+  @first_unix DateTime.to_unix(~U[2024-02-28 10:00:00Z])
+  @second_unix @first_unix + 4
+  @first_ms @first_unix * 1_000
+  @second_ms @second_unix * 1_000
+  @first_relative "2024/02/28/10/#{@first_ms}.fmp4"
+  @second_relative "2024/02/28/10/#{@second_ms}.fmp4"
 
   setup do
     dvr_root = Path.join(System.tmp_dir!(), "sms_router_#{System.unique_integer([:positive])}")
@@ -54,11 +60,10 @@ defmodule SesameDvr.Web.RouterTest do
     segments_root = Config.segments_root(config)
     previews_root = Config.previews_root(config)
 
-    segment_dir = Path.join([segments_root, camera.name, "2024-02-28", "10"])
+    segment_dir = Path.join([segments_root, camera.name, "2024", "02", "28", "10"])
     File.mkdir_p!(segment_dir)
-    File.write!(Path.join([segments_root, camera.name, "init.mp4"]), "init")
-    File.write!(Path.join(segment_dir, "20240228_100000.m4s"), "segment-a")
-    File.write!(Path.join(segment_dir, "20240228_100004.m4s"), "segment-b")
+    write_fmp4(segments_root, camera.name, @first_relative, 100)
+    write_fmp4(segments_root, camera.name, @second_relative, 200)
 
     {:ok, preview_parts} = Timestamps.preview_local_from_utc_parts(2024, 2, 28, 10, 0, 0)
 
@@ -97,8 +102,8 @@ defmodule SesameDvr.Web.RouterTest do
            ]
 
     assert conn.resp_body =~ "#EXTM3U"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@second_relative}"
   end
 
   test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",
@@ -130,8 +135,8 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert media_conn.status == 200
     refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
-    assert media_conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
-    assert media_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert media_conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@first_relative}")
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
 
     alias_conn =
       conn(:get, "/#{camera_name}/live.m3u8?media=0&token=secret-token")
@@ -160,7 +165,7 @@ defmodule SesameDvr.Web.RouterTest do
     refute conn.resp_body =~ "#EXT-X-STREAM-INF"
 
     segment_conn =
-      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      conn(:get, "/dvr/#{camera_name}/#{@first_relative}")
       |> put_req_header("origin", "https://video.freedom1.ru")
       |> Router.call([])
 
@@ -193,7 +198,8 @@ defmodule SesameDvr.Web.RouterTest do
   end
 
   test "checks static auth on HLS playlist without adding token to segment urls", %{
-    camera_name: camera_name
+    camera_name: camera_name,
+    segments_root: segments_root
   } do
     :sys.replace_state(Store, fn config ->
       updated_cameras =
@@ -213,25 +219,27 @@ defmodule SesameDvr.Web.RouterTest do
 
     allowed_conn = conn(:get, "/#{camera_name}/live.m3u8?token=secret-token") |> Router.call([])
     assert allowed_conn.status == 200
-    assert allowed_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert allowed_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
     refute allowed_conn.resp_body =~ "token=secret-token"
 
+    segment_body = File.read!(Path.join([segments_root, camera_name, @first_relative]))
+
     segment_conn =
-      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      conn(:get, "/dvr/#{camera_name}/#{@first_relative}")
       |> Router.call([])
 
     assert segment_conn.status == 200
-    assert segment_conn.resp_body == "segment-a"
+    assert segment_conn.resp_body == segment_body
 
     range_conn =
-      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      conn(:get, "/dvr/#{camera_name}/#{@first_relative}")
       |> put_req_header("range", "bytes=0-2")
       |> Router.call([])
 
     assert range_conn.status == 206
-    assert range_conn.resp_body == "seg"
+    assert range_conn.resp_body == binary_part(segment_body, 0, 3)
     assert get_resp_header(range_conn, "accept-ranges") == ["bytes"]
-    assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/9"]
+    assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/#{byte_size(segment_body)}"]
   end
 
   test "admin session bypasses auth backend on HLS playlists", %{camera_name: camera_name} do
@@ -304,16 +312,12 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(conn, "cache-control") == ["public, max-age=31536000, immutable"]
     assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
 
-    alias_relative = String.replace_suffix(relative, ".fmp4", ".m4s")
-
     alias_conn =
-      conn(:get, "/dvr/v/archive-a/#{camera_name}/#{alias_relative}")
+      conn(:get, "/dvr/v/archive-a/#{camera_name}/2026/05/09/19/1778353200000.m4s")
       |> put_req_header("range", "bytes=7-13")
       |> Router.call([])
 
-    assert alias_conn.status == 206
-    assert alias_conn.resp_body == "segment"
-    assert get_resp_header(alias_conn, "content-range") == ["bytes 7-13/14"]
+    assert alias_conn.status == 404
 
     disabled_conn =
       conn(:get, "/dvr/v/archive-off/#{camera_name}/#{relative}")
@@ -424,8 +428,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert whep_conn.status == 403
     assert whep_conn.resp_body =~ "lease_expired"
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    first_unix = @first_unix
 
     export_conn =
       conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4")
@@ -499,8 +502,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert whep_conn.status == 403
     assert whep_conn.resp_body =~ "feature_disabled"
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    first_unix = @first_unix
 
     playlist_conn =
       conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8")
@@ -536,7 +538,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert first_conn.status == 200
 
     same_client_segment_conn =
-      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      conn(:get, "/dvr/#{camera_name}/#{@first_relative}")
       |> put_req_header("x-forwarded-for", "198.51.100.10")
       |> put_req_header("user-agent", "same-browser")
       |> Router.call([])
@@ -580,7 +582,7 @@ defmodule SesameDvr.Web.RouterTest do
     camera_name: camera_name
   } do
     configure_license_guard!(["protected", "hls_playlist"], lease: :none)
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    first_unix = @first_unix
 
     with_protected_version(fn ->
       clear_segment_index_native_resource(camera_name)
@@ -607,52 +609,13 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "feature_disabled"
   end
 
-  test "checks static auth on archive MP4 export and forwards query to internal playlist", %{
-    camera_name: camera_name
-  } do
-    configure_license_guard!(["protected", "archive"])
-
-    :sys.replace_state(Store, fn config ->
-      updated_cameras =
-        Enum.map(config.cameras, fn
-          %{name: ^camera_name} = camera ->
-            %{camera | auth_mode: "static", auth_token: "secret-token"}
-
-          camera ->
-            camera
-        end)
-
-      %{config | cameras: updated_cameras}
-    end)
-
-    args_file = install_fake_ffmpeg()
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
-
-    denied_conn =
-      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4")
-      |> Router.call([])
-
-    assert denied_conn.status == 403
-    refute File.exists?(args_file)
-
-    allowed_conn =
-      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4?token=secret-token")
-      |> Router.call([])
-
-    assert allowed_conn.status == 200
-    assert allowed_conn.resp_body == "fake-mp4"
-
-    assert File.read!(args_file) =~
-             "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?token=secret-token"
-  end
-
   test "does not serve ffmpeg ingest staging files", %{segments_root: segments_root} do
-    staging_path = Path.join([segments_root, "_ingest", "cam1", "2024-02-28", "10"])
+    staging_path = Path.join([segments_root, "_ingest", "cam1", "2024", "02", "28", "10"])
     File.mkdir_p!(staging_path)
-    File.write!(Path.join(staging_path, "20240228_100000.m4s"), "transient")
+    File.write!(Path.join(staging_path, "#{@first_ms}.fmp4"), "transient")
 
     conn =
-      conn(:get, "/dvr/_ingest/cam1/2024-02-28/10/20240228_100000.m4s")
+      conn(:get, "/dvr/_ingest/cam1/#{@first_relative}")
       |> Router.call([])
 
     assert conn.status == 404
@@ -691,31 +654,6 @@ defmodule SesameDvr.Web.RouterTest do
            } = Jason.decode!(conn.resp_body)
 
     assert active_ttl_seconds > 0
-  end
-
-  test "serves live playlist with init map discontinuity", %{
-    camera_name: camera_name,
-    segments_root: segments_root
-  } do
-    File.write!(Path.join([segments_root, camera_name, "init-legacy.mp4"]), "legacy-init")
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
-
-    File.write!(
-      Path.join([segments_root, camera_name, "init_map.json"]),
-      Jason.encode!([
-        %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
-      ])
-    )
-
-    conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
-
-    assert conn.status == 200
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init-legacy.mp4")
-    assert conn.resp_body =~ "#EXT-X-DISCONTINUITY"
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
-    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
   end
 
   test "serves head for live playlist", %{camera_name: camera_name} do
@@ -844,8 +782,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     pid = start_supervised!({SegmentIndex, camera})
     assert :sys.get_state(pid).catalog_storage_mode == true
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    first_unix = @first_unix
     hot_unix = first_unix + 60
 
     hot_path =
@@ -1106,31 +1043,6 @@ defmodule SesameDvr.Web.RouterTest do
     assert allowed_timestamp_conn.resp_body == "jpeg"
   end
 
-  test "serves archive playlist with init map discontinuity", %{
-    camera_name: camera_name,
-    segments_root: segments_root
-  } do
-    File.write!(Path.join([segments_root, camera_name, "init-legacy.mp4"]), "legacy-init")
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
-
-    File.write!(
-      Path.join([segments_root, camera_name, "init_map.json"]),
-      Jason.encode!([
-        %{"from" => first_unix, "to" => first_unix, "init" => "init-legacy.mp4"}
-      ])
-    )
-
-    conn = conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8") |> Router.call([])
-
-    assert conn.status == 200
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init-legacy.mp4")
-    assert conn.resp_body =~ "#EXT-X-DISCONTINUITY"
-    assert conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/init.mp4")
-    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
-  end
-
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",
        %{
          camera: camera,
@@ -1139,7 +1051,7 @@ defmodule SesameDvr.Web.RouterTest do
        } do
     put_current_ffprobe(camera)
     write_hvcc_init(segments_root, camera_name)
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    first_unix = @first_unix
 
     conn =
       conn(:get, "/#{camera_name}/index-#{first_unix}-4.fmp4.m3u8?token=secret-token")
@@ -1159,12 +1071,12 @@ defmodule SesameDvr.Web.RouterTest do
     assert media_conn.status == 200
     refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
     assert media_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
-    assert media_conn.resp_body =~ "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
 
     query_conn =
       conn(
         :get,
-        "/#{camera_name}/dvr.m3u8?start=2024-02-28T10:00:00&end=2024-02-28T10:00:04&token=secret-token"
+        "/#{camera_name}/dvr.m3u8?start=2024-02-28T10:00:00Z&end=2024-02-28T10:00:04Z&token=secret-token"
       )
       |> Router.call([])
 
@@ -1172,7 +1084,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert query_conn.resp_body =~ "#EXT-X-STREAM-INF:"
 
     assert query_conn.resp_body =~
-             "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00&end=2024-02-28T10:00:04&token=secret-token"
+             "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00Z&end=2024-02-28T10:00:04Z&token=secret-token"
   end
 
   test "serves explicit-storage archive media playlist from catalog without SegmentIndex actor",
@@ -1187,12 +1099,15 @@ defmodule SesameDvr.Web.RouterTest do
     config = Store.get()
     status_snapshot = %{volumes: [%{id: "default", online: true, writable: true}]}
 
-    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+    assert %{status: "ok"} =
+             CatalogAudit.audit(config,
+               status_snapshot: status_snapshot,
+               include_mp4_info: true
+             )
     CatalogReader.clear_cache()
 
     assert :ok = stop_supervised(SegmentIndex)
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    first_unix = @first_unix
 
     conn =
       conn(:get, "/#{camera_name}/index-#{first_unix}-8.fmp4.m3u8?media=1")
@@ -1200,15 +1115,15 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
-    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/2024-02-28/10/20240228_100000.m4s"
-    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/2024-02-28/10/20240228_100004.m4s"
+    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@first_relative}"
+    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@second_relative}"
   end
 
   test "serves archive playlist with byte ranges for self-initializing fmp4", %{
     camera_name: camera_name,
     segments_root: segments_root
   } do
-    {:ok, first_unix} = Timestamps.parse_segment_filename("20240228_100000.m4s")
+    first_unix = @first_unix
     {:ok, first_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 8)
     {:ok, second_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 12)
 
@@ -1221,21 +1136,16 @@ defmodule SesameDvr.Web.RouterTest do
     conn = conn(:get, "/#{camera_name}/index-#{first_unix + 8}-8.fmp4.m3u8") |> Router.call([])
 
     assert conn.status == 200
-    first_alias = String.replace_suffix(first_relative, ".fmp4", ".m4s")
-    second_alias = String.replace_suffix(second_relative, ".fmp4", ".m4s")
-
     assert conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_alias}",BYTERANGE="#{first.init_length}@0")
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE="#{first.init_length}@0")
 
     refute conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_alias}",BYTERANGE="#{second.init_length}@0")
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}",BYTERANGE="#{second.init_length}@0")
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_alias}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_alias}"
-    refute conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
-    refute conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
   end
 
   test "serves ranged preview response", %{camera_name: camera_name} do
@@ -1267,7 +1177,7 @@ defmodule SesameDvr.Web.RouterTest do
     File.write!(Path.join([segments_root, camera_name, versioned_init]), "init")
 
     segment_conn =
-      conn(:get, "/dvr/#{camera_name}/2024-02-28/10/20240228_100000.m4s")
+      conn(:get, "/dvr/#{camera_name}/#{@first_relative}")
       |> Router.call([])
 
     assert get_resp_header(segment_conn, "cache-control") == [
@@ -1279,12 +1189,6 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(versioned_init_conn, "cache-control") == [
              "public, max-age=31536000, immutable"
            ]
-  end
-
-  test "keeps mutable current init uncached", %{camera_name: camera_name} do
-    conn = conn(:get, "/dvr/#{camera_name}/init.mp4") |> Router.call([])
-
-    assert get_resp_header(conn, "cache-control") == ["no-cache"]
   end
 
   defp wait_for_entries(camera_name, min_count, attempts \\ 50)
@@ -1372,29 +1276,8 @@ defmodule SesameDvr.Web.RouterTest do
   end
 
   defp write_hvcc_init(segments_root, camera_name) do
-    path = Path.join([segments_root, camera_name, "init.mp4"])
-
-    File.write!(path, [
-      "prefix",
-      <<0, 0, 0, 17>>,
-      "hvcC",
-      <<
-        1,
-        0x21,
-        0x40,
-        0x00,
-        0x00,
-        0x00,
-        0x90,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        150
-      >>,
-      "suffix"
-    ])
+    _ = {segments_root, camera_name}
+    :ok
   end
 
   defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do
@@ -1402,7 +1285,7 @@ defmodule SesameDvr.Web.RouterTest do
     File.mkdir_p!(Path.dirname(path))
 
     ftyp = box("ftyp", "isom")
-    moov = box("moov", "metadata")
+    moov = box("moov", ["metadata", hvcc_payload()])
     styp = box("styp", "msdh")
     moof = box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>)))
     mdat = box("mdat", "media")
@@ -1420,43 +1303,25 @@ defmodule SesameDvr.Web.RouterTest do
     <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
   end
 
-  defp install_fake_ffmpeg do
-    old_path = System.get_env("PATH") || ""
-    old_args_file = System.get_env("FFMPEG_ARGS_FILE")
-    dir = Path.join(System.tmp_dir!(), "sms_fake_ffmpeg_#{System.unique_integer([:positive])}")
-    args_file = Path.join(dir, "args.txt")
-    ffmpeg = Path.join(dir, "ffmpeg")
-
-    File.mkdir_p!(dir)
-
-    File.write!(ffmpeg, """
-    #!/bin/sh
-    printf '%s\\n' "$@" > "$FFMPEG_ARGS_FILE"
-    out=""
-    for arg in "$@"; do
-      out="$arg"
-    done
-    printf 'fake-mp4' > "$out"
-    exit 0
-    """)
-
-    File.chmod!(ffmpeg, 0o755)
-    System.put_env("FFMPEG_ARGS_FILE", args_file)
-    System.put_env("PATH", dir <> ":" <> old_path)
-
-    on_exit(fn ->
-      System.put_env("PATH", old_path)
-
-      if old_args_file do
-        System.put_env("FFMPEG_ARGS_FILE", old_args_file)
-      else
-        System.delete_env("FFMPEG_ARGS_FILE")
-      end
-
-      File.rm_rf!(dir)
-    end)
-
-    args_file
+  defp hvcc_payload do
+    [
+      "hvcC",
+      <<
+        1,
+        0x21,
+        0x40,
+        0x00,
+        0x00,
+        0x00,
+        0x90,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        150
+      >>
+    ]
   end
 
   defp clear_segment_index_native_resource(camera_name) do

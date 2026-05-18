@@ -135,12 +135,6 @@ defmodule SesameDvr.Web.SystemControllerTest do
     refute Map.has_key?(body["processes"]["beam"], "topStateSize")
     refute Map.has_key?(body["processes"], "samples")
 
-    assert body["segmentWatcher"] == %{
-             "disabled" => true,
-             "pendingSegments" => 0,
-             "staleMessageDrops" => 0
-           }
-
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
     assert is_map(body["archiveOrphans"])
@@ -636,9 +630,9 @@ defmodule SesameDvr.Web.SystemControllerTest do
     ingest = Path.join([root, "segments", "_ingest"])
     old_preview = Path.join([root, "previews", "cam-old"])
 
-    write_file([active, "2026-05-05", "10", "active.m4s"], "active")
-    write_file([old_archive, "2026-05-05", "10", "old.m4s"], "old")
-    write_file([ingest, "cam-old", "staged.m4s"], "staged")
+    write_file([active, "2026", "05", "05", "10", "active.fmp4"], "active")
+    write_file([old_archive, "2026", "05", "05", "10", "old.fmp4"], "old")
+    write_file([ingest, "cam-old", "staged.fmp4"], "staged")
     write_file([old_preview, "2026-05-05", "10", "old_preview.jpg"], "jpg")
 
     conn = conn(:delete, "/api/system/orphan-archives") |> Router.call([])
@@ -681,7 +675,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
       File.rm_rf!(root)
     end)
 
-    write_file([root, "segments", "cam-old", "2026-05-05", "10", "old.m4s"], "old")
+    write_file([root, "segments", "cam-old", "2026", "05", "05", "10", "old.fmp4"], "old")
 
     before_scan = conn(:get, "/api/system/status") |> Router.call([])
     before_body = Jason.decode!(before_scan.resp_body)

@@ -13,17 +13,7 @@ defmodule SesameDvr.Archive.Orphans do
   @table __MODULE__.State
   @stats_ttl_ms 5 * 60_000
   @reserved_segment_dirs MapSet.new(["_ingest"])
-  @reserved_volume_root_names MapSet.new([
-                                ".sesame-dvr",
-                                "events",
-                                "exports",
-                                "previews",
-                                "segments",
-                                "tmp"
-                              ])
   @stale_camera_root_archive_files MapSet.new([".segment_index.term", "index.m3u8"])
-  @legacy_epoch_init_regex ~r/^init-\d+\.mp4$/
-  @legacy_media_extensions MapSet.new([".m4s"])
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, [], name: __MODULE__)
@@ -144,7 +134,6 @@ defmodule SesameDvr.Archive.Orphans do
       archive_roots
       |> Enum.flat_map(&orphan_entries(&1, active_names, :archive))
       |> Kernel.++(Enum.flat_map(archive_roots, &loose_archive_file_entries(&1, active_names)))
-      |> Kernel.++(legacy_volume_root_archive_entries(config, active_names))
 
     preview_entries =
       config
@@ -257,16 +246,13 @@ defmodule SesameDvr.Archive.Orphans do
     expanded_root
     |> active_camera_paths(active_names)
     |> Enum.flat_map(fn {camera_name, camera_path} ->
-      referenced_init_files = referenced_init_files(camera_path)
-      has_legacy_media? = legacy_media_segments?(camera_path)
-
       camera_path
       |> safe_ls()
       |> Enum.sort()
       |> Enum.flat_map(fn name ->
         path = Path.join(camera_path, name)
 
-        case loose_archive_file_reason(name, path, referenced_init_files, has_legacy_media?) do
+        case loose_archive_file_reason(name, path) do
           nil ->
             []
 
@@ -314,44 +300,6 @@ defmodule SesameDvr.Archive.Orphans do
     end)
   end
 
-  defp legacy_volume_root_archive_entries(%Config{} = config, active_names) do
-    config
-    |> volume_roots()
-    |> Enum.flat_map(fn root ->
-      expanded_root = Path.expand(root)
-
-      expanded_root
-      |> safe_ls()
-      |> Enum.sort()
-      |> Enum.flat_map(fn name ->
-        path = Path.join(expanded_root, name)
-
-        cond do
-          reserved_volume_root_name?(name) ->
-            []
-
-          not safe_child_dir?(expanded_root, path) ->
-            []
-
-          not legacy_volume_root_archive_dir?(name, path, active_names) ->
-            []
-
-          true ->
-            [
-              entry_for_path(
-                :archive,
-                name,
-                path,
-                :directory,
-                directory_size_bytes(path),
-                :legacy_volume_root_archive_dir
-              )
-            ]
-        end
-      end)
-    end)
-  end
-
   defp safe_child_dir?(root, path) do
     expanded = Path.expand(path)
 
@@ -368,8 +316,6 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp reserved_name?(:archive, name), do: MapSet.member?(@reserved_segment_dirs, name)
   defp reserved_name?(_kind, _name), do: false
-
-  defp reserved_volume_root_name?(name), do: MapSet.member?(@reserved_volume_root_names, name)
 
   defp directory_size_bytes(path) do
     du_bytes(path) || du_kbytes(path) || recursive_file_size(path)
@@ -652,7 +598,7 @@ defmodule SesameDvr.Archive.Orphans do
     |> Enum.filter(fn {_camera_name, path} -> File.dir?(path) end)
   end
 
-  defp loose_archive_file_reason(name, path, referenced_init_files, has_legacy_media?) do
+  defp loose_archive_file_reason(name, path) do
     cond do
       not File.regular?(path) ->
         nil
@@ -660,64 +606,9 @@ defmodule SesameDvr.Archive.Orphans do
       MapSet.member?(@stale_camera_root_archive_files, name) ->
         :stale_camera_root_archive_file
 
-      name == ArchiveStorage.legacy_init_map_filename() and not has_legacy_media? ->
-        :orphan_legacy_init_map
-
-      String.match?(name, @legacy_epoch_init_regex) and file_size_bytes(path) == 0 ->
-        :empty_legacy_epoch_init
-
-      String.match?(name, @legacy_epoch_init_regex) and
-          not MapSet.member?(referenced_init_files, name) ->
-        :unreferenced_legacy_epoch_init
-
       true ->
         nil
     end
-  end
-
-  defp referenced_init_files(camera_path) do
-    path = Path.join(camera_path, ArchiveStorage.legacy_init_map_filename())
-
-    with {:ok, contents} <- File.read(path),
-         {:ok, decoded} <- Jason.decode(contents),
-         ranges when is_list(ranges) <- decoded do
-      ranges
-      |> Enum.flat_map(fn
-        %{"init" => init} when is_binary(init) -> [init]
-        %{init: init} when is_binary(init) -> [init]
-        _other -> []
-      end)
-      |> MapSet.new()
-    else
-      _other -> MapSet.new()
-    end
-  end
-
-  defp legacy_media_segments?(camera_path) do
-    legacy_media_segments?(camera_path, 0)
-  end
-
-  defp legacy_media_segments?(_path, depth) when depth > 6, do: false
-
-  defp legacy_media_segments?(path, depth) do
-    cond do
-      File.regular?(path) ->
-        path
-        |> Path.extname()
-        |> then(&MapSet.member?(@legacy_media_extensions, &1))
-
-      File.dir?(path) ->
-        path
-        |> safe_ls()
-        |> Enum.any?(&legacy_media_segments?(Path.join(path, &1), depth + 1))
-
-      true ->
-        false
-    end
-  end
-
-  defp legacy_volume_root_archive_dir?(name, path, active_names) do
-    MapSet.member?(active_names, name) or legacy_media_segments?(path)
   end
 
   defp file_size_bytes(path) do

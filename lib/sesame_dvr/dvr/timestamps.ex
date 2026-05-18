@@ -22,7 +22,7 @@ defmodule SesameDvr.DVR.Timestamps do
         end
 
       _other ->
-        parse_compact_segment_filename_unix_ms(filename)
+        {:error, :bad_filename}
     end
   end
 
@@ -42,29 +42,6 @@ defmodule SesameDvr.DVR.Timestamps do
         case Integer.parse(unix_ms) do
           {unix_ms, ""} when unix_ms >= 0 -> {:ok, div(unix_ms, 1_000)}
           _other -> {:error, :bad_filename}
-        end
-
-      _other ->
-        case parse_compact_segment_filename_unix_ms(filename) do
-          {:ok, unix_ms} -> {:ok, div(unix_ms, 1_000)}
-          {:error, _reason} = error -> error
-        end
-    end
-  end
-
-  defp parse_compact_segment_filename_unix_ms(filename) do
-    case Regex.run(~r/(\d{8})_(\d{6})(?:_(\d+))?\.m4s$/i, filename, capture: :all_but_first) do
-      [date, time] ->
-        with {:ok, naive} <- naive_from_compact(date, time),
-             {:ok, unix} <- local_naive_to_unix(naive) do
-          {:ok, unix * 1_000}
-        end
-
-      [date, time, sequence] ->
-        with {:ok, naive} <- naive_from_compact(date, time),
-             {:ok, unix} <- local_naive_to_unix(naive),
-             {:ok, offset_ms} <- second_level_offset_ms(sequence) do
-          {:ok, unix * 1_000 + offset_ms}
         end
 
       _other ->
@@ -129,27 +106,6 @@ defmodule SesameDvr.DVR.Timestamps do
     case NaiveDateTime.from_iso8601(value) do
       {:ok, naive} -> local_naive_to_unix(naive)
       _other -> {:error, :not_local_naive}
-    end
-  end
-
-  defp naive_from_compact(date, time) do
-    with {year, ""} <- Integer.parse(String.slice(date, 0, 4)),
-         {month, ""} <- Integer.parse(String.slice(date, 4, 2)),
-         {day, ""} <- Integer.parse(String.slice(date, 6, 2)),
-         {hour, ""} <- Integer.parse(String.slice(time, 0, 2)),
-         {minute, ""} <- Integer.parse(String.slice(time, 2, 2)),
-         {second, ""} <- Integer.parse(String.slice(time, 4, 2)),
-         {:ok, naive} <- NaiveDateTime.new(year, month, day, hour, minute, second) do
-      {:ok, naive}
-    else
-      _other -> {:error, :bad_datetime}
-    end
-  end
-
-  defp second_level_offset_ms(sequence) do
-    case Integer.parse(sequence) do
-      {sequence, ""} when sequence >= 0 -> {:ok, rem(sequence, 1_000)}
-      _other -> {:error, :bad_filename}
     end
   end
 

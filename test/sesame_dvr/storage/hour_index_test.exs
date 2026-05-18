@@ -1,7 +1,6 @@
 defmodule SesameDvr.Storage.HourIndexTest do
   use ExUnit.Case, async: true
 
-  alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.HourIndex
 
   test "builds and persists an hour index for archive fMP4 segments" do
@@ -385,67 +384,6 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert index.summary.count == 1
     assert index.summary.from_unix_ms == unix_ms
     assert index.summary.to_unix_ms == unix_ms
-
-    on_exit(fn -> File.rm_rf(root) end)
-  end
-
-  test "converts legacy entries into the new hour index term shape" do
-    assert index =
-             HourIndex.from_legacy_entries("cam1", "2026-05-09/12", [
-               %{
-                 layout: :hls_fmp4_m4s,
-                 relative: "2026-05-09/12/20260509_120000.m4s",
-                 hour_key: "2026-05-09/12",
-                 unix: 1_746_792_000,
-                 duration: 4.0,
-                 duration_exact: true,
-                 size: 512
-               },
-               %{
-                 layout: :hls_fmp4_m4s,
-                 relative: "2026-05-09/13/20260509_130000.m4s",
-                 hour_key: "2026-05-09/13",
-                 unix: 1_746_795_600
-               }
-             ])
-
-    assert index.layout == :hls_fmp4_m4s
-    assert index.summary.count == 1
-
-    assert [%{filename: "20260509_120000.m4s", size: 512, duration_exact: true}] =
-             index.segments
-  end
-
-  test "stores legacy init filename metadata for hls fMP4 segments" do
-    root = tmp_dir()
-    camera = "cam1"
-    hour_key = "2026-05-09/12"
-    camera_path = Path.join([root, "segments", camera])
-    hour_path = Path.join([camera_path | String.split(hour_key, "/")])
-    File.mkdir_p!(hour_path)
-
-    first_filename = "20260509_120000.m4s"
-    second_filename = "20260509_120010.m4s"
-    {:ok, first_unix} = Timestamps.parse_segment_filename(first_filename)
-    {:ok, second_unix} = Timestamps.parse_segment_filename(second_filename)
-
-    File.write!(Path.join(hour_path, first_filename), "segment-1")
-    File.write!(Path.join(hour_path, second_filename), "segment-2")
-
-    File.write!(
-      Path.join(camera_path, "init_map.json"),
-      Jason.encode!([
-        %{"from" => first_unix, "to" => second_unix - 1, "init" => "init-first.mp4"},
-        %{"from" => second_unix, "init" => "init-second.mp4"}
-      ])
-    )
-
-    assert {:ok, index} = HourIndex.rebuild(camera, hour_key, hour_path, segment_duration: 4)
-
-    assert [
-             %{filename: ^first_filename, init_filename: "init-first.mp4"},
-             %{filename: ^second_filename, init_filename: "init-second.mp4"}
-           ] = index.segments
 
     on_exit(fn -> File.rm_rf(root) end)
   end

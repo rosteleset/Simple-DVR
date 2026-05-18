@@ -206,17 +206,16 @@ sudo systemctl restart sesame-dvr
 Нужны две вещи:
 
 - `/dvr/` отдаёт `dvrRoot/segments`;
-- `/dvr/v/default/<camera>/YYYY/MM/DD/HH/<unix>.m4s` отдаётся nginx'ом напрямую
+- `/dvr/v/default/<camera>/YYYY/MM/DD/HH/<unix>.fmp4` отдаётся nginx'ом напрямую
   из `dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix>.fmp4`;
 - `/dvr/v/` без `default` проксируется в Sesame DVR как fallback для нестандартных volumes;
 - `/:camera/whep/` и `/:camera/whep/:session_id` проксируются в Sesame DVR.
 
-Для нового archive fMP4 layout playlist может ссылаться на self-initializing fMP4
-как на `/dvr/v/default/<camera>/YYYY/MM/DD/HH/<unix>.m4s`: публичное `.m4s`
-имя в nginx мапится на локальный `.fmp4` файл, а init/media части читаются
-range-запросами. Не делайте этот regex шире: legacy HLS fMP4 layout
-`/dvr/v/default/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMMSS.m4s` должен попадать в
-обычный `/dvr/v/default/` alias и отдаваться как реальный `.m4s`.
+Для нового archive fMP4 layout playlist ссылается на self-initializing fMP4 как
+на `/dvr/v/default/<camera>/YYYY/MM/DD/HH/<unix>.fmp4`. Публичный `.m4s` alias
+и legacy HLS fMP4 layout
+`/dvr/v/default/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMMSS.m4s` удалены: сервер их
+не индексирует и не обязан отдавать.
 Не проксируйте весь `/dvr/v/default/` в backend: иначе HLS будет работать, но
 горячий путь сегментов уйдёт с nginx static на приложение.
 

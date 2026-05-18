@@ -6424,7 +6424,7 @@ mod tests {
             camera_name: "test".to_string(),
             source: source.to_string(),
             playlist_path: "/tmp/test.m3u8".to_string(),
-            segment_pattern: "/tmp/test-%03d.m4s".to_string(),
+            segment_pattern: "/tmp/test-%03d.fmp4".to_string(),
             init_filename: "init.mp4".to_string(),
             segment_duration: 4.0,
             rtsp_transport_tcp,

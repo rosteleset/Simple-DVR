@@ -6,21 +6,21 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Native.SegmentIndex
 
-  test "native scan parses HLS fMP4 hour entries when NIF is available" do
+  test "native scan parses archive fMP4 hour entries when NIF is available" do
     if SegmentIndex.enabled?() do
       root =
         Path.join(System.tmp_dir!(), "segment_index_native_#{System.unique_integer([:positive])}")
 
       camera_path = Path.join(root, "cam1")
-      hour_key = "2026-05-04/12"
+      hour_key = "2026/05/04/12"
       hour_path = Path.join(camera_path, hour_key)
-      filename = "20260504_120102.m4s"
+      filename = "1777896062123.fmp4"
 
       File.mkdir_p!(hour_path)
-      File.write!(Path.join(hour_path, filename), "segment")
+      File.write!(Path.join(hour_path, filename), valid_fmp4_segment())
 
       assert {:ok, [entry]} = SegmentIndex.scan_hour_entries(camera_path, hour_key, hour_path)
-      assert entry.layout == :hls_fmp4_m4s
+      assert entry.layout == :archive_fmp4
       assert entry.relative == Path.join(hour_key, filename)
       assert entry.hour_key == hour_key
       assert {:ok, entry.unix} == Timestamps.parse_segment_filename(filename)
@@ -90,11 +90,7 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
 
       unix_ms = 1_777_896_062_123
 
-      assert {:ok, hls} =
-               SegmentIndex.entry_from_relative("2026-05-04/12/20260504_120102.m4s")
-
-      assert hls.layout == :hls_fmp4_m4s
-      assert hls.hour_key == "2026-05-04/12"
+      assert SegmentIndex.entry_from_relative("2026-05-04/12/20260504_120102.m4s") == :ignore
 
       assert {:ok, archive} =
                SegmentIndex.entry_from_relative("2026/05/04/12/#{unix_ms}.fmp4")
@@ -123,9 +119,8 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert SegmentIndex.parse_segment_filename("1777896062123.fmp4") ==
                {:ok, 1_777_896_062}
 
-      assert {:ok, unix} = SegmentIndex.parse_segment_filename("20260504_120102.m4s")
-      assert is_integer(unix)
-      assert SegmentIndex.parse_segment_filename("20260504_120102_00042.m4s") == {:ok, unix}
+      assert SegmentIndex.parse_segment_filename("20260504_120102.m4s") == {:error, :bad_filename}
+      assert SegmentIndex.parse_segment_filename("20260504_120102_00042.m4s") == {:error, :bad_filename}
       assert SegmentIndex.parse_segment_filename("bad.txt") == {:error, :bad_filename}
     else
       assert true
@@ -153,14 +148,14 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       on_exit(fn -> File.rm_rf(root) end)
 
       camera_path = Path.join(root, "cam1")
-      full_path = Path.join(camera_path, "2026-05-04/12/20260504_120102.m4s")
+      full_path = Path.join(camera_path, "2026/05/04/12/1777896062123.fmp4")
 
       File.mkdir_p!(Path.dirname(full_path))
-      File.write!(full_path, "segment")
+      File.write!(full_path, valid_fmp4_segment())
 
       assert {:ok, entry} = SegmentIndex.entry_from_path(camera_path, full_path)
-      assert entry.layout == :hls_fmp4_m4s
-      assert entry.relative == "2026-05-04/12/20260504_120102.m4s"
+      assert entry.layout == :archive_fmp4
+      assert entry.relative == "2026/05/04/12/1777896062123.fmp4"
 
       if FFmpegIngest.license_api_available?() do
         assert {:error, _reason} =
@@ -192,10 +187,10 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert {:ok, resource} = SegmentIndex.new("cam1", root, 4.0)
 
       paths = [
-        "2026-05-04/12/20260504_120102.m4s",
-        "2026-05-04/12/20260504_120106.m4s",
-        "2026-05-04/12/20260504_120110.m4s",
-        "2026-05-04/13/20260504_130000.m4s"
+        "2026/05/04/12/1777896062000.fmp4",
+        "2026/05/04/12/1777896066000.fmp4",
+        "2026/05/04/12/1777896070000.fmp4",
+        "2026/05/04/13/1777899600000.fmp4"
       ]
 
       assert {:ok, 4} = SegmentIndex.apply_relative_paths(resource, paths)
@@ -209,27 +204,8 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert {:ok, ranged_entries} = SegmentIndex.entries_in_range(resource, 0, first_unix)
       assert Enum.map(ranged_entries, & &1.relative) == Enum.take(paths, 3)
 
-      init_ranges = [
-        %{from: 0, to: first_unix - 1, init: "init-old.mp4"},
-        %{from: first_unix, to: nil, init: "init-new.mp4"}
-      ]
-
-      assert {:ok, archive_playlist} =
-               SegmentIndex.archive_playlist(resource, "cam1", init_ranges, 0, first_unix, 4.0)
-
-      assert archive_playlist =~ "#EXT-X-PLAYLIST-TYPE:VOD\n"
-      assert archive_playlist =~ "#EXT-X-MAP:URI=\"/dvr/cam1/init-old.mp4\""
-      assert archive_playlist =~ "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"/dvr/cam1/init-new.mp4\""
-      assert archive_playlist =~ "/dvr/cam1/#{Enum.at(paths, 2)}"
-      assert String.ends_with?(archive_playlist, "#EXT-X-ENDLIST")
-
-      assert {:ok, live_playlist} =
-               SegmentIndex.live_playlist(resource, "cam1", init_ranges, 2, 4.0)
-
-      assert live_playlist =~ "#EXT-X-MEDIA-SEQUENCE:2\n"
-      assert live_playlist =~ "/dvr/cam1/#{Enum.at(paths, 2)}"
-      assert live_playlist =~ "/dvr/cam1/#{Enum.at(paths, 3)}"
-      refute live_playlist =~ "#EXT-X-ENDLIST"
+      assert SegmentIndex.archive_playlist(resource, "cam1", [], 0, first_unix, 4.0) == :unsupported
+      assert SegmentIndex.live_playlist(resource, "cam1", [], 2, 4.0) == :unsupported
 
       assert {:ok, ranges} = SegmentIndex.ranges(resource)
       assert [%{from: _first_from, duration: 12}, %{from: _second_from, duration: 4}] = ranges
@@ -250,7 +226,7 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
       assert Enum.find(exact_entries, &(&1.relative == hd(paths))).duration == 3.5
       assert Enum.find(exact_entries, &(&1.relative == hd(paths))).duration_exact == true
 
-      replacement = ["2026-05-04/12/20260504_120200.m4s"]
+      replacement = ["2026/05/04/12/1777896120000.fmp4"]
       assert {:ok, replacement_entry} = SegmentIndex.entry_from_relative(hd(replacement))
 
       replacement_entry =
@@ -313,5 +289,19 @@ defmodule SesameDvr.DVR.SegmentIndexNativeTest do
     else
       assert true
     end
+  end
+
+  defp valid_fmp4_segment do
+    [
+      box("ftyp", "isom"),
+      box("moov", "metadata"),
+      box("moof", "fragment"),
+      box("mdat", "media")
+    ]
+  end
+
+  defp box(type, payload) do
+    size = 8 + IO.iodata_length(payload)
+    <<size::32, type::binary-size(4)>> <> IO.iodata_to_binary(payload)
   end
 end

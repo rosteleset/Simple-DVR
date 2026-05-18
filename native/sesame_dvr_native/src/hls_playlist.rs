@@ -313,7 +313,7 @@ mod tests {
         let playlist = build_playlist(
             &[
                 PlaylistEntry {
-                    segment_uri: "/dvr/cam1/a.m4s".to_string(),
+                    segment_uri: "/dvr/cam1/a.fmp4".to_string(),
                     init_map: Some(InitMap {
                         uri: "/dvr/cam1/init-old.mp4".to_string(),
                         byterange: None,
@@ -324,7 +324,7 @@ mod tests {
                     duration: Some(4.0),
                 },
                 PlaylistEntry {
-                    segment_uri: "/dvr/cam1/b.m4s".to_string(),
+                    segment_uri: "/dvr/cam1/b.fmp4".to_string(),
                     init_map: Some(InitMap {
                         uri: "/dvr/cam1/init.mp4".to_string(),
                         byterange: None,
@@ -343,7 +343,7 @@ mod tests {
         assert!(playlist.contains("#EXT-X-TARGETDURATION:11\n"));
         assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/init-old.mp4\"\n#EXTINF:4.000,"));
         assert!(playlist.contains(
-            "/dvr/cam1/a.m4s\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"/dvr/cam1/init.mp4\""
+            "/dvr/cam1/a.fmp4\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"/dvr/cam1/init.mp4\""
         ));
         assert!(playlist.ends_with("#EXT-X-ENDLIST"));
     }
@@ -487,7 +487,7 @@ mod tests {
     fn target_duration_does_not_include_fallback_when_entries_have_durations() {
         let playlist = build_playlist(
             &[PlaylistEntry {
-                segment_uri: "/dvr/cam1/short.m4s".to_string(),
+                segment_uri: "/dvr/cam1/short.fmp4".to_string(),
                 init_map: None,
                 segment_byterange: None,
                 discontinuity_key: None,

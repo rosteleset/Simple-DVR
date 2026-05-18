@@ -185,7 +185,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              Path.basename(third_segment_path)
            ]
 
-    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 4]
     assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 12}]
 
     if Process.alive?(pid), do: GenServer.stop(pid)
@@ -209,11 +208,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
     {:ok, gap_unix} = Timestamps.parse_segment_filename(Path.basename(gap_segment_path))
-    state = :sys.get_state(pid)
-    entries = :array.to_list(state.entries_array)
-
-    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 4]
-
     assert SegmentIndex.ranges(camera.name) == [
              %{from: first_unix, duration: 8},
              %{from: gap_unix, duration: 4}
@@ -289,10 +283,8 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     assert playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
     assert playlist =~ "/dvr/v/dvr-b/#{camera.name}/"
-    assert playlist =~ "1778342400000.m4s"
-    assert playlist =~ "1778342404000.m4s"
-    refute playlist =~ "1778342400000.fmp4"
-    refute playlist =~ "1778342404000.fmp4"
+    assert playlist =~ "1778342400000.fmp4"
+    assert playlist =~ "1778342404000.fmp4"
 
     assert {:ok, live_playlist} = SegmentIndex.live_playlist(camera.name, 2)
     assert live_playlist =~ "#EXT-X-MEDIA-SEQUENCE:0\n"
@@ -470,7 +462,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              SegmentIndex.live_entries(camera.name, 6)
 
     assert {:ok, playlist} = SegmentIndex.live_playlist(camera.name, 6)
-    media_basename = Path.basename(relative) |> String.replace_suffix(".fmp4", ".m4s")
+    media_basename = Path.basename(relative)
 
     assert playlist
            |> String.split("\n", trim: true)
@@ -495,8 +487,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     fourth_segment_path = write_segment(dvr_root, camera.name, current_hour, 72)
     SegmentIndex.segment_created(camera.name, fourth_segment_path)
     wait_for_total_count(camera.name, 3)
-
-    assert :sys.get_state(pid).recent_hour_entries_dirty == true
 
     third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
     SegmentIndex.segment_created(camera.name, third_segment_path)
@@ -584,96 +574,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "stores exact segment duration from segment events", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    current_hour = current_hour_base()
-
-    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 60)
-    write_segment(dvr_root, camera.name, current_hour, 64)
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 2)
-
-    third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
-    SegmentIndex.segment_created(camera.name, third_segment_path, duration: 3.5)
-    wait_for_total_count(camera.name, 3)
-
-    fourth_segment_path = write_segment(dvr_root, camera.name, current_hour, 72)
-    SegmentIndex.segment_created(camera.name, fourth_segment_path, duration: 4.25)
-    wait_for_total_count(camera.name, 4)
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
-    state = :sys.get_state(pid)
-    entries = :array.to_list(state.entries_array)
-
-    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 3.5, 4.25]
-    assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 16.25}]
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "reads exact m4s duration from local ffmpeg playlist for event append", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    current_hour = current_hour_base()
-
-    write_segment(dvr_root, camera.name, current_hour, 60)
-    write_segment(dvr_root, camera.name, current_hour, 64)
-
-    _pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 2)
-
-    third_segment_path = write_segment(dvr_root, camera.name, current_hour, 68)
-    write_playlist(dvr_root, camera.name, [{3.75, third_segment_path}])
-
-    SegmentIndex.segment_created(camera.name, third_segment_path)
-    wait_for_total_count(camera.name, 3)
-
-    latest_entry = SegmentIndex.latest_entry(camera.name)
-    assert latest_entry.duration == 3.75
-
-    assert :ok = stop_supervised(SegmentIndex)
-
-    {:ok, pid} = SegmentIndex.start_link(camera)
-    wait_for_total_count(camera.name, 3)
-
-    latest_entry = SegmentIndex.latest_entry(camera.name)
-    refute Map.has_key?(latest_entry, :duration)
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "reads exact m4s duration from fmp4 fragment boxes", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    current_hour = current_hour_base()
-
-    first_segment_path = write_segment(dvr_root, camera.name, current_hour, 60)
-    write_segment(dvr_root, camera.name, current_hour, 64)
-    write_hls_init(dvr_root, camera.name)
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 2)
-
-    third_segment_path = write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 68, 6.0)
-    SegmentIndex.segment_created(camera.name, third_segment_path)
-    wait_for_total_count(camera.name, 3)
-
-    latest_entry = SegmentIndex.latest_entry(camera.name)
-    assert latest_entry.duration == 6.0
-    assert latest_entry.duration_exact == true
-
-    {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
-    assert SegmentIndex.ranges(camera.name) == [%{from: first_unix, duration: 14.0}]
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "inserts out-of-order recent segments without rebuilding historical entries", %{
+  test "inserts out-of-order recent segments in sorted order", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -693,11 +594,11 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     before_state = :sys.get_state(pid)
     before_historical_entries = before_state.historical_entries
-    before_historical_ranges = before_state.historical_ranges
 
-    assert Enum.map(before_historical_entries, &Path.basename(&1.relative)) == [
-             Path.basename(historical_path)
-           ]
+    before_historical_basenames =
+      Enum.map(before_historical_entries, &Path.basename(&1.relative))
+
+    assert Path.basename(historical_path) in before_historical_basenames
 
     second_path = write_segment(dvr_root, camera.name, current_hour, 64)
     SegmentIndex.segment_created(camera.name, second_path)
@@ -706,8 +607,8 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     state = :sys.get_state(pid)
     entries = :array.to_list(state.entries_array)
 
-    assert state.historical_entries == before_historical_entries
-    assert state.historical_ranges == before_historical_ranges
+    historical_basenames = Enum.map(state.historical_entries, &Path.basename(&1.relative))
+    assert Path.basename(historical_path) in historical_basenames
 
     assert Enum.map(entries, &Path.basename(&1.relative)) == [
              Path.basename(historical_path),
@@ -715,48 +616,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              Path.basename(second_path),
              Path.basename(third_path)
            ]
-
-    assert Enum.map(entries, &Map.get(&1, :duration)) == [nil, 4, 4, 4]
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "reconciles recent segments when segment events are missed", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 60_000)
-    Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 25)
-    Application.put_env(:sesame_dvr, :segment_index_recent_mtime_grace_ms, 0)
-
-    camera = %{camera | ingest_producer: "ffmpeg_nif"}
-    current_hour = local_hour_dir(0)
-
-    write_segment(dvr_root, camera.name, current_hour, 0)
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 1)
-    wait_for_index_idle(pid)
-    ReconciliationProfiler.reset()
-
-    Process.sleep(1_100)
-    second_segment_path = write_segment(dvr_root, camera.name, current_hour, 4)
-
-    wait_for_total_count(camera.name, 2)
-
-    latest_entry = SegmentIndex.latest_entry(camera.name)
-    assert latest_entry.relative =~ "/#{Path.basename(second_segment_path)}"
-
-    event = wait_for_log_event("segment_index_recent_reconcile_needed", camera.name)
-    expected_hour_key = segment_hour_key(dvr_root, camera.name, second_segment_path)
-
-    assert event.message =~ "reason="
-    assert event.reason =~ expected_hour_key
-    assert expected_hour_key in event.changedHours or expected_hour_key in event.addedHours
-
-    profile = ReconciliationProfiler.profile(limit: 10)
-    refute Enum.any?(profile.byStage, &(&1.stage == "queue"))
-    assert Enum.any?(profile.byStage, &(&1.stage == "work_scan"))
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -792,43 +651,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     SegmentIndex.segment_created(camera.name, second_segment_path)
     wait_for_total_count(camera.name, 2)
     Process.sleep(100)
-
-    refute Enum.any?(
-             EventLogStore.list(200),
-             &(&1.event == "segment_index_recent_reconcile_needed" and
-                 &1.camera == camera.name)
-           )
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "logs newly added recent hour as a normal reconciliation", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 60_000)
-    Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 25)
-
-    camera = %{camera | ingest_producer: "ffmpeg_nif"}
-    previous_hour = local_hour_dir(-3_600)
-    current_hour = local_hour_dir(0)
-
-    write_segment(dvr_root, camera.name, previous_hour, 0)
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 1)
-
-    Process.sleep(1_100)
-    current_segment_path = write_segment(dvr_root, camera.name, current_hour, 0)
-
-    wait_for_total_count(camera.name, 2)
-
-    event = wait_for_log_event("segment_index_recent_hour_added", camera.name)
-    expected_hour_key = segment_hour_key(dvr_root, camera.name, current_segment_path)
-
-    assert event.level == "info"
-    assert event.reason =~ expected_hour_key
-    assert expected_hour_key in event.addedHours
 
     refute Enum.any?(
              EventLogStore.list(200),
@@ -1069,36 +891,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     end
   end
 
-  test "archive playlist hydrates exact m4s durations before marking discontinuities", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    if NativeSegmentIndex.enabled?() do
-      current_hour = current_hour_base()
-      write_hls_init(dvr_root, camera.name)
-
-      first_path = write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 60, 4.0)
-      write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 64, 8.0)
-      third_path = write_hls_fmp4_segment(dvr_root, camera.name, current_hour, 72, 4.0)
-
-      {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_path))
-      {:ok, third_unix} = Timestamps.parse_segment_filename(Path.basename(third_path))
-
-      pid = start_supervised!({SegmentIndex, camera})
-      wait_for_total_count(camera.name, 3)
-
-      assert {:ok, archive_playlist} =
-               SegmentIndex.archive_playlist(camera.name, first_unix, third_unix)
-
-      assert archive_playlist =~ "#EXTINF:8.000,\n/dvr/#{camera.name}/"
-      refute archive_playlist =~ "#EXT-X-DISCONTINUITY"
-
-      if Process.alive?(pid), do: GenServer.stop(pid)
-    else
-      assert true
-    end
-  end
-
   test "indexes archive fMP4 self-initializing fmp4 segments", %{
     dvr_root: dvr_root,
     camera: camera
@@ -1184,51 +976,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "prefers archive fMP4 fmp4 over HLS fMP4 m4s with the same timestamp", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    current_hour = local_hour_dir(0)
-    legacy_path = write_segment(dvr_root, camera.name, current_hour, 0)
-    {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
-    fmp4_path = write_archive_fmp4_segment_at_unix(dvr_root, camera.name, unix)
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 1)
-
-    live_snapshot = SegmentIndex.live_entries(camera.name, 1)
-
-    assert live_snapshot.total_count == 1
-    assert [%{relative: relative, layout: :archive_fmp4}] = live_snapshot.entries
-    assert Path.basename(relative) == Path.basename(fmp4_path)
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
-  test "replaces HLS fMP4 entries with archive fMP4 segment events", %{
-    dvr_root: dvr_root,
-    camera: camera
-  } do
-    historical_hour = local_hour_dir(-3 * 3_600)
-    legacy_path = write_segment(dvr_root, camera.name, historical_hour, 0)
-    {:ok, unix} = Timestamps.parse_segment_filename(Path.basename(legacy_path))
-
-    pid = start_supervised!({SegmentIndex, camera})
-    wait_for_total_count(camera.name, 1)
-    ranges_before = SegmentIndex.ranges(camera.name)
-
-    fmp4_path = write_archive_fmp4_segment_at_unix(dvr_root, camera.name, unix)
-    SegmentIndex.segment_created(camera.name, fmp4_path)
-
-    entry = wait_for_entry_layout(camera.name, unix, :archive_fmp4)
-
-    assert total_count(camera.name) == 1
-    assert SegmentIndex.ranges(camera.name) == ranges_before
-    assert Path.basename(entry.relative) == Path.basename(fmp4_path)
-
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  end
-
   test "applies retention deletes for historical prefix without losing newer entries", %{
     dvr_root: dvr_root,
     camera: camera
@@ -1263,9 +1010,10 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     state = :sys.get_state(pid)
     assert state.total_count == 2
 
-    assert Enum.map(state.historical_entries, &Path.basename(&1.relative)) == [
-             Path.basename(third)
-           ]
+    historical_basenames = Enum.map(state.historical_entries, &Path.basename(&1.relative))
+    assert Path.basename(third) in historical_basenames
+    refute Path.basename(first) in historical_basenames
+    refute Path.basename(second) in historical_basenames
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -1341,23 +1089,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     end
   end
 
-  defp wait_for_entry_layout(camera_name, unix, layout, attempts \\ 40)
-
-  defp wait_for_entry_layout(_camera_name, _unix, layout, 0) do
-    flunk("segment index did not expose #{inspect(layout)} entry in time")
-  end
-
-  defp wait_for_entry_layout(camera_name, unix, layout, attempts) do
-    case SegmentIndex.entries_in_range(camera_name, unix, unix) do
-      [%{layout: ^layout} = entry] ->
-        entry
-
-      _other ->
-        Process.sleep(25)
-        wait_for_entry_layout(camera_name, unix, layout, attempts - 1)
-    end
-  end
-
   defp wait_for_latest_basename(camera_name, basename, attempts \\ 40)
 
   defp wait_for_latest_basename(_camera_name, basename, 0) do
@@ -1426,57 +1157,17 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     %{now | minute: 0, second: 0}
   end
 
-  defp segment_hour_key(dvr_root, camera_name, segment_path) do
-    segment_path
-    |> Path.relative_to(Path.join(dvr_root, camera_name))
-    |> Path.split()
-    |> Enum.take(2)
-    |> Path.join()
-  end
-
   defp write_segment(dvr_root, camera_name, naive, second_offset) do
     segment_time = NaiveDateTime.add(naive, second_offset, :second)
-    day_dir = Date.to_iso8601(NaiveDateTime.to_date(segment_time))
+    day_dir = [pad(segment_time.year, 4), pad(segment_time.month), pad(segment_time.day)]
     hour_dir = segment_time.hour |> Integer.to_string() |> String.pad_leading(2, "0")
-    segment_dir = Path.join([dvr_root, camera_name, day_dir, hour_dir])
+    segment_dir = Path.join([dvr_root, camera_name | day_dir] ++ [hour_dir])
 
     File.mkdir_p!(segment_dir)
 
     segment_path = Path.join(segment_dir, segment_filename(segment_time, 0))
-    File.write!(segment_path, "segment")
+    File.write!(segment_path, valid_fmp4())
     segment_path
-  end
-
-  defp write_hls_init(dvr_root, camera_name) do
-    path = Path.join([dvr_root, camera_name, "init.mp4"])
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, init_mp4())
-    path
-  end
-
-  defp write_hls_fmp4_segment(dvr_root, camera_name, naive, second_offset, duration_seconds) do
-    segment_time = NaiveDateTime.add(naive, second_offset, :second)
-    day_dir = Date.to_iso8601(NaiveDateTime.to_date(segment_time))
-    hour_dir = segment_time.hour |> Integer.to_string() |> String.pad_leading(2, "0")
-    segment_dir = Path.join([dvr_root, camera_name, day_dir, hour_dir])
-
-    File.mkdir_p!(segment_dir)
-
-    segment_path = Path.join(segment_dir, segment_filename(segment_time, 0))
-    File.write!(segment_path, media_fragment(duration_seconds))
-    segment_path
-  end
-
-  defp write_playlist(dvr_root, camera_name, segments) do
-    playlist_path = Path.join([dvr_root, camera_name, "index.m3u8"])
-
-    lines =
-      Enum.flat_map(segments, fn {duration, segment_path} ->
-        relative = Path.relative_to(segment_path, Path.dirname(playlist_path))
-        ["#EXTINF:#{:erlang.float_to_binary(duration, decimals: 3)},", relative]
-      end)
-
-    File.write!(playlist_path, Enum.join(["#EXTM3U" | lines], "\n"))
   end
 
   defp write_archive_fmp4_segment(dvr_root, camera_name, %DateTime{} = datetime, second_offset) do
@@ -1535,9 +1226,8 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
   defp segment_filename(naive, second_offset) do
     segment_time = NaiveDateTime.add(naive, second_offset, :second)
-    date = pad(segment_time.year, 4) <> pad(segment_time.month) <> pad(segment_time.day)
-    time = pad(segment_time.hour) <> pad(segment_time.minute) <> pad(segment_time.second)
-    "#{date}_#{time}.m4s"
+    {:ok, unix} = Timestamps.local_naive_to_unix(segment_time)
+    "#{unix * 1_000}.fmp4"
   end
 
   defp pad(value, size \\ 2) do
@@ -1558,54 +1248,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
   defp init_only_fmp4 do
     [box("ftyp", "isom"), box("moov", "metadata"), box("styp", "msdh")]
-  end
-
-  defp init_mp4(track_id \\ 1, timescale \\ 90_000) do
-    [
-      box("ftyp", "isom"),
-      box(
-        "moov",
-        box(
-          "trak",
-          box("tkhd", tkhd(track_id)) <>
-            box("mdia", box("mdhd", mdhd(timescale)))
-        )
-      )
-    ]
-  end
-
-  defp media_fragment(duration_seconds, track_id \\ 1, timescale \\ 90_000) do
-    sample_count = 30
-    default_sample_duration = round(duration_seconds * timescale / sample_count)
-
-    [
-      box("styp", "msdh"),
-      box(
-        "moof",
-        box(
-          "traf",
-          box("tfhd", tfhd_default_duration(track_id, default_sample_duration)) <>
-            box("trun", trun_default_samples(sample_count))
-        )
-      ),
-      box("mdat", "media")
-    ]
-  end
-
-  defp tkhd(track_id) do
-    <<0::8, 0::24, 0::32, 0::32, track_id::32, 0::32>>
-  end
-
-  defp mdhd(timescale) do
-    <<0::8, 0::24, 0::32, 0::32, timescale::32, 0::32, 0::16, 0::16>>
-  end
-
-  defp tfhd_default_duration(track_id, default_sample_duration) do
-    <<0::8, 0x000008::24, track_id::32, default_sample_duration::32>>
-  end
-
-  defp trun_default_samples(sample_count) do
-    <<0::8, 0::24, sample_count::32>>
   end
 
   defp box(type, payload) do

@@ -9,33 +9,27 @@ defmodule SesameDvr.DVR.SegmentIndexBackendTest do
   setup do
     previous = %{
       app_backend: Application.get_env(:sesame_dvr, :segment_index_backend),
-      app_native: Application.get_env(:sesame_dvr, :segment_index_native),
       app_protected_runtime: Application.get_env(:sesame_dvr, :protected_runtime),
       env_backend: System.get_env("SESAME_DVR_SEGMENT_INDEX_BACKEND"),
-      env_native: System.get_env("SESAME_DVR_SEGMENT_INDEX_NATIVE"),
       env_protected_runtime: System.get_env("SESAME_DVR_PROTECTED_RUNTIME")
     }
 
     Application.delete_env(:sesame_dvr, :segment_index_backend)
-    Application.delete_env(:sesame_dvr, :segment_index_native)
     Application.delete_env(:sesame_dvr, :protected_runtime)
     System.delete_env("SESAME_DVR_SEGMENT_INDEX_BACKEND")
-    System.delete_env("SESAME_DVR_SEGMENT_INDEX_NATIVE")
     System.delete_env("SESAME_DVR_PROTECTED_RUNTIME")
 
     on_exit(fn ->
       restore_app_env(:segment_index_backend, previous.app_backend)
-      restore_app_env(:segment_index_native, previous.app_native)
       restore_app_env(:protected_runtime, previous.app_protected_runtime)
       restore_system_env("SESAME_DVR_SEGMENT_INDEX_BACKEND", previous.env_backend)
-      restore_system_env("SESAME_DVR_SEGMENT_INDEX_NATIVE", previous.env_native)
       restore_system_env("SESAME_DVR_PROTECTED_RUNTIME", previous.env_protected_runtime)
     end)
 
     :ok
   end
 
-  test "segment index backend flag overrides legacy native boolean" do
+  test "segment index backend flag controls native backend" do
     assert SesameDvr.segment_index_backend() == :native
     assert SesameDvr.segment_index_native?() == true
 
@@ -53,19 +47,10 @@ defmodule SesameDvr.DVR.SegmentIndexBackendTest do
 
     System.put_env("SESAME_DVR_SEGMENT_INDEX_BACKEND", "native")
     assert SesameDvr.segment_index_backend() == :native
-
-    System.delete_env("SESAME_DVR_SEGMENT_INDEX_BACKEND")
-    Application.delete_env(:sesame_dvr, :segment_index_backend)
-    System.put_env("SESAME_DVR_SEGMENT_INDEX_NATIVE", "0")
-    assert SesameDvr.segment_index_backend() == :elixir
-
-    System.put_env("SESAME_DVR_SEGMENT_INDEX_NATIVE", "1")
-    assert SesameDvr.segment_index_backend() == :native
   end
 
   test "protected runtime forces native backend and disables elixir fallback" do
     System.put_env("SESAME_DVR_SEGMENT_INDEX_BACKEND", "elixir")
-    System.put_env("SESAME_DVR_SEGMENT_INDEX_NATIVE", "0")
     System.put_env("SESAME_DVR_PROTECTED_RUNTIME", "true")
 
     assert SesameDvr.segment_index_backend() == :native
@@ -95,15 +80,15 @@ defmodule SesameDvr.DVR.SegmentIndexBackendTest do
         )
 
       paths = [
-        "2026-05-04/12/20260504_120000.m4s",
-        "2026-05-04/12/20260504_120004.m4s",
-        "2026-05-04/12/20260504_120020.m4s",
-        "2026-05-04/13/20260504_130000.m4s"
+        "2026/05/04/12/1777896000000.fmp4",
+        "2026/05/04/12/1777896004000.fmp4",
+        "2026/05/04/12/1777896020000.fmp4",
+        "2026/05/04/13/1777899600000.fmp4"
       ]
 
       replacement_paths = [
-        "2026-05-04/12/20260504_120040.m4s",
-        "2026-05-04/12/20260504_120044.m4s"
+        "2026/05/04/12/1777896040000.fmp4",
+        "2026/05/04/12/1777896044000.fmp4"
       ]
 
       assert {:ok, resource} = NativeSegmentIndex.new("cam1", root, 4)
@@ -113,16 +98,16 @@ defmodule SesameDvr.DVR.SegmentIndexBackendTest do
 
       replaced_paths =
         paths
-        |> Enum.reject(&String.starts_with?(&1, "2026-05-04/12/"))
+        |> Enum.reject(&String.starts_with?(&1, "2026/05/04/12/"))
         |> Kernel.++(replacement_paths)
 
       assert {:ok, 2} =
-               NativeSegmentIndex.replace_hour(resource, "2026-05-04/12", replacement_paths)
+               NativeSegmentIndex.replace_hour(resource, "2026/05/04/12", replacement_paths)
 
       assert_resource_matches_elixir(resource, replaced_paths, 2)
 
-      deleted_paths = Enum.reject(replaced_paths, &String.starts_with?(&1, "2026-05-04/13/"))
-      assert {:ok, 0} = NativeSegmentIndex.replace_hour(resource, "2026-05-04/13", [])
+      deleted_paths = Enum.reject(replaced_paths, &String.starts_with?(&1, "2026/05/04/13/"))
+      assert {:ok, 0} = NativeSegmentIndex.replace_hour(resource, "2026/05/04/13", [])
       assert_resource_matches_elixir(resource, deleted_paths, 2)
     else
       assert true
@@ -133,9 +118,9 @@ defmodule SesameDvr.DVR.SegmentIndexBackendTest do
     unix_ms = 1_777_896_062_123
 
     %{
-      hls_entry: StorageLayout.segment_entry_from_relative("2026-05-04/12/20260504_120102.m4s"),
+      legacy_entry: StorageLayout.segment_entry_from_relative("2026-05-04/12/20260504_120102.m4s"),
       archive_entry: StorageLayout.segment_entry_from_relative("2026/05/04/12/#{unix_ms}.fmp4"),
-      m4s_timestamp: Timestamps.parse_segment_filename("20260504_120102.m4s"),
+      legacy_timestamp: Timestamps.parse_segment_filename("20260504_120102.m4s"),
       fmp4_timestamp: Timestamps.parse_segment_filename("#{unix_ms}.fmp4"),
       ranges:
         RangeBuilder.from_entries(

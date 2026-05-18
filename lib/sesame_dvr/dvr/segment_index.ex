@@ -17,8 +17,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
-  alias SesameDvr.DVR.InitMap
-  alias SesameDvr.DVR.LocalPlaylist
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.PlaylistEntries
@@ -869,7 +867,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         case NativeSegmentIndex.live_playlist(
                resource,
                state.camera.name,
-               init_ranges(state),
+               [],
                window,
                state.segment_duration
              ) do
@@ -936,7 +934,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
             case NativeSegmentIndex.archive_playlist(
                    resource,
                    state.camera.name,
-                   init_ranges(state),
+                   [],
                    from_unix,
                    to_unix,
                    state.segment_duration
@@ -1319,12 +1317,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_storage_mode?(%Config{storage: %Config.Storage{}}), do: true
 
   defp catalog_storage_mode?(_config), do: false
-
-  defp init_ranges(state) do
-    state.dvr_root
-    |> InitMap.resolver(state.camera.name)
-    |> Map.get(:ranges, [])
-  end
 
   defp start_reconciliation(state, reason) do
     state = rotate_recent_hours(state)
@@ -2624,7 +2616,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
         entry
         |> apply_storage_metadata(metadata)
         |> maybe_put_mp4_duration(state, full_path)
-        |> maybe_put_local_playlist_duration(state, full_path)
     end
   end
 
@@ -2717,20 +2708,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp maybe_mark_exact_metadata(entry, _metadata), do: entry
 
-  defp maybe_put_mp4_duration(%{layout: :hls_fmp4_m4s} = entry, state, full_path) do
-    init_path = InitMap.init_path_for_segment(state.dvr_root, state.camera.name, entry.unix)
-
-    case MP4SegmentInfo.duration(full_path, init_path) do
-      {:ok, duration} ->
-        entry
-        |> Map.put(:duration, duration)
-        |> Map.put(:duration_exact, true)
-
-      {:error, _reason} ->
-        entry
-    end
-  end
-
   defp maybe_put_mp4_duration(%{layout: :archive_fmp4} = entry, _state, full_path) do
     case MP4SegmentInfo.duration(full_path) do
       {:ok, duration} ->
@@ -2744,21 +2721,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp maybe_put_mp4_duration(entry, _state, _full_path), do: entry
-
-  defp maybe_put_local_playlist_duration(%{layout: :hls_fmp4_m4s} = entry, state, full_path) do
-    playlist_path = Path.join(state.camera_path, "index.m3u8")
-
-    case LocalPlaylist.segment_duration(playlist_path, full_path) do
-      {:ok, duration} -> Map.put(entry, :duration, duration)
-      :error -> entry
-    end
-  end
-
-  defp maybe_put_local_playlist_duration(%{duration_exact: true} = entry, _state, _full_path) do
-    entry
-  end
-
-  defp maybe_put_local_playlist_duration(entry, _state, _full_path), do: entry
 
   defp add_segment_entry(%{catalog_storage_mode: true} = state, entry) do
     entry = entry_with_default_duration(entry, state.segment_duration)

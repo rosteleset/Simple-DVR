@@ -13,33 +13,14 @@ defmodule SesameDvr.Previews.GeneratorTest do
 
   test "builds stable preview keys per minute" do
     assert Generator.preview_key(%{
-             relative: "2026-04-20/18/20260420_183104.m4s",
+             relative: "2026/04/20/18/1776700864123.fmp4",
              unix: 1_776_700_864
-           }) == "2026-04-20/18/20260420_1831"
+           }) == "2026-04-20/20/20260420_2001"
 
     assert Generator.preview_key(%{
-             relative: "2026-04-20/18/20260420_183108.m4s",
+             relative: "2026/04/20/18/1776700868123.fmp4",
              unix: 1_776_700_868
-           }) == "2026-04-20/18/20260420_1831"
-  end
-
-  test "builds preview path from entry key" do
-    config = %SesameDvr.Config{dvr_root: "/var/dvr"}
-
-    assert Generator.preview_path(config, "cam2", %{
-             relative: "2026-04-20/18/20260420_183104.m4s",
-             unix: 1_776_700_864
-           }) == "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
-
-    assert Generator.preview_path(
-             config,
-             "cam2",
-             %{
-               relative: "2026-04-20/18/20260420_183104.m4s",
-               unix: 1_776_700_864
-             },
-             :jpg
-           ) == "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
+           }) == "2026-04-20/20/20260420_2001"
   end
 
   test "builds source-shard preview path for volume fmp4 entries" do
@@ -89,19 +70,23 @@ defmodule SesameDvr.Previews.GeneratorTest do
       }
     }
 
-    fake_bin = install_fake_ffmpeg(root)
-    old_path = System.get_env("PATH")
     old_config = :sys.get_state(Store)
+    old_export_fun = Application.fetch_env(:sesame_dvr, :preview_mp4_export_fun)
 
     on_exit(fn ->
-      restore_env("PATH", old_path)
-      :persistent_term.erase({Generator, :ffmpeg_executable})
+      restore_app_env(:preview_mp4_export_fun, old_export_fun)
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
 
-    System.put_env("PATH", fake_bin <> ":" <> (old_path || ""))
-    :persistent_term.erase({Generator, :ffmpeg_executable})
+    Application.put_env(:sesame_dvr, :preview_mp4_export_fun, fn _input_url,
+                                                                 output_path,
+                                                                 _duration_seconds ->
+      File.mkdir_p!(Path.dirname(output_path))
+      File.write!(output_path, "preview\n")
+      :ok
+    end)
+
     :sys.replace_state(Store, fn _state -> config end)
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status(volume))
@@ -180,138 +165,6 @@ defmodule SesameDvr.Previews.GeneratorTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "formats float duration arguments without scientific notation" do
-    assert Generator.format_duration_arg(0.2) == "0.2"
-    assert Generator.format_duration_arg(1.25) == "1.25"
-    assert Generator.format_duration_arg(2.0) == "2"
-  end
-
-  test "builds preview ffmpeg args for h264 compatibility" do
-    args =
-      Generator.preview_ffmpeg_args(
-        0.2,
-        "/var/dvr/segments/cam2/init.mp4",
-        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
-        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
-      )
-
-    assert args == [
-             "-nostdin",
-             "-threads",
-             "1",
-             "-loglevel",
-             "error",
-             "-i",
-             "concat:/var/dvr/segments/cam2/init.mp4|/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
-             "-an",
-             "-t",
-             "0.2",
-             "-c:v",
-             "libx264",
-             "-preset",
-             "ultrafast",
-             "-profile:v",
-             "baseline",
-             "-level",
-             "3.1",
-             "-pix_fmt",
-             "yuv420p",
-             "-tag:v",
-             "avc1",
-             "-movflags",
-             "+faststart",
-             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
-           ]
-  end
-
-  test "builds preview ffmpeg args for self-initializing fmp4 segments" do
-    args =
-      Generator.self_initializing_preview_ffmpeg_args(
-        0.2,
-        "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
-        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
-      )
-
-    assert args == [
-             "-nostdin",
-             "-threads",
-             "1",
-             "-loglevel",
-             "error",
-             "-i",
-             "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
-             "-an",
-             "-t",
-             "0.2",
-             "-c:v",
-             "libx264",
-             "-preset",
-             "ultrafast",
-             "-profile:v",
-             "baseline",
-             "-level",
-             "3.1",
-             "-pix_fmt",
-             "yuv420p",
-             "-tag:v",
-             "avc1",
-             "-movflags",
-             "+faststart",
-             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.mp4"
-           ]
-  end
-
-  test "builds jpeg preview ffmpeg args" do
-    args =
-      Generator.preview_jpeg_ffmpeg_args(
-        "/var/dvr/segments/cam2/init.mp4",
-        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
-        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
-      )
-
-    assert args == [
-             "-nostdin",
-             "-threads",
-             "1",
-             "-loglevel",
-             "error",
-             "-i",
-             "concat:/var/dvr/segments/cam2/init.mp4|/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
-             "-an",
-             "-vf",
-             "scale=320:-2",
-             "-frames:v",
-             "1",
-             "-q:v",
-             "3",
-             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
-           ]
-  end
-
-  test "builds jpeg preview ffmpeg args with configured scale" do
-    args =
-      Generator.preview_jpeg_ffmpeg_args(
-        "/var/dvr/segments/cam2/init.mp4",
-        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
-        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg",
-        "720p"
-      )
-
-    assert "-vf" in args
-    assert "scale=720:-2" in args
-
-    original_args =
-      Generator.preview_jpeg_ffmpeg_args(
-        "/var/dvr/segments/cam2/init.mp4",
-        "/var/dvr/segments/cam2/2026-04-20/18/20260420_1831.m4s",
-        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg",
-        "original"
-      )
-
-    refute "-vf" in original_args
-    refute Enum.any?(original_args, &String.starts_with?(&1, "scale="))
-  end
-
   test "maps jpeg preview scale to target width" do
     assert Generator.jpeg_preview_width("240p") == 240
     assert Generator.jpeg_preview_width("480p") == 480
@@ -319,32 +172,6 @@ defmodule SesameDvr.Previews.GeneratorTest do
     assert Generator.jpeg_preview_width("original") == nil
     assert Generator.jpeg_preview_width("unexpected") == 320
     assert Generator.jpeg_preview_width(nil) == 320
-  end
-
-  test "builds jpeg preview ffmpeg args for self-initializing fmp4 segments" do
-    args =
-      Generator.self_initializing_preview_jpeg_ffmpeg_args(
-        "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
-        "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
-      )
-
-    assert args == [
-             "-nostdin",
-             "-threads",
-             "1",
-             "-loglevel",
-             "error",
-             "-i",
-             "/var/dvr/segments/cam2/2026/04/20/18/1777390000000.fmp4",
-             "-an",
-             "-vf",
-             "scale=320:-2",
-             "-frames:v",
-             "1",
-             "-q:v",
-             "3",
-             "/var/dvr/previews/cam2/2026-04-20/18/20260420_1831_preview.jpg"
-           ]
   end
 
   defp write_archive_fmp4_segment(root, camera, hour_key, unix_ms) do
@@ -357,25 +184,6 @@ defmodule SesameDvr.Previews.GeneratorTest do
 
   defp online_status(%Volume{} = volume) do
     %{volumes: [%{id: volume.id, online: true, writable: true}]}
-  end
-
-  defp install_fake_ffmpeg(root) do
-    bin_dir = Path.join(root, "bin")
-    path = Path.join(bin_dir, "ffmpeg")
-    File.mkdir_p!(bin_dir)
-
-    File.write!(path, """
-    #!/bin/sh
-    last=""
-    for arg in "$@"; do
-      last="$arg"
-    done
-    mkdir -p "$(dirname "$last")"
-    printf 'preview\\n' > "$last"
-    """)
-
-    File.chmod!(path, 0o755)
-    bin_dir
   end
 
   defp wait_for_latest_entry(camera_name) do
@@ -391,9 +199,6 @@ defmodule SesameDvr.Previews.GeneratorTest do
       wait_for_latest_entry(camera_name, deadline)
     end
   end
-
-  defp restore_env(key, nil), do: System.delete_env(key)
-  defp restore_env(key, value), do: System.put_env(key, value)
 
   defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)

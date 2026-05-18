@@ -133,7 +133,7 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
             startedAtUnix: 1_778_342_400,
             ingestProducer: "ffmpeg_nif"
           },
-          %{cameraName: "cam2", running: false, path: Path.join(root_a, "segments/cam2/out.m4s")}
+          %{cameraName: "cam2", running: false, path: Path.join(root_a, "segments/cam2/out.fmp4")}
         ]
       )
 

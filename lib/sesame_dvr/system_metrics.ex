@@ -83,7 +83,6 @@ defmodule SesameDvr.SystemMetrics do
       hardware: hardware_snapshot(),
       cpu: cpu,
       memory: memory_snapshot(sesame_dvr_processes, processes),
-      segmentWatcher: segment_watcher_snapshot(),
       streams: stream_counts_snapshot(),
       processes: process_snapshot(processes, opts, sesame_dvr_processes),
       network: network_snapshot(),
@@ -674,9 +673,6 @@ defmodule SesameDvr.SystemMetrics do
   catch
     _kind, _reason -> false
   end
-
-  defp segment_watcher_snapshot,
-    do: %{pendingSegments: 0, staleMessageDrops: 0, disabled: true}
 
   defp stream_counts_snapshot do
     config = Store.get()

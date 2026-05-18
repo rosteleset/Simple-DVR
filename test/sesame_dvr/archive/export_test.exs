@@ -35,15 +35,13 @@ defmodule SesameDvr.Archive.ExportTest do
     {:ok, dvr_root: dvr_root}
   end
 
-  test "falls back to CLI ffmpeg after native export failure in unprotected runtime", %{
+  test "uses native export result in unprotected runtime", %{
     dvr_root: dvr_root
   } do
-    args_file = install_fake_ffmpeg()
-
     set_export_nif(fn playlist_url, tmp_file ->
       send(self(), {:nif_export, playlist_url, tmp_file})
-      File.write!(tmp_file, "partial")
-      {:error, :native_unavailable}
+      File.write!(tmp_file, "native-mp4")
+      :ok
     end)
 
     assert {:ok, tmp_file} =
@@ -51,20 +49,16 @@ defmodule SesameDvr.Archive.ExportTest do
 
     assert_receive {:nif_export, playlist_url, ^tmp_file}
     assert playlist_url == "http://127.0.0.1:4000/cam1/index-1714300000-12.fmp4.m3u8?token=abc"
-    assert File.read!(tmp_file) == "fake-mp4"
-
-    ffmpeg_args = File.read!(args_file)
-    assert ffmpeg_args =~ "-i\n#{playlist_url}\n"
+    assert File.read!(tmp_file) == "native-mp4"
     assert Path.dirname(tmp_file) == Path.join(dvr_root, "tmp")
 
     File.rm!(tmp_file)
   end
 
-  test "does not fall back to CLI ffmpeg after native export failure in protected runtime", %{
+  test "does not fall back to CLI ffmpeg after native export failure", %{
     dvr_root: dvr_root
   } do
     write_version!(dvr_root, protected: true)
-    args_file = install_fake_ffmpeg()
 
     set_export_nif(fn _playlist_url, tmp_file ->
       File.write!(tmp_file, "partial")
@@ -74,7 +68,6 @@ defmodule SesameDvr.Archive.ExportTest do
     assert {:error, :native_unavailable} =
              Export.create("cam1", 1_714_300_000, 12, "http://127.0.0.1:4000")
 
-    refute File.exists?(args_file)
     assert Path.wildcard(Path.join([dvr_root, "tmp", "*.mp4"])) == []
   end
 
@@ -95,45 +88,6 @@ defmodule SesameDvr.Archive.ExportTest do
     )
 
     System.put_env("SESAME_DVR_VERSION_INFO_PATH", path)
-  end
-
-  defp install_fake_ffmpeg do
-    old_path = System.get_env("PATH") || ""
-    old_args_file = System.get_env("FFMPEG_ARGS_FILE")
-    dir = Path.join(System.tmp_dir!(), "sms_fake_ffmpeg_#{System.unique_integer([:positive])}")
-    args_file = Path.join(dir, "args.txt")
-    ffmpeg = Path.join(dir, "ffmpeg")
-
-    File.mkdir_p!(dir)
-
-    File.write!(ffmpeg, """
-    #!/bin/sh
-    printf '%s\\n' "$@" > "$FFMPEG_ARGS_FILE"
-    out=""
-    for arg in "$@"; do
-      out="$arg"
-    done
-    printf 'fake-mp4' > "$out"
-    exit 0
-    """)
-
-    File.chmod!(ffmpeg, 0o755)
-    System.put_env("FFMPEG_ARGS_FILE", args_file)
-    System.put_env("PATH", dir <> ":" <> old_path)
-
-    on_exit(fn ->
-      System.put_env("PATH", old_path)
-
-      if old_args_file do
-        System.put_env("FFMPEG_ARGS_FILE", old_args_file)
-      else
-        System.delete_env("FFMPEG_ARGS_FILE")
-      end
-
-      File.rm_rf!(dir)
-    end)
-
-    args_file
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

@@ -1,10 +1,8 @@
 defmodule SesameDvr.DVR.StorageLayout do
   @moduledoc false
 
-  alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
 
-  @hls_fmp4_day_dir_regex ~r/^\d{4}-\d{2}-\d{2}$/
   @hour_dir_regex ~r/^\d{2}$/
   @year_dir_regex ~r/^\d{4}$/
   @month_day_dir_regex ~r/^\d{2}$/
@@ -12,7 +10,7 @@ defmodule SesameDvr.DVR.StorageLayout do
 
   def segment_file?(path) when is_binary(path) do
     basename = Path.basename(path)
-    String.ends_with?(basename, ".m4s") or String.ends_with?(basename, ".fmp4")
+    String.ends_with?(basename, ".fmp4")
   end
 
   def segment_file?(_path), do: false
@@ -70,9 +68,6 @@ defmodule SesameDvr.DVR.StorageLayout do
 
   defp segment_entry_from_relative_elixir(relative) do
     case Path.split(relative) do
-      [day_name, hour_name, filename] ->
-        hls_fmp4_m4s_entry(relative, day_name, hour_name, filename)
-
       [year, month, day, hour_name, filename] ->
         archive_fmp4_entry(relative, year, month, day, hour_name, filename)
 
@@ -91,13 +86,14 @@ defmodule SesameDvr.DVR.StorageLayout do
   def hour_key_from_relative(_relative), do: nil
 
   def valid_hour_key?(hour_key) when is_binary(hour_key) do
-    hls_fmp4_hour_key?(hour_key) or archive_fmp4_hour_key?(hour_key)
+    archive_fmp4_hour_key?(hour_key)
   end
 
   def valid_hour_key?(_hour_key), do: false
 
   def list_hour_dirs(camera_path) when is_binary(camera_path) do
-    (hls_fmp4_hour_dirs(camera_path) ++ archive_fmp4_hour_dirs(camera_path))
+    camera_path
+    |> archive_fmp4_hour_dirs()
     |> Enum.sort_by(& &1.hour_key)
   end
 
@@ -122,21 +118,13 @@ defmodule SesameDvr.DVR.StorageLayout do
   def hour_dir_for_key(_camera_path, _hour_key), do: :error
 
   def recent_hour_keys do
-    (hls_fmp4_recent_hour_keys() ++ archive_fmp4_recent_hour_keys())
-    |> Enum.uniq()
+    archive_fmp4_recent_hour_keys()
   end
 
   def hour_end_ms(hour_key) when is_binary(hour_key) do
-    cond do
-      hls_fmp4_hour_key?(hour_key) ->
-        hls_fmp4_hour_end_ms(hour_key)
-
-      archive_fmp4_hour_key?(hour_key) ->
-        archive_fmp4_hour_end_ms(hour_key)
-
-      true ->
-        {:error, :bad_hour}
-    end
+    if archive_fmp4_hour_key?(hour_key),
+      do: archive_fmp4_hour_end_ms(hour_key),
+      else: {:error, :bad_hour}
   end
 
   def hour_end_ms(_hour_key), do: {:error, :bad_hour}
@@ -173,23 +161,6 @@ defmodule SesameDvr.DVR.StorageLayout do
   def entry_sort_key(%{relative: relative}), do: {0, relative}
   def entry_sort_key(_entry), do: {0, ""}
 
-  defp hls_fmp4_m4s_entry(relative, day_name, hour_name, filename) do
-    with true <- hls_fmp4_day_dir?(day_name),
-         true <- hour_dir?(hour_name),
-         true <- String.ends_with?(String.downcase(filename), ".m4s"),
-         {:ok, unix} <- Timestamps.parse_segment_filename(filename) do
-      {:ok,
-       %{
-         layout: :hls_fmp4_m4s,
-         relative: relative,
-         unix: unix,
-         hour_key: Path.join([day_name, hour_name])
-       }}
-    else
-      _other -> :ignore
-    end
-  end
-
   defp archive_fmp4_entry(relative, year, month, day, hour_name, filename) do
     with true <- year_dir?(year),
          true <- month_day_dir?(month),
@@ -207,37 +178,6 @@ defmodule SesameDvr.DVR.StorageLayout do
        }}
     else
       _other -> :ignore
-    end
-  end
-
-  defp hls_fmp4_hour_dirs(camera_path) do
-    if File.dir?(camera_path) do
-      camera_path
-      |> safe_ls()
-      |> Enum.flat_map(fn day_name ->
-        day_path = Path.join(camera_path, day_name)
-
-        with true <- hls_fmp4_day_dir?(day_name),
-             {:ok, %{type: :directory}} <- File.stat(day_path) do
-          day_path
-          |> safe_ls()
-          |> Enum.flat_map(fn hour_name ->
-            hour_path = Path.join(day_path, hour_name)
-            hour_key = Path.join([day_name, hour_name])
-
-            with true <- hour_dir?(hour_name),
-                 {:ok, %{type: :directory} = stat} <- File.stat(hour_path) do
-              [%{hour_key: hour_key, path: hour_path, metadata: hour_metadata_from_stat(stat)}]
-            else
-              _other -> []
-            end
-          end)
-        else
-          _other -> []
-        end
-      end)
-    else
-      []
     end
   end
 
@@ -301,24 +241,11 @@ defmodule SesameDvr.DVR.StorageLayout do
     end
   end
 
-  defp hls_fmp4_recent_hour_keys do
-    now = NaiveDateTime.local_now() |> NaiveDateTime.truncate(:second)
-
-    [NaiveDateTime.add(now, -3_600, :second), now]
-    |> Enum.map(&hls_fmp4_hour_key/1)
-  end
-
   defp archive_fmp4_recent_hour_keys do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     [DateTime.add(now, -3_600, :second), now]
     |> Enum.map(&archive_fmp4_hour_key/1)
-  end
-
-  defp hls_fmp4_hour_key(%NaiveDateTime{} = naive) do
-    day = naive |> NaiveDateTime.to_date() |> Date.to_iso8601()
-    hour = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
-    Path.join([day, hour])
   end
 
   defp archive_fmp4_hour_key(%DateTime{} = datetime) do
@@ -328,17 +255,6 @@ defmodule SesameDvr.DVR.StorageLayout do
       pad(datetime.day),
       pad(datetime.hour)
     ])
-  end
-
-  defp hls_fmp4_hour_end_ms(hour_key) do
-    with [day_name, hour_name] <- String.split(hour_key, "/", trim: true),
-         [year, month, day] <- String.split(day_name, "-", trim: true),
-         {:ok, naive} <- naive_hour_end(year, month, day, hour_name),
-         {:ok, unix} <- Timestamps.local_naive_to_unix(naive) do
-      {:ok, unix * 1_000 + 999}
-    else
-      _other -> {:error, :bad_hour}
-    end
   end
 
   defp archive_fmp4_hour_end_ms(hour_key) do
@@ -359,13 +275,6 @@ defmodule SesameDvr.DVR.StorageLayout do
       NaiveDateTime.new(year, month, day, hour, 59, 59)
     else
       _other -> {:error, :bad_hour}
-    end
-  end
-
-  defp hls_fmp4_hour_key?(hour_key) do
-    case String.split(hour_key, "/", trim: true) do
-      [day_name, hour_name] -> hls_fmp4_day_dir?(day_name) and hour_dir?(hour_name)
-      _other -> false
     end
   end
 
@@ -410,9 +319,6 @@ defmodule SesameDvr.DVR.StorageLayout do
   defp inside_root?(full_path, expanded_root) do
     full_path == expanded_root or String.starts_with?(full_path, expanded_root <> "/")
   end
-
-  defp hls_fmp4_day_dir?(value),
-    do: is_binary(value) and Regex.match?(@hls_fmp4_day_dir_regex, value)
 
   defp year_dir?(value), do: is_binary(value) and Regex.match?(@year_dir_regex, value)
   defp month_day_dir?(value), do: is_binary(value) and Regex.match?(@month_day_dir_regex, value)

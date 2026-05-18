@@ -2,7 +2,6 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   @moduledoc false
 
   alias SesameDvr.Config
-  alias SesameDvr.DVR.InitMap
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
@@ -10,10 +9,9 @@ defmodule SesameDvr.DVR.PlaylistEntries do
 
   def build(config, camera_name, segment_entries, opts \\ []) when is_binary(camera_name) do
     segments_root = ArchiveStorage.segments_root(config)
-    init_resolver = InitMap.resolver(segments_root, camera_name)
 
     segment_entries
-    |> Enum.flat_map(&playlist_entry(config, camera_name, segments_root, init_resolver, &1, opts))
+    |> Enum.flat_map(&playlist_entry(config, camera_name, segments_root, &1, opts))
     |> normalize_playlist_durations(config.segment_duration)
     |> mark_discontinuities(config.segment_duration)
   end
@@ -26,10 +24,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
         opts \\ []
       )
       when is_binary(segments_root) and is_binary(camera_name) do
-    init_resolver = InitMap.resolver(segments_root, camera_name)
-
     segment_entries
-    |> Enum.flat_map(&playlist_entry(nil, camera_name, segments_root, init_resolver, &1, opts))
+    |> Enum.flat_map(&playlist_entry(nil, camera_name, segments_root, &1, opts))
     |> normalize_playlist_durations(segment_duration)
     |> mark_discontinuities(segment_duration)
   end
@@ -53,7 +49,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     end)
   end
 
-  defp playlist_entry(config, camera_name, segments_root, init_resolver, entry, opts) do
+  defp playlist_entry(config, camera_name, segments_root, entry, opts) do
     relative = Map.fetch!(entry, :relative)
     segment_uri = segment_uri(config, camera_name, relative, entry)
 
@@ -68,8 +64,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       :unix
     ])
     |> Map.put(:segment_uri, segment_uri)
-    |> put_duration(config, camera_name, segments_root, init_resolver, entry, opts)
-    |> put_init(config, camera_name, segments_root, init_resolver, entry, segment_uri, opts)
+    |> put_duration(config, camera_name, segments_root, entry, opts)
+    |> put_init(config, camera_name, segments_root, entry, segment_uri, opts)
     |> List.wrap()
   end
 
@@ -78,7 +74,6 @@ defmodule SesameDvr.DVR.PlaylistEntries do
          config,
          camera_name,
          segments_root,
-         init_resolver,
          entry,
          opts
        ) do
@@ -93,13 +88,6 @@ defmodule SesameDvr.DVR.PlaylistEntries do
 
       StorageLayout.self_initializing?(entry) ->
         put_duration_from_self_initializing(playlist_entry, full_path)
-
-      Map.get(entry, :layout) == :hls_fmp4_m4s or
-          String.ends_with?(String.downcase(entry.relative), ".m4s") ->
-        init_path =
-          Map.get(entry, :init_path) || InitMap.init_path_for_segment(init_resolver, entry.unix)
-
-        put_duration_from_media_fragment(playlist_entry, full_path, init_path)
 
       true ->
         playlist_entry
@@ -118,24 +106,11 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     end
   end
 
-  defp put_duration_from_media_fragment(playlist_entry, full_path, init_path) do
-    case MP4SegmentInfo.duration(full_path, init_path) do
-      {:ok, duration} ->
-        playlist_entry
-        |> Map.put(:duration, duration)
-        |> Map.put(:duration_exact, true)
-
-      {:error, _reason} ->
-        playlist_entry
-    end
-  end
-
   defp put_init(
          playlist_entry,
          config,
          camera_name,
          segments_root,
-         init_resolver,
          entry,
          segment_uri,
          opts
@@ -151,10 +126,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
         opts
       )
     else
-      init_uri =
-        Map.get(entry, :init_uri) || InitMap.init_uri_for_segment(init_resolver, entry.unix)
-
-      Map.put(playlist_entry, :init_uri, init_uri)
+      nil
     end
   end
 
@@ -209,30 +181,17 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   end
 
   defp segment_uri(%Config{} = config, camera_name, relative, entry) do
-    uri =
-      case entry_volume(config, entry) do
-        nil -> legacy_segment_uri(camera_name, relative)
-        volume -> ArchiveStorage.volume_media_url(volume, camera_name, relative)
-      end
-
-    hls_segment_uri(uri, entry)
+    case entry_volume(config, entry) do
+      nil -> legacy_segment_uri(camera_name, relative)
+      volume -> ArchiveStorage.volume_media_url(volume, camera_name, relative)
+    end
   end
 
-  defp segment_uri(_config, camera_name, relative, entry) do
+  defp segment_uri(_config, camera_name, relative, _entry) do
     legacy_segment_uri(camera_name, relative)
-    |> hls_segment_uri(entry)
   end
 
   defp legacy_segment_uri(camera_name, relative), do: "/dvr/#{camera_name}/#{relative}"
-
-  defp hls_segment_uri(uri, entry) do
-    if StorageLayout.self_initializing?(entry) and
-         String.ends_with?(String.downcase(uri), ".fmp4") do
-      String.replace_suffix(uri, ".fmp4", ".m4s")
-    else
-      uri
-    end
-  end
 
   defp segment_full_path(%Config{} = config, camera_name, segments_root, entry) do
     case entry_volume(config, entry) do

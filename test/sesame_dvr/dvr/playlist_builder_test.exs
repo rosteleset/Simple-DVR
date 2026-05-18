@@ -8,15 +8,15 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
       PlaylistBuilder.build_entries(
         [
           %{
-            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.m4s",
+            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.fmp4",
             init_uri: "/dvr/cam1/init-legacy.mp4"
           },
           %{
-            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161504.m4s",
+            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161504.fmp4",
             init_uri: "/dvr/cam1/init-legacy.mp4"
           },
           %{
-            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161920.m4s",
+            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161920.fmp4",
             init_uri: "/dvr/cam1/init.mp4"
           }
         ],
@@ -27,8 +27,8 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     assert playlist =~ ~s(#EXT-X-MAP:URI="/dvr/cam1/init-legacy.mp4")
     assert playlist =~ ~s(#EXT-X-DISCONTINUITY)
     assert playlist =~ ~s(#EXT-X-MAP:URI="/dvr/cam1/init.mp4")
-    assert playlist =~ "/dvr/cam1/2026-04-20/16/20260420_161500.m4s"
-    assert playlist =~ "/dvr/cam1/2026-04-20/16/20260420_161920.m4s"
+    assert playlist =~ "/dvr/cam1/2026-04-20/16/20260420_161500.fmp4"
+    assert playlist =~ "/dvr/cam1/2026-04-20/16/20260420_161920.fmp4"
   end
 
   test "uses per-entry durations for live playlists" do
@@ -36,12 +36,12 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
       PlaylistBuilder.build_entries(
         [
           %{
-            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.m4s",
+            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.fmp4",
             init_uri: "/dvr/cam1/init.mp4",
             duration: 10
           },
           %{
-            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161510.m4s",
+            segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161510.fmp4",
             init_uri: "/dvr/cam1/init.mp4",
             duration: 10.4
           }
@@ -60,16 +60,16 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
   test "emits live discontinuity sequence for sliding all-discontinuity windows" do
     entries = [
       %{
-        segment_uri: "/dvr/cam1/2024/06/15/14/1718461800000.m4s",
-        init_uri: "/dvr/cam1/2024/06/15/14/1718461800000.m4s",
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461800000.fmp4",
         init_byterange: %{length: 1200, offset: 0},
         segment_byterange: %{length: 8100, offset: 1200},
         init_discontinuity_key: :self_initializing_fmp4,
         duration: 4
       },
       %{
-        segment_uri: "/dvr/cam1/2024/06/15/14/1718461804000.m4s",
-        init_uri: "/dvr/cam1/2024/06/15/14/1718461804000.m4s",
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461804000.fmp4",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461804000.fmp4",
         init_byterange: %{length: 1190, offset: 0},
         segment_byterange: %{length: 7900, offset: 1190},
         init_discontinuity_key: :self_initializing_fmp4,
@@ -77,8 +77,8 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
         duration: 4
       },
       %{
-        segment_uri: "/dvr/cam1/2024/06/15/14/1718461808000.m4s",
-        init_uri: "/dvr/cam1/2024/06/15/14/1718461808000.m4s",
+        segment_uri: "/dvr/cam1/2024/06/15/14/1718461808000.fmp4",
+        init_uri: "/dvr/cam1/2024/06/15/14/1718461808000.fmp4",
         init_byterange: %{length: 1180, offset: 0},
         segment_byterange: %{length: 7800, offset: 1180},
         init_discontinuity_key: :self_initializing_fmp4,
@@ -122,17 +122,17 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
   test "checked build matches Elixir builder for live playlist entries" do
     entries = [
       %{
-        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.m4s",
+        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.fmp4",
         init_uri: "/dvr/cam1/init.mp4",
         duration: 3.96
       },
       %{
-        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161504.m4s",
+        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161504.fmp4",
         init_uri: "/dvr/cam1/init.mp4",
         duration: 4.04
       },
       %{
-        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161920.m4s",
+        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161920.fmp4",
         init_uri: "/dvr/cam1/init-next.mp4",
         discontinuity: true,
         duration: 4.2
@@ -144,7 +144,7 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
   end
 
   test "checked build falls back to Elixir only for unprotected runtime" do
-    entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
+    entries = [%{segment_uri: "/dvr/cam1/segment.fmp4", duration: 4}]
     native_builder = fn _entries, _mode, _segment_duration, _media_sequence -> :unavailable end
 
     assert {:ok, checked} =
@@ -157,7 +157,7 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
 
   test "checked build fails closed when protected runtime has no native builder" do
     with_protected_version(fn ->
-      entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
+      entries = [%{segment_uri: "/dvr/cam1/segment.fmp4", duration: 4}]
       native_builder = fn _entries, _mode, _segment_duration, _media_sequence -> :unavailable end
 
       assert PlaylistBuilder.build_entries_checked(entries, :vod, 4, 0,
@@ -168,7 +168,7 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
 
   test "checked build does not hide native errors in protected runtime" do
     with_protected_version(fn ->
-      entries = [%{segment_uri: "/dvr/cam1/segment.m4s", duration: 4}]
+      entries = [%{segment_uri: "/dvr/cam1/segment.fmp4", duration: 4}]
 
       native_builder = fn _entries, _mode, _segment_duration, _media_sequence ->
         {:error, "hls_playlist_native_bad_entry"}

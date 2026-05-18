@@ -58,47 +58,47 @@ Follow-up по 30 `no_first_segment`: 3 H.264 потока уже писали �
 
 | Камера | ffprobe | Симптом | Следующая проверка |
 | --- | --- | --- | --- |
-| `abon-afvpn5459-821` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-afvpn7258-1176` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-azvpn3815-1142` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-azvpn4458-1345` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-azvpn4475-1050` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-azvpn4475-1051` | hevc, audio=pcm_mulaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-azvpn4475-1052` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-azvpn4556-1478` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-cmvpn4864-1462` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-cmvpn5343-1057` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-cmvpn5465-1526` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-cmvpn5981-1422` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-cmvpn5981-1423` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-druzb-cam11` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-drvpn23-1548` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-eliseev-1179` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn7872-1076` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn7872-1077` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn8546-1001` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn8546-1002` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn8546-1003` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn8548-994` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn9094-1512` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn9131-1541` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-levpn4559-1341` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-levpn4559-1487` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-levpn4559-1488` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-eliseev-1180` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-eliseev-1398` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-eliseev-1399` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-eliseev-1401` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-grvpn3140-1156` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-grvpn3140-1157` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-grvpn3140-1159` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn5283-1036` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn5283-1220` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn5300-1134` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn6582-1470` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn6738-1507` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn6792-1412` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
-| `abon-ilvpn6792-1413` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.m4s` на диске и обновление `SegmentIndex` |
+| `abon-afvpn5459-821` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-afvpn7258-1176` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-azvpn3815-1142` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-azvpn4458-1345` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-azvpn4475-1050` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-azvpn4475-1051` | hevc, audio=pcm_mulaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-azvpn4475-1052` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-azvpn4556-1478` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-cmvpn4864-1462` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-cmvpn5343-1057` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-cmvpn5465-1526` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-cmvpn5981-1422` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-cmvpn5981-1423` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-druzb-cam11` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-drvpn23-1548` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-eliseev-1179` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn7872-1076` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn7872-1077` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn8546-1001` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn8546-1002` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn8546-1003` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn8548-994` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn9094-1512` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn9131-1541` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-levpn4559-1341` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-levpn4559-1487` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-levpn4559-1488` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 301` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-eliseev-1180` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-eliseev-1398` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-eliseev-1399` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-eliseev-1401` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-grvpn3140-1156` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-grvpn3140-1157` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-grvpn3140-1159` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn5283-1036` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn5283-1220` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn5300-1134` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn6582-1470` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn6738-1507` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn6792-1412` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
+| `abon-ilvpn6792-1413` | hevc, audio=pcm_alaw, bitrate=64000 | HEVC, `latestUnix` есть, наблюдался `lagSeconds ~= 307` в 202-stream прогоне | Проверить реальные `.fmp4` на диске и обновление `SegmentIndex` |
 
 ## HEVC без первого сегмента в текущем прогоне
 
