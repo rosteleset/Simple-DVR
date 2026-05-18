@@ -134,6 +134,8 @@ func (c *ControlClient) connectOnce(ctx context.Context, cfg Config) error {
 	headers.Set("X-Sesame-Agent-ID", cfg.AgentID)
 	headers.Set("X-Sesame-Agent-Secret", cfg.AgentSecret)
 	headers.Set("X-Sesame-Agent-Version", Version)
+	headers.Set("X-Agent-Id", cfg.AgentID)
+	headers.Set("X-Agent-Secret", cfg.AgentSecret)
 
 	conn, err := ws.Dial(ctx, controlURL, headers)
 	if err != nil {
