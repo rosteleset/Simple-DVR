@@ -2,7 +2,8 @@
 set -euo pipefail
 
 CONFIG_PATH="${SESAME_DVR_LICENSE_SERVER_CONFIG:-/etc/sesame-dvr-license-server/config.json}"
-AUTO_PROFILES_TEXT="${SESAME_DVR_AUTO_BUILD_PROFILES:-${SESAME_DVR_AUTO_BUILD_PROFILE:-ubuntu22-amd64 ubuntu24-amd64 ubuntu26-amd64}}"
+AUTO_PROFILES_TEXT="${SESAME_DVR_AUTO_BUILD_PROFILES:-${SESAME_DVR_AUTO_BUILD_PROFILE:-}}"
+AUTO_PROFILES_FALLBACK="ubuntu22-amd64 ubuntu24-amd64 ubuntu26-amd64"
 AUTO_CHANNEL="${SESAME_DVR_AUTO_BUILD_CHANNEL:-protected}"
 AUTO_UPDATE_CHANNEL="${SESAME_DVR_AUTO_BUILD_UPDATE_CHANNEL:-devel}"
 LOCK_DIR="${SESAME_DVR_AUTO_BUILD_LOCK_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build.lock}"
@@ -24,7 +25,8 @@ Keep requested protected artifact profiles built for the latest configured Git c
 Options:
   --config PATH          License server config. Default: $CONFIG_PATH
   --profile NAME         Builder profile. Can be repeated.
-  --profiles "A B"       Space-separated builder profiles. Default: $AUTO_PROFILES_TEXT
+  --profiles "A B"       Space-separated builder profiles. Default: config
+                         artifactRegistry.builder.develProfiles or $AUTO_PROFILES_FALLBACK
   --channel NAME         Artifact channel. Default: $AUTO_CHANNEL
   --update-channel NAME  Artifact update channel. Default: $AUTO_UPDATE_CHANNEL
   --lock-dir PATH        Local single-run lock dir. Default: $LOCK_DIR
@@ -243,16 +245,6 @@ raise SystemExit(1)
 PY
 }
 
-if [[ "${#PROFILE_ARGS[@]}" -gt 0 ]]; then
-  AUTO_PROFILES=("${PROFILE_ARGS[@]}")
-else
-  # shellcheck disable=SC2206
-  AUTO_PROFILES=($AUTO_PROFILES_TEXT)
-fi
-if [[ "${#AUTO_PROFILES[@]}" -eq 0 ]]; then
-  die "at least one auto-build profile is required"
-fi
-
 if mkdir "$LOCK_DIR" 2>/dev/null; then
   printf '%s\n' "$$" > "$LOCK_DIR/pid"
 else
@@ -300,6 +292,13 @@ license_json = builder.get("licenseJsonPath") or ""
 fingerprint = builder.get("fingerprintPath") or ""
 public_key = builder.get("licensePublicKeyPath") or config.get("licensePublicKeyPath") or config.get("publicKeyPath") or ""
 private_key = config.get("privateKeyPath") or ""
+raw_devel_profiles = builder.get("develProfiles")
+if isinstance(raw_devel_profiles, list):
+    devel_profiles = [str(item).strip() for item in raw_devel_profiles if str(item).strip()]
+elif isinstance(raw_devel_profiles, str):
+    devel_profiles = [item.strip() for item in raw_devel_profiles.replace(",", " ").split() if item.strip()]
+else:
+    devel_profiles = []
 
 signing_keys = config.get("signingKeys") if isinstance(config.get("signingKeys"), list) else []
 if not private_key and signing_keys:
@@ -338,6 +337,7 @@ values = {
     "FINGERPRINT_PATH": fingerprint,
     "LICENSE_PUBLIC_KEY": public_key,
     "PRIVATE_KEY_PATH": private_key,
+    "CONFIG_DEVEL_PROFILES": " ".join(devel_profiles),
     "REMOTE": builder.get("remote") or "",
     "SSH_CONFIG": builder.get("sshConfigPath") or "",
     "REMOTE_WORK_DIR": builder.get("remoteWorkDir") or "",
@@ -357,6 +357,22 @@ for key, value in values.items():
     print(f"{key}={shlex.quote(str(value))}")
 PY
 )"
+
+if [[ "${#PROFILE_ARGS[@]}" -gt 0 ]]; then
+  AUTO_PROFILES=("${PROFILE_ARGS[@]}")
+elif [[ -n "$AUTO_PROFILES_TEXT" ]]; then
+  # shellcheck disable=SC2206
+  AUTO_PROFILES=($AUTO_PROFILES_TEXT)
+elif [[ -n "${CONFIG_DEVEL_PROFILES:-}" ]]; then
+  # shellcheck disable=SC2206
+  AUTO_PROFILES=($CONFIG_DEVEL_PROFILES)
+else
+  # shellcheck disable=SC2206
+  AUTO_PROFILES=($AUTO_PROFILES_FALLBACK)
+fi
+if [[ "${#AUTO_PROFILES[@]}" -eq 0 ]]; then
+  die "at least one auto-build profile is required"
+fi
 
 [[ -n "${REPO_PATH:-}" ]] || die "artifactRegistry.git.repoPath is missing in $CONFIG_PATH"
 [[ -d "$REPO_PATH/.git" ]] || die "Git checkout is missing: $REPO_PATH"

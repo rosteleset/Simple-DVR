@@ -142,6 +142,26 @@ class AutoBuildDevelArtifactTest(unittest.TestCase):
         self.assertIn("artifact change: lib/app.ex", result.stderr)
         self.assertIn("command=", result.stdout)
 
+    def test_uses_devel_profiles_from_license_config(self):
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["artifactRegistry"]["builder"]["develProfiles"] = [
+            "ubuntu24-amd64",
+            "debian13-amd64",
+        ]
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        (self.repo / "lib" / "app.ex").write_text("defmodule App do\n  def changed, do: :ok\nend\n", encoding="utf-8")
+        run("git", "add", "lib/app.ex", cwd=self.repo)
+        run("git", "commit", "-m", "runtime change for configured profiles", cwd=self.repo)
+
+        result = self.run_auto_builder()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--profile ubuntu24-amd64", result.stdout)
+        self.assertIn("--profile debian13-amd64", result.stdout)
+        self.assertNotIn("--profile ubuntu22-amd64", result.stdout)
+        self.assertNotIn("--profile ubuntu26-amd64", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
