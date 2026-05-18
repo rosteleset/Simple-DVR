@@ -423,6 +423,55 @@ defmodule SesameDvr.Web.AgentControllerTest do
              Jason.decode!(commands_conn.resp_body)
   end
 
+  test "agent camera snapshot proxy returns image bytes from websocket command" do
+    _secret = create_enrolled_agent!("agt-snapshot")
+    {:ok, agent} = Store.fetch_agent("agt-snapshot")
+
+    assert {:push, {:text, _welcome_json}, state} = AgentSocket.init(%{agent: agent})
+
+    task =
+      Task.async(fn ->
+        conn(:get, "/api/agents/agt-snapshot/cameras/cam-a/snapshot.jpg?timeoutMs=1000")
+        |> Router.call([])
+      end)
+
+    assert_receive {:agent_command,
+                    %{
+                      commandId: command_id,
+                      command: "get_snapshot",
+                      timeoutMs: 1_500,
+                      payload: %{
+                        "cameraId" => "cam-a",
+                        "snapshotTimeoutMs" => 1_000
+                      }
+                    }}
+
+    image = <<0xFF, 0xD8, 0xFF, 0xD9>>
+
+    result =
+      Jason.encode!(%{
+        "type" => "command_result",
+        "commandId" => command_id,
+        "name" => "get_snapshot",
+        "ok" => true,
+        "result" => %{
+          "cameraId" => "cam-a",
+          "contentType" => "image/jpeg",
+          "source" => "manual_url",
+          "cacheHit" => false,
+          "dataBase64" => Base.encode64(image)
+        }
+      })
+
+    assert {:ok, ^state} = AgentSocket.handle_in({result, [opcode: :text]}, state)
+
+    conn = Task.await(task)
+    assert conn.status == 200
+    assert get_resp_header(conn, "content-type") == ["image/jpeg; charset=utf-8"]
+    assert get_resp_header(conn, "x-sesame-snapshot-source") == ["manual_url"]
+    assert conn.resp_body == image
+  end
+
   test "agent commands time out when no result arrives" do
     _secret = create_enrolled_agent!("agt-command-timeout")
     {:ok, agent} = Store.fetch_agent("agt-command-timeout")

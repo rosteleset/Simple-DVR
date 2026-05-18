@@ -94,6 +94,7 @@ SesameDVR
       "id": "garage",
       "name": "Гараж",
       "rtspUrl": "rtsp://admin:password@192.168.1.20:554/Streaming/Channels/101",
+      "snapshotUrl": "http://admin:password@192.168.1.20/snapshot.jpg",
       "onvif": {
         "enabled": true,
         "host": "192.168.1.20",
@@ -126,6 +127,7 @@ SesameDVR
   - `name`;
   - `sourceKind`;
   - `rtspUrlRedacted`;
+  - `snapshotUrlRedacted`;
   - `onvifStatus`;
   - `mediaStatus`;
   - `lastSeenAt`.
@@ -179,6 +181,7 @@ SesameDVR
   - `restart_media`;
   - `start_onvif_events`;
   - `stop_onvif_events`;
+  - `get_snapshot`;
   - `update_camera_config`;
   - `delete_camera_config`;
   - `collect_diagnostics`.
@@ -197,6 +200,7 @@ SesameDVR
   - [x] `restart_media`;
   - [x] `start_onvif_events`;
   - [x] `stop_onvif_events`;
+  - [x] `get_snapshot`;
   - [x] `update_camera_config`;
   - [x] `delete_camera_config`;
   - [x] `collect_diagnostics`.
@@ -208,6 +212,18 @@ SesameDVR
 - [x] Показать понятные причины ошибок команд в UI.
   - [x] Показывать reason/error/message рядом со статусом команды в списке
     последних команд агента.
+- [x] Реализовать low-latency camshot через агента:
+  - [x] `GET /api/agents/:id/cameras/:cameraId/snapshot.jpg` на стороне
+    SesameDVR проксирует запрос через WebSocket команду `get_snapshot`;
+  - [x] на NanoPi cache снимков хранится только в RAM, без записи на flash;
+  - [x] cache TTL короткий, по умолчанию 1 секунда;
+  - [x] параллельные запросы к одной камере coalesced в один fetch;
+  - [x] порядок источников: ручной HTTP/HTTPS `snapshotUrl`, ONVIF
+    `GetSnapshotUri`, затем fallback один кадр из RTSP через ffmpeg process;
+  - [x] ручной `snapshotUrl` нужен для камер без ONVIF snapshot endpoint.
+  - [x] Добавить отдельный `snapshotFfmpegPath`, чтобы RTSP snapshot fallback
+    мог использовать отдельный ffmpeg с software H.264 decoder, не меняя
+    основной `ffmpegPath` для RTSP -> RTMP forwarding.
 
 ## SesameDVR: push media ingest
 
@@ -232,15 +248,15 @@ SesameDVR
   - expected codecs;
   - retention;
   - [x] license stream count.
-- [ ] Подключить входящий push media к существующему archive pipeline:
+- [x] Подключить входящий push media к существующему archive pipeline:
   - [x] запускать обычный native ingest runtime для push-камер через локальный
     RTMP pull URL;
   - [x] fMP4 segment writer;
   - [x] `ArchiveTargetBroker`;
   - [x] `ArchiveIndexQueue`;
   - [x] `SegmentIndex`;
-  - previews;
-  - live HLS;
+  - [x] previews;
+  - [x] live HLS;
   - live WebRTC.
 - [ ] Поддержать минимум:
   - H.264 video;
@@ -387,6 +403,12 @@ SesameDVR
   create user, write systemd unit, start service.
 - [x] Сделать installer script для NanoPi OpenWrt/FriendlyWrt:
   - `apk add ffmpeg`;
+  - script `install/build-ffmpeg-snapshot-openwrt.sh` для сборки отдельного
+    `/usr/bin/ffmpeg-snapshot` с native H.264 decoder на OpenWrt, где пакетный
+    ffmpeg собран без H.264 decode;
+  - script `install/build-ffmpeg-edge-openwrt.sh` для сборки
+    `/usr/bin/ffmpeg-edge` с RTSP/RTMP, FLV muxer и H.264/H.265 parsers для
+    RTSP -> RTMP forwarding;
   - procd init script;
   - `/usr/bin/sesame-dvr-edge-agent`;
   - `/etc/sesame-dvr-edge-agent/config.json`.
@@ -675,9 +697,9 @@ MVP should be intentionally small:
 - [x] Add common SesameDVR RTMP publish endpoint.
 - [x] Add direct stream publish token generation/rotation.
 - [x] Add agent session token issuance.
-- [ ] Connect push media to archive pipeline.
+- [x] Connect push media to archive pipeline.
 - [ ] Add one-camera manual test from direct RTMP push camera.
-- [ ] Add one-camera manual test from agent.
+- [x] Add one-camera manual test from agent.
 - [ ] Add stream card/status diagnostics.
 
 ### Phase 4: Agent RTSP forwarding

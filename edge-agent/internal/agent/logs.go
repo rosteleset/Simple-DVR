@@ -3,10 +3,13 @@ package agent
 import (
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var logURLUserInfoPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s]+)@`)
 
 type RingLogger struct {
 	mu    sync.Mutex
@@ -58,7 +61,7 @@ func (l *RingLogger) Lines(limit int) []string {
 
 func redactLogLine(line string) string {
 	replacements := []string{"token=", "password=", "agentSecret=", "secret="}
-	out := line
+	out := logURLUserInfoPattern.ReplaceAllString(line, "${1}redacted:redacted@")
 	for _, marker := range replacements {
 		idx := strings.Index(out, marker)
 		for idx >= 0 {

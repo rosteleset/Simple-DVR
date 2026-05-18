@@ -24,21 +24,7 @@ func (r *FFmpegProcessRunner) Name() string {
 
 func (r *FFmpegProcessRunner) Run(ctx context.Context, req MediaRunRequest) error {
 	camera := req.Camera
-	args := []string{
-		"-hide_banner",
-		"-loglevel", "warning",
-		"-nostats",
-		"-progress", "pipe:1",
-		"-rtsp_transport", "tcp",
-		"-stimeout", "5000000",
-		"-fflags", "+genpts",
-		"-i", camera.RTSPURL,
-		"-map", "0:v:0?",
-		"-map", "0:a:0?",
-		"-c", "copy",
-		"-f", "flv",
-		req.PublishURL,
-	}
+	args := ffmpegProcessArgs(req)
 	r.agent.logs.Printf(
 		"starting media runner=%s camera=%s publish=%s",
 		r.Name(),
@@ -97,6 +83,51 @@ func (r *FFmpegProcessRunner) Run(ctx context.Context, req MediaRunRequest) erro
 		return fmt.Errorf("%s: %w", message, err)
 	}
 	return nil
+}
+
+func ffmpegProcessArgs(req MediaRunRequest) []string {
+	camera := req.Camera
+	args := []string{
+		"-hide_banner",
+		"-loglevel", "warning",
+		"-nostats",
+		"-progress", "pipe:1",
+		"-rtsp_transport", "tcp",
+		"-timeout", "5000000",
+		"-fflags", "+genpts+igndts+discardcorrupt",
+		"-analyzeduration", "5000000",
+		"-probesize", "5000000",
+		"-i", camera.RTSPURL,
+		"-map", "0:v:0?",
+	}
+	if camera.RTMPTimestampRewriteFPS > 0 {
+		fps := camera.RTMPTimestampRewriteFPS
+		filter := fmt.Sprintf(
+			"setts=pts=N/(%g*TB):dts=N/(%g*TB):duration=1/(%g*TB)",
+			fps,
+			fps,
+			fps,
+		)
+		args = append(args,
+			"-an",
+			"-c", "copy",
+			"-bsf:v", filter,
+		)
+	} else {
+		args = append(args,
+			"-map", "0:a:0?",
+			"-c", "copy",
+		)
+	}
+	args = append(args,
+		"-avoid_negative_ts", "make_zero",
+		"-max_interleave_delta", "0",
+		"-muxdelay", "0",
+		"-muxpreload", "0",
+		"-f", "flv",
+		req.PublishURL,
+	)
+	return args
 }
 
 func (r *FFmpegProcessRunner) readProgress(cameraID string, scanner *bufio.Scanner, req MediaRunRequest) {

@@ -6412,7 +6412,12 @@
       item.innerHTML = "<strong></strong><span></span><small></small>";
       item.querySelector("strong").textContent = camera.name || camera.agentCameraId;
       item.querySelector("span").textContent = [camera.mediaStatus, camera.onvifStatus].filter(Boolean).join(" · ") || "-";
-      item.querySelector("small").textContent = [camera.agentCameraId, camera.rtspUrlRedacted, camera.lastSeenAt ? formatIsoDateTime(camera.lastSeenAt) : ""]
+      item.querySelector("small").textContent = [
+        camera.agentCameraId,
+        camera.rtspUrlRedacted,
+        camera.rtmpTimestampRewriteFps ? `${tr("timestampRewrite", "timestamp rewrite")} ${camera.rtmpTimestampRewriteFps} fps` : "",
+        camera.lastSeenAt ? formatIsoDateTime(camera.lastSeenAt) : ""
+      ]
         .filter(Boolean)
         .join(" · ");
       els.agentCameras.appendChild(item);
@@ -6448,11 +6453,11 @@
     els.agentLogs.textContent = state.agentLogs
       .slice(0, 100)
       .map((entry) => {
-        if (typeof entry === "string") return entry;
+        if (typeof entry === "string") return localizeLogTimestamps(entry);
         return [
           entry.timestamp ? formatIsoDateTime(entry.timestamp) : "",
           entry.level || "",
-          entry.message || JSON.stringify(entry)
+          localizeLogTimestamps(entry.message || JSON.stringify(entry))
         ].filter(Boolean).join(" ");
       })
       .join("\n");

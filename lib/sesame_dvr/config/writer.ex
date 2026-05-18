@@ -116,6 +116,8 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("name", camera.name)
     |> put_optional("sourceKind", camera.source_kind)
     |> put_optional("rtspUrlRedacted", camera.rtsp_url_redacted)
+    |> put_optional("snapshotUrlRedacted", camera.snapshot_url_redacted)
+    |> put_optional("rtmpTimestampRewriteFps", camera.rtmp_timestamp_rewrite_fps)
     |> put_optional("onvifStatus", camera.onvif_status)
     |> put_optional("mediaStatus", camera.media_status)
     |> put_optional("lastSeenAt", camera.last_seen_at)

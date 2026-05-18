@@ -702,11 +702,12 @@ func (c *ControlClient) runCommand(ctx context.Context, msg ControlMessage) (any
 		return result, nil
 	case "get_snapshot":
 		var payload struct {
-			CameraID      string `json:"cameraId"`
-			AgentCameraID string `json:"agentCameraId"`
-			ID            string `json:"id"`
-			Fresh         bool   `json:"fresh"`
-			TimeoutMs     int    `json:"timeoutMs"`
+			CameraID          string `json:"cameraId"`
+			AgentCameraID     string `json:"agentCameraId"`
+			ID                string `json:"id"`
+			Fresh             bool   `json:"fresh"`
+			TimeoutMs         int    `json:"timeoutMs"`
+			SnapshotTimeoutMs int    `json:"snapshotTimeoutMs"`
 		}
 		if err := decodeCommandPayload(msg.Payload, &payload); err != nil {
 			return nil, err
@@ -719,7 +720,11 @@ func (c *ControlClient) runCommand(ctx context.Context, msg ControlMessage) (any
 		if !ok {
 			return nil, fmt.Errorf("camera not found")
 		}
-		timeout := time.Duration(payload.TimeoutMs) * time.Millisecond
+		timeoutMs := payload.SnapshotTimeoutMs
+		if timeoutMs <= 0 {
+			timeoutMs = payload.TimeoutMs
+		}
+		timeout := time.Duration(timeoutMs) * time.Millisecond
 		if timeout <= 0 {
 			timeout = defaultSnapshotTimeout
 		}

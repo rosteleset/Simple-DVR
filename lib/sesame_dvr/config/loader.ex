@@ -168,7 +168,7 @@ defmodule SesameDvr.Config.Loader do
 
   def build_agent_camera(%{} = raw) do
     agent_id = required_string(raw, "agentId")
-    agent_camera_id = required_string(raw, "agentCameraId")
+    agent_camera_id = required_string(raw, "agentCameraId") || required_string(raw, "id")
 
     cond do
       is_nil(agent_id) ->
@@ -190,7 +190,11 @@ defmodule SesameDvr.Config.Loader do
            agent_camera_id: agent_camera_id,
            name: optional_string(raw, "name"),
            source_kind: optional_string(raw, "sourceKind"),
-           rtsp_url_redacted: optional_string(raw, "rtspUrlRedacted"),
+           rtsp_url_redacted:
+             optional_string(raw, "rtspUrlRedacted") || optional_string(raw, "rtspUrl"),
+           snapshot_url_redacted:
+             optional_string(raw, "snapshotUrlRedacted") || optional_string(raw, "snapshotUrl"),
+           rtmp_timestamp_rewrite_fps: optional_float(raw, "rtmpTimestampRewriteFps"),
            onvif_status: optional_string(raw, "onvifStatus"),
            media_status: optional_string(raw, "mediaStatus"),
            last_seen_at: optional_string(raw, "lastSeenAt")
@@ -913,6 +917,14 @@ defmodule SesameDvr.Config.Loader do
       value when is_integer(value) -> value / 1
       value when is_float(value) -> value
       _other -> default
+    end
+  end
+
+  defp optional_float(raw, key) do
+    case Map.get(raw, key) do
+      value when is_integer(value) -> value / 1
+      value when is_float(value) -> value
+      _other -> nil
     end
   end
 

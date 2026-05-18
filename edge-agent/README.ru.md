@@ -139,6 +139,30 @@ sudo install/install-openwrt.sh \
 sudo install/install-openwrt.sh --binary ./bin/sesame-dvr-edge-agent --skip-ffmpeg
 ```
 
+На OpenWrt пакетный `ffmpeg` может быть собран без H.264/H.265 parsers и
+decoder-ов. В таком виде он не подходит даже для RTSP -> RTMP forwarding через
+`-c copy`: FFmpeg не может получить параметры потока и записать FLV/RTMP
+header. Для NanoPi/FriendlyWrt соберите отдельный минимальный binary для edge
+forwarding:
+
+```bash
+sudo install/build-ffmpeg-edge-openwrt.sh
+```
+
+После сборки укажите в `/etc/sesame-dvr-edge-agent/config.json`:
+
+```json
+{
+  "ffmpegPath": "/usr/bin/ffmpeg-edge",
+  "snapshotFfmpegPath": "/usr/bin/ffmpeg-edge"
+}
+```
+
+`build-ffmpeg-edge-openwrt.sh` включает RTSP/RTMP, FLV muxer, H.264/H.265
+parsers и минимальный decode path для JPEG snapshot fallback. Старый
+`build-ffmpeg-snapshot-openwrt.sh` оставлен только для случаев, когда системный
+`ffmpegPath` уже умеет RTSP -> RTMP forwarding, но не умеет делать снимки.
+
 Bootstrap-флаги `--agent-name`, `--listen`, `--server-url`,
 `--max-concurrent-media` применяются только при первом создании
 `/etc/sesame-dvr-edge-agent/config.json`. Если config уже существует, installer
@@ -193,12 +217,20 @@ rtmp://dvr.example.com/push/agent-garage?token=<publishToken>
 в режиме stream copy:
 
 ```text
-ffmpeg -rtsp_transport tcp -stimeout 5000000 -fflags +genpts \
-  -i <rtspUrl> -map 0:v:0? -map 0:a:0? -c copy -f flv <publishUrl>
+ffmpeg -rtsp_transport tcp -timeout 5000000 \
+  -fflags +genpts+igndts+discardcorrupt \
+  -analyzeduration 5000000 -probesize 5000000 \
+  -i <rtspUrl> -map 0:v:0? -map 0:a:0? -c copy \
+  -avoid_negative_ts make_zero -max_interleave_delta 0 \
+  -muxdelay 0 -muxpreload 0 -f flv <publishUrl>
 ```
 
 Это MVP-режим. Он не декодирует видео и не должен создавать большую CPU-нагрузку,
-но требует установленный `ffmpeg` на NanoPi.
+но требует установленный `ffmpeg` на NanoPi. Для камер, которые отдают RTSP с
+немонотонными DTS, можно включить `rtmpTimestampRewriteFps` в camera config.
+Тогда агент добавит `-bsf:v setts=...`, перепишет video PTS/DTS без
+перекодирования и отключит audio в RTMP publish, чтобы не публиковать второй
+битый таймлайн.
 
 Активная media session живёт до команды `stop_media`. Если `ffmpeg` завершился
 из-за сетевого обрыва или EOF, агент перезапускает runner с exponential backoff

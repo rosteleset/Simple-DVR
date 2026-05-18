@@ -112,6 +112,7 @@ if [[ ! -f "${CONFIG_PATH}" ]]; then
   "agentSecret": "",
   "mediaRunner": "ffmpeg_process",
   "ffmpegPath": "ffmpeg",
+  "snapshotFfmpegPath": "",
   "maxConcurrentMedia": ${MAX_CONCURRENT_MEDIA},
   "cameras": []
 }

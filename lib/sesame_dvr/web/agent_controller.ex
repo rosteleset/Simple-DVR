@@ -103,6 +103,39 @@ defmodule SesameDvr.Web.AgentController do
     end
   end
 
+  def snapshot(conn, id, camera_id) do
+    conn = fetch_query_params(conn)
+    timeout_ms = snapshot_timeout_ms(conn.params["timeoutMs"])
+    fresh? = truthy_param?(conn.params["fresh"])
+
+    payload = %{
+      "cameraId" => camera_id,
+      "fresh" => fresh?,
+      "snapshotTimeoutMs" => timeout_ms,
+      "timeoutMs" => timeout_ms
+    }
+
+    opts = [
+      timeout_ms: timeout_ms + 500,
+      await_timeout_ms: timeout_ms + 1_000,
+      idempotency_key: snapshot_idempotency_key(id, camera_id, fresh?)
+    ]
+
+    with {:ok, conn} <- authorize(conn),
+         {:ok, command} <- EdgeAgents.command_await(id, "get_snapshot", payload, opts),
+         {:ok, snapshot} <- snapshot_result(command) do
+      conn
+      |> put_resp_content_type(snapshot.content_type)
+      |> put_resp_header("cache-control", "no-store")
+      |> put_resp_header("x-sesame-snapshot-source", snapshot.source)
+      |> put_resp_header("x-sesame-snapshot-cache", snapshot.cache)
+      |> send_resp(200, snapshot.data)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def replace_cameras(conn, id) do
     with {:ok, conn} <- authorize(conn),
          {:ok, body, conn} <- read_json_object(conn),
@@ -291,6 +324,84 @@ defmodule SesameDvr.Web.AgentController do
       timeout_ms: body["timeoutMs"] || body[:timeoutMs],
       base_url: base_url(conn)
     ]
+  end
+
+  defp snapshot_timeout_ms(value) do
+    value
+    |> integer_param()
+    |> case do
+      nil -> 1_500
+      ms -> ms
+    end
+    |> max(100)
+    |> min(5_000)
+  end
+
+  defp truthy_param?(value) when is_binary(value) do
+    normalized = value |> String.trim() |> String.downcase()
+    normalized in ["1", "true", "yes", "on"]
+  end
+
+  defp truthy_param?(true), do: true
+  defp truthy_param?(_value), do: false
+
+  defp integer_param(value) when is_integer(value), do: value
+
+  defp integer_param(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {integer, ""} -> integer
+      _other -> nil
+    end
+  end
+
+  defp integer_param(_value), do: nil
+
+  defp snapshot_idempotency_key(_agent_id, _camera_id, true), do: nil
+
+  defp snapshot_idempotency_key(agent_id, camera_id, false) do
+    bucket = System.system_time(:second)
+    "snapshot:#{agent_id}:#{camera_id}:#{bucket}"
+  end
+
+  defp snapshot_result(command) when is_map(command) do
+    attrs = map_get(command, :result) || %{}
+    payload = map_get(attrs, :result) || attrs
+
+    with data_base64 when is_binary(data_base64) <- map_get(payload, :dataBase64),
+         {:ok, data} <- Base.decode64(data_base64),
+         content_type <- snapshot_content_type(map_get(payload, :contentType)),
+         true <- String.starts_with?(content_type, "image/") do
+      {:ok,
+       %{
+         data: data,
+         content_type: content_type,
+         source: to_string(map_get(payload, :source) || "agent"),
+         cache: if(map_get(payload, :cacheHit) == true, do: "hit", else: "miss")
+       }}
+    else
+      false -> {:error, :invalid_agent_snapshot}
+      _other -> {:error, :invalid_agent_snapshot}
+    end
+  end
+
+  defp snapshot_result(_command), do: {:error, :invalid_agent_snapshot}
+
+  defp snapshot_content_type(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.split(";", parts: 2)
+    |> List.first()
+    |> String.downcase()
+    |> case do
+      "" -> "image/jpeg"
+      content_type -> content_type
+    end
+  end
+
+  defp snapshot_content_type(_value), do: "image/jpeg"
+
+  defp map_get(map, key) when is_map(map) and is_atom(key) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
   end
 
   defp read_json_object(conn) do
@@ -498,6 +609,22 @@ defmodule SesameDvr.Web.AgentController do
 
   defp send_error(conn, :agent_not_enrolled),
     do: ControllerHelpers.send_json(conn, 409, %{error: "agent_not_enrolled"})
+
+  defp send_error(conn, :offline),
+    do: ControllerHelpers.send_json(conn, 503, %{error: "agent_offline"})
+
+  defp send_error(conn, :agent_command_timeout),
+    do: ControllerHelpers.send_json(conn, 504, %{error: "agent_command_timeout"})
+
+  defp send_error(conn, :invalid_agent_snapshot),
+    do: ControllerHelpers.send_json(conn, 502, %{error: "invalid_agent_snapshot"})
+
+  defp send_error(conn, {:agent_command_failed, command}) do
+    ControllerHelpers.send_json(conn, 502, %{
+      error: "agent_command_failed",
+      command: command
+    })
+  end
 
   defp send_error(conn, :invalid_json),
     do: ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})

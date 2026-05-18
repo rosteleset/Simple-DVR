@@ -31,9 +31,9 @@ type ONVIFMediaProfile struct {
 }
 
 type ONVIFSnapshotURIResult struct {
-	URI     string            `json:"uri"`
+	URI      string            `json:"uri"`
 	MediaURL string            `json:"mediaUrl,omitempty"`
-	Profile ONVIFMediaProfile `json:"profile,omitempty"`
+	Profile  ONVIFMediaProfile `json:"profile,omitempty"`
 }
 
 func TestONVIFCamera(ctx context.Context, camera CameraConfig) (ONVIFTestResult, error) {

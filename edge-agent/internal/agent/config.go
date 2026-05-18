@@ -26,18 +26,20 @@ type Config struct {
 	AdminPasswordHash  string         `json:"adminPasswordHash,omitempty"`
 	MediaRunner        string         `json:"mediaRunner"`
 	FFmpegPath         string         `json:"ffmpegPath"`
+	SnapshotFFmpegPath string         `json:"snapshotFfmpegPath,omitempty"`
 	MaxConcurrentMedia int            `json:"maxConcurrentMedia"`
 	Cameras            []CameraConfig `json:"cameras"`
 }
 
 type CameraConfig struct {
-	ID                string      `json:"id"`
-	Name              string      `json:"name"`
-	RTSPURL           string      `json:"rtspUrl"`
-	SnapshotURL       string      `json:"snapshotUrl,omitempty"`
-	Enabled           bool        `json:"enabled"`
-	ForwardingEnabled bool        `json:"forwardingEnabled"`
-	ONVIF             ONVIFConfig `json:"onvif"`
+	ID                      string      `json:"id"`
+	Name                    string      `json:"name"`
+	RTSPURL                 string      `json:"rtspUrl"`
+	SnapshotURL             string      `json:"snapshotUrl,omitempty"`
+	Enabled                 bool        `json:"enabled"`
+	ForwardingEnabled       bool        `json:"forwardingEnabled"`
+	RTMPTimestampRewriteFPS float64     `json:"rtmpTimestampRewriteFps,omitempty"`
+	ONVIF                   ONVIFConfig `json:"onvif"`
 }
 
 type ONVIFConfig struct {
@@ -59,18 +61,24 @@ type PublicConfig struct {
 	AdminPasswordSet   bool                 `json:"adminPasswordSet"`
 	MediaRunner        string               `json:"mediaRunner"`
 	FFmpegPath         string               `json:"ffmpegPath"`
+	SnapshotFFmpegPath string               `json:"snapshotFfmpegPath,omitempty"`
 	MaxConcurrentMedia int                  `json:"maxConcurrentMedia"`
 	Cameras            []PublicCameraConfig `json:"cameras"`
 }
 
 type PublicCameraConfig struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	RTSPURL           string            `json:"rtspUrl"`
-	SnapshotURL       string            `json:"snapshotUrl,omitempty"`
-	Enabled           bool              `json:"enabled"`
-	ForwardingEnabled bool              `json:"forwardingEnabled"`
-	ONVIF             PublicONVIFConfig `json:"onvif"`
+	ID                      string            `json:"id"`
+	AgentCameraID           string            `json:"agentCameraId"`
+	Name                    string            `json:"name"`
+	SourceKind              string            `json:"sourceKind"`
+	RTSPURL                 string            `json:"rtspUrl"`
+	RTSPURLRedacted         string            `json:"rtspUrlRedacted"`
+	SnapshotURL             string            `json:"snapshotUrl,omitempty"`
+	SnapshotURLRedacted     string            `json:"snapshotUrlRedacted,omitempty"`
+	Enabled                 bool              `json:"enabled"`
+	ForwardingEnabled       bool              `json:"forwardingEnabled"`
+	RTMPTimestampRewriteFPS float64           `json:"rtmpTimestampRewriteFps,omitempty"`
+	ONVIF                   PublicONVIFConfig `json:"onvif"`
 }
 
 type PublicONVIFConfig struct {
@@ -155,6 +163,12 @@ func normalizeConfig(cfg *Config) {
 		if cfg.Cameras[i].ONVIF.Path == "" {
 			cfg.Cameras[i].ONVIF.Path = "/onvif/device_service"
 		}
+		if cfg.Cameras[i].RTMPTimestampRewriteFPS < 0 {
+			cfg.Cameras[i].RTMPTimestampRewriteFPS = 0
+		}
+		if cfg.Cameras[i].RTMPTimestampRewriteFPS > 120 {
+			cfg.Cameras[i].RTMPTimestampRewriteFPS = 120
+		}
 	}
 }
 
@@ -173,6 +187,7 @@ func (cfg Config) Public() PublicConfig {
 		AdminPasswordSet:   cfg.AdminPasswordHash != "",
 		MediaRunner:        cfg.MediaRunner,
 		FFmpegPath:         cfg.FFmpegPath,
+		SnapshotFFmpegPath: cfg.SnapshotFFmpegPath,
 		MaxConcurrentMedia: cfg.MaxConcurrentMedia,
 		Cameras:            cameras,
 	}
@@ -180,12 +195,17 @@ func (cfg Config) Public() PublicConfig {
 
 func (camera CameraConfig) Public() PublicCameraConfig {
 	return PublicCameraConfig{
-		ID:                camera.ID,
-		Name:              camera.Name,
-		RTSPURL:           redactURL(camera.RTSPURL),
-		SnapshotURL:       redactURL(camera.SnapshotURL),
-		Enabled:           camera.Enabled,
-		ForwardingEnabled: camera.ForwardingEnabled,
+		ID:                      camera.ID,
+		AgentCameraID:           camera.ID,
+		Name:                    camera.Name,
+		SourceKind:              "rtsp",
+		RTSPURL:                 redactURL(camera.RTSPURL),
+		RTSPURLRedacted:         redactURL(camera.RTSPURL),
+		SnapshotURL:             redactURL(camera.SnapshotURL),
+		SnapshotURLRedacted:     redactURL(camera.SnapshotURL),
+		Enabled:                 camera.Enabled,
+		ForwardingEnabled:       camera.ForwardingEnabled,
+		RTMPTimestampRewriteFPS: camera.RTMPTimestampRewriteFPS,
 		ONVIF: PublicONVIFConfig{
 			Enabled:  camera.ONVIF.Enabled,
 			Host:     camera.ONVIF.Host,

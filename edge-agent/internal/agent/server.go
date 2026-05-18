@@ -142,6 +142,7 @@ func (a *Agent) handleConfig(w http.ResponseWriter, r *http.Request) {
 			ControlURL         *string `json:"controlUrl"`
 			MediaRunner        *string `json:"mediaRunner"`
 			FFmpegPath         *string `json:"ffmpegPath"`
+			SnapshotFFmpegPath *string `json:"snapshotFfmpegPath"`
 			MaxConcurrentMedia *int    `json:"maxConcurrentMedia"`
 		}
 		if err := readJSON(r, &body); err != nil {
@@ -166,6 +167,9 @@ func (a *Agent) handleConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			if body.FFmpegPath != nil {
 				cfg.FFmpegPath = *body.FFmpegPath
+			}
+			if body.SnapshotFFmpegPath != nil {
+				cfg.SnapshotFFmpegPath = *body.SnapshotFFmpegPath
 			}
 			if body.MaxConcurrentMedia != nil {
 				cfg.MaxConcurrentMedia = *body.MaxConcurrentMedia
@@ -558,6 +562,7 @@ const indexHTML = `<!doctype html>
         <label>Server URL <input id="serverUrl"></label>
         <label>Media runner <input id="mediaRunner"></label>
         <label>FFmpeg path <input id="ffmpegPath"></label>
+        <label>Snapshot FFmpeg path <input id="snapshotFfmpegPath" placeholder="optional, defaults to FFmpeg path"></label>
         <label>Max media sessions <input id="maxConcurrentMedia" type="number" min="1" max="16"></label>
         <label>Enrollment password <input id="enrollmentPassword" type="password"></label>
       </div>
@@ -585,6 +590,7 @@ const indexHTML = `<!doctype html>
           <label>Name <input id="camName"></label>
           <label>RTSP URL <input id="camRtsp"></label>
           <label>Snapshot URL <input id="camSnapshotUrl" placeholder="http://camera/snapshot.jpg"></label>
+          <label>RTMP timestamp rewrite FPS <input id="camRtmpTimestampRewriteFps" type="number" min="0" max="120" step="0.001" placeholder="0 = disabled"></label>
           <label>ONVIF host <input id="camOnvifHost"></label>
           <label>ONVIF port <input id="camOnvifPort" type="number" min="1" max="65535"></label>
           <label>ONVIF path <input id="camOnvifPath"></label>
@@ -617,7 +623,8 @@ const indexHTML = `<!doctype html>
 <script>
 let statusSnapshot = null;
 let configFormDirty = false;
-const configFieldIds = ['agentName', 'listen', 'serverUrl', 'mediaRunner', 'ffmpegPath', 'maxConcurrentMedia', 'enrollmentPassword'];
+const configFieldIds = ['agentName', 'listen', 'serverUrl', 'mediaRunner', 'ffmpegPath', 'snapshotFfmpegPath', 'maxConcurrentMedia', 'enrollmentPassword'];
+const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -653,6 +660,7 @@ function render() {
     setValue('serverUrl', cfg.serverUrl || '');
     setValue('mediaRunner', cfg.mediaRunner || 'ffmpeg_process');
     setValue('ffmpegPath', cfg.ffmpegPath || 'ffmpeg');
+    setValue('snapshotFfmpegPath', cfg.snapshotFfmpegPath || '');
     setValue('maxConcurrentMedia', cfg.maxConcurrentMedia || 2);
   }
 
@@ -748,6 +756,7 @@ async function saveConfig() {
     serverUrl: value('serverUrl'),
     mediaRunner: value('mediaRunner'),
     ffmpegPath: value('ffmpegPath'),
+    snapshotFfmpegPath: value('snapshotFfmpegPath'),
     maxConcurrentMedia: Number(value('maxConcurrentMedia') || 2)
   })});
   configFormDirty = false;
@@ -787,8 +796,8 @@ function renderCameras(cameras) {
     root.innerHTML = '<p class="muted">Камер пока нет.</p>';
     return;
   }
-  root.innerHTML = '<table><thead><tr><th>ID</th><th>Name</th><th>RTSP</th><th>ONVIF</th><th></th></tr></thead><tbody>' +
-    cameras.map(c => '<tr><td><code>' + esc(c.id) + '</code></td><td>' + esc(c.name) + '</td><td>' + esc(c.rtspUrl) + '</td><td>' + esc(c.onvif.host || '') + '</td><td class="row">' +
+  root.innerHTML = '<table><thead><tr><th>ID</th><th>Name</th><th>RTSP</th><th>Timestamp</th><th>ONVIF</th><th></th></tr></thead><tbody>' +
+    cameras.map(c => '<tr><td><code>' + esc(c.id) + '</code></td><td>' + esc(c.name) + '</td><td>' + esc(c.rtspUrl) + '</td><td>' + esc(c.rtmpTimestampRewriteFps ? c.rtmpTimestampRewriteFps + ' fps' : '-') + '</td><td>' + esc(c.onvif.host || '') + '</td><td class="row">' +
       '<button onclick="testCamera(\'' + escAttr(c.id) + '\')">Test</button>' +
       '<button onclick="testOnvif(\'' + escAttr(c.id) + '\')">ONVIF</button>' +
       '<button onclick="testSnapshot(\'' + escAttr(c.id) + '\')">Snapshot</button>' +
@@ -817,6 +826,7 @@ function editCamera(id) {
   setValue('camName', camera.name);
   setValue('camRtsp', '');
   setValue('camSnapshotUrl', '');
+  setValue('camRtmpTimestampRewriteFps', camera.rtmpTimestampRewriteFps || '');
   setValue('camOnvifHost', camera.onvif.host || '');
   setValue('camOnvifPort', camera.onvif.port || 80);
   setValue('camOnvifPath', camera.onvif.path || '/onvif/device_service');
@@ -833,6 +843,7 @@ async function saveCamera() {
     name: value('camName'),
     rtspUrl: value('camRtsp'),
     snapshotUrl: value('camSnapshotUrl'),
+    rtmpTimestampRewriteFps: Number(value('camRtmpTimestampRewriteFps') || 0),
     enabled: document.getElementById('camEnabled').checked,
     forwardingEnabled: document.getElementById('camForwarding').checked,
     onvif: {
@@ -942,10 +953,28 @@ function downloadDiagnostics() {
 
 async function loadLogs() {
   const data = await api('/api/logs');
-  document.getElementById('logs').textContent = (data.lines || []).join('\n');
+  document.getElementById('logs').textContent = (data.lines || []).map(localizeLogTimestamps).join('\n');
 }
 
 function value(id) { return document.getElementById(id).value; }
+function currentLocale() {
+  return navigator.languages && navigator.languages.length ? navigator.languages : navigator.language || undefined;
+}
+function formatLogDateTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(currentLocale(), {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  });
+}
+function localizeLogTimestamps(value) {
+  return String(value || '').replace(LOG_ISO_TIMESTAMP_RE, timestamp => formatLogDateTime(timestamp) || timestamp);
+}
 function formatBytes(bytes) {
   if (!bytes) return '-';
   const units = ['B', 'KB', 'MB', 'GB'];

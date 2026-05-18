@@ -39,7 +39,7 @@ type SnapshotResult struct {
 type snapshotCacheEntry struct {
 	result     SnapshotResult
 	capturedAt time.Time
-	expiresAt   time.Time
+	expiresAt  time.Time
 }
 
 type snapshotInflight struct {
@@ -150,7 +150,7 @@ func (m *SnapshotManager) store(cameraID string, result SnapshotResult, now time
 	m.cache[cameraID] = snapshotCacheEntry{
 		result:     cloneSnapshotResult(result),
 		capturedAt: now,
-		expiresAt:   now.Add(defaultSnapshotCache),
+		expiresAt:  now.Add(defaultSnapshotCache),
 	}
 }
 
@@ -247,7 +247,10 @@ func fetchHTTPSnapshot(ctx context.Context, rawURL string, camera CameraConfig, 
 
 func (m *SnapshotManager) fetchRTSPSnapshot(ctx context.Context, camera CameraConfig) (SnapshotResult, error) {
 	cfg := m.agent.Config()
-	ffmpegPath := strings.TrimSpace(cfg.FFmpegPath)
+	ffmpegPath := strings.TrimSpace(cfg.SnapshotFFmpegPath)
+	if ffmpegPath == "" {
+		ffmpegPath = strings.TrimSpace(cfg.FFmpegPath)
+	}
 	if ffmpegPath == "" {
 		ffmpegPath = "ffmpeg"
 	}
@@ -256,7 +259,7 @@ func (m *SnapshotManager) fetchRTSPSnapshot(ctx context.Context, camera CameraCo
 		"-loglevel", "error",
 		"-nostdin",
 		"-rtsp_transport", "tcp",
-		"-stimeout", "1500000",
+		"-timeout", "1500000",
 		"-i", camera.RTSPURL,
 		"-frames:v", "1",
 		"-an",
@@ -337,8 +340,9 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	remaining := b.max - b.buf.Len()
 	if remaining > 0 {
 		_, _ = b.buf.Write(p[:remaining])
+		return remaining, fmt.Errorf("snapshot exceeds %d bytes", b.max)
 	}
-	return len(p), fmt.Errorf("snapshot exceeds %d bytes", b.max)
+	return 0, fmt.Errorf("snapshot exceeds %d bytes", b.max)
 }
 
 func (b *cappedBuffer) Bytes() []byte {

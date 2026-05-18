@@ -93,6 +93,8 @@ defmodule SesameDvr.Config do
               name: nil,
               source_kind: nil,
               rtsp_url_redacted: nil,
+              snapshot_url_redacted: nil,
+              rtmp_timestamp_rewrite_fps: nil,
               onvif_status: nil,
               media_status: nil,
               last_seen_at: nil

@@ -260,6 +260,16 @@ defmodule SesameDvr.EdgeAgents do
     end
   end
 
+  def command_await(agent_id, command, payload \\ %{}, opts \\ [])
+      when is_binary(agent_id) and is_binary(command) and is_list(opts) do
+    timeout_ms =
+      opts[:await_timeout_ms] || opts[:timeout_ms] || payload_timeout_ms(payload) || 5_000
+
+    with {:ok, command_state} <- command(agent_id, command, payload, opts) do
+      await_command_result(agent_id, command_state.commandId, timeout_ms)
+    end
+  end
+
   def restore_runtime_on_connect(agent_id, opts \\ [])
       when is_binary(agent_id) and is_list(opts) do
     media =
@@ -667,6 +677,7 @@ defmodule SesameDvr.EdgeAgents do
 
   defp command_capabilities("test_camera"), do: ["rtmp_push", "media", "onvif_events"]
   defp command_capabilities("collect_diagnostics"), do: ["diagnostics"]
+  defp command_capabilities("get_snapshot"), do: []
 
   defp command_capabilities(command)
        when command in ["update_camera_config", "delete_camera_config"],
@@ -710,6 +721,54 @@ defmodule SesameDvr.EdgeAgents do
   end
 
   defp maybe_persist_onvif_request(_agent_id, _command, _payload), do: :ok
+
+  defp await_command_result(agent_id, command_id, timeout_ms) do
+    timeout_ms =
+      timeout_ms
+      |> integer_value()
+      |> case do
+        nil -> 5_000
+        value -> value
+      end
+      |> max(100)
+      |> min(30_000)
+
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_await_command_result(agent_id, command_id, deadline)
+  end
+
+  defp do_await_command_result(agent_id, command_id, deadline_ms) do
+    Registry.commands(agent_id)
+    |> Enum.find(&(map_value(&1, :commandId) == command_id))
+    |> case do
+      nil ->
+        wait_or_timeout(agent_id, command_id, deadline_ms)
+
+      command ->
+        case map_value(command, :status) do
+          "completed" -> {:ok, command}
+          "failed" -> {:error, {:agent_command_failed, command}}
+          "timed_out" -> {:error, :agent_command_timeout}
+          "offline" -> {:error, :offline}
+          _other -> wait_or_timeout(agent_id, command_id, deadline_ms)
+        end
+    end
+  end
+
+  defp wait_or_timeout(agent_id, command_id, deadline_ms) do
+    now = System.monotonic_time(:millisecond)
+
+    if now >= deadline_ms do
+      {:error, :agent_command_timeout}
+    else
+      Process.sleep(min(25, deadline_ms - now))
+      do_await_command_result(agent_id, command_id, deadline_ms)
+    end
+  end
+
+  defp map_value(map, key) when is_map(map) and is_atom(key) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
 
   defp restore_media_camera?(
          agent_id,
@@ -1055,6 +1114,8 @@ defmodule SesameDvr.EdgeAgents do
       name: camera.name,
       sourceKind: camera.source_kind,
       rtspUrlRedacted: camera.rtsp_url_redacted,
+      snapshotUrlRedacted: camera.snapshot_url_redacted,
+      rtmpTimestampRewriteFps: camera.rtmp_timestamp_rewrite_fps,
       onvifStatus: camera.onvif_status,
       mediaStatus: camera.media_status,
       lastSeenAt: camera.last_seen_at

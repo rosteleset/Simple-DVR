@@ -104,6 +104,25 @@ secret сразу перестаёт работать.
 
 Возвращает последний camera snapshot агента.
 
+### `GET /api/agents/:id/cameras/:cameraId/snapshot.jpg`
+
+Low-latency proxy для получения camshot через агента. SesameDVR отправляет
+агенту WebSocket команду `get_snapshot` и возвращает бинарное изображение.
+
+Query:
+
+- `timeoutMs` - бюджет ожидания снимка, 100..5000 мс, по умолчанию 1500;
+- `fresh=true` - обойти короткий RAM-cache агента.
+
+Ответ:
+
+- `200 image/jpeg` или другой `image/*`, если камера вернула PNG/WebP;
+- `X-Sesame-Snapshot-Source`: `manual_url`, `onvif_snapshot_uri` или
+  `rtsp_ffmpeg`;
+- `X-Sesame-Snapshot-Cache`: `hit` или `miss`.
+
+Агент хранит snapshot cache только в RAM. На flash/SD-карту снимки не пишутся.
+
 ### `PUT /api/agents/:id/cameras`
 
 Административно заменяет snapshot камер агента. Обычно snapshot присылает сам
@@ -247,6 +266,7 @@ enrollment. Валидная авторизация сбрасывает счё�
       "name": "Gate",
       "sourceKind": "rtsp",
       "rtspUrlRedacted": "rtsp://user:***@192.168.1.10/stream1",
+      "snapshotUrlRedacted": "http://user:***@192.168.1.10/snapshot.jpg",
       "mediaStatus": "ready",
       "onvifStatus": "on",
       "lastSeenAt": "2026-05-18T00:00:00Z"
@@ -350,7 +370,8 @@ Ack:
 - `start_media`;
 - `stop_media`;
 - `start_onvif_events`;
-- `stop_onvif_events`.
+- `stop_onvif_events`;
+- `get_snapshot`.
 
 `start_media` payload содержит short-lived publish параметры:
 
@@ -384,6 +405,50 @@ Ack:
 SesameDVR сохраняет desired state в `push.onvifEventsRequested`.
 Если агент переподключится, сервер повторно отправит `start_onvif_events`
 для всех включённых push-камер этого агента, где этот флаг равен `true`.
+
+`get_snapshot` payload:
+
+```json
+{
+  "cameraId": "cam1",
+  "agentCameraId": "cam1",
+  "snapshotTimeoutMs": 1500,
+  "fresh": false
+}
+```
+
+Агент выбирает самый быстрый доступный источник:
+
+1. Ручной `snapshotUrl` из локального конфига камеры агента, только
+   `http://` или `https://`.
+2. ONVIF `GetSnapshotUri`, если камера поддерживает media profile snapshot.
+3. Fallback: один JPEG-кадр из RTSP через ffmpeg process.
+
+Для RTSP fallback агент использует `snapshotFfmpegPath`, если он задан в
+локальном конфиге агента. Если поле пустое, используется обычный `ffmpegPath`.
+На OpenWrt/NanoPi пакетный ffmpeg может быть собран без H.264/H.265 parsers и
+decoder-ов; тогда для RTSP -> RTMP forwarding и снимков нужно использовать
+`install/build-ffmpeg-edge-openwrt.sh` и указать `/usr/bin/ffmpeg-edge` в
+`ffmpegPath` и `snapshotFfmpegPath`.
+
+`command_result.result`:
+
+```json
+{
+  "cameraId": "cam1",
+  "contentType": "image/jpeg",
+  "source": "manual_url",
+  "capturedAt": "2026-05-18T00:00:00Z",
+  "cacheHit": false,
+  "ageMs": 0,
+  "bytes": 18432,
+  "dataBase64": "/9j/..."
+}
+```
+
+`dataBase64` передаётся только в ответе на команду. В локальном агенте cache
+снимков in-memory, TTL по умолчанию 1 секунда; параллельные запросы к одной
+камере объединяются, чтобы не создавать лишние подключения к камере.
 
 ## ONVIF Events HTTP Fallback
 
