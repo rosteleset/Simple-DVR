@@ -1534,6 +1534,9 @@ defmodule SesameDvr.Web.AgentControllerTest do
     assert %{status: "online", version: "0.2.0", uptimeSeconds: 42} =
              Registry.status("agt-socket")
 
+    pong = Jason.encode!(%{"type" => "pong"})
+    assert {:ok, ^state} = AgentSocket.handle_in({pong, [opcode: :text]}, state)
+
     command = %{
       type: "command",
       commandId: "cmd-test",
@@ -1549,6 +1552,40 @@ defmodule SesameDvr.Web.AgentControllerTest do
 
     assert :ok = AgentSocket.terminate(:normal, state)
     assert %{status: "offline"} = Registry.status("agt-socket")
+  end
+
+  test "agent websocket syncs cameras from status payload" do
+    agent = %Config.Agent{
+      id: "agt-status-cameras",
+      name: "Status cameras agent",
+      enabled: true,
+      capabilities: ["rtmp_push", "onvif_events"]
+    }
+
+    assert {:ok, _agent} = Store.add_agent(agent)
+    assert {:push, {:text, _welcome_json}, state} = AgentSocket.init(%{agent: agent})
+
+    status =
+      Jason.encode!(%{
+        "type" => "status",
+        "payload" => %{
+          "config" => %{
+            "cameras" => [
+              %{
+                "agentCameraId" => "cam-a",
+                "name" => "Camera A",
+                "sourceKind" => "rtsp",
+                "rtspUrlRedacted" => "rtsp://[redacted]@10.0.0.10/stream"
+              }
+            ]
+          }
+        }
+      })
+
+    assert {:ok, ^state} = AgentSocket.handle_in({status, [opcode: :text]}, state)
+
+    assert {:ok, [%{agentCameraId: "cam-a", name: "Camera A"}]} =
+             SesameDvr.EdgeAgents.cameras("agt-status-cameras")
   end
 
   test "blocks agents API when edge_agent feature is disabled" do

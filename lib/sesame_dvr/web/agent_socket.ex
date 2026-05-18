@@ -85,8 +85,13 @@ defmodule SesameDvr.Web.AgentSocket do
         EdgeAgents.touch(state.agent_id, status_attrs(message))
         {:push, json_frame(%{type: "pong", serverTime: now_iso8601()}), state}
 
+      "pong" ->
+        EdgeAgents.touch(state.agent_id, status_attrs(message))
+        {:ok, state}
+
       "status" ->
         EdgeAgents.touch(state.agent_id, status_attrs(message))
+        maybe_replace_cameras_from_status(message, state)
         {:ok, state}
 
       "camera_snapshot" ->
@@ -149,6 +154,23 @@ defmodule SesameDvr.Web.AgentSocket do
     else
       {:push, error_frame("invalid_camera_snapshot"), state}
     end
+  end
+
+  defp maybe_replace_cameras_from_status(message, state) do
+    case status_cameras(message) do
+      cameras when is_list(cameras) ->
+        _ = EdgeAgents.replace_cameras_if_changed(state.agent_id, cameras)
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp status_cameras(message) do
+    Map.get(message, "cameras") ||
+      get_in(message, ["payload", "config", "cameras"]) ||
+      get_in(message, ["payload", "cameras"])
   end
 
   defp handle_command_lifecycle(key, message, state) do

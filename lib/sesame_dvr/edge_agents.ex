@@ -179,6 +179,22 @@ defmodule SesameDvr.EdgeAgents do
     end
   end
 
+  def replace_cameras_if_changed(agent_id, camera_maps)
+      when is_binary(agent_id) and is_list(camera_maps) do
+    with {:ok, _agent} <- fetch_config_agent(agent_id),
+         {:ok, cameras} <- build_agent_cameras(agent_id, camera_maps) do
+      current = Store.agent_cameras(agent_id)
+
+      if current == cameras do
+        {:ok, Enum.map(current, &agent_camera_public/1)}
+      else
+        with {:ok, cameras} <- Store.update_agent_cameras(agent_id, cameras) do
+          {:ok, Enum.map(cameras, &agent_camera_public/1)}
+        end
+      end
+    end
+  end
+
   def commands(agent_id) when is_binary(agent_id) do
     case Store.fetch_agent(agent_id) do
       {:ok, _agent} -> {:ok, %{agentId: agent_id, commands: Registry.commands(agent_id)}}
