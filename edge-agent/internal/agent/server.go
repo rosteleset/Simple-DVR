@@ -616,6 +616,8 @@ const indexHTML = `<!doctype html>
   </main>
 <script>
 let statusSnapshot = null;
+let configFormDirty = false;
+const configFieldIds = ['agentName', 'listen', 'serverUrl', 'mediaRunner', 'ffmpegPath', 'maxConcurrentMedia', 'enrollmentPassword'];
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -645,12 +647,14 @@ function render() {
   document.getElementById('authText').textContent = needsSetup ? 'Задайте первый локальный пароль администратора.' : 'Введите локальный пароль администратора.';
   if (needsAuth) return;
 
-  setValue('agentName', cfg.agentName || '');
-  setValue('listen', cfg.listen || '');
-  setValue('serverUrl', cfg.serverUrl || '');
-  setValue('mediaRunner', cfg.mediaRunner || 'ffmpeg_process');
-  setValue('ffmpegPath', cfg.ffmpegPath || 'ffmpeg');
-  setValue('maxConcurrentMedia', cfg.maxConcurrentMedia || 2);
+  if (!configFormDirty) {
+    setValue('agentName', cfg.agentName || '');
+    setValue('listen', cfg.listen || '');
+    setValue('serverUrl', cfg.serverUrl || '');
+    setValue('mediaRunner', cfg.mediaRunner || 'ffmpeg_process');
+    setValue('ffmpegPath', cfg.ffmpegPath || 'ffmpeg');
+    setValue('maxConcurrentMedia', cfg.maxConcurrentMedia || 2);
+  }
 
   const control = statusSnapshot.control || {};
   document.getElementById('controlStatus').innerHTML = renderControlStatus(control);
@@ -746,6 +750,7 @@ async function saveConfig() {
     ffmpegPath: value('ffmpegPath'),
     maxConcurrentMedia: Number(value('maxConcurrentMedia') || 2)
   })});
+  configFormDirty = false;
   await refresh();
 }
 
@@ -759,10 +764,21 @@ async function enroll() {
       password: value('enrollmentPassword')
     })});
     status.textContent = 'Агент зарегистрирован: ' + data.agentId;
+    configFormDirty = false;
+    setValue('enrollmentPassword', '');
     await refresh();
   } catch (err) {
     status.textContent = err.message;
   }
+}
+
+function wireConfigFormDraftGuard() {
+  configFieldIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => { configFormDirty = true; });
+    el.addEventListener('change', () => { configFormDirty = true; });
+  });
 }
 
 function renderCameras(cameras) {
@@ -949,6 +965,7 @@ function number(value) {
 function esc(s) { return String(s || '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
 function escAttr(s) { return esc(s).replace(/\\/g, '\\\\'); }
 
+wireConfigFormDraftGuard();
 refresh().then(loadLogs).catch(err => {
   document.getElementById('subtitle').textContent = err.message;
 });
