@@ -90,6 +90,7 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     playlist = PlaylistBuilder.build_entries(entries, :live, 4, 42)
 
     assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"
+    assert playlist |> String.split("#EXT-X-MAP:") |> length() == 4
     assert {:ok, checked} = PlaylistBuilder.build_entries_checked(entries, :live, 4, 42)
     assert checked == playlist
   end
@@ -277,7 +278,8 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
         4
       )
 
-    assert playlist =~ ~r/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXTINF/
+    assert playlist =~
+             ~r/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="\/dvr\/cam1\/2024\/06\/15\/14\/1718461818000\.fmp4",BYTERANGE="1190@0"\n#EXTINF/
   end
 
   defp with_protected_version(fun) when is_function(fun, 0) do

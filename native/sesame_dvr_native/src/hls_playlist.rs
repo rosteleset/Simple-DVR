@@ -117,6 +117,7 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
         }
 
         let use_previous_map = is_self_initializing_key(entry.discontinuity_key.as_deref())
+            && !entry.discontinuity
             && previous_discontinuity_key == entry.discontinuity_key
             && previous_map.is_some()
             && entry.init_map.is_some();
@@ -406,6 +407,7 @@ mod tests {
         );
 
         assert!(playlist.contains("#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"));
+        assert_eq!(playlist.matches("#EXT-X-MAP:").count(), 2);
     }
 
     #[test]

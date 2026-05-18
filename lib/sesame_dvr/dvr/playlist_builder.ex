@@ -140,7 +140,8 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
                 previous_map,
                 previous_discontinuity_key,
                 requested_map,
-                discontinuity_key
+                discontinuity_key,
+                Map.get(entry, :discontinuity) == true
               )
 
             acc =
@@ -165,15 +166,15 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
     )
   end
 
-  defp effective_map(:first, _previous_key, requested_map, _current_key),
+  defp effective_map(:first, _previous_key, requested_map, _current_key, _discontinuity?),
     do: {requested_map, requested_map}
 
-  defp effective_map(nil, _previous_key, requested_map, _current_key),
+  defp effective_map(nil, _previous_key, requested_map, _current_key, _discontinuity?),
     do: {requested_map, requested_map}
 
-  defp effective_map(previous_map, previous_key, requested_map, current_key) do
+  defp effective_map(previous_map, previous_key, requested_map, current_key, discontinuity?) do
     if self_initializing_key?(current_key) and previous_key == current_key and
-         not is_nil(requested_map) do
+         not discontinuity? and not is_nil(requested_map) do
       {previous_map, previous_map}
     else
       {requested_map, requested_map}
