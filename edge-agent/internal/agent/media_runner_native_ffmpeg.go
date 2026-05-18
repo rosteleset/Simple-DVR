@@ -3,7 +3,7 @@
 package agent
 
 /*
-#cgo pkg-config: libavformat libavcodec libavutil
+#cgo LDFLAGS: -lavformat -lavcodec -lavutil
 
 #include <errno.h>
 #include <stdint.h>
