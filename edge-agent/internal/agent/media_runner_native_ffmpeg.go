@@ -342,14 +342,19 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 	defer C.sesame_native_free(native)
 
 	done := make(chan struct{})
+	abortDone := make(chan struct{})
 	go func() {
+		defer close(abortDone)
 		select {
 		case <-ctx.Done():
 			C.sesame_native_abort(native)
 		case <-done:
 		}
 	}()
-	defer close(done)
+	defer func() {
+		close(done)
+		<-abortDone
+	}()
 
 	inputURL := C.CString(camera.RTSPURL)
 	outputURL := C.CString(req.PublishURL)
