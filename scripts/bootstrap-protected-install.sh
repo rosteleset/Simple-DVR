@@ -418,7 +418,7 @@ check_target_host() {
   fi
 
   case "$os_id:$version_id" in
-    ubuntu:22.04|ubuntu:24.04|debian:12|debian:13) ;;
+    ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|debian:12|debian:13) ;;
     *)
       if [[ -n "$ARTIFACT_JSON_URL" ]]; then
         warn "unsupported OS ${os_id:-unknown} ${version_id:-unknown}; continuing with explicit artifact"

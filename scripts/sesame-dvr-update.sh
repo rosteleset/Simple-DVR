@@ -608,7 +608,7 @@ read_os_release() {
   fi
 
   case "$os_id:$version_id" in
-    ubuntu:22.04|ubuntu:24.04|debian:12|debian:13)
+    ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|debian:12|debian:13)
       ;;
     *)
       if [[ "$ALLOW_UNSUPPORTED_OS" == "1" ]]; then
