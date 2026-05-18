@@ -49,6 +49,7 @@ ONVIF_PORT="3001"
 WAIT_SECONDS="60"
 SMOKE_STREAMS_MAX_TIME="${SESAME_DVR_SMOKE_STREAMS_MAX_TIME:-30}"
 SMOKE_MAX_FFMPEG_CLI_PROCESSES="${SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES:-0}"
+RELEASES_KEEP="${SESAME_DVR_RELEASES_KEEP:-5}"
 MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
 PUBLISH_HTTP_PORT="80"
@@ -225,6 +226,10 @@ Options:
                             Max allowed ffmpeg CLI ingest processes during smoke.
                             Default: 0. Can also be set by
                             SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES.
+  --keep-releases <count>   Keep this many newest release directories after a
+                             successful install. Current and rollback releases
+                             are always preserved. Default: 5. Set 0 to disable.
+                             Can also be set by SESAME_DVR_RELEASES_KEEP.
   --skip-start               Install files but do not start services.
   --skip-smoke               Support-only unsafe flag. Requires
                              SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1.
@@ -307,6 +312,14 @@ require_arg() {
   local value="${2:-}"
   if [[ -z "$value" ]]; then
     die "$name requires a value"
+  fi
+}
+
+require_nonnegative_integer_setting() {
+  local name="$1"
+  local value="$2"
+  if [[ -z "$value" || "$value" == *[!0-9]* ]]; then
+    die "$name must be a non-negative integer, got: ${value:-<empty>}"
   fi
 }
 
@@ -651,6 +664,11 @@ while [[ $# -gt 0 ]]; do
     --smoke-max-ffmpeg-cli-processes)
       require_arg "$1" "${2:-}"
       SMOKE_MAX_FFMPEG_CLI_PROCESSES="$2"
+      shift 2
+      ;;
+    --keep-releases)
+      require_arg "$1" "${2:-}"
+      RELEASES_KEEP="$2"
       shift 2
       ;;
     --skip-start)
@@ -1618,6 +1636,8 @@ detect_artifact_signature_inputs() {
 }
 
 resolve_inputs() {
+  require_nonnegative_integer_setting "SESAME_DVR_RELEASES_KEEP/--keep-releases" "$RELEASES_KEEP"
+
   if [[ -z "$CONFIG_PATH" ]]; then
     CONFIG_PATH="$STATE_DIR/config.json"
   fi
@@ -4276,6 +4296,75 @@ rm_rf_best_effort() {
   fi
 }
 
+cleanup_old_release_dirs() {
+  if [[ "$RELEASES_KEEP" == "0" ]]; then
+    log "release cleanup disabled by SESAME_DVR_RELEASES_KEEP=0"
+    return 0
+  fi
+
+  local releases_dir="$INSTALL_DIR/releases"
+  [[ -d "$releases_dir" ]] || return 0
+
+  local releases_resolved
+  releases_resolved="$(readlink -f "$releases_dir" 2>/dev/null || true)"
+  [[ -n "$releases_resolved" ]] || return 0
+
+  local keep_paths=()
+  local path resolved
+
+  for path in "$INSTALLED_RELEASE_DIR" "$PREVIOUS_RELEASE_DIR" "$INSTALL_DIR/current"; do
+    [[ -n "$path" ]] || continue
+    resolved="$(readlink -f "$path" 2>/dev/null || true)"
+    [[ -n "$resolved" && -d "$resolved" ]] || continue
+    case "$resolved" in
+      "$releases_resolved/"*) keep_paths+=("$resolved") ;;
+    esac
+  done
+
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    resolved="$(readlink -f "$path" 2>/dev/null || true)"
+    [[ -n "$resolved" && -d "$resolved" ]] || continue
+    case "$resolved" in
+      "$releases_resolved/"*) keep_paths+=("$resolved") ;;
+    esac
+  done < <(
+    find "$releases_resolved" -mindepth 1 -maxdepth 1 -type d ! -name '.*' \
+      -printf '%T@ %p\n' 2>/dev/null | sort -rn |
+      awk -v limit="$RELEASES_KEEP" 'NR <= limit { $1 = ""; sub(/^ /, ""); print }'
+  )
+
+  local release_dir release_resolved keep_path kept removed=0
+  while IFS= read -r -d '' release_dir; do
+    release_resolved="$(readlink -f "$release_dir" 2>/dev/null || true)"
+    [[ -n "$release_resolved" && -d "$release_resolved" ]] || continue
+    case "$release_resolved" in
+      "$releases_resolved/"*) ;;
+      *)
+        warn "skipping release cleanup outside releases dir: $release_dir"
+        continue
+        ;;
+    esac
+
+    kept=0
+    for keep_path in "${keep_paths[@]}"; do
+      if [[ "$release_resolved" == "$keep_path" ]]; then
+        kept=1
+        break
+      fi
+    done
+    [[ "$kept" == "1" ]] && continue
+
+    log "removing old release dir: $release_dir"
+    rm_rf_best_effort "$release_dir" "old release dir"
+    removed=$((removed + 1))
+  done < <(find "$releases_resolved" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -print0 2>/dev/null)
+
+  if [[ "$removed" -gt 0 ]]; then
+    log "release cleanup removed $removed old release dir(s); kept newest=$RELEASES_KEEP plus current/rollback"
+  fi
+}
+
 safe_rm_rf() {
   local path="$1"
   local label="$2"
@@ -4519,6 +4608,7 @@ main() {
   run_smoke
   update_manifest "success" "not_needed"
   persist_rollback_state
+  cleanup_old_release_dirs
 
   log "installed Sesame DVR artifact successfully"
   print_public_service_info

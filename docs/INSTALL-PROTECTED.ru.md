@@ -397,8 +397,9 @@ sudo tar -C / -czf /root/sesame-dvr-state-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.
 Старые installed releases не копятся бесконечно: official installer запускает
 cleanup после успешного smoke. По умолчанию он сохраняет 5 newest release
 directories, плюс active `/opt/sesame-dvr/current` и release для rollback.
-Настройка: `SESAME_DVR_RELEASES_KEEP=<count>` или install option
-`--keep-releases <count>`. Значение `0` отключает pruning.
+Настройка: `SESAME_DVR_RELEASES_KEEP=<count>` или option
+`--keep-releases <count>` в `install-protected-artifact.sh`/`sesame-dvr-update`.
+Значение `0` отключает pruning.
 
 Systemd units для split runtime должны сохранять разные Erlang node names:
 `RELEASE_NODE=sesame_dvr` для `sesame-dvr` и

@@ -96,6 +96,8 @@ Options:
   --acme-email EMAIL            Email for new Let's Encrypt certificates.
   --acme-staging                Use Let's Encrypt staging ACME endpoint.
   --wait-seconds SECONDS        Default: $WAIT_SECONDS
+  --keep-releases COUNT         Pass release pruning limit to installer.
+                                Default is installer-controlled, usually 5.
   --preflight-only              Verify the selected artifact without switching.
   --force                       Reinstall even if the selected build is already installed.
   --repair-current              Select the currently installed build from the index.
@@ -487,6 +489,11 @@ while [[ $# -gt 0 ]]; do
     --wait-seconds)
       require_arg "$1" "${2:-}"
       WAIT_SECONDS="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --keep-releases)
+      require_arg "$1" "${2:-}"
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;

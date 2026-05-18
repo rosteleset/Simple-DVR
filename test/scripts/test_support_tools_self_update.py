@@ -38,11 +38,28 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertLess(install_release, install_support)
         self.assertLess(install_support, restart)
 
+    def test_installer_prunes_old_releases_after_successful_smoke(self):
+        script = INSTALLER.read_text(encoding="utf-8")
+
+        self.assertIn('RELEASES_KEEP="${SESAME_DVR_RELEASES_KEEP:-5}"', script)
+        self.assertIn("--keep-releases <count>", script)
+        self.assertIn("cleanup_old_release_dirs()", script)
+        self.assertIn("Current and rollback releases", script)
+
+        run_smoke = script.index("run_smoke", script.index("main() {"))
+        persist_rollback = script.index("persist_rollback_state", run_smoke)
+        cleanup_releases = script.index("cleanup_old_release_dirs", persist_rollback)
+        success_log = script.index("installed Sesame DVR artifact successfully", cleanup_releases)
+        self.assertLess(run_smoke, persist_rollback)
+        self.assertLess(persist_rollback, cleanup_releases)
+        self.assertLess(cleanup_releases, success_log)
+
     def test_updater_passes_support_tools_base_url_to_installer(self):
         script = UPDATER.read_text(encoding="utf-8")
 
         self.assertIn("SUPPORT_TOOLS_BASE_URL", script)
         self.assertIn("--support-tools-base-url", script)
+        self.assertIn("--keep-releases", script)
         self.assertIn("--rollback-previous", script)
         self.assertIn('support_tool_args+=(--support-tools-base-url "${INSTALLER_URL%/*}")', script)
         self.assertIn('"${support_tool_args[@]}"', script)

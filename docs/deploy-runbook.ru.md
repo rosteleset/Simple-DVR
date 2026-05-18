@@ -463,8 +463,8 @@ remote artifact directory после успешного action; для отла�
 `/opt/sesame-dvr/releases/<build-id>`, чтобы install volume не заполнялся
 старыми artifacts. Всегда сохраняются active release и rollback release.
 Количество дополнительно сохраняемых newest releases задаётся
-`SESAME_DVR_RELEASES_KEEP` или `--keep-releases`; default `5`, `0` отключает
-pruning.
+`SESAME_DVR_RELEASES_KEEP` или `--keep-releases` в installer/updater; default
+`5`, `0` отключает pruning.
 
 Если `license.json` для нового сервера ещё не выпущен, тот же script можно
 запустить в bootstrap mode. Он использует доставленный release artifact только
