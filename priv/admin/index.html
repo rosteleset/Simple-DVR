@@ -1171,6 +1171,35 @@
                 </button>
               </div>
             </div>
+            <div class="onvif-collectors-panel onvif-agent-collectors-panel">
+              <div class="section-head">
+                <div>
+                  <h4>ONVIF через агентов</h4>
+                  <p class="panel-note">ONVIF collector-ы, которые работают на Edge Agent и доставляют события в SesameDVR.</p>
+                </div>
+                <div class="button-row">
+                  <button id="refresh-onvif-agent-collectors" type="button">Обновить агентов</button>
+                </div>
+              </div>
+              <div class="bulk-count" id="onvif-agent-collectors-summary">0 agent collector-ов</div>
+              <div class="table-shell">
+                <table class="onvif-collectors-table onvif-agent-collectors-table">
+                  <thead>
+                    <tr>
+                      <th>Агент</th>
+                      <th>Камера</th>
+                      <th>Поток</th>
+                      <th>Статус</th>
+                      <th>Режим</th>
+                      <th>События</th>
+                      <th>Последняя активность</th>
+                      <th>Ошибка</th>
+                    </tr>
+                  </thead>
+                  <tbody id="onvif-agent-collectors"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </section>
       </section>

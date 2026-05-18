@@ -158,6 +158,9 @@
     onvifEventCollectorSelection: new Set(),
     onvifEventCollectorsPage: 1,
     onvifEventCollectorsPageSize: 50,
+    onvifAgentCollectors: [],
+    onvifAgentCollectorsLoading: false,
+    onvifAgentCollectorsError: null,
     onvifCapabilitiesExpanded: loadBooleanSetting(ONVIF_CAPABILITIES_EXPANDED_KEY, true),
     onvifCapabilitiesChecking: false,
     onvifEvents: [],
@@ -409,6 +412,9 @@
     lastOnvifCollectorsPage: document.getElementById("last-onvif-collectors-page"),
     onvifCollectorsPageSize: document.getElementById("onvif-collectors-page-size"),
     onvifCollectors: document.getElementById("onvif-collectors"),
+    refreshOnvifAgentCollectors: document.getElementById("refresh-onvif-agent-collectors"),
+    onvifAgentCollectorsSummary: document.getElementById("onvif-agent-collectors-summary"),
+    onvifAgentCollectors: document.getElementById("onvif-agent-collectors"),
     stopSelectedOnvifCollectors: document.getElementById("stop-selected-onvif-collectors"),
     stopAllOnvifCollectors: document.getElementById("stop-all-onvif-collectors"),
     onvifDevices: document.getElementById("onvif-devices"),
@@ -7125,7 +7131,7 @@
   }
 
   async function loadOnvifPage() {
-    await Promise.all([loadOnvifDevices(), loadOnvifEventCollectors()]);
+    await Promise.all([loadOnvifDevices(), loadOnvifEventCollectors(), loadOnvifAgentCollectors()]);
   }
 
   function renderOnvifSections() {
@@ -7240,6 +7246,74 @@
     }
   }
 
+  async function loadOnvifAgentCollectors() {
+    if (!els.onvifAgentCollectors) return;
+
+    state.onvifAgentCollectorsLoading = true;
+    state.onvifAgentCollectorsError = null;
+    renderOnvifAgentCollectors();
+
+    try {
+      if (!licenseFeatureEnabled("edge_agent")) {
+        state.onvifAgentCollectors = [];
+        return;
+      }
+
+      const [agentsData, streamsData] = await Promise.all([
+        api("/api/agents"),
+        api("/api/streams").catch(() => ({ streams: state.streams || [] }))
+      ]);
+      const agents = Array.isArray(agentsData.agents) ? agentsData.agents : [];
+      const streams = Array.isArray(streamsData.streams) ? streamsData.streams : state.streams || [];
+
+      state.agents = agents;
+      state.onvifAgentCollectors = onvifAgentCollectorRows(agents, streams);
+    } catch (error) {
+      state.onvifAgentCollectors = [];
+      state.onvifAgentCollectorsError = error.message || String(error);
+    } finally {
+      state.onvifAgentCollectorsLoading = false;
+      renderOnvifAgentCollectors();
+    }
+  }
+
+  function onvifAgentCollectorRows(agents, streams) {
+    const streamByAgentCamera = new Map();
+
+    for (const stream of Array.isArray(streams) ? streams : []) {
+      const push = stream && stream.push ? stream.push : null;
+      if (!push || push.publisherKind !== "agent" || !push.agentId || !push.agentCameraId) continue;
+      streamByAgentCamera.set(`${push.agentId}:${push.agentCameraId}`, stream);
+    }
+
+    const rows = [];
+    for (const agent of Array.isArray(agents) ? agents : []) {
+      const runtime = agent && agent.runtime ? agent.runtime : {};
+      const metrics = runtime.metrics || {};
+      const statuses = Array.isArray(metrics.onvif) ? metrics.onvif : [];
+
+      for (const status of statuses) {
+        if (!status || typeof status !== "object") continue;
+        const cameraId = status.cameraId || status.agentCameraId || "";
+        const stream = streamByAgentCamera.get(`${agent.id}:${cameraId}`) || null;
+        rows.push({
+          agent,
+          status,
+          cameraId,
+          cameraName: status.cameraName || cameraId,
+          stream
+        });
+      }
+    }
+
+    return rows.sort((left, right) => {
+      const leftAgent = (left.agent && (left.agent.name || left.agent.id)) || "";
+      const rightAgent = (right.agent && (right.agent.name || right.agent.id)) || "";
+      return leftAgent.localeCompare(rightAgent) ||
+        String(left.cameraName || "").localeCompare(String(right.cameraName || ""));
+    });
+  }
+
   function applyOnvifEventCollectorsPayload(payload) {
     const collectors = Array.isArray(payload && payload.collectors) ? payload.collectors : [];
     state.onvifEventCollectors = collectors;
@@ -7339,6 +7413,188 @@
     for (const collector of pageCollectors) {
       els.onvifCollectors.appendChild(onvifEventCollectorRow(collector, busy));
     }
+  }
+
+  function renderOnvifAgentCollectors() {
+    if (!els.onvifAgentCollectors) return;
+
+    const rows = state.onvifAgentCollectors || [];
+    const running = rows.filter((row) => row.status && row.status.running === true).length;
+    const errors = rows.filter((row) => agentOnvifStatusHasError(row.status)).length;
+    const suffix = state.onvifAgentCollectorsLoading
+      ? ` · ${tr("loading", "загрузка")}`
+      : state.onvifAgentCollectorsError
+        ? ` · ${tr("error", "error")}: ${state.onvifAgentCollectorsError}`
+        : "";
+
+    if (els.onvifAgentCollectorsSummary) {
+      els.onvifAgentCollectorsSummary.textContent = licenseFeatureEnabled("edge_agent")
+        ? tr("agentOnvifCollectorsSummary", "Всего: {total}, запущено: {running}, ошибок: {errors}{suffix}", {
+            total: rows.length,
+            running,
+            errors,
+            suffix
+          })
+        : tr("edgeAgentDisabledByLicense", "Edge Agent отключён лицензией");
+    }
+
+    if (els.refreshOnvifAgentCollectors) {
+      els.refreshOnvifAgentCollectors.disabled = state.onvifAgentCollectorsLoading;
+    }
+
+    els.onvifAgentCollectors.innerHTML = "";
+
+    if (!licenseFeatureEnabled("edge_agent")) {
+      appendOnvifAgentCollectorsEmpty(tr("edgeAgentDisabledByLicense", "Edge Agent отключён лицензией"));
+      return;
+    }
+
+    if (state.onvifAgentCollectorsLoading && rows.length === 0) {
+      appendOnvifAgentCollectorsEmpty(tr("loadingAgentOnvifCollectors", "Загрузка agent ONVIF collector-ов..."));
+      return;
+    }
+
+    if (state.onvifAgentCollectorsError && rows.length === 0) {
+      appendOnvifAgentCollectorsEmpty(state.onvifAgentCollectorsError);
+      return;
+    }
+
+    if (rows.length === 0) {
+      appendOnvifAgentCollectorsEmpty(tr("noAgentOnvifCollectors", "Agent ONVIF collector-ов нет"));
+      return;
+    }
+
+    for (const row of rows) {
+      els.onvifAgentCollectors.appendChild(onvifAgentCollectorRow(row));
+    }
+  }
+
+  function appendOnvifAgentCollectorsEmpty(message) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 8;
+    cell.className = "empty-cell";
+    cell.textContent = message;
+    row.appendChild(cell);
+    els.onvifAgentCollectors.appendChild(row);
+  }
+
+  function onvifAgentCollectorRow(rowData) {
+    const row = document.createElement("tr");
+    const agent = rowData.agent || {};
+    const status = rowData.status || {};
+    row.dataset.agentId = agent.id || "";
+    row.dataset.agentCameraId = rowData.cameraId || "";
+
+    const agentCell = document.createElement("td");
+    const agentLink = document.createElement("a");
+    agentLink.href = "#agents";
+    agentLink.className = "onvif-stream-link";
+    agentLink.dataset.onvifOpenAgent = agent.id || "";
+    agentLink.textContent = agent.name || agent.id || "-";
+    agentCell.appendChild(agentLink);
+    const agentMeta = document.createElement("small");
+    agentMeta.textContent = [
+      agent.id,
+      agent.status,
+      agent.version,
+      agent.lastSeenAt ? `${tr("lastSeen", "Last seen")} ${formatIsoDateTime(agent.lastSeenAt)}` : ""
+    ].filter(Boolean).join(" · ");
+    agentCell.appendChild(agentMeta);
+    row.appendChild(agentCell);
+
+    appendOnvifAgentTextCell(row, rowData.cameraName || rowData.cameraId || "-", rowData.cameraId || "");
+
+    const streamCell = document.createElement("td");
+    if (rowData.stream && rowData.stream.name) {
+      const link = document.createElement("a");
+      link.href = "#main";
+      link.className = "onvif-stream-link";
+      link.dataset.onvifOpenStream = rowData.stream.name;
+      link.textContent = rowData.stream.name;
+      link.title = tr("openStreamNamed", "Открыть поток {name}", { name: rowData.stream.name });
+      streamCell.appendChild(link);
+      const requested = rowData.stream.push && rowData.stream.push.onvifEventsRequested === true;
+      const meta = document.createElement("small");
+      meta.textContent = requested
+        ? tr("eventsRequested", "события включены")
+        : tr("eventsNotRequested", "события не включены для потока");
+      streamCell.appendChild(meta);
+    } else {
+      streamCell.textContent = "-";
+    }
+    row.appendChild(streamCell);
+
+    const statusCell = document.createElement("td");
+    const statusWrap = document.createElement("div");
+    statusWrap.className = "onvif-collector-state";
+    statusWrap.appendChild(onvifAgentStatusBadge(status));
+    const summary = agentOnvifStatusSummary(status);
+    if (summary) {
+      const small = document.createElement("small");
+      small.textContent = summary;
+      statusWrap.appendChild(small);
+    }
+    statusCell.appendChild(statusWrap);
+    row.appendChild(statusCell);
+
+    appendOnvifAgentTextCell(row, status.mode || "-", status.subscriptionUrl || "");
+    appendOnvifAgentTextCell(row, onvifAgentCollectorCounters(status));
+    appendOnvifAgentTextCell(row, onvifAgentCollectorLastActivity(status));
+    appendOnvifAgentTextCell(row, status.lastError || status.fallbackReason || "-");
+
+    return row;
+  }
+
+  function appendOnvifAgentTextCell(row, value, detail = "") {
+    const cell = document.createElement("td");
+    cell.textContent = value == null || value === "" ? "-" : String(value);
+    if (detail) {
+      const small = document.createElement("small");
+      small.textContent = detail;
+      cell.appendChild(small);
+    }
+    row.appendChild(cell);
+    return cell;
+  }
+
+  function onvifAgentStatusBadge(status) {
+    const label = agentOnvifStateLabel(status) || "unknown";
+    const span = document.createElement("span");
+    span.className = `onvif-status ${agentOnvifStatusClass(status)}`;
+    span.textContent = label;
+    return span;
+  }
+
+  function agentOnvifStatusClass(status) {
+    if (!status || typeof status !== "object") return "is-warn";
+    if (agentOnvifStatusHasError(status)) return "is-bad";
+    if (status.running === true) return "is-good";
+    return "is-warn";
+  }
+
+  function agentOnvifStatusHasError(status) {
+    return Boolean(status && (status.lastError || status.state === "polling_error" || status.state === "error"));
+  }
+
+  function onvifAgentCollectorCounters(status) {
+    return tr("agentOnvifCollectorCounters", "получено {received}, отправлено {sent}, в очереди {queued}", {
+      received: Number(status && status.eventsReceived) || 0,
+      sent: Number(status && status.eventsSent) || 0,
+      queued: Number(status && status.eventsQueued) || 0
+    });
+  }
+
+  function onvifAgentCollectorLastActivity(status) {
+    const values = [
+      status && status.lastEventAt ? `${tr("lastEvent", "last event")} ${formatIsoDateTime(status.lastEventAt)}` : "",
+      status && status.lastPollAt ? `${tr("lastPoll", "last poll")} ${formatIsoDateTime(status.lastPollAt)}` : "",
+      status && status.lastStatusAt ? `${tr("status", "Статус")} ${formatIsoDateTime(status.lastStatusAt)}` : "",
+      status && status.pulls != null ? `polls ${status.pulls}` : "",
+      status && status.notifications != null ? `notifications ${status.notifications}` : ""
+    ].filter(Boolean);
+
+    return values.length > 0 ? values.join(" · ") : "-";
   }
 
   function pagedOnvifEventCollectors(collectors = state.onvifEventCollectors) {
@@ -9215,6 +9471,14 @@
     await selectStream(name);
   }
 
+  async function openAgentFromOnvif(agentId) {
+    state.selectedAgentId = agentId;
+    state.agentCreatingNew = false;
+    markAgentFormClean();
+    switchPage("agents");
+    await loadAgentDetail(agentId);
+  }
+
   async function openOnvifDeviceFromLog(context) {
     if (!licenseFeatureEnabled("onvif")) throw new Error("ONVIF is disabled by license");
     const id = (context && context.id) || "";
@@ -9543,6 +9807,25 @@
     const id = row ? row.dataset.onvifCollectorId : "";
     const collector = state.onvifEventCollectors.find((item) => item.deviceId === id);
     if (collector) selectOnvifEventCollector(collector);
+  }
+
+  function handleOnvifAgentCollectorsClick(event) {
+    if (!(event.target instanceof Element)) return;
+
+    const streamLink = event.target.closest("[data-onvif-open-stream]");
+    if (streamLink) {
+      event.preventDefault();
+      const name = streamLink.dataset.onvifOpenStream;
+      if (name) guarded(() => openStreamFromOnvif(name));
+      return;
+    }
+
+    const agentLink = event.target.closest("[data-onvif-open-agent]");
+    if (agentLink) {
+      event.preventDefault();
+      const agentId = agentLink.dataset.onvifOpenAgent;
+      if (agentId) guarded(() => openAgentFromOnvif(agentId));
+    }
   }
 
   function selectOnvifEventCollector(collector) {
@@ -10038,6 +10321,7 @@
     });
     if (els.backOnvifList) els.backOnvifList.addEventListener("click", showOnvifList);
     if (els.refreshOnvifCollectors) els.refreshOnvifCollectors.addEventListener("click", () => guarded(loadOnvifEventCollectors));
+    if (els.refreshOnvifAgentCollectors) els.refreshOnvifAgentCollectors.addEventListener("click", () => guarded(loadOnvifAgentCollectors));
     if (els.firstOnvifCollectorsPage) els.firstOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(1));
     if (els.prevOnvifCollectorsPage) els.prevOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(state.onvifEventCollectorsPage - 1));
     if (els.nextOnvifCollectorsPage) els.nextOnvifCollectorsPage.addEventListener("click", () => setOnvifCollectorsPage(state.onvifEventCollectorsPage + 1));
@@ -10048,6 +10332,9 @@
     if (els.onvifCollectors) {
       els.onvifCollectors.addEventListener("change", handleOnvifCollectorsChange);
       els.onvifCollectors.addEventListener("click", handleOnvifCollectorsClick);
+    }
+    if (els.onvifAgentCollectors) {
+      els.onvifAgentCollectors.addEventListener("click", handleOnvifAgentCollectorsClick);
     }
     els.onvifFilter.addEventListener("input", () => {
       scheduleOnvifFilterLoad();
@@ -10284,6 +10571,7 @@
     renderUpdateBanner();
     renderOrphanArchiveStatus(state.orphanArchivesStatus);
     renderStorageVolumes();
+    renderOnvifAgentCollectors();
     if (state.sessions) renderSessions();
     if (state.activeTab === "ffprobe" && selectedStream()) guarded(loadFfprobe);
   }
@@ -10459,6 +10747,7 @@
   renderOnvifWorkspaceState();
   renderOnvifCapabilitiesPanelState();
   renderOnvifEventCollectors();
+  renderOnvifAgentCollectors();
   const route = initialRoute();
   if (route.streamName) {
     state.selectedName = route.streamName;
