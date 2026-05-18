@@ -136,6 +136,18 @@ defmodule SesameDvr.Web.AgentController do
     end
   end
 
+  def camera_onvif_events(conn, id, camera_id) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, conn} <- authorize(conn),
+         {:ok, result} <- EdgeAgents.onvif_events(id, camera_id, conn.params) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def replace_cameras(conn, id) do
     with {:ok, conn} <- authorize(conn),
          {:ok, body, conn} <- read_json_object(conn),

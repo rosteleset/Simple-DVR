@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,12 +29,20 @@ type ONVIFCollectorSession struct {
 	CameraID        string `json:"cameraId"`
 	CameraName      string `json:"cameraName"`
 	Running         bool   `json:"running"`
+	Mode            string `json:"mode,omitempty"`
+	State           string `json:"state,omitempty"`
 	StartedAt       string `json:"startedAt,omitempty"`
 	StoppedAt       string `json:"stoppedAt,omitempty"`
 	LastError       string `json:"lastError,omitempty"`
 	LastEventAt     string `json:"lastEventAt,omitempty"`
+	LastPollAt      string `json:"lastPollAt,omitempty"`
+	LastStatusAt    string `json:"lastStatusAt,omitempty"`
+	FallbackReason  string `json:"fallbackReason,omitempty"`
+	EventsReceived  int64  `json:"eventsReceived"`
 	EventsSent      int64  `json:"eventsSent"`
+	EventsQueued    int64  `json:"eventsQueued"`
 	Pulls           int64  `json:"pulls"`
+	Notifications   int64  `json:"notifications"`
 	SubscriptionURL string `json:"subscriptionUrl,omitempty"`
 	NextRetry       string `json:"nextRetry,omitempty"`
 
@@ -58,17 +69,22 @@ type ONVIFEventSpoolStatus struct {
 	DroppedEvents int64  `json:"droppedEvents"`
 	MaxEvents     int    `json:"maxEvents"`
 	OldestAt      string `json:"oldestAt,omitempty"`
+	Persisted     bool   `json:"persisted"`
+	Path          string `json:"path,omitempty"`
 }
 
 type spooledONVIFBatch struct {
-	CameraID  string
-	Events    []AgentONVIFEvent
-	CreatedAt string
+	CameraID  string            `json:"cameraId"`
+	Events    []AgentONVIFEvent `json:"events"`
+	CreatedAt string            `json:"createdAt"`
 }
 
 const (
 	maxONVIFSpoolEvents       = 2000
 	maxONVIFSpoolFlushBatches = 50
+	onvifPullPointInterval    = 2 * time.Second
+	onvifPollingInterval      = 30 * time.Second
+	onvifPollSubscriptionTTL  = "PT45S"
 )
 
 func NewONVIFEventManager(agent *Agent) *ONVIFEventManager {
@@ -93,6 +109,8 @@ func (m *ONVIFEventManager) Start(camera CameraConfig) error {
 		CameraID:   camera.ID,
 		CameraName: camera.Name,
 		Running:    true,
+		Mode:       "starting",
+		State:      "starting",
 		StartedAt:  nowUTC(),
 		cancel:     cancel,
 	}
@@ -145,10 +163,59 @@ func (m *ONVIFEventManager) SpoolStatus() ONVIFEventSpoolStatus {
 		DroppedEvents: m.spoolDropped,
 		MaxEvents:     maxONVIFSpoolEvents,
 	}
+	if m.agent != nil {
+		status.Path = m.agent.ONVIFSpoolPath()
+		status.Persisted = true
+	}
 	if len(m.spool) > 0 {
 		status.OldestAt = m.spool[0].CreatedAt
 	}
 	return status
+}
+
+func (m *ONVIFEventManager) LoadSpool() error {
+	if m.agent == nil {
+		return nil
+	}
+	path := m.agent.ONVIFSpoolPath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var batches []spooledONVIFBatch
+	if err := json.Unmarshal(data, &batches); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.spool = m.spool[:0]
+	m.spoolEventCount = 0
+	for _, batch := range batches {
+		if batch.CameraID == "" || len(batch.Events) == 0 {
+			continue
+		}
+		if batch.CreatedAt == "" {
+			batch.CreatedAt = nowUTC()
+		}
+		batch.Events = append([]AgentONVIFEvent(nil), batch.Events...)
+		m.spool = append(m.spool, batch)
+		m.spoolEventCount += len(batch.Events)
+	}
+	m.trimSpoolLocked()
+	err = m.persistSpoolLocked()
+	queuedEvents := m.spoolEventCount
+	queuedBatches := len(m.spool)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if queuedEvents > 0 {
+		m.agent.logs.Printf("loaded ONVIF event spool batches=%d events=%d path=%s", queuedBatches, queuedEvents, path)
+	}
+	return nil
 }
 
 func (m *ONVIFEventManager) run(ctx context.Context, camera CameraConfig) {
@@ -158,6 +225,14 @@ func (m *ONVIFEventManager) run(ctx context.Context, camera CameraConfig) {
 		if ctx.Err() != nil {
 			m.finish(camera.ID, nil)
 			return
+		}
+		if err != nil {
+			m.agent.logs.Printf("ONVIF PullPoint failed camera=%s fallback=polling error=%s", camera.ID, err)
+			err = m.runPollingFallback(ctx, camera, err)
+			if ctx.Err() != nil {
+				m.finish(camera.ID, nil)
+				return
+			}
 		}
 		if err == nil {
 			err = fmt.Errorf("ONVIF collector exited")
@@ -189,25 +264,22 @@ func (m *ONVIFEventManager) runPullPoint(ctx context.Context, camera CameraConfi
 	if caps.EventsURL == "" {
 		return fmt.Errorf("ONVIF events service is not advertised")
 	}
-	subscriptionURL, err := client.createPullPointSubscription(ctx, caps.EventsURL)
+	subscription, err := client.createPullPointSubscription(ctx, caps.EventsURL, "PT1H")
 	if err != nil {
 		return err
 	}
-	if subscriptionURL == "" {
-		subscriptionURL = caps.EventsURL
-	}
-	m.setSubscription(camera.ID, subscriptionURL)
+	m.setCollectorMode(camera.ID, "pullpoint", "running", "", subscription.URL)
 	m.sendStatus(camera.ID)
 
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(onvifPullPointInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			events, err := client.pullMessages(ctx, subscriptionURL, camera.ID)
-			m.incrementPulls(camera.ID)
+			events, notifications, err := client.pullMessages(ctx, subscription, camera.ID)
+			m.incrementPulls(camera.ID, notifications)
 			if err != nil {
 				return err
 			}
@@ -221,10 +293,72 @@ func (m *ONVIFEventManager) runPullPoint(ctx context.Context, camera CameraConfi
 	}
 }
 
+func (m *ONVIFEventManager) runPollingFallback(ctx context.Context, camera CameraConfig, fallbackReason error) error {
+	client := &onvifSOAPClient{
+		username: camera.ONVIF.Username,
+		password: camera.ONVIF.Password,
+	}
+	reason := ""
+	if fallbackReason != nil {
+		reason = fallbackReason.Error()
+	}
+	m.setCollectorMode(camera.ID, "polling", "running", reason, "")
+	m.sendStatus(camera.ID)
+
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			err := m.pollONVIFEvents(ctx, client, camera)
+			if err != nil {
+				m.markPollingError(camera.ID, err)
+				m.agent.logs.Printf("ONVIF polling fallback failed camera=%s retry_in=%s error=%s", camera.ID, onvifPollingInterval, err)
+			}
+			m.sendStatus(camera.ID)
+			timer.Reset(onvifPollingInterval)
+		}
+	}
+}
+
+func (m *ONVIFEventManager) pollONVIFEvents(ctx context.Context, client *onvifSOAPClient, camera CameraConfig) error {
+	deviceURL := onvifDeviceURL(camera.ONVIF)
+	capsXML, err := client.call(ctx, deviceURL, "http://www.onvif.org/ver10/device/wsdl/GetCapabilities", `<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>`)
+	if err != nil {
+		return err
+	}
+	caps := parseONVIFCapabilities(capsXML)
+	if caps.EventsURL == "" {
+		return fmt.Errorf("ONVIF polling fallback unavailable: events service is not advertised")
+	}
+
+	subscription, err := client.createPullPointSubscription(ctx, caps.EventsURL, onvifPollSubscriptionTTL)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := client.unsubscribe(ctx, subscription); err != nil {
+			m.agent.logs.Printf("ONVIF polling fallback unsubscribe failed camera=%s error=%s", camera.ID, err)
+		}
+	}()
+	m.setCollectorMode(camera.ID, "polling", "running", "", subscription.URL)
+	_ = client.setSynchronizationPoint(ctx, subscription)
+	events, notifications, err := client.pullMessages(ctx, subscription, camera.ID)
+	m.incrementPulls(camera.ID, notifications)
+	if err != nil {
+		return err
+	}
+	m.deliverEvents(camera.ID, events)
+	return nil
+}
+
 func (m *ONVIFEventManager) deliverEvents(cameraID string, events []AgentONVIFEvent) {
 	if len(events) == 0 {
 		return
 	}
+	m.markEventsReceived(cameraID, int64(len(events)))
 	if err := m.FlushSpool(); err != nil && err.Error() != "control_not_connected" {
 		m.agent.logs.Printf("ONVIF event spool flush deferred error=%s", err)
 	}
@@ -235,7 +369,7 @@ func (m *ONVIFEventManager) deliverEvents(cameraID string, events []AgentONVIFEv
 		}
 		return
 	}
-	m.markEvents(cameraID, int64(len(events)))
+	m.markEventsSent(cameraID, int64(len(events)))
 }
 
 func (m *ONVIFEventManager) FlushSpool() error {
@@ -248,7 +382,7 @@ func (m *ONVIFEventManager) FlushSpool() error {
 			return err
 		}
 		m.dropSpoolHead()
-		m.markEvents(batch.CameraID, int64(len(batch.Events)))
+		m.markEventsSent(batch.CameraID, int64(len(batch.Events)))
 	}
 	return nil
 }
@@ -261,18 +395,21 @@ func (m *ONVIFEventManager) spoolEvents(cameraID string, events []AgentONVIFEven
 	copy(copied, events)
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.spool = append(m.spool, spooledONVIFBatch{
 		CameraID:  cameraID,
 		Events:    copied,
 		CreatedAt: nowUTC(),
 	})
 	m.spoolEventCount += len(copied)
-	for m.spoolEventCount > maxONVIFSpoolEvents && len(m.spool) > 0 {
-		dropped := len(m.spool[0].Events)
-		m.spool = m.spool[1:]
-		m.spoolEventCount -= dropped
-		m.spoolDropped += int64(dropped)
+	if session, ok := m.items[cameraID]; ok {
+		session.EventsQueued += int64(len(copied))
+		session.State = "queued"
+	}
+	m.trimSpoolLocked()
+	err := m.persistSpoolLocked()
+	m.mu.Unlock()
+	if err != nil && m.agent != nil {
+		m.agent.logs.Printf("ONVIF event spool persist failed: %s", err)
 	}
 }
 
@@ -289,8 +426,8 @@ func (m *ONVIFEventManager) peekSpool() (spooledONVIFBatch, bool) {
 
 func (m *ONVIFEventManager) dropSpoolHead() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if len(m.spool) == 0 {
+		m.mu.Unlock()
 		return
 	}
 	dropped := len(m.spool[0].Events)
@@ -299,24 +436,141 @@ func (m *ONVIFEventManager) dropSpoolHead() {
 	if m.spoolEventCount < 0 {
 		m.spoolEventCount = 0
 	}
+	err := m.persistSpoolLocked()
+	m.mu.Unlock()
+	if err != nil && m.agent != nil {
+		m.agent.logs.Printf("ONVIF event spool persist failed: %s", err)
+	}
 }
 
-func (c *onvifSOAPClient) createPullPointSubscription(ctx context.Context, endpoint string) (string, error) {
-	body := `<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT1H</tev:InitialTerminationTime></tev:CreatePullPointSubscription>`
+func (m *ONVIFEventManager) trimSpoolLocked() {
+	for m.spoolEventCount > maxONVIFSpoolEvents && len(m.spool) > 0 {
+		dropped := len(m.spool[0].Events)
+		m.spool = m.spool[1:]
+		m.spoolEventCount -= dropped
+		m.spoolDropped += int64(dropped)
+	}
+	if m.spoolEventCount < 0 {
+		m.spoolEventCount = 0
+	}
+}
+
+func (m *ONVIFEventManager) persistSpoolLocked() error {
+	if m.agent == nil {
+		return nil
+	}
+	path := m.agent.ONVIFSpoolPath()
+	if len(m.spool) == 0 {
+		err := os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(m.spool, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+type onvifSubscription struct {
+	URL                 string
+	EventsURL           string
+	ReferenceParameters string
+	Filtered            bool
+}
+
+func (c *onvifSOAPClient) createPullPointSubscription(ctx context.Context, endpoint string, ttl string) (onvifSubscription, error) {
+	subscription, err := c.createPullPointSubscriptionRequest(ctx, endpoint, ttl, true)
+	if err == nil {
+		return subscription, nil
+	}
+	if !retryONVIFSubscriptionWithoutFilter(err) {
+		return onvifSubscription{}, err
+	}
+	return c.createPullPointSubscriptionRequest(ctx, endpoint, ttl, false)
+}
+
+func (c *onvifSOAPClient) createPullPointSubscriptionRequest(ctx context.Context, endpoint string, ttl string, useMotionFilter bool) (onvifSubscription, error) {
+	body := `<tev:CreatePullPointSubscription>` + onvifMotionFilter(useMotionFilter) + `<tev:InitialTerminationTime>` + xmlEscape(ttl) + `</tev:InitialTerminationTime></tev:CreatePullPointSubscription>`
 	data, err := c.call(ctx, endpoint, "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscription", body)
 	if err != nil {
-		return "", err
+		return onvifSubscription{}, err
 	}
-	return parseSubscriptionAddress(data), nil
+	url := parseSubscriptionAddress(data)
+	if url == "" {
+		url = endpoint
+	}
+	return onvifSubscription{
+		URL:                 url,
+		EventsURL:           endpoint,
+		ReferenceParameters: parseSubscriptionReferenceParameters(data),
+		Filtered:            useMotionFilter,
+	}, nil
 }
 
-func (c *onvifSOAPClient) pullMessages(ctx context.Context, endpoint string, cameraID string) ([]AgentONVIFEvent, error) {
+func (c *onvifSOAPClient) pullMessages(ctx context.Context, subscription onvifSubscription, cameraID string) ([]AgentONVIFEvent, int, error) {
 	body := `<tev:PullMessages><tev:Timeout>PT5S</tev:Timeout><tev:MessageLimit>50</tev:MessageLimit></tev:PullMessages>`
-	data, err := c.call(ctx, endpoint, "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessages", body)
+	data, err := c.callWithHeader(ctx, subscription.URL, "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessages", subscriptionHeader(subscription), body)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return parseONVIFEventMessages(data, cameraID), nil
+	events, notifications := parseONVIFEventMessagesWithCount(data, cameraID)
+	return events, notifications, nil
+}
+
+func (c *onvifSOAPClient) setSynchronizationPoint(ctx context.Context, subscription onvifSubscription) error {
+	_, err := c.callWithHeader(
+		ctx,
+		subscription.URL,
+		"http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/SetSynchronizationPoint",
+		subscriptionHeader(subscription),
+		`<tev:SetSynchronizationPoint/>`,
+	)
+	return err
+}
+
+func (c *onvifSOAPClient) unsubscribe(ctx context.Context, subscription onvifSubscription) error {
+	_, err := c.callWithHeader(
+		ctx,
+		subscription.URL,
+		"http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest",
+		subscriptionHeader(subscription),
+		`<wsnt:Unsubscribe/>`,
+	)
+	return err
+}
+
+func subscriptionHeader(subscription onvifSubscription) string {
+	header := `<wsa:To>` + xmlEscape(subscription.URL) + `</wsa:To>`
+	if subscription.ReferenceParameters != "" {
+		header += subscription.ReferenceParameters
+	}
+	return header
+}
+
+func retryONVIFSubscriptionWithoutFilter(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "invalidfilter") ||
+		strings.Contains(text, "topicexpression") ||
+		strings.Contains(text, "filter") ||
+		strings.Contains(text, "http 500") ||
+		strings.Contains(text, "http 501")
+}
+
+func onvifMotionFilter(enabled bool) string {
+	if !enabled {
+		return ""
+	}
+	return `<tev:Filter><wsnt:TopicExpression Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:RuleEngine/CellMotionDetector/Motion</wsnt:TopicExpression></tev:Filter>`
 }
 
 func parseSubscriptionAddress(data []byte) string {
@@ -347,6 +601,16 @@ func parseSubscriptionAddress(data []byte) string {
 	}
 }
 
+var subscriptionReferenceParametersRE = regexp.MustCompile(`(?is)<(?:[\w.-]+:)?ReferenceParameters\b[^>]*>(.*?)</(?:[\w.-]+:)?ReferenceParameters>`)
+
+func parseSubscriptionReferenceParameters(data []byte) string {
+	matches := subscriptionReferenceParametersRE.FindSubmatch(data)
+	if len(matches) != 2 {
+		return ""
+	}
+	return strings.TrimSpace(string(matches[1]))
+}
+
 type notificationMessageXML struct {
 	Topic   string                 `xml:"Topic"`
 	Message notificationPayloadXML `xml:"Message"`
@@ -374,17 +638,24 @@ type simpleItemXML struct {
 }
 
 func parseONVIFEventMessages(data []byte, cameraID string) []AgentONVIFEvent {
+	events, _ := parseONVIFEventMessagesWithCount(data, cameraID)
+	return events
+}
+
+func parseONVIFEventMessagesWithCount(data []byte, cameraID string) ([]AgentONVIFEvent, int) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	out := []AgentONVIFEvent{}
+	notifications := 0
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return out
+			return out, notifications
 		}
 		start, ok := token.(xml.StartElement)
 		if !ok || start.Name.Local != "NotificationMessage" {
 			continue
 		}
+		notifications++
 		var raw notificationMessageXML
 		if err := decoder.DecodeElement(&raw, &start); err != nil {
 			continue
@@ -493,6 +764,7 @@ func (m *ONVIFEventManager) finish(cameraID string, err error) {
 	session.StoppedAt = nowUTC()
 	session.cancel = nil
 	session.NextRetry = ""
+	session.State = "stopped"
 	if err != nil {
 		session.LastError = err.Error()
 	}
@@ -508,21 +780,48 @@ func (m *ONVIFEventManager) markRetry(cameraID string, err error, wait time.Dura
 	}
 	session.LastError = err.Error()
 	session.NextRetry = time.Now().Add(wait).UTC().Format(time.RFC3339)
+	session.State = "retrying"
 }
 
-func (m *ONVIFEventManager) setSubscription(cameraID string, subscriptionURL string) {
+func (m *ONVIFEventManager) setCollectorMode(cameraID string, mode string, state string, fallbackReason string, subscriptionURL string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	session, ok := m.items[cameraID]
 	if !ok {
 		return
 	}
-	session.SubscriptionURL = subscriptionURL
-	session.LastError = ""
-	session.NextRetry = ""
+	if mode != "" {
+		session.Mode = mode
+	}
+	if state != "" {
+		session.State = state
+	}
+	if fallbackReason != "" {
+		session.FallbackReason = fallbackReason
+	}
+	if subscriptionURL != "" {
+		session.SubscriptionURL = subscriptionURL
+	}
+	if state == "running" {
+		session.LastError = ""
+		session.NextRetry = ""
+	}
+	session.LastStatusAt = nowUTC()
 }
 
-func (m *ONVIFEventManager) incrementPulls(cameraID string) {
+func (m *ONVIFEventManager) markPollingError(cameraID string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	session, ok := m.items[cameraID]
+	if !ok {
+		return
+	}
+	session.State = "polling_error"
+	session.LastError = err.Error()
+	session.LastStatusAt = nowUTC()
+}
+
+func (m *ONVIFEventManager) incrementPulls(cameraID string, notifications int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	session, ok := m.items[cameraID]
@@ -530,9 +829,26 @@ func (m *ONVIFEventManager) incrementPulls(cameraID string) {
 		return
 	}
 	session.Pulls++
+	session.LastPollAt = nowUTC()
+	session.LastStatusAt = session.LastPollAt
+	if notifications > 0 {
+		session.Notifications += int64(notifications)
+	}
 }
 
-func (m *ONVIFEventManager) markEvents(cameraID string, count int64) {
+func (m *ONVIFEventManager) markEventsReceived(cameraID string, count int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	session, ok := m.items[cameraID]
+	if !ok {
+		return
+	}
+	session.EventsReceived += count
+	session.LastEventAt = nowUTC()
+	session.LastStatusAt = session.LastEventAt
+}
+
+func (m *ONVIFEventManager) markEventsSent(cameraID string, count int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	session, ok := m.items[cameraID]
@@ -540,7 +856,8 @@ func (m *ONVIFEventManager) markEvents(cameraID string, count int64) {
 		return
 	}
 	session.EventsSent += count
-	session.LastEventAt = nowUTC()
+	session.State = "running"
+	session.LastStatusAt = nowUTC()
 }
 
 func (m *ONVIFEventManager) sendStatus(cameraID string) {

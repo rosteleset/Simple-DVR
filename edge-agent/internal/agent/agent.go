@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -55,7 +57,11 @@ func New(configPath string) (*Agent, error) {
 func (a *Agent) Run(ctx context.Context) error {
 	a.logs.Printf("starting SesameDVR Edge Agent version=%s listen=%s", Version, a.Config().Listen)
 
+	if err := a.onvif.LoadSpool(); err != nil {
+		a.logs.Printf("ONVIF event spool load failed: %s", err)
+	}
 	go a.resources.Run(ctx, a)
+	a.syncConfiguredONVIFCollectors("startup")
 	go a.control.Run(ctx)
 
 	server := &http.Server{
@@ -134,6 +140,9 @@ func (a *Agent) UpsertCamera(camera CameraConfig) error {
 				if camera.SnapshotURL == "" {
 					camera.SnapshotURL = cfg.Cameras[i].SnapshotURL
 				}
+				if camera.RTSPTransport == "" {
+					camera.RTSPTransport = cfg.Cameras[i].RTSPTransport
+				}
 				if camera.ONVIF.Password == "" {
 					camera.ONVIF.Password = cfg.Cameras[i].ONVIF.Password
 				}
@@ -152,6 +161,9 @@ func (a *Agent) UpsertCamera(camera CameraConfig) error {
 	})
 	if err != nil {
 		return err
+	}
+	if updated, ok := a.FindCamera(camera.ID); ok {
+		a.syncCameraONVIFCollector(updated, "camera_config_changed")
 	}
 	a.sendCameraSnapshot()
 	return nil
@@ -190,6 +202,39 @@ func (a *Agent) sendCameraSnapshot() {
 	if err := a.control.SendCameraSnapshot(); err != nil && err.Error() != "control_not_connected" {
 		a.logs.Printf("camera snapshot send failed: %s", err)
 	}
+}
+
+func (a *Agent) StateDir() string {
+	configDir := filepath.Dir(a.configPath)
+	configBase := filepath.Base(configDir)
+	if strings.HasPrefix(filepath.Clean(a.configPath), "/etc/") && configBase != "." && configBase != "/" {
+		return filepath.Join("/var/lib", configBase)
+	}
+	return filepath.Join(configDir, ".sesame-dvr-edge-agent-state")
+}
+
+func (a *Agent) ONVIFSpoolPath() string {
+	return filepath.Join(a.StateDir(), "onvif-event-spool.json")
+}
+
+func (a *Agent) syncConfiguredONVIFCollectors(reason string) {
+	for _, camera := range a.Config().Cameras {
+		a.syncCameraONVIFCollector(camera, reason)
+	}
+}
+
+func (a *Agent) syncCameraONVIFCollector(camera CameraConfig, reason string) {
+	if cameraWantsONVIFCollector(camera) {
+		if err := a.onvif.Start(camera); err != nil {
+			a.logs.Printf("ONVIF auto-start skipped camera=%s reason=%s error=%s", camera.ID, reason, err)
+		}
+		return
+	}
+	a.onvif.Stop(camera.ID, reason)
+}
+
+func cameraWantsONVIFCollector(camera CameraConfig) bool {
+	return camera.Enabled && camera.ONVIF.Enabled && onvifDeviceURL(camera.ONVIF) != ""
 }
 
 func (a *Agent) StatusSnapshot(redact bool) map[string]any {

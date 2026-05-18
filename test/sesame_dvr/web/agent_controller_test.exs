@@ -1004,6 +1004,135 @@ defmodule SesameDvr.Web.AgentControllerTest do
            } = Jason.decode!(conn.resp_body)
   end
 
+  test "stream status uses live edge agent ONVIF collector status" do
+    _secret = create_enrolled_agent!("agt-live-onvif")
+
+    camera = %Config.Camera{
+      name: "agent-live-onvif-stream",
+      source: "push://agent-live-onvif-stream",
+      source_type: "push",
+      enabled: true,
+      push: %Config.Camera.Push{
+        publisher_kind: "agent",
+        stream_name: "agent-live-onvif-stream",
+        agent_id: "agt-live-onvif",
+        agent_camera_id: "cam-live-onvif",
+        onvif_events_requested: true
+      }
+    }
+
+    agent_camera = %Config.AgentCamera{
+      agent_id: "agt-live-onvif",
+      agent_camera_id: "cam-live-onvif",
+      name: "Live ONVIF",
+      rtsp_url_redacted: "rtsp://user:***@192.168.1.11/stream1"
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | cameras: [camera | config.cameras],
+          agent_cameras: [agent_camera | config.agent_cameras]
+      }
+    end)
+
+    Registry.touch("agt-live-onvif", %{
+      status: "online",
+      metrics: %{
+        "onvif" => [
+          %{
+            "cameraId" => "cam-live-onvif",
+            "running" => true,
+            "mode" => "pullpoint",
+            "state" => "running",
+            "eventsSent" => 3
+          }
+        ]
+      }
+    })
+
+    conn = conn(:get, "/api/streams/agent-live-onvif-stream") |> Router.call([])
+    assert conn.status == 200
+
+    assert %{
+             "push" => %{
+               "agentCamera" => %{
+                 "onvifStatus" => %{"mode" => "pullpoint", "running" => true}
+               }
+             },
+             "onvifEventSource" => %{
+               "source" => "agent",
+               "status" => "on"
+             }
+           } = Jason.decode!(conn.resp_body)
+  end
+
+  test "stream status uses live edge agent media status" do
+    _secret = create_enrolled_agent!("agt-live-media")
+
+    camera = %Config.Camera{
+      name: "agent-live-media-stream",
+      source: "push://agent-live-media-stream",
+      source_type: "push",
+      enabled: true,
+      push: %Config.Camera.Push{
+        publisher_kind: "agent",
+        stream_name: "agent-live-media-stream",
+        agent_id: "agt-live-media",
+        agent_camera_id: "cam-live-media"
+      }
+    }
+
+    agent_camera = %Config.AgentCamera{
+      agent_id: "agt-live-media",
+      agent_camera_id: "cam-live-media",
+      name: "Live Media",
+      media_status: "ready"
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | cameras: [camera | config.cameras],
+          agent_cameras: [agent_camera | config.agent_cameras]
+      }
+    end)
+
+    live_media = %{
+      "cameraId" => "cam-live-media",
+      "cameraName" => "Live Media",
+      "running" => true,
+      "backend" => "ffmpeg_process",
+      "lastError" => "RTP missed packets",
+      "nextRetry" => "2026-05-18T06:05:00Z",
+      "stats" => %{"connected" => false, "lastError" => "RTP missed packets"}
+    }
+
+    Registry.touch("agt-live-media", %{
+      status: "online",
+      metrics: %{"media" => [live_media]}
+    })
+
+    conn = conn(:get, "/api/streams/agent-live-media-stream") |> Router.call([])
+    assert conn.status == 200
+
+    assert %{
+             "push" => %{
+               "agentCamera" => %{
+                 "mediaStatus" => %{
+                   "backend" => "ffmpeg_process",
+                   "cameraId" => "cam-live-media",
+                   "lastError" => "RTP missed packets",
+                   "running" => true
+                 }
+               }
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert {:ok, [%{mediaStatus: %{"running" => true, "lastError" => "RTP missed packets"}}]} =
+             SesameDvr.EdgeAgents.cameras("agt-live-media")
+  end
+
   test "disabling an agent stops linked media and ONVIF sessions" do
     _secret = create_enrolled_agent!("agt-disable-stop")
     {:ok, agent} = Store.fetch_agent("agt-disable-stop")
@@ -1568,6 +1697,32 @@ defmodule SesameDvr.Web.AgentControllerTest do
              Jason.decode!(duplicate_conn.resp_body)
 
     assert %{total: 2} = EventStore.list(device_id, %{"events" => "true"})
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | agent_cameras: [
+            %Config.AgentCamera{
+              agent_id: "agt-events",
+              agent_camera_id: "cam-a",
+              name: "Agent Camera A",
+              onvif_status: "online"
+            }
+            | config.agent_cameras
+          ]
+      }
+    end)
+
+    list_conn =
+      conn(:get, "/api/agents/agt-events/cameras/cam-a/onvif/events?events=true")
+      |> Router.call([])
+
+    assert list_conn.status == 200
+
+    assert %{"deviceId" => ^device_id, "total" => 2, "events" => events} =
+             Jason.decode!(list_conn.resp_body)
+
+    assert Enum.any?(events, &(&1["agentCameraId"] == "cam-a"))
 
     config = Store.get()
 

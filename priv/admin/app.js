@@ -131,6 +131,7 @@
     agentCreatingNew: false,
     agentFormDirty: false,
     agentCameras: [],
+    agentOnvifEventsByCamera: {},
     agentCommands: [],
     agentLogs: [],
     pushAgentCameras: [],
@@ -379,6 +380,8 @@
     agentNetwork: document.getElementById("agent-network"),
     agentCameraCount: document.getElementById("agent-camera-count"),
     agentCameras: document.getElementById("agent-cameras"),
+    agentOnvifCount: document.getElementById("agent-onvif-count"),
+    agentOnvifStatus: document.getElementById("agent-onvif-status"),
     agentCommands: document.getElementById("agent-commands"),
     agentLogs: document.getElementById("agent-logs"),
     scanOnvif: document.getElementById("scan-onvif"),
@@ -3711,6 +3714,8 @@
         filter: `agent:${status}`,
         title: agent.id ? `${agent.name || agent.id} · ${status}` : "Edge Agent publisher"
       });
+      const mediaTag = agentMediaStatusTagSpec(push);
+      if (mediaTag) specs.push(mediaTag);
     }
 
     specs.push({
@@ -3722,6 +3727,29 @@
         : "waiting for RTMP publisher"
     });
     return specs;
+  }
+
+  function agentMediaStatusTagSpec(push) {
+    const camera = push && push.agentCamera ? push.agentCamera : null;
+    const media = camera && camera.mediaStatus ? camera.mediaStatus : null;
+    if (!media) return null;
+
+    const state = agentMediaState(media);
+    if (!state || state === "ready") return null;
+
+    const title = agentMediaStatusTitle(media, camera);
+    const status =
+      state === "connected" || state === "running" ? "good" :
+      state === "retrying" || state === "stopped" ? "warn" :
+      state === "error" ? "bad" :
+      "media";
+
+    return {
+      label: `agent media ${state}`,
+      status,
+      filter: `agent-media:${state}`,
+      title
+    };
   }
 
   function onvifTagSpec(stream) {
@@ -3769,7 +3797,7 @@
     const titleParts = [`ONVIF events: ${sourceLabel} ${stateLabel}`];
     if (agentCamera) {
       titleParts.push(agentCamera.name || agentCamera.agentCameraId || "");
-      if (agentCamera.onvifStatus) titleParts.push(agentCamera.onvifStatus);
+      if (agentCamera.onvifStatus) titleParts.push(agentOnvifStatusSummary(agentCamera.onvifStatus));
     }
 
     return {
@@ -5132,8 +5160,8 @@
       return;
     }
 
-    if (els.pushAgentMediaStatus) els.pushAgentMediaStatus.textContent = camera ? camera.mediaStatus || "-" : "-";
-    if (els.pushAgentOnvifStatus) els.pushAgentOnvifStatus.textContent = camera ? camera.onvifStatus || "-" : "-";
+    if (els.pushAgentMediaStatus) els.pushAgentMediaStatus.textContent = camera ? agentValueSummary(camera.mediaStatus, tr("media", "media")) || "-" : "-";
+    if (els.pushAgentOnvifStatus) els.pushAgentOnvifStatus.textContent = camera ? agentOnvifStatusSummary(camera.onvifStatus) || "-" : "-";
     if (els.pushAgentLastSeen) els.pushAgentLastSeen.textContent = camera && camera.lastSeenAt ? formatIsoDateTime(camera.lastSeenAt) : "-";
     if (els.pushAgentRtsp) {
       const rtsp = camera && camera.rtspUrlRedacted ? camera.rtspUrlRedacted : "-";
@@ -6218,6 +6246,7 @@
 
   async function loadAgentDetail(agentId, options = {}) {
     if (!agentId) {
+      state.agentOnvifEventsByCamera = {};
       renderAgentDetail(null);
       return;
     }
@@ -6230,12 +6259,35 @@
     ]);
     const agent = agentData.agent || agentById(agentId);
     state.agentCameras = Array.isArray(camerasData.cameras) ? camerasData.cameras : [];
+    state.agentOnvifEventsByCamera = await loadAgentOnvifEventSummaries(agentId, state.agentCameras);
     state.agentCommands = Array.isArray(commandsData.commands) ? commandsData.commands : [];
     state.agentLogs = Array.isArray(logsData.logs) ? logsData.logs : [];
     upsertAgent(agent);
     markAgentFormClean();
     renderAgentDetail(agent);
     if (options.renderList !== false) renderAgents();
+  }
+
+  async function loadAgentOnvifEventSummaries(agentId, cameras) {
+    const selected = (Array.isArray(cameras) ? cameras : [])
+      .filter((camera) => camera && camera.agentCameraId)
+      .slice(0, 8);
+    if (!agentId || selected.length === 0) return {};
+
+    const pairs = await Promise.all(selected.map(async (camera) => {
+      try {
+        const query = new URLSearchParams({ events: "true", pageSize: "5" });
+        const data = await api(`/api/agents/${encodeURIComponent(agentId)}/cameras/${encodeURIComponent(camera.agentCameraId)}/onvif/events?${query.toString()}`);
+        return [camera.agentCameraId, {
+          total: data.total || 0,
+          events: Array.isArray(data.events) ? data.events : []
+        }];
+      } catch (_error) {
+        return [camera.agentCameraId, null];
+      }
+    }));
+
+    return Object.fromEntries(pairs.filter(([, value]) => value));
   }
 
   function upsertAgent(agent) {
@@ -6355,7 +6407,8 @@
     setSystemOperationMessage(els.agentOperationResult, "license", licenseError);
     renderAgentEnrollment(selected);
     renderAgentNetwork(selected);
-    renderAgentCameras();
+    renderAgentCameras(selected);
+    renderAgentOnvifStatus(selected);
     renderAgentCommands();
     renderAgentLogs();
   }
@@ -6440,19 +6493,24 @@
     }
   }
 
-  function renderAgentCameras() {
+  function renderAgentCameras(agent) {
     els.agentCameraCount.textContent = String(state.agentCameras.length);
     els.agentCameras.innerHTML = "";
     if (state.agentCameras.length === 0) {
       renderAgentEmpty(els.agentCameras, tr("noAgentCameras", "Камер агент ещё не сообщил"));
       return;
     }
+    const onvifByCamera = agentOnvifStatusByCamera(agent);
     for (const camera of state.agentCameras) {
+      const onvifStatus = onvifByCamera.get(camera.agentCameraId) || camera.onvifStatus;
       const item = document.createElement("div");
       item.className = "agent-camera-item";
       item.innerHTML = "<strong></strong><span></span><small></small>";
       item.querySelector("strong").textContent = camera.name || camera.agentCameraId;
-      item.querySelector("span").textContent = [camera.mediaStatus, camera.onvifStatus].filter(Boolean).join(" · ") || "-";
+      item.querySelector("span").textContent = [
+        agentValueSummary(camera.mediaStatus, tr("media", "media")),
+        agentOnvifStatusSummary(onvifStatus)
+      ].filter(Boolean).join(" · ") || "-";
       item.querySelector("small").textContent = [
         camera.agentCameraId,
         camera.rtspUrlRedacted,
@@ -6463,6 +6521,172 @@
         .join(" · ");
       els.agentCameras.appendChild(item);
     }
+  }
+
+  function renderAgentOnvifStatus(agent) {
+    if (!els.agentOnvifStatus) return;
+    const statuses = agentOnvifStatusRows(agent);
+    els.agentOnvifCount.textContent = String(statuses.length);
+    els.agentOnvifStatus.innerHTML = "";
+    if (statuses.length === 0) {
+      renderAgentEmpty(
+        els.agentOnvifStatus,
+        agent ? tr("noAgentOnvifStatus", "ONVIF collectors ещё не запускались") : tr("selectAgent", "Выберите агента")
+      );
+      return;
+    }
+    for (const status of statuses) {
+      const item = document.createElement("div");
+      const bad = status.running === false && (status.lastError || status.state === "polling_error");
+      const warn = status.mode === "polling" || Boolean(status.nextRetry);
+      item.className = `agent-runtime-item${bad ? " is-error" : warn ? " is-warn" : ""}`;
+
+      const head = document.createElement("div");
+      head.className = "agent-runtime-line";
+      const title = document.createElement("strong");
+      title.textContent = status.cameraName || status.cameraId || status.agentCameraId || "-";
+      const pill = document.createElement("span");
+      pill.className = `pill ${status.running && !status.lastError ? "is-good" : bad ? "is-bad" : ""}`;
+      pill.textContent = agentOnvifStateLabel(status);
+      head.append(title, pill);
+
+      const meta = document.createElement("small");
+      meta.textContent = [
+        status.cameraId || status.agentCameraId,
+        status.mode ? `mode ${status.mode}` : "",
+        status.pulls != null ? `polls ${status.pulls}` : "",
+        status.notifications != null ? `notifications ${status.notifications}` : "",
+        status.eventsReceived != null ? `received ${status.eventsReceived}` : "",
+        status.eventsSent != null ? `sent ${status.eventsSent}` : "",
+        status.eventsQueued ? `queued ${status.eventsQueued}` : "",
+        status.lastPollAt ? `${tr("lastPoll", "last poll")} ${formatIsoDateTime(status.lastPollAt)}` : "",
+        status.lastEventAt ? `${tr("lastEvent", "last event")} ${formatIsoDateTime(status.lastEventAt)}` : "",
+        status.nextRetry ? `${tr("nextRetry", "next retry")} ${formatIsoDateTime(status.nextRetry)}` : ""
+      ].filter(Boolean).join(" · ");
+
+      item.append(head, meta);
+      if (status.fallbackReason) {
+        const fallback = document.createElement("small");
+        fallback.textContent = `${tr("fallbackReason", "fallback")}: ${localizeLogTimestamps(status.fallbackReason)}`;
+        item.appendChild(fallback);
+      }
+      if (status.lastError) {
+        const error = document.createElement("small");
+        error.textContent = `${tr("error", "error")}: ${localizeLogTimestamps(status.lastError)}`;
+        item.appendChild(error);
+      }
+      if (status.lastBatchAt) {
+        const batch = document.createElement("small");
+        batch.textContent = [
+          `${tr("lastBatch", "last batch")} ${formatIsoDateTime(status.lastBatchAt)}`,
+          `stored ${status.lastBatchStored || 0}`,
+          `duplicates ${status.lastBatchDuplicate || 0}`,
+          status.lastBatchFailed ? `failed ${status.lastBatchFailed}` : ""
+        ].filter(Boolean).join(" · ");
+        item.appendChild(batch);
+      }
+      const events = state.agentOnvifEventsByCamera[status.cameraId || status.agentCameraId];
+      if (events && events.events.length > 0) {
+        const latest = document.createElement("small");
+        latest.textContent = `${tr("latestEvents", "latest events")}: ` + events.events
+          .slice(0, 3)
+          .map((event) => [
+            event.eventTime ? formatIsoDateTime(event.eventTime) : event.receivedAt ? formatIsoDateTime(event.receivedAt) : "",
+            event.topic || event.eventType || "event",
+            event.motion === true ? "motion on" : event.motion === false ? "motion off" : ""
+          ].filter(Boolean).join(" "))
+          .join(" · ");
+        item.appendChild(latest);
+      }
+      els.agentOnvifStatus.appendChild(item);
+    }
+  }
+
+  function agentOnvifStatusRows(agent) {
+    const rows = [];
+    const runtime = agent && agent.runtime ? agent.runtime : {};
+    const metrics = runtime.metrics || {};
+    const active = Array.isArray(metrics.onvif) ? metrics.onvif : [];
+    for (const status of active) rows.push(status);
+
+    const existing = new Set(active.map((status) => status.cameraId || status.agentCameraId).filter(Boolean));
+    for (const camera of state.agentCameras) {
+      const id = camera.agentCameraId;
+      if (!id || existing.has(id) || !camera.onvifStatus) continue;
+      if (typeof camera.onvifStatus === "object") {
+        rows.push({ ...camera.onvifStatus, cameraId: id, cameraName: camera.name || id });
+      } else {
+        rows.push({ cameraId: id, cameraName: camera.name || id, state: String(camera.onvifStatus) });
+      }
+    }
+
+    if (agent && agent.runtime && agent.runtime.onvifStatus) {
+      rows.push({ cameraName: tr("serverDelivery", "Доставка в SesameDVR"), ...agent.runtime.onvifStatus });
+    } else if (agent && agent.onvifStatus) {
+      rows.push({ cameraName: tr("serverDelivery", "Доставка в SesameDVR"), ...agent.onvifStatus });
+    }
+    return rows;
+  }
+
+  function agentOnvifStatusByCamera(agent) {
+    const map = new Map();
+    for (const status of agentOnvifStatusRows(agent)) {
+      const id = status.cameraId || status.agentCameraId;
+      if (id) map.set(id, status);
+    }
+    return map;
+  }
+
+  function agentOnvifStateLabel(status) {
+    if (!status) return "";
+    if (typeof status === "string") return status;
+    if (status.running === true) return status.state || status.mode || "running";
+    return status.state || (status.lastError ? "error" : "stopped");
+  }
+
+  function agentOnvifStatusSummary(status) {
+    if (!status) return "";
+    if (typeof status === "string") return `ONVIF ${status}`;
+    const label = agentOnvifStateLabel(status);
+    const mode = status.mode ? `/${status.mode}` : "";
+    const events = status.eventsSent != null ? ` events ${status.eventsSent}` : "";
+    return `ONVIF ${label}${mode}${events}`;
+  }
+
+  function agentMediaState(status) {
+    if (!status) return "";
+    if (typeof status === "string") return status;
+    if (typeof status !== "object") return String(status);
+    const stats = status.stats && typeof status.stats === "object" ? status.stats : {};
+    const error = status.lastError || status.error || stats.lastError;
+    if (status.running === true && status.nextRetry) return "retrying";
+    if (status.running === true && (status.connected === true || stats.connected === true)) return "connected";
+    if (status.running === true) return "running";
+    if (error) return "error";
+    if (status.running === false) return "stopped";
+    return status.state || status.status || "";
+  }
+
+  function agentMediaStatusTitle(status, camera = null) {
+    const parts = [];
+    if (camera) parts.push(camera.name || camera.agentCameraId || "");
+    parts.push(agentValueSummary(status, tr("media", "media")));
+    if (status && typeof status === "object") {
+      if (status.startedAt) parts.push(`${tr("started", "запущено")} ${formatIsoDateTime(status.startedAt)}`);
+      if (status.nextRetry) parts.push(`${tr("nextRetry", "следующая попытка")} ${formatIsoDateTime(status.nextRetry)}`);
+      if (status.restarts != null) parts.push(`${tr("restarts", "рестартов")} ${status.restarts}`);
+    }
+    return parts.filter(Boolean).join(" · ");
+  }
+
+  function agentValueSummary(value, label) {
+    if (!value) return "";
+    if (typeof value === "string") return value;
+    if (typeof value !== "object") return String(value);
+    const state = value.state || value.status || (value.running === true ? "running" : value.running === false ? "stopped" : "");
+    const stats = value.stats && typeof value.stats === "object" ? value.stats : {};
+    const error = value.lastError || value.error || stats.lastError;
+    return [label, state, error ? `error ${error}` : ""].filter(Boolean).join(" ");
   }
 
   function renderAgentCommands() {
@@ -6593,6 +6817,7 @@
     state.selectedAgentId = state.agents[0] ? state.agents[0].id : null;
     markAgentFormClean();
     state.agentCameras = [];
+    state.agentOnvifEventsByCamera = {};
     state.agentCommands = [];
     state.agentLogs = [];
     toast(tr("agentDeleted", "Agent удалён"));

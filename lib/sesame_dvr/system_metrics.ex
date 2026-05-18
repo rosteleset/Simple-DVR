@@ -6,6 +6,8 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.EdgeAgents
+  alias SesameDvr.Ingest.PushSessionRegistry
 
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
@@ -88,8 +90,27 @@ defmodule SesameDvr.SystemMetrics do
       network: network_snapshot(),
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
+      edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
+  end
+
+  defp edge_agent_snapshot do
+    push = PushSessionRegistry.snapshot()
+    sessions = Map.get(push, :sessions) || Map.get(push, "sessions") || []
+
+    EdgeAgents.metrics()
+    |> Map.put(:pushSessions, %{
+      total: length(sessions),
+      active: Enum.count(sessions, &(Map.get(&1, :status) == "active")),
+      bytesPerSecond: sum_number_field(sessions, :bytesPerSecond),
+      packetsPerSecond: sum_number_field(sessions, :packetsPerSecond),
+      authFailures: length(Map.get(push, :authFailures) || Map.get(push, "authFailures") || [])
+    })
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
   end
 
   defp host_snapshot do
@@ -1283,6 +1304,16 @@ defmodule SesameDvr.SystemMetrics do
     |> Enum.map(&(Map.get(&1, key) || 0))
     |> Enum.sum()
   end
+
+  defp sum_number_field(items, key) do
+    Enum.reduce(items, 0, fn item, acc ->
+      acc + numeric_value(Map.get(item, key) || Map.get(item, Atom.to_string(key)))
+    end)
+  end
+
+  defp numeric_value(value) when is_integer(value) and value >= 0, do: value
+  defp numeric_value(value) when is_float(value) and value >= 0, do: value
+  defp numeric_value(_value), do: 0
 
   defp sum_memory_bytes(items) do
     items

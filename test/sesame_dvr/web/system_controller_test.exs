@@ -137,6 +137,9 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
+    assert is_map(body["edgeAgents"])
+    assert is_integer(body["edgeAgents"]["total"])
+    assert is_map(body["edgeAgents"]["pushSessions"])
     assert is_map(body["archiveOrphans"])
     assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
   end

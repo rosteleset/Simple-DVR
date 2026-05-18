@@ -94,6 +94,7 @@ SesameDVR
       "id": "garage",
       "name": "Гараж",
       "rtspUrl": "rtsp://admin:password@192.168.1.20:554/Streaming/Channels/101",
+      "rtspTransport": "tcp",
       "snapshotUrl": "http://admin:password@192.168.1.20/snapshot.jpg",
       "onvif": {
         "enabled": true,
@@ -127,6 +128,8 @@ SesameDVR
   - `name`;
   - `sourceKind`;
   - `rtspUrlRedacted`;
+  - `rtspTransport`: `tcp` по умолчанию, `udp` для камер с проблемами
+    RTSP interleaved-over-TCP;
   - `snapshotUrlRedacted`;
   - `onvifStatus`;
   - `mediaStatus`;
@@ -227,7 +230,7 @@ SesameDVR
 
 ## SesameDVR: push media ingest
 
-- [ ] Добавить абстракцию `push ingest endpoint`, отделённую от прямого
+- [x] Добавить абстракцию `push ingest endpoint`, отделённую от прямого
   RTSP-ingest.
   - [x] Добавить server-side реестр `push ingest sessions` для общей
     авторизации publish, диагностики и single-publisher lock.
@@ -344,7 +347,7 @@ SesameDVR
   - [x] сгенерировать/ротировать publish token в UI;
   - [x] показать статус последнего publisher;
   - [x] показать ошибку последней авторизации publish.
-- [ ] Для `RTMP push`, когда publisher является Edge Agent камерой:
+- [x] Для `RTMP push`, когда publisher является Edge Agent камерой:
   - [x] select agent;
   - [x] select agent camera;
   - [x] кнопка refresh cameras;
@@ -562,17 +565,18 @@ SesameDVR
   - event support.
 - [ ] ONVIF events:
   - [x] базовый PullPoint collector, если камера его поддерживает;
-  - [ ] polling fallback if needed;
-  - reconnect/backoff;
-  - event normalization.
-- [ ] Event forwarding:
+  - [x] polling fallback if needed;
+  - [x] reconnect/backoff;
+  - [x] event normalization.
+- [x] Event forwarding:
   - [x] WebSocket event batches;
-  - [ ] at-least-once delivery;
+  - [x] at-least-once delivery;
   - [x] dedupe IDs;
-  - [x] local spool while server disconnected, with bounded size.
-- [ ] Show event collector state in local UI and SesameDVR UI.
+  - [x] local spool while server disconnected, with bounded size;
+  - [x] persistent local spool across agent restart.
+- [x] Show event collector state in local UI and SesameDVR UI.
   - [x] local UI;
-  - [ ] SesameDVR UI.
+  - [x] SesameDVR UI.
 
 ## Security
 
@@ -620,13 +624,13 @@ SesameDVR
 
 ## Observability
 
-- [ ] SesameDVR metrics:
-  - connected agents;
-  - offline agents;
-  - active push sessions;
-  - push ingest bitrate;
-  - ONVIF events/sec from agents;
-  - command latency/failures.
+- [x] SesameDVR metrics:
+  - [x] connected agents;
+  - [x] offline agents;
+  - [x] active push sessions;
+  - [x] push ingest bitrate;
+  - [x] ONVIF events counters/spool from agents;
+  - [x] command queue/failure counters.
 - [x] Agent metrics:
   - CPU/RAM;
   - disk usage;
@@ -700,7 +704,7 @@ MVP should be intentionally small:
 - [x] Connect push media to archive pipeline.
 - [ ] Add one-camera manual test from direct RTMP push camera.
 - [x] Add one-camera manual test from agent.
-- [ ] Add stream card/status diagnostics.
+- [x] Add stream card/status diagnostics.
 
 ### Phase 4: Agent RTSP forwarding
 
@@ -714,14 +718,14 @@ MVP should be intentionally small:
 ### Phase 5: ONVIF via agent
 
 - [x] Add agent ONVIF config and scan.
-- [ ] Add PullPoint/polling collector.
+- [x] Add PullPoint/polling collector.
   - [x] PullPoint collector;
-  - [ ] polling fallback.
+  - [x] polling fallback.
 - [x] Add event forwarding to SesameDVR.
 - [x] Connect events to existing `Onvif.EventStore`.
-- [ ] Show status/events in UI.
+- [x] Show status/events in UI.
   - [x] local Agent UI;
-  - [ ] SesameDVR UI.
+  - [x] SesameDVR UI.
 
 ### Phase 6: Product hardening
 

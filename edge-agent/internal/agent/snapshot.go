@@ -254,11 +254,12 @@ func (m *SnapshotManager) fetchRTSPSnapshot(ctx context.Context, camera CameraCo
 	if ffmpegPath == "" {
 		ffmpegPath = "ffmpeg"
 	}
+	rtspTransport := normalizeRTSPTransport(camera.RTSPTransport)
 	args := []string{
 		"-hide_banner",
 		"-loglevel", "error",
 		"-nostdin",
-		"-rtsp_transport", "tcp",
+		"-rtsp_transport", rtspTransport,
 		"-timeout", "1500000",
 		"-i", camera.RTSPURL,
 		"-frames:v", "1",

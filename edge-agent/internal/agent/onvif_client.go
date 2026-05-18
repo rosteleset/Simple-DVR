@@ -180,6 +180,8 @@ func soapEnvelopeWithHeader(username string, password string, extraHeader string
 		` xmlns:tds="http://www.onvif.org/ver10/device/wsdl"` +
 		` xmlns:trt="http://www.onvif.org/ver10/media/wsdl"` +
 		` xmlns:tev="http://www.onvif.org/ver10/events/wsdl"` +
+		` xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"` +
+		` xmlns:tns1="http://www.onvif.org/ver10/topics"` +
 		` xmlns:wsa="http://www.w3.org/2005/08/addressing">` +
 		`<s:Header>` + wsSecurityHeader(username, password) + extraHeader + `</s:Header>` +
 		`<s:Body>` + body + `</s:Body>` +

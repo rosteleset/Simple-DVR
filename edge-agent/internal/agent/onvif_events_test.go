@@ -1,6 +1,10 @@
 package agent
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestParseSubscriptionAddress(t *testing.T) {
 	xml := []byte(`<?xml version="1.0"?>
@@ -20,6 +24,32 @@ func TestParseSubscriptionAddress(t *testing.T) {
 	want := "http://192.168.8.97:1024/event-1024_1024"
 	if got != want {
 		t.Fatalf("parseSubscriptionAddress() = %q, want %q", got, want)
+	}
+}
+
+func TestParseSubscriptionReferenceParameters(t *testing.T) {
+	xml := []byte(`<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+  xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+  xmlns:wsa="http://www.w3.org/2005/08/addressing">
+  <s:Body>
+    <tev:CreatePullPointSubscriptionResponse>
+      <tev:SubscriptionReference>
+        <wsa:Address>http://192.168.8.97:1024/event-1024_1024</wsa:Address>
+        <wsa:ReferenceParameters>
+          <tev:SubscriptionId>sub-1</tev:SubscriptionId>
+        </wsa:ReferenceParameters>
+      </tev:SubscriptionReference>
+    </tev:CreatePullPointSubscriptionResponse>
+  </s:Body>
+</s:Envelope>`)
+
+	got := parseSubscriptionReferenceParameters(xml)
+	if got == "" {
+		t.Fatalf("parseSubscriptionReferenceParameters() is empty")
+	}
+	if got != "<tev:SubscriptionId>sub-1</tev:SubscriptionId>" {
+		t.Fatalf("parseSubscriptionReferenceParameters() = %q", got)
 	}
 }
 
@@ -50,7 +80,10 @@ func TestParseONVIFEventMessages(t *testing.T) {
   </s:Body>
 </s:Envelope>`)
 
-	events := parseONVIFEventMessages(xml, "garage")
+	events, notifications := parseONVIFEventMessagesWithCount(xml, "garage")
+	if notifications != 1 {
+		t.Fatalf("notifications = %d, want 1", notifications)
+	}
 	if len(events) != 1 {
 		t.Fatalf("len(events) = %d, want 1", len(events))
 	}
@@ -92,5 +125,54 @@ func TestONVIFEventSpoolIsBounded(t *testing.T) {
 	}
 	if status.QueuedBatches != 0 {
 		t.Fatalf("QueuedBatches = %d, want oversized batch dropped as a whole", status.QueuedBatches)
+	}
+}
+
+func TestONVIFEventSpoolPersistsAndLoads(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	agent := &Agent{configPath: configPath, logs: NewRingLogger(10)}
+	manager := NewONVIFEventManager(agent)
+	events := []AgentONVIFEvent{
+		{AgentCameraID: "garage", EventID: "event-1", EventType: "motion"},
+		{AgentCameraID: "garage", EventID: "event-2", EventType: "motion"},
+	}
+
+	manager.spoolEvents("garage", events)
+	if _, err := os.Stat(agent.ONVIFSpoolPath()); err != nil {
+		t.Fatalf("spool file was not written: %v", err)
+	}
+
+	loaded := NewONVIFEventManager(agent)
+	if err := loaded.LoadSpool(); err != nil {
+		t.Fatalf("LoadSpool() error = %v", err)
+	}
+	status := loaded.SpoolStatus()
+	if status.QueuedBatches != 1 || status.QueuedEvents != 2 {
+		t.Fatalf("loaded status = %#v, want one batch with two events", status)
+	}
+
+	batch, ok := loaded.peekSpool()
+	if !ok {
+		t.Fatalf("loaded spool is empty")
+	}
+	if batch.CameraID != "garage" || len(batch.Events) != 2 || batch.Events[0].EventID != "event-1" {
+		t.Fatalf("loaded batch = %#v", batch)
+	}
+}
+
+func TestONVIFEventSpoolFileRemovedWhenEmpty(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	agent := &Agent{configPath: configPath, logs: NewRingLogger(10)}
+	manager := NewONVIFEventManager(agent)
+
+	manager.spoolEvents("garage", []AgentONVIFEvent{{AgentCameraID: "garage", EventID: "event-1"}})
+	manager.dropSpoolHead()
+
+	if _, err := os.Stat(agent.ONVIFSpoolPath()); !os.IsNotExist(err) {
+		t.Fatalf("spool file still exists or stat failed unexpectedly: %v", err)
+	}
+	status := manager.SpoolStatus()
+	if status.QueuedEvents != 0 || status.QueuedBatches != 0 {
+		t.Fatalf("status = %#v, want empty spool", status)
 	}
 }

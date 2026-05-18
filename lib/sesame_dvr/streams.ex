@@ -556,14 +556,17 @@ defmodule SesameDvr.Streams do
         %{agentId: agent_id, agentCameraId: agent_camera_id, status: "not_found"}
 
       camera ->
+        live_onvif_status = EdgeAgents.camera_onvif_status(agent_id, agent_camera_id)
+        live_media_status = EdgeAgents.camera_media_status(agent_id, agent_camera_id)
+
         %{
           agentId: camera.agent_id,
           agentCameraId: camera.agent_camera_id,
           name: camera.name,
           sourceKind: camera.source_kind,
           rtspUrlRedacted: camera.rtsp_url_redacted,
-          onvifStatus: camera.onvif_status,
-          mediaStatus: camera.media_status,
+          onvifStatus: live_onvif_status || camera.onvif_status,
+          mediaStatus: live_media_status || camera.media_status,
           lastSeenAt: camera.last_seen_at
         }
         |> drop_nil_values()
@@ -585,7 +588,7 @@ defmodule SesameDvr.Streams do
     agent = Map.get(push, :agent) || %{}
     camera = Map.get(push, :agentCamera) || %{}
     agent_status = Map.get(agent, :status)
-    camera_status = Map.get(camera, :onvifStatus)
+    camera_status = Map.get(camera, :onvifStatus) |> agent_onvif_event_state()
 
     cond do
       Map.get(push, :onvifEventsRequested) != true ->
@@ -636,6 +639,21 @@ defmodule SesameDvr.Streams do
 
   defp onvif_event_source(%Camera{}, _status, _push),
     do: %{source: "none", status: "disabled"}
+
+  defp agent_onvif_event_state(%{} = status) do
+    state = Map.get(status, "state") || Map.get(status, :state)
+    running = Map.get(status, "running") || Map.get(status, :running)
+    last_error = Map.get(status, "lastError") || Map.get(status, :lastError)
+
+    cond do
+      running == true and (is_nil(last_error) or last_error == "") -> "running"
+      state in ["running", "queued"] -> "running"
+      state in ["stopped", "disabled", "off"] -> "disabled"
+      true -> "offline"
+    end
+  end
+
+  defp agent_onvif_event_state(status), do: status
 
   defp onvif_statuses(config) do
     devices = Map.get(config, :onvif_devices, [])

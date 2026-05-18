@@ -34,6 +34,7 @@ func TestFFmpegProcessArgsNormalizeRTSPTimestampsForRTMP(t *testing.T) {
 	})
 
 	assertArgAbsent(t, args, "-use_wallclock_as_timestamps")
+	assertArgPair(t, args, "-rtsp_transport", "tcp")
 	assertArgPair(t, args, "-fflags", "+genpts+igndts+discardcorrupt")
 	assertArgPair(t, args, "-avoid_negative_ts", "make_zero")
 	assertArgPair(t, args, "-max_interleave_delta", "0")
@@ -58,6 +59,22 @@ func TestFFmpegProcessArgsCanRewriteBrokenRTMPTimestamps(t *testing.T) {
 	assertArgAbsent(t, args, "-use_wallclock_as_timestamps")
 	assertArgAbsent(t, args, "0:a:0?")
 	assertArgPair(t, args, "-c", "copy")
+}
+
+func TestFFmpegProcessArgsCanUseUDPRTSPTransport(t *testing.T) {
+	args := ffmpegProcessArgs(MediaRunRequest{
+		Config: Config{FFmpegPath: "ffmpeg"},
+		Camera: CameraConfig{
+			ID:            "cam-a",
+			RTSPURL:       "rtsp://camera.local/stream1",
+			RTSPTransport: "udp",
+		},
+		PublishURL: "rtmp://dvr.example.com/push/cam-a?token=secret",
+	})
+
+	assertArgPair(t, args, "-rtsp_transport", "udp")
+	assertArgPair(t, args, "-buffer_size", "2097152")
+	assertArgPair(t, args, "-reorder_queue_size", "1024")
 }
 
 func TestRedactLogLineRedactsURLUserInfo(t *testing.T) {

@@ -35,6 +35,7 @@ type CameraConfig struct {
 	ID                      string      `json:"id"`
 	Name                    string      `json:"name"`
 	RTSPURL                 string      `json:"rtspUrl"`
+	RTSPTransport           string      `json:"rtspTransport,omitempty"`
 	SnapshotURL             string      `json:"snapshotUrl,omitempty"`
 	Enabled                 bool        `json:"enabled"`
 	ForwardingEnabled       bool        `json:"forwardingEnabled"`
@@ -73,6 +74,7 @@ type PublicCameraConfig struct {
 	SourceKind              string            `json:"sourceKind"`
 	RTSPURL                 string            `json:"rtspUrl"`
 	RTSPURLRedacted         string            `json:"rtspUrlRedacted"`
+	RTSPTransport           string            `json:"rtspTransport"`
 	SnapshotURL             string            `json:"snapshotUrl,omitempty"`
 	SnapshotURLRedacted     string            `json:"snapshotUrlRedacted,omitempty"`
 	Enabled                 bool              `json:"enabled"`
@@ -169,6 +171,7 @@ func normalizeConfig(cfg *Config) {
 		if cfg.Cameras[i].RTMPTimestampRewriteFPS > 120 {
 			cfg.Cameras[i].RTMPTimestampRewriteFPS = 120
 		}
+		cfg.Cameras[i].RTSPTransport = normalizeRTSPTransport(cfg.Cameras[i].RTSPTransport)
 	}
 }
 
@@ -201,6 +204,7 @@ func (camera CameraConfig) Public() PublicCameraConfig {
 		SourceKind:              "rtsp",
 		RTSPURL:                 redactURL(camera.RTSPURL),
 		RTSPURLRedacted:         redactURL(camera.RTSPURL),
+		RTSPTransport:           normalizeRTSPTransport(camera.RTSPTransport),
 		SnapshotURL:             redactURL(camera.SnapshotURL),
 		SnapshotURLRedacted:     redactURL(camera.SnapshotURL),
 		Enabled:                 camera.Enabled,
@@ -214,6 +218,15 @@ func (camera CameraConfig) Public() PublicCameraConfig {
 			Username: camera.ONVIF.Username,
 			Password: redactedSecret(camera.ONVIF.Password),
 		},
+	}
+}
+
+func normalizeRTSPTransport(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "udp":
+		return "udp"
+	default:
+		return "tcp"
 	}
 }
 

@@ -87,19 +87,28 @@ func (r *FFmpegProcessRunner) Run(ctx context.Context, req MediaRunRequest) erro
 
 func ffmpegProcessArgs(req MediaRunRequest) []string {
 	camera := req.Camera
+	rtspTransport := normalizeRTSPTransport(camera.RTSPTransport)
 	args := []string{
 		"-hide_banner",
 		"-loglevel", "warning",
 		"-nostats",
 		"-progress", "pipe:1",
-		"-rtsp_transport", "tcp",
+		"-rtsp_transport", rtspTransport,
 		"-timeout", "5000000",
 		"-fflags", "+genpts+igndts+discardcorrupt",
 		"-analyzeduration", "5000000",
 		"-probesize", "5000000",
+	}
+	if rtspTransport == "udp" {
+		args = append(args,
+			"-buffer_size", "2097152",
+			"-reorder_queue_size", "1024",
+		)
+	}
+	args = append(args,
 		"-i", camera.RTSPURL,
 		"-map", "0:v:0?",
-	}
+	)
 	if camera.RTMPTimestampRewriteFPS > 0 {
 		fps := camera.RTMPTimestampRewriteFPS
 		filter := fmt.Sprintf(

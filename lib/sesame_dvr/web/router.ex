@@ -260,6 +260,10 @@ defmodule SesameDvr.Web.Router do
     AgentController.snapshot(conn, id, camera_id)
   end
 
+  get "/api/agents/:id/cameras/:camera_id/onvif/events" do
+    AgentController.camera_onvif_events(conn, id, camera_id)
+  end
+
   post "/api/agents/:id/onvif/events/batch" do
     AgentController.onvif_events_batch(conn, id)
   end

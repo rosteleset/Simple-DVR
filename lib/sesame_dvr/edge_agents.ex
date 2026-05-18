@@ -39,11 +39,59 @@ defmodule SesameDvr.EdgeAgents do
   def cameras(agent_id) when is_binary(agent_id) do
     case Store.fetch_agent(agent_id) do
       {:ok, _agent} ->
-        {:ok, Enum.map(Store.agent_cameras(agent_id), &agent_camera_public/1)}
+        runtime = Registry.status(agent_id) || %{}
+
+        {:ok,
+         agent_id
+         |> Store.agent_cameras()
+         |> Enum.map(&agent_camera_public(&1, runtime))}
 
       :error ->
         {:error, :not_found}
     end
+  end
+
+  def metrics do
+    statuses = Registry.snapshot()
+    agents = Store.agents()
+    cameras = Store.agent_cameras()
+
+    base = %{
+      total: length(agents),
+      enabled: Enum.count(agents, & &1.enabled),
+      disabled: Enum.count(agents, &(not &1.enabled)),
+      cameras: length(cameras),
+      online: 0,
+      offline: 0,
+      statusDisabled: 0,
+      unknown: 0,
+      activeMediaSessions: 0,
+      activeOnvifCollectors: 0,
+      queuedCommands: 0,
+      activeCommands: 0,
+      failedCommands: 0,
+      onvifEventsSent: 0,
+      onvifEventsQueued: 0
+    }
+
+    Enum.reduce(agents, base, fn agent, acc ->
+      runtime = Map.get(statuses, agent.id) || %{}
+      status = agent_status(agent, runtime)
+      commands = map_get(runtime, :commands) || []
+
+      acc
+      |> Map.update!(status_bucket(status), &(&1 + 1))
+      |> Map.update!(:activeMediaSessions, &(&1 + active_media_sessions(runtime)))
+      |> Map.update!(:activeOnvifCollectors, &(&1 + active_onvif_collectors(runtime)))
+      |> Map.update!(:queuedCommands, &(&1 + command_count(commands, ["queued"])))
+      |> Map.update!(:activeCommands, &(&1 + command_count(commands, ["sent", "acked"])))
+      |> Map.update!(
+        :failedCommands,
+        &(&1 + command_count(commands, ["failed", "timed_out", "offline"]))
+      )
+      |> Map.update!(:onvifEventsSent, &(&1 + onvif_events_sent(runtime)))
+      |> Map.update!(:onvifEventsQueued, &(&1 + onvif_events_queued(runtime)))
+    end)
   end
 
   def create(raw) when is_map(raw) do
@@ -384,6 +432,43 @@ defmodule SesameDvr.EdgeAgents do
     "agent.#{agent_id}.#{agent_camera_id}"
   end
 
+  def onvif_events(agent_id, agent_camera_id, params \\ %{})
+      when is_binary(agent_id) and is_binary(agent_camera_id) do
+    with {:ok, _agent} <- fetch_config_agent(agent_id),
+         {:ok, _camera} <- fetch_agent_camera(agent_id, agent_camera_id) do
+      device_id = onvif_device_id(agent_id, agent_camera_id)
+
+      {:ok,
+       device_id
+       |> EventStore.list(params)
+       |> Map.put(:retentionDays, SesameDvr.onvif_event_retention_days())}
+    end
+  end
+
+  def camera_onvif_status(agent_id, agent_camera_id)
+      when is_binary(agent_id) and is_binary(agent_camera_id) do
+    runtime = Registry.status(agent_id) || %{}
+
+    direct =
+      runtime
+      |> map_get(:onvifStatus)
+      |> onvif_status_for_camera(agent_camera_id)
+
+    direct ||
+      runtime
+      |> map_get(:metrics)
+      |> map_get("onvif")
+      |> find_onvif_status(agent_camera_id)
+  end
+
+  def camera_media_status(agent_id, agent_camera_id)
+      when is_binary(agent_id) and is_binary(agent_camera_id) do
+    runtime = Registry.status(agent_id) || %{}
+
+    runtime
+    |> media_status_from_runtime(agent_camera_id)
+  end
+
   defp enrollment_update(%Agent{} = agent, secret, raw) do
     %{
       agent
@@ -442,6 +527,154 @@ defmodule SesameDvr.EdgeAgents do
       :error -> {:error, :not_found}
     end
   end
+
+  defp fetch_agent_camera(agent_id, agent_camera_id) do
+    Store.agent_cameras(agent_id)
+    |> Enum.find(&(&1.agent_camera_id == agent_camera_id))
+    |> case do
+      %AgentCamera{} = camera -> {:ok, camera}
+      nil -> {:error, :not_found}
+    end
+  end
+
+  defp onvif_status_for_camera(nil, _agent_camera_id), do: nil
+
+  defp onvif_status_for_camera(status, agent_camera_id) when is_map(status) do
+    camera_id = map_get(status, "cameraId") || map_get(status, "agentCameraId")
+
+    cond do
+      camera_id == agent_camera_id ->
+        map_get(status, "status") || status
+
+      true ->
+        nil
+    end
+  end
+
+  defp onvif_status_for_camera(_status, _agent_camera_id), do: nil
+
+  defp find_onvif_status(statuses, agent_camera_id) when is_list(statuses) do
+    Enum.find(statuses, fn status ->
+      is_map(status) and
+        (map_get(status, "cameraId") == agent_camera_id or
+           map_get(status, "agentCameraId") == agent_camera_id)
+    end)
+  end
+
+  defp find_onvif_status(_statuses, _agent_camera_id), do: nil
+
+  defp media_status_from_runtime(runtime, agent_camera_id) do
+    direct =
+      runtime
+      |> map_get(:mediaStatus)
+      |> media_status_for_camera(agent_camera_id)
+
+    direct ||
+      runtime
+      |> map_get(:metrics)
+      |> map_get("media")
+      |> find_media_status(agent_camera_id)
+  end
+
+  defp media_status_for_camera(nil, _agent_camera_id), do: nil
+
+  defp media_status_for_camera(status, agent_camera_id) when is_map(status) do
+    camera_id = map_get(status, "cameraId") || map_get(status, "agentCameraId")
+    if camera_id == agent_camera_id, do: status, else: nil
+  end
+
+  defp media_status_for_camera(_status, _agent_camera_id), do: nil
+
+  defp find_media_status(statuses, agent_camera_id) when is_list(statuses) do
+    Enum.find(statuses, fn status ->
+      is_map(status) and
+        (map_get(status, "cameraId") == agent_camera_id or
+           map_get(status, "agentCameraId") == agent_camera_id)
+    end)
+  end
+
+  defp find_media_status(_statuses, _agent_camera_id), do: nil
+
+  defp status_bucket("online"), do: :online
+  defp status_bucket("offline"), do: :offline
+  defp status_bucket("disabled"), do: :statusDisabled
+  defp status_bucket(_status), do: :unknown
+
+  defp active_media_sessions(runtime) do
+    case map_get(runtime, :activeMediaSessions) do
+      value when is_integer(value) and value >= 0 ->
+        value
+
+      _other ->
+        runtime
+        |> map_get(:metrics)
+        |> map_get("media")
+        |> count_running_statuses()
+    end
+  end
+
+  defp active_onvif_collectors(runtime) do
+    case map_get(runtime, :activeOnvifCollectors) do
+      value when is_integer(value) and value >= 0 ->
+        value
+
+      _other ->
+        runtime
+        |> map_get(:metrics)
+        |> map_get("onvif")
+        |> count_running_statuses()
+    end
+  end
+
+  defp count_running_statuses(statuses) when is_list(statuses) do
+    Enum.count(statuses, &(is_map(&1) and map_get(&1, :running) == true))
+  end
+
+  defp count_running_statuses(_statuses), do: 0
+
+  defp command_count(commands, statuses) when is_list(commands) do
+    Enum.count(commands, fn command ->
+      is_map(command) and map_get(command, :status) in statuses
+    end)
+  end
+
+  defp command_count(_commands, _statuses), do: 0
+
+  defp onvif_events_sent(runtime) do
+    runtime
+    |> map_get(:metrics)
+    |> map_get("onvif")
+    |> sum_status_field(:eventsSent)
+  end
+
+  defp onvif_events_queued(runtime) do
+    runtime
+    |> map_get(:metrics)
+    |> map_get("onvifEventSpool")
+    |> map_get(:queuedEvents)
+    |> non_negative_int()
+  end
+
+  defp sum_status_field(statuses, key) when is_list(statuses) do
+    Enum.reduce(statuses, 0, fn status, acc ->
+      acc + non_negative_int(map_get(status, key))
+    end)
+  end
+
+  defp sum_status_field(_statuses, _key), do: 0
+
+  defp non_negative_int(value) when is_integer(value) and value >= 0, do: value
+  defp non_negative_int(_value), do: 0
+
+  defp map_get(map, key) when is_map(map) and is_atom(key) do
+    if Map.has_key?(map, key), do: Map.get(map, key), else: Map.get(map, Atom.to_string(key))
+  end
+
+  defp map_get(map, key) when is_map(map) do
+    if Map.has_key?(map, key), do: Map.get(map, key), else: Map.get(map, to_string(key))
+  end
+
+  defp map_get(_map, _key), do: nil
 
   defp normalize_onvif_event_batch(agent_id, raw) do
     default_agent_camera_id = normalized_string(raw["agentCameraId"])
@@ -1107,7 +1340,22 @@ defmodule SesameDvr.EdgeAgents do
   defp configured_status(%Agent{status: status}) when is_binary(status), do: status
   defp configured_status(_agent), do: "offline"
 
-  defp agent_camera_public(%AgentCamera{} = camera) do
+  defp agent_camera_public(%AgentCamera{} = camera, runtime_status \\ nil) do
+    runtime_status = runtime_status || %{}
+    live_media_status = media_status_from_runtime(runtime_status, camera.agent_camera_id)
+
+    live_onvif_status =
+      runtime_status
+      |> map_get(:onvifStatus)
+      |> onvif_status_for_camera(camera.agent_camera_id)
+
+    live_onvif_status =
+      live_onvif_status ||
+        runtime_status
+        |> map_get(:metrics)
+        |> map_get("onvif")
+        |> find_onvif_status(camera.agent_camera_id)
+
     %{
       agentId: camera.agent_id,
       agentCameraId: camera.agent_camera_id,
@@ -1116,8 +1364,8 @@ defmodule SesameDvr.EdgeAgents do
       rtspUrlRedacted: camera.rtsp_url_redacted,
       snapshotUrlRedacted: camera.snapshot_url_redacted,
       rtmpTimestampRewriteFps: camera.rtmp_timestamp_rewrite_fps,
-      onvifStatus: camera.onvif_status,
-      mediaStatus: camera.media_status,
+      onvifStatus: live_onvif_status || camera.onvif_status,
+      mediaStatus: live_media_status || camera.media_status,
       lastSeenAt: camera.last_seen_at
     }
   end

@@ -45,10 +45,14 @@
 - Базовый ONVIF PullPoint collector:
   - `CreatePullPointSubscription`;
   - периодический `PullMessages`;
+  - fallback polling через короткоживущую subscription +
+    `SetSynchronizationPoint`, если постоянный PullPoint loop срывается;
   - reconnect/backoff;
   - отправка `onvif_events_batch` в SesameDVR по control WebSocket.
-- Bounded in-memory spool для ONVIF events на время WAN/control disconnect
-  со счётчиками queued/dropped в статусе.
+- Bounded persistent spool для ONVIF events на время WAN/control disconnect:
+  события пишутся в state-dir агента, восстанавливаются после рестарта и
+  отправляются повторно до подтверждённой доставки; dedupe выполняется по
+  `eventId`.
 - Resource monitor:
   - CPU/load;
   - RAM;
@@ -71,7 +75,6 @@
 ## Что ещё не реализовано
 
 - Реализация `native_ffmpeg` backend без внешнего процесса `ffmpeg`.
-- ONVIF polling fallback для камер без PullPoint.
 - Расширенная нормализация ONVIF events.
 - Managed update агента с SesameDVR.
 
@@ -217,7 +220,7 @@ rtmp://dvr.example.com/push/agent-garage?token=<publishToken>
 в режиме stream copy:
 
 ```text
-ffmpeg -rtsp_transport tcp -timeout 5000000 \
+ffmpeg -rtsp_transport <rtspTransport> -timeout 5000000 \
   -fflags +genpts+igndts+discardcorrupt \
   -analyzeduration 5000000 -probesize 5000000 \
   -i <rtspUrl> -map 0:v:0? -map 0:a:0? -c copy \
@@ -230,7 +233,9 @@ ffmpeg -rtsp_transport tcp -timeout 5000000 \
 немонотонными DTS, можно включить `rtmpTimestampRewriteFps` в camera config.
 Тогда агент добавит `-bsf:v setts=...`, перепишет video PTS/DTS без
 перекодирования и отключит audio в RTMP publish, чтобы не публиковать второй
-битый таймлайн.
+битый таймлайн. По умолчанию `rtspTransport=tcp`; для камер, которые ломают
+RTSP-over-TCP interleaved поток (`CSeq ... expected, ... received`), можно
+поставить `rtspTransport=udp` в настройках конкретной камеры.
 
 Активная media session живёт до команды `stop_media`. Если `ffmpeg` завершился
 из-за сетевого обрыва или EOF, агент перезапускает runner с exponential backoff

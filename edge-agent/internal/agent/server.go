@@ -597,6 +597,12 @@ const indexHTML = `<!doctype html>
           <label>ID <input id="camId"></label>
           <label>Name <input id="camName"></label>
           <label>RTSP URL <input id="camRtsp"></label>
+          <label>RTSP transport
+            <select id="camRtspTransport">
+              <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
+            </select>
+          </label>
           <label>Snapshot URL <input id="camSnapshotUrl" placeholder="http://camera/snapshot.jpg"></label>
           <label>RTMP timestamp rewrite FPS <input id="camRtmpTimestampRewriteFps" type="number" min="0" max="120" step="0.001" placeholder="0 = disabled"></label>
           <label>ONVIF host <input id="camOnvifHost"></label>
@@ -714,10 +720,12 @@ function renderOnvifStatus(items, spool, discovery) {
   const spoolText = spool && spool.queuedEvents ? '<div class="muted">spool ' + (spool.queuedEvents || 0) + ' queued / ' + (spool.droppedEvents || 0) + ' dropped</div>' : '';
   const discoveryText = discovery && discovery.lastScanAt ? '<div class="muted">discovery ' + (discovery.candidates || []).length + ' candidates · ' + esc(formatIsoDateTime(discovery.lastScanAt)) + '</div>' : '';
   if (!items.length) return summary + spoolText + discoveryText;
-  return '<div>' + summary + '</div><table style="margin-top:8px"><thead><tr><th>Camera</th><th>State</th><th>Pulls</th><th>Events</th><th>Error</th></tr></thead><tbody>' +
+  return '<div>' + summary + '</div><table style="margin-top:8px"><thead><tr><th>Camera</th><th>Mode</th><th>State</th><th>Polls</th><th>Events</th><th>Error</th></tr></thead><tbody>' +
     items.map(item => {
       const state = item.running ? (item.nextRetry ? 'retry' : 'running') : 'stopped';
-      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(state) + '</td><td>' + (item.pulls || 0) + '</td><td>' + (item.eventsSent || 0) + '</td><td>' + esc(localizeLogTimestamps(item.lastError || '')) + '</td></tr>';
+      const mode = item.mode || '';
+      const eventText = (item.eventsSent || 0) + ' sent / ' + (item.eventsReceived || 0) + ' received';
+      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(mode) + '</td><td>' + esc(item.state || state) + '</td><td>' + (item.pulls || 0) + '</td><td>' + esc(eventText) + '</td><td>' + esc(localizeLogTimestamps(item.lastError || item.fallbackReason || '')) + '</td></tr>';
     }).join('') + '</tbody></table>' + spoolText + discoveryText;
 }
 
@@ -808,8 +816,8 @@ function renderCameras(cameras) {
     root.innerHTML = '<p class="muted">Камер пока нет.</p>';
     return;
   }
-  root.innerHTML = '<table><thead><tr><th>ID</th><th>Name</th><th>RTSP</th><th>Timestamp</th><th>ONVIF</th><th></th></tr></thead><tbody>' +
-    cameras.map(c => '<tr><td><code>' + esc(c.id) + '</code></td><td>' + esc(c.name) + '</td><td>' + esc(c.rtspUrl) + '</td><td>' + esc(c.rtmpTimestampRewriteFps ? c.rtmpTimestampRewriteFps + ' fps' : '-') + '</td><td>' + esc(c.onvif.host || '') + '</td><td class="row">' +
+  root.innerHTML = '<table><thead><tr><th>ID</th><th>Name</th><th>RTSP</th><th>Transport</th><th>Timestamp</th><th>ONVIF</th><th></th></tr></thead><tbody>' +
+    cameras.map(c => '<tr><td><code>' + esc(c.id) + '</code></td><td>' + esc(c.name) + '</td><td>' + esc(c.rtspUrl) + '</td><td>' + esc((c.rtspTransport || 'tcp').toUpperCase()) + '</td><td>' + esc(c.rtmpTimestampRewriteFps ? c.rtmpTimestampRewriteFps + ' fps' : '-') + '</td><td>' + esc(c.onvif.host || '') + '</td><td class="row">' +
       '<button onclick="testCamera(\'' + escAttr(c.id) + '\')">Test</button>' +
       '<button onclick="testOnvif(\'' + escAttr(c.id) + '\')">ONVIF</button>' +
       '<button onclick="testSnapshot(\'' + escAttr(c.id) + '\')">Snapshot</button>' +
@@ -822,6 +830,7 @@ function renderCameras(cameras) {
 
 function showCameraForm() {
   document.getElementById('cameraForm').hidden = false;
+  if (!value('camRtspTransport')) setValue('camRtspTransport', 'tcp');
   if (!value('camOnvifPort')) setValue('camOnvifPort', 80);
   if (!value('camOnvifPath')) setValue('camOnvifPath', '/onvif/device_service');
 }
@@ -837,6 +846,7 @@ function editCamera(id) {
   setValue('camId', camera.id);
   setValue('camName', camera.name);
   setValue('camRtsp', '');
+  setValue('camRtspTransport', camera.rtspTransport || 'tcp');
   setValue('camSnapshotUrl', '');
   setValue('camRtmpTimestampRewriteFps', camera.rtmpTimestampRewriteFps || '');
   setValue('camOnvifHost', camera.onvif.host || '');
@@ -854,6 +864,7 @@ async function saveCamera() {
     id: value('camId'),
     name: value('camName'),
     rtspUrl: value('camRtsp'),
+    rtspTransport: value('camRtspTransport') || 'tcp',
     snapshotUrl: value('camSnapshotUrl'),
     rtmpTimestampRewriteFps: Number(value('camRtmpTimestampRewriteFps') || 0),
     enabled: document.getElementById('camEnabled').checked,
@@ -874,7 +885,7 @@ async function saveCamera() {
 async function testCamera(id) {
   try {
     await api('/api/cameras/' + encodeURIComponent(id) + '/test', {method: 'POST'});
-    alert('RTSP TCP доступен');
+    alert('RTSP endpoint доступен');
   } catch (err) {
     alert(err.message);
   }

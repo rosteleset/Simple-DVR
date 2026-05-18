@@ -1427,6 +1427,7 @@ video {
 .agent-instructions h4,
 .agent-network-section h4,
 .agent-cameras-section h4,
+.agent-onvif-section h4,
 .agent-runtime-section h4 {
   margin: 0;
 }
@@ -1436,6 +1437,7 @@ video {
 .agent-tools,
 .agent-network-section,
 .agent-cameras-section,
+.agent-onvif-section,
 .agent-runtime-section {
   padding: 12px;
   border: 1px solid var(--line);
@@ -1464,6 +1466,28 @@ video {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-2);
+}
+
+.agent-runtime-item.is-error {
+  border-color: rgba(179, 38, 30, 0.28);
+  background: #fff8f7;
+}
+
+.agent-runtime-item.is-warn {
+  border-color: rgba(180, 95, 6, 0.28);
+  background: #fff9f0;
+}
+
+.agent-runtime-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agent-runtime-item code {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .agent-runtime-grid {
