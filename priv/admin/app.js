@@ -376,6 +376,7 @@
     refreshAgentDetail: document.getElementById("refresh-agent-detail"),
     agentCameraActionButtons: document.querySelectorAll("[data-agent-camera-action]"),
     agentOperationResult: document.getElementById("agent-operation-result"),
+    agentNetwork: document.getElementById("agent-network"),
     agentCameraCount: document.getElementById("agent-camera-count"),
     agentCameras: document.getElementById("agent-cameras"),
     agentCommands: document.getElementById("agent-commands"),
@@ -6353,6 +6354,7 @@
     }
     setSystemOperationMessage(els.agentOperationResult, "license", licenseError);
     renderAgentEnrollment(selected);
+    renderAgentNetwork(selected);
     renderAgentCameras();
     renderAgentCommands();
     renderAgentLogs();
@@ -6397,6 +6399,45 @@
     els.agentEnrollment.value =
       `sesame-dvr-edge-agent enroll --server ${serverUrl} --agent-id ${agent.id} --password '<enrollment-password>'`;
     els.copyAgentEnrollment.disabled = false;
+  }
+
+  function renderAgentNetwork(agent) {
+    if (!els.agentNetwork) return;
+    els.agentNetwork.innerHTML = "";
+    const runtime = agent && agent.runtime ? agent.runtime : {};
+    const resources = runtime.metrics && runtime.metrics.resources ? runtime.metrics.resources : {};
+    const interfaces = Array.isArray(resources.networkInterfaces) ? resources.networkInterfaces : [];
+    const rows = [];
+    if (runtime.remoteAddress) {
+      rows.push({
+        title: tr("agentRemoteAddress", "Remote address"),
+        detail: runtime.remoteAddress
+      });
+    }
+    for (const iface of interfaces) {
+      rows.push({
+        title: iface.name || "-",
+        detail: [
+          iface.up ? tr("networkUp", "up") : tr("networkDown", "down"),
+          iface.loopback ? tr("loopback", "loopback") : "",
+          iface.addresses != null ? `${iface.addresses} ${tr("addresses", "addresses")}` : ""
+        ].filter(Boolean).join(" · ")
+      });
+    }
+    if (rows.length === 0) {
+      renderAgentEmpty(els.agentNetwork, agent ? tr("noAgentNetworkInfo", "Агент ещё не сообщил сетевые интерфейсы") : tr("selectAgent", "Выберите агента"));
+      return;
+    }
+    for (const row of rows) {
+      const item = document.createElement("div");
+      item.className = "agent-runtime-item";
+      const title = document.createElement("strong");
+      const detail = document.createElement("small");
+      title.textContent = row.title;
+      detail.textContent = row.detail;
+      item.append(title, detail);
+      els.agentNetwork.appendChild(item);
+    }
   }
 
   function renderAgentCameras() {

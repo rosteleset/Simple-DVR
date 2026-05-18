@@ -58,6 +58,7 @@ func (a *Agent) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := a.Config()
 	if cfg.AdminPasswordHash != "" && !a.isAuthenticated(r) {
+		a.logs.Printf("local setup rejected remote=%s reason=already_configured", r.RemoteAddr)
 		writeError(w, http.StatusForbidden, "already_configured")
 		return
 	}
@@ -86,6 +87,7 @@ func (a *Agent) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setSessionCookie(w, token)
+	a.logs.Printf("local admin password configured remote=%s", r.RemoteAddr)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -103,6 +105,7 @@ func (a *Agent) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := a.Config()
 	if cfg.AdminPasswordHash == "" || !verifyPassword(cfg.AdminPasswordHash, body.Password) {
+		a.logs.Printf("local login failed remote=%s reason=invalid_password", r.RemoteAddr)
 		writeError(w, http.StatusForbidden, "invalid_password")
 		return
 	}
@@ -112,6 +115,7 @@ func (a *Agent) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setSessionCookie(w, token)
+	a.logs.Printf("local login succeeded remote=%s", r.RemoteAddr)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -202,6 +206,7 @@ func (a *Agent) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	result, err := a.Enroll(ctx, body)
 	if err != nil {
+		a.logs.Printf("agent enrollment failed remote=%s server=%s error=%s", r.RemoteAddr, body.ServerURL, err)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -518,6 +523,8 @@ const indexHTML = `<!doctype html>
     .muted { color: #727782; }
     .pill { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: #eef8f0; color: #247042; font-weight: 800; }
     .pill.warn { background: #fff4dc; color: #8a6518; }
+    .snapshot-preview { display: grid; gap: 10px; margin-top: 12px; }
+    .snapshot-preview img { display: block; width: min(100%, 720px); max-height: 420px; object-fit: contain; background: #111; border: 1px solid #e2d7ca; border-radius: 6px; }
     .error { color: #c9473d; font-weight: 800; }
     @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } header { position: static; } }
   </style>
@@ -582,6 +589,7 @@ const indexHTML = `<!doctype html>
         </div>
       </div>
       <div id="cameraList" style="margin-top: 12px"></div>
+      <div id="snapshotPreview" class="snapshot-preview"></div>
       <div id="onvifScan" style="margin-top: 12px"></div>
       <div id="cameraForm" hidden style="margin-top: 18px">
         <h3>Камера</h3>
@@ -623,6 +631,7 @@ const indexHTML = `<!doctype html>
 <script>
 let statusSnapshot = null;
 let configFormDirty = false;
+let snapshotPreviewUrl = null;
 const configFieldIds = ['agentName', 'listen', 'serverUrl', 'mediaRunner', 'ffmpegPath', 'snapshotFfmpegPath', 'maxConcurrentMedia', 'enrollmentPassword'];
 const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
 
@@ -883,6 +892,8 @@ async function testOnvif(id) {
 }
 
 async function testSnapshot(id) {
+  const root = document.getElementById('snapshotPreview');
+  root.innerHTML = '<p class="muted">Загрузка snapshot для ' + esc(id) + '...</p>';
   try {
     const response = await fetch('/api/cameras/' + encodeURIComponent(id) + '/snapshot.jpg?fresh=true&timeoutMs=3000');
     if (!response.ok) {
@@ -890,10 +901,23 @@ async function testSnapshot(id) {
       throw new Error(data.error || response.statusText);
     }
     const blob = await response.blob();
-    alert('Snapshot доступен\\nSource: ' + (response.headers.get('X-Sesame-Snapshot-Source') || '-') + '\\nSize: ' + blob.size + ' bytes');
+    if (snapshotPreviewUrl) URL.revokeObjectURL(snapshotPreviewUrl);
+    snapshotPreviewUrl = URL.createObjectURL(blob);
+    const source = response.headers.get('X-Sesame-Snapshot-Source') || '-';
+    const cache = response.headers.get('X-Sesame-Snapshot-Cache') || '-';
+    root.innerHTML = '<div class="row" style="justify-content: space-between">' +
+      '<div><b>Snapshot</b><div class="muted">' + esc(id) + ' · source ' + esc(source) + ' · cache ' + esc(cache) + ' · ' + esc(formatBytes(blob.size)) + ' · ' + esc(formatIsoDateTime(new Date().toISOString())) + '</div></div>' +
+      '<button onclick="clearSnapshotPreview()">Закрыть</button>' +
+      '</div><img alt="Snapshot ' + escAttr(id) + '" src="' + escAttr(snapshotPreviewUrl) + '">';
   } catch (err) {
-    alert(err.message);
+    root.innerHTML = '<p class="error">' + esc(err.message) + '</p>';
   }
+}
+
+function clearSnapshotPreview() {
+  if (snapshotPreviewUrl) URL.revokeObjectURL(snapshotPreviewUrl);
+  snapshotPreviewUrl = null;
+  document.getElementById('snapshotPreview').innerHTML = '';
 }
 
 async function startOnvifEvents(id) {

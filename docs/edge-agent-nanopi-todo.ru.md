@@ -320,9 +320,9 @@ SesameDVR
   - [x] active media;
   - [x] active ONVIF collectors;
   - [x] errors.
-- [ ] Карточка агента:
+- [x] Карточка агента:
   - [x] общая информация;
-  - local network info;
+  - [x] local network info;
   - [x] capabilities;
   - [x] cameras discovered/configured;
   - [x] diagnostics request;
@@ -437,7 +437,7 @@ SesameDVR
   ONVIF scan, enable/disable media forwarding, enable/disable ONVIF flag.
 - [x] Доработать страницу камер:
   - test ONVIF;
-- [ ] Доработать страницу камер:
+- [x] Доработать страницу камер:
   - preview snapshot if cheap enough;
 - [x] Страница статуса: uptime, memory, active media sessions, WebSocket
   status, last server command, errors.
@@ -509,10 +509,10 @@ SesameDVR
   - interrupt callback для корректного stop/reconnect/timeouts;
   - точные counters/metrics без парсинга stderr;
   - отдельный soak-test перед включением по умолчанию.
-- [ ] Для NanoPi default backend на первом этапе:
-  - `ffmpeg_process`;
-  - переключение на `native_ffmpeg` только после soak-тестов;
-  - fallback на `ffmpeg_process` должен оставаться доступным.
+- [x] Для NanoPi default backend на первом этапе:
+  - [x] `ffmpeg_process`;
+  - [x] переключение на `native_ffmpeg` только после soak-тестов;
+  - [x] fallback на `ffmpeg_process` должен оставаться доступным.
 - [x] MVP media mode:
   - read RTSP camera locally;
   - remux or packet-forward into RTMP publish;
@@ -543,10 +543,10 @@ SesameDVR
   - [x] reconnect count;
   - [x] current error.
 - [x] Redact credentials in logs.
-- [ ] CPU/RAM budget for NanoPi 1G:
-  - avoid per-stream decode;
-  - limit concurrent cameras by config;
-  - expose memory pressure warning.
+- [x] CPU/RAM budget for NanoPi 1G:
+  - [x] avoid per-stream decode;
+  - [x] limit concurrent cameras by config;
+  - [x] expose memory pressure warning.
 
 ## SesameDVR Edge Agent: ONVIF
 
@@ -634,11 +634,11 @@ SesameDVR
   - RTSP reconnects;
   - ONVIF reconnects;
   - per-camera bitrate.
-- [ ] Journals/logs:
-  - command lifecycle;
-  - media session lifecycle;
-  - ONVIF collector lifecycle;
-  - auth failures.
+- [x] Journals/logs:
+  - [x] command lifecycle;
+  - [x] media session lifecycle;
+  - [x] ONVIF collector lifecycle;
+  - [x] auth failures.
 - [x] Diagnostics bundle:
   - config redacted;
   - status snapshot;

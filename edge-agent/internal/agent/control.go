@@ -453,6 +453,7 @@ func (c *ControlClient) queueCommand(msg ControlMessage) (*commandRecord, bool, 
 	if existing, ok := c.commands[msg.CommandID]; ok {
 		existing.DuplicateCount++
 		existing.LastSeenAt = now
+		c.logf("command duplicate id=%s name=%s status=%s duplicates=%d", existing.CommandID, existing.Name, existing.Status, existing.DuplicateCount)
 		if existing.response != nil {
 			return cloneCommandRecord(existing), true, cloneMap(existing.response), nil
 		}
@@ -474,6 +475,7 @@ func (c *ControlClient) queueCommand(msg ControlMessage) (*commandRecord, bool, 
 	c.commands[msg.CommandID] = record
 	c.commandOrder = append(c.commandOrder, msg.CommandID)
 	c.pruneCommandHistoryLocked()
+	c.logf("command queued id=%s name=%s timeout=%s", record.CommandID, record.Name, timeout)
 	return cloneCommandRecord(record), false, nil, nil
 }
 
@@ -489,6 +491,7 @@ func (c *ControlClient) startCommand(commandID string, parent context.Context) *
 	record.Status = "running"
 	record.StartedAt = nowUTC()
 	record.cancel = cancel
+	c.logf("command started id=%s name=%s", record.CommandID, record.Name)
 	return &runningCommand{
 		id:      record.CommandID,
 		name:    record.Name,
@@ -522,6 +525,11 @@ func (c *ControlClient) completeCommand(commandID string, result any, err error)
 	} else {
 		record.Error = ""
 	}
+	if err != nil {
+		c.logf("command completed id=%s name=%s status=%s error=%s", record.CommandID, record.Name, record.Status, err)
+	} else {
+		c.logf("command completed id=%s name=%s status=%s", record.CommandID, record.Name, record.Status)
+	}
 	response := commandResponse(record.CommandID, record.Name, result, err)
 	record.response = cloneMap(response)
 	c.pruneCommandHistoryLocked()
@@ -544,10 +552,12 @@ func (c *ControlClient) cancelCommand(commandID string, reason string) (bool, Co
 		record.CompletedAt = now
 		record.Error = reason
 		record.response = commandResponse(record.CommandID, record.Name, nil, context.Canceled)
+		c.logf("command cancelled id=%s name=%s reason=%s", record.CommandID, record.Name, reason)
 	case "running":
 		record.Status = "cancelling"
 		record.Error = reason
 		cancel = record.cancel
+		c.logf("command cancelling id=%s name=%s reason=%s", record.CommandID, record.Name, reason)
 	default:
 		status := record.CommandStatus
 		c.mu.Unlock()
@@ -609,6 +619,12 @@ func (c *ControlClient) pruneCommandHistoryLocked() {
 		kept = append(kept, id)
 	}
 	c.commandOrder = kept
+}
+
+func (c *ControlClient) logf(format string, args ...any) {
+	if c != nil && c.agent != nil && c.agent.logs != nil {
+		c.agent.logs.Printf(format, args...)
+	}
 }
 
 func cloneCommandRecord(record *commandRecord) *commandRecord {
@@ -982,10 +998,10 @@ func (a *Agent) Enroll(ctx context.Context, req EnrollRequest) (map[string]any, 
 		return nil, fmt.Errorf("serverUrl is required")
 	}
 	payload := map[string]any{
-		"agentName": req.AgentName,
-		"password":  req.Password,
-		"hardware":  hardwareInfo(),
-		"version":   Version,
+		"agentName":    req.AgentName,
+		"password":     req.Password,
+		"hardware":     hardwareInfo(),
+		"version":      Version,
 		"capabilities": agentCapabilities,
 	}
 	body, _ := json.Marshal(payload)

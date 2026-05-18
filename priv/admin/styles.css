@@ -1425,6 +1425,7 @@ video {
 
 .agent-detail-head h4,
 .agent-instructions h4,
+.agent-network-section h4,
 .agent-cameras-section h4,
 .agent-runtime-section h4 {
   margin: 0;
@@ -1433,6 +1434,7 @@ video {
 .agent-form,
 .agent-instructions,
 .agent-tools,
+.agent-network-section,
 .agent-cameras-section,
 .agent-runtime-section {
   padding: 12px;
