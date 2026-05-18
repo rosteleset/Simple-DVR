@@ -6,6 +6,7 @@
   const UPDATE_BANNER_DISMISSED_KEY = "sesame-dvr-update-banner-dismissed-build";
   const UPDATE_STATUS_REFRESH_MS = 5000;
   const UPDATE_RECONNECT_REFRESH_MS = 2500;
+  const UPDATE_SUCCESS_RELOAD_DELAY_MS = 1800;
   const STATUS_ICON_BASE = "/admin/status-icons";
   const STATUS_ICON_NAMES = new Set([
     "add",
@@ -118,6 +119,7 @@
     updateAwaitingCompletion: false,
     updateReconnectError: null,
     updateReconnectCount: 0,
+    updateReloadScheduled: false,
     updateLastLogTail: null,
     updateLogAutoScroll: true,
     ffmpegLogs: null,
@@ -927,13 +929,24 @@
     if (statusName === "success" || statusName === "current" || statusName === "skipped") {
       await loadServerVersion().catch(() => {});
       await loadLicenseStatus().catch(() => {});
-      toast(tr("updateCompleted", "Обновление завершено"));
+      toast(tr("updateCompletedReloading", "Обновление завершено, страница будет перезагружена"));
+      scheduleUpdateSuccessReload();
       return;
     }
 
     if (statusName === "failed" || statusName === "error") {
       toast(tr("updateFailed", "Обновление не удалось"));
     }
+  }
+
+  function scheduleUpdateSuccessReload() {
+    if (state.updateReloadScheduled) return;
+    state.updateReloadScheduled = true;
+    window.clearTimeout(state.updateRefreshTimer);
+    state.updateRefreshTimer = null;
+    window.setTimeout(() => {
+      window.location.reload();
+    }, UPDATE_SUCCESS_RELOAD_DELAY_MS);
   }
 
   function showUpdateProgressPanel(options = {}) {
