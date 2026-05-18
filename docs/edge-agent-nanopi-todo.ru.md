@@ -505,16 +505,20 @@ SesameDVR
   - `-c copy`, без decode/encode;
   - простой rollback, если native backend нестабилен.
 - [x] Добавить build-tag skeleton для опционального `native_ffmpeg` runner.
-- [ ] Реализовать опциональный `native_ffmpeg` runner:
+- [x] Реализовать initial опциональный `native_ffmpeg` runner:
   - build tag: `ffmpeg_native`;
-  - использовать libavformat/libavutil для RTSP demux и RTMP mux;
-  - не использовать decode/encode;
-  - interrupt callback для корректного stop/reconnect/timeouts;
-  - точные counters/metrics без парсинга stderr;
+  - [x] использовать libavformat/libavutil для RTSP demux и RTMP/FLV mux;
+  - [x] не использовать decode/encode;
+  - [x] interrupt callback для корректного stop/reconnect/timeouts;
+  - [x] базовые counters/metrics без парсинга stderr;
+  - [x] оставить `ffmpeg_process` fallback.
+- [ ] Production hardening для `native_ffmpeg` runner:
   - first recovery target: Tapo/`uae-1`-style RTSP streams with `CSeq`
     warnings, packet stalls and non-monotonic timestamps;
   - restart/reopen RTSP session on packet-level no-progress or repeated
     protocol errors, then resume publishing from a fresh timestamp anchor;
+  - structured libav log callback с привязкой к camera id;
+  - fault-injection тесты stop/reconnect/no-progress;
   - отдельный soak-test перед включением по умолчанию.
 - [x] Для NanoPi default backend на первом этапе:
   - [x] `ffmpeg_process`;
