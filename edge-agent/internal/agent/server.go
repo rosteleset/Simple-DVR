@@ -676,10 +676,13 @@ function render() {
 function renderControlStatus(control) {
   const commands = control.commands || [];
   let html = '<span class="pill ' + (control.connected ? '' : 'warn') + '">' + (control.connected ? 'connected' : 'offline') + '</span>' +
-    '<div class="muted">' + esc(control.lastError || control.controlUrl || '') + '</div>';
+    '<div class="muted">' + esc(localizeLogTimestamps(control.lastError || control.controlUrl || '')) + '</div>';
   if (commands.length) {
     html += '<table style="margin-top:8px"><thead><tr><th>Command</th><th>Status</th><th>Time</th><th>Error</th></tr></thead><tbody>' +
-      commands.slice(0, 6).map(cmd => '<tr><td><code>' + esc(cmd.name || cmd.commandId) + '</code></td><td>' + esc(cmd.status || '') + '</td><td>' + esc(cmd.startedAt || cmd.queuedAt || '') + '</td><td>' + esc(cmd.error || '') + '</td></tr>').join('') +
+      commands.slice(0, 6).map(cmd => {
+        const commandTime = cmd.completedAt || cmd.finishedAt || cmd.startedAt || cmd.queuedAt || cmd.issuedAt || '';
+        return '<tr><td><code>' + esc(cmd.name || cmd.commandId) + '</code></td><td>' + esc(cmd.status || '') + '</td><td>' + esc(formatIsoDateTime(commandTime)) + '</td><td>' + esc(localizeLogTimestamps(cmd.error || '')) + '</td></tr>';
+      }).join('') +
       '</tbody></table>';
   }
   return html;
@@ -700,12 +703,12 @@ function renderMediaStatus(media) {
 function renderOnvifStatus(items, spool, discovery) {
   const summary = items.filter(x => x.running).length + ' active / ' + items.length + ' known';
   const spoolText = spool && spool.queuedEvents ? '<div class="muted">spool ' + (spool.queuedEvents || 0) + ' queued / ' + (spool.droppedEvents || 0) + ' dropped</div>' : '';
-  const discoveryText = discovery && discovery.lastScanAt ? '<div class="muted">discovery ' + (discovery.candidates || []).length + ' candidates · ' + esc(discovery.lastScanAt) + '</div>' : '';
+  const discoveryText = discovery && discovery.lastScanAt ? '<div class="muted">discovery ' + (discovery.candidates || []).length + ' candidates · ' + esc(formatIsoDateTime(discovery.lastScanAt)) + '</div>' : '';
   if (!items.length) return summary + spoolText + discoveryText;
   return '<div>' + summary + '</div><table style="margin-top:8px"><thead><tr><th>Camera</th><th>State</th><th>Pulls</th><th>Events</th><th>Error</th></tr></thead><tbody>' +
     items.map(item => {
       const state = item.running ? (item.nextRetry ? 'retry' : 'running') : 'stopped';
-      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(state) + '</td><td>' + (item.pulls || 0) + '</td><td>' + (item.eventsSent || 0) + '</td><td>' + esc(item.lastError || '') + '</td></tr>';
+      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(state) + '</td><td>' + (item.pulls || 0) + '</td><td>' + (item.eventsSent || 0) + '</td><td>' + esc(localizeLogTimestamps(item.lastError || '')) + '</td></tr>';
     }).join('') + '</tbody></table>' + spoolText + discoveryText;
 }
 
@@ -971,6 +974,9 @@ function formatLogDateTime(value) {
     minute: '2-digit',
     second: '2-digit'
   });
+}
+function formatIsoDateTime(value) {
+  return value ? (formatLogDateTime(value) || String(value)) : '';
 }
 function localizeLogTimestamps(value) {
   return String(value || '').replace(LOG_ISO_TIMESTAMP_RE, timestamp => formatLogDateTime(timestamp) || timestamp);
