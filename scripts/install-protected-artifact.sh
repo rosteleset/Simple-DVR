@@ -1467,6 +1467,7 @@ systemd_unit_needs_repair() {
   grep -Eq 'ExecStart=.*sesame_dvr start' "$path" || return 1
 
   local required_lines=(
+    "Type=simple"
     "Environment=SESAME_DVR_CONFIG_PATH=$CONFIG_PATH"
     "Environment=SESAME_DVR_STATE_DIR=$STATE_DIR"
     "Environment=SESAME_DVR_LICENSE_REQUIRED=true"
@@ -1499,6 +1500,31 @@ systemd_unit_needs_repair() {
   done
 
   return 1
+}
+
+write_default_config_if_missing() {
+  if [[ -e "$CONFIG_PATH" ]]; then
+    return 0
+  fi
+
+  local config_dir tmp_config
+  config_dir="$(dirname "$CONFIG_PATH")"
+  tmp_config="$config_dir/.config.json.new-$TS-$$"
+
+  log "writing default config $CONFIG_PATH"
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$config_dir"
+  cat > "$tmp_config" <<EOF
+{
+  "dvrRoot": "$DVR_ROOT",
+  "ingestProducer": "ffmpeg_nif",
+  "cameras": [],
+  "onvifDevices": [],
+  "agents": [],
+  "agentCameras": []
+}
+EOF
+  install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$tmp_config" "$CONFIG_PATH"
+  rm -f "$tmp_config"
 }
 
 adopt_existing_service_identity() {
@@ -2929,6 +2955,8 @@ PY
 
 install_state_files() {
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$STATE_DIR"
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DVR_ROOT" "$DVR_ROOT/segments"
+  write_default_config_if_missing
   install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE" "$STATE_DIR/license.json"
 
   if [[ -n "$WORK_LICENSE_LEASE" && -f "$WORK_LICENSE_LEASE" ]]; then
