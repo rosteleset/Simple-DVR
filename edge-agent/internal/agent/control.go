@@ -75,6 +75,8 @@ const (
 	maxCommandHistory = 100
 )
 
+var agentCapabilities = []string{"rtmp_push", "onvif_events", "diagnostics", "camera_config"}
+
 func NewControlClient(agent *Agent) *ControlClient {
 	return &ControlClient{
 		agent:    agent,
@@ -180,6 +182,9 @@ func (c *ControlClient) connectOnce(ctx context.Context, cfg Config) error {
 			if err := c.sendStatus(conn); err != nil {
 				return err
 			}
+			if err := c.sendPing(conn); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -228,6 +233,7 @@ func (c *ControlClient) sendStatus(conn *ws.Conn) error {
 		"type":                  "status",
 		"agentId":               cfg.AgentID,
 		"version":               Version,
+		"capabilities":          agentCapabilities,
 		"timestamp":             nowUTC(),
 		"uptimeSeconds":         int64(time.Since(c.agent.startedAt).Seconds()),
 		"activeMediaSessions":   activeMediaSessions(mediaStatus),
@@ -241,6 +247,13 @@ func (c *ControlClient) sendStatus(conn *ws.Conn) error {
 			"resources":       c.agent.resources.Snapshot(),
 		},
 		"payload": payload,
+	})
+}
+
+func (c *ControlClient) sendPing(conn *ws.Conn) error {
+	return conn.WriteJSON(map[string]any{
+		"type":      "ping",
+		"timestamp": nowUTC(),
 	})
 }
 
@@ -968,12 +981,7 @@ func (a *Agent) Enroll(ctx context.Context, req EnrollRequest) (map[string]any, 
 		"password":  req.Password,
 		"hardware":  hardwareInfo(),
 		"version":   Version,
-		"capabilities": map[string]any{
-			"control":         "websocket",
-			"mediaTransports": []string{"rtmp"},
-			"cameraSources":   []string{"rtsp"},
-			"onvif":           true,
-		},
+		"capabilities": agentCapabilities,
 	}
 	body, _ := json.Marshal(payload)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/agents/enroll", bytes.NewReader(body))
